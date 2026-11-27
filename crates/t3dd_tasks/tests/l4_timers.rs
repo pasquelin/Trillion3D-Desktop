@@ -6,6 +6,7 @@
 //! through the table; a full table refuses.
 
 mod l4_common;
+mod poll;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;

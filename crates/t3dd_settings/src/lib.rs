@@ -52,7 +52,7 @@ pub use fact::{
     CpuLevel, DEVICE_CLASSES, FactSet, FactValue, FactView, KNOWN_FACTS, KnownFact, Means,
     PRESSURE_LEVELS, THERMAL_STATES,
 };
-pub use index::{DeclIndex, Lookup, SettingKey, Suggestions};
+pub use index::{DeclIndex, DeclaredKey, KeyDefault, Lookup, SettingKey, Suggestions};
 pub use own::{ProfileLimitPolicy, RegistrySettings};
 pub use registry::kind::{ScalarKind, SettingKind, Shape};
 pub use registry::publish::{
@@ -65,7 +65,7 @@ pub use registry::types::{
     WriteOutcome, WriteRequest, WriteStatus,
 };
 pub use registry::{
-    CommandLineSetting, CompiledShape, FreezeReport, ImposedValues, ProfileCompiler,
+    CommandLineSetting, CompiledShape, FreezeReport, ImposedValues, KeySetFault, ProfileCompiler,
     SettingsBuilder, SettingsError, SettingsRegistry,
 };
 pub use source::{

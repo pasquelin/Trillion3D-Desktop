@@ -1,0 +1,100 @@
+//! What both programs of tests share (`surface`, through `common`, and `gate_host`): the
+//! messages and lines of MCP they write and read (a request, the `_meta` of the revision
+//! `2026-07-28`, a cancellation, an output that hands each line written to the test), the
+//! catalogue of a host of the tests and its envelope of a command done, the least value a
+//! setting of `mcp.*` admits, and how long a test waits for a fact.
+
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use t3dd_mcp::McpSettings;
+use t3dd_reflect::{NumericRange, Reflected};
+use t3dd_settings::SettingRef;
+
+/// How long a test waits for a fact (a line written, an answer, a thread ended) before it
+/// fails: wide, it never decides a success (that is the fact seen); a fault that keeps the fact
+/// from coming fails the test instead of holding it, and a core with it.
+pub const FACT_WAIT: Duration = Duration::from_secs(30);
+
+/// An envelope `done` with `result`, as a host of the tests answers a command.
+pub fn done(result: Value) -> Vec<u8> {
+    json!({"format": "t3dd.result.v1", "status": "done", "result": result})
+        .to_string()
+        .into_bytes()
+}
+
+/// The catalogue (`t3dd.catalog.v1`) of a host of the tests whose commands are `names`: each an
+/// observation without undo, its arguments and its result objects.
+pub fn catalogue_of(names: &[&str]) -> Vec<u8> {
+    let commands: Vec<Value> = names
+        .iter()
+        .map(|name| {
+            json!({"name": name, "title": name, "effect": "observe", "undo": "none",
+                   "input_schema": {"type": "object"}, "result_schema": {"type": "object"}})
+        })
+        .collect();
+    json!({ "commands": commands }).to_string().into_bytes()
+}
+
+/// The least value `setting`, a setting of `mcp.*` without a sign, admits, as its declaration
+/// gives it.
+pub fn least_unsigned(setting: SettingRef) -> Result<u64, String> {
+    let declared = setting.decl();
+    let range = declared
+        .and_then(|decl| decl.path.first())
+        .and_then(|rank| usize::try_from(*rank).ok())
+        .and_then(|rank| McpSettings::TYPE_DESC.fields.get(rank))
+        .and_then(|field| field.range);
+    match range {
+        Some(NumericRange::Unsigned { min, .. }) => Ok(min),
+        other => Err(format!(
+            "{} has unsigned bounds: {other:?}",
+            declared.map_or("the setting", |decl| decl.name)
+        )),
+    }
+}
+
+/// A request of JSON-RPC.
+pub fn request(id: u64, method: &str, params: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+}
+
+/// The `_meta` of a request of the revision `2026-07-28`.
+pub fn meta_latest() -> Value {
+    json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": {},
+        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
+    })
+}
+
+/// The cancellation of the request `id`.
+pub fn cancel(id: u64) -> Value {
+    json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}})
+}
+
+/// An output of the tests that hands each line written to the test.
+pub struct ChannelOutput {
+    /// Where each line goes, without its line break.
+    pub lines: Sender<Vec<u8>>,
+    /// The line being written.
+    pub line: Vec<u8>,
+}
+
+impl std::io::Write for ChannelOutput {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        for byte in bytes {
+            if *byte == b'\n' {
+                let _gone = self.lines.send(std::mem::take(&mut self.line));
+            } else {
+                self.line.push(*byte);
+            }
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}

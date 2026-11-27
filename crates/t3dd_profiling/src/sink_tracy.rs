@@ -14,10 +14,6 @@ use tracy_client::{
 use crate::gpu::{GpuApi, GpuClock, GpuTimelineError};
 use crate::timestamp_ring::TimestampRing;
 
-/// Depth of the call stack captured when a zone opens: none. Capturing one costs far more
-/// than the zone itself, and reading it needs client options this crate leaves off.
-const NO_CALL_STACK: u16 = 0;
-
 /// True on the systems where the client library never stops its client: Apple's. There
 /// the client lives on the heap and is never destroyed, so nothing sends what it still
 /// holds when the process ends: the limit the manual of Tracy states in its section
@@ -57,7 +53,7 @@ impl CpuZone {
     #[inline]
     pub fn enter(site: ZoneSite) -> Self {
         Self {
-            _span: Client::start().span(site.location, NO_CALL_STACK),
+            _span: Client::start().span(site.location, crate::ZONE_CALL_STACK_DEPTH),
         }
     }
 
@@ -260,7 +256,7 @@ mod tests {
         let text = "a".repeat(most);
         let span = Client::start().span(
             tracy_client::span_location!("test text at the upper bound"),
-            super::NO_CALL_STACK,
+            crate::ZONE_CALL_STACK_DEPTH,
         );
         span.emit_text(&text);
         let zone = crate::cpu_zone!("test text cut at the build setting");

@@ -13,9 +13,10 @@ use t3dd_topology::{WorkerPlacement, place_current_thread, worker_placement};
 
 use super::perf_hint::{perf_hint_pending, serve_perf_hint};
 use super::post::notify_shelf;
+use super::rest::{back_from_rest, go_to_rest, stop_seen_at_work};
 use super::take::{Found, has_work};
 use super::{Family, Occupant, Shared, TaskContext, lock, put_cell, take_class};
-use crate::atomics::take_spins_before_yield;
+use crate::atomics::{Hardware, take_spins_before_yield};
 use crate::counters::Counter;
 use crate::fixed::PooledTask;
 use crate::queue::{Band, Shelf, Token};
@@ -264,6 +265,10 @@ pub(crate) fn spawn_worker(
     slot.state
         .departure
         .store(super::STAYING, Ordering::Release);
+    // Born at rest, a worker of service; a worker of frame has no mark, nothing reads it.
+    if family == Family::Service {
+        slot.state.resting.store(true, Ordering::Release);
+    }
     slot.state.occupant.store(occupant as u8, Ordering::Release);
     slot.state.thread_place.store(
         u64::try_from(enlisted.at).unwrap_or(0) + 1,
@@ -304,7 +309,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let _ = t3dd_journal::register_current_thread();
     // Its panics are captured by the switch of its scheduler (amendment 25 point 13).
     crate::diagnostics::capture_for_this_thread(Some(&shared.graphs.tunables.capture_backtrace));
-    let mut family = start.family;
+    let family = start.family;
     name_for_profiler(family, place);
     take_class(shared, start.thread_place, shared.tunables.class_of(family));
     if family == Family::Service {
@@ -339,6 +344,14 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     } else if let Some(ponger) = super::scheduler::pinger_role(shared, place) {
         super::scheduler::calibrate(shared, ponger);
     }
+    // Born at rest, it goes to work: a worker of service the stop saw outside its loop — kept
+    // off the cores since it began, its class lowered on itself — leaves here, having run
+    // nothing.
+    if family == Family::Service && leaves_rest_into_stop(shared, slot) {
+        rests(shared, slot);
+        leave(shared, place, start.thread_place);
+        return;
+    }
     let mut seeker = super::Seeker::new(place, slot.occupant());
     let mut joined_epoch = 0_u64;
     let mut searching = false;
@@ -346,7 +359,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let mut left_keeper = false;
     loop {
         // Asked to leave, it decides here, at its rest; kept by a growth meanwhile, it stays.
-        if shared.stopping.load(Ordering::Acquire)
+        if stop_seen_at_work::<Hardware>(&shared.stopping)
             || (slot.state.departure_asked() && slot.state.decide_to_leave())
         {
             break;
@@ -370,6 +383,12 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             run_found(shared, place, &mut arena, &mut stage, found);
             continue;
         }
+        // Nothing found: it goes to rest. Once per rest, never per task.
+        if family == Family::Service {
+            rests(shared, slot);
+            #[cfg(test)]
+            tests::hold_at_point(&slot.state.hold_at_rest, &slot.state.held_at_rest);
+        }
         if shared.counting() {
             slot.counters.add(Counter::EmptySearches, 1);
         }
@@ -377,13 +396,6 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         let now_class = shared.tunables.class_epoch.load(Ordering::Acquire);
         if now_class != class_epoch {
             class_epoch = now_class;
-            if let Some(now_family) = slot.occupant().family() {
-                if now_family != family {
-                    name_for_profiler(now_family, place);
-                }
-                family = now_family;
-                seeker = super::Seeker::new(place, slot.occupant());
-            }
             take_class(shared, start.thread_place, shared.tunables.class_of(family));
         }
         // At rest: a placement or a topology changed, the worker places itself again.
@@ -414,6 +426,11 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         // The measure of the ratio of the levels, when one runs and this worker has a place
         // in it it has not taken yet; a measure past its deadline is closed by who sees it.
         if let Some(epoch) = shared.throttle.place_for(shared, joined_epoch) {
+            // A measure is work: a worker of service goes back to work first, and one the
+            // stop left leaves without taking a place in it.
+            if family == Family::Service && leaves_rest_into_stop(shared, slot) {
+                break;
+            }
             // The keeper of time that came back hands the role over before the measure,
             // which lasts until its own deadline (amendment 24 point 3).
             if core::mem::take(&mut left_keeper) && family == Family::Service {
@@ -424,10 +441,16 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             continue;
         }
         shared.throttle.close_if_due(shared);
-        if family == Family::Service {
-            // A worker of service at rest is the keeper of time and the owner of the
-            // performance hint.
+        // A worker of service at rest is the keeper of time and the owner of the performance
+        // hint. Serving it calls the sink of the application: work, so it goes back to work
+        // first — one the stop left leaves without calling anything — then to rest again.
+        // Only when something waits for the sink, never per task.
+        if family == Family::Service && perf_hint_pending(shared) {
+            if leaves_rest_into_stop(shared, slot) {
+                break;
+            }
             serve_perf_hint(shared);
+            rests(shared, slot);
         }
         let spin_for =
             NanoDuration(shared.tunables.spin_ns[family.index()].load(Ordering::Relaxed));
@@ -445,6 +468,9 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
                 slot.counters.add(Counter::SpinNanos, spent.0);
             }
             if found {
+                if family == Family::Service && leaves_rest_into_stop(shared, slot) {
+                    break;
+                }
                 continue;
             }
         }
@@ -477,6 +503,11 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         }
         // It left the role of keeper; whether it hands it over is decided when it finds work.
         left_keeper = rest.kept_time;
+        // Woken, it goes back to work: a worker of service the stop did not wait for leaves
+        // here, without running what was due nor anything else.
+        if family == Family::Service && leaves_rest_into_stop(shared, slot) {
+            break;
+        }
         if let Some((kind, payload)) = rest.due {
             // Its own pose of the next deadline wakes nobody: it sees it when it sleeps again,
             // or hands the role over when it takes work (amendment 22 point 1).
@@ -486,6 +517,12 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             // What the timers wrote in the arena goes, frame or not (amendment 24 point 1).
             arena.end_stage(None);
         }
+    }
+    // Leaving, it runs nothing more: a worker of service poses its mark first, so that a stop
+    // waits no longer for it — one that was at work when the stop came is waited for until
+    // its task ends, not until it leaves.
+    if family == Family::Service {
+        rests(shared, slot);
     }
     // Leaving while counted as searching: by the rule, the wake goes on if work waits. Not
     // counted, a worker of service may have posted again, without a wake, the token of a job
@@ -509,6 +546,25 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         .graphs
         .at_rest(shared, place, &mut stage.graphs, true);
     leave(shared, place, start.thread_place);
+}
+
+/// A worker of service leaves its rest for work (`rest::back_from_rest`): whether it must
+/// leave instead, the stop not waiting for it, having run nothing (amendment 26 point 17). A
+/// write, a barrier and a read per return from rest, never per task.
+#[inline]
+fn leaves_rest_into_stop(shared: &Shared, slot: &super::ParticipantSlot) -> bool {
+    back_from_rest::<Hardware>(&slot.state.resting, &shared.stopping)
+}
+
+/// A worker of service goes to rest, its work ended (`rest::go_to_rest`): its mark posed,
+/// then, while a stop is written, the thread that stops woken, which looks at the marks again
+/// (amendment 26 point 17). Without a stop, a barrier and one read: no lock, no wake. Once per
+/// rest, never per task.
+#[inline]
+fn rests(shared: &Shared, slot: &super::ParticipantSlot) {
+    if go_to_rest::<Hardware>(&slot.state.resting, &shared.stopping, &shared.waiter_waits) {
+        super::scheduler::unpark_waiter(shared);
+    }
 }
 
 /// What a rest ended with.
@@ -553,6 +609,10 @@ fn sleep(
         slot.counters.add(Counter::Sleeps, 1);
     }
     let kept_time = park(shared, place, family == Family::Service);
+    #[cfg(test)]
+    if kept_time {
+        tests::hold_at_point(&slot.state.hold_after_sleep, &slot.state.held_after_sleep);
+    }
     let due = if kept_time {
         shared.sleep.take_due(shared.clock.now())
     } else {
@@ -726,7 +786,7 @@ fn os_thread_id(place: usize) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use core::time::Duration;
     use std::time::Instant;
@@ -737,8 +797,10 @@ mod tests {
     };
     use crate::queue::{Band, Shelf, TaskRef};
 
-    /// The bound of time of the test.
+    /// The bound of time of a test of the scheduler: past it, a wait fails instead of hanging.
     const LIMIT: Duration = Duration::from_secs(60);
+    /// The pause between two looks of a wait: the test leaves the cores to what it waits for.
+    const POLL: Duration = Duration::from_millis(1);
 
     static RELEASE: AtomicBool = AtomicBool::new(false);
     static HOLDING: AtomicU64 = AtomicU64::new(0);
@@ -759,10 +821,7 @@ mod tests {
             let _ = ctx.spawn_fixed(&AFTER_KIND, TaskPayload::default(), Band::Frame);
         }
         HOLDING.fetch_add(1, Ordering::AcqRel);
-        let started = Instant::now();
-        while !RELEASE.load(Ordering::Acquire) && started.elapsed() < LIMIT {
-            std::thread::yield_now();
-        }
+        let _ = until(|| RELEASE.load(Ordering::Acquire));
     }
 
     static HOLD: TaskKind = TaskKind {
@@ -770,14 +829,27 @@ mod tests {
         run: hold,
     };
 
-    /// Waits until `done`, at most `LIMIT`.
-    fn until(mut done: impl FnMut() -> bool) -> bool {
+    /// Tests only: holds the calling worker at a point of the tests while `ask` is set, and
+    /// says so by `held` — at most `LIMIT`, so that a test that fails never leaves it hanging.
+    pub(in crate::participant) fn hold_at_point(ask: &AtomicBool, held: &AtomicBool) {
+        let _ = until(|| {
+            let asked = ask.load(Ordering::Acquire);
+            held.store(asked, Ordering::Release);
+            !asked
+        });
+        held.store(false, Ordering::Release);
+    }
+
+    /// The one wait of the tests of the participants: until `done`, `POLL` between two
+    /// looks — the test leaves the cores to what it waits for — at most `LIMIT`: whether it
+    /// came.
+    pub(in crate::participant) fn until(mut done: impl FnMut() -> bool) -> bool {
         let started = Instant::now();
         while !done() {
             if started.elapsed() > LIMIT {
                 return false;
             }
-            std::thread::yield_now();
+            std::thread::sleep(POLL);
         }
         true
     }

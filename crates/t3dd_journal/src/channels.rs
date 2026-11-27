@@ -76,8 +76,8 @@ static TABLE: OnceLock<ChannelTable> = OnceLock::new();
 /// The level of a channel the table does not hold.
 static UNLISTED_LEVEL: AtomicU8 = AtomicU8::new(DEFAULT_DEVELOPMENT_LEVEL.number());
 
-/// The first version of the levels. A site's gate starts at zero, which matches no version:
-/// its first record takes its decision.
+/// Fixed (structure): the first version of the levels, one past zero. A site's gate starts at
+/// zero, which matches no version: its first record takes its decision.
 const FIRST_LEVELS_VERSION: u64 = 1;
 
 /// The version of the levels, bumped at each change: every site reads it with its gate. It

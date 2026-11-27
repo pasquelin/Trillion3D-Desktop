@@ -1,0 +1,94 @@
+//! Node 10 of the step, the closing node (`docs/design/frame.md` §3.7), and the hook of end
+//! of the lots of steps. Node 10, exclusive and final: closes the step in the slot of the lot,
+//! then in the world (its write summary over the systems of the graph, `World::written_in`),
+//! counts the step down in the plan of the lot, then re-arms the graph for the next step of the
+//! lot or gives the input back to the port. The hook: a run that failed or ended leaves the
+//! step its world is still in (`World::abandon_step`), on the worker that ends the run, before
+//! the lot is deposited: the world always comes back to the conductor out of a step.
+
+use t3dd_base::TickIndex;
+use t3dd_ecs::change::NodeSet;
+use t3dd_ecs::change::WorldVersion;
+use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, RunOutcome, TaskContext, TaskFault};
+
+use super::boundary::fault;
+use super::codes;
+use super::on_world::lot_of;
+use crate::conductor::{FrameConductor, LotKind, TrackLot};
+
+/// Node 10 of the graph of a step, which closes it: the nodes of the systems whose writes the
+/// write summary reads.
+pub(crate) struct ClosingNode {
+    pub(crate) executed: NodeSet,
+}
+
+impl ExclusiveTask for ClosingNode {
+    fn run(
+        &self,
+        ctx: &TaskContext<'_>,
+        input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        let lot = lot_of(input)?;
+        // The step of the track closes first: a refusal leaves the world in the step, which the
+        // hook of end leaves (amendment 13 point 81 (c)).
+        if let Some(slot) = lot.slot.as_mut() {
+            // The end of the step's segment in the lanes: the lanes the publication fills. The
+            // exchange of the block outputs against the lanes, before it, is frame-L4's.
+            let end = slot.segment_ends().last().copied().unwrap_or(0);
+            slot.close_tick(end).map_err(|_| TaskFault {
+                code: codes::SEGMENT_INDEX_FULL,
+            })?;
+        }
+        if let Some(step) = lot.world.step() {
+            lot.world
+                .enter_node(WorldVersion(ctx.version()))
+                .map_err(fault)?;
+            // Whether the step wrote is what the sleep of the track is decided on (frame-L5);
+            // the summary closes the step either way.
+            let _wrote = lot.world.written_in(step, &self.executed);
+        }
+        Ok(count_down(lot))
+    }
+}
+
+/// The step closes: the plan of the lot starts at the next step, one step fewer; the graph
+/// re-arms while steps are left.
+#[inline]
+fn count_down(lot: &mut TrackLot) -> ExclusiveOutcome {
+    let plan = &mut lot.plan;
+    plan.first = TickIndex(plan.first.0.saturating_add(1));
+    plan.ticks = plan.ticks.saturating_sub(1);
+    if plan.ticks > 0 {
+        ExclusiveOutcome::RepeatStep
+    } else {
+        ExclusiveOutcome::Finish
+    }
+}
+
+/// The hook of end of the runs of steps, called for every outcome but `Done`: a run that failed
+/// or ended leaves the step its world is in (amendment 13 point 81 (b)). A run ended inside an
+/// open step is a fault of a variant: said here; the conductor pauses the track as after a
+/// failure. A pause never opened a step, and a run done closed its own.
+fn step_run_end(input: &mut dyn RunInput, outcome: &RunOutcome) {
+    let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>() else {
+        return;
+    };
+    if lot.world.step().is_none() {
+        return;
+    }
+    if matches!(outcome, RunOutcome::Ended { .. }) {
+        t3dd_journal::journal!(
+            warn,
+            "frame",
+            "a lot of steps ended inside the open step {}: the step is left, and the track pauses",
+            lot.plan.first.0
+        );
+    }
+    lot.world.abandon_step();
+}
+
+/// Places the hooks of the lots of steps on `conductor`, which does it when it is made: once,
+/// `false` when one is placed.
+pub(crate) fn place_step_hooks(conductor: &mut FrameConductor) -> bool {
+    conductor.set_run_end_hook(LotKind::Step, step_run_end)
+}

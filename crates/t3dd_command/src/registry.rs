@@ -178,6 +178,8 @@ pub(crate) struct TrackInbound {
 pub(crate) struct Counters {
     pub(crate) catalog_builds: AtomicU64,
     pub(crate) deferred_by_budget: AtomicU64,
+    /// Elements node S2 left for a later pass for want of a place for their answers.
+    pub(crate) deferred_by_room: AtomicU64,
     pub(crate) slow_commands: AtomicU64,
     pub(crate) busy_refusals: AtomicU64,
     /// Jobs the runner refused to take again: they stay running, never ended.
@@ -234,16 +236,18 @@ pub struct Registry {
     /// How many commands at the head of `later` the retry the deadline cut has still to
     /// prepare again: the next pass goes on from there, nothing turned.
     pub(crate) retry_left: AtomicUsize,
-    /// A newer prepared command held back at the head of the global queue by a retry the
-    /// deadline cut: taken first at the next pass, after the retry. One place.
+    /// A newer prepared command held back at the head of the global queue, by a cut retry or
+    /// for want of a place for its answer: taken first at the next pass, after the retry. One
+    /// place.
     pub(crate) global_front: BoundedQueue<Box<Envelope>>,
     /// The number of the last pass of node S2, from 1: what orders the record of the global
     /// commands, where passes may share a step.
     pub(crate) service_passes: AtomicU64,
-    /// For each list node S2 serves from its head (the global queue, the ends in slices, the
-    /// starts held), how many of the elements at its head were counted already in
-    /// `deferred_by_budget`: an element left over several passes is counted once. Read and
-    /// written by node S2 only.
+    /// For each list node S2 serves from its head, what its counts of what waits keep from a
+    /// pass to the next, so that a wait over several passes is counted once: for the global
+    /// queue, how many of the elements at its head were counted already; for the ends in
+    /// slices, the starts held and the commands waiting for a retry, how many of their
+    /// elements carry the mark `Envelope::counted`. Read and written by node S2 only.
     pub(crate) left_counted: [AtomicUsize; crate::boundary::LEFT_LISTS],
     /// What wakes the conductor when global work comes (`set_service_waker`): none by
     /// default.
@@ -284,6 +288,10 @@ pub struct Registry {
     /// The commands by the address of their declaration: a command sent by a system is
     /// found without hashing its name.
     pub(crate) by_decl: FastMap<usize, CommandId>,
+    /// The commands that add and remove a player of a world, found at the freeze by their
+    /// declaration: a hook of the boundary routes them.
+    pub(crate) player_add: Option<CommandId>,
+    pub(crate) player_remove: Option<CommandId>,
     pub(crate) clock: MonotonicClock,
     pub(crate) error_codes: Box<[t3dd_base::ErrorCode]>,
     /// The rank of each code in `error_codes`, made at the freeze: one lookup, at a
@@ -624,7 +632,9 @@ impl RegistryBuilder {
             .filter_map(|(rank, command)| {
                 Some((decl_key(command.decl), CommandId(u32::try_from(rank).ok()?)))
             })
-            .collect();
+            .collect::<FastMap<usize, CommandId>>();
+        let player_add = decl_id(&by_decl, crate::commands::PLAYER_ADD);
+        let player_remove = decl_id(&by_decl, crate::commands::PLAYER_REMOVE);
         let storage: Box<dyn StorageBackend> = self
             .storage
             .unwrap_or_else(|| Box::new(MemoryStorage::new()));
@@ -686,6 +696,8 @@ impl RegistryBuilder {
             ),
             node1_reads,
             by_decl,
+            player_add,
+            player_remove,
             clock: MonotonicClock::start(),
             code_ranks: error_codes
                 .iter()
@@ -732,8 +744,14 @@ impl Registry {
 
     /// The command of a declaration, by its address.
     pub(crate) fn find_decl(&self, decl: &'static CommandDecl) -> Option<CommandId> {
-        self.by_decl.get(&decl_key(decl)).copied()
+        decl_id(&self.by_decl, decl)
     }
+}
+
+/// The command of a declaration in the table of the declarations by their address: what the
+/// registry and its freeze look up.
+fn decl_id(by_decl: &FastMap<usize, CommandId>, decl: &'static CommandDecl) -> Option<CommandId> {
+    by_decl.get(&decl_key(decl)).copied()
 }
 
 /// `count` places, in the type that excludes none: `None` at 0, never raised to one. Run
@@ -1301,9 +1319,13 @@ impl Registry {
             .collect()
     }
 
-    /// The rank of an error code in the closed list of this registry, for the fixed records.
+    /// The rank of an error code in the closed list of this registry, for the fixed records;
+    /// the marker of no code (`NO_CODE`) for a code outside it.
     pub(crate) fn code_rank(&self, code: t3dd_base::ErrorCode) -> u32 {
-        self.code_ranks.get(&code).copied().unwrap_or(u32::MAX)
+        self.code_ranks
+            .get(&code)
+            .copied()
+            .unwrap_or(crate::record::NO_CODE)
     }
 
     /// The folder of the kept copies (`persist.backup_dir`), as applied last: the host

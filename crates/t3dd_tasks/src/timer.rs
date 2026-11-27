@@ -91,10 +91,10 @@ pub struct TimerStatus {
     pub skipped_periods: u64,
 }
 
-/// A case free.
+/// Fixed (structure): a case free, the state a case starts in.
 const FREE: u64 = 0;
-/// A timer armed whose period is being changed (`retime`), or the case of `wake_service_at`
-/// being set: counted as armed.
+/// Fixed (structure): a timer armed whose period is being changed (`retime`), or the case of
+/// `wake_service_at` being set: counted as armed.
 const SETTING: u64 = 1;
 /// Fixed (structure): a timer armed.
 const ARMED: u64 = 2;

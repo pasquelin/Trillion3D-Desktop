@@ -326,11 +326,6 @@ where
     }
 }
 
-/// The key of the resource `T`: `UnknownType` when no module declared it.
-fn resource_key<T: Resource>(types: &FrozenTypes) -> Result<ResourceKey, EcsError> {
-    types.resources().key_of::<T>().ok_or(EcsError::UnknownType)
-}
-
 impl<'w, T: Resource> SystemNeed for ResourceRead<'w, T> {
     type State = ResourceKey;
     type Item<'a, 'b>
@@ -339,7 +334,7 @@ impl<'w, T: Resource> SystemNeed for ResourceRead<'w, T> {
         'b: 'a;
 
     fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
-        let key = resource_key::<T>(need.types())?;
+        let key = need.types().resources().key_or_unknown::<T>()?;
         need.accesses()
             .push(AccessKey::Resource(key), AccessMode::Read);
         if T::DECL.changes_every_step {
@@ -349,10 +344,10 @@ impl<'w, T: Resource> SystemNeed for ResourceRead<'w, T> {
     }
 
     fn fetch<'a, 'c: 'a, 'b: 'c>(
-        _state: &'a Self::State,
+        state: &'a Self::State,
         ctx: &'a RunCtx<'c, 'b>,
     ) -> Result<Self::Item<'a, 'b>, EcsError> {
-        ctx.share.resource_read::<T>()
+        ctx.share.resource_read_at::<T>(*state)
     }
 }
 
@@ -364,7 +359,7 @@ impl<'w, T: Resource> SystemNeed for ResourceWrite<'w, T> {
         'b: 'a;
 
     fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
-        let key = resource_key::<T>(need.types())?;
+        let key = need.types().resources().key_or_unknown::<T>()?;
         need.accesses()
             .push(AccessKey::Resource(key), AccessMode::Write);
         need.single_task();
@@ -372,10 +367,10 @@ impl<'w, T: Resource> SystemNeed for ResourceWrite<'w, T> {
     }
 
     fn fetch<'a, 'c: 'a, 'b: 'c>(
-        _state: &'a Self::State,
+        state: &'a Self::State,
         ctx: &'a RunCtx<'c, 'b>,
     ) -> Result<Self::Item<'a, 'b>, EcsError> {
-        ctx.share.resource_write::<T>(ctx.version)
+        ctx.share.resource_write_at::<T>(*state, ctx.version)
     }
 }
 

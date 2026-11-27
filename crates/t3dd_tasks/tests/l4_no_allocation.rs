@@ -10,6 +10,7 @@
 //! `l2_no_allocation` and `l3_no_allocation`.
 
 mod l4_common;
+mod poll;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU64, Ordering};
