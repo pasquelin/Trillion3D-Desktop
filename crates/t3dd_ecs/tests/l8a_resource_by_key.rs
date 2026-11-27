@@ -7,9 +7,7 @@
 mod machine;
 
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
-use t3dd_ecs::{
-    EcsError, Resource, ResourceKey, ResourceSet, StorageShare, TypeRegistry, World, WorldSeed,
-};
+use t3dd_ecs::{EcsError, Resource, ResourceKey, ResourceSet, TypeRegistry, World, WorldSeed};
 use t3dd_reflect::Reflect;
 
 /// The result of a test that may fail on an error.
@@ -95,11 +93,6 @@ fn world_and_keys() -> Result<(World, Keys), Box<dyn std::error::Error>> {
     Ok((world, keys))
 }
 
-/// A share of the storage of `world`, taken out of a step.
-fn share_of(world: &World) -> Result<StorageShare, EcsError> {
-    Ok(world.storage_binding()?.share())
-}
-
 /// One step of base `base` whose node `base + 1` runs `write`: whether the step wrote, by its
 /// write summary.
 fn step_writing(
@@ -119,7 +112,8 @@ fn resource_by_key_matches_by_type() -> Outcome {
     // The same values, by the world and by a share.
     assert_eq!(world.resource_at::<Score>(keys.score)?.points, POINTS);
     assert_eq!(world.resource::<Score>()?.points, POINTS);
-    let share = share_of(&world)?;
+    // A share of the storage, taken out of a step.
+    let share = world.storage_binding()?.share();
     assert_eq!(share.resource_read_at::<Score>(keys.score)?.points, POINTS);
     assert_eq!(share.resource_read::<Score>()?.points, POINTS);
     // The same refusal for a resource the world does not hold now.
@@ -163,15 +157,13 @@ fn resource_by_key_matches_by_type() -> Outcome {
         Some(EcsError::WrongType)
     );
     // A read through the share during a write answers `Busy`, by its type or by its key.
-    {
-        let written = world.resource_mut_at::<Score>(keys.score)?;
-        assert_eq!(share.resource_read::<Score>().err(), Some(EcsError::Busy));
-        assert_eq!(
-            share.resource_read_at::<Score>(keys.score).err(),
-            Some(EcsError::Busy)
-        );
-        drop(written);
-    }
+    let written = world.resource_mut_at::<Score>(keys.score)?;
+    assert_eq!(share.resource_read::<Score>().err(), Some(EcsError::Busy));
+    assert_eq!(
+        share.resource_read_at::<Score>(keys.score).err(),
+        Some(EcsError::Busy)
+    );
+    drop(written);
     // A read by its key allocates nothing, by the world or by the share.
     let mut read = Ok(0);
     let allocations = allocation_counter::measure(|| {

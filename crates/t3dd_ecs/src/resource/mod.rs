@@ -406,7 +406,10 @@ impl WorldCells {
     /// while it is written, `WrongType` for the key of another type, `NoComponent` when the
     /// world has none now. The type is checked by the cast of the value; the declaration of
     /// the key is read on a refusal only.
-    fn read_resource<T: Resource>(&self, key: ResourceKey) -> Result<AtomicRef<'_, T>, EcsError> {
+    fn read_resource<T: Resource>(
+        &self,
+        key: ResourceKey,
+    ) -> Result<ResourceRead<'_, T>, EcsError> {
         let value = self
             .resources
             .slot(key)?
@@ -414,6 +417,7 @@ impl WorldCells {
             .try_borrow()
             .map_err(|_| EcsError::Busy)?;
         AtomicRef::filter_map(value, |value| value.as_deref()?.downcast_ref::<T>())
+            .map(|value| ResourceRead { value })
             .ok_or_else(|| self.types.resources().missing::<T>(key))
     }
 
@@ -490,9 +494,7 @@ impl StorageShare {
         &self,
         key: ResourceKey,
     ) -> Result<ResourceRead<'_, T>, EcsError> {
-        Ok(ResourceRead {
-            value: self.cells.read_resource::<T>(key)?,
-        })
+        self.cells.read_resource::<T>(key)
     }
 
     /// The resource `T`, to write at `version` (the version of the node of the task):
@@ -576,9 +578,7 @@ impl World {
         &self,
         key: ResourceKey,
     ) -> Result<ResourceRead<'_, T>, EcsError> {
-        Ok(ResourceRead {
-            value: self.cells.read_resource::<T>(key)?,
-        })
+        self.cells.read_resource::<T>(key)
     }
 
     /// The resource `T`, to write at the current version (an exclusive node, a command): its
