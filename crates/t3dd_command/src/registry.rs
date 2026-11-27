@@ -229,7 +229,9 @@ pub struct Registry {
     /// The ends of global jobs applied in several slices, going on at the next pass of node
     /// S2, and the ends that found the global queue full, served first at that pass: a place
     /// per job of the table, so that one is never lost to a full global queue, nor waits for
-    /// a lot nobody asks for.
+    /// a lot nobody asks for. Served before the global queue, an end may thus be applied
+    /// before calls older than it: the order between the end of a job and a call is not
+    /// promised, only the order of the calls among themselves.
     pub(crate) poses: BoundedQueue<Box<Envelope>>,
     /// Node S2 left something that waits for room in the outbound queue (a start held, an
     /// envelope in its waiting table): written at the end of each of its passes, read by the
