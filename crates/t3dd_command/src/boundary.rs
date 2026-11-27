@@ -2142,8 +2142,7 @@ impl<'w> ServicePass<'w> {
             if self.retry_due {
                 // Due again from the first: those not reached go behind, in their order.
                 self.rotate_later(todo - done - 1);
-                self.left[LEFT_LATER].left = None;
-                return false;
+                break;
             }
         }
         // The retry is over: nothing it was to reach is left at the head.
