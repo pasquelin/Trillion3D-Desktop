@@ -389,13 +389,23 @@ mod tests {
         Ok(())
     }
 
+    /// The runs of `pace`.
+    static PACES: AtomicU64 = AtomicU64::new(0);
+
+    #[crate::system(module = "bench", always)]
+    fn pace() {
+        PACES.fetch_add(1, Ordering::Relaxed);
+    }
+
     /// The mode the bench is in, set while a mode received through the rules waits, replaces
-    /// that mode, as on the world: nothing waits any more (amendment 25 point 34 (c)).
+    /// that mode, as on the world: nothing waits any more, and the system the bench keeps,
+    /// built again, still runs (amendment 25 point 34 (c)).
     #[test]
     fn the_current_mode_set_replaces_the_one_that_waits() -> Result<(), EcsError> {
         let rules = EcsRules::with_rules(facts());
         let mut world = TestWorld::new(&[], &[], &rules)?;
-        let bound = world.storage_binding()?.share();
+        // A system kept: its node holds its share of the world, a graph bound.
+        world.run(&PACE)?;
         world.apply_rules(&EcsRules {
             authority_check: AuthorityCheck::Remote,
             ..rules
@@ -404,10 +414,13 @@ mod tests {
             world.authority_check_waiting(),
             Some(AuthorityCheck::Remote)
         );
-        drop(bound);
+        let before = PACES.load(Ordering::Relaxed);
         world.set_authority_check(AuthorityCheck::Off)?;
         assert_eq!(world.authority_check_waiting(), None);
         assert_eq!(world.authority_check(), AuthorityCheck::Off);
+        world.run(&PACE)?;
+        assert_eq!(PACES.load(Ordering::Relaxed), before + 1);
+        assert_eq!(world.left_out().count(), 0);
         Ok(())
     }
 }

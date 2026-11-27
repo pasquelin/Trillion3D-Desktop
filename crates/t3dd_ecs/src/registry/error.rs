@@ -507,8 +507,7 @@ pub enum EcsError {
         /// The stable name of the type.
         ty: &'static str,
     },
-    /// `ecs.rules_out_of_range`: a value of the rules, or a window a reader of the log asks
-    /// for, out of the range of its setting.
+    /// `ecs.rules_out_of_range`: a value of the rules out of the range of its setting.
     RulesOutOfRange {
         /// The name of the setting.
         setting: &'static str,
@@ -517,6 +516,18 @@ pub enum EcsError {
         /// The least value it takes.
         min: BoundValue,
         /// The greatest value it takes.
+        max: BoundValue,
+    },
+    /// `ecs.rules_out_of_range`: a window a reader of the structure log asks for, out of the
+    /// range of a request (0 withdraws it, the bound of the setting at most).
+    WindowOutOfRange {
+        /// The name of the setting whose bound a request may not pass.
+        setting: &'static str,
+        /// The window asked, in steps.
+        value: BoundValue,
+        /// The least request.
+        min: BoundValue,
+        /// The greatest request: the bound of the setting.
         max: BoundValue,
     },
     /// `ecs.binding_open`: the mode of authority set at once while a graph is bound to the
@@ -598,7 +609,9 @@ impl HasErrorCode for EcsError {
                 codes::DERIVED_WRITE_REFUSED
             }
             Self::UiTypePredicted { .. } => codes::UI_TYPE_PREDICTED,
-            Self::RulesOutOfRange { .. } => codes::RULES_OUT_OF_RANGE,
+            Self::RulesOutOfRange { .. } | Self::WindowOutOfRange { .. } => {
+                codes::RULES_OUT_OF_RANGE
+            }
             Self::AuthorityWhileBound => codes::BINDING_OPEN,
         }
     }
@@ -761,7 +774,16 @@ impl fmt::Display for EcsError {
                 max,
             } => write!(
                 f,
-                "the value {value} given for `{setting}` is out of the range admitted for it here, from {min} to {max} (the range of the setting, or of a request of a reader of the log): refused, the world left as it was"
+                "the setting `{setting}` takes a value from {min} to {max}, not {value}: refused, the world left as it was"
+            ),
+            Self::WindowOutOfRange {
+                setting,
+                value,
+                min,
+                max,
+            } => write!(
+                f,
+                "a reader of the structure log asks for a window of {value} steps: a request takes from {min} to {max}, the bound of `{setting}`; refused, its request before kept"
             ),
             Self::AuthorityWhileBound => f.write_str(
                 "the mode of authority does not change while a graph is bound to the world: release the graph, set the mode, then prepare the world for a graph built again",
@@ -915,6 +937,19 @@ mod tests {
         }
         // The mode set at once while a graph is bound, under the code of a binding open.
         assert_eq!(EcsError::AuthorityWhileBound.code(), codes::BINDING_OPEN);
+        // A window a reader asks past the bound: under the code of the rules, and said as the
+        // range of a request, not of the setting.
+        let window = EcsError::WindowOutOfRange {
+            setting: "ecs.log.retained_ticks",
+            value: BoundValue(65_537.0),
+            min: BoundValue(0.0),
+            max: BoundValue(65_536.0),
+        };
+        assert_eq!(window.code(), codes::RULES_OUT_OF_RANGE);
+        let said = window.to_string();
+        for part in ["ecs.log.retained_ticks", "65537", "request", "65536"] {
+            assert!(said.contains(part), "{said}");
+        }
         // A refusal of the rules names the setting, the value received and the range.
         let said = EcsError::RulesOutOfRange {
             setting: "ecs.chunk.min_rows",

@@ -704,7 +704,7 @@ mod tests {
         let past = MOST_STEPS.saturating_add(1);
         assert_eq!(
             log.require_window(reader, past, FEWEST_STEPS, u64::MAX),
-            Err(EcsError::RulesOutOfRange {
+            Err(EcsError::WindowOutOfRange {
                 setting: "ecs.log.retained_ticks",
                 value: BoundValue(f64::from(past)),
                 // The range admitted: 0 withdraws a request, 1 is taken.

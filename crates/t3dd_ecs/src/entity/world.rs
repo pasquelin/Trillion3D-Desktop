@@ -1793,7 +1793,8 @@ pub(crate) fn step_archetype(
 
 /// The group of a row of the archetype `to`: the value of its group key, from the value
 /// staged when `staged` is that key, else from the row `row` of `from`; zero without a group
-/// key.
+/// key. `held`, the type the caller gives and its declaration, read once: its function of the
+/// group is taken from it when it is the group key.
 fn group_for(
     cells: &WorldCells,
     change: &mut Change<'_>,
@@ -1801,11 +1802,15 @@ fn group_for(
     to: ArchetypeId,
     from: Option<Location>,
     staged: Option<ComponentKey>,
+    held: Option<(ComponentKey, &ComponentDecl)>,
 ) -> Result<u128, EcsError> {
     let Some(group_key) = graph.get(to)?.group_key() else {
         return Ok(0);
     };
-    let group_of = group_of_key(cells, group_key)?;
+    let group_of = match held {
+        Some((key, decl)) if key == group_key => group_of_decl(decl)?,
+        _ => group_of_key(cells, group_key)?,
+    };
     match (staged, from) {
         (Some(key), _) if key == group_key => change.staged_group(key, group_of),
         (_, Some(location)) => {
@@ -1892,7 +1897,7 @@ fn place_dense(
         if decl.group_key {
             // A new value of the group key moves the row to the group of that value: a change
             // of structure, never a write in place.
-            let group_of = group_of_key(cells, key)?;
+            let group_of = group_of_decl(decl)?;
             let group = change.staged_group(key, group_of)?;
             let current = change.group_of_row(key, location.archetype, location.row, group_of)?;
             if group != current {
@@ -1909,7 +1914,15 @@ fn place_dense(
         return Ok(false);
     }
     let to = step_archetype(cells, rules, change, graph, location.archetype, key, true)?;
-    let group = group_for(cells, change, graph, to, Some(location), staged)?;
+    let group = group_for(
+        cells,
+        change,
+        graph,
+        to,
+        Some(location),
+        staged,
+        Some((key, decl)),
+    )?;
     let target = Target { to, group, staged };
     move_entity(cells, change, graph, entity, location, target)?;
     Ok(true)
@@ -1918,14 +1931,14 @@ fn place_dense(
 /// What reads the group value of a value of a group key behind `Any`.
 type GroupOf = fn(&dyn Any) -> Option<u128>;
 
-/// The function that reads the group value of the group key `key`.
+/// The function that reads the group value of the group key `key`, its declaration read.
 fn group_of_key(cells: &WorldCells, key: ComponentKey) -> Result<GroupOf, EcsError> {
-    cells
-        .types
-        .decl(key)?
-        .ops()
-        .group_of
-        .ok_or(EcsError::WrongType)
+    group_of_decl(cells.types.decl(key)?)
+}
+
+/// The function that reads the group value of the group key `decl` declares.
+fn group_of_decl(decl: &ComponentDecl) -> Result<GroupOf, EcsError> {
+    decl.ops().group_of.ok_or(EcsError::WrongType)
 }
 
 /// Where a row goes: its archetype, its group, and the type whose value is staged.
@@ -1959,7 +1972,7 @@ fn remove_dense(
         key,
         false,
     )?;
-    let group = group_for(cells, change, &graph, to, Some(location), None)?;
+    let group = group_for(cells, change, &graph, to, Some(location), None, None)?;
     let target = Target {
         to,
         group,

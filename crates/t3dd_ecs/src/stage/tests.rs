@@ -801,7 +801,7 @@ fn the_world_bounds_the_room_of_its_log() -> Result<(), EcsError> {
     let kept = log_held(&world)?;
     assert!(matches!(
         world.require_log_window(LogReaderId("unit.widest"), widest.saturating_add(1)),
-        Err(EcsError::RulesOutOfRange {
+        Err(EcsError::WindowOutOfRange {
             setting: "ecs.log.retained_ticks",
             ..
         })

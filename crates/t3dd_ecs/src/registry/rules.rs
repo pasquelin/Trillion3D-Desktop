@@ -317,11 +317,16 @@ impl EcsRules {
     }
 }
 
+/// The name of `setting`, as its declaration names it.
+fn name_of(setting: SettingRef) -> &'static str {
+    setting.decl().map_or(setting.set.domain, |decl| decl.name)
+}
+
 /// The refusal of `value` of `setting`, out of the range from `min` to `max`: the setting, as
 /// its declaration names it, the value and the range, formed on the refusal only.
 fn refusal(setting: SettingRef, value: f64, min: f64, max: f64) -> EcsError {
     EcsError::RulesOutOfRange {
-        setting: setting.decl().map_or(setting.set.domain, |decl| decl.name),
+        setting: name_of(setting),
         value: BoundValue(value),
         min: BoundValue(min),
         max: BoundValue(max),
@@ -348,11 +353,19 @@ fn out_of_range(setting: SettingRef, value: u64, range: &RangeInclusive<u64>) ->
     )
 }
 
-/// Refuses `value` of `setting` past `most`, its upper bound alone judged: the refusal says the
-/// range admitted, from the least value of the type (a reader of the structure log, whose 0
-/// withdraws its request).
+/// Refuses a window `value` a reader of the structure log asks for past `most`, the bound of
+/// `setting`: the refusal says the range of a request, from the least value of the type (0
+/// withdraws a request), formed on the refusal only.
 pub(crate) fn at_most(setting: SettingRef, value: u32, most: u32) -> Result<(), EcsError> {
-    narrow(setting, value, &(u32::MIN..=most))
+    if value <= most {
+        return Ok(());
+    }
+    Err(EcsError::WindowOutOfRange {
+        setting: name_of(setting),
+        value: BoundValue(f64::from(value)),
+        min: BoundValue(f64::from(u32::MIN)),
+        max: BoundValue(f64::from(most)),
+    })
 }
 
 /// `whole`, for a setting of 32 bits.
