@@ -129,7 +129,10 @@ fn registry_of(
     facts: FactSet,
 ) -> SettingsRegistry {
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, profile);
-    builder.declare_keys("light_kinds", &light_kinds());
+    builder.declare_keys(
+        "light_kinds",
+        &light_kinds().map(t3dd_settings::DeclaredKey::from),
+    );
     if let Err(error) = builder.add_set(ModuleName(module), set) {
         panic!("the derived set is taken: {error}");
     }
@@ -144,7 +147,10 @@ fn registry_of(
 /// `values`, each by the name written.
 fn registry_with_file(values: &[(&str, SettingValue)]) -> SettingsRegistry {
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.declare_keys("light_kinds", &light_kinds());
+    builder.declare_keys(
+        "light_kinds",
+        &light_kinds().map(t3dd_settings::DeclaredKey::from),
+    );
     if let Err(error) = builder.add_set(ModuleName("shadow"), ShadowSettings::DECL) {
         panic!("the derived set is taken: {error}");
     }
@@ -604,7 +610,10 @@ fn set_of_one_setting_per_key_derives() {
         Err(error) => panic!("{text} is a key: {error:?}"),
     });
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.declare_keys("journal_channels", &channels);
+    builder.declare_keys(
+        "journal_channels",
+        &channels.map(t3dd_settings::DeclaredKey::from),
+    );
     if let Err(error) = builder.add_set(ModuleName("journal"), JournalSettings::DECL) {
         panic!("the derived set is taken: {error}");
     }

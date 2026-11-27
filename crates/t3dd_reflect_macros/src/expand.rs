@@ -32,7 +32,7 @@ use crate::attrs::{
     TypeAttrs, VariantAttrs,
 };
 
-/// The version of a type that does not say its own: its first.
+/// Fixed (format): the version of a type that does not say its own: its first.
 const FIRST_VERSION: u32 = 1;
 
 /// The path of the reflection, as the expansion names it: `::t3dd_reflect`, or the path the

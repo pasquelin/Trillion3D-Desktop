@@ -8,6 +8,7 @@ mod exchange;
 #[cfg(feature = "author-files")]
 mod files;
 mod host;
+mod keyed;
 mod later;
 mod order;
 mod player;

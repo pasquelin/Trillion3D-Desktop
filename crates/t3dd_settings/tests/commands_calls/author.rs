@@ -753,3 +753,276 @@ fn the_session_given_up_after_a_save_to_the_project_says_its_refusals() -> Outco
     assert!(low < high, "{low} {high}");
     Ok(())
 }
+
+#[test]
+fn a_project_value_the_session_masks_is_written() -> Outcome {
+    // The session holds the low bound; the project is given one over the default high bound,
+    // which the session masks: checked as its dry run checks it, the value posed in the
+    // project, it is no wrong combination, and the file is written (`docs/design/reglages.md`,
+    // amendment 19, point 56 (b)).
+    let mut host = Host::new(Start::default());
+    let set = host.run("setting.set", r#"{"name":"duo.low","value":"2"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let written = host.run("setting.project.set", r#"{"name":"duo.low","value":"9"}"#);
+    assert_eq!(written.status, Status::Done, "{written:?}");
+    let text = host
+        .file(&project_path(PROJECT_FILE))
+        .ok_or("the file of the project")?;
+    assert!(text.contains("\"duo.low\" = 9"), "{text}");
+    assert_eq!(value(&mut host, "duo.low")?, "2");
+    Ok(())
+}
+
+#[test]
+fn a_project_value_that_breaks_its_set_is_refused_before_the_file() -> Outcome {
+    // Nothing masks a high bound of 0 given to the project, under the low bound: refused by
+    // the check of its set before any file is written.
+    let mut host = Host::new(Start::default());
+    let refused = host.run("setting.project.set", r#"{"name":"duo.high","value":"0"}"#);
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_COMBINATION),
+        "{refused:?}"
+    );
+    assert_eq!(host.file(&project_path(PROJECT_FILE)), None);
+    Ok(())
+}
+
+/// A project that orders two platforms: `here`, which applies on every machine, and `there`,
+/// whose condition no machine of the tests meets.
+const TWO_PLATFORMS: &str =
+    "format = \"t3dd.settings.v1\"\n\n[platforms]\norder = [\"here\", \"there\"]\n";
+
+/// The platform the program runs on: no condition.
+const HERE: &str = "format = \"t3dd.settings.v1\"\n";
+
+/// A platform the program does not run on.
+const THERE: &str = "format = \"t3dd.settings.v1\"\n\n[match]\nos = \"nowhere\"\n";
+
+/// The file of the platform `here`.
+const HERE_FILE: &str = "settings/platforms/here.toml";
+
+/// The file of the platform `there`.
+const THERE_FILE: &str = "settings/platforms/there.toml";
+
+/// A host whose project orders the two platforms.
+fn two_platforms() -> Host {
+    Host::new(Start {
+        project: Some(TWO_PLATFORMS),
+        files: &[(HERE_FILE, HERE), (THERE_FILE, THERE)],
+        ..Start::default()
+    })
+}
+
+#[test]
+fn a_platform_value_the_session_masks_is_written() -> Outcome {
+    // The platform the program runs on is given a low bound over the default high bound,
+    // which the session masks: checked as its dry run checks it, posed at the place of that
+    // platform, it is no wrong combination, and its file is written (`docs/design/reglages.md`,
+    // amendment 19, points 56 (b) and 57 (c)).
+    let mut host = two_platforms();
+    let set = host.run("setting.set", r#"{"name":"duo.low","value":"2"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let written = host.run(
+        "setting.platform.set",
+        r#"{"platform":"here","name":"duo.low","value":"9"}"#,
+    );
+    assert_eq!(written.status, Status::Done, "{written:?}");
+    let text = host
+        .file(&project_path(HERE_FILE))
+        .ok_or("the file of the platform")?;
+    assert!(text.contains("\"duo.low\" = 9"), "{text}");
+    assert_eq!(value(&mut host, "duo.low")?, "2");
+    Ok(())
+}
+
+#[test]
+fn a_platform_value_that_breaks_its_set_is_refused_before_the_file() -> Outcome {
+    // Nothing masks a high bound of 0 given to the platform the program runs on: refused by
+    // the check of its set, and its file is left as it was.
+    let mut host = two_platforms();
+    let refused = host.run(
+        "setting.platform.set",
+        r#"{"platform":"here","name":"duo.high","value":"0"}"#,
+    );
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_COMBINATION),
+        "{refused:?}"
+    );
+    assert_eq!(host.file(&project_path(HERE_FILE)).as_deref(), Some(HERE));
+    Ok(())
+}
+
+#[test]
+fn a_value_for_another_platform_is_judged_alone() -> Outcome {
+    // A high bound of 0 for a platform the program does not run on would break the pair here;
+    // there it takes no part in the structure resolved: the value is checked alone, its kind
+    // and its bounds, and the set is judged where the file is read (`docs/design/reglages.md`,
+    // amendment 19, point 57 (c)).
+    let mut host = two_platforms();
+    let written = host.run(
+        "setting.platform.set",
+        r#"{"platform":"there","name":"duo.high","value":"0"}"#,
+    );
+    assert_eq!(written.status, Status::Done, "{written:?}");
+    let text = host
+        .file(&project_path(THERE_FILE))
+        .ok_or("the file of the platform")?;
+    assert!(text.contains("\"duo.high\" = 0"), "{text}");
+    // Its bounds still hold.
+    let refused = host.run(
+        "setting.platform.set",
+        r#"{"platform":"there","name":"duo.high","value":"99"}"#,
+    );
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::OUT_OF_RANGE),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+/// A project that gives the base of the step its own value, under the top.
+const RISEN: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"rise.base\" = 4\n";
+
+#[test]
+fn a_project_auto_whose_rule_breaks_its_set_is_refused_before_the_file() -> Outcome {
+    // The project holds a base of 4 and the session a step of 6: `auto` for the base of the
+    // project would give it 12, over the top of 10. Judged by the value its rule gives, it is
+    // refused before the file is written (`docs/design/reglages.md`, amendment 19, point 58
+    // (a)).
+    let mut host = Host::new(Start {
+        project: Some(RISEN),
+        ..Start::default()
+    });
+    let set = host.run("setting.set", r#"{"name":"rise.step","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let refused = host.run(
+        "setting.project.set",
+        r#"{"name":"rise.base","value":"auto"}"#,
+    );
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_COMBINATION),
+        "{refused:?}"
+    );
+    assert_eq!(
+        host.file(&project_path(PROJECT_FILE)).as_deref(),
+        Some(RISEN)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_project_value_wrong_in_a_world_is_refused_before_the_file() -> Outcome {
+    // The main world holds a high bound of 3 of its own; a low bound of 5 for the project is
+    // right in common (under 8) but not in that world. Judged in the common context and in
+    // each world that holds a copy of the pair, it is refused before the file is written
+    // (`docs/design/reglages.md`, amendment 19, point 58 (b)).
+    let mut host = Host::new(Start::default());
+    host.main_world_born();
+    let set = host.run("setting.set", r#"{"name":"ridge.high@0","value":"3"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let refused = host.run("setting.project.set", r#"{"name":"ridge.low","value":"5"}"#);
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_COMBINATION),
+        "{refused:?}"
+    );
+    assert_eq!(host.file(&project_path(PROJECT_FILE)), None);
+    Ok(())
+}
+
+#[test]
+fn a_project_value_common_to_every_world_is_judged_in_each_world() -> Outcome {
+    // The main world holds a high bound of 12 of its own. A cap of 10 for the project, a field
+    // common to every world, is right in common (over the high bound of 8) but not in that
+    // world: judged there with its own high bound, it is refused before the file is written,
+    // the cap named. A cap of 12 is right in both, and written (`docs/design/reglages.md`,
+    // amendment 19, points 57 (a) and 58 (b)).
+    let mut host = Host::new(Start::default());
+    host.main_world_born();
+    let set = host.run("setting.set", r#"{"name":"ridge.high@0","value":"12"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let refused = host.run(
+        "setting.project.set",
+        r#"{"name":"ridge.cap","value":"10"}"#,
+    );
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_COMBINATION),
+        "{refused:?}"
+    );
+    let said = format!("{refused:?}");
+    assert!(said.contains("ridge.cap"), "{refused:?}");
+    assert!(
+        said.contains("the high bound must stay at most the cap"),
+        "{refused:?}"
+    );
+    assert_eq!(host.file(&project_path(PROJECT_FILE)), None);
+    let written = host.run(
+        "setting.project.set",
+        r#"{"name":"ridge.cap","value":"12"}"#,
+    );
+    assert_eq!(written.status, Status::Done, "{written:?}");
+    let text = host
+        .file(&project_path(PROJECT_FILE))
+        .ok_or("the file of the project")?;
+    assert!(text.contains("\"ridge.cap\" = 12"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn a_save_to_a_platform_of_a_wrong_name_says_the_name() -> Outcome {
+    // A platform name that is no name, for a value of the session that a platform file takes:
+    // the wrong name is said, by its text, once the setting is admitted for such a file
+    // (`docs/design/reglages.md`, amendment 19, point 58 (e)).
+    let mut host = two_platforms();
+    let set = host.run("setting.set", r#"{"name":"duo.low","value":"2"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let refused = host.run(
+        "setting.save",
+        r#"{"names":["duo.low"],"to":"platform","platform":"Bad Name"}"#,
+    );
+    assert_eq!(
+        refused.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
+        "{refused:?}"
+    );
+    assert!(format!("{refused:?}").contains("Bad Name"), "{refused:?}");
+    Ok(())
+}
+
+#[test]
+fn a_save_to_a_platform_says_an_unknown_setting_before_the_platform() -> Outcome {
+    // A setting no module declares, and no platform named: the settings named are said before
+    // the platform name (`docs/design/reglages.md`, amendment 19, point 58 (e)).
+    let mut host = two_platforms();
+    let refused = host.run(
+        "setting.save",
+        r#"{"names":["calls.unknown"],"to":"platform"}"#,
+    );
+    assert_eq!(refused.error_code(), Some(codes::UNKNOWN), "{refused:?}");
+    Ok(())
+}
+
+#[test]
+fn a_save_to_a_platform_says_a_source_refused_before_the_platform() -> Outcome {
+    // A setting of the session that no platform file takes, and no platform named: what the
+    // settings named admit, their source, is said before the platform name; only the judgment
+    // of the values comes after it (`docs/design/reglages.md`, amendment 19, point 58 (e)).
+    let mut host = two_platforms();
+    let set = host.run("setting.set", r#"{"name":"calls.title","value":"saved"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let refused = host.run(
+        "setting.save",
+        r#"{"names":["calls.title"],"to":"platform"}"#,
+    );
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::SOURCE_NOT_ALLOWED),
+        "{refused:?}"
+    );
+    Ok(())
+}

@@ -20,7 +20,7 @@ use crate::query::fetch::{
 };
 use crate::query::filter::key_of;
 use crate::query::write::{ChunkWrite, RowRef, TrackedMut};
-use crate::registry::decl::{Component, Storage};
+use crate::registry::decl::{Component, Storage, refuse_write_in_place};
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 
@@ -175,13 +175,17 @@ fn keyed_row<T: Reflected>(keyed: &dyn KeyedColumn, entity: EntityHandle) -> Res
         .ok_or(EcsError::NoComponent)
 }
 
+/// Fixed (structure): the types one component of a query names, its own, whatever the access
+/// (read, write, or optional read).
+const ONE_TYPE: usize = 1;
+
 impl<T: Component> RowAccess for &T {
     type Run<'r> = &'r [T];
     type Item<'r> = &'r T;
     type ReadItem<'q> = RowRef<'q, T>;
     type Chunks<'s> = SharedChunk<'s, T>;
     type RowChunks<'s> = ReadChunk<'s, T>;
-    const TYPES: usize = 1;
+    const TYPES: usize = ONE_TYPE;
 
     fn declare(types: &FrozenTypes, out: &mut Vec<DataKey>) -> Result<(), EcsError> {
         declare_one::<T>(types, out, false, false)
@@ -265,9 +269,13 @@ impl<T: Component> RowAccess for &mut T {
     type ReadItem<'q> = RowRef<'q, T>;
     type Chunks<'s> = ExclusiveChunk<'s, T>;
     type RowChunks<'s> = ExclusiveChunk<'s, T>;
-    const TYPES: usize = 1;
+    const TYPES: usize = ONE_TYPE;
 
     fn declare(types: &FrozenTypes, out: &mut Vec<DataKey>) -> Result<(), EcsError> {
+        // A type that changes only through an application is never written in place: refused
+        // when the code compiles, for a query, `get_mut` and `TrackedMut` alike, at no cost
+        // when it runs (docs/design/ecs.md amendment 27 point 22 (c)).
+        const { refuse_write_in_place(T::DECL) }
         declare_one::<T>(types, out, true, false)
     }
 
@@ -358,7 +366,7 @@ impl<T: Component> RowAccess for Option<&T> {
     type ReadItem<'q> = Option<RowRef<'q, T>>;
     type Chunks<'s> = OptionalChunk<'s, T>;
     type RowChunks<'s> = OptionalChunk<'s, T>;
-    const TYPES: usize = 1;
+    const TYPES: usize = ONE_TYPE;
 
     fn declare(types: &FrozenTypes, out: &mut Vec<DataKey>) -> Result<(), EcsError> {
         declare_one::<T>(types, out, false, true)

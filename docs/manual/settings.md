@@ -61,6 +61,17 @@ check in one of them leaves for all, and the refusal names that world.
 Each setting says which sources it accepts. In a shipped game, only the settings declared for
 the player can be changed, and only through the user and session sources.
 
+Some settings exist once per key of a set known at the start: one value per family of
+systems, for instance, each named with its key (`<domain>.<key>.<setting>` or
+`<domain>.<setting>.<key>`). Each key takes the default of the declaration, unless the module
+that brings the key gives it a default of its own. That default is checked at the start like
+any value (its type, its choices, its bounds): a module that gives one outside them stops the
+start, with the key and the module named. `setting.describe` says the
+default of a key, the module that gave it in `default_module`, and in `default_origin` the
+constant of that module that holds it, whose documentation says why; `setting.source.list` says
+`module <name>` for the origin of that default. Clearing a key brings it back to its own
+default.
+
 ## Profiles and platforms
 
 A **profile** is a named set of values, chosen by a **selector**: a quality level, for
@@ -113,7 +124,8 @@ restored.
   `name=null` takes it away. The levels of the cores, `cpu.levels`, are written as an array of
   objects, each with `name`, `available`, `max`, `l1d_bytes`, `l2_bytes` and `cores_per_l2`:
   `--fact 'cpu.levels=[{"name": "big", "available": 4, "max": 4, "l1d_bytes": 65536,
-  "l2_bytes": 4194304, "cores_per_l2": 4}]'`.
+  "l2_bytes": 4194304, "cores_per_l2": 4}]'`. `setting.fact.list` gives each fact in the form
+  `--fact` reads: given back to `--fact`, it gives the same fact.
 
 ## User profiles
 
@@ -160,7 +172,7 @@ t3dd call setting.get --args '{"names": ["setting.list_page_size"]}'
 | change the project | `setting.project.set`, `setting.project.clear`; `setting.save` moves values of the session to a file |
 | describe a device | `setting.platform.list`, `setting.platform.create`, `setting.platform.set` (a value, or a limit of the device), `setting.platform.clear`, `setting.platform.remove`, `setting.platform.match.set` and `setting.platform.match.clear` (its conditions), `setting.platform.order.set` |
 | edit the levels | `setting.selector.list`, `setting.profile.list`, `setting.profile.describe`, `setting.profile.diff`, `setting.profile.check`, `setting.profile.create`, `setting.profile.set`, `setting.profile.clear`, `setting.profile.remove` |
-| check another machine | `setting.fact.list`, `setting.machine.check` (what each synthetic machine would run), `setting.get` with `facts` (what another device would run: the facts you give in place of this machine's, nothing changed), `setting.fact.simulate` and `setting.fact.clear` (development only) |
+| check another machine | `setting.fact.list` (each fact in the form `--fact` reads back), `setting.machine.check` (what each synthetic machine would run), `setting.get` with `facts` (what another device would run: the facts you give in place of this machine's, nothing changed), `setting.fact.simulate` and `setting.fact.clear` (development only) |
 | look after the files | `setting.file.list`, `setting.file.check`, `setting.file.reload`, `setting.file.migrate`, `setting.file.merge`, `setting.schema.generate`, `setting.get_schema` |
 | compare and move values | `setting.export`, `setting.import`, `setting.diff` |
 | check the declarations | `setting.coverage.check`; `setting.get_fingerprint` for the values that change what a world simulates |
@@ -192,14 +204,29 @@ comes when the work is done.
 **The files of the author keep their form.** A command that writes `settings/project.toml`, a
 platform file or a file of profiles edits only the lines it changes, keeps the comments and the
 order of the file, and keeps the former version (`backup.restore` gives it back). Its value is
-checked by the registry before anything is written. If the file was changed by hand and not read
-again, both changes are taken in, and the answer warns `setting.file_changed_on_disk`. If the
-registry refuses the value once the file is written (its state changed meanwhile), the answer
-is `setting.written_not_applied`: the line stays in the file, read as refused. Two commands on
-the files of the author never run at the same time: the second waits for the first.
+checked by the registry before anything is written, as a dry run checks it: in its place among
+the sources, with the other values in effect, so that a value the session masks is not refused,
+`auto` by the value its rule gives, a common value checked again in each world, output or user
+profile that keeps its own copy of the settings, and each set once however many of its
+settings the command writes. A value for a platform file that does not apply on this machine
+takes no part in the values in effect here: only its kind and its bounds are checked, and its
+combination is judged on the machines where that file applies. If the file was changed by hand
+and not read again, both changes are taken in, and the answer warns
+`setting.file_changed_on_disk`. If the registry refuses the value once the file is written (its
+state changed meanwhile), the answer is `setting.written_not_applied`: the line stays in the
+file, read as refused. Two commands on the files of the author never run at the same time: the
+second waits for the first.
 
 **A dry run** of any of them answers what the call would do and writes nothing, files
-included.
+included. A dry run of `setting.set` gives the verdict of the write: admitted or refused alike,
+with the same code. Its check of a combination uses the values the write would put in effect,
+values waiting for a reload included, and `auto` by the value its rule gives; a common value is
+checked in each world, output or user profile that keeps its own copy of the settings, as the
+write is. A value a stronger source masks is answered done and masked. A refusal differs only
+in its form: the write names the lines that left, the dry run the error of the check, since
+nothing left. Two things it does not play again, which only the write decides: another line
+that would leave in place of the one written, and a rule of a default that reads the setting
+written.
 
 A system of a game never sends these commands: something the game changes while it plays is a
 data of the world, not a setting.

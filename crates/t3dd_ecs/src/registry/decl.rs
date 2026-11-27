@@ -4,15 +4,17 @@
 use core::any::{Any, TypeId};
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_reflect::{Reflect, Reflected, TypeDesc};
+use t3dd_reflect::{Reflect, Reflected, TypeDesc, value_as};
 use t3dd_settings::SettingChoice;
 
 use crate::deferred::values::{ValueQueue, value_queue_cloned_for, value_queue_for};
 use crate::entity::keyed::{KeyedColumn, keyed_column_for};
 use crate::entity::pairs::{PairColumn, pair_column_for};
+use crate::query::SameBits;
 use crate::registry::detached::{DetachedColumn, detached_cloned_for, detached_moved_for};
+use crate::registry::error::EcsError;
 use crate::settings::DEFAULT_TRACKING;
-use crate::storage::{ColumnBox, column_for};
+use crate::storage::{ColumnBox, Switches, column_for};
 
 /// Where the rows of a type live.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -153,9 +155,9 @@ pub(crate) struct ComponentOps {
     pub(crate) type_id: fn() -> TypeId,
     /// The bytes of one value.
     pub(crate) size: usize,
-    /// A store of dense columns of the type, with a switch per row when asked, marked row by
-    /// row when asked.
-    pub(crate) column: fn(bool, bool, MemoryAccount) -> ColumnBox,
+    /// A store of dense columns of the type, with the switches asked, marked row by row when
+    /// asked.
+    pub(crate) column: fn(Switches, bool, MemoryAccount) -> ColumnBox,
     /// A store keyed by entity.
     pub(crate) keyed: fn(u32, MemoryAccount) -> Box<dyn KeyedColumn>,
     /// A store of pairs, for a type of link.
@@ -173,7 +175,21 @@ pub(crate) struct ComponentOps {
     pub(crate) order_of: Option<fn(&dyn Any) -> Option<u32>>,
     /// The type the key of order is read in, to check it is the type itself.
     pub(crate) order_type: Option<fn() -> TypeId>,
+    /// Whether a value given has the bits of the value held, for a type `replace_recorded`:
+    /// `None` when either is not a value of the type.
+    pub(crate) same_value: Option<SameValue>,
+    /// The value an entity receives of the companion of the type, made where it is given.
+    pub(crate) companion_value: Option<CompanionValue>,
 }
+
+/// Gives the starting value of the companion of a type (`Default`), moved, to a function that
+/// takes it into a store; what that function returns.
+pub(crate) type CompanionValue =
+    fn(&mut dyn FnMut(BundleValue<'_>) -> Result<u32, EcsError>) -> Result<u32, EcsError>;
+
+/// Whether the value given (moved or read through the reflection) has the bits of the value
+/// held, compared field by field (`SameBits`); `None` when either is not of the type.
+pub(crate) type SameValue = fn(&dyn Reflect, &BundleValue<'_>) -> Option<bool>;
 
 /// The declaration of a type of component (docs/design/ecs.md §3.4): its reflection, where
 /// its rows live, what is marked when they change, its switch, its role, and what the network
@@ -190,6 +206,10 @@ pub struct ComponentDecl {
     pub tracking: Tracking,
     /// Whether rows carry a switch: one bit per row, flipped without moving anything.
     pub toggle: bool,
+    /// Whether the switch of a row is off when the row is born, rather than on
+    /// (docs/design/ecs.md amendment 27 point 7): read once, when the column is made, never at
+    /// a birth. Only with `toggle`.
+    pub switched_off_at_birth: bool,
     /// The role of the type to its module.
     pub role: Role,
     /// Whether the type is sent over the network.
@@ -204,6 +224,14 @@ pub struct ComponentDecl {
     pub group_key: bool,
     /// The declaration of a type of link, stored as pairs; `None` for any other type.
     pub relation: Option<RelationDecl>,
+    /// Whether the value of the type changes only through an application (docs/design/ecs.md
+    /// amendment 27 point 11): a replacement of its value that changes its bits writes the
+    /// record `Replace`, so that an observer of the structure sees it; never written in place.
+    pub replace_recorded: bool,
+    /// The companion of the type (docs/design/ecs.md amendment 27 point 15): an entity that
+    /// receives the type without it receives it too, its starting value, in the same move of
+    /// archetype. Dense, never a link, never a group key, without a companion of its own.
+    pub companion: Option<&'static ComponentDecl>,
     ops: ComponentOps,
 }
 
@@ -237,12 +265,15 @@ impl ComponentDecl {
             storage: Storage::Dense,
             tracking: DEFAULT_TRACKING,
             toggle: false,
+            switched_off_at_birth: false,
             role: Role::Runtime,
             replicated: false,
             predicted: false,
             cosmetic: false,
             group_key: false,
             relation: None,
+            replace_recorded: false,
+            companion: None,
             ops,
         }
     }
@@ -266,6 +297,20 @@ impl ComponentDecl {
     pub const fn toggled(self) -> Self {
         Self {
             toggle: true,
+            ..self
+        }
+    }
+
+    /// The switch of a row off when the row is born (a switch that says a rare event: the
+    /// rows switched on are the few that met it). Only after `toggled`: refused when the
+    /// declaration is made, a constant.
+    pub const fn switched_off_at_birth(self) -> Self {
+        assert!(
+            self.toggle,
+            "a switch off at birth is a switch: declare the type `toggle` first"
+        );
+        Self {
+            switched_off_at_birth: true,
             ..self
         }
     }
@@ -301,6 +346,92 @@ impl ComponentDecl {
         ops.group_type = Some(TypeId::of::<T>);
         Self {
             group_key: true,
+            ops,
+            ..self
+        }
+    }
+
+    /// A value that changes only through an application, each replacement that changes its
+    /// bits recorded (`StructureKind::Replace`); `T` is the type itself, compared by its
+    /// `SameBits`. Another `T` compares nothing, and every replacement is then recorded.
+    ///
+    /// A write in place of such a type is refused when the code compiles (docs/design/ecs.md
+    /// amendment 27 point 22 (c)), by a query, `get_mut` or `TrackedMut`:
+    ///
+    /// ```compile_fail,E0080
+    /// #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
+    /// #[reflect(name = "demo.leash")]
+    /// #[component(replace_recorded)]
+    /// struct Leash(u32);
+    ///
+    /// fn tighten(types: &t3dd_ecs::FrozenTypes) {
+    ///     let _ = t3dd_ecs::query::QueryState::<&mut Leash>::new(types);
+    /// }
+    /// let _ = tighten as fn(&t3dd_ecs::FrozenTypes);
+    /// ```
+    ///
+    /// and by the raw slice of a chunk:
+    ///
+    /// ```compile_fail,E0080
+    /// #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
+    /// #[reflect(name = "demo.leash")]
+    /// #[component(replace_recorded)]
+    /// struct Leash(u32);
+    ///
+    /// fn tighten(store: &t3dd_ecs::StoreRead<'_>, archetype: t3dd_ecs::ArchetypeId) {
+    ///     let _ = store.block_mut::<Leash>(
+    ///         archetype,
+    ///         t3dd_ecs::BlockIndex(0),
+    ///         t3dd_ecs::change::WorldVersion(0),
+    ///     );
+    /// }
+    /// let _ = tighten as fn(&t3dd_ecs::StoreRead<'_>, t3dd_ecs::ArchetypeId);
+    /// ```
+    ///
+    /// A reference written by key into a field of it by the deferred writer
+    /// (`DeferredWriter::set_ref`) is applied, and records `Replace`.
+    pub const fn replace_recorded<T: Reflected + SameBits>(self) -> Self {
+        let mut ops = self.ops;
+        ops.same_value = Some(same_value_of::<T>);
+        Self {
+            replace_recorded: true,
+            ops,
+            ..self
+        }
+    }
+
+    /// The companion `U`: an entity that receives this type without `U` receives `U` too, its
+    /// starting value (`Default`), in the same move (amendment 27 point 15). Both live in the
+    /// archetype; `U` is no group key and has no companion of its own: refused when the
+    /// declaration is made, a constant. A type is never its own companion: its declaration
+    /// would read itself, refused when the code compiles:
+    ///
+    /// ```compile_fail,E0391
+    /// #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
+    /// #[reflect(name = "demo.lone")]
+    /// #[component(companion = Lone)]
+    /// struct Lone(u32);
+    ///
+    /// let _ = <Lone as t3dd_ecs::Component>::DECL;
+    /// ```
+    pub const fn with_companion<U: Component + Default>(self) -> Self {
+        assert!(self.in_archetype(), "{}", COMPANION_IN_ARCHETYPE);
+        assert!(
+            U::DECL.in_archetype(),
+            "a companion lives in the archetype: dense, not a link"
+        );
+        assert!(
+            !U::DECL.group_key,
+            "a companion is never a group key: the group of a row comes from a value given"
+        );
+        assert!(
+            U::DECL.companion.is_none(),
+            "a companion has no companion of its own"
+        );
+        let mut ops = self.ops;
+        ops.companion_value = Some(companion_value_of::<U>);
+        Self {
+            companion: Some(U::DECL),
             ops,
             ..self
         }
@@ -364,10 +495,35 @@ impl ComponentDecl {
             && (self.ops.size > 0 || self.toggle)
     }
 
+    /// The switches of the rows of the type, as its store of columns is made with them.
+    pub(crate) const fn switches(&self) -> Switches {
+        match (self.toggle, self.switched_off_at_birth) {
+            (false, _) => Switches::Without,
+            (true, false) => Switches::BornOn,
+            (true, true) => Switches::BornOff,
+        }
+    }
+
     /// Whether the type is in the archetype: dense and not a link.
     pub(crate) const fn in_archetype(&self) -> bool {
         matches!(self.storage, Storage::Dense) && self.relation.is_none()
     }
+}
+
+/// What refuses a companion on a type kept out of the archetypes: where the declaration is
+/// made, and at the creation of a world for one written by hand.
+pub(crate) const COMPANION_IN_ARCHETYPE: &str =
+    "a type with a companion lives in the archetype: dense, not a link";
+
+/// Refuses, in a constant, a write in place of the type `decl` declares when it is
+/// `replace_recorded` (docs/design/ecs.md amendment 27 point 22 (c)): what a query, `get_mut`,
+/// `TrackedMut` and the raw slice of a chunk assert when the code compiles, at no cost when
+/// it runs.
+pub(crate) const fn refuse_write_in_place(decl: &ComponentDecl) {
+    assert!(
+        !decl.replace_recorded,
+        "the type is `replace_recorded`: it changes only through an application, never written in place; give its new value by the deferred writer (`insert`), by `World::insert_now`, or, for a parent, by `set_parent`"
+    );
 }
 
 impl core::fmt::Debug for ComponentDecl {
@@ -377,12 +533,18 @@ impl core::fmt::Debug for ComponentDecl {
             .field("storage", &self.storage)
             .field("tracking", &self.tracking)
             .field("toggle", &self.toggle)
+            .field("switched_off_at_birth", &self.switched_off_at_birth)
             .field("role", &self.role)
             .field("replicated", &self.replicated)
             .field("predicted", &self.predicted)
             .field("cosmetic", &self.cosmetic)
             .field("group_key", &self.group_key)
             .field("relation", &self.relation)
+            .field("replace_recorded", &self.replace_recorded)
+            .field(
+                "companion",
+                &self.companion.map(|companion| companion.desc.stable_name),
+            )
             .finish()
     }
 }
@@ -404,12 +566,41 @@ const fn ops_of<T: Reflected>(
         group_type: None,
         order_of: None,
         order_type: None,
+        same_value: None,
+        companion_value: None,
     }
 }
 
 /// The group value of a `T` behind `Any`.
 fn group_value_of<T: GroupKey>(value: &dyn Any) -> Option<u128> {
     value.downcast_ref::<T>().map(GroupKey::group_value)
+}
+
+/// Gives the starting value of `U`, moved, to `take`.
+fn companion_value_of<U: Default + 'static>(
+    take: &mut dyn FnMut(BundleValue<'_>) -> Result<u32, EcsError>,
+) -> Result<u32, EcsError> {
+    let mut value = Some(U::default());
+    take(BundleValue::Moved(&mut value))
+}
+
+/// Whether `given` has the bits of `held`, both values of `T`; `None` when one is not.
+fn same_value_of<T: Reflected + SameBits>(
+    held: &dyn Reflect,
+    given: &BundleValue<'_>,
+) -> Option<bool> {
+    let held = value_as::<T>(held)?;
+    match given {
+        BundleValue::Moved(value) => (**value)
+            .downcast_ref::<Option<T>>()?
+            .as_ref()
+            .map(|value| value.same_bits(held)),
+        BundleValue::Reflected(value) => match value_as::<T>(*value) {
+            Some(value) => Some(value.same_bits(held)),
+            // The carrier of its kind: converted as the store will convert it.
+            None => T::from_reflected(*value).map(|value| value.same_bits(held)),
+        },
+    }
 }
 
 /// The key of order of a `T` behind `Any`.
@@ -460,5 +651,99 @@ mod tests {
                 said
             );
         }
+    }
+
+    /// A companion of trial, in the archetype.
+    #[derive(Clone, Copy, Debug, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "pair.glow")]
+    struct Glow(u32);
+
+    impl Component for Glow {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of::<Glow>();
+    }
+
+    /// A type kept by entity, outside the archetype.
+    #[derive(Clone, Copy, Debug, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "pair.note")]
+    struct Note(u32);
+
+    impl Component for Note {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of::<Note>().with_storage(Storage::Keyed);
+    }
+
+    /// A key that groups rows.
+    #[derive(Clone, Copy, Debug, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "pair.lane")]
+    struct Lane(u16);
+
+    impl GroupKey for Lane {
+        fn group_value(&self) -> u128 {
+            u128::from(self.0)
+        }
+    }
+
+    impl Component for Lane {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of::<Lane>().with_group_key::<Lane>();
+    }
+
+    /// A type that has a companion of its own.
+    #[derive(Clone, Copy, Debug, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "pair.spark")]
+    struct Spark(u32);
+
+    impl Component for Spark {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of::<Spark>().with_companion::<Glow>();
+    }
+
+    /// A companion in the archetype is taken, its starting value given through it; what the
+    /// rules of a companion refuse panics where the declaration is made (a constant: there, the
+    /// build fails), each with what it breaks (docs/design/ecs.md amendment 27 point 15).
+    #[test]
+    fn the_rules_of_a_companion_hold_where_it_is_declared() {
+        let decl = ComponentDecl::of::<f32>().with_companion::<Glow>();
+        assert_eq!(
+            decl.companion.map(|companion| companion.desc.stable_name),
+            Some("pair.glow")
+        );
+        let mut given = None;
+        let made = decl.ops().companion_value.map(|value| {
+            value(&mut |value| {
+                if let BundleValue::Moved(value) = value {
+                    given = value.downcast_mut::<Option<Glow>>().and_then(Option::take);
+                }
+                Ok(1)
+            })
+        });
+        assert_eq!(made, Some(Ok(1)));
+        assert_eq!(given.map(|glow| glow.0), Some(0));
+        // What a refusal says: a text of its own, or one written by a format.
+        let refused = |make: fn() -> ComponentDecl| {
+            std::panic::catch_unwind(make).err().and_then(|panic| {
+                panic
+                    .downcast_ref::<&str>()
+                    .map(|said| (*said).to_owned())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+            })
+        };
+        assert_eq!(
+            refused(|| ComponentDecl::of::<f32>().with_companion::<Note>()).as_deref(),
+            Some("a companion lives in the archetype: dense, not a link")
+        );
+        assert_eq!(
+            refused(|| ComponentDecl::of::<f32>().with_companion::<Lane>()).as_deref(),
+            Some("a companion is never a group key: the group of a row comes from a value given")
+        );
+        assert_eq!(
+            refused(|| ComponentDecl::of::<f32>().with_companion::<Spark>()).as_deref(),
+            Some("a companion has no companion of its own")
+        );
+        assert_eq!(
+            refused(|| ComponentDecl::of::<f32>()
+                .with_storage(Storage::Keyed)
+                .with_companion::<Glow>())
+            .as_deref(),
+            Some(COMPANION_IN_ARCHETYPE)
+        );
     }
 }

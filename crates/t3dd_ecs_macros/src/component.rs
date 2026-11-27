@@ -6,7 +6,7 @@
 use proc_macro2::{Span, TokenStream};
 use quote::{quote, quote_spanned};
 use syn::meta::ParseNestedMeta;
-use syn::{DeriveInput, LitStr};
+use syn::{DeriveInput, LitStr, Path};
 
 use crate::names::{both, flag, flag_at, refuse_generics, refuse_twice, text_of};
 use crate::same_bits;
@@ -64,6 +64,8 @@ struct Attrs {
     storage: Option<(StorageKind, Span)>,
     tracking: Option<(TrackingKind, Span)>,
     toggle: Option<Span>,
+    /// Where `switched_off_at_birth` is written.
+    switched_off_at_birth: Option<Span>,
     role: Option<RoleKind>,
     /// Where `role` is written.
     role_at: Option<Span>,
@@ -74,6 +76,9 @@ struct Attrs {
     derived: Option<Span>,
     group_key: Option<Span>,
     relation: Option<(RelationAttrs, Span)>,
+    replace_recorded: Option<Span>,
+    /// The companion, and where `companion` is written.
+    companion: Option<(Path, Span)>,
 }
 
 /// Reads `relation(targets = "…", on_target_destroyed = "…", ordered)`: the two rules are
@@ -127,6 +132,16 @@ fn relation(meta: &ParseNestedMeta) -> syn::Result<(RelationAttrs, Span)> {
         ordered,
     };
     Ok((relation, span))
+}
+
+/// Reads `companion = Type`: the type an entity receives with this one when it has none.
+fn companion(meta: &ParseNestedMeta) -> syn::Result<(Path, Span)> {
+    let span = meta.path.require_ident()?.span();
+    if !meta.input.peek(syn::Token![=]) {
+        return Err(meta.error("`companion` names a type: write `companion = Type`"));
+    }
+    let path: Path = meta.value()?.parse()?;
+    Ok((path, span))
 }
 
 /// Reads `= "…"` among `words`.
@@ -187,6 +202,8 @@ impl Attrs {
                     )?);
                 } else if meta.path.is_ident("toggle") {
                     flag_at(&mut attrs.toggle, &meta)?;
+                } else if meta.path.is_ident("switched_off_at_birth") {
+                    flag_at(&mut attrs.switched_off_at_birth, &meta)?;
                 } else if meta.path.is_ident("replicated") {
                     flag(&mut attrs.replicated, &meta)?;
                 } else if meta.path.is_ident("no_same_bits") {
@@ -202,11 +219,17 @@ impl Attrs {
                 } else if meta.path.is_ident("relation") {
                     refuse_twice(&attrs.relation, &meta)?;
                     attrs.relation = Some(relation(&meta)?);
+                } else if meta.path.is_ident("replace_recorded") {
+                    flag_at(&mut attrs.replace_recorded, &meta)?;
+                } else if meta.path.is_ident("companion") {
+                    refuse_twice(&attrs.companion, &meta)?;
+                    attrs.companion = Some(companion(&meta)?);
                 } else {
                     return Err(meta.error(
                         "a component takes `storage`, `tracking`, `toggle`, `role`, `replicated`, \
-                         `no_same_bits`, `predicted`, `cosmetic`, `derived`, `group_key` and \
-                         `relation`",
+                         `no_same_bits`, `predicted`, `cosmetic`, `derived`, `group_key`, \
+                         `relation`, `replace_recorded`, `companion` and \
+                         `switched_off_at_birth`",
                     ));
                 }
                 Ok(())
@@ -219,6 +242,12 @@ impl Attrs {
     /// The combinations that cannot hold and only the derivation sees. Those the freeze refuses
     /// too, the rules of shape, are asserted from the engine's own rule (`shape_checks`).
     fn check(&self) -> syn::Result<()> {
+        if let (Some(span), None) = (self.switched_off_at_birth, self.toggle) {
+            return Err(syn::Error::new(
+                span,
+                "a switch off at birth is a switch: write `toggle` too",
+            ));
+        }
         self.check_classes()?;
         self.check_link()?;
         let Some((TrackingKind::Chunks, span)) = self.tracking else {
@@ -263,11 +292,40 @@ impl Attrs {
     }
 
     /// A link lives in its store of pairs, outside the archetypes: no place nor marks of a
-    /// column, refused on `relation` and on the key that says one.
+    /// column, refused on `relation` and on the key that says one. Its pairs are made and
+    /// undone by records of their own, never replaced: `replace_recorded` is refused on it too.
+    /// A companion is added in the move of the archetype: neither a link nor a keyed type has
+    /// one.
     fn check_link(&self) -> syn::Result<()> {
+        if let (Some((_, companion)), Some((StorageKind::Keyed, keyed))) =
+            (&self.companion, self.storage)
+        {
+            return Err(both(
+                *companion,
+                keyed,
+                "a companion is added in the move of the archetype: a keyed type moves no row, \
+                 so it has none; take `companion` off, or keep the type in the columns",
+            ));
+        }
         let Some((_, link)) = self.relation else {
             return Ok(());
         };
+        if let Some((_, span)) = &self.companion {
+            return Err(both(
+                link,
+                *span,
+                "a link lives outside the archetypes and moves no row: it has no companion; take \
+                 `companion` off",
+            ));
+        }
+        if let Some(span) = self.replace_recorded {
+            return Err(both(
+                link,
+                span,
+                "a link is made and undone by records of its own (`Relate`, `Unrelate`), never \
+                 replaced: take `replace_recorded` off",
+            ));
+        }
         let said = self
             .storage
             .map(|(_, span)| ("storage", span))
@@ -386,6 +444,9 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
         Some(RoleKind::Runtime) | None => quote!(),
     };
     let toggle = attrs.toggle.map(|_| quote!(.toggled()));
+    let switched_off = attrs
+        .switched_off_at_birth
+        .map(|_| quote!(.switched_off_at_birth()));
     let shape_checks = shape_checks(&attrs, ty);
     let replicated = attrs.replicated.then(|| quote!(.replicated()));
     let predicted = attrs.predicted.map(|_| quote!(.predicted()));
@@ -394,6 +455,16 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
     let group_key = attrs
         .group_key
         .map(|span| quote_spanned!(span=> .with_group_key::<#ty>()));
+    // Placed on the key: a type that cannot be compared bit by bit is named there.
+    let replace_recorded = attrs
+        .replace_recorded
+        .map(|span| quote_spanned!(span=> .replace_recorded::<#ty>()));
+    // Placed on the key: a companion that is no component, has no starting value, or breaks a
+    // rule of a companion is named there.
+    let companion = attrs
+        .companion
+        .as_ref()
+        .map(|(path, span)| quote_spanned!(*span=> .with_companion::<#path>()));
     let relation = attrs
         .relation
         .as_ref()
@@ -411,8 +482,8 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             use ::t3dd_ecs::__support::MovedDecl as _;
             impl ::t3dd_ecs::Component for #ty {
                 const DECL: &'static ::t3dd_ecs::ComponentDecl = &#start
-                    #storage #tracking #role #toggle #replicated #predicted #cosmetic
-                    #group_key #relation;
+                    #storage #tracking #role #toggle #switched_off #replicated #predicted #cosmetic
+                    #group_key #relation #replace_recorded #companion;
             }
         };
         #same_bits

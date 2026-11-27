@@ -7,9 +7,11 @@ use t3dd_base::RawHandle;
 use crate::channels;
 use crate::level::JournalLevel;
 
-/// The bit of a site's gate that says its records are kept; the bits above it hold the
-/// version of the levels the decision was taken under.
+/// Fixed (structure): the bit of a site's gate that says its records are kept, the lowest;
+/// the bits above it hold the version of the levels the decision was taken under.
 const GATE_KEPT: u64 = 1;
+/// Fixed (structure): where the version starts in a site's gate, past the one bit of
+/// `GATE_KEPT`.
 const GATE_VERSION_SHIFT: u32 = 1;
 
 /// The gate of `version` with the decision `kept`.

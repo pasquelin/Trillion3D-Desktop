@@ -31,6 +31,10 @@ const FIRST_CALL_LINE: usize = 2;
 /// Fixed (format): the words of the fixed record of one applied call.
 const CALL_RECORD_WORDS: usize = 9;
 
+/// Fixed (format): the rank of the error code of a record whose call has none, past every
+/// rank of a code in the registry.
+pub(crate) const NO_CODE: u32 = u32::MAX;
+
 /// The fixed record of one applied call: no size that varies, no reference.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct CallRecordEntry {
@@ -50,7 +54,7 @@ pub struct CallRecordEntry {
     pub status: u8,
     /// Its origin.
     pub origin: u8,
-    /// The rank of its error code in the registry; `u32::MAX` for none.
+    /// The rank of its error code in the registry; `NO_CODE` for none.
     pub code: u32,
     /// Where its arguments are in the journal of its source.
     pub args_at: u64,
@@ -85,13 +89,45 @@ impl CallRecordEntry {
             origin: envelope.origin as u8,
             code: envelope
                 .error_code()
-                .map_or(u32::MAX, |code| registry.code_rank(code)),
+                .map_or(NO_CODE, |code| registry.code_rank(code)),
             args_at: envelope.args_ref.at,
             args_len: envelope.args_ref.len,
             player: envelope.stamp.map_or(0, |stamp| stamp.player.to_raw()),
             stamp_source: envelope.stamp.map_or(0, |stamp| stamp.source.to_word()),
             stamp_seq: envelope.stamp.map_or(0, |stamp| stamp.seq),
             stamped: envelope.stamp.is_some(),
+            pass: 0,
+        }
+    }
+
+    /// The record of a command a system sent, applied at `tick` with `rank`: the source of
+    /// the systems, no arguments, no code; a game action carries the stamp of the systems,
+    /// its number its rank.
+    pub(crate) fn sent(
+        track: TrackId,
+        tick: TickIndex,
+        command: crate::decl::CommandId,
+        status: Status,
+        rank: u32,
+        stamped: bool,
+    ) -> Self {
+        let systems = SourceId::SYSTEM.to_word();
+        Self {
+            source: systems,
+            seq: rank,
+            command: command.0,
+            track: track.to_raw(),
+            tick: tick.0,
+            rank,
+            status: status as u8,
+            origin: CallOrigin::System as u8,
+            code: NO_CODE,
+            args_at: 0,
+            args_len: 0,
+            player: if stamped { PlayerId::WORLD.to_raw() } else { 0 },
+            stamp_source: if stamped { systems } else { 0 },
+            stamp_seq: if stamped { rank } else { 0 },
+            stamped,
             pass: 0,
         }
     }
