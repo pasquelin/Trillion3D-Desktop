@@ -387,6 +387,42 @@ fn a_new_tree_looks_at_one_page() -> Outcome {
     checked(&world)
 }
 
+/// Trees of a thousand nodes, four children each, made in one application each: the keeper
+/// places the group of the roots alone, every new node going in its one run, never a group of
+/// a new node that holds new nodes only. A new chain of six under the deepest depth lowered to
+/// three still queues the group of its node at depth 3, which refuses its child: refused,
+/// counted, a root with the rest of the chain (docs/design/ecs.md amendment 31 point 13 (a)).
+#[test]
+fn a_new_tree_queues_no_group_for_nothing() -> Outcome {
+    let mut world = world()?;
+    let groups = |world: &World| -> Result<u64, EcsError> {
+        let table = world.resource::<HierarchyTable>()?;
+        let work = table.work.try_borrow().map_err(|_| EcsError::Busy)?;
+        Ok(work.probes.groups_placed)
+    };
+    for _ in 0..3 {
+        let before = groups(&world)?;
+        tree(&mut world, 1000, 4)?;
+        assert_eq!(groups(&world)? - before, 1);
+    }
+    checked(&world)?;
+    world.resource_mut::<HierarchyTable>()?.set_deepest(3);
+    let refused = world.hierarchy_status()?.links_refused;
+    let (nodes, roots) = {
+        let status = world.hierarchy_status()?;
+        (status.nodes, status.trees)
+    };
+    tree(&mut world, 6, 1)?;
+    let status = world.hierarchy_status()?;
+    assert_eq!(status.links_refused, refused + 1);
+    assert_eq!((status.nodes, status.trees), (nodes + 6, roots + 2));
+    checked(&world)?;
+    propagate(&mut world)?;
+    let all = walk(&world)?;
+    assert!(is_exact(&mut world, &all)?);
+    Ok(())
+}
+
 /// Fans of seven nodes (a number that does not divide the room of a page), one by one, each in
 /// one application, then a chain grown by one node per application under the last node of the
 /// order: each goes past the last slot of the order, through a full page, which moves no slot,

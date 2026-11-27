@@ -147,6 +147,8 @@ pub(crate) struct KeeperProbes {
     pub(crate) archetype_walks: u64,
     /// The parents walked up to look for a cycle.
     pub(crate) parents_walked: u64,
+    /// The groups placed, each a run of children under one parent.
+    pub(crate) groups_placed: u64,
     /// A fault of trial: the write of this rank among the next fails, once.
     pub(crate) fail_write_at: Option<u32>,
 }
@@ -971,6 +973,10 @@ impl Edit<'_> {
     /// ones with their new descendants in one run, in the order of the walk, so that a new tree
     /// goes in in one insertion and moves nothing of its own.
     fn place_group(&mut self, parent: u32) {
+        #[cfg(test)]
+        {
+            self.work.probes.groups_placed = self.work.probes.groups_placed.saturating_add(1);
+        }
         let (start, end) = self.group_range(parent);
         let deepest = self.table.deepest();
         let base = if parent == NONE {
@@ -1011,8 +1017,9 @@ impl Edit<'_> {
     }
 
     /// The new node `node` at the depth `depth`, and the new nodes below it, depth first, into
-    /// the run waiting to go after its parent; their groups queued for the runs already placed
-    /// that move under them.
+    /// the run waiting to go after its parent. The group of one of them is queued only for what
+    /// this run does not lay: a run already placed that moves under it, or a child too deep,
+    /// which its group refuses (docs/design/ecs.md amendment 31 point 13 (a)).
     fn place_fresh(&mut self, node: u32, depth: u16) {
         let mut below = mem::take(&mut self.work.fresh_below);
         below.clear();
@@ -1031,24 +1038,29 @@ impl Edit<'_> {
             });
             self.mark(at, PLACED);
             let (start, end) = self.group_range(at);
-            if start < end {
-                self.work.queue.push(at);
-            }
             // The new children last first, so that they come out first: in the order of their
-            // group. One too deep waits for the group of `at`, which refuses it.
-            let Some(child_depth) = depth
+            // group. Those too deep wait for the group of `at`, which refuses them.
+            let child_depth = depth
                 .checked_add(1)
-                .filter(|&depth| depth <= self.table.deepest())
-            else {
-                continue;
-            };
-            for rank in (start..end).rev() {
-                let Some(&(_, _, child)) = self.work.groups.get(rank) else {
-                    continue;
-                };
-                if !self.entry(child).is_placed() && self.flags(child) & PLACED == 0 {
-                    below.push((child, child_depth));
+                .filter(|&depth| depth <= self.table.deepest());
+            let mut waits = child_depth.is_none() && start < end;
+            if let Some(child_depth) = child_depth {
+                for rank in (start..end).rev() {
+                    let Some(&(_, _, child)) = self.work.groups.get(rank) else {
+                        continue;
+                    };
+                    if self.flags(child) & PLACED != 0 {
+                        continue;
+                    }
+                    if self.entry(child).is_placed() {
+                        waits = true;
+                    } else {
+                        below.push((child, child_depth));
+                    }
                 }
+            }
+            if waits {
+                self.work.queue.push(at);
             }
         }
         self.work.fresh_below = below;
