@@ -5,10 +5,10 @@
 //! (`resumable = in_process`), or resumes from a checkpoint after a relaunch
 //! (`resumable = checkpoint`). The last `job.finished_kept` ends are kept.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::num::NonZeroU32;
 
-use t3dd_base::{RawHandle, TrackId};
+use t3dd_base::{NS_PER_MS, RawHandle, TickIndex, TrackId};
 use t3dd_collections::BoundedQueue;
 use t3dd_reflect::Reflect;
 
@@ -17,13 +17,14 @@ use crate::context::{CallSite, ControlCtx, DestroyCtx, JobCtx, ObserveCtx, Persi
 use crate::decl::{CommandDecl, Entry, JobPriority, JobStep};
 use crate::envelope::{Envelope, Status, Warnings};
 use crate::error::{CommandError, built};
+use crate::events::CoreTopic;
 use crate::ids::{InvocationId, JobId};
 use crate::persist::{
     self, FileWrite, PersistOptions, StorageCalls, StorageLog, StoragePath, StorageRoot,
     StorageWake,
 };
 use crate::registry::Registry;
-use crate::settings::{LiveSettings, NS_PER_MS};
+use crate::settings::{LiveSettings, PERMILLE_WHOLE};
 
 /// The state of a job, as `job.status` reads it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -104,6 +105,19 @@ struct JobSlot {
 }
 
 impl JobSlot {
+    /// Forgets a wake of the storage that came before this step: written only when it is
+    /// up. Who raises it: `wake_job` (the service of storage, the boundary of a track that
+    /// wakes its sleepers, the answers of a script), before it looks for the task; who
+    /// lowers it: only the holder of the task, here. Read up, it is lowered as before (a
+    /// wake raised between the read and the write was forgotten as much by the write
+    /// alone); read down, writing nothing is writing down at the read, and a wake raised
+    /// after stays up, as it did after the write alone.
+    fn forget_storage_wake(&self) {
+        if self.storage_woken.load(Ordering::Relaxed) {
+            self.storage_woken.store(false, Ordering::Release);
+        }
+    }
+
     /// Keeps `envelope` as the final envelope of the job, in place of the one kept before.
     fn keep_outcome(&self, job: JobId, envelope: Box<Envelope>) {
         if let Ok(mut outcome) = self.outcome.lock() {
@@ -119,12 +133,13 @@ impl JobSlot {
     }
 }
 
-/// The word of a place being taken: its generation changes before it shows `Running`, so
-/// that an old handle never reads the new job.
+/// Fixed (structure): the word of a place being taken, past the words of the states: its
+/// generation changes before it shows `Running`, so that an old handle never reads the new
+/// job.
 const CLAIMING: u8 = 7;
 
-/// The word of a place reserved for a job not yet started: neither free nor a job, read as
-/// unknown by `job.list` and `job.status` until the start.
+/// Fixed (structure): the word of a place reserved for a job not yet started: neither free
+/// nor a job, read as unknown by `job.list` and `job.status` until the start.
 const RESERVED: u8 = 8;
 
 /// The table of jobs: fixed places, a state word each.
@@ -133,12 +148,20 @@ pub(crate) struct JobTable {
     ends: AtomicU64,
     /// The jobs running or paused: at most `job.max_running`.
     running: AtomicU32,
+    /// For the tests: called by a step that pauses its job, after its test of a cancel and
+    /// before the task is kept aside.
+    #[cfg(test)]
+    pub(crate) before_paused_kept: std::sync::OnceLock<StepHook>,
 }
 
+/// A call a test places within a step of a job.
+#[cfg(test)]
+pub(crate) type StepHook = Box<dyn Fn(&Registry, JobId) + Send + Sync>;
+
 impl JobTable {
-    pub(crate) fn new(count: u32) -> Self {
+    pub(crate) fn new(places: core::num::NonZeroUsize) -> Self {
         Self {
-            slots: (0..count.max(1))
+            slots: (0..places.get())
                 .map(|_| JobSlot {
                     generation: AtomicU32::new(0),
                     state: AtomicU8::new(JobState::Free as u8),
@@ -156,6 +179,8 @@ impl JobTable {
                 .collect(),
             ends: AtomicU64::new(0),
             running: AtomicU32::new(0),
+            #[cfg(test)]
+            before_paused_kept: std::sync::OnceLock::new(),
         }
     }
 
@@ -579,7 +604,7 @@ struct PreparedWaitWord(AtomicU64);
 const WAIT_PENDING: u64 = 0;
 /// The deadline was answered by `pending`: the caller waits no more.
 const WAIT_ANSWERED: u64 = 1;
-/// The call ended: its final envelope goes out.
+/// Fixed (structure): the call ended: its final envelope goes out.
 const WAIT_OVER: u64 = 2;
 
 /// What the deadline of a wait on a prepared command answers.
@@ -751,9 +776,22 @@ fn folder_lock_path(token: &str) -> Result<StoragePath, CommandError> {
         .ok_or_else(|| built(codes::INVALID_ARGUMENTS, name))
 }
 
-/// Whether `token` is the token of a folder: 32 hexadecimal digits.
+/// Fixed (format): the hexadecimal digits of the token of a folder of checkpoints, a number
+/// of 128 bits written whole: the width of every token (`persist::TOKEN_DIGITS`).
+pub(crate) const FOLDER_TOKEN_DIGITS: usize = crate::persist::TOKEN_DIGITS;
+
+/// Fixed (format): the hexadecimal digits of a word of 64 bits written whole (the fingerprint
+/// of the project in the header of a checkpoint, the birth in its name): read by the writing
+/// and by the comparison.
+const WORD_DIGITS: usize = 2 * size_of::<u64>();
+
+/// Fixed (format): what ends the header of a checkpoint, before its state: the end of its
+/// last line, then an empty line.
+const CHECKPOINT_HEADER_END: &str = "\n\n";
+
+/// Whether `token` is the token of a folder: `FOLDER_TOKEN_DIGITS` hexadecimal digits.
 fn is_folder_token(token: &str) -> bool {
-    token.len() == 32 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+    token.len() == FOLDER_TOKEN_DIGITS && token.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// The number a token of a folder writes: `None` when it is not one.
@@ -900,12 +938,17 @@ struct Adopted {
 pub(crate) type ClaimHook = Box<dyn Fn() + Send + Sync>;
 
 impl CheckpointFolders {
-    /// The folders of a registry of token `token`: its own lock created held now.
-    pub(crate) fn at_freeze(storage: &dyn persist::StorageBackend, token: &str) -> Self {
+    /// The folders of a registry of token `token`: its own lock created held now, in at most
+    /// `lock_attempts` files made aside (`persist.lock_attempts`).
+    pub(crate) fn at_freeze(
+        storage: &dyn persist::StorageBackend,
+        token: &str,
+        lock_attempts: u32,
+    ) -> Self {
         Self {
             own: folder_lock_path(token)
                 .ok()
-                .and_then(|path| storage.create_locked(&path).ok()),
+                .and_then(|path| storage.create_locked(&path, lock_attempts).ok()),
             adopted: Vec::new(),
             resuming: Vec::new(),
             unerased: Vec::new(),
@@ -955,7 +998,7 @@ impl Registry {
         decl: &'static CommandDecl,
         resumed: (u32, Vec<u8>),
     ) {
-        match self.reserve_job() {
+        match self.reserve_job(envelope.track) {
             Ok(place) => {
                 // Refused, the envelope says why; the state given back has nothing to keep.
                 let _given_back = self.launch_reserved(envelope, decl, place, resumed);
@@ -965,8 +1008,8 @@ impl Registry {
     }
 
     /// Takes the place of a job before it starts, hidden until then: refused when nothing
-    /// runs jobs or the table is full (`busy`).
-    pub(crate) fn reserve_job(&self) -> Result<ReservedPlace, CommandError> {
+    /// runs jobs or the table is full (`busy`, with the delay of the call's `track`).
+    pub(crate) fn reserve_job(&self, track: TrackId) -> Result<ReservedPlace, CommandError> {
         if self.runner.get().is_none() {
             return Err(Registry::no_runner());
         }
@@ -975,7 +1018,7 @@ impl Registry {
         self.jobs
             .claim(kept, max_running)
             .map(ReservedPlace::reserved)
-            .ok_or_else(|| self.busy())
+            .ok_or_else(|| self.busy(track))
     }
 
     /// Gives back the place a call took for a job it did not start.
@@ -1111,7 +1154,7 @@ impl Registry {
         envelope: &mut Envelope,
         decl: &'static CommandDecl,
     ) -> Option<ReadyPrepared> {
-        let place = match self.reserve_job() {
+        let place = match self.reserve_job(envelope.track) {
             Ok(place) => place,
             Err(error) => {
                 envelope.fail(error);
@@ -1187,16 +1230,27 @@ impl Registry {
             return self.close_job(slot, task, JobState::Cancelled);
         }
         if slot.pause.load(Ordering::Acquire) {
-            slot.state.store(JobState::Paused as u8, Ordering::Release);
+            // One atomic change of state: a wake that came late takes up a job paused
+            // already, which says `job.paused` once.
+            if slot.state.swap(JobState::Paused as u8, Ordering::AcqRel) != JobState::Paused as u8 {
+                self.job_paused_or_resumed(CoreTopic::JobPaused, &task.control);
+            }
+            #[cfg(test)]
+            if let Some(hook) = self.jobs.before_paused_kept.get() {
+                hook(self, task.control.id);
+            }
             return self.park(slot, task, true);
         }
+        // A job paused that runs again, whoever took it up (a resume, or a wake that came
+        // between the pause and the resume): `job.resumed` once, by the change of state.
+        self.resumed(slot, &task.control);
         let (Some(args), Some(mut result)) =
             (task.envelope.args.take(), task.envelope.result.take())
         else {
             task.envelope.fail(crate::gate::internal());
             return self.close_job(slot, task, JobState::Failed);
         };
-        slot.storage_woken.store(false, Ordering::Release);
+        slot.forget_storage_wake();
         task.control.storage.rewind();
         if let Some(prepared) = task.envelope.prepared.as_mut() {
             // A step run again stages again what it would write.
@@ -1251,7 +1305,7 @@ impl Registry {
     /// posted to the boundary of its track, or delivered. A death meanwhile leaves the
     /// checkpoint, resumable.
     fn close_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) -> JobPoll {
-        slot.storage_woken.store(false, Ordering::Release);
+        slot.forget_storage_wake();
         let settled = task.control.closing.is_some_and(|(_, settled)| settled);
         task.control.closing = Some((state, settled));
         if !settled {
@@ -1385,17 +1439,27 @@ impl Registry {
             drop(task);
             return JobPoll::Parked;
         }
+        // The keeping, then the reading of the asks: an ask (`resume_job`, `wake_job`,
+        // `cancel_job`) writes its flag, then looks for the task. A full fence on each side,
+        // between the write and the read, makes one of the two see the other on every
+        // machine: the language says it, not a processor. One fence per keeping: a step that
+        // goes on never comes here.
+        fence(Ordering::SeqCst);
         // Read again once kept: a resume or a wake that came between the decision and the
-        // keeping found nothing to take, and takes it now.
+        // keeping found nothing to take, and takes it now; and, for a pause only, a cancel,
+        // whose task ends at its next step, as `cancel_job` hands it. A job that waits on its
+        // storage or sleeps is woken by them, and sees its cancel then: read again for it,
+        // the cancel would take it up at each keeping, for ever.
+        let cancelled = paused && slot.cancel.load(Ordering::Acquire);
         let resumed = paused && !slot.pause.load(Ordering::Acquire);
         let woken = !paused
             && slot.storage_woken.load(Ordering::Acquire)
             && !slot.pause.load(Ordering::Acquire);
-        if (resumed || woken)
+        if (cancelled || resumed || woken)
             && let Some(task) = slot.parked.pop()
         {
             if resumed {
-                slot.state.store(JobState::Running as u8, Ordering::Release);
+                self.resumed(slot, &task.control);
             }
             return JobPoll::Continue(task);
         }
@@ -1462,7 +1526,7 @@ impl Registry {
                     priority,
                 };
                 // Only a wake that comes from now on takes it again: an old one is spent.
-                slot.storage_woken.store(false, Ordering::Release);
+                slot.forget_storage_wake();
                 if self.sleep_until(job, track, t3dd_base::TickIndex(next)) {
                     return self.park(slot, task, false);
                 }
@@ -1643,6 +1707,9 @@ impl Registry {
             return Ok(false);
         }
         slot.cancel.store(true, Ordering::Release);
+        // Closes the cancel against the keeping of a pause (`park`): the flag written, then
+        // the task looked for; one of the two sees the other.
+        fence(Ordering::SeqCst);
         // A job parked goes back to the runner: its own last step ends it, its storage
         // through its log; nothing touches the storage on this thread.
         if let Some(task) = slot.parked.pop() {
@@ -1671,15 +1738,56 @@ impl Registry {
         Ok(JobState::from_word(slot.state.load(Ordering::Acquire)))
     }
 
-    /// Resumes a paused job.
+    /// Resumes a paused job: `job.resumed` when it had paused.
     pub fn resume_job(&self, id: JobId) -> Result<JobState, CommandError> {
         let slot = self.jobs.slot(id).ok_or_else(unknown_job)?;
         slot.pause.store(false, Ordering::Release);
+        // Closes the resume against the keeping of a pause (`park`): the flag written, then
+        // the task looked for; one of the two sees the other.
+        fence(Ordering::SeqCst);
         if let Some(task) = slot.parked.pop() {
-            slot.state.store(JobState::Running as u8, Ordering::Release);
+            self.resumed(slot, &task.control);
             self.spawn_or_fail(slot, task);
         }
         Ok(JobState::from_word(slot.state.load(Ordering::Acquire)))
+    }
+
+    /// A job paused runs again: its state goes from `Paused` to `Running` by one atomic
+    /// operation, and `job.resumed` is said only by the one that changed it. Read first: at
+    /// almost every step the job runs, and nothing is written.
+    fn resumed(&self, slot: &JobSlot, control: &JobControl) {
+        // Who writes this state between `Paused` and `Running`: only the one that holds the
+        // task (a step, `park`, `resume_job`, `cancel_job`, each once the task is out of
+        // `parked` or handed by the runner), and that hand over orders what the last holder
+        // wrote before this read: `Relaxed` sees it. Who reads it without the task
+        // (`job_info`, `pause_job`, `cancel_job`, with `Acquire`): `Release` on the change
+        // gives them what was written before it. A failed exchange uses nothing it read:
+        // `Relaxed`.
+        if slot.state.load(Ordering::Relaxed) == JobState::Paused as u8
+            && slot
+                .state
+                .compare_exchange(
+                    JobState::Paused as u8,
+                    JobState::Running as u8,
+                    Ordering::Release,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+        {
+            self.job_paused_or_resumed(CoreTopic::JobResumed, control);
+        }
+    }
+
+    /// `job.paused {job}` or `job.resumed {job}`, under the call that started the job, on
+    /// its track: one atomic read when nobody listens.
+    fn job_paused_or_resumed(&self, topic: CoreTopic, control: &JobControl) {
+        self.emit_core(
+            topic,
+            control.track,
+            TickIndex(0),
+            control.invocation,
+            [crate::events::handle_word(control.id.raw())],
+        );
     }
 
     /// The path of the checkpoint of the job `id` born at `born`: in the folder of this
@@ -1693,8 +1801,10 @@ impl Registry {
             })
             .ok_or_else(unknown_job)?;
         let name = format!(
-            "{}/{}/{born:016x}-{id}{CHECKPOINT_SUFFIX}",
-            self.checkpoint_token, command.name,
+            "{}/{}/{born:0width$x}-{id}{CHECKPOINT_SUFFIX}",
+            self.checkpoint_token,
+            command.name,
+            width = WORD_DIGITS,
         );
         StoragePath::new(StorageRoot::Checkpoint, &name)
             .ok_or_else(|| built(codes::INVALID_ARGUMENTS, name))
@@ -2150,11 +2260,12 @@ impl Registry {
             .get_or_insert_with(|| t3dd_base::UtcClock::now().0.max(0));
         let path = self.checkpoint_path(control.id, born)?;
         let mut bytes = format!(
-            "{CHECKPOINT_FORMAT}\ncommand\t{}\ncatalog\t{}\nproject\t{:016x}\nstage\t{stage}\nargs\t{}\n\n",
+            "{CHECKPOINT_FORMAT}\ncommand\t{}\ncatalog\t{}\nproject\t{:0width$x}\nstage\t{stage}\nargs\t{}{CHECKPOINT_HEADER_END}",
             command.name,
             self.fingerprint(),
             self.host.project_fingerprint,
             String::from_utf8_lossy(&control.args_json),
+            width = WORD_DIGITS,
         )
         .into_bytes();
         bytes.extend_from_slice(state);
@@ -2237,8 +2348,7 @@ impl Registry {
         path: &StoragePath,
     ) -> Result<Vec<StoragePath>, CommandError> {
         let kept = usize::try_from(LiveSettings::get(&self.live.job_checkpoint_kept))
-            .unwrap_or(usize::MAX)
-            .max(1);
+            .unwrap_or(usize::MAX);
         let mut names: Vec<StoragePath> = names
             .iter()
             .filter(|name| name.ends_with(CHECKPOINT_SUFFIX) && *name != path.file_name())
@@ -2343,7 +2453,9 @@ impl Registry {
         path: &StoragePath,
         mut bytes: Vec<u8>,
     ) -> Option<(Checkpoint, String, Vec<u8>)> {
-        let split = bytes.windows(2).position(|pair| pair == b"\n\n")?;
+        let split = bytes
+            .windows(CHECKPOINT_HEADER_END.len())
+            .position(|pair| pair == CHECKPOINT_HEADER_END.as_bytes())?;
         let header = String::from_utf8_lossy(&bytes[..split]);
         let mut lines = header.lines();
         if lines.next() != Some(CHECKPOINT_FORMAT) {
@@ -2367,9 +2479,14 @@ impl Registry {
         };
         // Another catalogue, or another project: the state is not this one's.
         let stale = catalog != self.fingerprint().to_string()
-            || project != format!("{:016x}", self.host.project_fingerprint);
+            || project
+                != format!(
+                    "{:0width$x}",
+                    self.host.project_fingerprint,
+                    width = WORD_DIGITS
+                );
         // What follows the header is the state: kept in place, never copied.
-        bytes.drain(..split + 2);
+        bytes.drain(..split + CHECKPOINT_HEADER_END.len());
         Some((
             Checkpoint {
                 path: path.clone(),
@@ -2437,7 +2554,7 @@ impl Registry {
             spawned.marked = Some(path.clone());
         }
         if spawned.resume == ResumeStep::Start {
-            spawned.resume = ResumeStep::Reserved(self.reserve_job()?);
+            spawned.resume = ResumeStep::Reserved(self.reserve_job(envelope.track)?);
         }
         let (decl, stage, state) = self.ready_to_resume(files, path, envelope)?;
         if let ResumeStep::Reserved(_) = spawned.resume {
@@ -2679,6 +2796,9 @@ impl Registry {
             return false;
         };
         slot.storage_woken.store(true, Ordering::Release);
+        // Closes the wake against the keeping of a job that waits (`park`): the flag
+        // written, then the task looked for; one of the two sees the other.
+        fence(Ordering::SeqCst);
         let Some(task) = slot.parked.pop() else {
             return false;
         };
@@ -2774,7 +2894,7 @@ impl Registry {
     }
 
     /// Registers a wait of `source`: `false` when its table is full
-    /// (`link.max_waiting_calls`).
+    /// (`command.max_waiting_calls`).
     pub(crate) fn register_wait(
         &self,
         source: &mut crate::endpoint::CallSource,
@@ -2846,8 +2966,8 @@ impl Registry {
     }
 }
 
-/// Thousandths of a finished job.
-const PERMILLE_DONE: u32 = 1000;
+/// Thousandths of a finished job: the whole of it.
+const PERMILLE_DONE: u32 = PERMILLE_WHOLE;
 
 /// The error of a job unknown, or whose place was reused.
 pub(crate) fn unknown_job() -> CommandError {

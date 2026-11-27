@@ -58,9 +58,16 @@ pub struct ReplayReport {
 
 impl PlayLog {
     /// A journal of `capacity` actions (`command.play.log_capacity`), every place reserved
-    /// now: each lane holds the total, and the ring of the order too.
+    /// now: each lane holds the total, and the ring of the order too. `capacity` comes
+    /// checked, in the range of its setting (the registry of settings judges; checked in a
+    /// debug build); 0 keeps nothing.
     pub fn new(registry: &Registry, capacity: u32) -> Self {
         core::hint::black_box(MARKER);
+        debug_assert!(
+            (crate::play::PLAY_LOG_CAPACITY_LEAST..=crate::play::PLAY_LOG_CAPACITY_MOST)
+                .contains(&capacity),
+            "`command.play.log_capacity` out of its range: {capacity}"
+        );
         let capacity = usize::try_from(capacity).unwrap_or(0);
         let lanes = registry
             .commands
