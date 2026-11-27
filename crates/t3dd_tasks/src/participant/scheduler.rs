@@ -253,15 +253,15 @@ fn resolve_all(
     let (frame, service) = if threads == 0 {
         (0, 0)
     } else {
+        // The service workers of the rule, which the rule of the frame workers leaves their
+        // places to (amendment 26 point 22 (g)).
+        let service_rule = crate::commands::service_workers_within(plan.service);
         (
             resolve(
                 config.frame_workers,
-                crate::commands::frame_workers_within(plan.frame),
+                crate::commands::frame_workers_within(plan.frame, service_rule),
             ),
-            resolve(
-                config.service_workers,
-                crate::commands::service_workers_within(plan.service),
-            ),
+            resolve(config.service_workers, service_rule),
         )
     };
     let blocking = resolve(
@@ -299,6 +299,32 @@ fn resolve_all(
         placement,
         plan,
     }
+}
+
+/// Resolves `config` on `topology` (`resolve_all`), with its participants by the rule of the
+/// registry (`participants_of`), and judges the combinations once the rules are resolved, as
+/// the registry judges them (amendment 26 points 19 (d) and 22 (g)), with the ratio of the
+/// levels `measured`: the start and `apply` read it here, before anything is made.
+fn resolve_judged(
+    config: &SchedulerConfig,
+    rules: &WorkerRules,
+    topology: &CpuTopology,
+    occupying: u32,
+    threads: u32,
+    measured: Option<f64>,
+) -> Result<(Resolved, u32), TaskError> {
+    let resolved = resolve_all(config, rules, topology, occupying, threads);
+    let counts = resolved.counts;
+    let participants = participants_of(config, topology, counts);
+    super::check::check_resolved(
+        config,
+        counts.frame,
+        counts.service,
+        participants,
+        topology,
+        measured,
+    )?;
+    Ok((resolved, participants))
 }
 
 /// Writes the values of `config` and `resolved` into the tunables.
@@ -561,27 +587,16 @@ impl Scheduler {
         provider: Box<dyn ThreadProvider>,
     ) -> Result<Scheduler, TaskError> {
         super::check::check_config(config)?;
-        let resolved = resolve_all(
+        let (resolved, participants) = resolve_judged(
             config,
             &config.worker_rules,
             topology,
             0,
             provider.max_threads(),
-        );
-        let counts = resolved.counts;
-        // The participants by the rule of the registry: the units, the frame workers resolved
-        // and a place, the workers of the two families; the combinations judged once the rules
-        // are resolved, as the registry judges them (amendment 26 points 19 (d) and 22 (g)).
-        // The participants judged are taken as they are: nothing raises them.
-        let participants = participants_of(config, topology, counts);
-        super::check::check_resolved(
-            config,
-            counts.frame,
-            counts.service,
-            participants,
-            topology,
             None,
         )?;
+        let counts = resolved.counts;
+        // The participants judged are taken as they are: nothing raises them.
         let workers = participants as usize;
         let places = workers + config.attached_participants_max as usize;
         // The participants the reserves count, the count the registry reads too (amendment 26
@@ -908,21 +923,13 @@ impl Scheduler {
         super::check::check_config(config)?;
         let shared = &self.shared;
         let before = self.worker_counts();
-        let resolved = resolve_all(
+        // The combinations judged once the rules are resolved, before anything is applied.
+        let (resolved, _) = resolve_judged(
             config,
             &shared.worker_rules,
             topology,
             shared.threads.occupying(),
             shared.provider.max_threads(),
-        );
-        // The combinations judged once the rules are resolved, before anything is applied.
-        let counts = resolved.counts;
-        super::check::check_resolved(
-            config,
-            counts.frame,
-            counts.service,
-            participants_of(config, topology, counts),
-            topology,
             shared.throttle.measured(),
         )?;
         // The topology and its plan written together, under their two locks taken in the
@@ -1892,6 +1899,39 @@ mod tests {
             resolved.counts.blocking_allowed,
             *TaskServiceSettings::MAX_BLOCKING_RANGE.end()
         );
+    }
+
+    /// Amendment 26 point 22 (g): on a machine of more units than the most places of
+    /// participant, everything left to its rule, the start judges the counts derived and
+    /// takes them: the workers of the two families fill the most places, the service at the
+    /// count of its rule, the frame family yielding.
+    #[test]
+    fn a_machine_past_the_most_places_starts_with_its_defaults() {
+        use crate::commands::{TaskSettings, service_workers_within};
+
+        let most = *TaskSettings::MAX_PARTICIPANTS_RANGE.end();
+        for units in [5_000_u16, 8_192] {
+            let Ok(topology) = given_machine(&[("Performance", units)]) else {
+                panic!("no topology");
+            };
+            let config = SchedulerConfig::default();
+            // As `start` judges them, with every thread the system may give.
+            let judged =
+                super::resolve_judged(&config, &config.worker_rules, &topology, 0, u32::MAX, None);
+            let (resolved, participants) = match judged {
+                Ok(judged) => judged,
+                Err(refused) => panic!("{units} units: the defaults are refused: {refused:?}"),
+            };
+            let counts = resolved.counts;
+            assert_eq!(counts.frame + counts.service, most, "{units} units");
+            assert_eq!(participants, most, "{units} units");
+            assert_eq!(
+                counts.service,
+                service_workers_within(resolved.plan.service),
+                "{units} units"
+            );
+            assert!(counts.frame < resolved.plan.frame, "{units} units");
+        }
     }
 
     /// Amendment 26 point 22 (f): the most searchers of a family, a part of a count of workers,

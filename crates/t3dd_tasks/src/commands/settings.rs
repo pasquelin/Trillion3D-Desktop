@@ -243,17 +243,32 @@ fn system_of(view: &FactView<'_>) -> SystemKind {
     }
 }
 
-/// `task.frame_workers`: `f` of §3.3, within the range of the setting.
+/// `task.frame_workers`: `f` of §3.3, within the range of the setting and beside the service
+/// workers of the rule.
 fn frame_workers_rule(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Unsigned(u64::from(frame_workers_within(plan_of_facts(view).frame)))
+    let plan = plan_of_facts(view);
+    SettingValue::Unsigned(u64::from(frame_workers_within(
+        plan.frame,
+        service_workers_within(plan.service),
+    )))
 }
 
-/// The frame workers the rule of §3.3 gives, `frame`, within the range of `task.frame_workers`:
-/// what the registry shows and what the scheduler resolves, by this one function (amendment
-/// 26 point 19 (c)).
-pub(crate) fn frame_workers_within(frame: u32) -> u32 {
+/// The frame workers the rule of §3.3 gives, `frame`, within the range of `task.frame_workers`
+/// (amendment 26 point 19 (c)), and within the most places of participant less `service`, the
+/// service workers of the rule (`service_workers_within`): past the most places, the frame
+/// family yields and the service keeps its count, so that the counts derived always hold
+/// within the places; up to the most places, the rule gives as many workers as units and
+/// nothing is taken (point 22 (g)). What the registry shows and what the scheduler resolves,
+/// by this one function.
+pub(crate) fn frame_workers_within(frame: u32, service: u32) -> u32 {
     let range = TaskSettings::FRAME_WORKERS_RANGE;
-    frame.clamp(*range.start(), *range.end())
+    let beside = TaskSettings::MAX_PARTICIPANTS_RANGE
+        .end()
+        .saturating_sub(service);
+    frame.clamp(
+        *range.start(),
+        (*range.end()).min(beside).max(*range.start()),
+    )
 }
 
 /// `task.service_workers`: `s` of §3.3.
@@ -297,7 +312,8 @@ fn participants_max_rule(view: &FactView<'_>) -> SettingValue {
             .unwrap_or_else(rule)
     };
     let frame = resolved("task.frame_workers", &|| {
-        frame_workers_within(plan_of_facts(view).frame)
+        let plan = plan_of_facts(view);
+        frame_workers_within(plan.frame, service_workers_within(plan.service))
     });
     let service = resolved("task.service_workers", &|| {
         service_workers_within(plan_of_facts(view).service)
@@ -2655,12 +2671,17 @@ mod tests {
         assert_eq!(task_valid(&set_of(4, 2, 2)), Ok(()));
     }
 
-    /// Amendment 26 point 22 (g): with every count left to its rule, the participants derived
-    /// are those of before the workers of service were counted — the larger of the units and
-    /// of the frame workers plus a place — on the least machine, the machine of measure and a
-    /// very large one: no default changes, and no value derived is refused.
+    /// Amendment 26 point 22 (g): with every count left to its rule, up to the most places of
+    /// participant, the counts derived are those of before the workers of service were
+    /// counted — the frame workers of the plan, the participants the larger of the units and of
+    /// the frame workers plus a place — on the least machine, the machine of measure, a very
+    /// large one and one at the most places: no default changes. Past the most places, the
+    /// workers of the two families fill them, the service at the count of its rule. No value
+    /// derived is refused.
     #[test]
     fn the_participants_derived_do_not_change() {
+        let range = TaskSettings::MAX_PARTICIPANTS_RANGE;
+        let most = *range.end();
         for levels in [
             vec![level("performance", 1, 1)],
             vec![level("performance", 8, 8), level("efficiency", 4, 4)],
@@ -2668,20 +2689,36 @@ mod tests {
                 level("performance", 2_048, 2_048),
                 level("efficiency", 1_024, 1_024),
             ],
+            vec![level("performance", most, most)],
+            vec![level("performance", 5_000, 5_000)],
+            vec![level("performance", 8_192, 8_192)],
         ] {
             let facts = facts(levels, "linux");
             let view = FactView::of_facts(&facts, READS);
             let plan = plan_of_facts(&view);
-            let range = TaskSettings::MAX_PARTICIPANTS_RANGE;
-            let before = participants_possible(&view)
-                .max(plan.frame + 1)
-                .clamp(*range.start(), *range.end());
-            assert_eq!(
-                participants_within(participants_possible(&view), plan.frame, plan.service),
-                before,
-                "{plan:?}"
-            );
-            let derived = set_of(before, plan.frame, plan.service);
+            let unsigned = |value: SettingValue| {
+                value
+                    .as_unsigned()
+                    .and_then(|count| u32::try_from(count).ok())
+            };
+            let (Some(frame), Some(service), Some(participants)) = (
+                unsigned(frame_workers_rule(&view)),
+                unsigned(service_workers_rule(&view)),
+                unsigned(participants_max_rule(&view)),
+            ) else {
+                panic!("a count derived is not a whole number: {plan:?}");
+            };
+            let units = participants_possible(&view);
+            if units <= most {
+                assert_eq!(frame, plan.frame, "{plan:?}");
+                let before = units.max(plan.frame + 1).clamp(*range.start(), most);
+                assert_eq!(participants, before, "{plan:?}");
+            } else {
+                assert_eq!(frame + service, most, "{plan:?}");
+                assert_eq!(service, service_workers_within(plan.service), "{plan:?}");
+                assert_eq!(participants, most, "{plan:?}");
+            }
+            let derived = set_of(participants, frame, service);
             assert_eq!(task_valid(&derived), Ok(()), "{plan:?}");
         }
     }
@@ -2706,7 +2743,13 @@ mod tests {
             TaskSettings::MAX_PARTICIPANTS_RANGE,
         );
         let past = participants.end().saturating_mul(2);
-        assert_eq!(frame_workers_within(past), *frame.end());
+        assert_eq!(frame_workers_within(past, 0), *frame.end());
+        // Amendment 26 point 22 (g): beside the service workers, within the most places.
+        assert_eq!(frame_workers_within(past, past), *frame.start());
+        assert_eq!(
+            frame_workers_within(past, *frame.end()),
+            participants.end() - frame.end()
+        );
         assert_eq!(participants_within(past, past, past), *participants.end());
         // At the bottom: none told, the least participants.
         assert_eq!(participants_within(0, 0, 0), *participants.start());
@@ -2714,11 +2757,14 @@ mod tests {
         assert_eq!(participants_within(4, 8, 1), 9);
         // The workers of the two families past the units and the frame workers plus a place.
         assert_eq!(participants_within(4, 2, 4), 6);
+        // On a machine past the most places, the frame workers of the rule leave their places
+        // to the service workers of the rule (amendment 26 point 22 (g)).
         let wide = facts(vec![level("performance", past, past)], "linux");
         let view = FactView::of_facts(&wide, READS);
+        let service_of_rule = service_workers_within(plan_of_facts(&view).service);
         assert_eq!(
             frame_workers_rule(&view),
-            SettingValue::Unsigned(u64::from(*frame.end()))
+            SettingValue::Unsigned(u64::from(participants.end() - service_of_rule))
         );
         // Amendment 26 point 22 (a): the service and its blocking tasks on two levels of
         // three times the most blocking tasks, the machine of
