@@ -108,7 +108,9 @@ P0 ─► P1 ─► P2 ─► P3 ─► P3b ─► P3c ─► P3d ─► P4 ─�
 | P11 | P1 (variantes, charge à la demande), P2 (module `xr`), P3 (stéréo multivue), P4 (import CAO et BIM), P6 (grandes maquettes), P6e (export), P8 (panneaux), P9 (revue à plusieurs), P10 |
 
 L'ordre est séquentiel : jamais deux chantiers enchaînés sans validation. À l'intérieur
-d'un chantier, en revanche, beaucoup se parallélise.
+d'un chantier, en revanche, beaucoup se parallélise. **Une exception, décidée par le
+mainteneur (DEC-240)** : les designs de P2 s'écrivent pendant la fin de P1, sur une neuvième
+place d'agent ; aucun code de P2 avant la validation de son design.
 
 Ce qu'un chantier doit préparer pour un chantier ultérieur :
 

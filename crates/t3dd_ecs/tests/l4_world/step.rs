@@ -379,7 +379,7 @@ fn log_readers_see_every_record_of_their_window() -> Outcome {
 fn the_window_counts_the_steps_finished() -> Outcome {
     let mut rules = crate::support::rules(4096);
     // The shortest window of the rule: two steps.
-    rules.log_retained_ticks = 2;
+    rules.log_retained_ticks = Some(2);
     let mut world = World::new(&crate::support::types()?, &rules)?;
     let mut base = 10_u64;
     for _ in 0..2 {

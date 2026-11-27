@@ -6,7 +6,8 @@ argument-hint: <systeme>
 Design demandé : $ARGUMENTS
 
 1. Lis `docs/plan/ETAT.md` et trouve le chantier de ce design. Vérifie que le chantier
-   précédent est validé ; sinon arrête-toi.
+   précédent est validé ; sinon arrête-toi (seule exception, DEC-240 : les designs de P2
+   pendant la fin de P1).
 2. Confie la rédaction au sous-agent `architecte` : `docs/design/<systeme>.md`, selon
    `docs/gabarits/design.md`, à partir des specs listées dans le brief du chantier.
 3. Confie la relecture au sous-agent `conformite`. Fais corriger les écarts bloquants et

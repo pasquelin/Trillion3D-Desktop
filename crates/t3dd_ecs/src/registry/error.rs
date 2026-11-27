@@ -174,7 +174,13 @@ pub mod codes {
         &COSMETIC_WRITE_REFUSED,
         &DERIVED_WRITE_REFUSED,
         &UI_TYPE_PREDICTED,
+        &RULES_OUT_OF_RANGE,
+        &ARCHETYPE_TAIL_FRAGMENTED,
     ];
+
+    /// The codes the world says in its journal without refusing anything: the end of `ALL`,
+    /// after the codes of its errors.
+    pub static WARNED: &[&ErrorCode] = &[&ARCHETYPE_TAIL_FRAGMENTED];
 
     t3dd_base::error_code!(
         /// A node of the world bound with a value that is not the binding of its world, or a
@@ -240,6 +246,23 @@ pub mod codes {
         /// declaration written by hand.
         pub UI_TYPE_PREDICTED = "ecs.ui_type_predicted"
     );
+    t3dd_base::error_code!(
+        /// The rules a world is made with, or that it is given while it runs
+        /// (`World::apply_rules`), hold a value out of the range its setting declares, a real
+        /// that is not a number, or a least count of rows of a chunk above the most; or a
+        /// reader of the structure log asks for a window past the bound of
+        /// `ecs.log.retained_ticks`: refused with the setting, the value received and the
+        /// range, never brought back within it; the world is left as it was.
+        pub RULES_OUT_OF_RANGE = "ecs.rules_out_of_range"
+    );
+    t3dd_base::error_code!(
+        /// A warning, never a refusal: the rows left empty in the last chunks of the
+        /// archetypes passed `ecs.archetype.warn_tail_fraction` of the chunks that hold rows and
+        /// reached `ecs.archetype.warn_tail_min_bytes`, said once each time they pass upward, in
+        /// one line: the bytes left empty, the bytes of the chunks used, the share and the
+        /// floor; `world.archetype.list` gives each archetype.
+        pub ARCHETYPE_TAIL_FRAGMENTED = "ecs.archetype_tail_fragmented"
+    );
 }
 
 /// Which part of a key of a cell is out of its bits.
@@ -264,6 +287,26 @@ impl CellKeyPart {
             Self::Y => "y",
             Self::Z => "z",
         }
+    }
+}
+
+/// A value in a refusal of a range: the value received or a bound of the range. A real compared
+/// by its bits, so that a refusal stays comparable whole (`Eq`), a value received that is not a
+/// number included.
+#[derive(Clone, Copy, Debug)]
+pub struct BoundValue(pub f64);
+
+impl PartialEq for BoundValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for BoundValue {}
+
+impl fmt::Display for BoundValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
     }
 }
 
@@ -464,6 +507,32 @@ pub enum EcsError {
         /// The stable name of the type.
         ty: &'static str,
     },
+    /// `ecs.rules_out_of_range`: a value of the rules out of the range of its setting.
+    RulesOutOfRange {
+        /// The name of the setting.
+        setting: &'static str,
+        /// The value received, of the form of the bounds.
+        value: BoundValue,
+        /// The least value it takes.
+        min: BoundValue,
+        /// The greatest value it takes.
+        max: BoundValue,
+    },
+    /// `ecs.rules_out_of_range`: a window a reader of the structure log asks for, out of the
+    /// range of a request (0 withdraws it, the bound of the setting at most).
+    WindowOutOfRange {
+        /// The name of the setting whose bound a request may not pass.
+        setting: &'static str,
+        /// The window asked, in steps.
+        value: BoundValue,
+        /// The least request.
+        min: BoundValue,
+        /// The greatest request: the bound of the setting.
+        max: BoundValue,
+    },
+    /// `ecs.binding_open`: the mode of authority set at once while a graph is bound to the
+    /// world; given to `World::apply_rules`, it waits instead.
+    AuthorityWhileBound,
 }
 
 impl From<ReflectError> for EcsError {
@@ -540,6 +609,10 @@ impl HasErrorCode for EcsError {
                 codes::DERIVED_WRITE_REFUSED
             }
             Self::UiTypePredicted { .. } => codes::UI_TYPE_PREDICTED,
+            Self::RulesOutOfRange { .. } | Self::WindowOutOfRange { .. } => {
+                codes::RULES_OUT_OF_RANGE
+            }
+            Self::AuthorityWhileBound => codes::BINDING_OPEN,
         }
     }
 }
@@ -570,7 +643,9 @@ impl fmt::Display for EcsError {
                 write!(f, "the stable identity is already held by {existing}")
             }
             Self::NotCopyable => f.write_str("the type is not `Clone`: its rows cannot be copied"),
-            Self::Full => f.write_str("the world holds as many entities as `ecs.entity.max`"),
+            Self::Full => f.write_str(
+                "the world is full: as many entities as `ecs.entity.max`, or no more room, the memory refused or a count at its bound",
+            ),
             Self::Busy => f.write_str(
                 "a cell of the world is borrowed elsewhere: a defect of ordering, refused without waiting",
             ),
@@ -692,6 +767,27 @@ impl fmt::Display for EcsError {
                 f,
                 "the type `{ty}` belongs to the interface and is declared `predicted`: the interface lives out of the photo of the world; take `predicted` off it, or move the type out of the module `{UI_MODULE}`"
             ),
+            Self::RulesOutOfRange {
+                setting,
+                value,
+                min,
+                max,
+            } => write!(
+                f,
+                "the value {value} of `{setting}` is out of the range admitted for it here, from {min} to {max}: refused, the world left as it was"
+            ),
+            Self::WindowOutOfRange {
+                setting,
+                value,
+                min,
+                max,
+            } => write!(
+                f,
+                "a reader of the structure log asks for a window of {value} steps: a request takes from {min} to {max}, the bound of `{setting}`; refused, its request before kept"
+            ),
+            Self::AuthorityWhileBound => f.write_str(
+                "the mode of authority does not change while a graph is bound to the world: release the graph, set the mode, then prepare the world for a graph built again",
+            ),
         }
     }
 }
@@ -785,8 +881,16 @@ mod tests {
                 ty: "a.c",
             },
             EcsError::UiTypePredicted { ty: "ui.b" },
+            EcsError::RulesOutOfRange {
+                setting: "ecs.chunk.min_rows",
+                value: BoundValue(0.0),
+                min: BoundValue(1.0),
+                max: BoundValue(64.0),
+            },
         ];
-        assert_eq!(all.len(), codes::ALL.len());
+        // The codes of the errors, then those the world only says.
+        assert_eq!(all.len() + codes::WARNED.len(), codes::ALL.len());
+        assert_eq!(codes::ALL.get(all.len()..), Some(codes::WARNED));
         for (error, code) in all.iter().zip(codes::ALL) {
             assert_eq!(error.code(), **code);
             assert!(!error.to_string().is_empty());
@@ -829,6 +933,40 @@ mod tests {
         assert_eq!(mismatch.code(), codes::BIND_WRONG_VALUE);
         let said = mismatch.to_string();
         for part in ["Off", "Remote", "prepare the world for it again"] {
+            assert!(said.contains(part), "{said}");
+        }
+        // The mode set at once while a graph is bound, under the code of a binding open.
+        assert_eq!(EcsError::AuthorityWhileBound.code(), codes::BINDING_OPEN);
+        // A window a reader asks past the bound: under the code of the rules, and said as the
+        // range of a request, not of the setting.
+        let window = EcsError::WindowOutOfRange {
+            setting: "ecs.log.retained_ticks",
+            value: BoundValue(65_537.0),
+            min: BoundValue(0.0),
+            max: BoundValue(65_536.0),
+        };
+        assert_eq!(window.code(), codes::RULES_OUT_OF_RANGE);
+        let said = window.to_string();
+        for part in ["ecs.log.retained_ticks", "65537", "request", "65536"] {
+            assert!(said.contains(part), "{said}");
+        }
+        // A refusal of the rules names the setting, the value received and the range.
+        let said = EcsError::RulesOutOfRange {
+            setting: "ecs.chunk.min_rows",
+            value: BoundValue(65.0),
+            min: BoundValue(1.0),
+            max: BoundValue(64.0),
+        }
+        .to_string();
+        for part in [
+            "ecs.chunk.min_rows",
+            "65",
+            "1",
+            "64",
+            // True also when the range is the one another setting leaves it (the fewest rows
+            // of a chunk at most the most).
+            "the range admitted for it here",
+        ] {
             assert!(said.contains(part), "{said}");
         }
         // The writers that do not say what they touch, under the codes of the writes of their

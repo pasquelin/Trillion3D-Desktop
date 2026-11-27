@@ -78,7 +78,7 @@ fn remote_world_refuses_foreign_structure() -> Outcome {
         let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
         let keys = Keys::of(&world)?;
         world.set_local_machine(MachineId(1))?;
-        world.set_authority_check(mode);
+        world.set_authority_check(mode)?;
         let other = world.create_now(&mut Bundle::at(9.0))?;
         // Another machine's, not predicted here: refused in `remote`.
         let foreign = owned(&mut world, 2, None)?;
@@ -128,7 +128,7 @@ static AIMING: t3dd_ecs::QueryFilter = t3dd_ecs::QueryFilter::new(&[Aims::DECL],
 fn bulk_and_cascade(mode: AuthorityCheck) -> Outcome {
     let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
     world.set_local_machine(MachineId(1))?;
-    world.set_authority_check(mode);
+    world.set_authority_check(mode)?;
     let mine = owned(&mut world, 1, None)?;
     let foreign = owned(&mut world, 2, None)?;
     let health = key::<crate::support::Health>(&world)?;
@@ -345,8 +345,17 @@ fn removed_rows_reach_their_sink_and_indexes_are_held() -> Outcome {
 #[test]
 fn log_overflow_keeps_step_readers_exact() -> Outcome {
     let mut rules = crate::machine::rules_with_chunk(CHUNK_SIZES[1], 64);
-    // The smallest bound of the log: 1 MiB, 65 536 records.
+    // Under the smallest bound of the log: refused, never brought back to it.
     rules.log_max_bytes = 0;
+    assert!(matches!(
+        World::new(&crate::support::types()?, &rules),
+        Err(t3dd_ecs::EcsError::RulesOutOfRange {
+            setting: "ecs.log.max_bytes",
+            ..
+        })
+    ));
+    // The smallest bound of the log: 1 MiB, 65 536 records.
+    rules.log_max_bytes = *t3dd_ecs::settings::EcsLogSettings::MAX_BYTES_RANGE.start();
     let mut world = World::new(&crate::support::types()?, &rules)?;
     let (census, observer) = crate::script::Census::new();
     world.add_structure_observer(observer);
