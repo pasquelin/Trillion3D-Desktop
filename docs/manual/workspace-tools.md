@@ -1134,9 +1134,10 @@ in the folder of `dev.settings_coverage.report_dir`.
 cargo xtask call dev.bare_graph.check --arg package t3dd_settings --arg refused toml_edit --arg refused toml_parser
 ```
 
-It reads the graph of the normal dependencies of `package` built without its default features
-(`cargo tree --locked --no-default-features --edges normal --prefix none --format {p}
---package <package>`), and fails
+It reads the graph of the normal dependencies of `package` built without its default features,
+for every target (`cargo tree --locked --no-default-features --target all --edges normal
+--prefix none --format {p} --package <package>`): a dependency of one platform only, Android,
+iOS or the web, is read as the others are, whatever the machine that runs the check. It fails
 (`dev.bare_graph.refused_found`, status `1`) when it holds one of the packages `refused`, each
 named in `found`; `dev.bare_graph.read_failed` when Cargo cannot read it; a call without a
 package or without a package to refuse is refused (status `2`). The step `settings-no-default`

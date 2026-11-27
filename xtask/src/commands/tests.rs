@@ -569,6 +569,27 @@ fn the_bare_graph_refuses_what_it_holds() -> Result<()> {
     assert_eq!(answer["result"]["found"][0], "t3dd_base");
     let unnamed = call(&tool, "dev.bare_graph.check", r#"{"refused": ["x"]}"#)?;
     assert_eq!(exit_status(&unnamed), EXIT_USAGE);
+    let empty = call(
+        &tool,
+        "dev.bare_graph.check",
+        r#"{"package": "t3dd_settings", "refused": [""]}"#,
+    )?;
+    assert_eq!(exit_status(&empty), EXIT_USAGE);
+    // The dry run refuses what the call refuses, and plans the rest.
+    for (args, status) in [
+        (r#"{"refused": ["x"]}"#, EXIT_USAGE),
+        (
+            r#"{"package": "t3dd_settings", "refused": [""]}"#,
+            EXIT_USAGE,
+        ),
+        (
+            r#"{"package": "t3dd_settings", "refused": ["toml_edit"]}"#,
+            0,
+        ),
+    ] {
+        let planned = dry_run(&tool, "dev.bare_graph.check", args)?;
+        assert_eq!(exit_status(&planned), status, "{args}");
+    }
     Ok(())
 }
 

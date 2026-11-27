@@ -4,6 +4,7 @@
 //! still pass if it stopped being optional). The step names the package and the packages
 //! refused: they are the rule of that step, never values written here.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use t3dd_command::{command_args, command_result, command_set};
@@ -52,16 +53,12 @@ fn refuse_unnamed(args: &BareGraphArgs) -> Result<()> {
 /// The names of the packages of the lines `cargo tree --prefix none --format {p}` wrote, each
 /// once, in their order.
 pub fn package_names(tree: &str) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    for name in tree
-        .lines()
+    let mut seen: HashSet<&str> = HashSet::new();
+    tree.lines()
         .filter_map(|line| line.split_whitespace().next())
-    {
-        if !names.iter().any(|held| held == name) {
-            names.push(name.to_owned());
-        }
-    }
-    names
+        .filter(|name| seen.insert(name))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The report of the graph `names` against the packages `refused`.
@@ -79,13 +76,16 @@ pub fn report_of(names: &[String], refused: &[String]) -> BareGraphReport {
 }
 
 /// The names of the packages of the graph of the normal dependencies of `package`, without its
-/// default features, in the workspace at `root`.
+/// default features, in the workspace at `root`, for every target: a dependency of one platform
+/// only (Android, iOS, the web) is read as the others are, whatever the machine.
 fn bare_graph(root: &Path, package: &str) -> Result<Vec<String>> {
     let mut command = process::cargo();
     command.current_dir(root).args([
         "tree",
         "--locked",
         "--no-default-features",
+        "--target",
+        "all",
         "--edges",
         "normal",
         "--prefix",
@@ -118,7 +118,8 @@ pub mod commands {
     /// Check that a package built without its default features links none of the packages
     /// refused.
     ///
-    /// Reads `cargo tree --locked --no-default-features --edges normal --package <package>`, and
+    /// Reads `cargo tree --locked --no-default-features --target all --edges normal --package
+    /// <package>`, every target read whatever the machine, and
     /// fails with `dev.bare_graph.refused_found` when the graph holds one of `refused`; with
     /// `dev.bare_graph.read_failed` when Cargo cannot read it.
     #[command(name = "dev.bare_graph.check", effect = control, phase = immediate,
