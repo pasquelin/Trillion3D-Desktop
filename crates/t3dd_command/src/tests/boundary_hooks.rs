@@ -335,7 +335,7 @@ fn batch_refuses_a_change_of_players() -> Outcome {
 }
 
 #[test]
-fn boundary_without_hook_allocates_nothing() -> Outcome {
+fn boundary_with_and_without_hook_allocates_nothing() -> Outcome {
     let registry = registry()?;
     let mut track = track_of(&registry, 2)?;
     let mut first = agent(50, 0);

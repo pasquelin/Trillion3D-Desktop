@@ -632,9 +632,8 @@ impl RegistryBuilder {
                 Some((decl_key(command.decl), CommandId(u32::try_from(rank).ok()?)))
             })
             .collect::<FastMap<usize, CommandId>>();
-        let found = |decl: &'static CommandDecl| by_decl.get(&decl_key(decl)).copied();
-        let player_add = found(crate::commands::PLAYER_ADD);
-        let player_remove = found(crate::commands::PLAYER_REMOVE);
+        let player_add = decl_id(&by_decl, crate::commands::PLAYER_ADD);
+        let player_remove = decl_id(&by_decl, crate::commands::PLAYER_REMOVE);
         let storage: Box<dyn StorageBackend> = self
             .storage
             .unwrap_or_else(|| Box::new(MemoryStorage::new()));
@@ -744,8 +743,14 @@ impl Registry {
 
     /// The command of a declaration, by its address.
     pub(crate) fn find_decl(&self, decl: &'static CommandDecl) -> Option<CommandId> {
-        self.by_decl.get(&decl_key(decl)).copied()
+        decl_id(&self.by_decl, decl)
     }
+}
+
+/// The command of a declaration in the table of the declarations by their address: what the
+/// registry and its freeze look up.
+fn decl_id(by_decl: &FastMap<usize, CommandId>, decl: &'static CommandDecl) -> Option<CommandId> {
+    by_decl.get(&decl_key(decl)).copied()
 }
 
 /// `count` places, in the type that excludes none: `None` at 0, never raised to one. Run

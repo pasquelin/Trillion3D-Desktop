@@ -681,7 +681,7 @@ pub enum ChangeRoute {
 /// Called by node 1 around each game action it applies and before each change of the
 /// players of its world (`BoundaryInput::hook`): a pair of tracks copies its actions and
 /// dates its changes of players there, a journal keeps the actions. Without a hook, the
-/// boundary reads one `Option` per action, nothing more.
+/// boundary reads one `Option` per game action and per call of a surface, nothing more.
 pub trait BoundaryHook: Send {
     /// Before an admitted action is applied, in the order of the stamps; a refusal fails its
     /// call with the error given, and the action is applied nowhere.

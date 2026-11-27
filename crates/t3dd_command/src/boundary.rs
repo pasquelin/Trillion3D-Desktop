@@ -335,7 +335,7 @@ impl TrackCommands {
         registry: &'a Registry,
         tick: TickIndex,
         track: TrackId,
-        documents: &'a mut dyn StepSink,
+        steps: &'a mut dyn StepSink,
     ) -> SentCalls<'a> {
         if self.opened_at != Some(tick) {
             self.rank = 0;
@@ -346,7 +346,7 @@ impl TrackCommands {
             registry,
             tick,
             track,
-            documents,
+            steps,
             ranked: None,
         }
     }
@@ -1658,14 +1658,14 @@ impl GlobalCommands {
     pub fn input<'w>(
         &'w mut self,
         lent: &'w mut dyn WorldAccess,
-        documents: &'w mut dyn StepSink,
+        steps: &'w mut dyn StepSink,
         tick: TickIndex,
         record: Option<&'w mut SequencedRing<CallRecordEntry>>,
         deadline: Nanos,
     ) -> GlobalInput<'w> {
         GlobalInput {
             lent,
-            steps: documents,
+            steps,
             tick,
             waiting: &mut self.waiting,
             ids: &mut self.ids,
@@ -2453,7 +2453,7 @@ pub struct SentCalls<'a> {
     registry: &'a Registry,
     tick: TickIndex,
     track: TrackId,
-    documents: &'a mut dyn StepSink,
+    steps: &'a mut dyn StepSink,
     /// The rank `next_rank` gave the game action being run: its record keeps it, so that
     /// its number and its rank are one.
     ranked: Option<u32>,
@@ -2473,7 +2473,7 @@ impl SentCommandSink for SentCalls<'_> {
     }
 
     fn steps(&mut self) -> &mut dyn StepSink {
-        &mut *self.documents
+        &mut *self.steps
     }
 
     fn ids(&mut self) -> &mut IdSource {
