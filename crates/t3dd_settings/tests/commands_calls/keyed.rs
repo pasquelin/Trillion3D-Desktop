@@ -639,19 +639,25 @@ struct WideSettings {
 
 #[test]
 fn declaration_out_of_bounds_does_not_accuse_a_module() -> Outcome {
-    // The fast lane gets a valid default of its module; the slow one keeps that of its
-    // declaration, out of its bounds: the check of the fast one reads its own cell only.
+    // The slow lane, first, keeps the default of its declaration, out of its bounds; the fast
+    // one, after it, gets a valid default of its module: the check of the fast one reads its
+    // own cell only, whatever the size of the list when it is checked. What the coverage says
+    // of that default of the declaration is `keyed_default_constant_is_named`'s.
     let own = swift(SettingValue::Unsigned(u64::from(FAST_LANE_WEIGHT)));
     let keys = [
-        DeclaredKey::with_default(lane_key("fast"), own),
         DeclaredKey::plain(lane_key("slow")),
+        DeclaredKey::with_default(lane_key("fast"), own),
     ];
     let registry = freeze_lanes(&[&keys], &[WideSettings::DECL])?;
     let lanes = registry
         .current(WideSettings::DECL, None)
         .ok_or("the lanes")?;
+    let fast = keys
+        .iter()
+        .position(|declared| declared.key == lane_key("fast"))
+        .ok_or("the rank of the fast lane")?;
     assert_eq!(
-        lanes.read_keyed(WideSettings::WEIGHT.field, 0),
+        lanes.read_keyed(WideSettings::WEIGHT.field, fast),
         SettingValue::Unsigned(u64::from(FAST_LANE_WEIGHT))
     );
     Ok(())
