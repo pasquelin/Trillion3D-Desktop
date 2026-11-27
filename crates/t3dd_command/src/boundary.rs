@@ -414,6 +414,8 @@ pub struct BoundaryReport {
     pub play_refused: u32,
     /// Calls left for the next boundary by the budget.
     pub deferred_by_budget: u32,
+    /// Calls left for the next pass of node S2 for want of a place for their answers.
+    pub deferred_by_room: u32,
     /// Reads ranged for node 2.
     pub reads: u32,
     /// Global commands handed to the service lot.
@@ -1712,6 +1714,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         counted: registry.left_counted[list].load(Ordering::Relaxed),
         taken: 0,
         left: None,
+        by_room: false,
     });
     let mut pass = ServicePass {
         registry,
@@ -1730,6 +1733,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         number: registry.service_passes.fetch_add(1, Ordering::Relaxed) + 1,
         begun: false,
         left,
+        refused_by_room: false,
     };
     // A retry the last deadline cut goes on first: it takes the first element of the pass.
     pass.retry_due_ones();
@@ -1737,7 +1741,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     let mut left = registry.poses.len();
     while left > 0 {
         if !pass.may_begin() {
-            pass.left[LEFT_POSES].left = Some(left);
+            pass.leave(LEFT_POSES, left);
             break;
         }
         left -= 1;
@@ -1758,7 +1762,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     let mut left = registry.global_front.len() + registry.global_queue.len();
     while left > 0 {
         if !pass.may_begin() {
-            pass.left[LEFT_GLOBAL].left = Some(left);
+            pass.leave(LEFT_GLOBAL, left);
             break;
         }
         left -= 1;
@@ -1783,7 +1787,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             if pass.retry_due_ones() {
                 // The deadline cut the retry: the newer one waits at the head, after it.
                 pass.left[LEFT_GLOBAL].taken -= 1;
-                pass.left[LEFT_GLOBAL].left = Some(left + 1);
+                pass.leave(LEFT_GLOBAL, left + 1);
                 pass.hold_at_head(envelope);
                 break;
             }
@@ -1847,16 +1851,18 @@ const LEFT_HELD: usize = 2;
 /// applied in several slices, the starts held.
 pub(crate) const LEFT_LISTS: usize = 3;
 
-/// What node S2 leaves at the head of a list it serves, counted once per element in
-/// `deferred_by_budget`, over as many passes as it waits.
+/// What node S2 leaves at the head of a list it serves, counted once per element, in
+/// `deferred_by_budget` or in `deferred_by_room`, over as many passes as it waits.
 #[derive(Clone, Copy)]
 struct LeftAtHead {
     /// How many elements at its head were counted already, at the start of the pass.
     counted: usize,
     /// How many it took from its head in this pass.
     taken: usize,
-    /// How many the budget left at its head, when it did.
+    /// How many the pass left at its head, when it did.
     left: Option<usize>,
+    /// Whether it left them for want of a place for their answers, not by the budget.
+    by_room: bool,
 }
 
 /// What node S2 holds for one pass: what the lot lends, and the rank of the next command
@@ -1888,6 +1894,8 @@ struct ServicePass<'w> {
     begun: bool,
     /// What it leaves at the head of each list it serves.
     left: [LeftAtHead; LEFT_LISTS],
+    /// Why the last element refused began not: no place for its answer, or the budget.
+    refused_by_room: bool,
 }
 
 impl ServicePass<'_> {
@@ -1904,40 +1912,62 @@ impl ServicePass<'_> {
         if self.waiting.len() >= room {
             flush_waiting(self.registry, self.waiting, &mut self.woke);
             if self.waiting.len() >= room {
+                self.refused_by_room = true;
                 return false;
             }
         }
         if self.begun && self.registry.clock.now() >= self.deadline {
+            self.refused_by_room = false;
             return false;
         }
         self.begun = true;
         true
     }
 
-    /// Counts in `deferred_by_budget` what the budget left at the head of each list, each
-    /// element once however many passes it waits, and keeps how many are counted there.
+    /// `count` elements stay at the head of `list`, for the reason the last refusal gave.
+    fn leave(&mut self, list: usize, count: usize) {
+        self.left[list].left = Some(count);
+        self.left[list].by_room = self.refused_by_room;
+    }
+
+    /// Counts what the pass left at the head of each list, each element once however many
+    /// passes it waits: in `deferred_by_room` when no place was left for its answer, in
+    /// `deferred_by_budget` otherwise; and keeps how many are counted there.
     fn count_left(&mut self) {
-        let mut newly = 0_u64;
-        let mut left_now = 0_usize;
+        let (mut newly_budget, mut newly_room) = (0_u64, 0_u64);
+        let (mut budget_now, mut room_now) = (0_usize, 0_usize);
         for (list, left) in self.left.iter().enumerate() {
             let still = left.counted.saturating_sub(left.taken);
             let counted = match left.left {
                 Some(count) => {
-                    newly += u64::try_from(count.saturating_sub(still)).unwrap_or(u64::MAX);
-                    left_now = left_now.saturating_add(count);
+                    let newly = u64::try_from(count.saturating_sub(still)).unwrap_or(u64::MAX);
+                    let (newly_counted, now) = if left.by_room {
+                        (&mut newly_room, &mut room_now)
+                    } else {
+                        (&mut newly_budget, &mut budget_now)
+                    };
+                    *newly_counted = newly_counted.saturating_add(newly);
+                    *now = now.saturating_add(count);
                     count
                 }
                 None => still,
             };
             self.registry.left_counted[list].store(counted, Ordering::Relaxed);
         }
-        if newly > 0 {
+        if newly_budget > 0 {
             self.registry
                 .counters
                 .deferred_by_budget
-                .fetch_add(newly, Ordering::Relaxed);
+                .fetch_add(newly_budget, Ordering::Relaxed);
         }
-        self.report.deferred_by_budget = u32::try_from(left_now).unwrap_or(u32::MAX);
+        if newly_room > 0 {
+            self.registry
+                .counters
+                .deferred_by_room
+                .fetch_add(newly_room, Ordering::Relaxed);
+        }
+        self.report.deferred_by_budget = u32::try_from(budget_now).unwrap_or(u32::MAX);
+        self.report.deferred_by_room = u32::try_from(room_now).unwrap_or(u32::MAX);
     }
 
     /// A call done at this pass goes out: `command.applied` says its rank at S2, then the
@@ -2106,7 +2136,7 @@ impl ServicePass<'_> {
                 return;
             }
             if !self.may_begin() {
-                self.left[LEFT_HELD].left = Some(registry.held_starts.len());
+                self.leave(LEFT_HELD, registry.held_starts.len());
                 return;
             }
             let Some(held) = registry.held_starts.pop() else {
@@ -2708,7 +2738,9 @@ mod tests {
                 counted: 0,
                 taken: 0,
                 left: None,
+                by_room: false,
             }),
+            refused_by_room: false,
         };
         // Another track takes the last place out between the look and the deposit.
         let other = filler();

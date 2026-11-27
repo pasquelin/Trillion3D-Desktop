@@ -600,13 +600,42 @@ fn counted_pass(
     lent: &mut TestWorld,
     tick: TickIndex,
 ) -> u64 {
-    allocation_counter::measure(|| {
-        apply_global_writes(
+    reported_pass(registry, global, main, lent, tick).0
+}
+
+/// One pass of node S2 on what `global` holds, measured: its allocations and its report.
+fn reported_pass(
+    registry: &Registry,
+    global: &mut GlobalCommands,
+    main: &mut Track,
+    lent: &mut TestWorld,
+    tick: TickIndex,
+) -> (u64, BoundaryReport) {
+    let mut report = BoundaryReport::default();
+    let counted = allocation_counter::measure(|| {
+        report = apply_global_writes(
             registry,
             global.input(lent, &mut main.history, tick, None, Nanos(u64::MAX)),
         );
     })
-    .count_total
+    .count_total;
+    (counted, report)
+}
+
+/// What `command.status` counts as left for want of a place for answers.
+fn deferred_by_room(registry: &Registry) -> Result<u64, Box<dyn std::error::Error>> {
+    let mut source = interface();
+    let page = registry
+        .call(&mut source, CallRequest::json("command.status", "{}"))
+        .ready()
+        .ok_or("read at once")?;
+    let page: serde_json::Value = serde_json::from_str(&page.to_json(registry))?;
+    // A number of 64 bits travels as text.
+    Ok(page
+        .pointer("/result/deferred_by_room")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("the count on the page")?
+        .parse()?)
 }
 
 #[test]
@@ -656,12 +685,24 @@ fn global_commands_open_once_and_never_grow() -> Outcome {
         // A second batch while the table and the outbound queue are full: it waits in the
         // global queue, the table never grows.
         queue_batch(&mut main, batch)?;
+        let counted_before = deferred_by_room(&registry)?;
         for pass in 0..3 {
-            let counted = counted_pass(&registry, &mut global, &mut main, &mut lent, played);
+            let (counted, report) =
+                reported_pass(&registry, &mut global, &mut main, &mut lent, played);
             assert_eq!(counted, 0, "round {round}, pass {pass}");
             assert_eq!(global.waiting(), places);
             assert_eq!(registry.global_queue.len(), places);
+            // Left for want of a place, never by the budget.
+            assert_eq!(
+                (report.deferred_by_room, report.deferred_by_budget),
+                (u32::try_from(places)?, 0)
+            );
         }
+        // Counted once however many passes they wait.
+        assert_eq!(
+            deferred_by_room(&registry)? - counted_before,
+            u64::try_from(places)?
+        );
         // Room made: the first batch goes out in its order, the second takes the table.
         let _ = drain(&registry);
         let counted = counted_pass(&registry, &mut global, &mut main, &mut lent, played);

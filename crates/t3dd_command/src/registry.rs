@@ -178,6 +178,8 @@ pub(crate) struct TrackInbound {
 pub(crate) struct Counters {
     pub(crate) catalog_builds: AtomicU64,
     pub(crate) deferred_by_budget: AtomicU64,
+    /// Elements node S2 left for a later pass for want of a place for their answers.
+    pub(crate) deferred_by_room: AtomicU64,
     pub(crate) slow_commands: AtomicU64,
     pub(crate) busy_refusals: AtomicU64,
     /// Jobs the runner refused to take again: they stay running, never ended.
@@ -242,7 +244,8 @@ pub struct Registry {
     pub(crate) service_passes: AtomicU64,
     /// For each list node S2 serves from its head (the global queue, the ends in slices, the
     /// starts held), how many of the elements at its head were counted already in
-    /// `deferred_by_budget`: an element left over several passes is counted once. Read and
+    /// `deferred_by_budget` or `deferred_by_room`: an element left over several passes is
+    /// counted once. Read and
     /// written by node S2 only.
     pub(crate) left_counted: [AtomicUsize; crate::boundary::LEFT_LISTS],
     /// What wakes the conductor when global work comes (`set_service_waker`): none by

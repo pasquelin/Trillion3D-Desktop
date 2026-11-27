@@ -435,6 +435,8 @@ mod declared {
         pub catalog_builds: u64,
         /// Calls left for a later boundary by the budget.
         pub deferred_by_budget: u64,
+        /// Global calls left for a later pass for want of a place for their answers.
+        pub deferred_by_room: u64,
         /// Commands that passed the budget alone.
         pub slow_commands: u64,
         /// Calls refused with `busy`.
@@ -457,6 +459,7 @@ mod declared {
         let now = registry.clock.now().0;
         page.catalog_builds = registry.catalog_builds();
         page.deferred_by_budget = registry.counters.deferred_by_budget.load(Ordering::Relaxed);
+        page.deferred_by_room = registry.counters.deferred_by_room.load(Ordering::Relaxed);
         page.slow_commands = registry.counters.slow_commands.load(Ordering::Relaxed);
         page.busy_refusals = registry.counters.busy_refusals.load(Ordering::Relaxed);
         page.outbound = u64::try_from(registry.outbound.len()).unwrap_or(u64::MAX);
