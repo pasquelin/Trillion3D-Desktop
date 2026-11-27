@@ -355,13 +355,15 @@ mod tests {
 
     #[test]
     fn the_room_holds_every_loop_of_the_window() {
+        // Values of the test, none of them a default: 32 durations at least, a window of
+        // 10 ms, loops of 4 µs.
         assert_eq!(
-            level_ratio_room(64, NanoDuration(20_000_000), NanoDuration(4_000)),
-            5_001
+            level_ratio_room(32, NanoDuration(10_000_000), NanoDuration(4_000)),
+            2_501
         );
         assert_eq!(
-            level_ratio_room(64, NanoDuration(1_000), NanoDuration(4_000)),
-            64
+            level_ratio_room(32, NanoDuration(1_000), NanoDuration(4_000)),
+            32
         );
         assert_eq!(level_ratio_room(1, NanoDuration(10), NanoDuration(0)), 11);
         assert_eq!(LevelRatioAbsence::MeasureCut.name(), "measure_cut");

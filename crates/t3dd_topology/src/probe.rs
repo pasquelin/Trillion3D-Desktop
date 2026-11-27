@@ -417,8 +417,9 @@ mod tests {
 
     #[test]
     fn the_rules_derive_the_factor_from_the_ratio() {
-        assert_eq!(throttle_factor_rule(Some(2.0), 0.25), Some(2.5));
-        assert_eq!(throttle_factor_rule(None, 0.25), None);
+        // Values of the test, none of them a default: a ratio of 4 and a margin of 0.75.
+        assert_eq!(throttle_factor_rule(Some(4.0), 0.75), Some(7.0));
+        assert_eq!(throttle_factor_rule(None, 0.75), None);
         assert_eq!(release_factor_rule(Some(2.5)), Some(1.75));
         assert_eq!(
             probe_threshold(None),

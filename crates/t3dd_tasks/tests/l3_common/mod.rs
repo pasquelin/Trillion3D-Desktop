@@ -55,15 +55,15 @@ pub fn one_level(cores: u16) -> CpuTopology {
     }
 }
 
-/// The settings of a test with `frame` workers of frame and none of service, the probe off,
+/// The settings of a test with `frame` workers of frame and one of service, the probe off,
 /// small stacks so that hundreds of workers fit.
 pub fn config(frame: u32) -> SchedulerConfig {
     let mut config = SchedulerConfig::default();
     config.throttle.probe = false;
     config.frame_workers = t3dd_tasks::Count::Set(frame);
     config.service_workers = t3dd_tasks::Count::Set(1);
-    // The frame workers and two more: `task.max_participants` admits two at least, and the
-    // frame workers leave a place to the conductor.
+    // The frame workers and two more: two at least, the range of `task.max_participants`,
+    // one more than the frame workers, and room for the worker of service.
     config.max_participants = t3dd_tasks::Count::Set(frame + 2);
     config.stack_bytes_frame = 256 << 10;
     config.stack_bytes_service = 256 << 10;
