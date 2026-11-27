@@ -273,18 +273,10 @@ type HeldGlobal<'a> = Held<(ChunkExclusive<'a, GlobalPlacement>, bool)>;
 /// a walk that goes down and up its trees borrows again only when it really changes chunk
 /// (docs/design/ecs.md amendment 27 point 20 (e)). The chunk of `Placement` is none for an
 /// archetype without it.
+#[derive(Default)]
 pub(crate) struct DepthHeld<'a> {
     placement: Option<Held<Option<ChunkShared<'a, Placement>>>>,
     global: Option<HeldGlobal<'a>>,
-}
-
-impl Default for DepthHeld<'_> {
-    fn default() -> Self {
-        Self {
-            placement: None,
-            global: None,
-        }
-    }
 }
 
 /// The room of the chunks kept per depth, from one task to the next: a list that holds no
@@ -304,7 +296,7 @@ impl core::fmt::Debug for HeldRoom {
 /// for every form).
 fn recycle<'a, 'b>(mut list: Vec<DepthHeld<'a>>) -> Vec<DepthHeld<'b>> {
     list.clear();
-    list.into_iter().filter_map(|_| None).collect()
+    list.into_iter().map(|_| DepthHeld::default()).collect()
 }
 
 /// Plans the pass `pass` of a system compiled in `compiled` passes, at `version`: the first
