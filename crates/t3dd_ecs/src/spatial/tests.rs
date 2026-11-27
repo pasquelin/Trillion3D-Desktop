@@ -244,6 +244,27 @@ fn a_coarse_clock_never_gives_a_zero_cost() -> Result<(), EcsError> {
     Ok(())
 }
 
+/// On a clock of trial that moves by a nanosecond at each reading, past a pause of a
+/// microsecond in its first gap, a calibration of one round still reads a tick of one
+/// nanosecond: it reads the tick in `ecs.spatial.calibration_tick_reads` gaps, the smallest
+/// kept, whatever its rounds (docs/design/ecs.md amendment 31 point 13 (e)).
+#[test]
+fn the_tick_is_read_in_its_own_gaps() -> Result<(), EcsError> {
+    let world = world()?;
+    let readings = core::cell::Cell::new(0_u64);
+    let clock = || {
+        let at = readings.get();
+        readings.set(at + 1);
+        // The second change of the clock comes after a pause.
+        if at < 2 { at } else { at + 999 }
+    };
+    let rules = shape(64, 4, 1, 2);
+    assert!(rules.calibration_tick_reads > 1);
+    let found = calibrate(world.types(), world.rules(), &rules, (1, 0.0), &clock)?;
+    assert_eq!(found.tick_ns, 1);
+    Ok(())
+}
+
 /// Opens the step after the version of `world`, and places `moved` anew in it at `turn`, each
 /// turned by its rank among them too. The step.
 fn open_moved_step(

@@ -9,9 +9,10 @@
 //!   orthogonal, and the placement is published as a position, a rotation and a scale; above
 //!   it, the placement is sheared.
 //! - `ecs.spatial.calibration_nodes`, `calibration_children`, `calibration_rounds`,
-//!   `calibration_min_ticks`: the shape of the tree the calibration times at start, the rounds
-//!   it times each form in, and the ticks of the clock each round covers (docs/design/ecs.md
-//!   amendment 27 point 9, amendment 31 point 10).
+//!   `calibration_tick_reads`, `calibration_min_ticks`: the shape of the tree the calibration
+//!   times at start, the rounds it times each form in, the gaps of the clock it reads its tick
+//!   in, and the ticks of the clock each round covers (docs/design/ecs.md amendment 27 point 9,
+//!   amendment 31 points 10 and 13).
 //! - `ecs.spatial.spare_pages`: the emptied pages of the table of the hierarchy a trim keeps.
 //! - `ecs.spatial.page_merge_fill`: the fill under which a page of the table gives its slots
 //!   to a neighbour.
@@ -74,16 +75,25 @@ pub struct EcsSpatialSettings {
     pub calibration_children: u32,
 
     /// The rounds of each form the calibration keeps the fastest of, each covering
-    /// `calibration_min_ticks` ticks of the clock; and the gaps of the clock it reads its tick
-    /// in, the smallest kept. Three set a preemption aside. The calibration lasts at least
-    /// 2 forms × rounds × `calibration_min_ticks` ticks, on a worker, out of any frame, the
-    /// propagation in series meanwhile.
+    /// `calibration_min_ticks` ticks of the clock. Three set a preemption aside. The calibration
+    /// lasts at least 2 forms × rounds × `calibration_min_ticks` ticks, on a worker, out of any
+    /// frame, the propagation in series meanwhile.
     #[reflect(range(1..=64), unit = "count(rounds)")]
     #[setting(default = 3, machine = none,
               origin = "reasoning: the fastest of three rounds sets a preemption aside; the calibration lasts at least 2 forms × rounds × calibration_min_ticks ticks (at the defaults, 600 ticks: nothing felt on a fine clock, about 0.6 s on a tick of 1 ms, 10 s on a tick of 16.7 ms), on a worker, out of any frame",
               sources = "project", writer = author,
               takes_effect = reload(resource("propagation_costs"), reason = "the calibration reads it when it runs: at start and when the topology of the machine changes"))]
     pub calibration_rounds: u32,
+
+    /// The gaps between successive changes of the clock the calibration reads its tick in, the
+    /// smallest kept: one gap may hold a pause of the thread, which would make a tick of it and
+    /// the calibration last that many times longer.
+    #[reflect(range(2..=64), unit = "count(gaps)")]
+    #[setting(default = 3, machine = none,
+              origin = "reasoning: the smallest of three gaps of the clock sets a pause of the thread aside; one gap alone may be one, so the least is two",
+              sources = "project", writer = author,
+              takes_effect = reload(resource("propagation_costs"), reason = "the calibration reads it when it runs: at start and when the topology of the machine changes"))]
+    pub calibration_tick_reads: u32,
 
     /// The passes of the propagation by depths: pass d does the depth d, the last one the
     /// deeper depths one after the other. Deeper trees stay exact; a pass without work costs a
@@ -140,6 +150,8 @@ pub struct SpatialRules {
     pub calibration_children: u32,
     /// `ecs.spatial.calibration_rounds`.
     pub calibration_rounds: u32,
+    /// `ecs.spatial.calibration_tick_reads`.
+    pub calibration_tick_reads: u32,
     /// `ecs.spatial.depth_passes`.
     pub depth_passes: u32,
     /// `ecs.spatial.calibration_min_ticks`.
@@ -159,6 +171,7 @@ impl SpatialRules {
             calibration_nodes: values.calibration_nodes,
             calibration_children: values.calibration_children,
             calibration_rounds: values.calibration_rounds,
+            calibration_tick_reads: values.calibration_tick_reads,
             depth_passes: values.depth_passes,
             calibration_min_ticks: values.calibration_min_ticks,
             spare_pages: values.spare_pages,

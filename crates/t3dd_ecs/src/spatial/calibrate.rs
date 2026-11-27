@@ -6,8 +6,8 @@
 //! root first, so that every row is computed and written.
 //!
 //! It supposes no fineness of the clock nor a machine at rest: it reads the tick of the clock
-//! first, the smallest of `ecs.spatial.calibration_rounds` gaps between successive changes of
-//! its reading (one gap may hold a pause of the thread); then, from a change of the clock, it
+//! first, the smallest of `ecs.spatial.calibration_tick_reads` gaps between successive changes
+//! of its reading (one gap may hold a pause of the thread); then, from a change of the clock, it
 //! repeats each timed computation until it covers `ecs.spatial.calibration_min_ticks` ticks,
 //! and divides by the repetitions. Only the computation is timed: the plan of the tree is made
 //! once per round, before the clock starts. The cost of a form is the fastest of
@@ -123,7 +123,7 @@ pub(crate) fn calibrate(
         (nodes, spatial.calibration_children),
         false,
     )?;
-    let tick_ns = tick_of(clock, spatial.calibration_rounds);
+    let tick_ns = tick_of(clock, spatial.calibration_tick_reads);
     let span = tick_ns.saturating_mul(u64::from(spatial.calibration_min_ticks));
     let mut tally = Tally::default();
     let mut timed = |world: &mut World, form| {
