@@ -4786,7 +4786,7 @@ fn judge_everywhere(
             let in_context = support.registry().resolve_tried(
                 *key,
                 at_ctx,
-                (with_auto(posed, *entry), candidate_of(*entry)),
+                (with_auto(posed, entry), candidate_of(entry)),
                 released,
             );
             *slot = Some(core::mem::replace(after, in_context));
