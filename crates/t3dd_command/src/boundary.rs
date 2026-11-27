@@ -390,12 +390,13 @@ impl Registry {
         // place of the track; a track opened again keeps its queue, and its tables follow the
         // places of that queue (`command.inbound_capacity` applies to every track at the next
         // start of the host).
-        let asked = capacity(LiveSettings::get(&self.live.inbound_capacity)).ok_or_else(|| {
+        let live = LiveSettings::get(&self.live.inbound_capacity);
+        let asked = capacity(live).ok_or_else(|| {
             built(
                 codes::INVALID_ARGUMENTS,
                 crate::settings::out_of_range_text(
                     "command.inbound_capacity",
-                    0,
+                    live,
                     crate::settings::bounds::INBOUND_CAPACITY_LEAST,
                     crate::settings::bounds::INBOUND_CAPACITY_MOST,
                 ),

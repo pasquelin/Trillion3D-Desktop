@@ -58,7 +58,8 @@ impl PairQueue {
     /// every place reserved now. `capacity` comes checked, in the range of its setting (the
     /// registry of settings judges; checked in a debug build). `None` for a registry of no
     /// game action: no lane, so no queue, nothing made for what it never holds; told once,
-    /// here, never at an action.
+    /// here, never at an action. A `capacity` of 0, out of that contract, gives `None` too:
+    /// no place, no queue.
     pub fn new(registry: &Registry, capacity: u32) -> Option<(PairQueue, PairConsumer)> {
         core::hint::black_box(MARKER);
         debug_assert!(

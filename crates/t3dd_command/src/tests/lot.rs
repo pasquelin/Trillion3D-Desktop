@@ -413,6 +413,21 @@ fn inbound_queue_of_zero_refused_at_the_freeze_and_at_a_track() -> Outcome {
         "{said}"
     );
     assert!(registry.track(MAIN).is_none(), "nothing opened");
+    // A track opened, closed, then opened again: the live value is judged at each opening,
+    // the queue its place keeps changes nothing to it.
+    let registry = super::registry()?;
+    registry.open_track(MAIN, &limits)?;
+    registry.close_track(MAIN);
+    registry
+        .live
+        .inbound_capacity
+        .store(0, core::sync::atomic::Ordering::Relaxed);
+    let refused = registry.open_track(MAIN, &limits).err();
+    assert!(
+        refused.is_some_and(|error| error.to_string().contains(&said)),
+        "{said}"
+    );
+    assert!(registry.track(MAIN).is_none(), "nothing opened again");
     Ok(())
 }
 
