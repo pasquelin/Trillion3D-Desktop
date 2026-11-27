@@ -144,8 +144,8 @@ fn deferred_changes_in_a_step_keep_the_hierarchy() -> Outcome {
         machine.play(1)?;
         let before = machine.world()?.hierarchy_status()?;
         // Attach some roots under others made before them, detach some, destroy some. A link
-        // written over a link held is no change of structure until the world records it
-        // (`ecs-L7b`): only the roots are attached.
+        // written over a link held is no change of structure the world records: only the roots
+        // are attached.
         let mut attached = Vec::new();
         for (at, &entity) in entities.iter().enumerate().skip(1) {
             let world = machine.world()?;

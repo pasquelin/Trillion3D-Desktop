@@ -20,8 +20,8 @@
 //!   (`World::set_parent_now`).
 //!
 //! A world keeps its hierarchy once its types hold the module (`SPATIAL_TYPES`,
-//! `SPATIAL_RESOURCES`) and `World::keep_hierarchy` placed the table and its keeper (which the
-//! creation of the world will do for the socle, `ecs-L7b`). A world without a parent anywhere
+//! `SPATIAL_RESOURCES`) and `World::keep_hierarchy` placed the table and its keeper; the
+//! creation of the world does not place them yet. A world without a parent anywhere
 //! pays nothing for the hierarchy: only its entities alone that move are computed.
 
 mod calibrate;
