@@ -1445,6 +1445,16 @@ impl Registry {
     /// reads of it. Without a waker set, one read. With one: a barrier, then one read of the
     /// mark when a wake is asked already; otherwise one exchange that raises it, and the one
     /// that raised it calls the waker. Lock-free, allocates nothing.
+    ///
+    /// Why no wake is lost (with `calls_about_to_be_read`). The invariant: a mark raised means
+    /// a wake went after the last lowering, and a pass will lower the mark, then read the
+    /// queue. A deposit puts its call, passes a barrier, reads the mark; a read lowers the
+    /// mark, passes a barrier, reads the queue; the two barriers come one after the other. If
+    /// the deposit's is first, the read sees the call. Otherwise the deposit sees the mark
+    /// lowered, or raised by a deposit after the lowering, whose wake is on its way: it raises
+    /// it and wakes, or the pass that wake brings reads the call. Two deposits: the exchange
+    /// lets one wake. A mark never written down by a read needs no barrier there: a deposit
+    /// that read misses finds it down and wakes, or raised by a later deposit, which woke.
     pub(crate) fn wake_service_for(&self, inbound: &TrackInbound) {
         let Some(waker) = self.service_waker.get() else {
             return;
@@ -1466,11 +1476,9 @@ impl Registry {
     /// deposit asks a new one. Called just before the read; a mark already down costs one
     /// read, and no barrier.
     pub(crate) fn calls_about_to_be_read(&self, inbound: &TrackInbound) {
-        // A mark already down asks for nothing: a deposit this read misses finds it down,
-        // raises it and wakes, or finds it raised by a deposit after this read, which woke.
-        // Only a mark written down needs the barrier, against a deposit that puts its call
-        // then reads the mark: one of the two sees the other. Without a waker, the mark is
-        // never raised: one read.
+        // The proof is with `wake_service_for`: only a mark written down needs the barrier,
+        // against a deposit that puts its call then reads the mark. Without a waker, the mark
+        // is never raised: one read.
         if inbound.wake_asked.load(Ordering::Relaxed) {
             inbound.wake_asked.store(false, Ordering::Relaxed);
             core::sync::atomic::fence(Ordering::SeqCst);
