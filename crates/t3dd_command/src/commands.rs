@@ -1107,6 +1107,10 @@ mod declared {
         pub subscription: Option<u64>,
         /// How long to wait for an event, in milliseconds, at most `event.read_wait_max_ms`.
         pub wait_ms: u32,
+        /// Read the `limit` newest events `topics` keep, in their order, instead of those
+        /// after `after`; `last` is then the number of the newest. Never waits; refused with
+        /// `subscription`.
+        pub newest: bool,
     }
 
     /// One event.
@@ -1175,6 +1179,18 @@ mod declared {
             &registry.live.event_read_limit_max,
         ))
         .unwrap_or(usize::MAX);
+        if args.newest {
+            // A subscription reads from where it read: it has no newest of its own.
+            if args.subscription.is_some() {
+                return Err(built(
+                    codes::INVALID_ARGUMENTS,
+                    "newest reads topics, never a subscription".to_owned(),
+                ));
+            }
+            let topics = topics_of(registry, &args.topics)?;
+            *out = event_page(registry, registry.read_newest(&topics, limit));
+            return Ok(Applied::Done);
+        }
         if let Some(subscription) = args.subscription {
             let source = ctx.site.source.as_deref().ok_or_else(no_source)?;
             let read = registry.read_subscription(

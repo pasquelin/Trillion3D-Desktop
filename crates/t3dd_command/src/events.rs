@@ -821,6 +821,43 @@ impl Registry {
         self.events.level.load(Ordering::Acquire)
     }
 
+    /// Reads the `limit` newest events of `topics`, up to the level of the sorter, in the order
+    /// of their numbers: each ring entered `limit` records from its head, never read from its
+    /// start. `last` is the number of the newest record of those topics (the level they
+    /// reached), 0 when they hold none; no gap is told, the newest being what is asked.
+    pub fn read_newest(&self, topics: &[TopicId], limit: usize) -> EventsRead {
+        let level = self.events_level();
+        let mut read = EventsRead::default();
+        let found = &mut read.events;
+        let mut last = 0;
+        let back = u64::try_from(limit).unwrap_or(u64::MAX);
+        for topic in topics {
+            let Some(reader) = self
+                .events
+                .topics
+                .get(usize::from(topic.0))
+                .and_then(|state| state.reader.get())
+            else {
+                continue;
+            };
+            reader.read_after_while(reader.newest().saturating_sub(back), |_, record| {
+                if record.seq > level {
+                    return core::ops::ControlFlow::Break(());
+                }
+                last = last.max(record.seq);
+                if !is_loss_mark(&record) {
+                    found.push(record);
+                }
+                core::ops::ControlFlow::Continue(())
+            });
+        }
+        found.sort_by_key(|record| record.seq);
+        let older = found.len().saturating_sub(limit);
+        found.drain(..older);
+        read.last = last;
+        read
+    }
+
     /// Reads the events of `topics` numbered after `after`, at most `limit`, up to the
     /// level of the sorter. Each ring is entered where `after` stands, found by halving,
     /// never read from its start; the marks of losses after `after` are said as gaps, so a

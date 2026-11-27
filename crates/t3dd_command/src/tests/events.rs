@@ -665,3 +665,68 @@ fn a_mark_of_losses_pushed_out_of_the_ring_is_never_an_event_lost() -> Outcome {
     assert_eq!(events + gaps, 56, "{events} read, {gaps} said lost");
     Ok(())
 }
+
+#[test]
+fn event_read_newest_gives_the_last_events() -> Outcome {
+    let registry = registry()?;
+    let finished = topic(&registry, "job.finished")?;
+    let progress = topic(&registry, "job.progress")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let mut source = interface();
+    for topics in [
+        r#"{"topics":["job.finished"]}"#,
+        r#"{"topics":["job.progress"]}"#,
+    ] {
+        let subscribed = registry
+            .call(&mut source, CallRequest::json("event.subscribe", topics))
+            .ready()
+            .ok_or("at once")?;
+        assert_eq!(subscribed.status, Status::Done, "{subscribed:?}");
+    }
+    let page_of = |source: &mut CallSource, args: &str| {
+        registry
+            .call(source, CallRequest::json("event.read", args))
+            .ready()
+            .and_then(|envelope| envelope.result_as::<crate::commands::EventPage>().cloned())
+            .ok_or("a page")
+    };
+    // No event yet: an empty page, at the level 0.
+    let empty = page_of(&mut source, r#"{"topics":["job.finished"],"newest":true}"#)?;
+    assert!(empty.events.is_empty());
+    assert_eq!(empty.last, 0);
+    // Rings longer than the page: the newest of both topics, in their order (one sort a
+    // publication, so that the numbers alternate between the topics).
+    for word in 0..10 {
+        let topic = if word % 2 == 0 { finished } else { progress };
+        registry.emit(topic, MAIN, TickIndex(word), InvocationId::NONE, [word; 6]);
+        registry.sort_events(&mut sorter);
+    }
+    let both = r#"{"topics":["job.finished","job.progress"],"newest":true,"limit":4}"#;
+    let newest = page_of(&mut source, both)?;
+    let ticks: Vec<u64> = newest.events.iter().map(|event| event.tick).collect();
+    assert_eq!(ticks, [6, 7, 8, 9]);
+    let seqs: Vec<u64> = newest.events.iter().map(|event| event.seq).collect();
+    assert!(seqs.is_sorted(), "{seqs:?}");
+    assert_eq!(Some(newest.last), seqs.last().copied());
+    // One topic alone: its newest only.
+    let one = page_of(
+        &mut source,
+        r#"{"topics":["job.finished"],"newest":true,"limit":4}"#,
+    )?;
+    let ticks: Vec<u64> = one.events.iter().map(|event| event.tick).collect();
+    assert_eq!(ticks, [2, 4, 6, 8]);
+    // Never with a subscription.
+    let refused = registry
+        .call(
+            &mut source,
+            CallRequest::json("event.read", r#"{"subscription":1,"newest":true}"#),
+        )
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_ARGUMENTS),
+        "{refused:?}"
+    );
+    Ok(())
+}
