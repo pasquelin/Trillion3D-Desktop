@@ -108,10 +108,7 @@ fn real_setting(view: &FactView<'_>, name: &str, default: f64) -> f64 {
 
 /// The whole setting `name` a rule reads, or its declared default.
 fn whole_setting(view: &FactView<'_>, name: &str, default: u32) -> u32 {
-    view.setting(name)
-        .and_then(SettingValue::as_unsigned)
-        .and_then(|value| u32::try_from(value).ok())
-        .unwrap_or(default)
+    resolved_count(view, name).unwrap_or(default)
 }
 
 /// The values of the rule of §3.3 (`task.rule.*`) that `value` gives by the name of each
