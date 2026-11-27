@@ -808,9 +808,9 @@ fn a_dry_run_of_an_auto_right_on_the_resolved_values_is_admitted() {
 #[test]
 fn a_dry_run_of_a_masked_auto_is_done_and_masked() {
     // The player's `auto` for the base would give it 6, over the top of 3 that runs; the base
-    // of 2 of the session masks it. The write is done and masked, never judged; its dry run
-    // too, outside the task and inside a pass (`docs/design/reglages.md`, amendment 19, point
-    // 58 (a)).
+    // of 2 of the session masks it. The write is answered done and masked by the session; its
+    // dry run too, outside the task and inside a pass, as the write (`docs/design/reglages.md`,
+    // amendment 19, point 58 (a)).
     let mut registry = qx_waiting();
     for tried in qx_auto_dry_runs(&mut registry, t3dd_settings::Source::User) {
         let Ok(outcome) = tried else {
@@ -838,6 +838,93 @@ fn a_dry_run_of_a_masked_auto_is_done_and_masked() {
         panic!("the write is done as its dry run: {replies:?}");
     };
     assert!(written.masked_by.is_some(), "{written:?}");
+}
+
+/// A cap common to every world, and a rate per world under it.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "gx.settings", version = 1, default)]
+#[settings(domain = "gx", group = none, check = gx_valid)]
+pub struct GxSettings {
+    /// The cap, one value for every world.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 8, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub cap: u32,
+    /// The rate of each world.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, scene, session", writer = player)]
+    pub rate: u32,
+}
+
+/// The rate under the cap.
+fn gx_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    under(
+        set.read(GxSettings::RATE.field).as_unsigned(),
+        set.read(GxSettings::CAP.field).as_unsigned(),
+        &["gx.rate", "gx.cap"],
+    )
+}
+
+#[test]
+fn a_dry_run_of_a_global_field_is_judged_in_each_world() {
+    // The scene of `main` gives its rate 5. A cap of 4, a field common to every world, is
+    // right in common (over the rate of 1) but not in `main`: the write is refused, and its
+    // dry run too, outside the task and inside a pass, judged in `main` with its own rate; a
+    // cap of 6 is admitted by both (`docs/design/reglages.md`, amendment 19, points 57 (a) and
+    // 58 (b)).
+    let mut registry = freeze(with(&[("gx", GxSettings::DECL)]));
+    let main = TrackId::from_raw(0);
+    let scene = file(
+        registry.decl_index(),
+        FileLayer::Scene(main),
+        "scenes/main.toml",
+        &[("gx.rate", SettingValue::Unsigned(5))],
+    );
+    let born = registry.track_born(main, Some(name_key("main")), Some(*prepared(scene)));
+    assert!(born.refused().is_empty(), "{:?}", born.refused());
+    for tried in crate::dry_runs(
+        &mut registry,
+        t3dd_settings::Source::Session,
+        "gx.cap",
+        SettingValue::Unsigned(4),
+    ) {
+        let Err(t3dd_settings::Refusal::InvalidCombination { error }) = tried else {
+            panic!("refused in main: {tried:?}");
+        };
+        assert!(error.settings.contains(&"gx.cap"), "{error:?}");
+    }
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![set("gx.cap", SettingValue::Unsigned(4))],
+        0,
+    );
+    assert!(
+        matches!(
+            &replies[..],
+            [t3dd_settings::ReplyOutcome::Written(Err(
+                t3dd_settings::Refusal::Judged { .. }
+            ))]
+        ),
+        "the write is refused as its dry run: {replies:?}"
+    );
+    for tried in crate::dry_runs(
+        &mut registry,
+        t3dd_settings::Source::Session,
+        "gx.cap",
+        SettingValue::Unsigned(6),
+    ) {
+        assert!(tried.is_ok(), "admitted in main: {tried:?}");
+    }
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![set("gx.cap", SettingValue::Unsigned(6))],
+        0,
+    );
+    assert!(
+        matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
+        "the write is admitted as its dry run: {replies:?}"
+    );
 }
 
 #[test]
