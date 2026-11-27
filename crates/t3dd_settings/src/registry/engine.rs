@@ -925,9 +925,10 @@ impl SettingsRegistry {
     /// The check of `set` on its resolved structure in `ctx`, all sources in place, or, for a
     /// dry run, on the structure `tried` would give (`dry_values`): the reference holds the
     /// running values; a value that waits for a reload, or a value tried, takes its place for
-    /// the check, then goes back, in the buffer the judgment keeps: nothing is copied, and
-    /// nothing allocated for scalars once the buffer has its room. A value tried is moved in,
-    /// not copied, and given back to `tried`. The refusal, if any.
+    /// the check, then goes back, in the buffer the judgment keeps: the set is not copied, a
+    /// value resolved is (a text or a list allocates), and nothing is allocated for scalars
+    /// once the buffer has its room. A value tried is moved in, not copied, and given back to
+    /// `tried`. The refusal, if any.
     fn check_posed(
         &mut self,
         (set, ctx): (usize, Ctx),
