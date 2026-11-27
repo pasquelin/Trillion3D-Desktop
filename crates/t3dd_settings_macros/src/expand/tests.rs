@@ -10,6 +10,8 @@ use syn::{DeriveInput, parse_quote};
 use super::derive;
 use crate::choice;
 
+mod key_in_name;
+
 /// `text` without its spaces, so that a search does not depend on how tokens are printed.
 fn compact(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
@@ -1194,8 +1196,8 @@ fn keyed_former_name_ends_with_its_key() -> Result<(), String> {
     };
     holds(
         &refused(&keyed("kit.former_level", "kit.level_max"))?,
-        "the former name `kit.former_level` of the setting per key `kit.level.*` does not end \
-         with `.*`",
+        "the former name `kit.former_level` of the setting per key `kit.level.*` does not hold \
+         one `*` as a whole segment",
     )?;
     // With its `.*`, accepted; a replacement need not end with it (a setting per key may be
     // replaced by a single setting), and may (by another setting per key).
@@ -1216,8 +1218,8 @@ fn former_name_with_a_key_only_per_key() -> Result<(), String> {
     };
     holds(
         &refused(&input)?,
-        "the former name `demo.old_fog.*` of the setting `demo.fog` ends with `.*`: only a \
-         setting per key takes a former name ending with `.*`",
+        "the former name `demo.old_fog.*` of the setting `demo.fog` holds a segment `*`: only \
+         a setting per key takes a former name with a `*`",
     )
 }
 

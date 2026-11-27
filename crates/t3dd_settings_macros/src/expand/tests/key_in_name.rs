@@ -1,0 +1,202 @@
+//! The key of a setting per key placed in its name by `name = "…"` (`docs/design/reglages.md`,
+//! amendment 20, point 4): what the derivation writes, and each of its refusals, whose text
+//! says what to write.
+
+use proc_macro2::TokenStream;
+use syn::{DeriveInput, Type, parse_quote};
+
+use super::{holds, refused, written};
+
+/// The set `FrameFamilyBudgets`, of one setting `budget_permille` of type `ty`, its attribute
+/// `#[setting(…)]` ending with `more`.
+fn budgets(ty: &Type, more: &TokenStream) -> DeriveInput {
+    parse_quote! {
+        #[settings(domain = "frame", group = none)]
+        struct FrameFamilyBudgets {
+            /// The budget of one family.
+            #[reflect(range(1..=1000), unit = "none")]
+            #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author, #more)]
+            budget_permille: #ty,
+        }
+    }
+}
+
+/// The setting per key `budget_permille`, of the keys `frame_families`, named `name`.
+fn keyed(name: &str) -> DeriveInput {
+    budgets(
+        &parse_quote!(KeyedSetting<u32>),
+        &quote::quote!(keys = "frame_families", name = #name),
+    )
+}
+
+/// The text of the refusal of the name `name` of the setting per key.
+fn refusal_of(name: &str) -> Result<String, String> {
+    refused(&keyed(name))
+}
+
+#[test]
+fn keyed_name_with_the_key_in_the_middle_is_written() -> Result<(), String> {
+    let code = written(&keyed("frame.family.*.budget_permille"))?;
+    syn::parse_str::<syn::File>(&code).map_err(|error| format!("{error}: {code}"))?;
+    holds(&code, "name : \"frame.family.*.budget_permille\"")?;
+    holds(
+        &code,
+        "keys : :: core :: option :: Option :: Some (\"frame_families\")",
+    )?;
+    // What it writes between the domain and the field is checked at compile time.
+    holds(
+        &code,
+        ":: t3dd_reflect :: derive_support :: is_name_segment (\"family\")",
+    )?;
+    // The name of the key at the end is written nowhere.
+    if code.contains("frame.budget_permille.*") {
+        return Err(format!(
+            "the name with the key at the end is written: {code}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn keyed_name_with_the_key_at_the_end_writes_the_same_declaration() -> Result<(), String> {
+    // Written or not, the name with the key at the end is today's: the same expansion, token
+    // for token.
+    let without = written(&budgets(
+        &parse_quote!(KeyedSetting<u32>),
+        &quote::quote!(keys = "frame_families"),
+    ))?;
+    let with = written(&keyed("frame.budget_permille.*"))?;
+    if with == without {
+        Ok(())
+    } else {
+        Err(format!("{with}\nis not\n{without}"))
+    }
+}
+
+#[test]
+fn keyed_name_with_two_stars_is_refused() -> Result<(), String> {
+    holds(
+        &refusal_of("frame.*.family.*.budget_permille")?,
+        "the name `frame.*.family.*.budget_permille` of the setting per key `budget_permille` \
+         of `FrameFamilyBudgets` holds more than one `*`: one key per setting, one `*`, a whole \
+         segment, e.g. `frame.*.budget_permille`",
+    )
+}
+
+#[test]
+fn keyed_name_with_a_star_inside_a_segment_is_refused() -> Result<(), String> {
+    holds(
+        &refusal_of("frame.family_*.budget_permille")?,
+        "the name `frame.family_*.budget_permille` of the setting per key `budget_permille` of \
+         `FrameFamilyBudgets` holds a `*` inside a segment: the `*` is a whole segment, between \
+         two dots or at the end, e.g. `frame.*.budget_permille`",
+    )
+}
+
+#[test]
+fn keyed_name_without_a_star_is_refused() -> Result<(), String> {
+    holds(
+        &refusal_of("frame.family.budget_permille")?,
+        "the name `frame.family.budget_permille` of the setting per key `budget_permille` of \
+         `FrameFamilyBudgets` has no `*`: write where each key goes, a whole segment, e.g. \
+         `frame.*.budget_permille`; without `name`, the key goes at the end",
+    )
+}
+
+#[test]
+fn name_on_a_setting_without_key_is_refused() -> Result<(), String> {
+    holds(
+        &refused(&budgets(
+            &parse_quote!(u32),
+            &quote::quote!(name = "frame.family.*.budget_permille"),
+        ))?,
+        "the setting `frame.budget_permille` holds one value: `name` places the key of a \
+         setting per key (a field `KeyedSetting<T>` with `keys = \"…\"`); a setting is named \
+         after its domain and its field, renamed by `#[reflect(rename = \"…\")]`",
+    )
+}
+
+#[test]
+fn keyed_name_outside_its_domain_is_refused() -> Result<(), String> {
+    // The `*` in place of the domain is outside it too.
+    for name in ["family.*.budget_permille", "*.budget_permille"] {
+        holds(
+            &refusal_of(name)?,
+            &format!(
+                "the name `{name}` of the setting per key `budget_permille` of \
+                 `FrameFamilyBudgets` does not start with the domain `frame` of the set, then a \
+                 dot: write the full name, e.g. `frame.*.budget_permille`"
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn keyed_name_not_ending_with_its_field_is_refused() -> Result<(), String> {
+    for name in ["frame.family.*.budget", "frame.*"] {
+        holds(
+            &refusal_of(name)?,
+            &format!(
+                "the name `{name}` of the setting per key `budget_permille` of \
+                 `FrameFamilyBudgets` does not end with its field `budget_permille` once its \
+                 `*` is taken out: e.g. `frame.*.budget_permille`; to change the last word, \
+                 rename the field (`#[reflect(rename = \"…\")]`)"
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn keyed_name_outside_the_grammar_is_refused_at_compile_time() -> Result<(), String> {
+    // The segments of the domain and of the field have their own checks; those written between
+    // them are checked here, an empty one too.
+    for (name, segment) in [
+        ("frame.Family.*.budget_permille", "Family"),
+        ("frame..*.budget_permille", ""),
+    ] {
+        let code = written(&keyed(name))?;
+        holds(
+            &code,
+            &format!(":: t3dd_reflect :: derive_support :: is_name_segment (\"{segment}\")"),
+        )?;
+        holds(
+            &code,
+            &format!(
+                "the name `{name}` of the setting per key `budget_permille` is outside the \
+                 grammar of names: segments `[a-z][a-z0-9_]*` joined by dots, and one `*`, e.g. \
+                 `frame.*.budget_permille`"
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn keyed_former_name_and_replacement_may_hold_the_key_in_the_middle() -> Result<(), String> {
+    let code = written(&budgets(
+        &parse_quote!(KeyedSetting<u32>),
+        &quote::quote!(
+            keys = "frame_families",
+            name = "frame.family.*.budget_permille",
+            renamed_from = ["frame.family_budget.*", "frame.former.*.budget"],
+            deprecated(
+                replaced_by = "frame.group.*.budget_permille",
+                removed_in = "0.4"
+            )
+        ),
+    ))?;
+    // Each segment but the `*` is checked at compile time.
+    for segment in ["family_budget", "former", "budget", "group"] {
+        holds(
+            &code,
+            &format!(":: t3dd_reflect :: derive_support :: is_name_segment (\"{segment}\")"),
+        )?;
+    }
+    holds(
+        &code,
+        "renamed_from : & [\"frame.family_budget.*\" , \"frame.former.*.budget\"]",
+    )
+}

@@ -68,9 +68,10 @@
 //! | `takes_effect = next_boundary`, `reload(<target>, reason = "…")` or `build(reason = "…")` | when a new value applies; a target is `resource("name")` (one segment, no dot), `scene`, `module` or `host`; `next_boundary` when not said |
 //! | `group = "name"` or `group = none` | its own group of render levels; one segment, no dot |
 //! | `selects = group("name")` or `selects = free("name")` | the setting is the selector of a group of profiles, or of a free profile; one segment, no dot |
-//! | `keys = "set_of_keys"` | the set of keys of a setting per key (a field `KeyedSetting<T>`, one scalar per key: never a text nor a container, so that a write of a key after the freeze allocates nothing), named `domain.field.*`; one segment, no dot |
+//! | `keys = "set_of_keys"` | the set of keys of a setting per key (a field `KeyedSetting<T>`, one scalar per key: never a text nor a container, so that a write of a key after the freeze allocates nothing), named `domain.field.*` unless `name` places its key elsewhere; one segment, no dot |
+//! | `name = "frame.family.*.budget_permille"` | for a setting per key only: its full name, which places its key: it starts with the domain, holds one `*`, a whole segment, and ends with the name of the field once its `*` is taken out; without it, the key goes at the end |
 //! | `rebuilds = ["pipelines", …]` | what a change makes the consumers redo; each one segment, no dot |
-//! | `since = "…"`, `renamed_from = ["domain.former"]`, `deprecated(replaced_by = "…", removed_in = "…")` | its history; a former name is `domain.former.*` for a setting per key, and only for one; a replacement may be either |
+//! | `since = "…"`, `renamed_from = ["domain.former"]`, `deprecated(replaced_by = "…", removed_in = "…")` | its history; a former name holds one `*`, a whole segment, wherever it is (`domain.former.*`), for a setting per key, and only for one; a replacement may be either |
 //! | `only_in = all`, `development` or `test` | in which outputs it exists; `all` when not said (DEC-144) |
 //!
 //! On the reflection of a field, `#[reflect(range(a..=b))]` bounds a number and
@@ -91,11 +92,14 @@
 //! (`setting.source_not_allowed`); a reload or a build without its reason; a type with
 //! interior mutability (`Cell`, `RefCell`, an atomic, a lock…); `Option<Option<T>>`,
 //! `Option<SettingList<T>>`, a container in a list or per key, a text per key; a setting per
-//! key without its `keys`, or `keys` on another field; a former name of a setting per key
-//! without `.*`, or with `.*` on another setting; `#[reflect(skip)]` or a second default
-//! in `#[reflect(default …)]`; two constants of the set of one name (a field `decl`, or a
-//! field `flag_default` beside a field `flag` whose default has its constant); a set without
-//! domain, without group, generic or not a structure with named fields.
+//! key without its `keys`, or `keys` on another field; a `name` on a setting without key, or
+//! one that holds no `*`, more than one, or a `*` inside a segment, that does not start with
+//! the domain or does not end with the field once its `*` is taken out; a former name of a
+//! setting per key without one `*` that holds a whole segment, or with a segment `*` on another
+//! setting; `#[reflect(skip)]` or a second default in `#[reflect(default …)]`; two constants of
+//! the set of one name (a field `decl`, or a field `flag_default` beside a field `flag` whose
+//! default has its constant); a set without domain, without group, generic or not a structure
+//! with named fields.
 //!
 //! At compile time, by constants: a type outside the closed list (`SettingType`, whose
 //! refusal says what to write: a structure of settings nested in a set is refused so, a group

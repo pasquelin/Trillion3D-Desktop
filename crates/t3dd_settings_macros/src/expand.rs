@@ -240,7 +240,8 @@ struct SettingField<'a> {
     field_name: String,
     /// Where that name is written.
     field_name_span: Span,
-    /// Its full name: `domain.field`, `domain.field.*` per key.
+    /// Its full name: `domain.field`, `domain.field.*` per key, or the name its `name = "…"`
+    /// writes (`frame.family.*.budget_permille`).
     name: String,
     /// Its attributes.
     attrs: SettingAttrs,
@@ -317,11 +318,13 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             None => (field_ident.unraw().to_string(), field_ident.span()),
         };
         let (holder, item) = holder_of(&field.ty);
-        let mut name = format!("{}.{field_name}", domain.value());
-        if holder == Holder::Keyed {
-            name.push('.');
-            name.push_str(KEY_SEGMENT);
-        }
+        let name = setting_name(
+            (&domain.value(), &owner),
+            &field_name,
+            holder,
+            attrs.name.as_ref(),
+            &mut refusals,
+        );
         let setting = SettingField {
             ident: field_ident,
             ty: &field.ty,
@@ -564,26 +567,28 @@ fn check_field(
         }
     }
     for former in attrs.renamed_from.iter().flatten() {
-        let template = without_key_segment(&former.value()).is_some();
-        match (field.holder == Holder::Keyed, template) {
-            (true, false) => refusals.at(
+        // A `*` inside a segment of the former name of a setting without key is left to the
+        // grammar of names, which refuses it at compile time.
+        match (field.holder == Holder::Keyed, key_place(&former.value())) {
+            (true, KeyPlace::One) | (false, KeyPlace::Absent | KeyPlace::InsideSegment) => {}
+            (true, _) => refusals.at(
                 former.span(),
                 format!(
-                    "the former name `{}` of the setting per key `{name}` does not end with \
-                     `.*`: each key replaces its `*`, as in the name, otherwise every key would \
-                     read the same former name",
+                    "the former name `{}` of the setting per key `{name}` does not hold one \
+                     `*` as a whole segment, between two dots or at the end: each key replaces \
+                     its `*`, as in the name, otherwise every key would read the same former \
+                     name",
                     former.value()
                 ),
             ),
-            (false, true) => refusals.at(
+            (false, _) => refusals.at(
                 former.span(),
                 format!(
-                    "the former name `{}` of the setting `{name}` ends with `.*`: only a \
-                     setting per key takes a former name ending with `.*`",
+                    "the former name `{}` of the setting `{name}` holds a segment `*`: only a \
+                     setting per key takes a former name with a `*`, where its key goes",
                     former.value()
                 ),
             ),
-            _ => {}
         }
     }
     match (field.holder, &attrs.keys) {
@@ -671,24 +676,178 @@ fn group_name(s: &TokenStream, group: &GroupAttr) -> TokenStream {
     }
 }
 
-/// `text` without its last segment `*` (`journal.level.*` gives `journal.level`), when it
-/// ends with one: a name per key, or a family of names.
+/// `text` without its last segment `*` (`gpu.*` gives `gpu`), when it ends with one: a family
+/// of names.
 fn without_key_segment(text: &str) -> Option<&str> {
     text.strip_suffix(KEY_SEGMENT)?.strip_suffix('.')
 }
 
-/// The checks that each segment of a dotted `text` follows the grammar of a name; `family`
-/// admits a last segment `*` (`gpu.*`).
-fn name_checks(text: &LitStr, family: bool, refusal: &str) -> TokenStream {
+/// Where a dotted name places a key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyPlace {
+    /// No `*`.
+    Absent,
+    /// One segment `*`: the name of a setting per key.
+    One,
+    /// Several segments `*`.
+    Several,
+    /// A `*` with other characters in its segment (`family_*`).
+    InsideSegment,
+}
+
+/// Where `text` places a key.
+fn key_place(text: &str) -> KeyPlace {
+    if text
+        .split('.')
+        .any(|segment| segment != KEY_SEGMENT && segment.contains(KEY_SEGMENT))
+    {
+        return KeyPlace::InsideSegment;
+    }
+    let mut keys = text.split('.').filter(|segment| *segment == KEY_SEGMENT);
+    match (keys.next(), keys.next()) {
+        (None, _) => KeyPlace::Absent,
+        (Some(_), None) => KeyPlace::One,
+        (Some(_), Some(_)) => KeyPlace::Several,
+    }
+}
+
+/// The full name of the setting `field_name` of the set `owner` in `domain`: `domain.field`,
+/// `domain.field.*` per key, or the name `written` by `name = "…"`, which places the key of a
+/// setting per key elsewhere (`docs/design/reglages.md`, amendment 20, point 4). A written
+/// name that breaks its rule is refused, and the setting keeps the name it has without it,
+/// which its other refusals say.
+fn setting_name(
+    (domain, owner): (&str, &str),
+    field_name: &str,
+    holder: Holder,
+    written: Option<&LitStr>,
+    refusals: &mut Refusals,
+) -> String {
+    let mut name = format!("{domain}.{field_name}");
+    if holder == Holder::Keyed {
+        name.push('.');
+        name.push_str(KEY_SEGMENT);
+    }
+    let Some(written) = written else {
+        return name;
+    };
+    let text = written.value();
+    let refusal = if holder == Holder::Keyed {
+        keyed_name_refusal(&text, (domain, owner), field_name)
+    } else {
+        Some(format!(
+            "the setting `{name}` holds one value: `name` places the key of a setting per key \
+             (a field `KeyedSetting<T>` with `keys = \"…\"`); a setting is named after its \
+             domain and its field, renamed by `#[reflect(rename = \"…\")]`"
+        ))
+    };
+    match refusal {
+        Some(refusal) => {
+            refusals.at(written.span(), refusal);
+            name
+        }
+        None => text,
+    }
+}
+
+/// Why `text`, written by `name = "…"` on the setting per key `field_name` of the set `owner`
+/// in `domain`, is refused, if it is: it holds one `*`, a whole segment; it starts with the
+/// domain; once its `*` is taken out, it ends with the field. Each refusal says what to write.
+fn keyed_name_refusal(
+    text: &str,
+    (domain, owner): (&str, &str),
+    field_name: &str,
+) -> Option<String> {
+    let example = format!("{domain}.{KEY_SEGMENT}.{field_name}");
+    let what = format!("the name `{text}` of the setting per key `{field_name}` of `{owner}`");
+    match key_place(text) {
+        KeyPlace::One => {}
+        KeyPlace::Several => {
+            return Some(format!(
+                "{what} holds more than one `*`: one key per setting, one `*`, a whole segment, \
+                 e.g. `{example}`"
+            ));
+        }
+        KeyPlace::InsideSegment => {
+            return Some(format!(
+                "{what} holds a `*` inside a segment: the `*` is a whole segment, between two \
+                 dots or at the end, e.g. `{example}`"
+            ));
+        }
+        KeyPlace::Absent => {
+            return Some(format!(
+                "{what} has no `*`: write where each key goes, a whole segment, e.g. \
+                 `{example}`; without `name`, the key goes at the end"
+            ));
+        }
+    }
+    let Some(rest) = text
+        .strip_prefix(domain)
+        .and_then(|rest| rest.strip_prefix('.'))
+    else {
+        return Some(format!(
+            "{what} does not start with the domain `{domain}` of the set, then a dot: write the \
+             full name, e.g. `{example}`"
+        ));
+    };
+    let last = rest.split('.').rfind(|segment| *segment != KEY_SEGMENT);
+    if last != Some(field_name) {
+        return Some(format!(
+            "{what} does not end with its field `{field_name}` once its `*` is taken out: e.g. \
+             `{example}`; to change the last word, rename the field \
+             (`#[reflect(rename = \"…\")]`)"
+        ));
+    }
+    None
+}
+
+/// The segments a `name = "…"` writes between the domain and the field, its `*` aside
+/// (`family` in `frame.family.*.budget_permille`): those the checks of the domain and of the
+/// field do not read.
+fn middle_segments<'a>(name: &'a str, domain: &str) -> Vec<&'a str> {
+    let rest = name
+        .strip_prefix(domain)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .unwrap_or_default();
+    let mut segments: Vec<&str> = rest
+        .split('.')
+        .filter(|segment| *segment != KEY_SEGMENT)
+        .collect();
+    // The last one is the field, which its own check reads.
+    segments.pop();
+    segments
+}
+
+/// What a dotted name admits besides the segments of the grammar.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NameForm {
+    /// Nothing: a name of one setting.
+    Plain,
+    /// A last segment `*`: a family of names a rule reads (`gpu.*`).
+    Family,
+    /// One segment `*`, wherever it is: a name of a setting per key (`kit.former_level.*`,
+    /// `frame.family.*.budget_permille`).
+    PerKey,
+}
+
+/// The checks that each segment of a dotted `text` follows the grammar of a name, besides what
+/// its `form` admits.
+fn name_checks(text: &LitStr, form: NameForm, refusal: &str) -> TokenStream {
     let r = reflect_crate();
     let value = text.value();
-    let base = if family {
+    let base = if form == NameForm::Family {
         without_key_segment(&value).unwrap_or(&value)
     } else {
         &value
     };
-    let condition = base
-        .split('.')
+    let mut segments: Vec<&str> = base.split('.').collect();
+    if form == NameForm::PerKey
+        && let Some(at) = segments.iter().position(|segment| *segment == KEY_SEGMENT)
+    {
+        segments.remove(at);
+    }
+    let condition = segments
+        .iter()
         .map(|segment| quote!(#r::derive_support::is_name_segment(#segment)))
         .reduce(|all, one| quote!(#all && #one))
         .unwrap_or_else(|| quote!(false));
@@ -1579,7 +1738,7 @@ fn compile_checks(
     let (s, r) = (settings_crate(), reflect_crate());
     let mut checks = name_checks(
         domain,
-        false,
+        NameForm::Plain,
         &format!(
             "the domain `{}` of `{ident}` is outside the grammar of names: segments \
              `[a-z][a-z0-9_]*` joined by dots",
@@ -1649,18 +1808,39 @@ fn compile_checks(
                 field.field_name
             ),
         ));
-        checks.extend(text_checks(field));
+        checks.extend(text_checks(field, &domain.value()));
     }
     checks
 }
 
-/// The checks of the names an attribute of a setting writes: its set of keys, what its rule
-/// reads, what it rebuilds, its former names, its replacement, what it selects, what it
-/// reloads.
-fn text_checks(field: &SettingField) -> TokenStream {
+/// The checks of the names an attribute of a setting writes: its name, its set of keys, what
+/// its rule reads, what it rebuilds, its former names, its replacement, what it selects, what
+/// it reloads.
+fn text_checks(field: &SettingField, domain: &str) -> TokenStream {
+    let r = reflect_crate();
     let name = &field.name;
     let attrs = &field.attrs;
     let mut checks = TokenStream::new();
+    // A name written by `name = "…"` (accepted: a setting per key): what it writes between the
+    // domain and the field, which the checks of both do not read.
+    if let Some(written) = &attrs.name {
+        let middle = middle_segments(name, domain)
+            .into_iter()
+            .map(|segment| quote!(#r::derive_support::is_name_segment(#segment)))
+            .reduce(|all, one| quote!(#all && #one));
+        if let Some(condition) = middle {
+            checks.extend(check_at(
+                written.span(),
+                &condition,
+                &format!(
+                    "the name `{name}` of the setting per key `{field}` is outside the grammar \
+                     of names: segments `[a-z][a-z0-9_]*` joined by dots, and one `*`, e.g. \
+                     `{domain}.{KEY_SEGMENT}.{field}`",
+                    field = field.field_name
+                ),
+            ));
+        }
+    }
     let mut segment = |text: &LitStr, what: &str| {
         checks.extend(segment_check(
             text,
@@ -1691,10 +1871,10 @@ fn text_checks(field: &SettingField) -> TokenStream {
     {
         segment(resource, "reloaded resource");
     }
-    let mut dotted = |text: &LitStr, family: bool, what: &str| {
+    let mut dotted = |text: &LitStr, form: NameForm, what: &str| {
         checks.extend(name_checks(
             text,
-            family,
+            form,
             &format!(
                 "the {what} `{}` of the setting `{name}` is outside the grammar of names: \
                  segments `[a-z][a-z0-9_]*` joined by dots",
@@ -1704,18 +1884,22 @@ fn text_checks(field: &SettingField) -> TokenStream {
     };
     if let Some(DefaultAttr::Derived { reads, .. }) = attrs.default_rule() {
         for read in reads {
-            dotted(read, true, "read");
+            dotted(read, NameForm::Family, "read");
         }
     }
     // The former names of a setting per key are templates, like its name: each key replaces
-    // their last segment `*` (`journal.former_level.*`, required by `check_field`). Its
-    // replacement may be one or the other: a setting per key may give way to a single one.
-    let keyed = field.holder == Holder::Keyed;
+    // their segment `*`, wherever it is (`journal.former_level.*`, required by `check_field`).
+    // Its replacement may be one or the other: a setting per key may give way to a single one.
+    let form = if field.holder == Holder::Keyed {
+        NameForm::PerKey
+    } else {
+        NameForm::Plain
+    };
     for former in attrs.renamed_from.iter().flatten() {
-        dotted(former, keyed, "former name");
+        dotted(former, form, "former name");
     }
     if let Some((replaced_by, _)) = &attrs.deprecated {
-        dotted(replaced_by, keyed, "replacement");
+        dotted(replaced_by, form, "replacement");
     }
     checks
 }
