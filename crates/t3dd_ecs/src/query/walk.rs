@@ -272,9 +272,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         })
     }
 
-    /// Where the row of `entity` is, when its archetype matches the query: the table of the
-    /// entities (borrowed at the first call, then kept) and the layouts the query holds.
-    fn place_of(&self, entity: EntityHandle) -> Result<(ChunkAt, usize), EcsError> {
+    /// The table of the entities: borrowed at the first call, then kept.
+    fn entity_table(&self) -> Result<&EntityTable, EcsError> {
         let entities = match self.entities.get() {
             Some(entities) => entities,
             None => {
@@ -282,7 +281,13 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
                 self.entities.get_or_init(|| borrowed)
             }
         };
-        let location = entities.locate(entity)?;
+        Ok(entities)
+    }
+
+    /// Where the row of `entity` is, when its archetype matches the query: the table of the
+    /// entities (`entity_table`) and the layouts the query holds.
+    fn place_of(&self, entity: EntityHandle) -> Result<(ChunkAt, usize), EcsError> {
+        let location = self.entity_table()?.locate(entity)?;
         let matched = self
             .state
             .matched
@@ -373,9 +378,10 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     }
 
     /// Whether the archetype of `entity`, living, holds the rows of the query but for the type
-    /// `key` it lacks: an entity the filter of the engine alone sets aside.
+    /// `key` it lacks: an entity the filter of the engine alone sets aside. The table of the
+    /// entities is the one `place_of` kept.
     fn lacks(&self, entity: EntityHandle, key: ComponentKey) -> Result<bool, EcsError> {
-        let location = self.cells.entities()?.locate(entity)?;
+        let location = self.entity_table()?.locate(entity)?;
         let archetypes = self.cells.archetypes()?;
         Ok(self
             .state

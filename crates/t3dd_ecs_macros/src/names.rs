@@ -79,16 +79,14 @@ pub(crate) fn flag_at(slot: &mut Option<Span>, meta: &ParseNestedMeta) -> syn::R
 
 /// Reads `= "…"` after the key, saying the key and its form when another follows it.
 pub(crate) fn text_of(meta: &ParseNestedMeta) -> syn::Result<syn::LitStr> {
-    if !meta.input.peek(syn::Token![=]) {
-        let key = meta.path.require_ident()?;
-        return Err(meta.error(format!("`{key}` takes a text: write `{key} = \"…\"`")));
+    if meta.input.peek(syn::Token![=]) {
+        let value = meta.value()?;
+        if value.peek(syn::LitStr) {
+            return value.parse();
+        }
     }
-    let value = meta.value()?;
-    if !value.peek(syn::LitStr) {
-        let key = meta.path.require_ident()?;
-        return Err(meta.error(format!("`{key}` takes a text: write `{key} = \"…\"`")));
-    }
-    value.parse()
+    let key = meta.path.require_ident()?;
+    Err(meta.error(format!("`{key}` takes a text: write `{key} = \"…\"`")))
 }
 
 /// Whether every segment of `text`, the parts between its dots, follows the grammar of a

@@ -6,7 +6,6 @@
 //! the next, as a graph keeps its nodes.
 
 use core::ops::{Deref, DerefMut};
-use std::sync::Arc;
 
 use t3dd_tasks::NodeRank;
 
@@ -19,7 +18,7 @@ use crate::registry::error::EcsError;
 use crate::registry::frozen::TypeRegistry;
 use crate::registry::rules::EcsRules;
 use crate::resource::ResourceSet;
-use crate::stage::decl::{SystemDecl, SystemSetup};
+use crate::stage::decl::{BuiltSystem, SystemDecl, SystemSetup};
 use crate::stage::graph::{GraphSlot, GraphSystems, Preparation};
 use crate::stage::node::StageNode;
 
@@ -78,18 +77,26 @@ impl World {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
-        let cells = Arc::clone(&self.cells);
-        let setup =
-            SystemSetup::new(self.id(), &cells.types, rank).with_authority(self.authority_check());
-        let built = system.build_for(&setup)?;
+        let built = self.build_alone(system, rank)?;
         if built.left_out() {
             return Ok(AloneReport::left_out(self.version));
         }
-        let mut systems = GraphSystems::new(self.id(), &cells.types);
+        let mut systems = GraphSystems::new(self.id(), &self.cells.types);
         systems.add(rank, system, &built)?;
         self.prepare_graph(GraphSlot::ALONE, &systems, Preparation::Add)?;
         let mut node = built.node;
         self.run_node_alone(&mut node, GraphSlot::ALONE, rank)
+    }
+
+    /// The system of `system`, built for this world at `rank`, for its mode of authority now.
+    fn build_alone(
+        &self,
+        system: &'static SystemDecl,
+        rank: NodeRank,
+    ) -> Result<BuiltSystem, EcsError> {
+        let setup = SystemSetup::new(self.id(), &self.cells.types, rank)
+            .with_authority(self.authority_check());
+        system.build_for(&setup)
     }
 
     /// Binds `node`, prepared at `rank` of the graph `graph`, then plays it in a step of one
@@ -224,10 +231,7 @@ impl TestWorld {
             Some(at) if core::ptr::eq(self.kept[at].decl, system) => at,
             Some(_) => return Err(EcsError::BindWrongValue),
             None => {
-                let cells = Arc::clone(&self.world.cells);
-                let setup = SystemSetup::new(self.world.id(), &cells.types, rank)
-                    .with_authority(self.world.authority_check());
-                let built = system.build_for(&setup)?;
+                let built = self.world.build_alone(system, rank)?;
                 self.systems.add(rank, system, &built)?;
                 // The systems kept are one graph: a refusal leaves it as it was.
                 if let Err(refused) = self.systems.check() {
@@ -261,14 +265,10 @@ impl TestWorld {
     /// Builds every system kept again, at its rank, for the mode of authority of the world now:
     /// the graph they make is replaced whole, or nothing changes.
     fn rebuild(&mut self) -> Result<(), EcsError> {
-        let mode = self.world.authority_check();
-        let cells = Arc::clone(&self.world.cells);
-        let mut systems = GraphSystems::new(self.world.id(), &cells.types);
+        let mut systems = GraphSystems::new(self.world.id(), self.world.types());
         let mut kept = Vec::with_capacity(self.kept.len());
         for old in &self.kept {
-            let setup =
-                SystemSetup::new(self.world.id(), &cells.types, old.rank).with_authority(mode);
-            let built = old.decl.build_for(&setup)?;
+            let built = self.world.build_alone(old.decl, old.rank)?;
             systems.add(old.rank, old.decl, &built)?;
             kept.push(KeptSystem {
                 decl: old.decl,
@@ -279,7 +279,7 @@ impl TestWorld {
         systems.check()?;
         self.systems = systems;
         self.kept = kept;
-        self.mode = mode;
+        self.mode = self.world.authority_check();
         Ok(())
     }
 

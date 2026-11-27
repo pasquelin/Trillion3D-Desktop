@@ -131,12 +131,10 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         F::declare(types, &mut filter)?;
         // The terms of the author come first: the filter of the engine follows them.
         let author_terms = filter.terms.len();
-        let predicted_key = if predicted_only && data.iter().any(|wanted| wanted.write) {
+        let engine_filter = predicted_only && data.iter().any(|wanted| wanted.write);
+        if engine_filter {
             Enabled::<Predicted>::declare(types, &mut filter)?;
-            Some(types.key_of::<Predicted>().ok_or(EcsError::UnknownType)?)
-        } else {
-            None
-        };
+        }
         let refused = |key: ComponentKey, reason| EcsError::QueryRefused {
             ty: types.name_of(key),
             reason,
@@ -232,13 +230,12 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
                 most: FILTER_STORES_MAX,
             });
         }
-        let predicted_switch = predicted_key.and_then(|key| {
-            tests
-                .iter()
-                .skip(author_terms)
-                .find(|test| test.key == key)
-                .map(|test| (key, test.source))
-        });
+        // The one term `Enabled<Predicted>` adds, after the author's.
+        let predicted_switch = if engine_filter {
+            tests.get(author_terms).map(|test| (test.key, test.source))
+        } else {
+            None
+        };
         let mut groups = Vec::new();
         let mut start = 0_usize;
         for group in filter
