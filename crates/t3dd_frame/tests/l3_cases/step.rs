@@ -37,7 +37,9 @@ fn step_order_is_fixed() {
         let a = trial_world();
         let b = trial_world();
         let first = names(&assemble(&a, &systems, StepVariant::default()));
-        // The same systems give the same graph in another world, and in another order.
+        // The same systems give the same graph in another world, and in another order of the
+        // list: here their constraint and their phases order them (two systems without a
+        // constraint keep the order of the list, `order_ties_follow_the_declaration_order`).
         let reversed = [core(&THIRD), core(&SECOND), core(&FIRST)];
         assert_eq!(
             first,
@@ -92,7 +94,7 @@ fn send_phase_has_no_node_without_net() {
 }
 
 #[test]
-fn hooks_cost_nothing_when_empty() {
+fn empty_variant_adds_no_node() {
     within(|| {
         let world = trial_world();
         let systems = [core(&FIRST), core(&SECOND), core(&THIRD)];
