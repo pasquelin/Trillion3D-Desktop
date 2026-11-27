@@ -600,7 +600,10 @@ fn check_tables(config: &SchedulerConfig) -> Result<(), TaskError> {
     )?;
     // `job.max_running`, which `t3dd_command` declares and checks: refused outside its
     // bounds there, never brought back.
-    let (fewest, most) = t3dd_command::settings::bounds::JOB_MAX_RUNNING;
+    let (fewest, most) = (
+        t3dd_command::settings::bounds::JOB_MAX_RUNNING_LEAST,
+        t3dd_command::settings::bounds::JOB_MAX_RUNNING_MOST,
+    );
     within_named(COMMAND_PLACES, jobs.command_places, fewest..=most)?;
     // One of the levels the declaration offers (`PauseAtThermal`), read from it: its floor
     // and its name follow the declaration.
@@ -968,7 +971,10 @@ mod tests {
         config.throttle.interval = NanoDuration(REREAD_INTERVAL_LEAST_MS * NS_PER_MS);
         assert_eq!(check_config(&config), Ok(()));
         // `job.max_running` is judged by the bounds `t3dd_command` declares.
-        let (fewest, most) = t3dd_command::settings::bounds::JOB_MAX_RUNNING;
+        let (fewest, most) = (
+            t3dd_command::settings::bounds::JOB_MAX_RUNNING_LEAST,
+            t3dd_command::settings::bounds::JOB_MAX_RUNNING_MOST,
+        );
         for refused in [fewest - 1, most + 1, u32::MAX] {
             let mut config = SchedulerConfig::default();
             config.jobs.command_places = refused;

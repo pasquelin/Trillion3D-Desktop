@@ -33,7 +33,7 @@ use crate::queue::{Band, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token};
 // (`job.max_running`), one more per place of participant, the most places of the jobs in
 // steps — holds in the place of a token: a step never names another place.
 const _: () = {
-    let (_, most_commands) = t3dd_command::settings::bounds::JOB_MAX_RUNNING;
+    let most_commands = t3dd_command::settings::bounds::JOB_MAX_RUNNING_MOST;
     let (most, frame, service) = (
         *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64,
         *TaskSettings::FRAME_WORKERS_RANGE.end() as u64,
