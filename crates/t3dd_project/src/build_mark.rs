@@ -28,9 +28,19 @@ use crate::only_in::Output;
 /// The format of the mark, its first field.
 pub const BUILD_MARK_FORMAT: &str = "t3dd.build_mark.v1";
 
-/// The options of the multiplayer that crates of the foundation carry (docs/design/core.md
-/// §3.12): a solo game is built without any of them, and its mark says so.
+/// Fixed (format): the options of the multiplayer that crates of the foundation carry
+/// (docs/design/core.md §3.12), each a field of the mark: a solo game is built without any
+/// of them, and its mark says so.
 pub const MULTIPLAYER_OPTIONS: [&str; 3] = ["rollback", "paired-tracks", "replication"];
+
+/// The option of a crate that puts the explanations of the commands in a build: the level
+/// "texts" of the reflection, and the option of a crate that turns it on
+/// (docs/design/core.md §3.2, amendment 24, point 16).
+pub const DESCRIPTIONS_OPTION: &str = "descriptions";
+
+/// The crate whose option [`DESCRIPTIONS_OPTION`] says whether the explanations of the
+/// commands are in a build: the reflection, which holds them.
+pub const DESCRIPTIONS_CRATE: &str = "t3dd_reflect";
 
 /// The last field of a mark, followed by its separator.
 const END_FIELD: &str = "end";
@@ -241,12 +251,15 @@ impl BuildMarkText {
         scan_bytes(bytes).into_one()
     }
 
-    /// Finds the one mark in the file at `path`, read block by block: a binary is never held
-    /// whole in memory.
-    pub fn find_in_file(path: &std::path::Path) -> Result<Self, EngineError> {
+    /// Finds the one mark in the file at `path`, read by blocks of `block_bytes`
+    /// (`project.presence.read_block_bytes`): a binary is never held whole in memory.
+    pub(crate) fn find_in_file(
+        path: &std::path::Path,
+        block_bytes: usize,
+    ) -> Result<Self, EngineError> {
         let mut file =
             std::fs::File::open(path).map_err(|error| io_failed("read", path, &error))?;
-        scan(&mut file, READ_BLOCK_BYTES)
+        scan(&mut file, block_bytes)
             .map_err(|error| io_failed("read", path, &error))?
             .into_one()
     }
@@ -304,16 +317,12 @@ pub(crate) fn check_mark_values<'v>(
     Ok(())
 }
 
-/// The longest a mark may be, from its format to its end: far more than the marks the
-/// generated list writes (a few hundred bytes for every module of the engine), so that a
-/// run of mark characters in a binary that never ends is given up, not kept and read again
-/// at each block.
-const MAX_MARK_BYTES: usize = 1 << 16;
-
-/// The size of the blocks a binary is read by: large enough that a read costs little
-/// against the search, small enough that a binary is never held whole. Consecutive blocks
-/// overlap by what a mark or its prefix needs.
-const READ_BLOCK_BYTES: usize = 1 << 20;
+/// Fixed (format): the longest a mark may be, from its format to its end: far more than the
+/// marks the generated list writes (a few hundred bytes for every module of the engine), so
+/// that a run of mark characters in a binary that never ends is given up, not kept and read
+/// again at each block. Consecutive blocks of a binary overlap by what a mark or its prefix
+/// needs.
+pub(crate) const MAX_MARK_BYTES: usize = 1 << 16;
 
 /// What a scan of bytes found.
 #[derive(Default)]
@@ -582,6 +591,44 @@ mod tests {
                     && error.message.template().hint_command.is_none()
             }));
         }
+    }
+
+    /// A reader of bytes that notes the largest read asked of it.
+    struct Noting<'b> {
+        bytes: &'b [u8],
+        largest: usize,
+    }
+
+    impl Read for Noting<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.largest = self.largest.max(buf.len());
+            self.bytes.read(buf)
+        }
+    }
+
+    #[test]
+    fn a_binary_is_read_by_blocks_of_its_setting() -> Result<(), EngineError> {
+        let mark = sample();
+        let least = usize::try_from(*crate::PresenceSettings::READ_BLOCK_BYTES_RANGE.start())
+            .unwrap_or(usize::MAX);
+        let mut binary = vec![0_u8; least * 8];
+        binary.extend_from_slice(mark.to_text().as_bytes());
+        let mut largest = Vec::new();
+        for block in [least, least * 4] {
+            let mut reader = Noting {
+                bytes: &binary,
+                largest: 0,
+            };
+            let found = scan(&mut reader, block)
+                .map_err(|error| io_failed("read", std::path::Path::new("bytes"), &error))?;
+            // The same mark whatever the block; never more read at once than a block.
+            assert_eq!(found.marks, std::slice::from_ref(&mark));
+            assert!(reader.largest <= block, "{} past {block}", reader.largest);
+            largest.push(reader.largest);
+        }
+        // A larger block is read by larger reads.
+        assert!(largest[1] > largest[0], "{largest:?}");
+        Ok(())
     }
 
     #[test]

@@ -16,6 +16,7 @@ use serde_json::Value;
 use t3dd_base::EngineError;
 use t3dd_collections::{ContentHash, ContentHasher};
 
+use crate::build_mark::{DESCRIPTIONS_CRATE, DESCRIPTIONS_OPTION};
 use crate::programs::output_invalid;
 
 /// The kind of crate of the foundation (`[package.metadata.t3dd] kind`).
@@ -312,6 +313,18 @@ impl ResolvedGraph {
             package.socle && package.features.iter().any(|feature| feature == option)
         })
     }
+
+    /// Whether the explanations of the commands are in the build: the reflection is built
+    /// with its option of the texts (docs/design/core.md, amendment 24, point 16).
+    pub fn descriptions_on(&self) -> bool {
+        self.linked.iter().any(|package| {
+            package.name == DESCRIPTIONS_CRATE
+                && package
+                    .features
+                    .iter()
+                    .any(|feature| feature == DESCRIPTIONS_OPTION)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -371,6 +384,17 @@ mod tests {
         let with_option = ResolvedGraph::from_tree(&rollback, &index, Path::new("cargo"))?;
         assert!(with_option.socle_option_on("rollback"));
         assert_ne!(with_option.hash, graph.hash);
+        // The explanations of the commands follow the option of the reflection alone.
+        assert!(!graph.descriptions_on());
+        let texts = format!("{tree}1t3dd_reflect v0.0.0 (/w/reflect)|descriptions|\n");
+        assert!(ResolvedGraph::from_tree(&texts, &index, Path::new("cargo"))?.descriptions_on());
+        let elsewhere = tree.replace(
+            "1t3dd_frame v0.0.0 (/w/frame)||",
+            "1t3dd_frame v0.0.0 (/w/frame)|descriptions|",
+        );
+        assert!(
+            !ResolvedGraph::from_tree(&elsewhere, &index, Path::new("cargo"))?.descriptions_on()
+        );
         // Without `t3dd-test`, the game no longer links the module itself, which the frame
         // still brings: its code cannot name it.
         let through = "0game v0.1.0 (/w/game)||\n1t3dd_frame v0.0.0 (/w/frame)||\n\

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use t3dd_base::{EngineError, MessageTemplate};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, TableLike, Value, value};
 
+use crate::build_mark::DESCRIPTIONS_OPTION;
 use crate::catalog::ModuleCatalog;
 use crate::codes;
 use crate::error::{fail, io_failed, path, text};
@@ -36,8 +37,13 @@ const RENAMED_PACKAGE: &str = "package";
 /// The version a new game starts at, as Cargo gives a new package.
 const NEW_GAME_VERSION: &str = "0.1.0";
 
-/// The edition of Rust a new game is written in: the engine's.
-const GAME_EDITION: &str = "2024";
+/// What a feature list writes between a dependency and one of its features, to turn the
+/// feature on only when the dependency is: the form an optional dependency takes, so that a
+/// feature never turns on a module its mark leaves out.
+const WEAK_FEATURE_SEPARATOR: &str = "?/";
+
+/// What a feature list writes between a dependency and one of its features.
+const FEATURE_SEPARATOR: &str = "/";
 
 /// A module the game takes, with its mark.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,13 +100,14 @@ impl GameManifest {
         Ok(manifest)
     }
 
-    /// The manifest of a new game named `name`, with no dependency yet.
-    pub fn new_game(at: PathBuf, name: &str) -> Self {
+    /// The manifest of a new game named `name`, written in the edition of Rust `edition`
+    /// (the engine's), with no dependency yet.
+    pub fn new_game(at: PathBuf, name: &str, edition: &str) -> Self {
         let mut document = DocumentMut::new();
         let mut package = Table::new();
         package.insert(NAME, value(name));
         package.insert(VERSION, value(NEW_GAME_VERSION));
-        package.insert(EDITION, value(GAME_EDITION));
+        package.insert(EDITION, value(edition));
         document.insert(PACKAGE, Item::Table(package));
         document.insert(DEPENDENCIES, Item::Table(Table::new()));
         let mut features = Table::new();
@@ -279,7 +286,7 @@ impl GameManifest {
         }
         self.mark_in_features(key, mark)?;
         if !optional {
-            let weak = format!("{key}?/");
+            let weak = format!("{key}{WEAK_FEATURE_SEPARATOR}");
             // A bare `key` names the dependency only when no feature has that name: a plain
             // dependency has no feature of its own, so the entry goes.
             let bare_names_it = !self.has_feature(key);
@@ -292,7 +299,7 @@ impl GameManifest {
                     for entry in entries.iter_mut() {
                         if let Some(rest) = entry.as_str().and_then(|text| text.strip_prefix(&weak))
                         {
-                            let plain = format!("{key}/{rest}");
+                            let plain = format!("{key}{FEATURE_SEPARATOR}{rest}");
                             replace_text(entry, &plain);
                         }
                     }
@@ -378,6 +385,59 @@ impl GameManifest {
         }
         features.sort();
         Ok(features)
+    }
+
+    /// Makes the feature `t3dd-test` turn on the option `descriptions` of each dependency of
+    /// the game that offers it, as `catalog` says (docs/design/core.md §3.2, amendment 24,
+    /// point 16): `key/descriptions` for a dependency kept in every output,
+    /// `key?/descriptions` for an optional one, which the feature then never turns on: a
+    /// module keeps the outputs of its mark. The other form, which a change of mark leaves,
+    /// goes.
+    pub fn turn_on_descriptions(&mut self, catalog: &ModuleCatalog) -> Result<(), EngineError> {
+        let offering: Vec<(String, bool)> = self
+            .document
+            .get(DEPENDENCIES)
+            .and_then(Item::as_table_like)
+            .map(|dependencies| {
+                dependencies
+                    .iter()
+                    .filter(|(key, item)| {
+                        let crate_name = item
+                            .get(RENAMED_PACKAGE)
+                            .and_then(Item::as_str)
+                            .unwrap_or(key);
+                        catalog.offers_descriptions(crate_name)
+                    })
+                    .map(|(key, item)| {
+                        let optional = item.get(OPTIONAL).and_then(Item::as_bool).unwrap_or(false);
+                        (key.to_owned(), optional)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if offering.is_empty() {
+            return Ok(());
+        }
+        self.ensure_output_features()?;
+        for (key, optional) in offering {
+            let plain = format!("{key}{FEATURE_SEPARATOR}{DESCRIPTIONS_OPTION}");
+            let weak = format!("{key}{WEAK_FEATURE_SEPARATOR}{DESCRIPTIONS_OPTION}");
+            let (wanted, other) = if optional {
+                (weak, plain)
+            } else {
+                (plain, weak)
+            };
+            self.edit_feature(TEST_FEATURE, |entries| {
+                entries.retain(|entry| entry.as_str() != Some(other.as_str()));
+                if !entries
+                    .iter()
+                    .any(|entry| entry.as_str() == Some(wanted.as_str()))
+                {
+                    insert_in_order(entries, &wanted);
+                }
+            })?;
+        }
+        Ok(())
     }
 
     /// Makes sure the game has its two features, the development one turning on the test
@@ -750,7 +810,7 @@ mod tests {
 
     #[test]
     fn set_mark_moves_a_module_between_outputs() -> Result<(), EngineError> {
-        let mut game = GameManifest::new_game(PathBuf::from("game/Cargo.toml"), "game");
+        let mut game = GameManifest::new_game(PathBuf::from("game/Cargo.toml"), "game", "2024");
         game.add_dependency("t3dd_link", "../e/crates/t3dd_link", OnlyIn::Test)?;
         game.set_mark("t3dd_link", OnlyIn::Development)?;
         let catalog = sample();
@@ -762,6 +822,59 @@ mod tests {
                 .contains("t3dd_link = { path = \"../e/crates/t3dd_link\" }")
         );
         assert!(game.to_text().contains("t3dd-test = []"));
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_game_takes_the_edition_it_is_given() {
+        let game = GameManifest::new_game(PathBuf::from("game/Cargo.toml"), "game", "2021");
+        assert!(game.to_text().contains("edition = \"2021\""));
+    }
+
+    #[test]
+    fn the_test_feature_turns_on_the_descriptions_of_what_offers_them() -> Result<(), EngineError> {
+        // In the sample, the facade and the link offer the option; the base does not.
+        let catalog = sample();
+        let mut game = GameManifest::new_game(PathBuf::from("game/Cargo.toml"), "game", "2024");
+        game.add_dependency("t3dd_engine", "../e/crates/t3dd_engine", OnlyIn::All)?;
+        game.add_dependency("t3dd_base", "../e/crates/t3dd_base", OnlyIn::All)?;
+        game.add_dependency("t3dd_link", "../e/crates/t3dd_link", OnlyIn::Test)?;
+        game.turn_on_descriptions(&catalog)?;
+        let test_entries = |game: &GameManifest| -> Vec<String> {
+            game.feature_entries(TEST_FEATURE)
+                .map(str::to_owned)
+                .collect()
+        };
+        // A module of a narrower mark never comes in through its option.
+        assert_eq!(
+            test_entries(&game),
+            [
+                "dep:t3dd_link",
+                "t3dd_engine/descriptions",
+                "t3dd_link?/descriptions"
+            ]
+        );
+        // Twice changes nothing.
+        let once = game.to_text();
+        game.turn_on_descriptions(&catalog)?;
+        assert_eq!(game.to_text(), once);
+        // Kept everywhere, the module is named plainly; marked again, weakly.
+        game.set_mark("t3dd_link", OnlyIn::All)?;
+        game.turn_on_descriptions(&catalog)?;
+        assert_eq!(
+            test_entries(&game),
+            ["t3dd_engine/descriptions", "t3dd_link/descriptions"]
+        );
+        game.set_mark("t3dd_link", OnlyIn::Development)?;
+        game.turn_on_descriptions(&catalog)?;
+        assert_eq!(
+            test_entries(&game),
+            ["t3dd_engine/descriptions", "t3dd_link?/descriptions"]
+        );
+        // Removed, nothing of it stays.
+        game.remove_dependency("t3dd_link")?;
+        game.turn_on_descriptions(&catalog)?;
+        assert_eq!(test_entries(&game), ["t3dd_engine/descriptions"]);
         Ok(())
     }
 

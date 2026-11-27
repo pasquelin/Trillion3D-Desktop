@@ -4,10 +4,19 @@
 
 use t3dd_base::EngineError;
 use t3dd_project::{
-    CommandClass, ListFilter, OnlyIn, SceneTypeScanner, Suggestion, codes, command,
+    BuildMarkSettings, CommandClass, ListFilter, OnlyIn, ProjectSettings, SceneTypeScanner,
+    Suggestion, codes, command,
 };
 
 use crate::support::{DiskWriter, Fixture, Outcome};
+
+/// The settings of a project whose list holds one build mark.
+fn one_build_mark() -> ProjectSettings {
+    ProjectSettings {
+        build_mark: BuildMarkSettings { max_variants: 1 },
+        ..ProjectSettings::default()
+    }
+}
 
 /// Reads the types of the scenes of the tests: one `type = <name>` per line.
 struct TypeLines;
@@ -482,8 +491,7 @@ fn a_failed_change_gives_back_the_manifest_and_the_lock_file() -> Outcome {
     let (manifest_before, lock_before) = (std::fs::read(&manifest)?, std::fs::read(&lock)?);
     // Cargo resolves the new manifest, and writes its lock file, before the list is
     // refused: one build mark allowed, three outputs.
-    let mut project = fixture.project(&game)?;
-    project.max_build_variants = 1;
+    let project = fixture.project_with(&game, &one_build_mark())?;
     let refused = project
         .add_module("sky", None, false, &mut DiskWriter::default())
         .err()
@@ -662,8 +670,7 @@ fn a_failed_change_of_a_member_gives_back_the_lock_of_its_workspace() -> Outcome
         !game.join("Cargo.lock").exists(),
         "the lock is the workspace's"
     );
-    let mut project = fixture.project(&game)?;
-    project.max_build_variants = 1;
+    let project = fixture.project_with(&game, &one_build_mark())?;
     let refused = project
         .add_module("sky", None, false, &mut DiskWriter::default())
         .err()
@@ -830,6 +837,7 @@ fn check_says_every_gap_at_once() -> Outcome {
         &catalog,
         &fixture.tools,
         &fixture.target,
+        &fixture.settings,
     )?;
     let refused = project.check().err().ok_or("three gaps")?;
     assert_eq!(refused.code, codes::LIST_STALE, "the list first");

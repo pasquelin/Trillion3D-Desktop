@@ -4,7 +4,8 @@
 //! The engine of the tests is a workspace of tiny crates written by the test into its own
 //! directory, never in the repository: crates of the foundation shaped as the generated
 //! module list names them, a crate of the foundation with the three options of the
-//! multiplayer, and a few modules. None has a dependency outside it, so Cargo resolves and
+//! multiplayer, the reflection with its option of the texts, which the facade offers, and a
+//! few modules; its crates take their edition from its manifest. None has a dependency outside it, so Cargo resolves and
 //! builds it offline.
 
 use std::path::{Path, PathBuf};
@@ -13,8 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use t3dd_alloc::AllocatorChoice;
 use t3dd_base::{EngineError, HostKind};
 use t3dd_project::{
-    CreateReport, DEFAULT_MAX_BUILD_VARIANTS, GitProgram, ModuleCatalog, NewProject, Project,
-    ProjectWriter, RustTools, VcsSettings,
+    CreateReport, GitProgram, ModuleCatalog, NewProject, Project, ProjectSettings, ProjectWriter,
+    RustTools, VcsSettings,
 };
 
 /// The outcome of a test: a failure says what went wrong.
@@ -134,8 +135,13 @@ const FIXTURE_CRATES: &[FixtureCrate] = &[
         library: "//! The contract of the modules, as the generated list names it.\n\n/// A module's behaviour.\npub trait ModuleDefinition: Sync {}\n\n/// A module of the game.\npub struct PresentModule {\n    /// Its name.\n    pub name: t3dd_base::ModuleName,\n    /// Its other domains.\n    pub extra_domains: &'static [&'static str],\n    /// What it requires.\n    pub requires: &'static [&'static str],\n    /// Its hosts.\n    pub hosts: t3dd_base::HostSet,\n    /// Whether switching it asks `admin`.\n    pub switch_needs_admin: bool,\n    /// Its definition.\n    pub module: &'static dyn ModuleDefinition,\n    /// Whether it reloads.\n    pub reloadable: bool,\n    /// Its load fingerprint.\n    pub fingerprint: LoadFingerprint,\n}\n\n/// A load fingerprint.\npub struct LoadFingerprint {\n    /// The compiler.\n    pub toolchain: [u8; 16],\n    /// The options.\n    pub build_options: [u8; 16],\n    /// The interface.\n    pub api_catalog: [u8; 16],\n}\n\n/// A build mark.\npub struct BuildMark(pub &'static str);\n",
     },
     FixtureCrate {
+        name: "t3dd_reflect",
+        manifest: "[package.metadata.t3dd]\nkind = \"socle\"\n\n[features]\ndescriptions = []\n",
+        library: "//! The reflection, whose option holds the explanations of the commands.\n",
+    },
+    FixtureCrate {
         name: "t3dd_engine",
-        manifest: "[package.metadata.t3dd]\nkind = \"socle\"\n\n[dependencies]\nt3dd_base = { path = \"../t3dd_base\" }\nt3dd_module = { path = \"../t3dd_module\" }\n",
+        manifest: "[package.metadata.t3dd]\nkind = \"socle\"\n\n[features]\ndescriptions = [\"t3dd_reflect/descriptions\"]\n\n[dependencies]\nt3dd_base = { path = \"../t3dd_base\" }\nt3dd_module = { path = \"../t3dd_module\" }\nt3dd_reflect = { path = \"../t3dd_reflect\" }\n",
         library: "//! The facade, as a new game calls it.\n\n/// Builds the engine.\npub struct EngineBuilder {\n    mark: &'static str,\n}\n\nimpl EngineBuilder {\n    /// A builder.\n    pub fn new(_host: t3dd_base::HostKind, _profile: t3dd_base::HostProfile) -> Self {\n        Self { mark: \"\" }\n    }\n\n    /// The modules of the game.\n    pub fn modules(\n        self,\n        present: &'static [&'static t3dd_module::PresentModule],\n        directory: &'static [t3dd_base::KnownModule],\n        mark: t3dd_module::BuildMark,\n    ) -> Self {\n        std::hint::black_box((present.len(), directory.len()));\n        Self { mark: mark.0 }\n    }\n\n    /// Starts the engine.\n    pub fn start(self) -> Result<Engine, t3dd_base::EngineError> {\n        Ok(Engine { mark: self.mark })\n    }\n}\n\n/// The engine.\npub struct Engine {\n    mark: &'static str,\n}\n\nimpl Engine {\n    /// Runs it: reads the mark, as `engine.info` does.\n    pub fn run(&mut self) -> Result<(), t3dd_base::EngineError> {\n        std::hint::black_box(self.mark);\n        Ok(())\n    }\n}\n",
     },
     FixtureCrate {
@@ -175,12 +181,18 @@ const FIXTURE_CRATES: &[FixtureCrate] = &[
     },
 ];
 
-/// Writes the engine of the tests at `root`.
-pub fn write_engine(root: &Path) -> std::io::Result<()> {
+/// The edition of Rust the engine of the tests is written in.
+pub const ENGINE_EDITION: &str = "2024";
+
+/// Writes the engine of the tests at `root`, written in the edition `edition`, which its
+/// crates take from its manifest.
+pub fn write_engine(root: &Path, edition: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(root)?;
     std::fs::write(
         root.join("Cargo.toml"),
-        "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n",
+        format!(
+            "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n\n[workspace.package]\nedition = \"{edition}\"\n"
+        ),
     )?;
     for fixture in FIXTURE_CRATES {
         let directory = root.join("crates").join(fixture.name);
@@ -188,7 +200,7 @@ pub fn write_engine(root: &Path) -> std::io::Result<()> {
         std::fs::write(
             directory.join("Cargo.toml"),
             format!(
-                "[package]\nname = \"{}\"\nversion = \"0.0.0\"\nedition = \"2024\"\ndescription = \"The {} of the tests.\"\n\n{}",
+                "[package]\nname = \"{}\"\nversion = \"0.0.0\"\nedition.workspace = true\ndescription = \"The {} of the tests.\"\n\n{}",
                 fixture.name, fixture.name, fixture.manifest
             ),
         )?;
@@ -211,6 +223,8 @@ pub struct Fixture {
     pub target: String,
     /// Its system.
     pub platform: String,
+    /// The settings of the projects made, their defaults.
+    pub settings: ProjectSettings,
 }
 
 impl Fixture {
@@ -221,8 +235,17 @@ impl Fixture {
 
     /// Writes the engine and exports its catalogue, in `directory`.
     pub fn in_directory(directory: TestDirectory) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::of_edition(directory, ENGINE_EDITION)
+    }
+
+    /// Writes the engine, written in the edition `edition`, and exports its catalogue, in
+    /// `directory`.
+    pub fn of_edition(
+        directory: TestDirectory,
+        edition: &str,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let engine = directory.path().join("engine");
-        write_engine(&engine)?;
+        write_engine(&engine, edition)?;
         let tools = tools();
         let mut writer = DiskWriter::default();
         let catalog_file = directory.path().join("modules.toml");
@@ -236,17 +259,28 @@ impl Fixture {
             tools,
             target,
             platform,
+            settings: ProjectSettings::default(),
         })
     }
 
     /// The project of the game at `game`, built for the machine's target.
     pub fn project(&self, game: &Path) -> Result<Project<'_>, EngineError> {
+        self.project_with(game, &self.settings)
+    }
+
+    /// The project of the game at `game`, built for the machine's target, with `settings`.
+    pub fn project_with(
+        &self,
+        game: &Path,
+        settings: &ProjectSettings,
+    ) -> Result<Project<'_>, EngineError> {
         Project::new(
             game.to_path_buf(),
             self.engine.clone(),
             &self.catalog,
             &self.tools,
             &self.target,
+            settings,
         )
     }
 
@@ -274,7 +308,7 @@ impl Fixture {
             tools: &self.tools,
             target: self.target.clone(),
             allocator: AllocatorChoice::Auto,
-            max_build_variants: DEFAULT_MAX_BUILD_VARIANTS,
+            settings: &self.settings,
         }
     }
 

@@ -19,41 +19,19 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use t3dd_base::{EngineError, MessageTemplate};
+use t3dd_reflect::Reflect;
+use t3dd_settings::{SettingList, Settings};
 
 use crate::codes;
 use crate::error::{fail, path, read_optional_text, text};
 use crate::programs::{finished, program_failed};
 use crate::writer::ProjectWriter;
 
-/// The program of the version control system when none is given: git, found on the search
-/// path (`project.vcs.program`).
-pub const DEFAULT_VCS_PROGRAM: &str = "git";
-
-/// The default of `project.vcs.prepare`: a project is ready for a team from its creation
-/// (decision of the maintainer, DEC-145).
-pub const DEFAULT_VCS_PREPARE: bool = true;
-
-/// The default of `project.vcs.lfs_patterns`: the heavy formats that do not merge line by
-/// line, never a text. A module adds its own (P4).
-pub const DEFAULT_LFS_PATTERNS: [&str; 18] = [
-    // Images.
-    "*.png", "*.jpg", "*.exr", "*.hdr", "*.tga", "*.psd", "*.ktx2", "*.dds",
-    // Sounds.
-    "*.wav", "*.flac", "*.ogg", // Videos.
-    "*.mp4", "*.mov", // Meshes and binary scenes of other tools.
-    "*.fbx", "*.glb", "*.blend", "*.usdc", "*.usdz",
-];
-
-/// The default of `project.vcs.ignore_patterns`: the local state of each person, under
-/// `.t3dd/` (the editor's state, the schemas written there); the build directory; the
-/// temporary files of the writes that lose nothing. The cooking cache (P4) and the caches of
-/// shaders and pipelines (P2) join it with their work packages.
-pub const DEFAULT_IGNORE_PATTERNS: [&str; 3] = [".t3dd/", "target/", "*.t3dd-writing"];
-
-/// The documents a merge driver of the engine merges, wherever they are in the project: the
-/// scenes, as one file or as a directory of parts, and the settings files at the root
-/// (docs/design/core.md §3.15). A pattern of `.gitattributes` with a `/` in it is read from
-/// the root; `**/` lets the directory of parts be anywhere.
+/// Fixed (format): the documents a merge driver of the engine merges, wherever they are in
+/// the project: the scenes, as one file or as a directory of parts, and the settings files
+/// at the root (docs/design/core.md §3.15), the documents of the engine's formats that merge
+/// field by field. A pattern of `.gitattributes` with a `/` in it is read from the root;
+/// `**/` lets the directory of parts be anywhere.
 pub const MERGED_DOCUMENT_PATTERNS: [&str; 3] =
     ["*.scene.toml", "**/*.scene/**/*.toml", "settings/**/*.toml"];
 
@@ -86,29 +64,63 @@ const MERGED_DOCUMENT_ATTRIBUTES: &str = "eol=lf";
 /// lockable.
 const LFS_ATTRIBUTES: &str = "filter=lfs diff=lfs merge=lfs -text lockable";
 
-/// The values of the settings of the preparation for git (`project.vcs.*`), declared by the
-/// `t3dd` tool with the defaults of this module.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VcsSettings {
-    /// `project.vcs.prepare`: whether `project.create` prepares the project for git.
-    pub prepare: bool,
-    /// `project.vcs.program`: the program of git.
-    pub program: PathBuf,
-    /// `project.vcs.lfs_patterns`: the heavy files, in Git LFS.
-    pub lfs_patterns: Vec<String>,
-    /// `project.vcs.ignore_patterns`: the paths git ignores.
-    pub ignore_patterns: Vec<String>,
+/// The list of patterns `patterns`, as a setting holds it.
+fn pattern_list(patterns: &[&str]) -> SettingList<String> {
+    let owned: Vec<String> = patterns
+        .iter()
+        .map(|pattern| (*pattern).to_owned())
+        .collect();
+    SettingList::of(&owned)
 }
 
-impl Default for VcsSettings {
-    fn default() -> Self {
-        Self {
-            prepare: DEFAULT_VCS_PREPARE,
-            program: PathBuf::from(DEFAULT_VCS_PROGRAM),
-            lfs_patterns: DEFAULT_LFS_PATTERNS.map(String::from).into(),
-            ignore_patterns: DEFAULT_IGNORE_PATTERNS.map(String::from).into(),
-        }
-    }
+/// The settings of the preparation for git (`project.vcs.*`), declared here (docs/design/core.md
+/// §9, amendment 24, point 13); the `t3dd` tool inscribes them.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "project.vcs_settings", version = 1, default)]
+#[settings(domain = "project.vcs", group = none)]
+pub struct VcsSettings {
+    /// Whether `project.create` prepares the project for git, unless the command says
+    /// otherwise.
+    #[setting(default = true, machine = none,
+              origin = "reasoning: decision of the maintainer: a project is ready for a team \
+                        from its creation; off for a project that does not use git (DEC-145)",
+              sources = "user, session", writer = author)]
+    pub prepare: bool,
+
+    /// The program of git: a path, or a name found on the search path.
+    #[setting(default = String::from("git"), machine = none,
+              origin = "reasoning: the program of the system, found on the search path \
+                        (DEC-145)",
+              sources = "user, session", writer = author)]
+    pub program: String,
+
+    /// The heavy files, kept in Git LFS and lockable: the formats that do not merge line by
+    /// line, never a text. A module adds its own (P4).
+    #[setting(default = pattern_list(&[
+                  // Images.
+                  "*.png", "*.jpg", "*.exr", "*.hdr", "*.tga", "*.psd", "*.ktx2", "*.dds",
+                  // Sounds.
+                  "*.wav", "*.flac", "*.ogg",
+                  // Videos.
+                  "*.mp4", "*.mov",
+                  // Meshes and binary scenes of other tools.
+                  "*.fbx", "*.glb", "*.blend", "*.usdc", "*.usdz",
+              ]),
+              machine = none,
+              origin = "reasoning: what does not merge line by line; never a text (DEC-145)",
+              sources = "project", writer = author)]
+    pub lfs_patterns: SettingList<String>,
+
+    /// The paths git ignores: the local state of each person, under `.t3dd/` (the editor's
+    /// state, the schemas written there); the build directory; the temporary files of the
+    /// writes that lose nothing. The cooking cache (P4) and the caches of shaders and
+    /// pipelines (P2) join it with their work packages.
+    #[setting(default = pattern_list(&[".t3dd/", "target/", "*.t3dd-writing"]),
+              machine = none,
+              origin = "reasoning: what is rebuilt or belongs to one person \
+                        (docs/design/core.md, amendment 14, point 8)",
+              sources = "project", writer = author)]
+    pub ignore_patterns: SettingList<String>,
 }
 
 /// A merge driver to register in the local configuration of a repository.
@@ -207,7 +219,7 @@ impl GitProgram {
     /// Git, from the settings.
     pub fn new(settings: &VcsSettings) -> Self {
         Self {
-            program: settings.program.clone(),
+            program: PathBuf::from(&settings.program),
             search_path: None,
         }
     }
@@ -221,11 +233,11 @@ impl GitProgram {
     }
 }
 
-/// The variables of the environment that send git to another repository than the one of
-/// the folder it runs in, or change how it reads it: those `git rev-parse --local-env-vars`
-/// prints (git 2.54), which git itself clears when it moves to another repository. A hook
-/// of another repository, or the tool's own environment, may set them; each run of git
-/// here goes without them.
+/// Fixed (standard): the variables of the environment that send git to another repository
+/// than the one of the folder it runs in, or change how it reads it: those
+/// `git rev-parse --local-env-vars` prints (git 2.54), which git itself clears when it moves
+/// to another repository. A hook of another repository, or the tool's own environment, may
+/// set them; each run of git here goes without them.
 const REPOSITORY_VARIABLES: [&str; 15] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_CONFIG",
@@ -472,11 +484,17 @@ static LFS_MISSING_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     Some("project.vcs.generate"),
 );
 
+/// Fixed (structure): the files a preparation for git writes: the ignored paths and the
+/// attributes.
+const PREPARED_FILES: usize = 2;
+
 /// The lines each file of the preparation must hold: first those that must come before any
 /// other (in `.gitattributes`, the last line that matches a file wins, so the line for every
 /// file goes first, and a line of the project for some files after it still counts), then
 /// the others.
-fn wanted_lines(settings: &VcsSettings) -> [(&'static str, Vec<String>, Vec<String>); 2] {
+fn wanted_lines(
+    settings: &VcsSettings,
+) -> [(&'static str, Vec<String>, Vec<String>); PREPARED_FILES] {
     let mut attributes: Vec<String> = MERGED_DOCUMENT_PATTERNS
         .iter()
         .map(|pattern| format!("{pattern} merge={MERGE_DRIVER_NAME} {MERGED_DOCUMENT_ATTRIBUTES}"))
@@ -488,7 +506,11 @@ fn wanted_lines(settings: &VcsSettings) -> [(&'static str, Vec<String>, Vec<Stri
             .map(|pattern| format!("{pattern} {LFS_ATTRIBUTES}")),
     );
     [
-        (IGNORE_FILE, Vec::new(), settings.ignore_patterns.clone()),
+        (
+            IGNORE_FILE,
+            Vec::new(),
+            settings.ignore_patterns.iter().collect(),
+        ),
         (
             ATTRIBUTES_FILE,
             vec![TEXT_ATTRIBUTES.to_owned()],

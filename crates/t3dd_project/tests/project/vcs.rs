@@ -303,7 +303,7 @@ fn the_status_inspects_the_repository_once() -> Outcome {
 fn the_status_says_git_lfs_without_heavy_files() -> Outcome {
     let fixture = Fixture::new("lfs-said")?;
     let settings = VcsSettings {
-        lfs_patterns: Vec::new(),
+        lfs_patterns: t3dd_settings::SettingList::new(),
         ..VcsSettings::default()
     };
     let git = GitProgram::new(&settings);

@@ -36,6 +36,7 @@ use crate::only_in::OnlyIn;
 use crate::programs::RustTools;
 use crate::programs::absolute;
 use crate::project::{ENGINE_MODULES_FILE, Project};
+use crate::settings::ProjectSettings;
 use crate::vcs::{
     VcsGenerateReport, VcsSettings, VersionProvider, plan as vcs_plan, write_vcs_files,
 };
@@ -53,19 +54,9 @@ const APART_STAGING_PREFIX: &str = "t3dd-creating-";
 /// What ends the name of the file that a running creation holds locked, beside its copy.
 const STAGING_LOCK_SUFFIX: &str = ".lock";
 
-/// The bytes of the hash of a game's path that name its copy apart: enough that two games
-/// never meet there.
+/// Fixed (format): the bytes of the hash of a game's path that name its copy apart, a part
+/// of the name of that copy: enough that two games never meet there.
 const APART_NAME_HASH_BYTES: usize = 8;
-
-/// How many times a creation opens its lock file again when the path no longer names the
-/// file it opened, or when the opening is refused while a creation that ends removes it:
-/// each time means that another creation of the same game ended meanwhile, so that running
-/// out of tries means creations of that game keep starting and ending. On Windows, it also
-/// bounds the openings denied (an access denied): when every one was, the place counts as
-/// one that cannot be written, and the copy goes apart. Kept fixed, not a setting, by
-/// docs/design/core.md amendment 23 point 1 and §9: eight creations of one game ending in a
-/// row, each between an opening and its check, are not seen in practice.
-const LOCK_REOPEN_TRIES: u32 = 8;
 
 /// What makes a manifest a workspace of its own, so that Cargo looks for none around it.
 const OWN_WORKSPACE: &str = "\n[workspace]\n";
@@ -122,8 +113,9 @@ pub struct NewProject<'a> {
     pub target: String,
     /// The allocator it chooses for that target (`memory.allocator`).
     pub allocator: AllocatorChoice,
-    /// `project.build_mark.max_variants`.
-    pub max_build_variants: u32,
+    /// `project.build_mark.*`, `project.presence.*` and `project.create.*`: a value out of
+    /// the range of its declaration is refused before anything is written.
+    pub settings: &'a ProjectSettings,
 }
 
 /// What `project.create` did.
@@ -282,12 +274,13 @@ mod lock_system {
 
         use crate::error::io_failed;
 
-        /// `ENOLCK`, "no locks available", on Linux and Android: a file system that keeps
-        /// no lock, such as a network share whose lock service does not answer.
+        /// Fixed (standard): `ENOLCK`, "no locks available", on Linux and Android: a file
+        /// system that keeps no lock, such as a network share whose lock service does not
+        /// answer.
         #[cfg(any(target_os = "linux", target_os = "android"))]
         const NO_LOCKS_AVAILABLE: i32 = 37;
 
-        /// `ENOLCK`, "no locks available", on Apple's systems and the BSDs.
+        /// Fixed (standard): `ENOLCK`, "no locks available", on Apple's systems and the BSDs.
         #[cfg(any(
             target_vendor = "apple",
             target_os = "freebsd",
@@ -297,7 +290,7 @@ mod lock_system {
         ))]
         const NO_LOCKS_AVAILABLE: i32 = 77;
 
-        /// `ENOLCK`, "no locks available", on illumos and Solaris.
+        /// Fixed (standard): `ENOLCK`, "no locks available", on illumos and Solaris.
         #[cfg(any(target_os = "illumos", target_os = "solaris"))]
         const NO_LOCKS_AVAILABLE: i32 = 46;
 
@@ -386,10 +379,12 @@ mod lock_system {
 
         use t3dd_base::EngineError;
 
-        /// The bit of a sharing mode that lets other handles read (`FILE_SHARE_READ`).
+        /// Fixed (standard): the bit of a sharing mode that lets other handles read
+        /// (`FILE_SHARE_READ`).
         pub(in crate::create) const SHARE_READING: u32 = 0x1;
 
-        /// The bit of a sharing mode that lets other handles write (`FILE_SHARE_WRITE`).
+        /// Fixed (standard): the bit of a sharing mode that lets other handles write
+        /// (`FILE_SHARE_WRITE`).
         pub(in crate::create) const SHARE_WRITING: u32 = 0x2;
 
         /// How a lock file is shared: reading and writing, never removal (the bit
@@ -397,20 +392,21 @@ mod lock_system {
         /// holds it open.
         const LOCK_FILE_SHARING: u32 = SHARE_READING | SHARE_WRITING;
 
-        /// The error of an opening that the sharing of another handle refuses
-        /// (`ERROR_SHARING_VIOLATION`): on a lock file, a creation that ends is removing it.
+        /// Fixed (standard): the error of an opening that the sharing of another handle
+        /// refuses (`ERROR_SHARING_VIOLATION`): on a lock file, a creation that ends is
+        /// removing it.
         const SHARING_VIOLATION: i32 = 32;
 
-        /// The error of an opening refused (`ERROR_ACCESS_DENIED`): a lock file waiting to
-        /// be removed, on a volume that keeps its name until then, or a place that cannot be
-        /// written.
+        /// Fixed (standard): the error of an opening refused (`ERROR_ACCESS_DENIED`): a lock
+        /// file waiting to be removed, on a volume that keeps its name until then, or a place
+        /// that cannot be written.
         const ACCESS_DENIED: i32 = 5;
 
-        /// The error of a call that a file system does not carry out
+        /// Fixed (standard): the error of a call that a file system does not carry out
         /// (`ERROR_INVALID_FUNCTION`): a lock that a network share refuses.
         const INVALID_FUNCTION: i32 = 1;
 
-        /// The error of a request that a file system does not support
+        /// Fixed (standard): the error of a request that a file system does not support
         /// (`ERROR_NOT_SUPPORTED`).
         const NOT_SUPPORTED: i32 = 50;
 
@@ -553,18 +549,22 @@ fn lock_answer(answer: Result<(), TryLockError>, lock_path: &Path) -> Result<boo
 /// Takes the lock of the lock file at `lock_path`, which reserves the copy at `path`: the
 /// file locked, which the path still names. Opens it by `open` and locks it by `try_lock`.
 /// Refused while another creation holds it. Opened again when the path no longer names the
-/// file opened, or when it was being removed, at most [`LOCK_REOPEN_TRIES`] times, each
-/// followed by a try. When every opening was denied, the place cannot be written.
+/// file opened, or when it was being removed, at most `reopen_tries` times
+/// (`project.create.lock_reopen_tries`), each followed by a try: running out of them means
+/// creations of that game keep starting and ending. On Windows, they also bound the openings
+/// denied (an access denied): when every one was, the place cannot be written, and the copy
+/// goes apart.
 fn hold_place(
     path: &Path,
     lock_path: &Path,
+    reopen_tries: u32,
     open: &mut dyn FnMut(&Path) -> Result<Opening, ClaimError>,
     try_lock: &dyn Fn(&File) -> Result<(), TryLockError>,
 ) -> Result<File, ClaimError> {
     // The last refusal of an opening, and whether every opening so far was denied.
     let mut denied = None;
     let mut only_denied = true;
-    for _ in 0..=LOCK_REOPEN_TRIES {
+    for _ in 0..=reopen_tries {
         let file = match open(lock_path)? {
             Opening::Open(file) => file,
             // A creation that ended was removing it: it is opened again.
@@ -626,12 +626,19 @@ struct Staging {
 impl Staging {
     /// Takes the place `path` for a copy of a game with the manifest `manifest`, and writes
     /// it with its main file. Refused while another creation holds it; a copy left by a
-    /// creation that stopped short is removed first.
-    fn claim(path: PathBuf, manifest: &str) -> Result<Self, ClaimError> {
+    /// creation that stopped short is removed first. The lock file is opened again at most
+    /// `reopen_tries` times.
+    fn claim(path: PathBuf, manifest: &str, reopen_tries: u32) -> Result<Self, ClaimError> {
         let mut lock_name = path.file_name().map(ToOwned::to_owned).unwrap_or_default();
         lock_name.push(STAGING_LOCK_SUFFIX);
         let lock_path = path.with_file_name(lock_name);
-        let lock = hold_place(&path, &lock_path, &mut open_lock_file, &File::try_lock)?;
+        let lock = hold_place(
+            &path,
+            &lock_path,
+            reopen_tries,
+            &mut open_lock_file,
+            &File::try_lock,
+        )?;
         let staging = Self {
             path,
             lock_path,
@@ -703,7 +710,8 @@ impl NewProject<'_> {
         plan: &std::collections::BTreeMap<String, OnlyIn>,
         path_of: &dyn Fn(&str) -> String,
     ) -> Result<(GameManifest, Vec<TakenModule>), EngineError> {
-        let mut manifest = GameManifest::new_game(project.manifest_path(), name);
+        let mut manifest =
+            GameManifest::new_game(project.manifest_path(), name, self.catalog.edition());
         // The catalogue holds every crate a game names: it refuses to be read without one.
         for engine_crate in self.catalog.engine_crates() {
             manifest.add_dependency(
@@ -713,6 +721,7 @@ impl NewProject<'_> {
             )?;
         }
         let taken = project.take_planned_with(&mut manifest, plan, path_of)?;
+        manifest.turn_on_descriptions(self.catalog)?;
         Ok((manifest, taken))
     }
 
@@ -736,7 +745,8 @@ impl NewProject<'_> {
             .generated_list()
         };
         let beside = root.with_file_name(format!(".{name}{STAGING_SUFFIX}"));
-        match Staging::claim(beside, beside_manifest) {
+        let reopen_tries = project.settings.create.lock_reopen_tries;
+        match Staging::claim(beside, beside_manifest, reopen_tries) {
             Ok(staging) => {
                 let manifest = staging.path.join(MANIFEST_FILE);
                 // Cargo refuses a package that a workspace around it does not list.
@@ -764,8 +774,12 @@ impl NewProject<'_> {
         for byte in &hash.0[..APART_NAME_HASH_BYTES] {
             apart_name.push_str(&format!("{byte:02x}"));
         }
-        let staging = Staging::claim(std::env::temp_dir().join(apart_name), &apart_manifest()?)
-            .map_err(ClaimError::into_error)?;
+        let staging = Staging::claim(
+            std::env::temp_dir().join(apart_name),
+            &apart_manifest()?,
+            reopen_tries,
+        )
+        .map_err(ClaimError::into_error)?;
         let list = list_of(&staging)?;
         // Apart, the copy is a workspace of its own, which the game may not be: its lock
         // file is not the game's.
@@ -842,9 +856,9 @@ impl NewProject<'_> {
             self.catalog,
             self.tools,
             &self.target,
+            self.settings,
         )?;
         project.allocator = self.allocator;
-        project.max_build_variants = self.max_build_variants;
         let (manifest, taken) = self.manifest(&project, &name, &plan, &|crate_path| {
             project.dependency_path(crate_path)
         })?;
@@ -976,6 +990,9 @@ mod tests {
     /// The outcome of a test of the lock file.
     type Outcome = Result<(), Box<dyn std::error::Error>>;
 
+    /// The tries of the default of `project.create.lock_reopen_tries`.
+    const TRIES: u32 = crate::settings::CreateSettings::LOCK_REOPEN_TRIES_DEFAULT;
+
     /// A directory of the system's temporary directory, removed with what it holds when
     /// dropped.
     struct Place(PathBuf);
@@ -1019,7 +1036,7 @@ mod tests {
             Some(opened) => Ok(opened),
             None => open_lock_file(at),
         };
-        hold_place(copy, lock, &mut open, &File::try_lock).map_err(ClaimError::into_error)
+        hold_place(copy, lock, TRIES, &mut open, &File::try_lock).map_err(ClaimError::into_error)
     }
 
     /// The refusal of an opening that an access denied gives on Windows.
@@ -1083,7 +1100,7 @@ mod tests {
         let mut open = |at: &Path| -> Result<Opening, ClaimError> {
             openings += 1;
             let opened = open_lock_file(at)?;
-            if openings <= LOCK_REOPEN_TRIES {
+            if openings <= TRIES {
                 let _ = std::fs::remove_file(at);
             }
             Ok(opened)
@@ -1093,12 +1110,37 @@ mod tests {
             tries.set(tries.get() + 1);
             file.try_lock()
         };
-        let held =
-            hold_place(&copy, &lock, &mut open, &try_lock).map_err(ClaimError::into_error)?;
-        assert_eq!(openings, LOCK_REOPEN_TRIES + 1);
-        assert_eq!(tries.get(), LOCK_REOPEN_TRIES + 1);
+        let held = hold_place(&copy, &lock, TRIES, &mut open, &try_lock)
+            .map_err(ClaimError::into_error)?;
+        assert_eq!(openings, TRIES + 1);
+        assert_eq!(tries.get(), TRIES + 1);
         let named = std::fs::File::open(&lock)?;
         assert_eq!(identity(&held)?, identity(&named)?);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_openings_follow_the_tries_of_the_setting() -> Outcome {
+        let (_place, copy, lock) = Place::new("setting")?;
+        for reopen_tries in [1, 3, TRIES] {
+            // Every opening meets a lock file that a creation which ends removes.
+            let mut openings = 0;
+            let mut open = |at: &Path| -> Result<Opening, ClaimError> {
+                openings += 1;
+                let opened = open_lock_file(at)?;
+                let _ = std::fs::remove_file(at);
+                Ok(opened)
+            };
+            let refused = hold_place(&copy, &lock, reopen_tries, &mut open, &File::try_lock)
+                .err()
+                .map(ClaimError::into_error);
+            assert_eq!(
+                refused.map(|error| error.code),
+                Some(codes::CREATION_RUNNING)
+            );
+            assert_eq!(openings, reopen_tries + 1);
+        }
         Ok(())
     }
 
@@ -1120,11 +1162,11 @@ mod tests {
             tries.set(tries.get() + 1);
             file.try_lock()
         };
-        let refused = hold_place(&copy, &lock, &mut open, &try_lock)
+        let refused = hold_place(&copy, &lock, TRIES, &mut open, &try_lock)
             .err()
             .ok_or("creations of the game keep ending")?;
-        assert_eq!(openings, LOCK_REOPEN_TRIES + 1);
-        assert_eq!(tries.get(), LOCK_REOPEN_TRIES + 1);
+        assert_eq!(openings, TRIES + 1);
+        assert_eq!(tries.get(), TRIES + 1);
         match refused {
             ClaimError::Stopped(error) => assert_eq!(error.code, codes::CREATION_RUNNING),
             ClaimError::Unwritable(error) => return Err(Box::new(error)),
@@ -1141,10 +1183,10 @@ mod tests {
             openings += 1;
             Ok(Opening::Removing(None))
         };
-        let refused = hold_place(&copy, &lock, &mut open, &File::try_lock)
+        let refused = hold_place(&copy, &lock, TRIES, &mut open, &File::try_lock)
             .err()
             .ok_or("the lock file is never opened")?;
-        assert_eq!(openings, LOCK_REOPEN_TRIES + 1);
+        assert_eq!(openings, TRIES + 1);
         // Never taken for a place that cannot be written, which would send the copy apart.
         match refused {
             ClaimError::Stopped(error) => assert_eq!(error.code, codes::CREATION_RUNNING),
@@ -1167,8 +1209,8 @@ mod tests {
                 open_lock_file(at)
             }
         };
-        let _held =
-            hold_place(&copy, &lock, &mut open, &File::try_lock).map_err(ClaimError::into_error)?;
+        let _held = hold_place(&copy, &lock, TRIES, &mut open, &File::try_lock)
+            .map_err(ClaimError::into_error)?;
         assert_eq!(openings, 2);
         Ok(())
     }
@@ -1181,10 +1223,10 @@ mod tests {
             openings += 1;
             Ok(Opening::Removing(Some(denied())))
         };
-        let refused = hold_place(&copy, &lock, &mut open, &File::try_lock)
+        let refused = hold_place(&copy, &lock, TRIES, &mut open, &File::try_lock)
             .err()
             .ok_or("the lock file is never opened")?;
-        assert_eq!(openings, LOCK_REOPEN_TRIES + 1);
+        assert_eq!(openings, TRIES + 1);
         // A place truly denied sends the copy apart, never says that a creation runs.
         assert!(matches!(refused, ClaimError::Unwritable(_)));
         Ok(())
@@ -1198,7 +1240,7 @@ mod tests {
                 std::io::ErrorKind::Unsupported,
             )))
         };
-        let refused = hold_place(&copy, &lock, &mut open_lock_file, &refuse)
+        let refused = hold_place(&copy, &lock, TRIES, &mut open_lock_file, &refuse)
             .err()
             .ok_or("the system keeps no lock")?;
         assert!(matches!(refused, ClaimError::Unwritable(_)));
@@ -1216,7 +1258,7 @@ mod tests {
             let refuse = |_: &File| -> Result<(), TryLockError> {
                 Err(TryLockError::Error(std::io::Error::from_raw_os_error(code)))
             };
-            let refused = hold_place(&copy, &lock, &mut open_lock_file, &refuse)
+            let refused = hold_place(&copy, &lock, TRIES, &mut open_lock_file, &refuse)
                 .err()
                 .ok_or("no lock available")?;
             assert!(matches!(refused, ClaimError::Unwritable(_)));
@@ -1273,7 +1315,7 @@ mod tests {
             open(&lock)?.is_none(),
             "the opening is refused while removed"
         );
-        let refused = Staging::claim(copy, "")
+        let refused = Staging::claim(copy, "", TRIES)
             .err()
             .ok_or("the lock file is being removed")?;
         match refused {
@@ -1294,7 +1336,7 @@ mod tests {
         let mut read_only = before.clone();
         read_only.set_readonly(true);
         std::fs::set_permissions(&lock, read_only)?;
-        let refused = Staging::claim(copy, "")
+        let refused = Staging::claim(copy, "", TRIES)
             .err()
             .ok_or("the lock file may not be written");
         std::fs::set_permissions(&lock, before)?;

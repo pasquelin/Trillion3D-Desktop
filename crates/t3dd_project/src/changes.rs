@@ -2,8 +2,9 @@
 //! `project.module.add` takes a module (and what it requires), `project.module.remove`
 //! leaves one (refused while a taken module requires it, unless `cascade`), and
 //! `project.module.set` moves a taken module from one mark to another. Each edits the
-//! manifest of the game and generates the list again; `dry_run` says what would change and
-//! writes nothing.
+//! manifest of the game, its feature `t3dd-test` turning on the explanations of the commands
+//! of each dependency that offers them, and generates the list again; `dry_run` says what
+//! would change and writes nothing.
 
 use std::collections::BTreeMap;
 
@@ -292,6 +293,7 @@ impl Project<'_> {
         }
         let plan = plan_marks(&[(name.to_owned(), mark)], &taken, self.catalog)?;
         let added = self.take_planned(&mut manifest, &plan)?;
+        manifest.turn_on_descriptions(self.catalog)?;
         // A taken module that requires one of those added is kept in no output without it.
         let mut after = taken;
         after.extend(added.iter().cloned());
@@ -381,6 +383,7 @@ impl Project<'_> {
                 named_by,
             });
         }
+        manifest.turn_on_descriptions(self.catalog)?;
         if !dry_run {
             report.list = Some(self.write_and_generate(&manifest, writer)?);
         }
@@ -424,6 +427,7 @@ impl Project<'_> {
             ));
         }
         manifest.set_mark(&key, only_in)?;
+        manifest.turn_on_descriptions(self.catalog)?;
         report.marked.push(ModuleChange {
             module: name.to_owned(),
             only_in,

@@ -8,8 +8,8 @@ use std::process::Command;
 
 use t3dd_alloc::AllocatorChoice;
 use t3dd_project::{
-    BUILD_MARK_FORMAT, BuildMarkText, DEVELOPMENT_FEATURE, OnlyIn, Output, TEST_FEATURE,
-    allocator_for_target, allocator_line, codes,
+    BUILD_MARK_FORMAT, BuildMarkSettings, BuildMarkText, DEVELOPMENT_FEATURE, OnlyIn, Output,
+    ProjectSettings, TEST_FEATURE, allocator_for_target, allocator_line, codes,
 };
 
 use crate::support::{DiskWriter, Fixture, Outcome, TestDirectory};
@@ -459,15 +459,18 @@ fn too_many_build_variants_refused_with_their_options() -> Outcome {
         "[features]\nquick = [\"t3dd_scene/fast\"]\n",
     );
     std::fs::write(&manifest, text)?;
-    let mut project = fixture.project(&game)?;
-    project.max_build_variants = 5;
-    let refused = project
+    let allowing = |max_variants: u32| ProjectSettings {
+        build_mark: BuildMarkSettings { max_variants },
+        ..ProjectSettings::default()
+    };
+    let refused = fixture
+        .project_with(&game, &allowing(5))?
         .generated_list()
         .err()
         .ok_or("six sets of features, five allowed")?;
     assert_eq!(refused.code, codes::TOO_MANY_BUILD_VARIANTS);
     assert!(refused.to_string().contains("quick"), "{refused}");
-    project.max_build_variants = 6;
+    let project = fixture.project_with(&game, &allowing(6))?;
     assert_eq!(project.generated_list()?.marks.len(), 6);
     Ok(())
 }
@@ -642,5 +645,60 @@ fn a_compiler_that_cannot_run_is_not_another_target() -> Outcome {
     project.tools = &tools;
     let refused = project.check_presence(&binary).err();
     assert_eq!(refused.map(|error| error.code), Some(codes::PROGRAM_FAILED));
+    Ok(())
+}
+
+/// Whether the mark of `output` among `marks` says the explanations of the commands are in.
+fn texts_of(marks: &[BuildMarkText], output: Output) -> Result<bool, &'static str> {
+    marks
+        .iter()
+        .find(|mark| mark.output == Some(output))
+        .map(|mark| mark.command_texts)
+        .ok_or("a variant of each output")
+}
+
+#[test]
+fn test_output_without_descriptions_reads_absent() -> Outcome {
+    let fixture = Fixture::new("texts")?;
+    let (game, created) = fixture.create_game("plain", Some(&["scene"]))?;
+    // The facade of the engine of the tests offers the option: the test feature turns it on.
+    let manifest = game.join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest)?;
+    let line = "\"t3dd_engine/descriptions\",";
+    assert!(text.contains(line), "{text}");
+    let marks = &created.list.list.marks;
+    assert!(texts_of(marks, Output::Development)?);
+    assert!(texts_of(marks, Output::Test)?);
+    assert!(!texts_of(marks, Output::Production)?);
+    // Without it, the output "test" is said without its texts: the mark reads the option in
+    // the graph, it does not suppose it from the output.
+    std::fs::write(&manifest, text.replace(line, ""))?;
+    let marks = fixture.project(&game)?.generated_list()?.marks;
+    assert!(!texts_of(&marks, Output::Test)?);
+    assert!(!texts_of(&marks, Output::Development)?);
+    // Taking a module writes it again.
+    let added =
+        fixture
+            .project(&game)?
+            .add_module("sky", None, false, &mut DiskWriter::default())?;
+    let marks = added.list.ok_or("the list generated again")?.list.marks;
+    assert!(texts_of(&marks, Output::Test)?);
+    assert!(std::fs::read_to_string(&manifest)?.contains(line));
+    Ok(())
+}
+
+#[test]
+fn game_edition_read_from_engine_manifest() -> Outcome {
+    let fixture = Fixture::of_edition(TestDirectory::new("edition")?, "2021")?;
+    let engine_manifest: toml_edit::DocumentMut =
+        std::fs::read_to_string(fixture.engine.join("Cargo.toml"))?.parse()?;
+    let edition = engine_manifest["workspace"]["package"]["edition"]
+        .as_str()
+        .ok_or("the engine's manifest says its edition")?;
+    assert_eq!(fixture.catalog.edition(), edition);
+    let (game, _) = fixture.create_game("older", Some(&["scene"]))?;
+    let game_manifest: toml_edit::DocumentMut =
+        std::fs::read_to_string(game.join("Cargo.toml"))?.parse()?;
+    assert_eq!(game_manifest["package"]["edition"].as_str(), Some(edition));
     Ok(())
 }

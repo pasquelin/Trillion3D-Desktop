@@ -42,7 +42,7 @@ pub enum OnlyIn {
 }
 
 impl OnlyIn {
-    /// Every mark, widest first.
+    /// Fixed (structure): every mark, widest first, each variant of the enumeration once.
     pub const ALL: [OnlyIn; 3] = [Self::All, Self::Test, Self::Development];
 
     /// The text form.
@@ -124,7 +124,8 @@ pub enum Output {
 }
 
 impl Output {
-    /// Every output, in the order the generated list writes them.
+    /// Fixed (structure): every output, in the order the generated list writes them, each
+    /// variant of the enumeration once.
     pub const ALL: [Output; 3] = [Self::Development, Self::Test, Self::Production];
 
     /// The text form.
@@ -145,12 +146,6 @@ impl Output {
         } else {
             Self::Production
         }
-    }
-
-    /// Whether the explanations of the commands are in a build of this output: they follow
-    /// `t3dd-test`.
-    pub const fn has_command_texts(self) -> bool {
-        !matches!(self, Self::Production)
     }
 }
 

@@ -190,7 +190,7 @@ impl Project<'_> {
     /// `project.module.check_presence`: proves, on the binary at `binary`, which modules it
     /// links and with which options, against the graph Cargo resolves for its build mark.
     pub fn check_presence(&self, binary: &Path) -> Result<PresenceReport, EngineError> {
-        let mark = BuildMarkText::find_in_file(binary)?;
+        let mark = BuildMarkText::find_in_file(binary, self.read_block_bytes())?;
         let Some(graph_hash) = mark.graph.filter(|_| mark.output.is_some()) else {
             return Err(fail(
                 codes::MARK_UNGENERATED,
@@ -296,6 +296,11 @@ impl Project<'_> {
             .collect();
         if !options_differ.is_empty() {
             reasons.push(format!("the options {} differ", options_differ.join(", ")));
+        }
+        if graph.descriptions_on() != mark.command_texts {
+            reasons.push(String::from(
+                "the explanations of the commands differ from those of the mark",
+            ));
         }
         if !reasons.is_empty() {
             return Err(fail(

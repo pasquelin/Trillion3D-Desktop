@@ -36,8 +36,9 @@ use crate::programs::{MetadataRequest, TargetFacts};
 use crate::project::Project;
 use crate::writer::ProjectWriter;
 
-/// The bytes of each part of a load fingerprint: the form of `LoadFingerprint` of the
-/// contract of the modules (docs/design/core.md §4), three parts of 16 bytes.
+/// Fixed (format): the bytes of each part of a load fingerprint: the form of
+/// `LoadFingerprint` of the contract of the modules (docs/design/core.md §4), three parts of
+/// 16 bytes.
 pub const FINGERPRINT_PART_BYTES: usize = 16;
 
 /// What separates the name of a module's entry from the rank of its group, when its crate
@@ -530,7 +531,7 @@ fn mark_of(
             .iter()
             .map(|option| ((*option).to_owned(), graph.socle_option_on(option)))
             .collect(),
-        command_texts: output.has_command_texts(),
+        command_texts: graph.descriptions_on(),
         target: facts.name.clone(),
         os: facts.os.clone(),
         arch: facts.arch.clone(),

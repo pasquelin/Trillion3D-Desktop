@@ -20,7 +20,8 @@
 //!
 //! It reads what `cargo metadata` and `rustc` print, and runs `git`; it writes a file of a
 //! project only through the [`ProjectWriter`] the tool gives it, which keeps the copy it
-//! replaces. It runs outside any frame, and no host links it.
+//! replaces. It runs outside any frame, and no host links it. It declares its settings,
+//! `project.*` ([`SETTING_SETS`]), which the tool inscribes.
 
 mod build_mark;
 mod catalog;
@@ -38,11 +39,14 @@ mod only_in;
 mod order;
 mod programs;
 mod project;
+mod settings;
 mod suggest;
 mod vcs;
 mod writer;
 
-pub use build_mark::{BUILD_MARK_FORMAT, BuildMarkText, MULTIPLAYER_OPTIONS};
+pub use build_mark::{
+    BUILD_MARK_FORMAT, BuildMarkText, DESCRIPTIONS_CRATE, DESCRIPTIONS_OPTION, MULTIPLAYER_OPTIONS,
+};
 pub use catalog::{
     CATALOG_FORMAT, CatalogModule, ENGINE_CRATES, EngineCrate, ExportReport, ModuleCatalog,
     export_catalog,
@@ -58,18 +62,16 @@ pub use generate::{
 };
 pub use listing::{ListFilter, ModuleDescription, ModuleRow};
 pub use only_in::{DEVELOPMENT_FEATURE, OnlyIn, Output, TEST_FEATURE};
-pub use programs::{
-    DEFAULT_CARGO_PROGRAM, DEFAULT_RUSTC_PROGRAM, RustTools, TargetFacts, target_name,
-};
-pub use project::{
-    DEFAULT_MAX_BUILD_VARIANTS, ENGINE_MODULES_FILE, MAX_BUILD_VARIANTS_HIGHEST,
-    MAX_BUILD_VARIANTS_LOWEST, Project,
+pub use programs::{RustTools, TargetFacts, target_name};
+pub use project::{ENGINE_MODULES_FILE, Project};
+pub use settings::{
+    BuildMarkSettings, CargoSettings, CreateSettings, PresenceSettings, ProjectSettings,
+    RustcSettings, SETTING_SETS,
 };
 pub use suggest::{SceneTypeScanner, SuggestReport, Suggestion};
 pub use vcs::{
-    ATTRIBUTES_FILE, DEFAULT_IGNORE_PATTERNS, DEFAULT_LFS_PATTERNS, DEFAULT_VCS_PREPARE,
-    DEFAULT_VCS_PROGRAM, GitProgram, IGNORE_FILE, LfsState, MERGE_DRIVER_COMMAND,
-    MERGE_DRIVER_NAME, MERGED_DOCUMENT_PATTERNS, MergeDriver, VcsGenerateReport, VcsPlan,
-    VcsReport, VcsSettings, VcsStatus, VcsStatusReport, VersionProvider, vcs_generate, vcs_status,
+    ATTRIBUTES_FILE, GitProgram, IGNORE_FILE, LfsState, MERGE_DRIVER_COMMAND, MERGE_DRIVER_NAME,
+    MERGED_DOCUMENT_PATTERNS, MergeDriver, VcsGenerateReport, VcsPlan, VcsReport, VcsSettings,
+    VcsStatus, VcsStatusReport, VersionProvider, vcs_generate, vcs_status,
 };
 pub use writer::ProjectWriter;
