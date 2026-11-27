@@ -13,22 +13,10 @@ use t3dd_settings::{
 };
 
 use crate::sets::{key as name_key, name};
-use crate::{builder, entry, file, freeze, key, origin, position, prepared, run, set, value};
-
-/// `low` under `high`, the refusal naming `settings`.
-fn under(
-    low: Option<u64>,
-    high: Option<u64>,
-    settings: &'static [&'static str],
-) -> Result<(), CombinationError> {
-    match (low, high) {
-        (Some(low), Some(high)) if low >= high => Err(CombinationError {
-            settings,
-            reason: "the first stays under the second",
-        }),
-        _ => Ok(()),
-    }
-}
+use crate::{
+    builder, entry, file, freeze, freeze_errors, key, noted_refusals, origin, position, prepared,
+    refusals, run, set, swap_held, under, value,
+};
 
 /// The first set: `x` under `y`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -147,13 +135,8 @@ fn a_set_another_set_makes_false_is_judged_again_at_the_freeze() {
     let Ok((registry, report)) = start.freeze() else {
         panic!("the registry freezes");
     };
-    let refused: Vec<(&str, t3dd_base::ErrorCode, u32)> = report
-        .file_errors
-        .iter()
-        .map(|(path, error)| (&**path, error.code, error.at.line))
-        .collect();
     assert_eq!(
-        refused,
+        freeze_errors(&report),
         [
             ("settings/project.toml", codes::INVALID_COMBINATION, 2),
             ("settings/project.toml", codes::INVALID_COMBINATION, 3)
@@ -279,16 +262,21 @@ fn a_birth_judges_again_what_a_line_that_leaves_makes_false() {
         ],
     );
     let copies = registry.track_born(world, Some(name_key("main")), Some(*prepared(scene)));
-    let refused: Vec<(&str, t3dd_base::ErrorCode, u32)> = copies
-        .refused()
-        .iter()
-        .map(|(path, error)| (&**path, error.code, error.at.line))
-        .collect();
     assert_eq!(
-        refused,
+        refusals(copies.refused()),
         [
-            ("scenes/main.toml", codes::INVALID_COMBINATION, 2),
-            ("scenes/main.toml", codes::INVALID_COMBINATION, 3)
+            (
+                String::from("scenes/main.toml"),
+                codes::INVALID_COMBINATION,
+                2,
+                1
+            ),
+            (
+                String::from("scenes/main.toml"),
+                codes::INVALID_COMBINATION,
+                3,
+                1
+            )
         ]
     );
     let address = t3dd_settings::Address::Track(t3dd_settings::TrackName::Named(name_key("main")));
@@ -407,14 +395,12 @@ fn a_profile_another_set_chooses_is_judged_again_at_the_freeze() {
     let Ok((registry, report)) = start.freeze() else {
         panic!("the registry freezes");
     };
-    let refused: Vec<(&str, u32)> = report
-        .file_errors
-        .iter()
-        .map(|(path, error)| (&**path, error.at.line))
-        .collect();
     assert_eq!(
-        refused,
-        [("settings/project.toml", 2), ("settings/project.toml", 3)]
+        freeze_errors(&report),
+        [
+            ("settings/project.toml", codes::INVALID_COMBINATION, 2),
+            ("settings/project.toml", codes::INVALID_COMBINATION, 3)
+        ]
     );
     assert_eq!(value(&registry, "bm.cap"), SettingValue::Unsigned(5));
     assert_eq!(value(&registry, "bm.base"), SettingValue::Unsigned(2));
@@ -511,9 +497,8 @@ fn a_common_change_judges_a_set_once_per_context() {
     // Three worlds live: a common write of both bounds judges the set four times, in common
     // and in each world, never twice in one.
     let mut registry = freeze(with(&[("cw", CwSettings::DECL)]));
-    let worlds = 3;
-    for at in 0..worlds {
-        let number = u16::try_from(at).unwrap_or_default();
+    let worlds: u16 = 3;
+    for number in 0..worlds {
         registry.track_born(TrackId::from_raw(number), None, None);
     }
     let before = CW_CHECKS.load(Ordering::Relaxed);
@@ -532,7 +517,10 @@ fn a_common_change_judges_a_set_once_per_context() {
         0,
     );
     assert_eq!(crate::swap_refused(&replies), []);
-    assert_eq!(CW_CHECKS.load(Ordering::Relaxed) - before, worlds + 1);
+    assert_eq!(
+        CW_CHECKS.load(Ordering::Relaxed) - before,
+        usize::from(worlds) + 1
+    );
     // A write of one world judges the set in that world alone: the check of its admission,
     // then its judgment, once.
     let before = CW_CHECKS.load(Ordering::Relaxed);
@@ -642,14 +630,7 @@ fn a_derived_default_is_judged_on_the_structure_that_comes() {
             "settings/project.toml",
             lines,
         );
-        let prepared = t3dd_settings::prepare_source(&held, parsed);
-        held.clone_from(&prepared.snapshot);
-        let (replies, _, _) = run(
-            registry,
-            vec![t3dd_settings::SettingsEntry::SwapSource(Box::new(prepared))],
-            0,
-        );
-        crate::swap_refused(&replies)
+        crate::swap_refused(&swap_held(registry, &mut held, parsed))
     };
     assert_eq!(
         swap(
@@ -780,15 +761,6 @@ fn impose_over_the_cap(registry: &mut SettingsRegistry) {
     }
 }
 
-/// The refusals `out` notes.
-fn noted(out: &t3dd_settings::VersionOut) -> Vec<&str> {
-    out.notes
-        .iter()
-        .filter(|note| note.code == codes::INVALID_COMBINATION)
-        .map(|note| &*note.message)
-        .collect()
-}
-
 #[test]
 fn a_refusal_for_values_imposed_is_said_in_their_series() {
     // The pace imposed breaks the cap of the session in the world: its line leaves, said in
@@ -797,16 +769,16 @@ fn a_refusal_for_values_imposed_is_said_in_their_series() {
     let mut registry = capped();
     impose_over_the_cap(&mut registry);
     let (_, _, out) = run(&mut registry, vec![], 0);
-    let said = noted(&out);
+    let said = noted_refusals(&out);
     assert_eq!(
         said,
         [
-            "pace.cap: the first stays under the second; in cause: pace.rate imposed by its \
-          authority"
+            "pace.cap: the low bound must stay under the high bound; in cause: pace.rate imposed \
+             by its authority"
         ]
     );
     let (_, _, out) = run(&mut registry, vec![], 0);
-    assert!(noted(&out).is_empty(), "{:?}", out.notes);
+    assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
     let copies = registry.track_born(TrackId::from_raw(2), Some(name_key("later")), None);
     assert!(copies.refused().is_empty(), "{:?}", copies.refused());
 }
@@ -835,9 +807,9 @@ fn a_refusal_for_values_imposed_is_no_refusal_of_the_swap_after_them() {
     };
     assert!(swap.errors.is_empty(), "{:?}", swap.errors);
     assert!(swap.refused.is_empty(), "{:?}", swap.refused);
-    assert_eq!(noted(&out).len(), 1, "{:?}", out.notes);
+    assert_eq!(noted_refusals(&out).len(), 1, "{:?}", out.notes);
     registry.close_pass(&mut out);
-    assert_eq!(noted(&out).len(), 1, "{:?}", out.notes);
+    assert_eq!(noted_refusals(&out).len(), 1, "{:?}", out.notes);
 }
 
 /// A pair whose check names its settings by short names, a fault of its declaration.

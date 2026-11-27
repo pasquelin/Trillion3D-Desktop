@@ -202,6 +202,60 @@ pub fn swap_refused(replies: &[ReplyOutcome]) -> Vec<(String, t3dd_base::ErrorCo
     refusals(&swap.refused)
 }
 
+/// Swaps in `parsed` compared to `held`, the version before, which it then holds; the
+/// replies of the batch.
+pub fn swap_held(
+    registry: &mut SettingsRegistry,
+    held: &mut SourceSnapshot,
+    parsed: ParsedSettingsFile,
+) -> Vec<ReplyOutcome> {
+    let prepared = prepare_source(held, parsed);
+    held.clone_from(&prepared.snapshot);
+    let (replies, _, _) = run(
+        registry,
+        vec![SettingsEntry::SwapSource(Box::new(prepared))],
+        0,
+    );
+    replies
+}
+
+/// The errors of a freeze: path, code and line.
+pub fn freeze_errors(
+    report: &t3dd_settings::FreezeReport,
+) -> Vec<(&str, t3dd_base::ErrorCode, u32)> {
+    report
+        .file_errors
+        .iter()
+        .map(|(path, error)| (&**path, error.code, error.at.line))
+        .collect()
+}
+
+/// The refusals of the check of a set that `out` notes, by their text: a change no answer
+/// carries (a fact, an authority) says them there.
+pub fn noted_refusals(out: &VersionOut) -> Vec<&str> {
+    out.notes
+        .iter()
+        .filter(|note| note.code == t3dd_settings::codes::INVALID_COMBINATION)
+        .map(|note| &*note.message)
+        .collect()
+}
+
+/// Two bounds that must stay ordered, the low one under the high one: the refusal names both
+/// by their full names, `settings`.
+pub fn under<T: PartialOrd>(
+    low: Option<T>,
+    high: Option<T>,
+    settings: &'static [&'static str],
+) -> Result<(), t3dd_settings::CombinationError> {
+    match (low, high) {
+        (Some(low), Some(high)) if low >= high => Err(t3dd_settings::CombinationError {
+            settings,
+            reason: "the low bound must stay under the high bound",
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// Swaps in `parsed`, compared to nothing; the errors of its swap.
 pub fn swap_in(
     registry: &mut SettingsRegistry,

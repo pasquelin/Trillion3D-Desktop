@@ -17,25 +17,9 @@ use t3dd_settings::{
 
 use crate::sets::{base, key as name_key, name, settings_set};
 use crate::{
-    builder, entry, file, file_at, freeze, key, origin, position, prepared, refusals, run, set,
-    swap_errors, swap_in, swap_refused, value,
+    builder, entry, file, file_at, freeze, freeze_errors, key, noted_refusals, origin, position,
+    prepared, refusals, run, set, swap_errors, swap_held, swap_in, swap_refused, under, value,
 };
-
-/// Two bounds that must stay ordered, the low one under the high one: the refusal names both
-/// by their full names, `settings`.
-fn under<T: PartialOrd>(
-    low: Option<T>,
-    high: Option<T>,
-    settings: &'static [&'static str],
-) -> Result<(), CombinationError> {
-    match (low, high) {
-        (Some(low), Some(high)) if low >= high => Err(CombinationError {
-            settings,
-            reason: "the low bound must stay under the high bound",
-        }),
-        _ => Ok(()),
-    }
-}
 
 /// The two float bounds of a pair, its first two fields, ordered.
 fn ordered(
@@ -572,15 +556,6 @@ fn rule_names() -> &'static DeclIndex {
     &NAMES
 }
 
-/// The errors of a freeze: path, code and line.
-fn freeze_errors(report: &t3dd_settings::FreezeReport) -> Vec<(&str, t3dd_base::ErrorCode, u32)> {
-    report
-        .file_errors
-        .iter()
-        .map(|(path, error)| (&**path, error.code, error.at.line))
-        .collect()
-}
-
 /// A swap of `layer` at `path` compared to `held`, the version before, which it then holds.
 fn swap_after(
     registry: &mut SettingsRegistry,
@@ -589,14 +564,7 @@ fn swap_after(
     lines: &[(&str, SettingValue)],
 ) -> Vec<(t3dd_base::ErrorCode, u32)> {
     let parsed = file(registry.decl_index(), layer, path, lines);
-    let prepared = prepare_source(held, parsed);
-    held.clone_from(&prepared.snapshot);
-    let (replies, _, _) = run(
-        registry,
-        vec![SettingsEntry::SwapSource(Box::new(prepared))],
-        0,
-    );
-    swap_errors(&replies)
+    swap_errors(&swap_held(registry, held, parsed))
 }
 
 /// The project, compared to the version before.
@@ -826,16 +794,6 @@ fn memory(bytes: u64) -> t3dd_settings::FactSet {
         "memory.allowed_bytes",
         t3dd_settings::FactValue::Unsigned(bytes),
     )
-}
-
-/// The refusals of the check of a set that `out` notes, by their text: a change no answer
-/// carries (a fact, an authority) says them there.
-fn noted_refusals(out: &t3dd_settings::VersionOut) -> Vec<&str> {
-    out.notes
-        .iter()
-        .filter(|note| note.code == codes::INVALID_COMBINATION)
-        .map(|note| &*note.message)
-        .collect()
 }
 
 /// The two lines of the platform `fast` that break the throttle.
@@ -1275,15 +1233,8 @@ fn a_selector_a_file_brings_leaves_and_the_former_profile_stays() {
         PROJECT,
         &[("render.level", SettingValue::Name(name("high")), 1, 3)],
     );
-    let prepared = prepare_source(&held, parsed);
-    held.clone_from(&prepared.snapshot);
-    let (replies, _, _) = run(
-        &mut registry,
-        vec![SettingsEntry::SwapSource(Box::new(prepared))],
-        0,
-    );
     assert_eq!(
-        swap_refused(&replies),
+        swap_refused(&swap_held(&mut registry, &mut held, parsed)),
         [(
             String::from("settings/project.toml"),
             codes::INVALID_COMBINATION,
@@ -1371,13 +1322,7 @@ fn a_line_of_another_file_names_its_own_file() {
     start.add_source_file(first);
     let mut registry = freeze(start);
     let parsed = file(registry.decl_index(), FileLayer::Project, PROJECT.1, &[]);
-    let prepared = prepare_source(&held, parsed);
-    held.clone_from(&prepared.snapshot);
-    let (replies, _, _) = run(
-        &mut registry,
-        vec![SettingsEntry::SwapSource(Box::new(prepared))],
-        0,
-    );
+    let replies = swap_held(&mut registry, &mut held, parsed);
     let [ReplyOutcome::Swapped(swap)] = &replies[..] else {
         panic!("one swap: {replies:?}");
     };
@@ -1441,22 +1386,13 @@ fn a_common_line_refused_in_one_world_says_where() {
         vec![set("lane.high@main", SettingValue::Float(1.2))],
         0,
     );
-    let mut held = SourceSnapshot::default();
-    let (replies, _, _) = {
-        let parsed = file(
-            registry.decl_index(),
-            FileLayer::Project,
-            PROJECT.1,
-            &[("lane.low", SettingValue::Float(1.5))],
-        );
-        let prepared = prepare_source(&held, parsed);
-        held.clone_from(&prepared.snapshot);
-        run(
-            &mut registry,
-            vec![SettingsEntry::SwapSource(Box::new(prepared))],
-            0,
-        )
-    };
+    let parsed = file(
+        registry.decl_index(),
+        FileLayer::Project,
+        PROJECT.1,
+        &[("lane.low", SettingValue::Float(1.5))],
+    );
+    let replies = swap_held(&mut registry, &mut SourceSnapshot::default(), parsed);
     let [ReplyOutcome::Swapped(swap)] = &replies[..] else {
         panic!("one swap: {replies:?}");
     };
@@ -1555,7 +1491,7 @@ fn a_file_that_goes_is_judged() {
         "settings.json",
         &[(SLOWDOWN, SettingValue::Float(4.0))],
     );
-    let held = prepare_source(&SourceSnapshot::default(), player.clone()).snapshot;
+    let mut held = prepare_source(&SourceSnapshot::default(), player.clone()).snapshot;
     start.add_source_file(player);
     start.add_source_file(file(
         rule_names(),
@@ -1565,17 +1501,9 @@ fn a_file_that_goes_is_judged() {
     ));
     let mut registry = freeze(start);
     assert_eq!(value(&registry, RELEASE), SettingValue::Float(3.0));
-    let gone = prepare_source(
-        &held,
-        ParsedSettingsFile::new(origin(FileLayer::User, "settings.json")),
-    );
-    let (replies, _, _) = run(
-        &mut registry,
-        vec![SettingsEntry::SwapSource(Box::new(gone))],
-        0,
-    );
+    let gone = ParsedSettingsFile::new(origin(FileLayer::User, "settings.json"));
     assert_eq!(
-        swap_refused(&replies),
+        swap_refused(&swap_held(&mut registry, &mut held, gone)),
         [(
             String::from("settings/project.toml"),
             codes::INVALID_COMBINATION,

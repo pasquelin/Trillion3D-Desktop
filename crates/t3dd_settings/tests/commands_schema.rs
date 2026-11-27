@@ -3,6 +3,8 @@
 //! of settings shipped validates against it; a setting of development is absent from a
 //! production.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use serde_json::{Value, json};
 use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName, NameKey, Rate};
 use t3dd_collections::ContentHash;
@@ -1337,11 +1339,11 @@ fn auto_refused_for_an_optional_text_is_a_text_refused() {
 }
 
 /// The calls of the rule of `counted.value`.
-static COUNTED_RULES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static COUNTED_RULES: AtomicUsize = AtomicUsize::new(0);
 
 /// A rule that counts its calls.
 fn counted_rule(_view: &FactView<'_>) -> SettingValue {
-    COUNTED_RULES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    COUNTED_RULES.fetch_add(1, Ordering::Relaxed);
     SettingValue::Unsigned(1)
 }
 
@@ -1375,7 +1377,7 @@ fn no_host_computes_the_coverage_at_its_start() {
         let Ok((registry, _)) = builder.freeze() else {
             panic!("the registry freezes");
         };
-        let before = COUNTED_RULES.load(std::sync::atomic::Ordering::Relaxed);
+        let before = COUNTED_RULES.load(Ordering::Relaxed);
         let catalog = SettingsCatalog::freeze(&registry);
         let _search = t3dd_settings::commands::SettingsSearch::freeze(
             &registry,
@@ -1383,7 +1385,7 @@ fn no_host_computes_the_coverage_at_its_start() {
             &t3dd_command::settings::SearchSettings::default(),
         );
         assert_eq!(
-            COUNTED_RULES.load(std::sync::atomic::Ordering::Relaxed),
+            COUNTED_RULES.load(Ordering::Relaxed),
             before,
             "{}",
             profile.as_str()
