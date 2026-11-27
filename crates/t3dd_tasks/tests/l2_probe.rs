@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use l2_common::{LIMIT, levels, one_level, quiet_config, until, within};
-use t3dd_base::NanoDuration;
+use t3dd_base::{NS_PER_MS, NanoDuration};
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Counter, NativeThreads, Scheduler, SchedulerConfig,
     SchedulerStatus, TaskContext, TaskError, TaskKind, TaskPayload, TaskThrottleSettings,
@@ -114,7 +114,7 @@ fn stale_probe_makes_fact_absent() {
         let mut config = probing();
         // The youngest age past which the fact is absent its setting admits.
         let oldest = NanoDuration(
-            u64::from(*TaskThrottleSettings::MAX_PROBE_AGE_MS_RANGE.start()) * 1_000_000,
+            u64::from(*TaskThrottleSettings::MAX_PROBE_AGE_MS_RANGE.start()) * NS_PER_MS,
         );
         config.throttle.max_probe_age = Some(oldest);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
@@ -287,7 +287,7 @@ fn level_remeasure_waits_for_nothing_in_flight() {
         // The longest window its setting admits, so that the run opened below falls in it, even
         // on a busy machine that stalls the test between the launch and the opening.
         config.throttle.level_calibration = NanoDuration(
-            u64::from(*TaskThrottleSettings::LEVEL_CALIBRATION_MS_RANGE.end()) * 1_000_000,
+            u64::from(*TaskThrottleSettings::LEVEL_CALIBRATION_MS_RANGE.end()) * NS_PER_MS,
         );
         config.frame_workers = Count::Set(2);
         config.service_workers = Count::Set(2);
@@ -448,16 +448,25 @@ fn a_rule_past_the_bounds_of_its_setting_is_brought_to_them() {
             Err(error) => panic!("{error}"),
         };
         let mut config = standard_service(quiet_config());
+        let margin = config.throttle.factor_margin;
         // The widest margin: the factor of the ratio brought back passes its most too.
-        config.throttle.factor_margin = 4.0;
+        config.throttle.factor_margin = *TaskThrottleSettings::FACTOR_MARGIN_RANGE.end();
         let scheduler = Scheduler::start(&config, &topology)?;
         let reading = scheduler.throttle_reading();
-        assert_eq!(reading.level_ratio, Some(50.0), "{reading:?}");
+        assert_eq!(
+            reading.level_ratio,
+            Some(*TaskThrottleSettings::LEVEL_RATIO_RANGE.end()),
+            "{reading:?}"
+        );
         assert!(reading.level_ratio_capped);
-        assert_eq!(reading.slowdown_factor, Some(100.0), "{reading:?}");
+        assert_eq!(
+            reading.slowdown_factor,
+            Some(*TaskThrottleSettings::SLOWDOWN_FACTOR_RANGE.end()),
+            "{reading:?}"
+        );
         assert!(reading.slowdown_factor_capped);
-        // Within the bounds, neither is brought back.
-        config.throttle.factor_margin = 0.25;
+        // Within the bounds, at the default margin, neither is brought back.
+        config.throttle.factor_margin = margin;
         if let [fast, slow] = &mut description.levels[..] {
             fast.capacity = Some(1_000.0);
             slow.capacity = Some(500.0);

@@ -198,13 +198,13 @@ pub fn calibrate_probe_length(
     let most = rule.most_iterations.max(1);
     let mut iterations = rule.least_iterations.clamp(1, most);
     let runs = usize::try_from(rule.calibration_runs).unwrap_or(usize::MAX);
+    // The median of an odd count of sorted runs sits at half its count, rounded down.
+    let middle = usize::try_from(MEDIAN_HALVES).map_or(0, |halves| runs / halves);
     let mut durations: Vec<NanoDuration> = Vec::with_capacity(runs);
     loop {
         durations.clear();
         durations.extend((0..runs).map(|_| run_probe_loop(iterations, clock, None).duration));
         durations.sort_unstable();
-        // The median of an odd count of sorted runs sits at half its count, rounded down.
-        let middle = usize::try_from(MEDIAN_HALVES).map_or(0, |halves| runs / halves);
         if let (Some(median), Some(best)) = (durations.get(middle), durations.first())
             && median.0 >= wanted
         {

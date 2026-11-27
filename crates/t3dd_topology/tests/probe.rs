@@ -8,7 +8,7 @@
 
 use core::cell::Cell;
 
-use t3dd_base::noise::NoiseRule;
+use t3dd_base::noise::{NOISE_IQRS, NoiseRule, ONE_STEP_FACTOR};
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 use t3dd_topology::{
     CpuTopology, HARDWARE_THREADS_NOT_TOLD, LevelDescription, LevelRatioAbsence, LevelRatioRule,
@@ -27,10 +27,11 @@ const LENGTH_RULE: ProbeLengthRule = ProbeLengthRule {
     calibration_runs: 5,
 };
 
-/// The rule of the noise the design declares (DEC-103).
+/// The rule of the noise at the defaults of its settings (DEC-103), which live in the
+/// foundation.
 const NOISE: NoiseRule = NoiseRule {
-    iqrs: 2.0,
-    clock_steps: 1.5,
+    iqrs: NOISE_IQRS,
+    clock_steps: ONE_STEP_FACTOR,
 };
 
 /// The rule of the interrupted loops the design declares: twice the duration expected, 64

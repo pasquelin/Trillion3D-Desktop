@@ -588,7 +588,7 @@ fn the_new_settings_reach_the_scheduler() {
     // The age of the probe follows the intervals asked, without an age authored.
     assert_eq!(
         config.throttle.probe_age_limit(),
-        NanoDuration(20 * u64::from(sets.topology.reread_interval_ms) * 1_000_000)
+        NanoDuration(20 * u64::from(sets.topology.reread_interval_ms) * t3dd_base::NS_PER_MS)
     );
     // What `setting.get` shows follows them too.
     let authored = registry_with(
