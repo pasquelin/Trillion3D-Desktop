@@ -44,7 +44,9 @@ use layout::{ArchetypeLayout, SlotTaken};
 
 pub(crate) use column::ChunkMeta;
 pub(crate) use layout::Tail;
-pub(crate) use replay::{ReplaySource, SinkParts, SinkSlot, StoreOp, ValueAt, set_entity};
+pub(crate) use replay::{
+    RefTally, ReplaySource, SinkParts, SinkSlot, StoreOp, ValueAt, set_entity,
+};
 
 /// A row of an archetype: the slot of its chunk and its offset in the chunk, packed in 32
 /// bits by the shift of the archetype.

@@ -131,6 +131,30 @@ impl Default for KeyedLeash {
     }
 }
 
+/// The hook of a tether: a reference to an entity.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect, t3dd_ecs::SameBits)]
+#[reflect(name = "hold.hook", default)]
+struct Hook {
+    to: EntityHandle,
+}
+
+impl Default for Hook {
+    fn default() -> Self {
+        Self {
+            to: EntityHandle::DANGLING,
+        }
+    }
+}
+
+/// A tether that may hold no hook: a reference in an optional value, that changes only
+/// through an application.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "hold.tether")]
+#[component(replace_recorded)]
+struct Tether {
+    hook: Option<Hook>,
+}
+
 static HOLD: ComponentSet = component_set!(
     hold: Anchor,
     KeyedAnchor,
@@ -142,7 +166,8 @@ static HOLD: ComponentSet = component_set!(
     Lamp,
     Flag,
     Leash,
-    KeyedLeash
+    KeyedLeash,
+    Tether
 );
 
 /// The types of the trial.
@@ -1255,6 +1280,34 @@ fn a_reference_written_by_key_records_replace() -> Outcome {
             (StructureKind::Replace, Some("hold.leash"), leashed),
             (StructureKind::Replace, Some("hold.keyed_leash"), leashed),
         ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_reference_left_by_key_is_refused() -> Outcome {
+    let (mut world, seen, writer) = world()?;
+    let tethered = world.create_now(&mut ReflectedValues(&[(Tether::DECL, &Tether::default())]))?;
+    let tether = key::<Tether>(&world)?;
+    // The field of the hook, in the optional value: a path the type leads to an entity by.
+    let mut to = t3dd_base::FieldPath::EMPTY;
+    to.push(0)?;
+    to.push(0)?;
+    taken(&seen);
+    // The optional value holds nothing: the reference has no field to go to, refused and
+    // counted, nothing written, no replacement recorded.
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        let made = deferred.create(&mut ReflectedValues(&[(Plain::DECL, &Plain(1))]));
+        deferred.set_ref(tethered, tether, to, made);
+    })?;
+    let report = world.write_queued_now()?;
+    assert_eq!(report.refused, 1);
+    assert_eq!(read::<Tether>(&world, tethered)?, Tether::default());
+    assert!(
+        taken(&seen)
+            .iter()
+            .all(|(kind, _, _)| *kind != StructureKind::Replace)
     );
     Ok(())
 }

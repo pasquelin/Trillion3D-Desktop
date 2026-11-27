@@ -42,7 +42,7 @@ use crate::registry::decl::{BundleValue, ComponentDecl, OnTargetDestroyed, Stora
 use crate::registry::error::EcsError;
 use crate::registry::rules::EcsRules;
 use crate::registry::{ArchetypeId, ComponentKey};
-use crate::storage::{Change, ReplaySource, SinkParts, StoreOp, ValueAt};
+use crate::storage::{Change, RefTally, ReplaySource, SinkParts, StoreOp, ValueAt};
 
 /// Fixed (math): the bits of a byte, by which the room of a set of bits is counted in bytes.
 const BYTE_BITS: usize = u8::BITS as usize;
@@ -1072,9 +1072,14 @@ impl Planner<'_> {
     }
 
     /// Adds `op` to the steps of the store of `key`: replayed at once for a store the plan
-    /// reads, which then says whether a reference it wrote named another entity than the one
-    /// held (`false` for a step left to the node of the store).
-    fn op(&mut self, cx: &LaneCx<'_>, key: ComponentKey, op: StoreOp) -> Result<bool, EcsError> {
+    /// reads, which then says what it did of the references it was to set (nothing for a step
+    /// left to the node of the store, which counts them itself).
+    fn op(
+        &mut self,
+        cx: &LaneCx<'_>,
+        key: ComponentKey,
+        op: StoreOp,
+    ) -> Result<RefTally, EcsError> {
         if self.inline.has(key) {
             let mut source = LaneSource {
                 lane: cx.lane,
@@ -1092,7 +1097,7 @@ impl Planner<'_> {
         if self.st.touched_set.insert(key.index()) {
             self.st.touched.push(key);
         }
-        Ok(false)
+        Ok(RefTally::default())
     }
 
     /// The value at `index` of the queue of `key` in the lane, read through `f`.
@@ -2020,7 +2025,7 @@ impl Planner<'_> {
                 // store replayed at once, which says, in the one walk of the path that writes,
                 // whether the reference changed: a replacement is recorded only then
                 // (amendment 27 points 11 (b), 22 (c) and 22 (g)).
-                let changed = self.op(
+                let refs = self.op(
                     cx,
                     key,
                     StoreOp::SetRef {
@@ -2030,7 +2035,12 @@ impl Planner<'_> {
                         handle,
                     },
                 )?;
-                if decl.replace_recorded && changed {
+                // A reference left by a store replayed at once is refused here, as the node
+                // of a store counts the ones it leaves.
+                if refs.skipped > 0 {
+                    self.refused_n(refs.skipped);
+                }
+                if decl.replace_recorded && refs.changed > 0 {
                     self.record(entity, Some(key), StructureKind::Replace);
                 }
             }

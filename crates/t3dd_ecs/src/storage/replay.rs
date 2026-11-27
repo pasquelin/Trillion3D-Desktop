@@ -181,13 +181,14 @@ impl Change<'_> {
     /// Replays `op` at once on the store of `key`, held by the change: the stores the plan
     /// reads while it plans (the stable identities, and the authority of the entities in a
     /// world in `remote`), kept in step with the layouts.
-    /// Returns whether a reference it wrote named another entity than the one held.
+    /// Returns what it did of the references it was to set: those left, for the plan to count
+    /// refused, and those written that named another entity than the one held.
     pub(crate) fn replay_now(
         &mut self,
         key: ComponentKey,
         op: StoreOp,
         source: &mut dyn ReplaySource,
-    ) -> Result<bool, EcsError> {
+    ) -> Result<RefTally, EcsError> {
         let version = self.version;
         let store = held_store(&mut self.held, self.stores, key)?;
         let mut refs = RefTally::default();
@@ -195,17 +196,19 @@ impl Change<'_> {
         if refs.written > 0 {
             self.touch(&[key]);
         }
-        Ok(refs.changed > 0)
+        Ok(refs)
     }
 }
 
 /// The references a replay was to set: written, or left because the value has no such field
 /// now; and those written that named another entity than the one held.
 #[derive(Clone, Copy, Default)]
-struct RefTally {
+pub(crate) struct RefTally {
     written: u32,
-    skipped: u32,
-    changed: u32,
+    /// Left, the value without such a field now.
+    pub(crate) skipped: u32,
+    /// Written, naming another entity than the one held.
+    pub(crate) changed: u32,
 }
 
 /// Replays `op` on `store`, the store of `key`.
