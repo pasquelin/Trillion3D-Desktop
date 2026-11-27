@@ -78,7 +78,7 @@ fn remote_world_refuses_foreign_structure() -> Outcome {
         let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
         let keys = Keys::of(&world)?;
         world.set_local_machine(MachineId(1))?;
-        world.set_authority_check(mode);
+        world.set_authority_check(mode)?;
         let other = world.create_now(&mut Bundle::at(9.0))?;
         // Another machine's, not predicted here: refused in `remote`.
         let foreign = owned(&mut world, 2, None)?;
@@ -128,7 +128,7 @@ static AIMING: t3dd_ecs::QueryFilter = t3dd_ecs::QueryFilter::new(&[Aims::DECL],
 fn bulk_and_cascade(mode: AuthorityCheck) -> Outcome {
     let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
     world.set_local_machine(MachineId(1))?;
-    world.set_authority_check(mode);
+    world.set_authority_check(mode)?;
     let mine = owned(&mut world, 1, None)?;
     let foreign = owned(&mut world, 2, None)?;
     let health = key::<crate::support::Health>(&world)?;

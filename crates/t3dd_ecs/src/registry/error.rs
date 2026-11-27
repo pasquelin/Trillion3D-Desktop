@@ -513,6 +513,9 @@ pub enum EcsError {
         /// The greatest value it takes.
         max: BoundValue,
     },
+    /// `ecs.binding_open`: the mode of authority set at once while a graph is bound to the
+    /// world; given to `World::apply_rules`, it waits instead.
+    AuthorityWhileBound,
 }
 
 impl From<ReflectError> for EcsError {
@@ -590,6 +593,7 @@ impl HasErrorCode for EcsError {
             }
             Self::UiTypePredicted { .. } => codes::UI_TYPE_PREDICTED,
             Self::RulesOutOfRange { .. } => codes::RULES_OUT_OF_RANGE,
+            Self::AuthorityWhileBound => codes::BINDING_OPEN,
         }
     }
 }
@@ -746,6 +750,9 @@ impl fmt::Display for EcsError {
                 f,
                 "the setting `{setting}` takes a value from {min} to {max}: the rules of the world are refused, the world left as it was"
             ),
+            Self::AuthorityWhileBound => f.write_str(
+                "the mode of authority does not change while a graph is bound to the world: release the graph, set the mode, then prepare the world for a graph built again",
+            ),
         }
     }
 }
@@ -892,6 +899,8 @@ mod tests {
         for part in ["Off", "Remote", "prepare the world for it again"] {
             assert!(said.contains(part), "{said}");
         }
+        // The mode set at once while a graph is bound, under the code of a binding open.
+        assert_eq!(EcsError::AuthorityWhileBound.code(), codes::BINDING_OPEN);
         // A refusal of the rules names the setting and its range.
         let said = EcsError::RulesOutOfRange {
             setting: "ecs.chunk.min_rows",

@@ -283,6 +283,21 @@ impl TestWorld {
         Ok(())
     }
 
+    /// Sets the mode of authority of the world as a host does (docs/design/ecs.md amendment 25
+    /// point 32 (b)): the nodes of the systems kept, bound to the world, are let go first, the
+    /// mode set (`World::set_authority_check`, refused while a graph is bound), then every
+    /// system kept built again for it. The same mode changes nothing.
+    pub fn set_authority_check(&mut self, mode: AuthorityCheck) -> Result<(), EcsError> {
+        if self.world.authority_check() == mode {
+            return Ok(());
+        }
+        for kept in &mut self.kept {
+            kept.node = None;
+        }
+        self.world.set_authority_check(mode)?;
+        self.rebuild()
+    }
+
     /// The rank after those of the systems kept.
     fn free_rank(&self) -> Result<NodeRank, EcsError> {
         let next = self

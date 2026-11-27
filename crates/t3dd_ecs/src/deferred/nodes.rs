@@ -101,7 +101,11 @@ pub fn apply_nodes(
     let mut plan_node = NodeSpec::new(
         plan,
         MODULE,
-        NodeKind::Exclusive(Box::new(PlanNode { world, authority })),
+        NodeKind::Exclusive(Box::new(PlanNode {
+            world,
+            authority,
+            share: None,
+        })),
     );
     plan_node.origin = NodeOrigin::Template;
     let stores = store_nodes(types, store, |key| {
@@ -223,6 +227,10 @@ struct PlanNode {
     /// The mode of authority the graph was built for: a binding of a world of another mode is
     /// refused.
     authority: AuthorityCheck,
+    /// The share it takes at the binding, as every node that binds: the world knows a graph is
+    /// bound to it, even one without any node of store nor system (docs/design/ecs.md
+    /// amendment 25 point 31 (d)).
+    share: Option<StorageShare>,
 }
 
 impl ExclusiveTask for PlanNode {
@@ -239,7 +247,9 @@ impl ExclusiveTask for PlanNode {
 
     fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
         // One comparison of the graph with its binding: the world, then its mode of authority.
-        StorageBinding::bind_exclusive(binding, self.world, self.authority)
+        let binding = StorageBinding::bind_exclusive(binding, self.world, self.authority)?;
+        self.share = Some(binding.share());
+        Ok(())
     }
 }
 

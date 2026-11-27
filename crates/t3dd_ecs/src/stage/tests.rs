@@ -890,7 +890,7 @@ fn a_graph_without_a_system_is_refused_by_a_world_of_another_mode() -> Result<()
         (AuthorityCheck::Off, AuthorityCheck::Remote),
         (AuthorityCheck::Remote, AuthorityCheck::Remote),
     ] {
-        world.set_authority_check(world_in);
+        world.set_authority_check(world_in)?;
         let expected = if built_for == world_in {
             Ok(())
         } else {

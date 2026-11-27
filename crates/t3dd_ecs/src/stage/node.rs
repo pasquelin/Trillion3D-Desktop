@@ -803,7 +803,7 @@ impl ExclusiveTask for ExclusiveSystem {
     fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
         // Another world, then another mode, as the other nodes refuse them: an exclusive system
         // of the authority built for a world that was its own would run on a client.
-        StorageBinding::bind_exclusive(binding, self.world, self.authority)
+        StorageBinding::bind_exclusive(binding, self.world, self.authority).map(|_| ())
     }
 }
 

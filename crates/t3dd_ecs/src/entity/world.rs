@@ -1386,8 +1386,6 @@ impl World {
     /// until a call made when none is. Recopied in place: nothing allocated.
     pub fn apply_rules(&mut self, rules: &EcsRules) -> Result<RulesApplied, EcsError> {
         rules.check()?;
-        // The mode the world is in: set at once too (`set_authority_check`).
-        self.rules.authority_check = self.hooks.authority;
         let mut applied = RulesApplied::between(&self.rules, rules);
         let mut taken = *rules;
         // Until a new world: the table of the entities and the rings of the events are made
@@ -1507,14 +1505,7 @@ impl World {
             tail_empty_bytes: tail.empty(),
             chunk_used_bytes: tail.used,
             tail_fragmented: self.tail_fragmented_warnings,
-            rules_waiting: RulesApplied::between(
-                &EcsRules {
-                    authority_check: self.hooks.authority,
-                    ..self.rules
-                },
-                &self.given,
-            )
-            .fields(),
+            rules_waiting: RulesApplied::between(&self.rules, &self.given).fields(),
         })
     }
 }
@@ -2261,13 +2252,14 @@ impl StorageBinding {
         binding: &mut dyn Any,
         world: WorldId,
         authority: AuthorityCheck,
-    ) -> Result<(), BindError> {
+    ) -> Result<&mut Self, BindError> {
         let binding = binding.downcast_mut::<Self>().ok_or(BindError {
             code: codes::BIND_WRONG_VALUE,
         })?;
         binding
             .refuse_other(world, authority)
-            .map_err(|error| BindError { code: error.code() })
+            .map_err(|error| BindError { code: error.code() })?;
+        Ok(binding)
     }
 
     /// The identity of the world of the binding: a node compares it with the identity its

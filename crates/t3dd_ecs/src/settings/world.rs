@@ -592,6 +592,7 @@ mod tests {
     use super::*;
     use crate::change::{VersionRange, WorldVersion};
     use crate::deferred::SystemId;
+    use crate::entity::world::StorageBinding;
     use crate::registry::rules::rows_per_chunk_rule;
     use crate::registry::rules::{RuleField, RulesApplied};
     use crate::storage::Tail;
@@ -1536,6 +1537,69 @@ mod tests {
         assert!(applied.now.contains(RuleField::AuthorityCheck));
         assert_eq!(world.authority_check(), AuthorityCheck::Remote);
         assert!(world.status()?.rules_waiting.is_empty());
+        Ok(())
+    }
+
+    /// The mode of authority set at once is refused while a graph is bound to the world, the
+    /// world left in its mode; once the graph is let go, it is taken (amendment 24 point 42 (c),
+    /// amendment 25 point 32 (b)).
+    #[test]
+    fn the_mode_set_while_bound_is_refused() -> Outcome {
+        let mut world = world_of(&EcsSettings::default())?;
+        let share = world.storage_binding()?.share();
+        assert_eq!(
+            world.set_authority_check(AuthorityCheck::Remote),
+            Err(EcsError::AuthorityWhileBound)
+        );
+        assert_eq!(world.authority_check(), AuthorityCheck::Off);
+        drop(share);
+        world.set_authority_check(AuthorityCheck::Remote)?;
+        assert_eq!(world.authority_check(), AuthorityCheck::Remote);
+        assert_eq!(world.rules().authority_check, AuthorityCheck::Remote);
+        assert!(world.status()?.rules_waiting.is_empty());
+        Ok(())
+    }
+
+    /// A graph built for the mode that waits, bound before the world took it, is refused by the
+    /// comparison of the binding, which says the two modes; once the graph bound before is let
+    /// go and the rules applied again, it binds (amendment 25 point 32 (a)).
+    #[test]
+    fn a_graph_of_the_waiting_mode_is_refused_until_taken() -> Outcome {
+        let made = EcsSettings::default();
+        let mut world = world_of(&made)?;
+        let mut running = made.clone();
+        running.authority.check = AuthorityCheck::Remote;
+        let rules = EcsRules::from_settings(&running, facts());
+        let bound = world.storage_binding()?.share();
+        world.apply_rules(&rules)?;
+        assert!(
+            world
+                .status()?
+                .rules_waiting
+                .contains(RuleField::AuthorityCheck)
+        );
+        let mut binding = world.storage_binding()?;
+        let refused =
+            StorageBinding::bind_exclusive(&mut binding, world.id(), AuthorityCheck::Remote)
+                .err()
+                .map(|error| error.code);
+        assert_eq!(refused, Some(crate::codes::BIND_WRONG_VALUE));
+        // The comparison says both modes.
+        assert_eq!(
+            binding.refuse_other(world.id(), AuthorityCheck::Remote),
+            Err(EcsError::AuthorityMismatch {
+                graph: AuthorityCheck::Remote,
+                world: AuthorityCheck::Off,
+            })
+        );
+        drop((binding, bound));
+        world.apply_rules(&rules)?;
+        assert!(world.status()?.rules_waiting.is_empty());
+        let mut binding = world.storage_binding()?;
+        assert!(
+            StorageBinding::bind_exclusive(&mut binding, world.id(), AuthorityCheck::Remote)
+                .is_ok()
+        );
         Ok(())
     }
 

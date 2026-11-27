@@ -144,9 +144,19 @@ impl World {
         self.hooks.authority
     }
 
-    /// Sets the mode of authority of the world (`ecs.authority.check` only calls this).
-    pub fn set_authority_check(&mut self, mode: AuthorityCheck) {
+    /// Sets the mode of authority of the world at once: refused (`AuthorityWhileBound`, under
+    /// `ecs.binding_open`) while a graph is bound to it, built for the mode it binds with;
+    /// release the graph first, then prepare the world for one built again
+    /// (docs/design/ecs.md amendment 24 point 42 (c)). `World::apply_rules` keeps a mode
+    /// given while a graph is bound waiting instead.
+    pub fn set_authority_check(&mut self, mode: AuthorityCheck) -> Result<(), EcsError> {
+        if self.graph_bound() {
+            return Err(EcsError::AuthorityWhileBound);
+        }
         self.hooks.authority = mode;
+        self.rules.authority_check = mode;
+        self.given.authority_check = mode;
+        Ok(())
     }
 
     /// Plugs the sink of the rows the store of `store` drops (or unplugs it, `None`): out of a
