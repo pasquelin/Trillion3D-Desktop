@@ -22,6 +22,16 @@ type Left = (Vec<f32>, Vec<u32>, t3dd_collections::ContentHash, Trail);
 /// A world of `bodies` bodies played one step on `workers` workers, the family `settle`, then
 /// `trace`, in `PASSES` passes, of which the step makes `made`.
 fn one_step(workers: u32, bodies: u32, made: u32) -> Result<Left, Box<dyn std::error::Error>> {
+    steps(workers, bodies, made, 1)
+}
+
+/// `one_step`, `count` steps in one lot.
+fn steps(
+    workers: u32,
+    bodies: u32,
+    made: u32,
+    count: u64,
+) -> Result<Left, Box<dyn std::error::Error>> {
     let mut world = duel()?;
     create(&mut world, bodies, &[(Body::DECL, &Body { x: 0.0 })])?;
     set_cadence(
@@ -39,7 +49,7 @@ fn one_step(workers: u32, bodies: u32, made: u32) -> Result<Left, Box<dyn std::e
         ..Shape::of(&family)
     };
     let mut machine = Machine::with_shape(&mut runner, world.into_world(), shape)?;
-    machine.play(1)?;
+    machine.play(count)?;
     let world = machine.world()?;
     let moved = values::<Body>(world)?.iter().map(|body| body.x).collect();
     let born = values::<BornIn>(world)?.iter().map(|born| born.0).collect();
@@ -52,20 +62,25 @@ fn one_step(workers: u32, bodies: u32, made: u32) -> Result<Left, Box<dyn std::e
 #[test]
 fn substep_writes_seen_by_next_pass() -> Outcome {
     // Each pass moves the bodies one further from where the pass before left them, and the
-    // member that runs only when the bodies changed since its last run sees each pass's write.
-    let (moved, _, _, trail) = one_step(0, 8, PASSES)?;
+    // member that runs only when the bodies changed since its own last run sees each pass's
+    // write. Two steps: at the second, each node of `trace` has run already, after the last
+    // write of the first step; it runs only if its versions show it the write of the pass of
+    // `settle` just before it.
+    let (moved, _, _, trail) = steps(0, 8, PASSES, 2)?;
+    let first: Vec<f32> = moved.iter().take(8).copied().collect();
+    assert_eq!(first, vec![8.0_f32; 8]);
+    assert_eq!(trail.passes, [0, 1, 2, 3, 0, 1, 2, 3]);
+    assert_eq!(trail.places, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
+    // Steps of two passes of the four compiled: the two others plan nothing, for either
+    // member.
+    let (moved, born, _, trail) = steps(0, 8, 2, 2)?;
     let first: Vec<f32> = moved.iter().take(8).copied().collect();
     assert_eq!(first, vec![4.0_f32; 8]);
-    assert_eq!(trail.passes, [0, 1, 2, 3]);
+    // `settle` makes one body per call, and is called once per block: at the second step, the
+    // bodies born at the first make a second archetype, so a second block.
+    assert_eq!(born, [0, 1, 0, 0, 1, 1]);
+    assert_eq!(trail.passes, [0, 1, 0, 1]);
     assert_eq!(trail.places, [1.0, 2.0, 3.0, 4.0]);
-    // A step of two passes of the four compiled: the two others plan nothing, for either
-    // member.
-    let (moved, born, _, trail) = one_step(0, 8, 2)?;
-    let first: Vec<f32> = moved.iter().take(8).copied().collect();
-    assert_eq!(first, vec![2.0_f32; 8]);
-    assert_eq!(born, [0, 1]);
-    assert_eq!(trail.passes, [0, 1]);
-    assert_eq!(trail.places, [1.0, 2.0]);
     Ok(())
 }
 

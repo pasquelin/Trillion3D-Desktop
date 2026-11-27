@@ -76,7 +76,7 @@ fn the_classes_cover_the_resources() -> Outcome {
     // A system `cosmetic` writes no resource `predicted`: refused when it is built.
     assert_eq!(
         world.run(&SCATTER).err(),
-        Some(EcsError::CosmeticWrite {
+        Some(EcsError::CosmeticWritesPredictedResource {
             system: "duel.scatter",
             ty: "duel.cursor",
         })
@@ -90,7 +90,7 @@ fn the_classes_cover_the_resources() -> Outcome {
     systems.add(NodeRank(2), &LEAN, &LEAN.build_for(&setup(2))?)?;
     assert_eq!(
         systems.check().err(),
-        Some(EcsError::CosmeticReadByPredicted {
+        Some(EcsError::CosmeticSourceReadByPredicted {
             system: "duel.lean",
             ty: "duel.wind",
         })
@@ -114,7 +114,7 @@ fn a_graph_refused_by_its_classes_is_never_prepared() -> Outcome {
     // Not checked by its compiler: the world checks it first, and changes nothing.
     assert_eq!(
         world.prepare_systems(GraphSlot(0), &systems).err(),
-        Some(EcsError::CosmeticReadByPredicted {
+        Some(EcsError::CosmeticSourceReadByPredicted {
             system: "duel.listen",
             ty: "duel.footstep",
         })
@@ -161,11 +161,7 @@ fn the_mode_of_authority_is_kept_by_the_graph() -> Outcome {
         let compiled = if built_for == AuthorityCheck::Off {
             compile(world.id(), &types, &systems)?
         } else {
-            let shape = Shape {
-                authority: built_for,
-                ..Shape::of(&systems)
-            };
-            compile_shape(world.id(), &types, shape)?
+            compile_shape(world.id(), &types, built_for, Shape::of(&systems))?
         };
         world.set_authority_check(world_in);
         let refused = world.prepare_systems(GraphSlot(0), &compiled.systems).err();
@@ -194,5 +190,50 @@ fn the_mode_of_authority_is_kept_by_the_graph() -> Outcome {
         systems.add(NodeRank(0), &SWING, &remote).err(),
         Some(EcsError::BindWrongValue)
     );
+    Ok(())
+}
+
+#[test]
+fn a_client_step_leaves_out_the_systems_of_the_authority() -> Outcome {
+    // The step of a client: the systems of the authority take no node and are listed, the
+    // others run, in their order, at the ranks that follow.
+    let mut world = duel()?;
+    world.set_authority_check(AuthorityCheck::Remote);
+    create(
+        &mut world,
+        2,
+        &[(Health::DECL, &Health(1)), (Glow::DECL, &Glow(0.0))],
+    )?;
+    let types = world.types().clone();
+    let systems = [&GLOW, &HEAL, &BREED, &SPARKLE];
+    let compiled = compile_shape(
+        world.id(),
+        &types,
+        AuthorityCheck::Remote,
+        Shape::of(&systems),
+    )?;
+    assert_eq!(
+        compiled.systems.left_out().collect::<Vec<_>>(),
+        ["duel.heal", "duel.breed"]
+    );
+    let placed: Vec<&str> = compiled
+        .spec
+        .nodes
+        .iter()
+        .map(|node| node.name)
+        .filter(|name| name.starts_with("duel."))
+        .collect();
+    assert_eq!(placed, ["duel.glow", "duel.sparkle"]);
+    // Played on the scheduler, two steps: no health healed nor bred; the glows of the step
+    // before glow, those created by `SPARKLE` after `GLOW` ran come at the end of the step.
+    let mut runner = Runner::start(0)?;
+    let mut machine = Machine::with_shape(&mut runner, world.into_world(), Shape::of(&systems))?;
+    machine.play(2)?;
+    let world = machine.world()?;
+    assert_eq!(values::<Health>(world)?, [Health(1); 2]);
+    let mut glows: Vec<f32> = values::<Glow>(world)?.iter().map(|glow| glow.0).collect();
+    glows.sort_by(f32::total_cmp);
+    assert_eq!(glows, [0.0, 1.0, 2.0, 2.0]);
+    machine.release()?;
     Ok(())
 }

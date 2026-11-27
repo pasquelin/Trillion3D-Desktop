@@ -190,7 +190,7 @@ A `#[cfg(…)]` on the function takes its declaration away with it.
 | `cosmetic` | local to each machine: it writes only `cosmetic` types |
 | `derived` | it writes only `derived` types, and gives the same result when it runs twice |
 | `family = "npc_decide"` | a member of a family of systems with a cadence and a budget (see "Families" below); one segment `[a-z][a-z0-9_]*` of a name key, of `NAME_KEY_MAX_BYTES` bytes at most (31), refused otherwise when your code compiles (`base.name_key_invalid`) |
-| `touches(A, B)`, `destroys_with(C)` | the types its deferred changes create, add or remove (`touches()`: none), and the types an entity it destroys has (`destroys_with()`: it destroys none); without them it may touch any type and destroy any entity. `touches` decides whether the system runs where the authority is elsewhere (see "Prediction and authority"), and what a `cosmetic` or `derived` system may record (see "Classes of state"); a system that says `touches` sends its events by `EventOutbox`, never by its deferred writer. Until the records are checked against them (with the option `rollback`), the world trusts what `touches` says, and nothing reads `destroys_with` |
+| `touches(A, B)`, `destroys_with(C)` | the types its deferred changes create, add or remove (`touches()`: none), and the types an entity it destroys has (`destroys_with()`: it destroys none); without them it may touch any type and destroy any entity. `touches` decides whether the system runs where the authority is elsewhere (see "Prediction and authority"), and what a `cosmetic` or `derived` system may record and destroy (see "Classes of state"); a system that says `touches` sends its events by `EventOutbox`, never by its deferred writer. Until the records are checked against them (with the option `rollback`), the world trusts what they say |
 
 A system is never both `cosmetic` and `predicted`, nor `cosmetic` and `derived`, and an
 exclusive system is neither `cosmetic` nor `derived` (what it writes is not declared, so no
@@ -208,7 +208,10 @@ component walk only the entities marked `Predicted` there (the client's own char
 holds); a query that only reads sees every entity: those predicted in their replayed state, the
 others (the scenery, the other players) in the last state received. A query that writes also
 refuses to write, by its handle (`get_mut`), an entity that is not marked `Predicted` there
-(`ecs.query_refused`, the switch named); its `get` gives what its walk gives. A system both
+(`ecs.query_refused`, the switch named). Its `get` decides by the types of the entity, not by
+the switch: it reads an entity whose switch `Predicted` is off, which its walk skips, and gives
+`NoComponent` for one without `Predicted`. A `With<Predicted>` you write yourself stays yours:
+an entity without it is simply not one of the rows of your query (`NoComponent`). A system both
 `predicted` and `derived` is never filtered: it computes from whatever the world holds (the
 world positions of every entity). Neither is an exclusive system: a `predicted` one sees the
 whole world. The filter the engine adds takes no place among the eight types a filter of yours
@@ -221,8 +224,9 @@ same bits everywhere. A call of the closed list (`sin`, `cos`, `tan`, `asin`, `a
 `atan2`, `sin_cos`, `exp`, `exp2`, `exp_m1`, `ln`, `ln_1p`, `log`, `log2`, `log10`, `powf`,
 `powi`, `cbrt`, `hypot`, `mul_add` and the hyperbolic functions) in its body is refused when
 your code compiles, with the function to call instead. Written by the path of a float
-(`f64::sin(x)`, `<f64>::sin(x)`), the call is refused as the maths of the platform. Written as a
-method (`x.log(2.0)`), the type of its receiver is not seen, so the name is refused whatever the
+(`f64::sin(x)`, `<f64>::sin(x)`), the call is refused as the maths of the platform; the function
+of a generic type of yours whose parameter is a float (`Angle::<f64>::sin(x)`) is yours, and
+passes. Written as a method (`x.log(2.0)`), the type of its receiver is not seen, so the name is refused whatever the
 receiver: if it is not a float, write the call by the path of its type
 (`Journal::log(&journal, …)`), which passes. The check reads the body of the system and the
 macros it calls, nothing more: a function it calls, a call through a trait
@@ -246,10 +250,12 @@ touches no type, so one that takes the deferred writer without changing anything
 runs everywhere. Until the records are checked against `touches` (with the option
 `rollback`), a world whose authority is elsewhere trusts what it says.
 
-A system is built for the mode of authority of its world, and its graph keeps that mode: a
-world of another mode refuses the graph (`ecs.bind_wrong_value`), so build the graph again when
-the mode changes. A `TestWorld` does it for you: when the mode of its world changes, it builds
-its systems again, each then running as at its first run.
+A system is built for the mode of authority of its world, and its graph keeps that mode:
+preparing a world of another mode for the graph is refused (`ecs.bind_wrong_value`). A graph
+already prepared and bound is not checked again when the mode changes: it goes on in the mode
+it was built for, so after changing the mode build the graph again and prepare the world for
+it. A `TestWorld` does it for you: when the mode of its world changes, it builds its systems
+again, each then running as at its first run.
 
 ### Classes of state: `cosmetic` and `derived`
 
@@ -263,12 +269,16 @@ step:
   machine to the next), no event a `cosmetic` system of its graph sends, and no resource a
   `cosmetic` system of its graph writes;
 - a `cosmetic` system writes only `cosmetic` types, and no `predicted` resource
-  (`ecs.cosmetic_write_refused`); if it takes the deferred writer, it says `touches(…)` of
-  `cosmetic` types, and sends its events by `EventOutbox`, which its graph sees. A type of
-  `touches(…)` that is not `cosmetic` is refused when your code compiles, on the type; the
-  writer without `touches(…)`, when the system is built;
+  (`ecs.cosmetic_write_refused`); if it takes the deferred writer, it says `touches(…)` and
+  `destroys_with(…)` of `cosmetic` types (`touches()`, `destroys_with()` for none), so that it
+  destroys no entity it does not own, and sends its events by `EventOutbox`, which its graph
+  sees. A type of `touches(…)` or `destroys_with(…)` that is not `cosmetic` is refused when
+  your code compiles, on the type, and when the system is built, writer or not, by the same
+  rule; the writer without both, when the system is built. That an entity it destroys
+  carries only `cosmetic` types is checked with the records (with the option `rollback`);
 - a `derived` system writes only `derived` types (`ecs.derived_write_refused`), and says
-  `touches(…)` of `derived` types if it takes the deferred writer, refused the same way.
+  `touches(…)` and `destroys_with(…)` of `derived` types if it takes the deferred writer,
+  refused the same way.
 
 A world is never prepared for a graph that breaks them: `World::prepare_systems` checks the
 graph (`GraphSystems::check`) before it changes anything.
@@ -371,9 +381,9 @@ alone, one after the other, in the order of the graph.
 | `ecs.bind_wrong_value` | a graph of systems bound to another world than the one it was made for, or to a world not prepared for it; a system built for another world added to a graph; a built system already prepared for one graph, prepared again for another; a graph whose systems were built for another mode of authority than the world's, or systems built for two modes gathered in one graph; a rank of a `TestWorld` that another system holds |
 | `ecs.stale` | a node of a graph whose world was prepared again without it: its reader of events, or its writer of deferred changes, was removed or given to another |
 | `ecs.family_on_exclusive` | an exclusive system declared in a family; refused when your code compiles, and when a declaration written by hand is built |
-| `ecs.cosmetic_read_by_predicted` | a `predicted` system that reads a `cosmetic` type or filters on one (when it is built), or an event a `cosmetic` system of its graph sends or a resource it writes (when the graph is checked, and when a world is prepared for it) |
-| `ecs.cosmetic_write_refused` | a `cosmetic` system that writes a type that is not `cosmetic`, or a `predicted` resource, or takes the deferred writer without a `touches(…)` of `cosmetic` types |
-| `ecs.derived_write_refused` | a `derived` system that writes a type that is not `derived`, or takes the deferred writer without a `touches(…)` of `derived` types |
+| `ecs.cosmetic_read_by_predicted` | a `predicted` system that reads a `cosmetic` type or filters on one (when it is built), or an event a `cosmetic` system of its graph sends or a resource it writes (when the graph is checked, and when a world is prepared for it): the advice is to read it elsewhere, or to send or write it from a system that is not `cosmetic` |
+| `ecs.cosmetic_write_refused` | a `cosmetic` system that writes, touches or destroys with a type that is not `cosmetic`, or writes a `predicted` resource (take `predicted` off the resource, or write it elsewhere), or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `cosmetic` types |
+| `ecs.derived_write_refused` | a `derived` system that writes, touches or destroys with a type that is not `derived`, or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `derived` types |
 | `ecs.ui_type_predicted` | a type of the interface declared `predicted`: refused when your code compiles, and when a declaration written by hand is frozen |
 
 ## Trying a system: `TestWorld`
@@ -430,7 +440,8 @@ A tool that builds its own graph follows the same order:
    world: the graph keeps it, and preparing a world of another mode is refused. Make each node
    of a pass run after each node of the pass before.
    Its accesses, its activation and its node come out of it. A system left out
-   (`built.left_out()`) gets no node.
+   (`built.left_out()`) gets no node and takes no place: add it to the `GraphSystems` all the
+   same (it is listed by its name, `left_out()`), and build the next system at its rank.
 2. **Gather** the built systems in a `GraphSystems`, **check** them as one graph
    (`systems.check()`: the rules of the classes over the whole graph), and **prepare** the world with
    `world.prepare_systems(slot, &systems)`: the world registers a writer of deferred changes

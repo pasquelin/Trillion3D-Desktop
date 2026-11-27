@@ -494,10 +494,29 @@ pub fn shed(_deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
     Ok(())
 }
 
-/// Creates a sway at each run, cosmetic, saying so: admitted.
+/// Records changes, cosmetic, saying what it touches but not what it destroys: refused when it
+/// is built.
 #[system(module = "duel", cosmetic, always, touches(Sway))]
+pub fn shed_sway(_deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    Ok(())
+}
+
+/// Creates a sway at each run, cosmetic, saying so, and that it destroys none: admitted.
+#[system(module = "duel", cosmetic, always, touches(Sway), destroys_with())]
 pub fn fray(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
     deferred.create(&mut ReflectedValues(&[(Sway::DECL, &Sway(1.0))]));
+    Ok(())
+}
+
+/// Takes the writer, cosmetic, saying it touches and destroys nothing: admitted.
+#[system(module = "duel", cosmetic, always, touches(), destroys_with())]
+pub fn still(_deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    Ok(())
+}
+
+/// Destroys entities that carry a sway, cosmetic, saying so: admitted.
+#[system(module = "duel", cosmetic, always, touches(), destroys_with(Sway))]
+pub fn unravel(_deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
     Ok(())
 }
 
@@ -507,8 +526,14 @@ pub fn sprout(_deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
     Ok(())
 }
 
-/// Creates a reach at each run, derived, saying so: admitted.
+/// Records changes, derived, saying what it touches but not what it destroys: refused.
 #[system(module = "duel", derived, always, touches(Reach))]
+pub fn sprout_reach(_deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    Ok(())
+}
+
+/// Creates a reach at each run, derived, saying so, and that it destroys none: admitted.
+#[system(module = "duel", derived, always, touches(Reach), destroys_with())]
 pub fn reckon(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
     deferred.create(&mut ReflectedValues(&[(Reach::DECL, &Reach { x: 1.0 })]));
     Ok(())
@@ -564,6 +589,37 @@ pub type EightGauges = (
     RowsChanged<Gauge7>,
 );
 
+/// The eight marks `GAUGE` tests, each written.
+pub type EightMarks<'w> = Query<
+    'w,
+    (
+        &'w mut Gauge0,
+        &'w mut Gauge1,
+        &'w mut Gauge2,
+        &'w mut Gauge3,
+        &'w mut Gauge4,
+        &'w mut Gauge5,
+        &'w mut Gauge6,
+        &'w mut Gauge7,
+    ),
+>;
+
+/// Raises the eight marks of every entity that has them: what makes them changed for
+/// `GAUGE`.
+#[system(module = "duel", always)]
+pub fn mark(mut marks: EightMarks<'_>) -> Result<(), EcsError> {
+    marks.for_each(|(mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h)| {
+        a.0 += 1;
+        b.0 += 1;
+        c.0 += 1;
+        d.0 += 1;
+        e.0 += 1;
+        f.0 += 1;
+        g.0 += 1;
+        h.0 += 1;
+    })
+}
+
 /// Moves the bodies eight filters keep: predicted, admitted everywhere.
 #[system(module = "duel", predicted)]
 pub fn gauge(mut bodies: Query<'_, &mut Body, EightGauges>) -> Result<(), EcsError> {
@@ -585,11 +641,11 @@ pub trait Declared: Send + Sync + 'static {
     fn decl() -> &'static SystemDecl;
 }
 
-/// The body of a system declared by hand, that takes the deferred writer and does nothing:
-/// built from the declaration `D` says.
-pub struct Hand<D>(PhantomData<fn() -> D>);
+/// The body of a system declared by hand, that does nothing: built from the declaration `D`
+/// says, taking the deferred writer when `WRITER` says so.
+pub struct Hand<D, const WRITER: bool>(PhantomData<fn() -> D>);
 
-impl<D: Declared> t3dd_ecs::__support::SystemBody for Hand<D> {
+impl<D: Declared, const WRITER: bool> t3dd_ecs::__support::SystemBody for Hand<D, WRITER> {
     type States = ();
 
     fn decl() -> &'static SystemDecl {
@@ -597,7 +653,10 @@ impl<D: Declared> t3dd_ecs::__support::SystemBody for Hand<D> {
     }
 
     fn build(need: &mut NeedBuild<'_>) -> Result<Self::States, EcsError> {
-        <&'static mut DeferredWriter<'static> as SystemNeed>::build(need)
+        if WRITER {
+            <&'static mut DeferredWriter<'static> as SystemNeed>::build(need)?;
+        }
+        Ok(())
     }
 
     fn plan(_states: &mut Self::States, _plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
@@ -613,91 +672,82 @@ impl<D: Declared> t3dd_ecs::__support::SystemBody for Hand<D> {
     }
 }
 
-/// A declaration of a system by hand, of the classes `classes`, touching `touches`.
-const fn by_hand(
-    name: &'static str,
-    build: fn(&SystemSetup<'_>) -> Result<BuiltSystem, EcsError>,
-    classes: SystemClasses,
-    touches: &'static [&'static t3dd_ecs::ComponentDecl],
-) -> SystemDecl {
-    SystemDecl {
-        name,
-        module: "duel",
-        build,
-        exclusive: false,
-        always: true,
-        order: &[],
-        phase: None,
-        classes,
-        family: None,
-        touches: Some(touches),
-        destroys_with: None,
-    }
+/// A system declared by hand: its static `$decl`, the type `$body` that names it, its stable
+/// name, whether it takes the deferred writer, its classes, what it touches and what the
+/// entities it destroys carry.
+macro_rules! by_hand {
+    (
+        $(#[$doc:meta])*
+        $decl:ident, $body:ident, $name:literal, writer: $writer:literal,
+        cosmetic: $cosmetic:literal, derived: $derived:literal,
+        touches: $touches:expr, destroys_with: $destroys:expr
+    ) => {
+        $(#[$doc])*
+        pub static $decl: SystemDecl = SystemDecl {
+            name: $name,
+            module: "duel",
+            build: t3dd_ecs::__support::build_system::<Hand<$body, $writer>>,
+            exclusive: false,
+            always: true,
+            order: &[],
+            phase: None,
+            classes: SystemClasses {
+                predicted: false,
+                cosmetic: $cosmetic,
+                derived: $derived,
+            },
+            family: None,
+            touches: $touches,
+            destroys_with: $destroys,
+        };
+
+        /// What the declaration by hand of the same name is.
+        pub struct $body;
+
+        impl Declared for $body {
+            fn decl() -> &'static SystemDecl {
+                &$decl
+            }
+        }
+    };
 }
 
-/// A system `cosmetic` written by hand that says it touches a local type that is not
-/// `cosmetic`.
-pub static SHED_GLOW: SystemDecl = by_hand(
-    "duel.shed_glow",
-    t3dd_ecs::__support::build_system::<Hand<ShedGlow>>,
-    SystemClasses {
-        predicted: false,
-        cosmetic: true,
-        derived: false,
-    },
-    &[<Glow as Component>::DECL],
+by_hand!(
+    /// Cosmetic, the writer, touching a local type that is not `cosmetic`.
+    SHED_GLOW, ShedGlow, "duel.shed_glow", writer: true, cosmetic: true, derived: false,
+    touches: Some(&[<Glow as Component>::DECL]), destroys_with: Some(&[])
 );
-
-/// What `SHED_GLOW` is.
-pub struct ShedGlow;
-
-impl Declared for ShedGlow {
-    fn decl() -> &'static SystemDecl {
-        &SHED_GLOW
-    }
-}
-
-/// A system `cosmetic` written by hand that says it touches a replicated type.
-pub static SHED_HEALTH: SystemDecl = by_hand(
-    "duel.shed_health",
-    t3dd_ecs::__support::build_system::<Hand<ShedHealth>>,
-    SystemClasses {
-        predicted: false,
-        cosmetic: true,
-        derived: false,
-    },
-    &[<Health as Component>::DECL],
+by_hand!(
+    /// Cosmetic, the writer, touching a replicated type.
+    SHED_HEALTH, ShedHealth, "duel.shed_health", writer: true, cosmetic: true, derived: false,
+    touches: Some(&[<Health as Component>::DECL]), destroys_with: Some(&[])
 );
-
-/// What `SHED_HEALTH` is.
-pub struct ShedHealth;
-
-impl Declared for ShedHealth {
-    fn decl() -> &'static SystemDecl {
-        &SHED_HEALTH
-    }
-}
-
-/// A system `derived` written by hand that says it touches a type that is not `derived`.
-pub static SPROUT_BODY: SystemDecl = by_hand(
-    "duel.sprout_body",
-    t3dd_ecs::__support::build_system::<Hand<SproutBody>>,
-    SystemClasses {
-        predicted: false,
-        cosmetic: false,
-        derived: true,
-    },
-    &[<Body as Component>::DECL],
+by_hand!(
+    /// Cosmetic, the writer, touching a type of its class then one of another.
+    SHED_MIXED, ShedMixed, "duel.shed_mixed", writer: true, cosmetic: true, derived: false,
+    touches: Some(&[<Sway as Component>::DECL, <Glow as Component>::DECL]),
+    destroys_with: Some(&[])
 );
-
-/// What `SPROUT_BODY` is.
-pub struct SproutBody;
-
-impl Declared for SproutBody {
-    fn decl() -> &'static SystemDecl {
-        &SPROUT_BODY
-    }
-}
+by_hand!(
+    /// Cosmetic, the writer, touching nothing, destroying entities that carry a replicated type.
+    FADE_HEALTH, FadeHealth, "duel.fade_health", writer: true, cosmetic: true, derived: false,
+    touches: Some(&[]), destroys_with: Some(&[<Health as Component>::DECL])
+);
+by_hand!(
+    /// Cosmetic, without the writer, saying it touches a replicated type.
+    TINT_HEALTH, TintHealth, "duel.tint_health", writer: false, cosmetic: true, derived: false,
+    touches: Some(&[<Health as Component>::DECL]), destroys_with: None
+);
+by_hand!(
+    /// Derived, the writer, touching a type that is not `derived`.
+    SPROUT_BODY, SproutBody, "duel.sprout_body", writer: true, cosmetic: false, derived: true,
+    touches: Some(&[<Body as Component>::DECL]), destroys_with: Some(&[])
+);
+by_hand!(
+    /// Derived, the writer, destroying entities that carry a type that is not `derived`.
+    WITHER_BODY, WitherBody, "duel.wither_body", writer: true, cosmetic: false, derived: true,
+    touches: Some(&[]), destroys_with: Some(&[<Body as Component>::DECL])
+);
 
 /// An exclusive system declared in a family, written by hand (the derivation refuses it on
 /// `family`): refused when it is built.

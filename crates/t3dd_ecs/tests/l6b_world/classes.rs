@@ -14,10 +14,11 @@ use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
 use crate::support::{
-    BEND, BURST, Body, BornIn, Burst, Cell, ChildOf, Cursor, DIM, FLUTTER, FRAY, Footstep, GLIMMER,
-    GLOW, GUST, Glow, HEAL, HIDE, Health, LEAN, LISTEN, LOOSE, Outcome, PACE, PEEK, RECKON, RIPPLE,
-    Reach, Roster, SERVE, SHED, SHED_GLOW, SHED_HEALTH, SHOW, SPROUT, SPROUT_BODY, STRETCH, SWAY,
-    SWING, Sway, Tether, WAVE, create, duel, values,
+    BEND, BURST, Body, BornIn, Burst, Cell, ChildOf, Cursor, DIM, FADE_HEALTH, FLUTTER, FRAY,
+    Footstep, GLIMMER, GLOW, GUST, Glow, HEAL, HIDE, Health, LEAN, LISTEN, LOOSE, Outcome, PACE,
+    PEEK, RECKON, RIPPLE, Reach, Roster, SERVE, SHED, SHED_GLOW, SHED_HEALTH, SHED_MIXED,
+    SHED_SWAY, SHOW, SPROUT, SPROUT_BODY, SPROUT_REACH, STILL, STRETCH, SWAY, SWING, Sway,
+    TINT_HEALTH, Tether, UNRAVEL, WAVE, WITHER_BODY, create, duel, values,
 };
 
 #[test]
@@ -59,19 +60,21 @@ fn cosmetic_never_reaches_predicted() -> Outcome {
     systems.add(NodeRank(2), &LISTEN, &listen)?;
     assert_eq!(
         systems.check().err(),
-        Some(EcsError::CosmeticReadByPredicted {
+        Some(EcsError::CosmeticSourceReadByPredicted {
             system: "duel.listen",
             ty: "duel.footstep",
         })
     );
     // ...and by the test world, which keeps its systems as one graph, and keeps it as it was:
-    // the system refused is not kept, and refused again.
+    // the system refused is not kept, and refused again. The count of the systems kept stays
+    // the same, and the run of `SWAY` after it, which prepares the world again for the graph
+    // and checks it, would be refused if an entry of `LISTEN` had stayed.
     world.run(&SWAY)?;
     let kept = format!("{world:?}");
     for _ in 0..2 {
         assert_eq!(
             world.run(&LISTEN).err(),
-            Some(EcsError::CosmeticReadByPredicted {
+            Some(EcsError::CosmeticSourceReadByPredicted {
                 system: "duel.listen",
                 ty: "duel.footstep",
             })
@@ -102,7 +105,7 @@ fn a_cosmetic_emitter_is_seen_whatever_its_place() -> Outcome {
         (
             &LISTEN,
             &SWAY,
-            EcsError::CosmeticReadByPredicted {
+            EcsError::CosmeticSourceReadByPredicted {
                 system: "duel.listen",
                 ty: "duel.footstep",
             },
@@ -110,7 +113,7 @@ fn a_cosmetic_emitter_is_seen_whatever_its_place() -> Outcome {
         (
             &LEAN,
             &GUST,
-            EcsError::CosmeticReadByPredicted {
+            EcsError::CosmeticSourceReadByPredicted {
                 system: "duel.lean",
                 ty: "duel.wind",
             },
@@ -128,52 +131,63 @@ fn a_cosmetic_emitter_is_seen_whatever_its_place() -> Outcome {
 #[test]
 fn a_cosmetic_system_that_records_changes_says_cosmetic_types() -> Outcome {
     let mut world = duel()?;
-    // The deferred writer without `touches(…)`: refused when it is built, saying what to do.
-    let unsaid = world.run(&SHED).err();
-    assert_eq!(
-        unsaid,
-        Some(EcsError::CosmeticWriterUnsaid {
-            system: "duel.shed",
-        })
-    );
-    let message = unsaid.map(|error| error.to_string()).unwrap_or_default();
-    assert!(
-        message.contains("declare `touches(…)` of `cosmetic` types"),
-        "{message}"
-    );
-    // Written by hand (the derivation refuses them at compile time): a replicated type, and a
-    // local type that is not `cosmetic`, are refused alike.
-    assert_eq!(
-        world.run(&SHED_HEALTH).err(),
-        Some(EcsError::CosmeticWrite {
-            system: "duel.shed_health",
-            ty: "duel.health",
-        })
-    );
-    assert_eq!(
-        world.run(&SHED_GLOW).err(),
-        Some(EcsError::CosmeticWrite {
-            system: "duel.shed_glow",
-            ty: "duel.glow",
-        })
-    );
-    // Saying a type `cosmetic`: admitted, and what it creates is there once applied.
+    // The deferred writer without `touches(…)`, or without `destroys_with(…)`: refused when it
+    // is built, saying what to declare.
+    for (system, name) in [(&SHED, "duel.shed"), (&SHED_SWAY, "duel.shed_sway")] {
+        let unsaid = world.run(system).err();
+        assert_eq!(
+            unsaid,
+            Some(EcsError::CosmeticWriterUnsaid { system: name })
+        );
+        let message = unsaid.map(|error| error.to_string()).unwrap_or_default();
+        assert!(
+            message.contains("declare `touches(…)` and `destroys_with(…)` of `cosmetic` types"),
+            "{message}"
+        );
+    }
+    // Written by hand (the derivation refuses them at compile time): a replicated type, a local
+    // type that is not `cosmetic`, a list that mixes one of its class and one of another, and
+    // the entities it destroys carrying a replicated type, are refused alike, naming the type.
+    for (system, name, ty) in [
+        (&SHED_HEALTH, "duel.shed_health", "duel.health"),
+        (&SHED_GLOW, "duel.shed_glow", "duel.glow"),
+        (&SHED_MIXED, "duel.shed_mixed", "duel.glow"),
+        (&FADE_HEALTH, "duel.fade_health", "duel.health"),
+        // Without the writer too: what it says it touches is of its class all the same.
+        (&TINT_HEALTH, "duel.tint_health", "duel.health"),
+    ] {
+        assert_eq!(
+            world.run(system).err(),
+            Some(EcsError::CosmeticWrite { system: name, ty })
+        );
+    }
+    // Saying types `cosmetic`, or none: admitted, and what it creates is there once applied.
     world.run(&FRAY)?;
     assert_eq!(values::<Sway>(&mut world)?, vec![Sway(1.0)]);
+    world.run(&STILL)?;
+    world.run(&UNRAVEL)?;
     // The same for a system `derived`, with types of the role `derived`.
-    assert_eq!(
-        world.run(&SPROUT).err(),
-        Some(EcsError::DerivedWriterUnsaid {
-            system: "duel.sprout",
-        })
-    );
-    assert_eq!(
-        world.run(&SPROUT_BODY).err(),
-        Some(EcsError::DerivedWrite {
-            system: "duel.sprout_body",
-            ty: "duel.body",
-        })
-    );
+    for (system, name) in [
+        (&SPROUT, "duel.sprout"),
+        (&SPROUT_REACH, "duel.sprout_reach"),
+    ] {
+        assert_eq!(
+            world.run(system).err(),
+            Some(EcsError::DerivedWriterUnsaid { system: name })
+        );
+    }
+    for (system, name) in [
+        (&SPROUT_BODY, "duel.sprout_body"),
+        (&WITHER_BODY, "duel.wither_body"),
+    ] {
+        assert_eq!(
+            world.run(system).err(),
+            Some(EcsError::DerivedWrite {
+                system: name,
+                ty: "duel.body",
+            })
+        );
+    }
     world.run(&RECKON)?;
     assert_eq!(values::<Reach>(&mut world)?, vec![Reach { x: 1.0 }]);
     Ok(())

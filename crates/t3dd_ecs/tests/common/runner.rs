@@ -257,19 +257,16 @@ pub struct Shape<'a> {
     pub react: &'a [&'static SystemDecl],
     /// Whether the graph is the resimulation of a track in the scope `marked`.
     pub resim: bool,
-    /// The mode of authority its systems are built for.
-    pub authority: AuthorityCheck,
 }
 
 impl<'a> Shape<'a> {
-    /// The systems of `simulate` in one pass, of a step of a world that is its own authority.
+    /// The systems of `simulate` in one pass, out of a resimulation.
     pub fn of(simulate: &'a [&'static SystemDecl]) -> Self {
         Self {
             simulate,
             passes: 1,
             react: &[],
             resim: false,
-            authority: AuthorityCheck::Off,
         }
     }
 }
@@ -284,24 +281,27 @@ pub struct Compiled {
 }
 
 /// The graph of a step of the world `world` (its identity and its types) of the systems
-/// `decls`, in this order (`Shape::of`).
+/// `decls`, in this order (`Shape::of`), for a world that is its own authority.
 pub fn compile(
     world: t3dd_ecs::WorldId,
     types: &t3dd_ecs::FrozenTypes,
     decls: &[&'static SystemDecl],
 ) -> Result<Compiled, EcsError> {
-    compile_shape(world, types, Shape::of(decls))
+    compile_shape(world, types, AuthorityCheck::Off, Shape::of(decls))
 }
 
-/// The graph of a step of the world `world` of the shape `shape`: the node that opens the
-/// step, the systems at the ranks 1 to n, pass after pass, each node of a pass after each node
-/// of the pass before; the nodes of each point of application; the node that closes the step
-/// and repeats it until the steps of the lot are played. Its systems checked as one graph.
-/// Every system runs where it is built: one the world would leave out is refused, since the
-/// bench places a node for each.
+/// The graph of a step of the world `world` of the shape `shape`, its systems built for the
+/// mode of authority `authority`: the node that opens the step; the systems of the phase that
+/// simulates, pass after pass, each node of a pass after each node of the pass before; the
+/// nodes of its point of application; the systems that react and their own point; the node
+/// that closes the step and repeats it until the steps of the lot are played. Each node's rank
+/// is its place in the graph. A system the world leaves out (`BuiltSystem::left_out`, the rule
+/// a `TestWorld` reads too) takes no place: it is listed (`GraphSystems::left_out`), and the
+/// next system is built at its rank. Its systems checked as one graph.
 pub fn compile_shape(
     world: t3dd_ecs::WorldId,
     types: &t3dd_ecs::FrozenTypes,
+    authority: AuthorityCheck,
     shape: Shape<'_>,
 ) -> Result<Compiled, EcsError> {
     let to_u32 = |count: usize| u32::try_from(count).map_err(|_| EcsError::Full);
@@ -326,12 +326,12 @@ pub fn compile_shape(
                 let setup = SystemSetup::new(world, types, rank)
                     .with_pass(pass)
                     .with_resim(shape.resim)
-                    .with_authority(shape.authority);
+                    .with_authority(authority);
                 let built = decl.build_for(&setup)?;
-                if built.left_out() {
-                    return Err(EcsError::BindWrongValue);
-                }
                 systems.add(rank, decl, &built)?;
+                if built.left_out() {
+                    continue;
+                }
                 let mut node = built.into_node_spec();
                 // The edge of the template from a pass to the next.
                 node.order
@@ -385,8 +385,8 @@ pub fn compile_shape(
 }
 
 /// Compiles the graph of `shape` for `world` (`compile_shape`), its systems built for the mode
-/// of authority of the world, prepares the world for it, binds it and installs it in `slot`;
-/// the counts of the steps it plays.
+/// of authority the world is in, prepares the world for it, binds it and installs it in
+/// `slot`; the counts of the steps it plays.
 pub fn install(
     runner: &Runner,
     slot: t3dd_tasks::GraphSlot,
@@ -394,11 +394,7 @@ pub fn install(
     shape: Shape<'_>,
 ) -> Result<(Arc<AtomicU64>, Arc<AtomicU64>), Box<dyn std::error::Error>> {
     let types = world.types().clone();
-    let shape = Shape {
-        authority: world.authority_check(),
-        ..shape
-    };
-    let compiled = compile_shape(world.id(), &types, shape)?;
+    let compiled = compile_shape(world.id(), &types, world.authority_check(), shape)?;
     world.prepare_systems(GraphSlot(0), &compiled.systems)?;
     let bound = bound_to(world, runner.scheduler.compile_graph(compiled.spec)?)?;
     runner
