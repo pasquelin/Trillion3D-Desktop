@@ -29,14 +29,8 @@ impl ExclusiveTask for ClosingNode {
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let lot = lot_of(input)?;
-        if let Some(step) = lot.world.step() {
-            lot.world
-                .enter_node(WorldVersion(ctx.version()))
-                .map_err(fault)?;
-            // Whether the step wrote is what the sleep of the track is decided on (frame-L5);
-            // the summary closes the step either way.
-            let _wrote = lot.world.written_in(step, &self.executed);
-        }
+        // The step of the track closes first: a refusal leaves the world in the step, which the
+        // hook of end leaves (amendment 13 point 81 (c)).
         if let Some(slot) = lot.slot.as_mut() {
             // The end of the step's segment in the lanes: the lanes the publication fills. The
             // exchange of the block outputs against the lanes, before it, is frame-L4's.
@@ -44,6 +38,14 @@ impl ExclusiveTask for ClosingNode {
             slot.close_tick(end).map_err(|_| TaskFault {
                 code: codes::SEGMENT_INDEX_FULL,
             })?;
+        }
+        if let Some(step) = lot.world.step() {
+            lot.world
+                .enter_node(WorldVersion(ctx.version()))
+                .map_err(fault)?;
+            // Whether the step wrote is what the sleep of the track is decided on (frame-L5);
+            // the summary closes the step either way.
+            let _wrote = lot.world.written_in(step, &self.executed);
         }
         Ok(count_down(lot))
     }
@@ -63,14 +65,26 @@ fn count_down(lot: &mut TrackLot) -> ExclusiveOutcome {
     }
 }
 
-/// The hook of end of the runs of steps: a run that failed leaves the step its world is in.
-/// Nothing else: a pause never opened one, and a run done closed its own.
+/// The hook of end of the runs of steps, called for every outcome but `Done`: a run that failed
+/// or ended leaves the step its world is in (amendment 13 point 81 (b)). A run ended inside an
+/// open step is a fault of a variant: said here; the conductor pauses the track as after a
+/// failure. A pause never opened a step, and a run done closed its own.
 fn step_run_end(input: &mut dyn RunInput, outcome: &RunOutcome) {
-    if matches!(outcome, RunOutcome::Failed { .. })
-        && let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>()
-    {
-        lot.world.abandon_step();
+    let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>() else {
+        return;
+    };
+    if lot.world.step().is_none() {
+        return;
     }
+    if matches!(outcome, RunOutcome::Ended { .. }) {
+        t3dd_journal::journal!(
+            warn,
+            "frame",
+            "a lot of steps ended inside the open step {}: the step is left, and the track pauses",
+            lot.plan.first.0
+        );
+    }
+    lot.world.abandon_step();
 }
 
 /// Places the hooks of the lots of steps on `conductor`, which does it when it is made: once,

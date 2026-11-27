@@ -28,7 +28,6 @@
 
 mod balance;
 mod boundary;
-mod hooks;
 mod on_world;
 mod phase;
 mod resources;
@@ -38,7 +37,6 @@ pub(crate) mod tests;
 mod variant;
 
 pub(crate) use balance::place_step_hooks;
-pub use hooks::SettingsFanout;
 pub use on_world::OnWorld;
 pub(crate) use on_world::lot_of;
 pub use phase::PhaseName;
@@ -96,6 +94,29 @@ pub(crate) mod errors {
             codes::ORDER_CYCLE,
             message!("the constraints of order of the systems make a cycle through {system}", system = system;
                      hint = "remove one of the constraints after or before"),
+        )
+    }
+
+    /// A system that must run between two members of the family `family` of several passes,
+    /// or a cycle inside it, through `system`.
+    pub(crate) fn order_cycle_in_family(family: &'static str, system: &'static str) -> FrameError {
+        EngineError::new(
+            codes::ORDER_CYCLE,
+            message!("the constraints of order make a cycle between the family {family} and the system {system}: a family of several passes runs as one block", family = family, system = system;
+                     hint = "order the system before or after the whole family"),
+        )
+    }
+
+    /// A family of several passes whose members `first` and `second` declare two phases.
+    pub(crate) fn family_across_phases(
+        family: &'static str,
+        first: &'static str,
+        second: &'static str,
+    ) -> FrameError {
+        EngineError::new(
+            crate::family::codes::FAMILY_ACROSS_PHASES,
+            message!("the family {family} has several passes, and its systems {first} and {second} declare two phases", family = family, first = first, second = second;
+                     hint = "declare every system of a family of sub-steps in one phase"),
         )
     }
 

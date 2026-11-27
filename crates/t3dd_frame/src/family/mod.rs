@@ -24,7 +24,7 @@
 
 mod quota;
 
-pub(crate) use quota::FamilyNodes;
+pub(crate) use quota::{FamilyNode, FamilyNodes, FamilyReads};
 pub use quota::{FamilySteps, QuotaNeed, StepQuota};
 
 use core::num::NonZeroU32;
@@ -36,9 +36,9 @@ use t3dd_settings::{SettingSetDecl, SettingSetValue};
 use crate::clock::SimClock;
 use crate::track::FrameError;
 
-/// Fixed (structure): the budget of a family, in thousandths of the nominal step: a fraction of
-/// the step, one thousandth at least, the whole step at most; the default a module declares
-/// with its family holds in it, and so will the setting `frame.family.<family>.budget_permille`.
+/// Setting bound (frame.family.*.budget_permille): the budget of a family, in thousandths of
+/// the nominal step, one thousandth at least, the whole step at most; the default a module
+/// declares with its family holds in it.
 pub const FAMILY_BUDGET_PERMILLE: RangeInclusive<u32> = 1..=1_000;
 
 /// The codes of the domain `frame` the families give.
@@ -50,6 +50,10 @@ pub mod codes {
     t3dd_base::error_code!(
         /// A system names a family no module declared.
         pub FAMILY_UNKNOWN = "frame.family_unknown"
+    );
+    t3dd_base::error_code!(
+        /// A family of several passes whose systems declare several phases.
+        pub FAMILY_ACROSS_PHASES = "frame.family_across_phases"
     );
 }
 

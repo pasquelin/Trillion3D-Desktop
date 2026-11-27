@@ -1691,12 +1691,15 @@ impl FrameConductor {
     /// home, its sleep is applied.
     fn step_back(&mut self, track: TrackId, mut back: Returned) {
         let stages = self.stages.len();
-        let failed = matches!(back.outcome, RunOutcome::Failed { .. });
         let markers = self.settings.pacing_markers;
         let is_main = self.main_track == Some(track);
         let Some(lot) = back.input.as_any_mut().downcast_mut::<TrackLot>() else {
             return;
         };
+        // A run ended with steps left to play ended inside an open step: paused as a failure
+        // (amendment 13 point 81 (b)).
+        let failed = matches!(back.outcome, RunOutcome::Failed { .. })
+            || (matches!(back.outcome, RunOutcome::Ended { .. }) && lot.plan.ticks > 0);
         let (Some(sim), Some(entry)) = (
             self.tracks.get_mut(track),
             entry_in(&mut self.entries, track),

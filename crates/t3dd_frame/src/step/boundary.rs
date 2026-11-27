@@ -15,16 +15,17 @@ use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFau
 use super::codes;
 use super::on_world::lot_of;
 use super::variant::ActionSource;
-use crate::clock::SimClock;
-use crate::family::FamilySteps;
+use crate::clock::{LotPlan, SimClock};
+use crate::family::FamilyReads;
 use crate::track::DatedItem;
 
 /// Node 1 of the graph of a step of the world `world`, whose graph has `nodes` nodes.
 pub(crate) struct BoundaryNode {
     pub(crate) world: WorldId,
     pub(crate) actions: ActionSource,
-    /// Whether the graph holds systems of a family: node 1 opens their step.
-    pub(crate) families: bool,
+    /// What node 1 reads of the settings of the families, when the graph holds a system of a
+    /// family: node 1 opens their step.
+    pub(crate) families: Option<FamilyReads>,
     pub(crate) nodes: u32,
 }
 
@@ -54,7 +55,11 @@ impl ExclusiveTask for BoundaryNode {
         while let Some((delta, at)) = lot.mailbox.pop() {
             lot.queue.push_settings(delta, at.max(tick));
         }
-        if let ActionSource::Provided(feed) = &self.actions {
+        // Step (a′): the actions of the step, only in a lot that opens it; a lot with no step
+        // feeds nothing, and the actions of step k wait for the lot that opens k.
+        if lot.plan.ticks > 0
+            && let ActionSource::Provided(feed) = &self.actions
+        {
             feed.feed(&mut lot.world, tick)?;
         }
         // Step 1c: what is due at this step, in the order it was dated; each buffer applied
@@ -89,19 +94,34 @@ impl ExclusiveTask for BoundaryNode {
             end: WorldVersion(version.saturating_add(u64::from(self.nodes))),
         };
         lot.world.open_step(step).map_err(fault)?;
-        let clock = lot.plan.clock(0);
-        write_clock(&mut lot.world, clock);
-        if self.families {
-            FamilySteps::open_in(&mut lot.world, clock, lot.plan.step.duration_ns);
+        // A step of this lot after its first: the slot closed the steps before it in this
+        // lot, so the clock in the world is the previous step's, and only its end is computed
+        // (one division per step, `LotPlan::clock_after`).
+        let later = lot
+            .slot
+            .as_ref()
+            .is_some_and(|slot| !slot.segment_ends().is_empty());
+        let clock = write_clock(&mut lot.world, &lot.plan, later);
+        if let Some(families) = &self.families {
+            families.open(&mut lot.world, clock, lot.plan.step.duration_ns);
         }
         Ok(ExclusiveOutcome::Continue)
     }
 }
 
-/// Writes the clock of the step, in a world that holds it (`STEP_RESOURCES`).
+/// Writes the clock of the step, in a world that holds it (`STEP_RESOURCES`): after the clock
+/// of the previous step when `later` says it is one of this lot, from the plan otherwise.
 #[inline]
-fn write_clock(world: &mut World, clock: SimClock) {
-    if let Ok(mut held) = world.resource_mut::<SimClock>() {
-        *held = clock;
-    }
+fn write_clock(world: &mut World, plan: &LotPlan, later: bool) -> SimClock {
+    let Ok(mut held) = world.resource_mut::<SimClock>() else {
+        return plan.clock(0);
+    };
+    let previous = *held;
+    let clock = if later && previous.tick.0.checked_add(1) == Some(plan.first.0) {
+        plan.clock_after(previous)
+    } else {
+        plan.clock(0)
+    };
+    *held = clock;
+    clock
 }

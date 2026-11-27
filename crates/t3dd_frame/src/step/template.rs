@@ -27,7 +27,7 @@ use super::phase::PhaseName;
 use super::variant::{SideNodes, StepVariant};
 use crate::clock::SimClock;
 use crate::conductor::TrackHook;
-use crate::family::{Families, FamilyNodes, FamilySteps, unknown_family};
+use crate::family::{Families, FamilyNode, FamilyNodes, FamilyReads, FamilySteps, unknown_family};
 use crate::track::FrameError;
 
 /// Fixed (structure): the graph of the steps among the graphs a world prepares
@@ -136,8 +136,27 @@ impl StepTemplate {
             publish: _,
         } = self.variant;
         let families = self.families;
+        // The phases of every system first, then the families, then the constraints: a phase
+        // unknown is said as such, never as a cycle.
+        for system in systems {
+            if PhaseName::of_system(system.decl.phase).is_none() {
+                let phase = system.decl.phase.map_or("", |phase| phase.0);
+                return Err(errors::unknown_phase(system.decl.name, phase));
+            }
+        }
+        for system in systems {
+            if let Some(family) = system.decl.family
+                && families.get(family).is_none()
+            {
+                return Err(unknown_family(system.decl.name, family));
+            }
+        }
+        check_passes_in_one_phase(systems, &families)?;
+        for system in systems {
+            check_across_phases(system, systems)?;
+        }
         let mut layout = vec![FamilyNodes::default(); families.len()];
-        let mut later_passes: Vec<u32> = Vec::new();
+        let mut written_ranks: Vec<u32> = Vec::new();
         let mut spec = GraphSpec::new(STEP_GRAPH_NAME, Vec::new());
         let mut gathered = GraphSystems::new(id, target.types);
         // Node 1 takes the first rank; its task is made once the count of nodes is known.
@@ -146,24 +165,12 @@ impl StepTemplate {
             FRAME_MODULE,
             NodeKind::Milestone,
         ));
-        for system in systems {
-            if PhaseName::of_system(system.decl.phase).is_none() {
-                let phase = system.decl.phase.map_or("", |phase| phase.0);
-                return Err(errors::unknown_phase(system.decl.name, phase));
-            }
-            if let Some(family) = system.decl.family
-                && families.get(family).is_none()
-            {
-                return Err(unknown_family(system.decl.name, family));
-            }
-            check_across_phases(system, systems)?;
-        }
         // Every phase but the boundary, which holds the template's node 1 alone.
         for phase in PhaseName::ALL
             .into_iter()
             .filter(|phase| *phase != PhaseName::Boundary)
         {
-            let ordered = order_of(phase, systems)?;
+            let units = order_of(phase, systems, &families)?;
             let mut placing = Placing {
                 spec: &mut spec,
                 gathered: &mut gathered,
@@ -171,9 +178,11 @@ impl StepTemplate {
                 systems,
                 families: &families,
                 layout: &mut layout,
-                later_passes: &mut later_passes,
+                written_ranks: &mut written_ranks,
             };
-            placing.phase(&ordered)?;
+            for unit in &units {
+                placing.unit(unit)?;
+            }
             match phase {
                 PhaseName::Simulate => append_point(&mut spec, target, ApplyPoint::AfterSimulate),
                 PhaseName::React => append_point(&mut spec, target, ApplyPoint::AfterReact),
@@ -183,32 +192,35 @@ impl StepTemplate {
                 PhaseName::Boundary | PhaseName::Send => {}
             }
         }
-        // A graph that breaks the rules of the classes is refused here, never at each service.
+        // A graph that breaks the rules of the classes is refused at its assembly; the world
+        // checks it again when it is prepared for it, at each binding.
         gathered
             .check()
             .map_err(|error| errors::of_code(error.code(), "the rules of the classes"))?;
         // Node 10 takes the last rank: the graph's only sink, exclusive, so its final node.
         let count = rank_of(spec.nodes.len().saturating_add(1))?;
-        // Every node that may write, made once: a later pass of a family of sub-steps writes
-        // the types of its first pass, which are read once (amendment 12 point 61).
+        // The nodes whose writes say whether the step wrote, made once: the systems placed,
+        // but the later passes of a family of sub-steps, which write the types of their first
+        // pass (amendment 13 point 78). Node 1, node 10 and the points of application are seen
+        // by the log of the structure, or write what does not count.
         let mut executed = NodeSet::for_graph(STEP_GRAPH, count);
-        for rank in 0..count {
-            if !later_passes.contains(&rank) {
-                executed.insert(NodeRank(rank));
-            }
+        for &rank in &written_ranks {
+            executed.insert(NodeRank(rank));
         }
+        #[cfg(test)]
         let written = executed.clone();
         spec.nodes.push(template_node(
             CLOSING_NODE,
             Box::new(ClosingNode { executed }),
         ));
+        let has_members = layout.iter().any(|nodes| nodes.members > 0);
         if let Some(first) = spec.nodes.first_mut() {
             *first = template_node(
                 BOUNDARY_NODE,
                 Box::new(BoundaryNode {
                     world: id,
                     actions,
-                    families: !families.is_empty(),
+                    families: has_members.then(|| FamilyReads::of(&families)),
                     nodes: count,
                 }),
             );
@@ -218,6 +230,8 @@ impl StepTemplate {
             systems: gathered,
             families,
             layout,
+            has_members,
+            #[cfg(test)]
             written,
         })
     }
@@ -238,6 +252,45 @@ fn rank_of(place: usize) -> Result<u32, FrameError> {
             "the count of the nodes",
         )
     })
+}
+
+/// The passes `system` is placed for: the bound of its family of sub-steps, one otherwise.
+fn passes_of(system: &StepSystem, families: &Families) -> u32 {
+    system
+        .decl
+        .family
+        .and_then(|name| families.get(name))
+        .map_or(1, |family| family.cadence.passes())
+}
+
+/// Refuses a family of several passes whose members declare several phases: its passes follow
+/// each other with no point of application between them, and two phases would put one there
+/// (amendment 13 point 74). A family of one pass may span phases.
+fn check_passes_in_one_phase(
+    systems: &[StepSystem],
+    families: &Families,
+) -> Result<(), FrameError> {
+    for (place, system) in systems.iter().enumerate() {
+        let Some(family) = system
+            .decl
+            .family
+            .filter(|_| passes_of(system, families) > 1)
+        else {
+            continue;
+        };
+        let phase = PhaseName::of_system(system.decl.phase);
+        let other = systems.iter().skip(place + 1).find(|other| {
+            other.decl.family == Some(family) && PhaseName::of_system(other.decl.phase) != phase
+        });
+        if let Some(other) = other {
+            return Err(errors::family_across_phases(
+                family,
+                system.decl.name,
+                other.decl.name,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Refuses a constraint of order of `system` with a system of another phase that the order of
@@ -284,8 +337,15 @@ fn on_world(node: &mut NodeSpec) {
     };
 }
 
+/// A unit of the order of a phase: a system, or a family of several passes, placed as one
+/// block, pass by pass, its members in the order their own constraints give.
+struct OrderUnit<'s> {
+    members: Vec<&'s StepSystem>,
+    passes: u32,
+}
+
 /// What the placing of the systems of a step holds: the graph, its systems, the target, the
-/// families and where their nodes are.
+/// families, where their nodes are, and the ranks whose writes node 10 reads.
 struct Placing<'p, 't> {
     spec: &'p mut GraphSpec,
     gathered: &'p mut GraphSystems,
@@ -293,56 +353,38 @@ struct Placing<'p, 't> {
     systems: &'p [StepSystem],
     families: &'p Families,
     layout: &'p mut [FamilyNodes],
-    later_passes: &'p mut Vec<u32>,
+    written_ranks: &'p mut Vec<u32>,
 }
 
 impl Placing<'_, '_> {
-    /// Places the systems of a phase, `ordered`, at their ranks: a family of several passes per
-    /// step at the place of its first member, pass by pass — every node of a pass before those
-    /// of the next, each after every node of the pass before (amendment 10 point 36).
-    fn phase(&mut self, ordered: &[&StepSystem]) -> Result<(), FrameError> {
-        let families = self.families;
-        let passes_of = |system: &StepSystem| {
-            system
-                .decl
-                .family
-                .and_then(|name| families.get(name))
-                .map_or(1, |family| family.cadence.passes())
-        };
-        let mut done: Vec<&'static str> = Vec::new();
-        for system in ordered {
-            let passes = passes_of(system);
-            let Some(family) = system.decl.family.filter(|_| passes > 1) else {
-                self.system(system, 0, &[])?;
-                continue;
-            };
-            if done.contains(&family) {
-                continue;
-            }
-            done.push(family);
-            let mut before: Vec<usize> = Vec::new();
-            for pass in 0..passes {
-                let mut this = Vec::new();
-                for member in ordered
-                    .iter()
-                    .filter(|member| member.decl.family == Some(family))
-                {
-                    if let Some(at) = self.system(member, pass, &before)? {
-                        this.push(at);
-                    }
+    /// Places a unit: a system at its rank, or a family of several passes pass by pass — every
+    /// node of a pass before those of the next, each after every node of the pass before
+    /// (amendment 10 point 36, amendment 13 point 77).
+    fn unit(&mut self, unit: &OrderUnit<'_>) -> Result<(), FrameError> {
+        let mut before: Vec<usize> = Vec::new();
+        for pass in 0..unit.passes {
+            let mut this = Vec::new();
+            for (member, system) in unit.members.iter().enumerate() {
+                let member = u32::try_from(member).map_err(|_| {
+                    errors::of_code(t3dd_tasks::graph_codes::GRAPH_TOO_LARGE, system.decl.name)
+                })?;
+                if let Some(at) = self.system(system, pass, member, &before)? {
+                    this.push(at);
                 }
-                before = this;
             }
+            before = this;
         }
         Ok(())
     }
 
     /// Builds `system` for its pass `pass` at the next rank of the graph and places its node,
     /// after the nodes at `after`; the place of its node, `None` when the graph leaves it out.
+    /// `member` is its place among the members of its family in a pass.
     fn system(
         &mut self,
         system: &StepSystem,
         pass: u32,
+        member: u32,
         after: &[usize],
     ) -> Result<Option<usize>, FrameError> {
         let at = self.spec.nodes.len();
@@ -366,10 +408,11 @@ impl Placing<'_, '_> {
             on_world(&mut node);
         }
         node.presence.clone_from(&system.presence);
-        // Its constraints with the systems placed before it, all edges forward: after those it
-        // follows, and after those that must run before it.
+        // Its constraints with the systems placed before it, all edges forward, each to the
+        // last node placed of the name: « after S » follows the last pass of S, and in a family
+        // the member B of a pass follows the member A of the same pass.
         let spec = &*self.spec;
-        let placed_at = |name: &str| spec.nodes.iter().position(|placed| placed.name == name);
+        let placed_at = |name: &str| spec.nodes.iter().rposition(|placed| placed.name == name);
         for constraint in system.decl.order {
             if let SystemOrder::After(other) = *constraint
                 && let Some(at) = placed_at(other)
@@ -392,47 +435,159 @@ impl Placing<'_, '_> {
             && let Some(place) = self.families.position(family)
             && let Some(nodes) = self.layout.get_mut(place)
         {
-            nodes.ranks.push(rank.0);
+            nodes.nodes.push(FamilyNode {
+                rank: rank.0,
+                pass,
+                member,
+            });
             if pass == 0 {
                 nodes.members = nodes.members.saturating_add(1);
             }
         }
-        if pass > 0 {
-            self.later_passes.push(rank.0);
+        if pass == 0 {
+            self.written_ranks.push(rank.0);
         }
         self.spec.nodes.push(node);
         Ok(Some(at))
     }
 }
 
-/// The systems of `phase`, in the order their constraints and their declaration give: a
-/// system after every system of the phase it must follow, ties broken by the order of the
-/// declarations. A constraint on a system the phase does not hold binds nothing.
-fn order_of(phase: PhaseName, systems: &[StepSystem]) -> Result<Vec<&StepSystem>, FrameError> {
+/// The units of `phase`, in the order their constraints and their declaration give: a unit
+/// after every unit of the phase it must follow, ties broken by the order of the declarations,
+/// a family of several passes taking the place of its first member and the union of the
+/// constraints of its members with the systems outside it. A constraint on a system the phase
+/// does not hold binds nothing; a cycle between units, or inside a family, is refused.
+fn order_of<'s>(
+    phase: PhaseName,
+    systems: &'s [StepSystem],
+    families: &Families,
+) -> Result<Vec<OrderUnit<'s>>, FrameError> {
     let members: Vec<&StepSystem> = systems
         .iter()
         .filter(|system| PhaseName::of_system(system.decl.phase) == Some(phase))
         .collect();
-    let count = members.len();
-    let at = |name: &str| members.iter().position(|member| member.decl.name == name);
-    // `before[b]` holds the members `b` runs after.
-    let mut before: Vec<Vec<usize>> = vec![Vec::new(); count];
-    for (place, member) in members.iter().enumerate() {
-        for constraint in member.decl.order {
-            match *constraint {
-                SystemOrder::After(other) => {
-                    if let Some(other) = at(other) {
-                        before[place].push(other);
-                    }
+    // The unit of each member: a family of several passes is one unit, in the order of its
+    // first member.
+    let mut units: Vec<OrderUnit<'s>> = Vec::new();
+    let mut unit_of: Vec<usize> = Vec::with_capacity(members.len());
+    let mut family_of_unit: Vec<Option<&'static str>> = Vec::new();
+    for system in &members {
+        let passes = passes_of(system, families);
+        let family = system.decl.family.filter(|_| passes > 1);
+        let found =
+            family.and_then(|family| family_of_unit.iter().position(|of| *of == Some(family)));
+        match found {
+            Some(unit) => {
+                unit_of.push(unit);
+                if let Some(unit) = units.get_mut(unit) {
+                    unit.members.push(system);
                 }
-                SystemOrder::Before(other) => {
-                    if let Some(other) = at(other) {
-                        before[other].push(place);
-                    }
-                }
+            }
+            None => {
+                unit_of.push(units.len());
+                units.push(OrderUnit {
+                    members: vec![system],
+                    passes,
+                });
+                family_of_unit.push(family);
             }
         }
     }
+    let at = |name: &str| members.iter().position(|member| member.decl.name == name);
+    // `before[u]` holds the units `u` runs after; `inner[m]` the members of the same unit the
+    // member `m` runs after.
+    let mut before: Vec<Vec<usize>> = vec![Vec::new(); units.len()];
+    let mut inner: Vec<Vec<usize>> = vec![Vec::new(); members.len()];
+    for (place, member) in members.iter().enumerate() {
+        for constraint in member.decl.order {
+            let (first, then) = match *constraint {
+                SystemOrder::After(other) => match at(other) {
+                    Some(other) => (other, place),
+                    None => continue,
+                },
+                SystemOrder::Before(other) => match at(other) {
+                    Some(other) => (place, other),
+                    None => continue,
+                },
+            };
+            let (first_unit, then_unit) = (unit_of[first], unit_of[then]);
+            if first_unit == then_unit {
+                inner[then].push(first);
+            } else {
+                before[then_unit].push(first_unit);
+            }
+        }
+    }
+    let order = topological(&before).map_err(|stuck| {
+        let family = family_of_unit.get(stuck).copied().flatten();
+        let system = units
+            .get(stuck)
+            .and_then(|unit| unit.members.first())
+            .map_or("", |system| system.decl.name);
+        // A cycle through a family: a system that should sit between two of its members.
+        let crossing = family.and_then(|_| {
+            before.get(stuck)?.iter().find_map(|&other| {
+                units
+                    .get(other)
+                    .and_then(|unit| unit.members.first())
+                    .map(|system| system.decl.name)
+            })
+        });
+        match (family, crossing) {
+            (Some(family), Some(crossing)) => errors::order_cycle_in_family(family, crossing),
+            _ => errors::order_cycle(system),
+        }
+    })?;
+    // The members of each unit in the order of their own constraints, ties by declaration.
+    let mut ordered: Vec<Option<OrderUnit<'s>>> = units.into_iter().map(Some).collect();
+    let mut result = Vec::with_capacity(ordered.len());
+    for unit in order {
+        let Some(mut unit) = ordered.get_mut(unit).and_then(Option::take) else {
+            continue;
+        };
+        if unit.members.len() > 1 {
+            let local = |system: &StepSystem| {
+                unit.members
+                    .iter()
+                    .position(|member| member.decl.name == system.decl.name)
+            };
+            let after: Vec<Vec<usize>> = unit
+                .members
+                .iter()
+                .map(|member| {
+                    let place = at(member.decl.name).unwrap_or(0);
+                    inner[place]
+                        .iter()
+                        .filter_map(|&first| local(members[first]))
+                        .collect()
+                })
+                .collect();
+            let inside = topological(&after).map_err(|stuck| {
+                let family = unit.members.first().and_then(|first| first.decl.family);
+                let system = unit
+                    .members
+                    .get(stuck)
+                    .map_or("", |system| system.decl.name);
+                match family {
+                    Some(family) => errors::order_cycle_in_family(family, system),
+                    None => errors::order_cycle(system),
+                }
+            })?;
+            unit.members = inside
+                .into_iter()
+                .filter_map(|place| unit.members.get(place).copied())
+                .collect();
+        }
+        result.push(unit);
+    }
+    Ok(result)
+}
+
+/// The order of `count` items where `before[i]` holds the items `i` comes after: each item
+/// after those it follows, ties broken by the smallest place first; the place of an item of a
+/// cycle when there is one.
+fn topological(before: &[Vec<usize>]) -> Result<Vec<usize>, usize> {
+    let count = before.len();
     let mut placed = vec![false; count];
     let mut order = Vec::with_capacity(count);
     while order.len() < count {
@@ -440,31 +595,33 @@ fn order_of(phase: PhaseName, systems: &[StepSystem]) -> Result<Vec<&StepSystem>
             !placed[candidate] && before[candidate].iter().all(|&first| placed[first])
         });
         let Some(next) = next else {
-            let stuck = (0..count)
+            return Err((0..count)
                 .find(|&candidate| !placed[candidate])
-                .unwrap_or(0);
-            return Err(errors::order_cycle(members[stuck].decl.name));
+                .unwrap_or(0));
         };
         placed[next] = true;
-        order.push(members[next]);
+        order.push(next);
     }
     Ok(order)
 }
 
-/// The graph of a step, assembled: its spec, the systems it holds, their families and where
-/// the nodes of each family are.
+/// The graph of a step, assembled: its spec, the systems it holds, their families, where the
+/// nodes of each family are, and whether the graph holds a system of a family.
 pub struct StepGraph {
     spec: GraphSpec,
     systems: GraphSystems,
     families: Families,
     layout: Vec<FamilyNodes>,
+    has_members: bool,
+    #[cfg(test)]
     written: NodeSet,
 }
 
 impl StepGraph {
-    /// The nodes whose writes node 10 reads to say whether the step wrote: every rank but the
-    /// later passes of a family of sub-steps, which write the types of their first pass.
-    pub fn written_nodes(&self) -> &NodeSet {
+    /// The nodes whose writes node 10 reads: kept in the tests only, the shipped graph holds
+    /// them in node 10 alone.
+    #[cfg(test)]
+    pub(crate) fn closing_set(&self) -> &NodeSet {
         &self.written
     }
 
@@ -501,6 +658,7 @@ impl StepGraph {
             systems: self.systems,
             families: self.families,
             layout: self.layout,
+            has_members: self.has_members,
             clock: scheduler.clock(),
         })
     }
@@ -513,6 +671,7 @@ pub struct CompiledStep {
     systems: GraphSystems,
     families: Families,
     layout: Vec<FamilyNodes>,
+    has_members: bool,
     clock: MonotonicClock,
 }
 
@@ -544,13 +703,13 @@ impl CompiledStep {
         {
             return Err(self.refused_by_world(error.code()));
         }
-        // The state of the families, made again: the graph may hold others than before.
-        if !self.families.is_empty()
-            && world.types().resources().key_of::<FamilySteps>().is_some()
-            && let Err(error) =
-                world.insert_resource(FamilySteps::new(&self.families, &self.layout, self.clock))
-        {
-            return Err(self.refused_by_world(error.code()));
+        // The state of the families, made again when the graph holds a system of a family: the
+        // graph may hold others than before. Its settings are read once here.
+        if self.has_members && world.types().resources().key_of::<FamilySteps>().is_some() {
+            let steps = FamilySteps::new(&self.families, &self.layout, self.clock, world);
+            if let Err(error) = world.insert_resource(steps) {
+                return Err(self.refused_by_world(error.code()));
+            }
         }
         let mut binding = match world.storage_binding() {
             Ok(binding) => binding,
@@ -561,6 +720,7 @@ impl CompiledStep {
             systems,
             families,
             layout,
+            has_members,
             clock,
         } = self;
         match graph.bind(&mut binding) {
@@ -576,6 +736,7 @@ impl CompiledStep {
                     systems,
                     families,
                     layout,
+                    has_members,
                     clock,
                 },
             })),

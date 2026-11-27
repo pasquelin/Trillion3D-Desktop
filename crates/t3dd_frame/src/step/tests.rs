@@ -451,7 +451,7 @@ fn push(mut marks: Query<'_, &mut Mark>) -> Result<(), EcsError> {
 }
 
 #[test]
-fn written_in_same_for_every_node_and_for_nodes_run() -> Outcome {
+fn written_set_holds_only_system_ranks() -> Outcome {
     let systems = [
         StepSystem {
             decl: &LOOK,
@@ -479,11 +479,16 @@ fn written_in_same_for_every_node_and_for_nodes_run() -> Outcome {
     };
     let first_pass = place("frame_test.push", 0).ok_or("the first pass")?;
     let second_pass = place("frame_test.push", 1).ok_or("the second pass")?;
-    let written = graph.written_nodes();
-    // Every node, but the second pass, whose writes are those of the first.
-    assert_eq!(written.len(), usize::try_from(count - 1)?);
+    let written = graph.closing_set();
+    // The systems placed, but the second pass, whose writes are those of the first: neither
+    // node 1, nor node 10, nor the points of application.
+    let look = place("frame_test.look", 0).ok_or("the reader")?;
+    assert_eq!(written.len(), 2);
+    assert!(written.contains(look));
     assert!(written.contains(first_pass));
     assert!(!written.contains(second_pass));
+    assert!(!written.contains(NodeRank(0)));
+    assert!(!written.contains(NodeRank(count - 1)));
     let mut ran = NodeSet::for_graph(STEP_GRAPH, count);
     for rank in 0..count {
         ran.insert(NodeRank(rank));
@@ -506,7 +511,8 @@ fn written_in_same_for_every_node_and_for_nodes_run() -> Outcome {
             };
             world.open_step(step)?;
             if let Some(rank) = writer {
-                world.enter_node(WorldVersion(start + u64::from(rank.0)))?;
+                // The version of the node of rank r: the boundary's, before the step, plus r.
+                world.enter_node(WorldVersion(start - 1 + u64::from(rank.0)))?;
                 let mut state = QueryState::<&mut Mark>::new(world.types())?;
                 let since = world.version();
                 world

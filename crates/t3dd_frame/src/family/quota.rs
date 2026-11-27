@@ -1,29 +1,43 @@
 //! The state of the families in a world, and the parameter of their systems
-//! (`docs/design/frame.md` §3.16 point 9, amendment 12 points 67 and 70 (c), (f)): node 1 opens
-//! the step of each family — its clock, its passes, the rule of the entities due, its quota
-//! and the share of each of its nodes — and the plans and tasks of its systems read it through
-//! `StepQuota`.
+//! (`docs/design/frame.md` §3.16 point 9, amendment 12 points 67 and 70 (c), (f), amendment 13
+//! points 73, 74 and 76): node 1 opens the step of each family — its passes, its cadence, the
+//! rule of the entities due, its quota and the share of each of its nodes — and the plans and
+//! tasks of its systems read it through `StepQuota`. What does not change from one step to the
+//! next is computed once: the budget in nanoseconds, the duration of a sub-step and the share
+//! follow what they depend on, the target of « one step in n » moves by a subtraction, and a
+//! family at a rate of its own keeps the instant it opens next.
 
+use core::cell::Cell;
 use core::num::{NonZeroU32, NonZeroU64};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_alloc::CacheAligned;
-use t3dd_base::{MonotonicClock, Nanos, PERMILLE, TickIndex};
-use t3dd_ecs::change::WorldVersion;
+use t3dd_base::{MonotonicClock, Nanos, PERMILLE, Rate, TickIndex};
 use t3dd_ecs::query::AccessMode;
 use t3dd_ecs::{
     AccessKey, EcsError, EntityHandle, NeedBuild, NeedPlan, ResourceRead, RunCtx, SystemNeed, World,
 };
 use t3dd_settings::{SettingSetDecl, SettingSetValue, SettingValue};
 
-use super::{Families, FamilyCadence, SystemFamily};
+use super::{Families, FamilyCadence, FamilyPasses, SystemFamily};
 use crate::clock::SimClock;
 use crate::settings::FrameFamilySettings;
 
 /// Fixed (structure): the least quota of a step for each node of the family that plays in it,
 /// one unit: every pass of a family moves on, and the duration of its units is measured again,
-/// even when one unit alone costs more than its budget.
+/// even when one unit alone costs more than its budget; past the budget by at most the nodes of
+/// the family (amendment 13 point 70 (f)).
 const LEAST_QUOTA: u32 = 1;
+
+/// Fixed (structure): the version a reading of the settings of the families has never seen:
+/// the versions of a world never reach it.
+const NEVER_SEEN: u64 = u64::MAX;
+
+/// Fixed (structure): no value of a setting `n` waits for node 1.
+const NOTHING_PENDING: u64 = u64::MAX;
+
+/// Fixed (structure): the setting `n` of a family could not be read from its copy.
+const UNREADABLE: u64 = u64::MAX - 1;
 
 /// The units of a step whose budget is `budget_ns`, for units of a mean duration `mean_ns`:
 /// as many as the budget holds, at least `LEAST_QUOTA`; `LEAST_QUOTA` while no duration was
@@ -38,9 +52,10 @@ fn next_quota(budget_ns: u64, mean_ns: f64) -> u32 {
 }
 
 /// Which entities are due at a step of a family of « one step in n »: those whose index plus
-/// the step is a multiple of n. The divisor is prepared once, when n is known, and the step
-/// once per step: a row costs a multiplication and a shift, never a division (the remainder by
-/// a constant, from a 64-bit inverse).
+/// the step is a multiple of n. The divisor is prepared once, when n is known; the target moves
+/// by one subtraction from one step to the next, and is computed by a remainder only at the
+/// first step of a lot that does not follow the step before. A row costs a multiplication and a
+/// shift, never a division (the remainder by a constant, from a 64-bit inverse).
 #[derive(Clone, Copy, Debug)]
 struct DueRule {
     modulus: NonZeroU32,
@@ -64,12 +79,59 @@ impl DueRule {
         self.target = (self.modulus.get() - rest) % self.modulus;
     }
 
+    /// The step after the one the rule was at: one subtraction.
+    fn next_step(&mut self) {
+        self.target = match self.target.checked_sub(1) {
+            Some(target) => target,
+            None => self.modulus.get() - 1,
+        };
+    }
+
     /// Whether the entity of index `index` is due at the step opened.
     #[inline]
     fn due(self, index: u32) -> bool {
         let low = self.inverse.wrapping_mul(u64::from(index));
         let rest = (u128::from(low) * u128::from(self.modulus.get())) >> 64;
         rest == u128::from(self.target)
+    }
+}
+
+/// When a family at a rate of its own opens next: the index of its next instant, and that
+/// instant in nanoseconds.
+#[derive(Clone, Copy, Debug)]
+struct RateOpening {
+    rate: Rate,
+    index: u64,
+    at_ns: u64,
+}
+
+impl RateOpening {
+    /// The first instant of `rate` after `start_ns`.
+    fn after(rate: Rate, start_ns: u64) -> Self {
+        let index = rate.index_at_ns(start_ns).saturating_add(1);
+        Self::at(rate, index)
+    }
+
+    /// The instant `index` of `rate`; past the instants of a world when it does not fit.
+    fn at(rate: Rate, index: u64) -> Self {
+        Self {
+            rate,
+            index,
+            at_ns: u64::try_from(rate.instant_ns(index)).unwrap_or(u64::MAX),
+        }
+    }
+
+    /// Whether the step that ends at `end_ns` opens the family; the next opening moves past it,
+    /// by one instant (one division) unless the rate crosses the step more than once.
+    fn opens(&mut self, end_ns: u64) -> bool {
+        if self.at_ns > end_ns {
+            return false;
+        }
+        *self = Self::at(self.rate, self.index.saturating_add(1));
+        if self.at_ns <= end_ns {
+            *self = Self::after(self.rate, end_ns);
+        }
+        true
     }
 }
 
@@ -81,16 +143,25 @@ struct Reports {
     served: AtomicU64,
 }
 
-/// The nodes of one family in the graph of the step: their ranks, pass by pass, and how many
-/// there are in a pass. Made when the step is assembled.
+/// A node of a family in the graph of the step: its rank, its pass, and the place of its system
+/// among the members of the family in a pass.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FamilyNode {
+    pub(crate) rank: u32,
+    pub(crate) pass: u32,
+    pub(crate) member: u32,
+}
+
+/// The nodes of one family in the graph of the step, and how many systems it has in a pass.
+/// Made when the step is assembled.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FamilyNodes {
-    pub(crate) ranks: Vec<u32>,
+    pub(crate) nodes: Vec<FamilyNode>,
     pub(crate) members: u32,
 }
 
-/// The place of a node of a family: the family, in the order of the declarations, and the node
-/// among the nodes of the family, in the order of their ranks.
+/// The place of a node of a family: the family, in the order of the declarations, and the
+/// node among the nodes of the family, `pass × members + member`.
 #[derive(Clone, Copy, Debug)]
 struct NodePlace {
     family: usize,
@@ -103,27 +174,83 @@ struct FamilyState {
     members: u32,
     open: bool,
     passes: NonZeroU32,
-    passes_seen: Option<WorldVersion>,
+    /// The passes, the budget or the nominal step changed: what follows them is computed again.
+    stale: bool,
+    budget_ns: u64,
     sub_step_ns: u64,
     quota: u32,
     active: u32,
     share: u32,
     extra: u32,
     due: Option<DueRule>,
+    rate: Option<RateOpening>,
     mean_ns: f64,
     reports: CacheAligned<Reports>,
 }
 
 impl FamilyState {
-    /// The units of the node at place `slot` among the nodes of the family, in the order of
-    /// their ranks: the quota shared among the nodes of the passes of the step, the remainder
-    /// to the first; none past them.
+    /// The units of the node at place `slot` among the nodes of the family: the quota shared
+    /// among the nodes of the passes of the step, the remainder to the first; none past them.
     #[inline]
     fn share_of(&self, slot: u32) -> u32 {
         if slot >= self.active {
             0
         } else {
             self.share + u32::from(slot < self.extra)
+        }
+    }
+
+    /// The step of `clock`, of `step_ns` nanoseconds, the step before it `consecutive` or not.
+    fn begin(&mut self, clock: SimClock, step_ns: u64, consecutive: bool, weight: f64) {
+        let served = core::mem::take(self.reports.served.get_mut());
+        let spent = core::mem::take(self.reports.spent_ns.get_mut());
+        let mut quota_stale = self.stale;
+        if served > 0 {
+            let sample = spent as f64 / served as f64;
+            self.mean_ns = if self.mean_ns > 0.0 {
+                self.mean_ns + weight * (sample - self.mean_ns)
+            } else {
+                sample
+            };
+            quota_stale = true;
+        }
+        if self.stale {
+            self.budget_ns = u64::try_from(
+                u128::from(step_ns) * u128::from(self.family.default_budget_permille)
+                    / u128::from(PERMILLE),
+            )
+            .unwrap_or(u64::MAX);
+            self.sub_step_ns = step_ns / NonZeroU64::from(self.passes);
+            self.active = self.members.saturating_mul(self.passes.get());
+            self.stale = false;
+        }
+        if quota_stale {
+            // One unit at least for each node that plays: a pass is never left out.
+            let quota = next_quota(self.budget_ns, self.mean_ns)
+                .max(self.active.saturating_mul(LEAST_QUOTA));
+            if quota != self.quota || served == 0 {
+                self.quota = quota;
+                if let (Some(share), Some(extra)) = (
+                    quota.checked_div(self.active),
+                    quota.checked_rem(self.active),
+                ) {
+                    self.share = share;
+                    self.extra = extra;
+                }
+            }
+        }
+        if let Some(due) = self.due.as_mut() {
+            if consecutive {
+                due.next_step();
+            } else {
+                due.at_step(clock.tick);
+            }
+        }
+        if let Some(rate) = self.rate.as_mut() {
+            if !consecutive {
+                *rate = RateOpening::after(rate.rate, clock.start.0);
+            }
+            self.open = rate.opens(clock.end.0);
         }
     }
 }
@@ -133,8 +260,9 @@ impl FamilyState {
 pub struct FamilySteps {
     clock: MonotonicClock,
     tick: TickIndex,
+    last_tick: Option<TickIndex>,
+    step_ns: Option<u64>,
     weight: f64,
-    weight_seen: Option<WorldVersion>,
     families: Vec<FamilyState>,
     /// The place of the node of each rank of the graph that is in a family, made with the
     /// state: what the gate of a node reads, never a search.
@@ -143,29 +271,41 @@ pub struct FamilySteps {
 
 impl FamilySteps {
     /// The state of `families`, whose nodes in the graph are `nodes` (in the order of the
-    /// families), measured on `clock`. Off the frame.
-    pub(crate) fn new(families: &Families, nodes: &[FamilyNodes], clock: MonotonicClock) -> Self {
+    /// families), measured on `clock`, its settings read in the copies of `world`. Off the
+    /// frame, at the binding.
+    pub(crate) fn new(
+        families: &Families,
+        nodes: &[FamilyNodes],
+        clock: MonotonicClock,
+        world: &World,
+    ) -> Self {
         let len = nodes
             .iter()
-            .flat_map(|of| &of.ranks)
+            .flat_map(|of| &of.nodes)
+            .map(|node| node.rank)
             .max()
-            .and_then(|&rank| usize::try_from(rank).ok())
+            .and_then(|rank| usize::try_from(rank).ok())
             .map_or(0, |rank| rank.saturating_add(1));
         let mut places = vec![None; len];
         for (family, of) in nodes.iter().enumerate().take(families.len()) {
-            for (slot, &rank) in of.ranks.iter().enumerate() {
-                if let (Ok(rank), Ok(slot)) = (usize::try_from(rank), u32::try_from(slot))
+            for node in &of.nodes {
+                let slot = node
+                    .pass
+                    .checked_mul(of.members)
+                    .and_then(|first| first.checked_add(node.member));
+                if let (Ok(rank), Some(slot)) = (usize::try_from(node.rank), slot)
                     && let Some(place) = places.get_mut(rank)
                 {
                     *place = Some(NodePlace { family, slot });
                 }
             }
         }
-        Self {
+        let mut steps = Self {
             clock,
             tick: TickIndex::default(),
+            last_tick: None,
+            step_ns: None,
             weight: FrameFamilySettings::default().quota_weight,
-            weight_seen: None,
             families: families
                 .iter()
                 .zip(nodes)
@@ -174,9 +314,10 @@ impl FamilySteps {
                     members: nodes.members,
                     open: true,
                     passes: family.cadence.pass_bound(),
-                    passes_seen: None,
+                    stale: true,
+                    budget_ns: 0,
                     sub_step_ns: 0,
-                    quota: LEAST_QUOTA,
+                    quota: 0,
                     active: 0,
                     share: 0,
                     extra: 0,
@@ -186,12 +327,28 @@ impl FamilySteps {
                         | FamilyCadence::Rate(_)
                         | FamilyCadence::SubSteps(_) => None,
                     },
+                    rate: match family.cadence {
+                        FamilyCadence::Rate(rate) => Some(RateOpening::after(rate, 0)),
+                        FamilyCadence::EveryStep
+                        | FamilyCadence::OneIn(_)
+                        | FamilyCadence::SubSteps(_) => None,
+                    },
                     mean_ns: 0.0,
                     reports: CacheAligned::default(),
                 })
                 .collect(),
             places,
+        };
+        if let Some(weight) = read_weight(world) {
+            steps.weight = weight;
         }
+        for at in 0..steps.families.len() {
+            if let Some(passes) = steps.families.get(at).and_then(|state| state.family.passes) {
+                let value = read_copy(world, passes.set, passes.read);
+                steps.set_passes(at, Some(value));
+            }
+        }
+        steps
     }
 
     /// The place of the node of rank `rank`, when it is in a family.
@@ -200,104 +357,60 @@ impl FamilySteps {
         self.places.get(rank).copied().flatten()
     }
 
-    /// Node 1 opens the step of `clock`, of `step_ns` nanoseconds, in `world`: the settings of
-    /// the families read again when their copy changed (`frame.family.quota_weight`, and the
-    /// `n` of each family of sub-steps), then the step of each family. No allocation.
-    pub(crate) fn open_in(world: &mut World, clock: SimClock, step_ns: u64) {
-        let Ok(seen) = world.resource::<FamilySteps>() else {
+    /// The passes of the family at `at` read from its copy: `None` when the copy gave nothing.
+    /// A value past the bound compiled, or a copy that could not be read, is said in the
+    /// journal, each by its own message, and the passes before stay.
+    fn set_passes(&mut self, at: usize, read: Option<Option<u32>>) {
+        let Some(state) = self.families.get_mut(at) else {
             return;
         };
-        let weight_seen = seen.weight_seen;
-        let count = seen.families.len();
-        drop(seen);
-        let version = copy_version(world, FrameFamilySettings::DECL);
-        if version.is_some() && version != weight_seen {
-            let weight = read_copy(world, FrameFamilySettings::DECL, |copy| {
-                match copy.read(FrameFamilySettings::QUOTA_WEIGHT.field) {
-                    SettingValue::Float(weight) => Some(weight),
-                    _ => None,
+        let bound = state.family.cadence.pass_bound();
+        match read {
+            None => {}
+            Some(None) => t3dd_journal::journal!(
+                warn,
+                "frame",
+                "the passes of the family {} could not be read from the copy of its setting: the passes before stay",
+                state.family.name.as_str()
+            ),
+            Some(Some(value)) => match NonZeroU32::new(value) {
+                Some(passes) if passes <= bound => {
+                    if passes != state.passes {
+                        state.passes = passes;
+                        state.stale = true;
+                    }
                 }
-            });
-            if let Ok(mut steps) = world.resource_mut::<FamilySteps>() {
-                steps.weight_seen = version;
-                if let Some(weight) = weight {
-                    steps.weight = weight;
-                }
-            }
-        }
-        for at in 0..count {
-            let reading = world.resource::<FamilySteps>().ok().and_then(|steps| {
-                let state = steps.families.get(at)?;
-                Some((state.family.passes?, state.passes_seen))
-            });
-            let Some((passes, seen)) = reading else {
-                continue;
-            };
-            let version = copy_version(world, passes.set);
-            if version.is_none() || version == seen {
-                continue;
-            }
-            let value = read_copy(world, passes.set, passes.read);
-            if let Ok(mut steps) = world.resource_mut::<FamilySteps>()
-                && let Some(state) = steps.families.get_mut(at)
-            {
-                state.passes_seen = version;
-                let bound = state.family.cadence.pass_bound();
-                match value.and_then(NonZeroU32::new) {
-                    Some(passes) if passes <= bound => state.passes = passes,
-                    _ => t3dd_journal::journal!(
-                        warn,
-                        "frame",
-                        "the passes of the family {} are out of the {} the step was compiled for: the passes before stay",
-                        state.family.name.as_str(),
-                        bound.get()
-                    ),
-                }
-            }
-        }
-        if let Ok(mut steps) = world.resource_mut::<FamilySteps>() {
-            steps.begin_step(clock, step_ns);
+                _ => t3dd_journal::journal!(
+                    warn,
+                    "frame",
+                    "the passes of the family {}, {}, are out of the 1 to {} the step was compiled for: the passes before stay",
+                    state.family.name.as_str(),
+                    value,
+                    bound.get()
+                ),
+            },
         }
     }
 
     /// Opens the step of `clock`, of `step_ns` nanoseconds: for each family, what its nodes
-    /// reported of the step before moves its mean duration per unit, then its cadence, its
-    /// entities due, its quota and the share of each of its nodes follow.
+    /// reported of the step before moves its mean duration per unit, then its quota, its
+    /// cadence and its entities due follow, each computed again only when what it depends on
+    /// changed.
     fn begin_step(&mut self, clock: SimClock, step_ns: u64) {
-        let weight = self.weight;
+        let consecutive = self
+            .last_tick
+            .is_some_and(|last| last.0.checked_add(1) == Some(clock.tick.0));
+        if self.step_ns != Some(step_ns) {
+            self.step_ns = Some(step_ns);
+            for state in &mut self.families {
+                state.stale = true;
+            }
+        }
         self.tick = clock.tick;
+        self.last_tick = Some(clock.tick);
+        let weight = self.weight;
         for state in &mut self.families {
-            let served = core::mem::take(state.reports.served.get_mut());
-            let spent = core::mem::take(state.reports.spent_ns.get_mut());
-            if served > 0 {
-                let sample = spent as f64 / served as f64;
-                state.mean_ns = if state.mean_ns > 0.0 {
-                    state.mean_ns + weight * (sample - state.mean_ns)
-                } else {
-                    sample
-                };
-            }
-            state.open = state.family.cadence.runs_at(clock);
-            if let Some(due) = state.due.as_mut() {
-                due.at_step(clock.tick);
-            }
-            state.sub_step_ns = step_ns / NonZeroU64::from(state.passes);
-            let budget = u64::try_from(
-                u128::from(step_ns) * u128::from(state.family.default_budget_permille)
-                    / u128::from(PERMILLE),
-            )
-            .unwrap_or(u64::MAX);
-            state.active = state.members.saturating_mul(state.passes.get());
-            // One unit at least for each node that plays: a pass is never left out.
-            state.quota =
-                next_quota(budget, state.mean_ns).max(state.active.saturating_mul(LEAST_QUOTA));
-            if let (Some(share), Some(extra)) = (
-                state.quota.checked_div(state.active),
-                state.quota.checked_rem(state.active),
-            ) {
-                state.share = share;
-                state.extra = extra;
-            }
+            state.begin(clock, step_ns, consecutive, weight);
         }
     }
 
@@ -309,6 +422,11 @@ impl FamilySteps {
     /// The passes of the step of the family `name`.
     pub fn passes(&self, name: &str) -> Option<u32> {
         Some(self.find(name)?.passes.get())
+    }
+
+    /// Whether the family `name` runs at the step opened.
+    pub fn is_open(&self, name: &str) -> Option<bool> {
+        Some(self.find(name)?.open)
     }
 
     /// The mean duration of a unit of the family `name`, in nanoseconds; 0 before a measure.
@@ -329,9 +447,101 @@ impl FamilySteps {
     }
 }
 
-/// The version of the copy of `set` in `world`, if it reads that set.
-fn copy_version(world: &World, set: &'static SettingSetDecl) -> Option<WorldVersion> {
-    world.settings_version(set).ok().flatten()
+/// What node 1 reads of the settings of the families, and the versions of their copies it saw:
+/// made with the graph, it compares one version per set at each step, reads a copy only when
+/// its version moved, and borrows the state of the families once per step.
+pub(crate) struct FamilyReads {
+    weight_seen: AtomicU64,
+    passes: Vec<PassesRead>,
+}
+
+/// The reading of the setting `n` of one family of sub-steps.
+struct PassesRead {
+    family: usize,
+    read: FamilyPasses,
+    seen: AtomicU64,
+    pending: AtomicU64,
+}
+
+impl FamilyReads {
+    /// The readings of `families`.
+    pub(crate) fn of(families: &Families) -> Self {
+        Self {
+            weight_seen: AtomicU64::new(NEVER_SEEN),
+            passes: families
+                .iter()
+                .enumerate()
+                .filter_map(|(family, declared)| {
+                    Some(PassesRead {
+                        family,
+                        read: declared.passes?,
+                        seen: AtomicU64::new(NEVER_SEEN),
+                        pending: AtomicU64::new(NOTHING_PENDING),
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    /// Node 1 opens the step of `clock`, of `step_ns` nanoseconds, in `world`: the settings
+    /// whose copy moved are read, then the state of the families is borrowed once. No
+    /// allocation.
+    pub(crate) fn open(&self, world: &mut World, clock: SimClock, step_ns: u64) {
+        let weight = if moved(&self.weight_seen, world, FrameFamilySettings::DECL) {
+            read_weight(world)
+        } else {
+            None
+        };
+        let mut pending = false;
+        for passes in &self.passes {
+            if moved(&passes.seen, world, passes.read.set) {
+                let value = read_copy(world, passes.read.set, passes.read.read);
+                let code = match value {
+                    Some(value) => u64::from(value),
+                    None => UNREADABLE,
+                };
+                passes.pending.store(code, Ordering::Relaxed);
+                pending = true;
+            }
+        }
+        let Ok(mut steps) = world.resource_mut::<FamilySteps>() else {
+            return;
+        };
+        if let Some(weight) = weight {
+            steps.weight = weight;
+        }
+        if pending {
+            for passes in &self.passes {
+                match passes.pending.swap(NOTHING_PENDING, Ordering::Relaxed) {
+                    NOTHING_PENDING => {}
+                    UNREADABLE => steps.set_passes(passes.family, Some(None)),
+                    value => {
+                        let value = u32::try_from(value).ok();
+                        steps.set_passes(passes.family, Some(value));
+                    }
+                }
+            }
+        }
+        steps.begin_step(clock, step_ns);
+    }
+}
+
+/// Whether the copy of `set` in `world` moved since `seen`, which then follows it.
+fn moved(seen: &AtomicU64, world: &World, set: &'static SettingSetDecl) -> bool {
+    let Some(version) = world.settings_version(set).ok().flatten() else {
+        return false;
+    };
+    seen.swap(version.0, Ordering::Relaxed) != version.0
+}
+
+/// `frame.family.quota_weight` in the copy of `world`.
+fn read_weight(world: &World) -> Option<f64> {
+    read_copy(world, FrameFamilySettings::DECL, |copy| {
+        match copy.read(FrameFamilySettings::QUOTA_WEIGHT.field) {
+            SettingValue::Float(weight) => Some(weight),
+            _ => None,
+        }
+    })
 }
 
 /// What `read` gives of the copy of `set` in `world`.
@@ -355,14 +565,15 @@ pub struct QuotaNeed {
 /// The parameter of a system of a family: the units its node may serve at this step, the
 /// entities due, the passes and the duration of a sub-step, and where it reports what it
 /// served. Its gate shuts the node off the rate of the family, past the passes of the step,
-/// and when its share of the quota is nothing.
+/// and when its share of the quota is nothing. The node runs as one task: its share is served
+/// once, in the order of the rows of its first query, the same on every machine.
 pub struct StepQuota<'w> {
     steps: ResourceRead<'w, FamilySteps>,
     at: usize,
     slot: u32,
     pass: u32,
     due: Option<DueRule>,
-    started: Nanos,
+    since: Cell<Nanos>,
 }
 
 impl StepQuota<'_> {
@@ -405,10 +616,12 @@ impl StepQuota<'_> {
         self.steps.tick
     }
 
-    /// The node served `units` units since it was given the parameter: what the next quota of
-    /// the family is computed from.
+    /// The node served `units` more units since it was given the parameter, or since its last
+    /// report: what the next quota of the family is computed from. Each report counts the time
+    /// since the one before, so that a node may report piece by piece.
     pub fn served(&self, units: u32) {
-        let elapsed = self.steps.clock.now().0.saturating_sub(self.started.0);
+        let now = self.steps.clock.now();
+        let elapsed = now.0.saturating_sub(self.since.replace(now).0);
         if let Some(state) = self.state() {
             state.reports.spent_ns.fetch_add(elapsed, Ordering::Relaxed);
             state
@@ -439,6 +652,9 @@ impl<'w> SystemNeed for StepQuota<'w> {
         need.accesses()
             .push(AccessKey::Resource(key), AccessMode::Read);
         need.accesses().changes_every_step();
+        // One task: each task of a node cut in blocks would be given the whole share, and the
+        // rows served would follow the cut, so the machine (amendment 13 point 73).
+        need.single_task();
         Ok(QuotaNeed {
             pass: need.pass(),
             rank,
@@ -464,14 +680,14 @@ impl<'w> SystemNeed for StepQuota<'w> {
         let steps = ctx.share().resource_read::<FamilySteps>()?;
         let place = steps.place(state.rank).ok_or(EcsError::UnknownType)?;
         let due = steps.families.get(place.family).and_then(|step| step.due);
-        let started = steps.clock.now();
+        let since = Cell::new(steps.clock.now());
         Ok(StepQuota {
             steps,
             at: place.family,
             slot: place.slot,
             pass: state.pass,
             due,
-            started,
+            since,
         })
     }
 }
@@ -480,11 +696,14 @@ impl<'w> SystemNeed for StepQuota<'w> {
 mod tests {
     use core::num::NonZeroU32;
 
-    use t3dd_base::{MonotonicClock, NameKey, TickIndex};
+    use t3dd_base::{MonotonicClock, NameKey, Rate, TickIndex};
 
-    use super::{DueRule, FamilyNodes, FamilySteps, LEAST_QUOTA, next_quota};
+    use super::{
+        DueRule, FamilyNode, FamilyNodes, FamilySteps, LEAST_QUOTA, RateOpening, next_quota,
+    };
     use crate::clock::{SimClock, SimInstant};
     use crate::family::{Families, FamilyCadence, SystemFamily};
+    use crate::step::tests::world;
 
     /// The nominal step of the test, at 120 steps a second.
     const STEP_NS: u64 = 8_333_333;
@@ -498,21 +717,51 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_quota_is_shared_in_the_order_of_the_ranks() -> Result<(), Box<dyn std::error::Error>> {
+    /// The nodes of a family of `members` systems and `passes` passes, from rank `first`, pass
+    /// by pass.
+    fn layout(first: u32, members: u32, passes: u32) -> FamilyNodes {
+        let mut nodes = Vec::new();
+        for pass in 0..passes {
+            for member in 0..members {
+                nodes.push(FamilyNode {
+                    rank: first + pass * members + member,
+                    pass,
+                    member,
+                });
+            }
+        }
+        FamilyNodes { nodes, members }
+    }
+
+    /// One family `name` of `cadence`.
+    fn one(name: &str, cadence: FamilyCadence) -> Result<Families, Box<dyn std::error::Error>> {
         let mut families = Families::new();
         families.declare(SystemFamily {
-            name: NameKey::new("physics_solve")?,
-            cadence: FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(2)),
+            name: NameKey::new(name)?,
+            cadence,
             default_budget_permille: 100,
             passes: None,
         })?;
+        Ok(families)
+    }
+
+    /// Reports `units` units served in `spent_ns` nanoseconds for the family at 0.
+    fn report(steps: &mut FamilySteps, units: u64, spent_ns: u64) {
+        if let Some(state) = steps.families.first_mut() {
+            *state.reports.served.get_mut() = units;
+            *state.reports.spent_ns.get_mut() = spent_ns;
+        }
+    }
+
+    #[test]
+    fn the_quota_is_shared_in_the_order_of_the_ranks() -> Result<(), Box<dyn std::error::Error>> {
+        let families = one(
+            "physics_solve",
+            FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(2)),
+        )?;
         // Two systems, three passes: six nodes.
-        let nodes = [FamilyNodes {
-            ranks: vec![3, 4, 5, 6, 7, 8],
-            members: 2,
-        }];
-        let mut steps = FamilySteps::new(&families, &nodes, MonotonicClock::start());
+        let nodes = [layout(3, 2, 3)];
+        let mut steps = FamilySteps::new(&families, &nodes, MonotonicClock::start(), &world(0)?);
         steps.begin_step(clock(0), STEP_NS);
         let state = steps.families.first().ok_or("the family")?;
         // The least quota, before any measure: one unit for each of the six nodes, none past
@@ -520,10 +769,10 @@ mod tests {
         assert_eq!(state.quota, 6 * LEAST_QUOTA);
         let shares: Vec<u32> = (0..7).map(|slot| state.share_of(slot)).collect();
         assert_eq!(shares, vec![1, 1, 1, 1, 1, 1, 0]);
-        // A unit of 10 µs measured: the budget of a tenth of the step, 833 333 ns, holds 83
+        // Units of 10 µs reported: the budget of a tenth of the step, 833 333 ns, holds 83
         // units, 13 for each of the six nodes, and the remainder of five, one each, to the
         // first five in the order of their ranks.
-        steps.families.first_mut().ok_or("the family")?.mean_ns = 10_000.0;
+        report(&mut steps, 10, 100_000);
         steps.begin_step(clock(1), STEP_NS);
         let state = steps.families.first().ok_or("the family")?;
         assert_eq!(state.quota, 83);
@@ -536,29 +785,46 @@ mod tests {
     }
 
     #[test]
+    fn lowered_passes_share_every_pass() -> Result<(), Box<dyn std::error::Error>> {
+        let families = one(
+            "physics_solve",
+            FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(2)),
+        )?;
+        // Two systems, three passes compiled; the setting lowers n to 2.
+        let nodes = [layout(3, 2, 3)];
+        let mut steps = FamilySteps::new(&families, &nodes, MonotonicClock::start(), &world(0)?);
+        steps.set_passes(0, Some(Some(2)));
+        report(&mut steps, 10, 100_000);
+        steps.begin_step(clock(0), STEP_NS);
+        let shares: Vec<u32> = (0..6_usize)
+            .map(|rank| {
+                steps.place(rank + 3).map_or(0, |place| {
+                    steps
+                        .families
+                        .first()
+                        .map_or(0, |state| state.share_of(place.slot))
+                })
+            })
+            .collect();
+        // The four nodes of the passes 0 and 1 share the whole quota; those of the pass 2
+        // nothing.
+        assert_eq!(shares, vec![21, 21, 21, 20, 0, 0]);
+        assert_eq!(shares.iter().sum::<u32>(), 83);
+        Ok(())
+    }
+
+    #[test]
     fn quota_weight_moves_the_mean() -> Result<(), Box<dyn std::error::Error>> {
-        let mut families = Families::new();
-        families.declare(SystemFamily {
-            name: NameKey::new("crowd")?,
-            cadence: FamilyCadence::EveryStep,
-            default_budget_permille: 100,
-            passes: None,
-        })?;
-        let nodes = [FamilyNodes {
-            ranks: vec![2],
-            members: 1,
-        }];
+        let families = one("crowd", FamilyCadence::EveryStep)?;
+        let nodes = [layout(2, 1, 1)];
+        let probe = world(0)?;
         let mean_after = |weight: f64| -> Result<f64, Box<dyn std::error::Error>> {
-            let mut steps = FamilySteps::new(&families, &nodes, MonotonicClock::start());
+            let mut steps = FamilySteps::new(&families, &nodes, MonotonicClock::start(), &probe);
             steps.weight = weight;
-            let state = steps.families.first_mut().ok_or("the family")?;
             // A first measure of 1 000 ns a unit, then one of 3 000 ns.
-            *state.reports.spent_ns.get_mut() = 10_000;
-            *state.reports.served.get_mut() = 10;
+            report(&mut steps, 10, 10_000);
             steps.begin_step(clock(0), STEP_NS);
-            let state = steps.families.first_mut().ok_or("the family")?;
-            *state.reports.spent_ns.get_mut() = 30_000;
-            *state.reports.served.get_mut() = 10;
+            report(&mut steps, 10, 30_000);
             steps.begin_step(clock(1), STEP_NS);
             Ok(steps.mean_ns("crowd").ok_or("the mean")?)
         };
@@ -570,18 +836,64 @@ mod tests {
 
     #[test]
     fn entities_are_due_one_step_in_n() {
-        for modulus in [1_u32, 3, 4, 7, 1_000] {
+        let moduli = [1_u32, 3, 4, 7, 1_000, 1 << 31, 4_294_967_291, u32::MAX];
+        for modulus in moduli {
             let Some(every) = NonZeroU32::new(modulus) else {
                 continue;
             };
             let mut rule = DueRule::of(every);
-            for tick in [0_u64, 1, 5, 1_234_567] {
+            for tick in [0_u64, 1, 5, 1_234_567, 1 << 63, u64::MAX] {
                 rule.at_step(TickIndex(tick));
-                for index in (0..2_000_u32).chain([u32::MAX - 3, u32::MAX - 1]) {
-                    let expected = (u64::from(index) + tick) % u64::from(modulus) == 0;
+                for index in (0..2_000_u32).chain([1 << 31, u32::MAX - 3, u32::MAX - 1, u32::MAX]) {
+                    let expected =
+                        (u128::from(index) + u128::from(tick)) % u128::from(modulus) == 0;
                     assert_eq!(rule.due(index), expected, "{index} at {tick} mod {modulus}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn due_target_follows_consecutive_steps() {
+        for modulus in [1_u32, 2, 4, 7, 1_000] {
+            let Some(every) = NonZeroU32::new(modulus) else {
+                continue;
+            };
+            let mut moved = DueRule::of(every);
+            moved.at_step(TickIndex(5));
+            for tick in 6..6 + 3 * u64::from(modulus) {
+                moved.next_step();
+                let mut computed = DueRule::of(every);
+                computed.at_step(TickIndex(tick));
+                assert_eq!(moved.target, computed.target, "{tick} mod {modulus}");
+            }
+        }
+    }
+
+    #[test]
+    fn rate_family_opens_at_its_cadence() -> Result<(), Box<dyn std::error::Error>> {
+        // A family at 10 openings a second, over steps of 120 a second: open at the steps that
+        // hold an instant of its rate, the first of each twelve.
+        let rate = Rate::whole(10);
+        let families = one("crowd", FamilyCadence::Rate(rate))?;
+        let nodes = [layout(2, 1, 1)];
+        let mut steps = FamilySteps::new(&families, &nodes, MonotonicClock::start(), &world(0)?);
+        let mut opened = Vec::new();
+        let mut expected = Vec::new();
+        for tick in (0..40).chain(100..130) {
+            steps.begin_step(clock(tick), STEP_NS);
+            if steps.is_open("crowd") == Some(true) {
+                opened.push(tick);
+            }
+            let at = clock(tick);
+            if rate.index_at_ns(at.end.0) > rate.index_at_ns(at.start.0) {
+                expected.push(tick);
+            }
+        }
+        assert_eq!(opened, expected);
+        assert!(!opened.is_empty());
+        let mut opening = RateOpening::after(rate, 0);
+        assert!(!opening.opens(STEP_NS));
+        Ok(())
     }
 }
