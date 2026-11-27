@@ -92,6 +92,10 @@ pub struct NeedBuild<'s> {
     setup: SystemSetup<'s>,
     decl: &'static SystemDecl,
     pub(crate) accesses: AccessList,
+    /// The types the queries of a system `predicted` require or exclude (`With<T>`,
+    /// `Without<T>`): what its classes are checked against beside its accesses, never an
+    /// access (amendment 24 point 35 (c)). Empty for any other system.
+    pub(crate) shape: Vec<ComponentKey>,
     /// Whether the first query, which gives the blocks of the node, is taken.
     pub(crate) driven: bool,
     pub(crate) readers: EventReaders,
@@ -107,6 +111,7 @@ impl<'s> NeedBuild<'s> {
             setup,
             decl,
             accesses: AccessList::new(),
+            shape: Vec::new(),
             driven: false,
             readers: EventReaders::default(),
             deadline: None,
@@ -146,19 +151,10 @@ impl<'s> NeedBuild<'s> {
         self.setup.pass
     }
 
-    /// Whether the graph is a resimulation (`SystemSetup::resim`).
-    pub fn resim(&self) -> bool {
-        self.setup.resim
-    }
-
-    /// The mode of authority of the world of the graph (`SystemSetup::authority`).
-    pub fn authority(&self) -> AuthorityCheck {
-        self.setup.authority
-    }
-
-    /// Whether the queries of the system keep the rows of the entities predicted only: a
-    /// system `predicted`, not `derived`, in a resimulation or in the step of a world whose
-    /// authority is elsewhere (docs/design/ecs.md §3.17.1).
+    /// Whether the queries of the system that write keep the rows of the entities predicted
+    /// only: a system `predicted`, not `derived`, in a resimulation in the scope `marked` or in
+    /// the step of a world whose authority is elsewhere (docs/design/ecs.md §3.17.1, amendment
+    /// 24 point 34). A query that only reads sees every entity.
     pub fn keeps_predicted_rows(&self) -> bool {
         self.decl.classes.predicted
             && !self.decl.classes.derived
@@ -268,12 +264,17 @@ where
         'b: 'a;
 
     fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
-        // The filter of the entities predicted joins the query's own at its construction.
+        // The filter of the entities predicted joins the query's own at its construction, for
+        // a query that writes.
         let state = if need.keeps_predicted_rows() {
             QueryState::<D, F>::predicted_only(need.types())?
         } else {
             QueryState::<D, F>::new(need.types())?
         };
+        if need.decl.classes.predicted {
+            let shape = &mut need.shape;
+            state.shape(&mut |key| shape.push(key));
+        }
         let accesses = need.accesses();
         let mut writes = false;
         state.accesses(&mut |key, mode| {

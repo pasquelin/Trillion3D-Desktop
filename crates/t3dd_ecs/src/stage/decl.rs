@@ -48,16 +48,20 @@ pub enum Activation {
 /// `#[system(derived)]`, and checked when the system is built, never at a step.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct SystemClasses {
-    /// In the graph of resimulation of a track that predicts: its queries keep the entities
-    /// predicted there, and in the step of a world whose authority is elsewhere (unless it is
-    /// `derived`); it reads no type `cosmetic` nor an event a system `cosmetic` emits
-    /// (`ecs.cosmetic_read_by_predicted`); its body calls only the maths of `t3dd_math`.
+    /// In the graph of resimulation of a track in the scope `marked`, and in the step of a
+    /// world whose authority is elsewhere: its queries that write keep the entities predicted
+    /// there (unless it is `derived`), those that only read see every entity; it reads no type
+    /// `cosmetic`, filters on none, and reads no event nor resource a system `cosmetic` emits
+    /// or writes (`ecs.cosmetic_read_by_predicted`); its body calls only the maths of
+    /// `t3dd_math`.
     pub predicted: bool,
-    /// Local to each machine (the class B of the animation): it writes only types `cosmetic`
-    /// (`ecs.cosmetic_write_refused`).
+    /// Local to each machine (the class B of the animation): it writes only types `cosmetic`,
+    /// and no resource `predicted`; with the deferred writer, it says `touches(…)` of types
+    /// `cosmetic` (`ecs.cosmetic_write_refused`).
     pub cosmetic: bool,
     /// It writes only types of the role `derived`, deduced from others, and gives the same
-    /// result when it runs twice (`ecs.derived_write_refused`): never filtered by entity.
+    /// result when it runs twice; with the deferred writer, it says `touches(…)` of types
+    /// `derived` (`ecs.derived_write_refused`): never filtered by entity.
     pub derived: bool,
 }
 
@@ -86,12 +90,19 @@ pub struct SystemDecl {
     /// cadence and its budget are the template's (`frame.md`). An exclusive system is never
     /// one (`ecs.family_on_exclusive`).
     pub family: Option<&'static str>,
-    /// The types it creates, adds or removes by deferred changes (`touches(A, B)`); `None`:
-    /// every type. Read when it is built, to say whether it is of the authority
-    /// (`BuiltSystem::authority_only`), and by the check of the records of a world that
-    /// rewinds.
+    /// The types it creates, adds or removes by deferred changes (`touches(A, B)`; `touches()`:
+    /// none); `None`: every type. A system that declares it sends its events by `EventOutbox`,
+    /// never by its deferred writer. Read when it is built: by the rules of its classes (a
+    /// system `cosmetic` or `derived` that takes the deferred writer names types of its class),
+    /// and to say whether it is of the authority (`BuiltSystem::authority_only`), which decides
+    /// whether a world whose authority is elsewhere runs it. The check of the records, in the
+    /// scope `all` and in such a world, compares each record with it (`ecs-L10`, amendment 24
+    /// point 36); until then the declaration is trusted.
     pub touches: Option<&'static [&'static ComponentDecl]>,
-    /// The types an entity it destroys carries (`destroys_with(C)`); `None`: any entity.
+    /// The types an entity it destroys carries (`destroys_with(C)`; `destroys_with()`: it
+    /// destroys none); `None`: any entity. Read only by the check of the records, in the scope
+    /// `all` and in a world whose authority is elsewhere (`ecs-L10`, amendment 24 point 36):
+    /// nothing reads it before.
     pub destroys_with: Option<&'static [&'static ComponentDecl]>,
 }
 
@@ -193,6 +204,9 @@ pub struct BuiltSystem {
     /// Whether it is left out of its graph: of the authority, built for a world whose
     /// authority is elsewhere (`SystemSetup::authority`). Its graph places no node for it.
     pub(crate) left_out: bool,
+    /// The mode of authority it was built for: its graph keeps it, and a world of another
+    /// mode refuses the graph (amendment 24 point 37 (a)).
+    pub(crate) authority: AuthorityCheck,
     /// The types of events it reads and emits and the resources it reads and writes, by name.
     pub(crate) shared: Vec<SharedUse>,
     pub(crate) node: StageNode,

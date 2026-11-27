@@ -210,19 +210,22 @@ pub mod codes {
         pub FAMILY_ON_EXCLUSIVE = "ecs.family_on_exclusive"
     );
     t3dd_base::error_code!(
-        /// A system `predicted` that reads a type `cosmetic`, or an event a system `cosmetic`
-        /// emits: what is replayed never reads what is local to each machine. Refused when the
-        /// graph is compiled.
+        /// A system `predicted` that reads a type `cosmetic` or filters on one (`With<T>`,
+        /// `Without<T>`), or reads an event a system `cosmetic` emits or a resource it writes:
+        /// what is replayed never reads what is local to each machine. Refused when the system
+        /// is built, and when its graph is compiled and prepared.
         pub COSMETIC_READ_BY_PREDICTED = "ecs.cosmetic_read_by_predicted"
     );
     t3dd_base::error_code!(
-        /// A system `cosmetic` that writes a type that is not `cosmetic`. Refused when it is
-        /// built.
+        /// A system `cosmetic` that writes a type that is not `cosmetic` or a resource
+        /// `predicted`, or takes the deferred writer without a `touches(…)` of types
+        /// `cosmetic`. Refused when it is built; a type of `touches(…)` by the derivation too.
         pub COSMETIC_WRITE_REFUSED = "ecs.cosmetic_write_refused"
     );
     t3dd_base::error_code!(
-        /// A system `derived` that writes a type that is not of the role `derived`. Refused when
-        /// it is built.
+        /// A system `derived` that writes a type that is not of the role `derived`, or takes the
+        /// deferred writer without a `touches(…)` of types `derived`. Refused when it is built;
+        /// a type of `touches(…)` by the derivation too.
         pub DERIVED_WRITE_REFUSED = "ecs.derived_write_refused"
     );
     t3dd_base::error_code!(
@@ -404,12 +407,24 @@ pub enum EcsError {
         /// The stable name of the type, which is not `cosmetic`.
         ty: &'static str,
     },
+    /// `ecs.cosmetic_write_refused`: the system `cosmetic` that takes the deferred writer
+    /// without saying what it touches.
+    CosmeticWriterUnsaid {
+        /// The stable name of the system.
+        system: &'static str,
+    },
     /// `ecs.derived_write_refused`: the system `derived` and the type it writes.
     DerivedWrite {
         /// The stable name of the system.
         system: &'static str,
         /// The stable name of the type, which is not of the role `derived`.
         ty: &'static str,
+    },
+    /// `ecs.derived_write_refused`: the system `derived` that takes the deferred writer without
+    /// saying what it touches.
+    DerivedWriterUnsaid {
+        /// The stable name of the system.
+        system: &'static str,
     },
     /// `ecs.ui_type_predicted`: the type of the interface declared `predicted`.
     UiTypePredicted {
@@ -483,8 +498,12 @@ impl HasErrorCode for EcsError {
             Self::AccessContradiction { .. } => codes::ACCESS_CONTRADICTION,
             Self::FamilyOnExclusive { .. } => codes::FAMILY_ON_EXCLUSIVE,
             Self::CosmeticReadByPredicted { .. } => codes::COSMETIC_READ_BY_PREDICTED,
-            Self::CosmeticWrite { .. } => codes::COSMETIC_WRITE_REFUSED,
-            Self::DerivedWrite { .. } => codes::DERIVED_WRITE_REFUSED,
+            Self::CosmeticWrite { .. } | Self::CosmeticWriterUnsaid { .. } => {
+                codes::COSMETIC_WRITE_REFUSED
+            }
+            Self::DerivedWrite { .. } | Self::DerivedWriterUnsaid { .. } => {
+                codes::DERIVED_WRITE_REFUSED
+            }
             Self::UiTypePredicted { .. } => codes::UI_TYPE_PREDICTED,
         }
     }
@@ -604,19 +623,27 @@ impl fmt::Display for EcsError {
             ),
             Self::CosmeticReadByPredicted { system, ty } => write!(
                 f,
-                "the system `{system}` is `predicted` and reads `{ty}`, which is `cosmetic` or emitted by a system `cosmetic`: what is replayed never reads what is local to each machine"
+                "the system `{system}` is `predicted` and reads or filters on `{ty}`, which is `cosmetic`, or emitted or written by a system `cosmetic`: what is replayed never reads what is local to each machine; read it from a system that is not `predicted`, or do not make `{ty}` `cosmetic`"
             ),
             Self::CosmeticWrite { system, ty } => write!(
                 f,
-                "the system `{system}` is `cosmetic` and writes `{ty}`, which is not: a system `cosmetic` writes only types `cosmetic`"
+                "the system `{system}` is `cosmetic` and writes `{ty}`, a type that is not `cosmetic` or a resource `predicted`: a system `cosmetic` writes only what is local to each machine; declare `{ty}` `cosmetic`, or take `cosmetic` off the system"
+            ),
+            Self::CosmeticWriterUnsaid { system } => write!(
+                f,
+                "the system `{system}` is `cosmetic` and takes the deferred writer without saying what it touches: declare `touches(…)` of `cosmetic` types, and send its events by `EventOutbox`"
             ),
             Self::DerivedWrite { system, ty } => write!(
                 f,
-                "the system `{system}` is `derived` and writes `{ty}`, which is not of the role `derived`: a system `derived` writes only types deduced from others"
+                "the system `{system}` is `derived` and writes `{ty}`, which is not of the role `derived`: a system `derived` writes only types deduced from others; declare `{ty}` `derived`, or take `derived` off the system"
+            ),
+            Self::DerivedWriterUnsaid { system } => write!(
+                f,
+                "the system `{system}` is `derived` and takes the deferred writer without saying what it touches: declare `touches(…)` of `derived` types"
             ),
             Self::UiTypePredicted { ty } => write!(
                 f,
-                "the type `{ty}` belongs to the interface and is declared `predicted`: the interface lives out of the photo of the world, never predicted"
+                "the type `{ty}` belongs to the interface and is declared `predicted`: the interface lives out of the photo of the world; take `predicted` off it, or move the type out of the module `ui`"
             ),
         }
     }
@@ -722,6 +749,21 @@ mod tests {
                 codes::ALL[..at].iter().all(|earlier| earlier != code),
                 "{code} listed twice"
             );
+        }
+        // The writers that do not say what they touch, under the codes of the writes of their
+        // classes; each message says what to declare.
+        for (error, code) in [
+            (
+                EcsError::CosmeticWriterUnsaid { system: "a.b" },
+                codes::COSMETIC_WRITE_REFUSED,
+            ),
+            (
+                EcsError::DerivedWriterUnsaid { system: "a.b" },
+                codes::DERIVED_WRITE_REFUSED,
+            ),
+        ] {
+            assert_eq!(error.code(), code);
+            assert!(error.to_string().contains("touches("), "{error}");
         }
         // The bounds of a query, refused under the code of a query refused, said from the
         // value they carry.

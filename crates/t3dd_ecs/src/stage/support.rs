@@ -9,7 +9,8 @@ pub use t3dd_base::is_name_segment;
 pub use t3dd_profiling::cpu_zone;
 
 use crate::registry::decl::ComponentDecl;
-use crate::registry::frozen::UI_MODULE;
+pub use crate::registry::frozen::ShapeRule;
+use crate::registry::frozen::{UI_MODULE, shape_refusal};
 use crate::resource::RollbackCopy;
 pub use crate::stage::need::{NeedBuild, NeedPlan, RunCtx};
 pub use crate::stage::node::{SystemBody, build_exclusive, build_system};
@@ -119,6 +120,22 @@ pub const fn in_ui_module(name: &str) -> bool {
 /// Whether the reflected type `T` is a type of the interface: its stable name in its module.
 pub const fn declared_by_ui<T: Reflected>() -> bool {
     in_ui_module(T::TYPE_DESC.stable_name)
+}
+
+/// Refuses at compile time a declaration that breaks one of `rules`, the rules of shape whose
+/// key the expansion places this assertion on (`ShapeRule`): the message is the freeze's,
+/// one source for the two.
+pub const fn refuse_shape(decl: &ComponentDecl, rules: &[ShapeRule]) {
+    let Some(broken) = shape_refusal(decl) else {
+        return;
+    };
+    let mut rest = rules;
+    while let [rule, tail @ ..] = rest {
+        if *rule as u8 == broken as u8 {
+            panic!("{}", broken.reason());
+        }
+        rest = tail;
+    }
 }
 
 /// Whether `text` is a name key (`NameKey`, `base.name_key_invalid` otherwise): the name of a

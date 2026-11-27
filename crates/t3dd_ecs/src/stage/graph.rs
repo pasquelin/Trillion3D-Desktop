@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use t3dd_tasks::NodeRank;
 
-use crate::deferred::SystemId;
+use crate::deferred::{AuthorityCheck, SystemId};
 use crate::entity::world::{World, WorldId};
 use crate::query::AccessMode;
 use crate::registry::ComponentKey;
@@ -63,6 +63,9 @@ pub struct GraphSystems {
     entries: Vec<GraphEntry>,
     /// The systems of the authority left out of the graph (`BuiltSystem::left_out`), by rank.
     left_out: Vec<(NodeRank, &'static str)>,
+    /// The mode of authority its systems were built for, from the first added: a world of
+    /// another mode refuses the graph (amendment 24 point 37 (a)).
+    authority: Option<AuthorityCheck>,
 }
 
 impl GraphSystems {
@@ -73,6 +76,7 @@ impl GraphSystems {
             stamp: types.stamp(),
             entries: Vec::new(),
             left_out: Vec::new(),
+            authority: None,
         }
     }
 
@@ -97,8 +101,9 @@ impl GraphSystems {
     /// its classes and its events; what the rank had before is replaced. A system left out of
     /// the graph (`BuiltSystem::left_out`) takes no place: it is listed (`left_out`), and the
     /// compiler of the graph places no node for it. `ecs.bind_wrong_value` for a system built
-    /// for another world, other types, another rank or from another declaration;
-    /// `ecs.family_on_exclusive` for an exclusive system declared in a family.
+    /// for another world, other types, another rank, from another declaration, or for another
+    /// mode of authority than the systems added before it. An exclusive system in a family was
+    /// refused when it was built (`build_exclusive`).
     pub fn add(
         &mut self,
         rank: NodeRank,
@@ -110,12 +115,11 @@ impl GraphSystems {
             || built.classes != decl.classes
             || built.world != self.world
             || built.stamp != self.stamp
+            || self.authority.is_some_and(|mode| mode != built.authority)
         {
             return Err(EcsError::BindWrongValue);
         }
-        if decl.family.is_some() && (decl.exclusive || built.is_exclusive()) {
-            return Err(EcsError::FamilyOnExclusive { system: decl.name });
-        }
+        self.authority = Some(built.authority);
         if built.left_out {
             self.remove(rank);
             self.left_out.push((rank, decl.name));
@@ -262,7 +266,9 @@ impl World {
     /// made before anything changes: a refusal leaves the world as it was. Refused: `StepOpen`
     /// in a step, `BindingOpen` while a binding lives (prepare, then bind), `Busy`, and
     /// `ecs.bind_wrong_value` for the systems of another world or other types, or a system
-    /// built prepared for another graph, or whose writer or reader was retired since; a graph
+    /// built prepared for another graph, or whose writer or reader was retired since, or whose
+    /// systems were built for another mode of authority than the world's
+    /// (`World::authority_check`: the graph is built again when the mode changes); a graph
     /// that breaks the rules of the classes (`GraphSystems::check`,
     /// `ecs.cosmetic_read_by_predicted`) is refused first. Out of a frame: it allocates.
     pub fn prepare_systems(
@@ -286,7 +292,12 @@ impl World {
         if self.cells.bindings.load(Ordering::Acquire) > 0 {
             return Err(EcsError::BindingOpen);
         }
-        if systems.world != self.id() || systems.stamp != self.cells.types.stamp() {
+        if systems.world != self.id()
+            || systems.stamp != self.cells.types.stamp()
+            || systems
+                .authority
+                .is_some_and(|mode| mode != self.authority_check())
+        {
             return Err(EcsError::BindWrongValue);
         }
         // A graph that breaks the rules of the classes is never prepared.

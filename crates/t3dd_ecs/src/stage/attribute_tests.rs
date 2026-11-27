@@ -1,8 +1,6 @@
 //! What only the crate sees of the attributes of lot L6b: the plan of a node whose gate is
 //! shut and of a node whose queries keep the entities predicted, called one by one without a
-//! scheduler, so that their allocations are read exactly.
-
-use core::sync::atomic::{AtomicBool, Ordering};
+//! scheduler, so that their allocations are read exactly; the deadline a shut gate keeps.
 
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -17,7 +15,8 @@ use crate::registry::decl::{Component, ComponentSet};
 use crate::registry::error::EcsError;
 use crate::registry::frozen::TypeRegistry;
 use crate::registry::rules::{EcsFacts, EcsRules};
-use crate::stage::need::{NeedBuild, NeedPlan, RunCtx, SystemNeed};
+use crate::resource::ResourceSet;
+use crate::stage::need::{NeedBuild, NeedPlan, RunCtx, SystemNeed, WakeAt};
 use crate::stage::node::{StageNode, StageTask};
 use crate::stage::{GraphSlot, GraphSystems, SystemDecl, SystemSetup};
 
@@ -31,10 +30,21 @@ struct Position {
 
 static GATE: ComponentSet = crate::component_set!(gate: Position);
 
-/// Whether the gate of the tests is open.
-static OPEN: AtomicBool = AtomicBool::new(false);
+/// Whether the gate of the tests is open: a resource of the world, as the quota of a family.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Resource)]
+#[reflect(name = "gate.lamp")]
+struct Lamp {
+    open: bool,
+}
 
-/// A parameter whose gate is `OPEN`: a double of the quota of a family.
+static GATE_RESOURCES: ResourceSet = ResourceSet {
+    module: "gate",
+    resources: &[<Lamp as crate::Resource>::DECL],
+    events: &[],
+};
+
+/// A parameter whose gate reads the lamp of the world in its plan: a double of the quota of a
+/// family.
 struct Door;
 
 impl SystemNeed for Door {
@@ -50,8 +60,10 @@ impl SystemNeed for Door {
     }
 
     fn gate(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
-        let _ = (state, plan);
-        OPEN.load(Ordering::Acquire)
+        let _ = state;
+        plan.share()
+            .resource_read::<Lamp>()
+            .is_ok_and(|lamp| lamp.open)
     }
 
     fn fetch<'a, 'c: 'a, 'b: 'c>(
@@ -81,12 +93,16 @@ fn drift(mut places: Query<'_, &mut Position>) -> Result<(), EcsError> {
     })
 }
 
-/// A world of the places of the tests, of chunks of one page, `count` entities in it, the even
-/// ones predicted here.
-fn world(count: u32) -> Result<World, EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&GATE);
-    let types = registry.freeze()?;
+/// Asks to be called back two steps from now, behind a door: a member of a family whose
+/// cadence may shut it past its deadline.
+#[crate::system(module = "gate", family = "gate_doze")]
+fn doze(_door: Door, mut wake: WakeAt<'_>, _places: Query<'_, &Position>) -> Result<(), EcsError> {
+    wake.after(2);
+    Ok(())
+}
+
+/// The rules of the tests: chunks of one page.
+fn rules() -> EcsRules {
     let mut rules = EcsRules::with_rules(EcsFacts {
         l1d_bytes: Some(32 * 1024),
         page_bytes: 4 * 1024,
@@ -98,7 +114,18 @@ fn world(count: u32) -> Result<World, EcsError> {
     });
     rules.chunk_target_bytes = Some(1024);
     rules.chunk_min_rows = 1;
-    let mut world = World::new(&types, &rules)?;
+    rules
+}
+
+/// A world of the places of the tests, of chunks of one page, `count` entities in it, the even
+/// ones predicted here; the lamp shut.
+fn world(count: u32) -> Result<World, EcsError> {
+    let mut registry = TypeRegistry::new();
+    registry.declare(&GATE);
+    registry.declare_resources(&GATE_RESOURCES);
+    let types = registry.freeze()?;
+    let mut world = World::new(&types, &rules())?;
+    world.insert_resource(Lamp { open: false })?;
     let switch = types.key_of::<Predicted>().ok_or(EcsError::UnknownType)?;
     for at in 0..count {
         let made = world.create_now(&mut ReflectedValues(&[
@@ -111,12 +138,12 @@ fn world(count: u32) -> Result<World, EcsError> {
 }
 
 /// The parallel node of `decl` for `world` at rank 0, built for a resimulation when `resim`
-/// says so, the world prepared and the node bound.
+/// says so, the world prepared and the node bound; with the systems of its graph.
 fn bound(
     world: &mut World,
     decl: &'static SystemDecl,
     resim: bool,
-) -> Result<Box<dyn StageTask>, EcsError> {
+) -> Result<(Box<dyn StageTask>, GraphSystems), EcsError> {
     let types = world.types().clone();
     let setup = SystemSetup::new(world.id(), &types, NodeRank(0)).with_resim(resim);
     let built = decl.build_for(&setup)?;
@@ -129,7 +156,7 @@ fn bound(
     let mut binding = world.storage_binding()?;
     task.bind_to(&mut binding)?;
     drop(binding);
-    Ok(task)
+    Ok((task, systems))
 }
 
 /// Opens a step of one node after the boundary; its version.
@@ -146,12 +173,18 @@ fn close(world: &mut World, step: VersionRange) {
     world.written_in(step, &ran);
 }
 
+/// Opens or shuts the lamp, out of a step.
+fn light(world: &mut World, open: bool) -> Result<(), EcsError> {
+    world.resource_mut::<Lamp>()?.open = open;
+    Ok(())
+}
+
 #[test]
 fn a_shut_gate_plans_nothing_and_allocates_nothing() -> Result<(), EcsError> {
     let mut world = world(4 * 1024)?;
-    let task = bound(&mut world, &ADVANCE, false)?;
+    let (task, _) = bound(&mut world, &ADVANCE, false)?;
     let frame = |world: &mut World, gate_open: bool| -> Result<(u32, u64), EcsError> {
-        OPEN.store(gate_open, Ordering::Release);
+        light(world, gate_open)?;
         let (step, version) = open(world)?;
         let mut blocks: Result<u32, EcsError> = Ok(0);
         let allocations = allocation_counter::measure(|| {
@@ -170,7 +203,8 @@ fn a_shut_gate_plans_nothing_and_allocates_nothing() -> Result<(), EcsError> {
         frame(&mut world, true)?;
     }
     for _ in 0..10 {
-        // Shut: no block, whatever moved, and nothing allocated.
+        // Shut by the resource its gate reads: no block, whatever moved, and nothing
+        // allocated.
         assert_eq!(frame(&mut world, false)?, (0, 0));
         // Open: every block, nothing allocated either.
         let (blocks, allocations) = frame(&mut world, true)?;
@@ -181,9 +215,47 @@ fn a_shut_gate_plans_nothing_and_allocates_nothing() -> Result<(), EcsError> {
 }
 
 #[test]
+fn a_shut_gate_leaves_no_past_deadline() -> Result<(), EcsError> {
+    let mut world = world(4)?;
+    let (task, systems) = bound(&mut world, &DOZE, false)?;
+    let frame = |world: &mut World| -> Result<u32, EcsError> {
+        let (step, version) = open(world)?;
+        let plan = task.plan_at(version).blocks;
+        task.run_blocks(0, 0..plan)?;
+        close(world, step);
+        Ok(plan)
+    };
+    // Its first run asks to be called back two steps on.
+    light(&mut world, true)?;
+    assert_eq!(frame(&mut world)?, 1);
+    let asked = world.steps_opened() + 2;
+    assert_eq!(systems.next_deadline(), Some(asked));
+    // Off its cadence past its deadline: what the end of the step reads never names a step
+    // gone by, so that the graph is not woken at each step.
+    light(&mut world, false)?;
+    for _ in 0..5 {
+        assert_eq!(frame(&mut world)?, 0);
+        let now = world.steps_opened();
+        assert!(
+            systems.next_deadline().is_none_or(|step| step > now),
+            "{:?} at {now}",
+            systems.next_deadline()
+        );
+    }
+    // Its gate open again, the deadline it kept is due: it runs, though nothing it reads moved,
+    // and asks again.
+    light(&mut world, true)?;
+    assert_eq!(frame(&mut world)?, 1);
+    assert_eq!(systems.next_deadline(), Some(world.steps_opened() + 2));
+    // Not yet due: nothing.
+    assert_eq!(frame(&mut world)?, 0);
+    Ok(())
+}
+
+#[test]
 fn a_resimulation_walks_the_predicted_rows_only_and_allocates_nothing() -> Result<(), EcsError> {
     let mut world = world(4 * 1024)?;
-    let task = bound(&mut world, &DRIFT, true)?;
+    let (task, _) = bound(&mut world, &DRIFT, true)?;
     let types = world.types().clone();
     let switch = types.key_of::<Predicted>().ok_or(EcsError::UnknownType)?;
     let mut reads = Vec::new();
@@ -235,14 +307,21 @@ fn a_query_of_the_predicted_rows_writes_no_other_by_its_handle() -> Result<(), E
         world.set_enabled_now(made, switch, at % 2 == 0)?;
         handles.push(made);
     }
+    // A place received, without `Predicted`.
+    let received = world.create_now(&mut ReflectedValues(&[(
+        Position::DECL,
+        &Position { x: 0.0 },
+    )]))?;
+    handles.push(received);
     let mut predicted = crate::query::QueryState::<&mut Position>::predicted_only(&types)?;
     let mut plain = crate::query::QueryState::<&mut Position>::new(&types)?;
     let version = world.version();
     for (at, &entity) in handles.iter().enumerate() {
         let mut query = world.query(&mut predicted, version)?;
         let written = query.get_mut(entity, |mut place| place.x = 1.0);
-        // A predicted entity is written; another is refused, its switch named.
-        if at % 2 == 0 {
+        // A predicted entity is written; another, switched off or received, is refused, its
+        // switch named.
+        if at % 2 == 0 && entity != received {
             assert_eq!(written, Ok(()));
         } else {
             assert!(
@@ -256,11 +335,22 @@ fn a_query_of_the_predicted_rows_writes_no_other_by_its_handle() -> Result<(), E
                 "{written:?}"
             );
         }
-        // A read is no verdict of a filter: every row is given.
-        assert!(query.get(entity).is_ok());
         drop(query);
         // Without the filter, every entity is written.
         world.query(&mut plain, version)?.get_mut(entity, |_| ())?;
     }
+    // A query of a system `predicted` that only reads sees every entity, by its walk and by
+    // its handle alike.
+    let mut reads = crate::query::QueryState::<&Position>::predicted_only(&types)?;
+    let query = world.query(&mut reads, version)?;
+    for &entity in &handles {
+        assert!(query.get(entity).is_ok());
+    }
+    let mut walked = 0_usize;
+    drop(query);
+    world
+        .query(&mut reads, version)?
+        .for_each(|_| walked += 1)?;
+    assert_eq!(walked, handles.len());
     Ok(())
 }

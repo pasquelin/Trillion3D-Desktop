@@ -27,19 +27,24 @@
 //! - **Alone**: `World::run_system_alone` plays the same plan and run on the calling thread;
 //!   `TestWorld` makes a world of the types of a test, and keeps its systems in its own graph.
 //! - **Its attributes** (lot L6b): `predicted` (in the graph of resimulation of a track that
-//!   predicts; its queries keep the entities `Predicted` in a resimulation and in a world whose
-//!   authority is elsewhere, `SystemSetup::resim`, `SystemSetup::authority`; its body calls only
-//!   the maths of `t3dd_math`), `cosmetic` (local to each machine: it writes only types
-//!   `cosmetic`, and no system `predicted` reads them or its events), `derived` (it writes only
-//!   types of the role `derived`, and is never filtered by entity), `family` (a member of a
-//!   family of a cadence and a budget: the gate of a parameter, `SystemNeed::gate`, read by
-//!   the plan before any version; one node per pass for a family of several passes per step,
-//!   `SystemSetup::pass`), `touches` and `destroys_with` (what its deferred changes reach). A
-//!   system that is not `predicted` is of the authority (`BuiltSystem::authority_only`) when
-//!   it writes a type `replicated` by a query, changes the structure without saying it touches
-//!   no type `replicated`, or is exclusive: a world whose authority is elsewhere leaves it out.
-//!   The rules of the classes are checked when a system is built and over its graph
-//!   (`GraphSystems::check`, which `World::prepare_systems` calls too), never at a step.
+//!   predicts; in a resimulation in the scope `marked` and in a world whose authority is
+//!   elsewhere, `SystemSetup::resim`, `SystemSetup::authority`, its queries that write keep
+//!   the entities `Predicted`, those that only read see every entity; it reads no type
+//!   `cosmetic` and filters on none; its body calls only the maths of `t3dd_math`), `cosmetic`
+//!   (local to each machine: it writes only types `cosmetic`, with the deferred writer it says
+//!   `touches(…)` of types `cosmetic`, and no system `predicted` reads them or its events),
+//!   `derived` (it writes only types of the role `derived`, the same with the deferred writer,
+//!   and is never filtered by entity), `family` (a member of a family of a cadence and a
+//!   budget: the gate of a parameter, `SystemNeed::gate`, read by the plan before any version;
+//!   one node per pass for a family of several passes per step, `SystemSetup::pass`),
+//!   `touches` and `destroys_with` (what its deferred changes reach; a system that says
+//!   `touches` sends its events by `EventOutbox`). A system that is not `predicted` is of the
+//!   authority (`BuiltSystem::authority_only`) when it writes a type `replicated` by a query,
+//!   changes the structure without saying it touches no type `replicated`, or is exclusive: a
+//!   world whose authority is elsewhere leaves it out, and its graph keeps the mode it was
+//!   built for (`World::prepare_systems` refuses another). The rules of the classes are
+//!   checked when a system is built and over its graph (`GraphSystems::check`, which
+//!   `World::prepare_systems` calls too), never at a step.
 //!
 //! ```
 //! use t3dd_ecs::{

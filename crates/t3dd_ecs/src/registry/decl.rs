@@ -77,6 +77,21 @@ pub struct RelationDecl {
     pub ordered: bool,
 }
 
+impl RelationDecl {
+    /// A link whose sources keep the order they were linked in: what `with_relation` takes
+    /// (`with_ordered_relation` gives the other).
+    pub const fn unordered(
+        targets: RelationTargets,
+        on_target_destroyed: OnTargetDestroyed,
+    ) -> Self {
+        Self {
+            targets,
+            on_target_destroyed,
+            ordered: false,
+        }
+    }
+}
+
 /// The value of a key that groups the rows of an archetype (`group_key`): an unsigned
 /// integer of 32 bits at most, or the key of a cell. The order of the groups is that of this
 /// value.
