@@ -1265,6 +1265,29 @@ fn a_batch_birth_gets_its_companion() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn a_batch_counts_the_bytes_of_its_companions() -> Outcome {
+    // A step holds the bytes of the spots of 1024 rows (the least bytes a step may hold), not
+    // of their marks: with the companion counted, half of the rows fit, a row a group.
+    let rows: u32 = 1024;
+    let spot_bytes = u64::try_from(core::mem::size_of::<Spot>())?;
+    let mut rules = page_rules();
+    rules.world_batch_rows_per_step = rows;
+    rules.world_batch_bytes_per_step = spot_bytes * u64::from(rows);
+    let mut world = World::new(&types()?, &rules)?;
+    let spot = key::<Spot>(&world)?;
+    let mut batch = t3dd_ecs::CreationBatch::new(world.types());
+    let spots = batch.section(&[spot])?;
+    for at in 0..rows {
+        batch.column(spots, spot)?.push_reflected(&Spot(at))?;
+        batch.group(&[(spots, at, 1)])?;
+    }
+    let progress = world.apply_creation_batch(&mut batch, t3dd_ecs::BatchOrigin::World)?;
+    assert_eq!(progress.rows_applied, rows / 2);
+    assert_eq!(progress.groups_left, rows / 2);
+    Ok(())
+}
+
 /// The shape of the plain value under another stable name: what a declaration written by hand
 /// may give its type.
 #[derive(Clone, Copy, Default, Reflect)]

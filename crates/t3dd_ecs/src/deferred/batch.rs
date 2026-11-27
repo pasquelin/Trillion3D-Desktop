@@ -76,6 +76,9 @@ struct Section {
     archetype: Option<ArchetypeId>,
     /// The bytes of one row: the sizes of its types.
     row_bytes: u64,
+    /// The bytes the companions its rows receive add to one row: found with them, at the
+    /// first application, so that the bytes of a step count them (amendment 27 point 22 (g)).
+    companion_bytes: u64,
     /// Where the values of each column go in the world it is applied to, in the order of
     /// `keys`: read once, at the first application, for every row.
     placing: Vec<Placing>,
@@ -254,6 +257,7 @@ impl CreationBatch {
             origin: Vec::new(),
             archetype: None,
             row_bytes,
+            companion_bytes: 0,
             placing: Vec::new(),
             // Room for the companions its types may ask for, made while the batch is filled:
             // its application makes none.
@@ -662,6 +666,8 @@ impl World {
             // (d)). Chosen once per section; nothing walked for a section without such a type.
             let asking: &[ComponentKey] = if asks_companion { &section.keys } else { &[] };
             let companions = &mut section.companions;
+            let companion_bytes = &mut section.companion_bytes;
+            *companion_bytes = 0;
             archetype = step_companions(
                 cells,
                 &self.rules,
@@ -675,6 +681,9 @@ impl World {
                     if change.has_store(companion) {
                         companions.push((decl, companion));
                     }
+                    let bytes = decl.companion.map_or(0, ComponentDecl::value_bytes);
+                    *companion_bytes =
+                        companion_bytes.saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
                     Ok(())
                 },
             )?;
@@ -1187,10 +1196,9 @@ fn group_size(batch: &CreationBatch, start: u32, count: u32) -> (u64, u64) {
     batch.spans.get(start..end).unwrap_or(&[]).iter().fold(
         (0_u64, 0_u64),
         |(rows, bytes), &(section, _, count)| {
-            let row_bytes = batch
-                .sections
-                .get(section.index())
-                .map_or(0, |section| section.row_bytes);
+            let row_bytes = batch.sections.get(section.index()).map_or(0, |section| {
+                section.row_bytes.saturating_add(section.companion_bytes)
+            });
             (
                 rows.saturating_add(u64::from(count)),
                 bytes.saturating_add(u64::from(count).saturating_mul(row_bytes)),
