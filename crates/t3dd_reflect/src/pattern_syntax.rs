@@ -196,6 +196,26 @@ pub(crate) fn declared(
     )
 }
 
+/// Checks that `setting`, declared again, admits its two bounds and refuses the value just
+/// past each, for the tests of the build settings of the patterns.
+#[cfg(test)]
+pub(crate) fn assert_bounds_hold(setting: BuildSetting) {
+    let (least, most) = setting.bounds();
+    for admitted in [least, most] {
+        let value = declared(setting, Some(&admitted.to_string())).map(|read| read.value());
+        assert_eq!(value, Ok(admitted), "{}", setting.key());
+    }
+    for refused in [least - 1, most + 1] {
+        let fault = declared(setting, Some(&refused.to_string())).map_err(|no| no.fault());
+        assert_eq!(
+            fault,
+            Err(t3dd_base::BuildSettingFault::Outside(refused)),
+            "{}",
+            setting.key()
+        );
+    }
+}
+
 /// The characters of the syntax, which an escape may give literally anywhere: the strict
 /// mode admits no other identity escape.
 const SYNTAX_CHARACTERS: &str = "^$\\.*+?()[]{}|/";
@@ -685,20 +705,7 @@ mod tests {
     #[test]
     fn build_settings_refuse_a_value_outside_their_bounds() {
         for setting in [PROGRAM_CAPACITY_SETTING, INTERVAL_CAPACITY_SETTING] {
-            let (least, most) = setting.bounds();
-            for admitted in [least, most] {
-                let value = declared(setting, Some(&admitted.to_string())).map(|read| read.value());
-                assert_eq!(value, Ok(admitted), "{}", setting.key());
-            }
-            for refused in [least - 1, most + 1] {
-                let fault = declared(setting, Some(&refused.to_string())).map_err(|no| no.fault());
-                assert_eq!(
-                    fault,
-                    Err(BuildSettingFault::Outside(refused)),
-                    "{}",
-                    setting.key()
-                );
-            }
+            assert_bounds_hold(setting);
             for text in ["", "+512", " 64", "0x40", "many"] {
                 let fault = declared(setting, Some(text)).map_err(|no| no.fault());
                 assert_eq!(fault, Err(BuildSettingFault::NotWhole), "{text:?}");

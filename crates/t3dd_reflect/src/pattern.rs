@@ -297,10 +297,10 @@ pub const PATTERN_STACK_ROOM_BYTES: usize = STACK_ROOM_SETTING.value_usize();
 /// patterns and one more compiled pattern. This holds for the profiles the workspace builds
 /// with, its dev profile (optimization level 1) and release, as the test of a check at its
 /// worst on a stack of exactly this room shows; a build without any optimization (level 0)
-/// copies far more, and is not covered. Not counted: the frames of the descent of the compiler of patterns, as deep as the
-/// groups nested in a pattern written in the source code. The other walks hold less: the reader
-/// keeps its patterns in a box, and `pattern_matches` holds one compiled pattern and one search,
-/// which the kept patterns already hold.
+/// copies far more, and is not covered. Not counted: the frames of the descent of the compiler
+/// of patterns, as deep as the groups nested in a pattern written in the source code. The other
+/// walks hold less: the reader keeps its patterns in a box, and `pattern_matches` holds one
+/// compiled pattern and one search, which the kept patterns already hold.
 pub const PATTERN_STACK_BYTES: usize = size_of::<LazyKeptPatterns>()
     + size_of::<Compiler<'static>>()
     + size_of::<[Inst; PATTERN_PROGRAM_CAPACITY]>()
@@ -557,10 +557,8 @@ impl Threads {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::BuildSettingFault;
-
     use super::*;
-    use crate::pattern_syntax::declared;
+    use crate::pattern_syntax::assert_bounds_hold;
 
     fn found(pattern: &str, text: &str) -> bool {
         pattern_matches(pattern, text) == Ok(true)
@@ -657,20 +655,7 @@ mod tests {
         assert_eq!(u64::try_from(PATTERN_KEPT_ON_STACK), Ok(kept.value()));
         assert_eq!(u64::try_from(PATTERN_STACK_ROOM_BYTES), Ok(room.value()));
         for setting in [kept, room] {
-            let (least, most) = setting.bounds();
-            for admitted in [least, most] {
-                let value = declared(setting, Some(&admitted.to_string())).map(|read| read.value());
-                assert_eq!(value, Ok(admitted), "{}", setting.key());
-            }
-            for refused in [least - 1, most + 1] {
-                let fault = declared(setting, Some(&refused.to_string())).map_err(|no| no.fault());
-                assert_eq!(
-                    fault,
-                    Err(BuildSettingFault::Outside(refused)),
-                    "{}",
-                    setting.key()
-                );
-            }
+            assert_bounds_hold(setting);
         }
     }
 
