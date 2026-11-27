@@ -49,14 +49,20 @@ const END_OF_INPUT: &str = "t3dd.end_of_input";
 const VERSIONS: [ProtocolVersion; PROTOCOL_VERSIONS.len()] =
     [ProtocolVersion::V_2026_07_28, ProtocolVersion::V_2025_11_25];
 
-/// The handler `rmcp` calls: our server, shared with the router of `tools/list`, and the places
-/// of the calls served at once (`mcp.concurrent_calls`).
+/// The handler `rmcp` calls: our server, shared with the router of `tools/list`, with the turn of
+/// the reading of its catalogue; and the places of the calls served at once
+/// (`mcp.concurrent_calls`).
 #[derive(Clone)]
 struct Adapter {
     server: Arc<Mutex<McpServer>>,
+    reading: Arc<Reading>,
     places: Arc<Places>,
     serving: Arc<Serving>,
 }
+
+/// The turn of the reading of the catalogue of a server (amendment 33 point 13 (d)): one at a
+/// time, whatever number of requests found the catalogue stale together.
+type Reading = tokio::sync::Mutex<()>;
 
 /// What `rmcp` handed to the adapter and is still served: the calls of tools, from their
 /// handing to the end of their service (the cancellation of their job included), and the
@@ -133,12 +139,24 @@ fn refresh_out_of_lock(server: &Mutex<McpServer>) -> Result<bool, RpcError> {
 
 /// [`refresh_out_of_lock`], off the threads of `rmcp`, since reading a catalogue may take a
 /// while: for a request that found the catalogue stale, in the one look it takes under the
-/// lock.
-async fn refreshed(server: &Arc<Mutex<McpServer>>) -> Result<bool, RpcError> {
+/// lock. One reading at a time, in its turn (`reading`): a request that finds one going on
+/// waits for its end, asleep, holding no thread, then looks again under the lock, and finds
+/// the catalogue fresh, put in place by that reading, without reading it again; the pages it
+/// serves are those of the catalogue of now, as for the request that read it.
+async fn refreshed(
+    server: &Arc<Mutex<McpServer>>,
+    reading: &Arc<Reading>,
+) -> Result<bool, RpcError> {
+    // The turn goes with the reading itself, whatever becomes of the request that waits for it.
+    let turn = Arc::clone(reading).lock_owned().await;
     let server = Arc::clone(server);
-    tokio::task::spawn_blocking(move || refresh_out_of_lock(&server))
-        .await
-        .unwrap_or_else(|_| Err(call_failed()))
+    tokio::task::spawn_blocking(move || {
+        let refreshed = refresh_out_of_lock(&server);
+        drop(turn);
+        refreshed
+    })
+    .await
+    .unwrap_or_else(|_| Err(call_failed()))
 }
 
 /// The first of `first` and `second` to end: `Some` of what `first` gives, `None` when
@@ -267,7 +285,10 @@ impl ServerHandler for Adapter {
             (stale, prepared, server.host())
         };
         // A catalogue the host gives unreadable does not stop a call.
-        let changed = stale && refreshed(&self.server).await.unwrap_or(false);
+        let changed = stale
+            && refreshed(&self.server, &self.reading)
+                .await
+                .unwrap_or(false);
         // Told before any refusal: a client learns its list changed whatever the call gives.
         if changed {
             let _untold = context.peer.notify_tool_list_changed().await;
@@ -668,6 +689,7 @@ pub async fn serve_rmcp(
     let (ours, theirs) = pipe(server.settings());
     let (lines, mut writes) = output_queue(server.settings());
     let server = Arc::new(Mutex::new(server));
+    let reading = Arc::new(Reading::default());
     let serving = Arc::new(Serving::default());
     let end_of_input = Arc::new(EndOfInput::default());
     let (their_read, their_write) = tokio::io::split(theirs);
@@ -678,6 +700,7 @@ pub async fn serve_rmcp(
     // failure; a failure of a session it served is one.
     let adapter = Adapter {
         server: Arc::clone(&server),
+        reading: Arc::clone(&reading),
         places,
         serving: Arc::clone(&serving),
     };
@@ -760,7 +783,7 @@ pub async fn serve_rmcp(
                             fresh
                         };
                         if !served_now {
-                            let refreshed = refreshed(&server).await;
+                            let refreshed = refreshed(&server, &reading).await;
                             tools_list(&lock(&server), &id, &params, refreshed, &mut answered);
                         }
                     }

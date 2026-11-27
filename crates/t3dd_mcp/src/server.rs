@@ -527,12 +527,12 @@ impl McpServer {
     /// pages under the settings of the server. Whether the list changed for a client that saw
     /// the former one: a new generation, never pages made again under new settings.
     pub(crate) fn install(&mut self, fetched: Fetched) -> Result<bool, RpcError> {
-        // Read out of the lock, it may be older than the host's now, or made under settings
-        // applied since: never put in place, and read again by the next request (amendment 30,
-        // F6).
+        // Read out of the lock, it may be older than the host's now, or made under a
+        // `mcp.list_ttl_ms` applied since (the one setting of its pages that changes in a
+        // session): never put in place, and read again by the next request (amendment 30, F6).
         if !self.stale(fetched.generation)
             || self.host.generation() != fetched.generation
-            || fetched.settings != self.settings
+            || fetched.list_ttl_ms != self.settings.list_ttl_ms()
         {
             return Ok(false);
         }
@@ -824,8 +824,9 @@ fn launched_job(answered: &[u8]) -> Option<String> {
 /// lock reads out of it.
 pub(crate) struct Fetched {
     generation: u64,
-    /// The settings its pages were made under.
-    settings: McpSettings,
+    /// The `mcp.list_ttl_ms` its pages were made under: of the settings of its pages, the one
+    /// that changes while a session stays open (`McpServer::apply_settings`).
+    list_ttl_ms: u64,
     built: Result<Catalogue, String>,
 }
 
@@ -836,7 +837,7 @@ pub(crate) fn fetch(host: &dyn McpHost, generation: u64, settings: &McpSettings)
     let full = host.catalog();
     Fetched {
         generation,
-        settings: settings.clone(),
+        list_ttl_ms: settings.list_ttl_ms(),
         built: Catalogue::build(generation, &full, settings)
             .map_err(|error| format!("the catalogue of the host is unreadable: {error}")),
     }
@@ -1105,6 +1106,35 @@ pub(crate) mod tests {
         assert!(matches!(server.install(older), Ok(false)));
         assert_eq!(server.page_builds(), 1);
         assert!(server.fresh());
+    }
+
+    #[test]
+    fn a_catalogue_read_while_a_setting_out_of_its_pages_changed_is_put_in_place()
+    -> Result<(), crate::settings::OutOfBounds> {
+        let settings = McpSettings::default();
+        let host = Moving(Arc::new(std::sync::atomic::AtomicU64::new(1)));
+        let read = fetch(&host, 1, &settings);
+        let mut server = McpServer::new(Box::new(host), settings.clone());
+        // Applied while the catalogue was read: a text mirror, which its pages do not hold.
+        server.apply_settings(
+            &settings
+                .clone()
+                .with_text_mirror(crate::settings::TextMirror::Summary),
+        );
+        assert!(server.install(read).is_ok());
+        assert_eq!(server.page_builds(), 1);
+        assert!(server.fresh());
+        // Applied while the catalogue was read: a duration of life of the list, which its pages
+        // hold. Never put in place.
+        let read = fetch(server.host.as_ref(), 1, &settings);
+        server.apply_settings(
+            &settings
+                .clone()
+                .with_list_ttl_ms(settings.list_ttl_ms() / 2)?,
+        );
+        assert!(matches!(server.install(read), Ok(false)));
+        assert_eq!(server.page_builds(), 1);
+        Ok(())
     }
 
     #[test]

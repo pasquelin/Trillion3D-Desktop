@@ -2189,3 +2189,127 @@ fn nothing_posted_nothing_taken_and_the_last_copy_wins() -> Outcome {
     assert_eq!(server.page_builds(), builds + 1);
     Ok(())
 }
+
+/// What a host whose readings of the catalogue the test holds saw.
+#[cfg(feature = "rmcp")]
+#[derive(Default)]
+struct CatalogueReadings {
+    /// The readings of the catalogue begun.
+    begun: u32,
+    /// Whether a reading waits for the word of the test.
+    held: bool,
+}
+
+/// A host whose catalogue (`session.info` alone) is read, counted, and held while the test holds
+/// it; whose calls are answered at once.
+#[cfg(feature = "rmcp")]
+#[derive(Clone, Default)]
+struct HeldCatalogue(Arc<(Mutex<CatalogueReadings>, Condvar)>);
+
+#[cfg(feature = "rmcp")]
+impl HeldCatalogue {
+    fn readings(&self) -> MutexGuard<'_, CatalogueReadings> {
+        self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A step that holds the readings of the catalogue, or lets them go.
+    fn step_hold(&self, held: bool) -> Step {
+        let host = self.clone();
+        Step::Do(Box::new(move || {
+            host.readings().held = held;
+            host.0.1.notify_all();
+            Ok(())
+        }))
+    }
+
+    /// A step that waits (bounded) until `begun` readings of the catalogue began.
+    fn step_until_begun(&self, begun: u32) -> Step {
+        let host = self.clone();
+        Step::Do(Box::new(move || {
+            let readings = host.readings();
+            let (_readings, waited) = host
+                .0
+                .1
+                .wait_timeout_while(readings, HELD_WAIT, |readings| readings.begun < begun)
+                .unwrap_or_else(PoisonError::into_inner);
+            if waited.timed_out() {
+                return Err(format!("{begun} readings of the catalogue never began"));
+            }
+            Ok(())
+        }))
+    }
+}
+
+#[cfg(feature = "rmcp")]
+impl McpHost for HeldCatalogue {
+    fn generation(&self) -> u64 {
+        1
+    }
+
+    fn catalog(&self) -> Vec<u8> {
+        let mut readings = self.readings();
+        readings.begun += 1;
+        self.0.1.notify_all();
+        // Bounded: it only counts when a test fails.
+        let _let_go = self
+            .0
+            .1
+            .wait_timeout_while(readings, HELD_WAIT, |readings| readings.held)
+            .unwrap_or_else(PoisonError::into_inner);
+        json!({"commands": [{"name": "session.info", "title": "session.info",
+                             "effect": "observe", "undo": "none",
+                             "input_schema": {"type": "object"},
+                             "result_schema": {"type": "object"}}]})
+        .to_string()
+        .into_bytes()
+    }
+
+    fn call(&self, _call: &HostCall<'_>) -> Vec<u8> {
+        done(json!({}))
+    }
+}
+
+#[cfg(feature = "rmcp")]
+#[test]
+fn calls_that_find_the_pages_stale_together_read_the_catalogue_once() -> Outcome {
+    let host = HeldCatalogue::default();
+    let settings = McpSettings::default();
+    let server = McpServer::new(Box::new(host.clone()), settings.clone());
+    let inbox = server.settings_inbox();
+    let copy = settings
+        .clone()
+        .with_list_ttl_ms(settings.list_ttl_ms() / 2)?;
+    let lines = steps(
+        Served::Rmcp,
+        server,
+        vec![
+            // The first list reads the catalogue.
+            Step::Send(request(1, "tools/list", json!({"_meta": meta_latest()}))),
+            // A copy that changes the pages, posted; the next reading held.
+            host.step_hold(true),
+            Step::Do(Box::new(move || {
+                inbox.post(&copy);
+                Ok(())
+            })),
+            // A call takes the copy and reads the catalogue again, held.
+            Step::Post(call_latest(2, "session.info", json!({}))),
+            host.step_until_begun(2),
+            // Another call finds the pages stale too, while that reading goes on; once `rmcp`
+            // answered the `ping` after it, it came to its look at the catalogue.
+            Step::Post(call_latest(3, "session.info", json!({}))),
+            Step::Send(request(4, "ping", json!({}))),
+            host.step_hold(false),
+        ],
+    )?;
+    // Both calls answered, the catalogue read once for both.
+    let answered: Vec<&Value> = lines.iter().flatten().collect();
+    for id in [2, 3] {
+        let answer = answered
+            .iter()
+            .find(|line| line["id"] == id)
+            .ok_or_else(|| format!("the answer of the call {id}: {answered:?}"))?;
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+    }
+    assert_eq!(host.readings().begun, 2);
+    Ok(())
+}
