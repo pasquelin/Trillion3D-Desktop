@@ -479,10 +479,8 @@ impl SettingsRegistry {
                 expected: plan.kind,
             })?;
         let (checked, former) = check_on_reference(reference, plan, value, check);
-        if let Some(former) = former
-            && !former.is_scalar()
-        {
-            self.leaving.push(former);
+        if let Some(former) = former {
+            release_into(former, &mut self.leaving);
         }
         checked
     }
@@ -653,76 +651,54 @@ impl SettingsRegistry {
             })
             .collect();
         judged.sort_unstable();
+        // The values tried of a set, each with the rank of its entry, pushed together: a value
+        // and its entry always pair.
         let mut tried: Vec<(SettingKey, Resolved)> = Vec::new();
-        // The common resolutions a context replaces, while it is judged, by its own.
-        let mut set_aside: Vec<(usize, Resolved)> = Vec::new();
+        let mut aside: Vec<(usize, Option<Resolved>)> = Vec::new();
+        let mut released = core::mem::take(&mut self.leaving);
+        let mut judgment = Ok(());
         for run in judged.chunk_by(|(set, _), (other, _)| set == other) {
-            let Some((set, first)) = run
-                .first()
-                .and_then(|&(set, at)| Some((set, entries.get(at)?.0)))
-            else {
+            let Some(&(set, _)) = run.first() else {
                 continue;
             };
             // Each value resolved once, in common (`docs/design/reglages.md`, amendment 19,
             // point 57 (a)).
-            let mut released = core::mem::take(&mut self.leaving);
-            tried.extend(run.iter().filter_map(|&(_, at)| {
-                let (key, entry) = entries.get(at)?;
-                let place = with_auto(posed, entry);
-                let after = self.resolve_tried(
-                    *key,
-                    Ctx::Common,
-                    (place, candidate_of(entry)),
-                    &mut released,
-                );
-                Some((*key, after))
-            }));
-            self.leaving = released;
-            let mut judgment = self.judge_tried((set, Ctx::Common), (posed, &tried));
-            for ctx in self.copying_contexts(set) {
-                if judgment.is_err() {
-                    break;
-                }
-                if !self.caught_up(ctx) {
-                    continue;
-                }
-                // A setting with a value per context resolves again there; the others read
-                // their common value in it, already resolved.
-                let mut released = core::mem::take(&mut self.leaving);
-                for (rank, ((key, after), &(_, at))) in tried.iter_mut().zip(run).enumerate() {
-                    let at_ctx = self.ctx_for(*key, ctx);
-                    if at_ctx == Ctx::Common {
-                        continue;
-                    }
-                    let Some((_, entry)) = entries.get(at) else {
-                        continue;
-                    };
+            for &(_, at) in run {
+                if let Some((key, entry)) = entries.get(at) {
                     let place = with_auto(posed, entry);
-                    let in_context = self.resolve_tried(
+                    let after = self.resolve_tried(
                         *key,
-                        at_ctx,
+                        Ctx::Common,
                         (place, candidate_of(entry)),
                         &mut released,
                     );
-                    set_aside.push((rank, core::mem::replace(after, in_context)));
-                }
-                self.leaving = released;
-                judgment = self.judge_tried((set, ctx), (posed, &tried));
-                for (rank, common) in set_aside.drain(..) {
-                    if let Some((_, after)) = tried.get_mut(rank) {
-                        let in_context = core::mem::replace(after, common);
-                        self.release_value(in_context.value);
-                    }
+                    tried.push((*key, after));
+                    aside.push((at, None));
                 }
             }
-            let judgment =
-                judgment.map_err(|refusal| (self.refused_by(&tried, &refusal, first), refusal));
+            let entry_of = |at: usize| entries.get(at).map(|(_, entry)| entry);
+            let judged_run = judge_everywhere(
+                &mut InPlace(self),
+                (set, Ctx::Common, posed),
+                (&entry_of, &mut tried, &mut aside),
+                &mut released,
+            );
+            if let (Err(refusal), Some(&(first, _))) = (judged_run, tried.first()) {
+                let key = self.refused_by(&tried, &refusal, first);
+                judgment = Err((key, refusal));
+            }
             for (_, after) in tried.drain(..) {
-                self.release_value(after.value);
+                release_into(after.value, &mut released);
             }
-            judgment?;
+            aside.clear();
+            if judgment.is_err() {
+                break;
+            }
         }
-        Ok(())
+        // What the judgments left to free joins what this check leaves, off the frame.
+        released.append(&mut self.leaving);
+        self.leaving = released;
+        judgment
     }
 
     /// The setting a refusal of the check of a set is said of: the first of `tried`, the values
@@ -1763,9 +1739,7 @@ impl SettingsRegistry {
 
     /// A value done with: one that holds the heap leaves to be freed off the frame.
     fn release_value(&mut self, value: SettingValue) {
-        if !value.is_scalar() {
-            self.leaving.push(value);
-        }
+        release_into(value, &mut self.leaving);
     }
 
     /// Puts `value` in the field of `key` in the reference of `set` for `ctx`, the former
@@ -2782,10 +2756,8 @@ impl SettingsRegistry {
             }
         }
         for (_, entry) in snapshot.values.drain(kept..) {
-            if let EntryValue::Value(value) = entry.value
-                && !value.is_scalar()
-            {
-                self.leaving.push(value);
+            if let EntryValue::Value(value) = entry.value {
+                release_into(value, &mut self.leaving);
             }
         }
     }
@@ -3892,9 +3864,7 @@ impl SettingsRegistry {
             .map(|context| (context.delta, context.target()))
         else {
             // A context gone: the value it would have taken leaves to be freed off the frame.
-            if !value.is_scalar() {
-                released.push(value);
-            }
+            release_into(value, released);
             return;
         };
         let at = match held {
@@ -3915,8 +3885,7 @@ impl SettingsRegistry {
         };
         match deltas.get_mut(at) {
             Some(delta) => delta.push(set, decl, (field, key_slot), value),
-            None if !value.is_scalar() => released.push(value),
-            None => {}
+            None => release_into(value, released),
         }
     }
 
@@ -4417,9 +4386,7 @@ impl SettingsRegistry {
         // (`docs/design/reglages.md`, amendment 19, point 58 (d)).
         for (key, value) in former {
             self.mark(key, ctx);
-            if !value.is_scalar() {
-                leaving.push(value);
-            }
+            release_into(value, &mut leaving);
         }
         self.leaving = leaving;
         self.dirty = true;
@@ -4431,9 +4398,7 @@ impl SettingsRegistry {
 fn give_up_imposed_before(context: &mut Context, leaving: &mut Vec<SettingValue>) {
     context.before_kept = false;
     for (_, value) in context.imposed_before.drain(..) {
-        if !value.is_scalar() {
-            leaving.push(value);
-        }
+        release_into(value, leaving);
     }
 }
 
@@ -4772,45 +4737,80 @@ fn dry_run_steps(
     if !checked {
         return Ok(after);
     }
-    let tried = [(key, after)];
-    let mut judged = support.judge((set, ctx), (at, &tried), released);
-    if ctx == Ctx::Common {
-        for context in support.registry().copying_contexts(set) {
-            if judged.is_err() {
-                break;
-            }
-            let at_ctx = support.registry().ctx_for(key, context);
-            // A setting without a value per context reads its common value there: resolved
-            // once, judged in each context (`docs/design/reglages.md`, amendment 19, point 57
-            // (a)).
-            if at_ctx == Ctx::Common {
-                judged = support.judge((set, context), (at, &tried), released);
-                continue;
-            }
-            let in_context =
-                support
-                    .registry()
-                    .resolve_tried(key, at_ctx, (at, candidate_of(entry)), released);
-            let in_context = [(key, in_context)];
-            judged = support.judge((set, context), (at, &in_context), released);
-            let [(_, in_context)] = in_context;
-            if !in_context.value.is_scalar() {
-                released.push(in_context.value);
-            }
-        }
-    }
+    // One value, kept on the stack: nothing allocated for a dry run.
+    let mut tried = [(key, after)];
+    // Its one entry, whatever the rank it is given.
+    let mut aside = [(usize::MIN, None)];
+    let entry_of = |_: usize| Some(entry);
+    let judged = judge_everywhere(
+        support,
+        (set, ctx, at),
+        (&entry_of, &mut tried, &mut aside),
+        released,
+    );
     let [(_, after)] = tried;
     match judged {
         Ok(()) => Ok(after),
         Err(refusal) => {
             // Nothing freed in the frame: the value it would read back leaves with the others
             // (point 58 (d)).
-            if !after.value.is_scalar() {
-                released.push(after.value);
-            }
+            release_into(after.value, released);
             Err(refusal)
         }
     }
+}
+
+/// The entry of a value tried, by the rank of its entry.
+type EntryOf<'e> = dyn Fn(usize) -> Option<&'e EntryValue> + 'e;
+
+/// The rank of the entry of a value tried, and its common resolution while a context judges
+/// with its own.
+type SetAside = (usize, Option<Resolved>);
+
+/// The judgment of `set` on what `tried` gives at `posed`, written once for a dry run (one
+/// setting) and for a command that writes a file of the author (several): in `ctx`, and, for a
+/// common value, in each context that holds a copy of the set, as the series judges it
+/// (`docs/design/reglages.md`, amendment 19, points 57 (a) and 58 (b)). The caller resolves
+/// each value once, in `ctx`; a context resolves again only a setting with a value per
+/// context, put in `tried` for its judgment while its common resolution waits in `aside`, then
+/// given back; a setting without one reads its common resolution there. `aside` pairs each
+/// value of `tried`, by rank, with the rank of its entry, which `entry_of` gives. Stops at the
+/// first refusal; nothing allocated, whatever is resolved again leaves with `released`.
+fn judge_everywhere<'e>(
+    support: &mut dyn DrySupport,
+    (set, ctx, posed): (usize, Ctx, Position),
+    (entry_of, tried, aside): (&EntryOf<'e>, &mut [(SettingKey, Resolved)], &mut [SetAside]),
+    released: &mut Vec<SettingValue>,
+) -> Result<(), Refusal> {
+    let mut judged = support.judge((set, ctx), (posed, tried), released);
+    if ctx != Ctx::Common {
+        return judged;
+    }
+    for context in support.registry().copying_contexts(set) {
+        if judged.is_err() {
+            break;
+        }
+        for ((key, after), (at, slot)) in tried.iter_mut().zip(aside.iter_mut()) {
+            let at_ctx = support.registry().ctx_for(*key, context);
+            let Some(entry) = entry_of(*at).filter(|_| at_ctx != Ctx::Common) else {
+                continue;
+            };
+            let in_context = support.registry().resolve_tried(
+                *key,
+                at_ctx,
+                (with_auto(posed, entry), candidate_of(entry)),
+                released,
+            );
+            *slot = Some(core::mem::replace(after, in_context));
+        }
+        judged = support.judge((set, context), (posed, tried), released);
+        for ((_, after), (_, slot)) in tried.iter_mut().zip(aside.iter_mut()) {
+            if let Some(common) = slot.take() {
+                release_into(core::mem::replace(after, common).value, released);
+            }
+        }
+    }
+    judged
 }
 
 /// A clear removes entries of the session or of the user only.
@@ -4836,8 +4836,14 @@ fn reads_platform(decl: &crate::decl::SettingDecl) -> bool {
 
 /// A value that leaves the registry: a text or a list goes to be freed off the frame.
 fn release(value: SettingValue, out: &mut VersionOut) {
+    release_into(value, &mut out.released_values);
+}
+
+/// A value done with, into `released`, when it holds the heap (a text, a list): freed off the
+/// frame, never in it; a scalar holds nothing to free.
+fn release_into(value: SettingValue, released: &mut Vec<SettingValue>) {
     if !value.is_scalar() {
-        out.released_values.push(value);
+        released.push(value);
     }
 }
 
