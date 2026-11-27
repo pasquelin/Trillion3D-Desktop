@@ -42,7 +42,7 @@ pub(crate) struct TextRange {
 
 /// The flags of an object.
 pub(crate) mod flag {
-    /// The slot holds an object.
+    /// Fixed (structure): the slot holds an object, the lowest bit of the flags.
     pub(crate) const LIVE: u32 = 1;
     /// The object has a name.
     pub(crate) const NAMED: u32 = 1 << 1;
@@ -250,9 +250,9 @@ impl Work {
     }
 }
 
-/// Not yet known, for a mark per type.
+/// Fixed (structure): not yet known, for a mark per type, the first of its three states.
 pub(crate) const UNKNOWN: u8 = 0;
-/// Yes, for a mark per type.
+/// Fixed (structure): yes, for a mark per type, the second of its three states.
 pub(crate) const YES: u8 = 1;
 /// Fixed (structure): no, for a mark per type, the third of its three states.
 pub(crate) const NO: u8 = 2;

@@ -190,6 +190,66 @@ pub const ZONE_TEXT_MAX_BYTES_BUILT: Option<usize> = Some(ZONE_TEXT_MAX_BYTES);
 #[cfg(not(feature = "instrumentation"))]
 pub const ZONE_TEXT_MAX_BYTES_BUILT: Option<usize> = None;
 
+/// Setting default (profiling.zone_call_stack_depth): no call stack, 0 frames: taking one at
+/// the opening of a zone costs far more than the zone itself.
+pub const ZONE_CALL_STACK_DEPTH_DEFAULT: u64 = 0;
+
+/// Setting bound (profiling.zone_call_stack_depth): 0 frames, no call stack.
+pub const ZONE_CALL_STACK_DEPTH_LEAST: u64 = 0;
+
+/// Setting bound (profiling.zone_call_stack_depth): 62 frames, the deepest call stack the
+/// pinned client of the profiler keeps on every system: its `Callstack`, in
+/// `tracy/client/TracyCallstack.hpp` of `tracy-client-sys` 0.30.1, asserts
+/// `depth >= 1 && depth < 63` where it walks the frames of Windows and where it unwinds them
+/// (Android and the other systems of that walker), and `tracy-client` 0.19 lowers a deeper
+/// one to 62 on Windows.
+pub const ZONE_CALL_STACK_DEPTH_MOST: u64 = 62;
+
+/// The build setting `profiling.zone_call_stack_depth`, read once, at compile time, with
+/// instrumentation only: the one build where a zone opens.
+#[cfg(feature = "instrumentation")]
+const ZONE_CALL_STACK_DEPTH_SETTING: BuildSetting = build_setting!(
+    "profiling.zone_call_stack_depth",
+    "T3DD_PROFILING_ZONE_CALL_STACK_DEPTH",
+    ZONE_CALL_STACK_DEPTH_DEFAULT,
+    ZONE_CALL_STACK_DEPTH_LEAST,
+    ZONE_CALL_STACK_DEPTH_MOST
+);
+
+/// The frames of the call stack the client takes when a zone opens, as this build was
+/// compiled with it: the build setting `profiling.zone_call_stack_depth`, given by the
+/// variable `T3DD_PROFILING_ZONE_CALL_STACK_DEPTH` of the build, else its default. A
+/// constant the compiler folds: at 0, a zone opens without a call stack, and nothing is
+/// read when it opens. Read in 16 bits, the width the client takes it in: a most value past
+/// them would stop the compilation.
+#[cfg(feature = "instrumentation")]
+const ZONE_CALL_STACK_DEPTH: u16 = ZONE_CALL_STACK_DEPTH_SETTING.value_u16();
+
+/// The value this build was compiled with of the build setting
+/// `profiling.zone_call_stack_depth` (the frames of the call stack the client takes when a
+/// zone opens), or `None` when the profiler is not built. With `instrumentation`, the
+/// variable `T3DD_PROFILING_ZONE_CALL_STACK_DEPTH` of the build gives it, else its default,
+/// and a value outside its bounds stops the compilation. Without, no zone ever opens and the
+/// setting is not read: a module turned off judges none of its settings, so any value of the
+/// variable compiles.
+///
+/// A depth above 0 costs far more than the zone at every opening, and shows a call stack
+/// only where the client has a walker of the stack: Windows on the desktop, Linux, Android,
+/// Apple's systems and the BSDs; elsewhere the client takes none. The frames are named by
+/// the symbols of the executable (the `profiling` Cargo profile keeps them), in the fast mode
+/// of the client: this crate leaves off its option `callstack-inlines`, so a function inlined
+/// into another shows as the one it was inlined into, and its option `demangle`, so the
+/// client writes the names of the frames with its own demangler, made for C++, not with the
+/// demangler of Rust.
+#[cfg(feature = "instrumentation")]
+pub const ZONE_CALL_STACK_DEPTH_BUILT: Option<u16> = Some(ZONE_CALL_STACK_DEPTH);
+
+/// The value this build was compiled with of the build setting
+/// `profiling.zone_call_stack_depth`: none, the profiler is not built, and the setting is not
+/// read (see the build with `instrumentation`).
+#[cfg(not(feature = "instrumentation"))]
+pub const ZONE_CALL_STACK_DEPTH_BUILT: Option<u16> = None;
+
 /// How an executable records: not at all, from its start, or while a profiler is
 /// connected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -478,9 +538,9 @@ mod tests {
         let most = super::ZONE_TEXT_MAX_BYTES_MOST;
         // The first value refused is the first length the client refuses.
         assert_eq!(most + 1, u64::from(u16::MAX));
-        assert_eq!(declared_zone_text_length(most), Ok(most));
+        assert_eq!(declared(super::ZONE_TEXT_MAX_BYTES_SETTING, most), Ok(most));
         assert_eq!(
-            declared_zone_text_length(most + 1),
+            declared(super::ZONE_TEXT_MAX_BYTES_SETTING, most + 1),
             Err(t3dd_base::BuildSettingFault::Outside(most + 1))
         );
     }
@@ -491,18 +551,23 @@ mod tests {
     #[test]
     fn the_zone_text_length_admits_its_lower_bound_and_refuses_the_one_under() {
         let least = super::ZONE_TEXT_MAX_BYTES_LEAST;
-        assert_eq!(declared_zone_text_length(least), Ok(least));
         assert_eq!(
-            declared_zone_text_length(least - 1),
+            declared(super::ZONE_TEXT_MAX_BYTES_SETTING, least),
+            Ok(least)
+        );
+        assert_eq!(
+            declared(super::ZONE_TEXT_MAX_BYTES_SETTING, least - 1),
             Err(t3dd_base::BuildSettingFault::Outside(least - 1))
         );
     }
 
-    /// What the declaration of `profiling.zone_text_max_bytes` gives when the variable of the
-    /// build says `given`: the value, or why it is refused.
+    /// What the declaration of `setting` gives when the variable of the build says `given`:
+    /// the value, or why it is refused.
     #[cfg(feature = "instrumentation")]
-    fn declared_zone_text_length(given: u64) -> Result<u64, t3dd_base::BuildSettingFault> {
-        let setting = super::ZONE_TEXT_MAX_BYTES_SETTING;
+    fn declared(
+        setting: t3dd_base::BuildSetting,
+        given: u64,
+    ) -> Result<u64, t3dd_base::BuildSettingFault> {
         let text = given.to_string();
         t3dd_base::BuildSetting::declare(
             setting.key(),
@@ -535,6 +600,60 @@ mod tests {
     #[test]
     fn without_instrumentation_no_zone_text_length_is_compiled() {
         assert_eq!(super::ZONE_TEXT_MAX_BYTES_BUILT, None);
+    }
+
+    /// The variable of the build may give the upper bound of
+    /// `profiling.zone_call_stack_depth`, the deepest call stack the client of the profiler
+    /// keeps; the depth after it is refused, outside the bounds, which stops the compilation
+    /// of a build given it.
+    #[cfg(feature = "instrumentation")]
+    #[test]
+    fn the_zone_call_stack_depth_admits_its_upper_bound_and_refuses_the_next() {
+        let setting = super::ZONE_CALL_STACK_DEPTH_SETTING;
+        let most = super::ZONE_CALL_STACK_DEPTH_MOST;
+        assert_eq!(declared(setting, most), Ok(most));
+        assert_eq!(
+            declared(setting, most + 1),
+            Err(t3dd_base::BuildSettingFault::Outside(most + 1))
+        );
+    }
+
+    /// The variable of the build may give the lower bound of
+    /// `profiling.zone_call_stack_depth`, no call stack; there is no depth under it.
+    #[cfg(feature = "instrumentation")]
+    #[test]
+    fn the_zone_call_stack_depth_admits_no_call_stack() {
+        let setting = super::ZONE_CALL_STACK_DEPTH_SETTING;
+        let least = super::ZONE_CALL_STACK_DEPTH_LEAST;
+        assert_eq!(least, u64::MIN);
+        assert_eq!(declared(setting, least), Ok(least));
+    }
+
+    /// The depth of the call stack a zone opens with is the build setting
+    /// `profiling.zone_call_stack_depth`: the value its variable gives the build, else its
+    /// default.
+    #[cfg(feature = "instrumentation")]
+    #[test]
+    fn the_zone_call_stack_depth_is_its_build_setting() {
+        let setting = super::ZONE_CALL_STACK_DEPTH_SETTING;
+        assert_eq!(setting.key(), "profiling.zone_call_stack_depth");
+        assert_eq!(setting.variable(), "T3DD_PROFILING_ZONE_CALL_STACK_DEPTH");
+        let given = option_env!("T3DD_PROFILING_ZONE_CALL_STACK_DEPTH")
+            .map(|text| text.parse::<u64>().ok());
+        let expected = given.unwrap_or(Some(super::ZONE_CALL_STACK_DEPTH_DEFAULT));
+        assert_eq!(Some(u64::from(super::ZONE_CALL_STACK_DEPTH)), expected);
+        assert_eq!(
+            super::ZONE_CALL_STACK_DEPTH_BUILT,
+            Some(super::ZONE_CALL_STACK_DEPTH)
+        );
+    }
+
+    /// Without the profiler, the build setting is not read: no depth is compiled, whatever
+    /// the variable of the build says.
+    #[cfg(not(feature = "instrumentation"))]
+    #[test]
+    fn without_instrumentation_no_zone_call_stack_depth_is_compiled() {
+        assert_eq!(super::ZONE_CALL_STACK_DEPTH_BUILT, None);
     }
 
     #[test]

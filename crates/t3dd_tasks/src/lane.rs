@@ -83,9 +83,9 @@ struct LaneItem {
 const PHASE_BITS: u32 = 2;
 /// The mask of the phase.
 const PHASE_MASK: u64 = (1 << PHASE_BITS) - 1;
-/// A case free.
+/// Fixed (structure): a case free, the phase a case starts in.
 const FREE: u64 = 0;
-/// A case being opened.
+/// Fixed (structure): a case being opened.
 const OPENING: u64 = 1;
 /// Fixed (structure): a case open.
 const OPEN: u64 = 2;
@@ -98,9 +98,9 @@ const fn word(generation: u64, phase: u64) -> u64 {
     (generation << PHASE_BITS) | phase
 }
 
-/// A lane running.
+/// Fixed (structure): a lane running.
 const RUNNING_HEAD: u64 = 0;
-/// A lane whose head waits for a prerequisite.
+/// Fixed (structure): a lane whose head waits for a prerequisite.
 const STOPPED_HEAD: u64 = 1;
 
 /// The bits of the places in the word of the places, below the generation of the lane: half a

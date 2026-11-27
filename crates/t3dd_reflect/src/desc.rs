@@ -631,9 +631,9 @@ impl Named for VariantDesc {
     }
 }
 
-/// The version of the provided types, and of a value read whole or a container built by
-/// `TypeDesc::opaque` and `TypeDesc::container`: their shape is that of their kind, and has
-/// not changed since it was first given.
+/// Fixed (format): the version of the provided types, and of a value read whole or a
+/// container built by `TypeDesc::opaque` and `TypeDesc::container`: their shape is that of
+/// their kind, and has not changed since it was first given.
 pub(crate) const PROVIDED_TYPE_VERSION: u32 = 1;
 
 /// The description of a type: static, built at compile time, never registered at start.

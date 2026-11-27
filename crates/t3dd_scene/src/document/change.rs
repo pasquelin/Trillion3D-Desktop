@@ -1124,7 +1124,7 @@ impl Document {
         out: &mut Vec<ObjectSlot>,
     ) -> Result<(), DocumentError> {
         // The sources marked; a source with a source above it is copied with it.
-        /// The mark of a source.
+        /// Fixed (structure): the mark of a source, the first of the two marks.
         const SOURCE: u8 = 1;
         /// Fixed (structure): the mark of a source without a source above it, the second of
         /// the two marks.
