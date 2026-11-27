@@ -200,12 +200,12 @@ fn per_place(
     NonZeroUsize::new(usize::try_from(wanted).unwrap_or(usize::MAX)).unwrap_or(NonZeroUsize::MIN)
 }
 
-/// The participants of `config` on `topology` for `frame` frame workers resolved: written, or
+/// The participants of `config` on `topology` for the workers `counts` resolved: written, or
 /// the rule of the registry (`participants_within`). The start and `apply` read it here.
-fn participants_of(config: &SchedulerConfig, topology: &CpuTopology, frame: u32) -> u32 {
+fn participants_of(config: &SchedulerConfig, topology: &CpuTopology, counts: WorkerCounts) -> u32 {
     resolve(
         config.max_participants,
-        crate::commands::participants_within(topology.units_max(), frame),
+        crate::commands::participants_within(topology.units_max(), counts.frame, counts.service),
     )
 }
 
@@ -569,12 +569,20 @@ impl Scheduler {
             provider.max_threads(),
         );
         let counts = resolved.counts;
-        // The participants by the rule of the registry: the units, and the frame workers
-        // resolved and the place of the conductor; the combinations judged once the rules are
-        // resolved, as the registry judges them (amendment 26 point 19 (d)).
-        let participants = participants_of(config, topology, counts.frame);
-        super::check::check_resolved(config, counts.frame, participants, topology, None)?;
-        let workers = participants.max(counts.frame + counts.service).max(1) as usize;
+        // The participants by the rule of the registry: the units, the frame workers resolved
+        // and a place, the workers of the two families; the combinations judged once the rules
+        // are resolved, as the registry judges them (amendment 26 points 19 (d) and 22 (g)).
+        // The participants judged are taken as they are: nothing raises them.
+        let participants = participants_of(config, topology, counts);
+        super::check::check_resolved(
+            config,
+            counts.frame,
+            counts.service,
+            participants,
+            topology,
+            None,
+        )?;
+        let workers = participants as usize;
         let places = workers + config.attached_participants_max as usize;
         // The participants the reserves count, the count the registry reads too (amendment 26
         // point 20 (b)).
@@ -908,11 +916,12 @@ impl Scheduler {
             shared.provider.max_threads(),
         );
         // The combinations judged once the rules are resolved, before anything is applied.
-        let frame = resolved.counts.frame;
+        let counts = resolved.counts;
         super::check::check_resolved(
             config,
-            frame,
-            participants_of(config, topology, frame),
+            counts.frame,
+            counts.service,
+            participants_of(config, topology, counts),
             topology,
             shared.throttle.measured(),
         )?;

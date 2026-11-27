@@ -765,6 +765,15 @@ fn a_combination_left_to_a_rule_is_judged_at_start() {
     config.throttle.level_ratio = ProbeValue::Set(2.0);
     config.throttle.release_factor = ProbeValue::Set(3.0);
     refused_naming(&config, "task.throttle.release_factor");
+    // The workers of service of the rule past the places written, the frame workers leaving
+    // one (amendment 26 point 22 (g)): refused, not raised.
+    let plan = plan_workers(&eight_and_four(), 0, &TaskRuleSettings::default().rules());
+    let config = SchedulerConfig {
+        frame_workers: Count::Set(1),
+        max_participants: Count::Set(plan.service),
+        ..SchedulerConfig::default()
+    };
+    refused_naming(&config, "task.service_workers");
 }
 
 /// On a machine that tells nothing of its cores, the registry at its defaults passes the

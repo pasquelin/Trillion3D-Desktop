@@ -207,6 +207,11 @@ pub(crate) fn check_config(config: &SchedulerConfig) -> Result<(), TaskError> {
         set_value(config.frame_workers),
         set_value(config.max_participants),
     ))?;
+    combined(crate::commands::workers_valid(
+        set_value(config.frame_workers),
+        set_value(config.service_workers),
+        set_value(config.max_participants),
+    ))?;
     within(
         T::ATTACHED_PARTICIPANTS_MAX,
         config.attached_participants_max,
@@ -608,10 +613,11 @@ fn check_tables(config: &SchedulerConfig) -> Result<(), TaskError> {
 }
 
 /// The combinations of `config` judged once its rules are resolved, by the functions of the
-/// registry (amendment 26 point 19 (d)): `frame` frame workers against `participants`
-/// participants, and the factor of the probe against its threshold of return, the ratio of
-/// the levels `measured` known. Where a side is left to its rule, the registry judges its
-/// derived value: so does this, and both verdicts are the same.
+/// registry (amendment 26 points 19 (d) and 22 (g)): `frame` frame workers and `service`
+/// service workers against `participants` participants, and the factor of the probe against
+/// its threshold of return, the ratio of the levels `measured` known. Where a side is left to
+/// its rule, the registry judges its derived value: so does this, and both verdicts are the
+/// same.
 ///
 /// # Errors
 ///
@@ -619,12 +625,18 @@ fn check_tables(config: &SchedulerConfig) -> Result<(), TaskError> {
 pub(crate) fn check_resolved(
     config: &SchedulerConfig,
     frame: u32,
+    service: u32,
     participants: u32,
     topology: &t3dd_topology::CpuTopology,
     measured: Option<f64>,
 ) -> Result<(), TaskError> {
     combined(frame_workers_valid(
         Some(u64::from(frame)),
+        Some(u64::from(participants)),
+    ))?;
+    combined(crate::commands::workers_valid(
+        Some(u64::from(frame)),
+        Some(u64::from(service)),
         Some(u64::from(participants)),
     ))?;
     let (ratio, _) = super::throttle::level_ratio_of(&config.throttle, topology, measured);
@@ -929,6 +941,22 @@ mod tests {
             Err(TaskError::SettingsRefused { settings, .. })
                 if settings.contains(&"task.max_participants")
         ));
+        // The workers of the two families past the places written, the three keys named; as
+        // many workers as places are taken (amendment 26 point 22 (g)).
+        let workers = |frame, service| SchedulerConfig {
+            frame_workers: Count::Set(frame),
+            service_workers: Count::Set(service),
+            max_participants: Count::Set(4),
+            ..SchedulerConfig::default()
+        };
+        assert!(matches!(
+            check_config(&workers(2, 4)),
+            Err(TaskError::SettingsRefused { settings, .. })
+                if ["task.frame_workers", "task.service_workers", "task.max_participants"]
+                    .iter()
+                    .all(|key| settings.contains(key))
+        ));
+        assert_eq!(check_config(&workers(2, 2)), Ok(()));
         // A nanosecond under the shortest interval: compared without rounding, refused.
         let mut config = SchedulerConfig::default();
         config.throttle.interval = NanoDuration(REREAD_INTERVAL_LEAST_MS * NS_PER_MS - 1);

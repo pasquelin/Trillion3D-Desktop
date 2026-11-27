@@ -287,27 +287,38 @@ fn blocking_rule(view: &FactView<'_>) -> SettingValue {
 
 /// `task.max_participants`: the participants possible, the sum of the most units of the
 /// levels, and at least the frame workers resolved — the author's or the rule's — and a place
-/// for the conductor (amendment 26 point 19 (d)).
+/// for the conductor (amendment 26 point 19 (d)), and the workers of the two families
+/// (point 22 (g)).
 fn participants_max_rule(view: &FactView<'_>) -> SettingValue {
-    let frame = view
-        .setting("task.frame_workers")
-        .and_then(SettingValue::as_unsigned)
-        .and_then(|frame| u32::try_from(frame).ok())
-        .unwrap_or_else(|| frame_workers_within(plan_of_facts(view).frame));
+    let resolved = |name: &str, rule: &dyn Fn() -> u32| {
+        view.setting(name)
+            .and_then(SettingValue::as_unsigned)
+            .and_then(|count| u32::try_from(count).ok())
+            .unwrap_or_else(rule)
+    };
+    let frame = resolved("task.frame_workers", &|| {
+        frame_workers_within(plan_of_facts(view).frame)
+    });
+    let service = resolved("task.service_workers", &|| {
+        service_workers_within(plan_of_facts(view).service)
+    });
     SettingValue::Unsigned(u64::from(participants_within(
         participants_possible(view),
         frame,
+        service,
     )))
 }
 
-/// The participants the rule of `task.max_participants` gives for `units` units possible
-/// and `frame` frame workers resolved: the larger of the units and of the frame workers plus
-/// the place of the conductor, within the range of the setting. The registry and the
-/// scheduler read it here.
-pub(crate) fn participants_within(units: u32, frame: u32) -> u32 {
+/// The participants the rule of `task.max_participants` gives for `units` units possible,
+/// `frame` frame workers and `service` service workers resolved: the largest of the units,
+/// of the frame workers plus a place (`frame_workers_valid`) and of the workers of the two
+/// families (`workers_valid`), within the range of the setting: a value derived is never
+/// refused by either. The registry and the scheduler read it here.
+pub(crate) fn participants_within(units: u32, frame: u32, service: u32) -> u32 {
     let range = TaskSettings::MAX_PARTICIPANTS_RANGE;
     units
         .max(frame.saturating_add(1))
+        .max(frame.saturating_add(service))
         .clamp(*range.start(), *range.end())
 }
 
@@ -869,7 +880,7 @@ pub struct TaskSettings {
     /// The workers that may ever exist: the most hardware threads of every level, and at
     /// least the frame workers and the place of the conductor.
     #[reflect(range(2..=4096), unit = "count(participants)")]
-    #[setting(default = derived(participants_max_rule, reads = ["cpu.levels", "task.frame_workers"]),
+    #[setting(default = derived(participants_max_rule, reads = ["cpu.levels", "task.frame_workers", "task.service_workers"]),
               origin = "fact: cpu.levels", sources = "project, platform, session", writer = author,
               takes_effect = reload(host, reason = "the places of the participants are reserved at start"))]
     pub max_participants: u32,
@@ -1144,14 +1155,20 @@ pub struct TaskSettings {
     pub realtime_audio_fallback_class: AudioFallback,
 }
 
-/// The queue of a participant holds a power of two of places, and the frame workers leave a
-/// place of participant for the conductor.
+/// The queue of a participant holds a power of two of places, the frame workers leave a
+/// place of participant for the conductor, and the workers hold within the places.
 fn task_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     let whole = |field| set.read(field).as_unsigned();
     local_queue_valid(whole(TaskSettings::LOCAL_QUEUE_SLOTS.field))?;
-    frame_workers_valid(
+    let (frame, participants) = (
         whole(TaskSettings::FRAME_WORKERS.field),
         whole(TaskSettings::MAX_PARTICIPANTS.field),
+    );
+    frame_workers_valid(frame, participants)?;
+    workers_valid(
+        frame,
+        whole(TaskSettings::SERVICE_WORKERS.field),
+        participants,
     )
 }
 
@@ -1181,6 +1198,29 @@ pub(crate) fn frame_workers_valid(
         return Err(CombinationError {
             settings: &["task.frame_workers", "task.max_participants"],
             reason: "the frame workers leave one place of participant at least, for the conductor",
+        });
+    }
+    Ok(())
+}
+
+/// `task.frame_workers` + `task.service_workers` ≤ `task.max_participants`: the workers take
+/// places of participant, which nothing raises past what is written (amendment 26 point
+/// 22 (g)).
+pub(crate) fn workers_valid(
+    frame: Option<u64>,
+    service: Option<u64>,
+    participants: Option<u64>,
+) -> Result<(), CombinationError> {
+    if let (Some(frame), Some(service), Some(participants)) = (frame, service, participants)
+        && frame.saturating_add(service) > participants
+    {
+        return Err(CombinationError {
+            settings: &[
+                "task.frame_workers",
+                "task.service_workers",
+                "task.max_participants",
+            ],
+            reason: "the workers of the two families hold within the places of participant",
         });
     }
     Ok(())
@@ -2597,6 +2637,65 @@ mod tests {
         );
     }
 
+    /// Amendment 26 point 22 (g): the workers of the two families hold within the places of
+    /// participant written: four workers of service and two of frame on four places are
+    /// refused, the three keys named; as many workers as places are taken.
+    #[test]
+    fn the_workers_hold_within_the_participants() {
+        let Err(refused) = task_valid(&set_of(4, 2, 4)) else {
+            panic!("more workers than places is refused");
+        };
+        for key in [
+            "task.frame_workers",
+            "task.service_workers",
+            "task.max_participants",
+        ] {
+            assert!(refused.settings.contains(&key), "{key}");
+        }
+        assert_eq!(task_valid(&set_of(4, 2, 2)), Ok(()));
+    }
+
+    /// Amendment 26 point 22 (g): with every count left to its rule, the participants derived
+    /// are those of before the workers of service were counted — the larger of the units and
+    /// of the frame workers plus a place — on the least machine, the machine of measure and a
+    /// very large one: no default changes, and no value derived is refused.
+    #[test]
+    fn the_participants_derived_do_not_change() {
+        for levels in [
+            vec![level("performance", 1, 1)],
+            vec![level("performance", 8, 8), level("efficiency", 4, 4)],
+            vec![
+                level("performance", 2_048, 2_048),
+                level("efficiency", 1_024, 1_024),
+            ],
+        ] {
+            let facts = facts(levels, "linux");
+            let view = FactView::of_facts(&facts, READS);
+            let plan = plan_of_facts(&view);
+            let range = TaskSettings::MAX_PARTICIPANTS_RANGE;
+            let before = participants_possible(&view)
+                .max(plan.frame + 1)
+                .clamp(*range.start(), *range.end());
+            assert_eq!(
+                participants_within(participants_possible(&view), plan.frame, plan.service),
+                before,
+                "{plan:?}"
+            );
+            let derived = set_of(before, plan.frame, plan.service);
+            assert_eq!(task_valid(&derived), Ok(()), "{plan:?}");
+        }
+    }
+
+    /// The set `task` with `participants`, `frame` and `service` workers.
+    fn set_of(participants: u32, frame: u32, service: u32) -> TaskSettings {
+        TaskSettings {
+            frame_workers: frame,
+            service_workers: service,
+            max_participants: participants,
+            ..TaskSettings::default()
+        }
+    }
+
     /// Amendment 26 point 19 (c) and zone 1 N13: on a machine past the most units the counts
     /// admit, the rules of `task.frame_workers` and `task.max_participants` stop at the most
     /// of their ranges, by the functions the scheduler reads too.
@@ -2608,11 +2707,13 @@ mod tests {
         );
         let past = participants.end().saturating_mul(2);
         assert_eq!(frame_workers_within(past), *frame.end());
-        assert_eq!(participants_within(past, past), *participants.end());
+        assert_eq!(participants_within(past, past, past), *participants.end());
         // At the bottom: none told, the least participants.
-        assert_eq!(participants_within(0, 0), *participants.start());
+        assert_eq!(participants_within(0, 0, 0), *participants.start());
         // The frame workers and the place of the conductor, past the units.
-        assert_eq!(participants_within(4, 8), 9);
+        assert_eq!(participants_within(4, 8, 1), 9);
+        // The workers of the two families past the units and the frame workers plus a place.
+        assert_eq!(participants_within(4, 2, 4), 6);
         let wide = facts(vec![level("performance", past, past)], "linux");
         let view = FactView::of_facts(&wide, READS);
         assert_eq!(
