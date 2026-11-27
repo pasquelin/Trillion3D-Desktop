@@ -314,6 +314,15 @@ impl Refusal {
     }
 }
 
+/// The note of a line the judgment of a change refused, when no answer carries it.
+pub(crate) fn line_refusal_note(path: &str, error: &FileError) -> Note {
+    Note {
+        code: error.code,
+        key: error.key,
+        message: line_refusal_text(path, error).into_boxed_str(),
+    }
+}
+
 /// What a line the judgment of a change refused says: its file and its place when a file holds
 /// it, then why (`docs/design/reglages.md`, amendment 19, point 47 (c)). The one text of such a
 /// line, in an answer as in a note.

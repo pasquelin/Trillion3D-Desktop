@@ -1047,16 +1047,12 @@ impl SettingsRegistry {
         }
         self.refresh_own();
         report.file_errors.append(&mut self.judging.errors);
-        for set in core::mem::take(&mut self.judging.declared) {
-            let Some(decl) = self.sets.get(set).map(|state| state.decl) else {
-                continue;
-            };
+        while let Some((_, _, type_name)) = self.next_unmended() {
             report.notes.push(Note {
                 code: codes::INVALID_COMBINATION,
                 key: None,
                 message: format!(
-                    "{}: its defaults break the check of the set, which no line mends",
-                    decl.type_name
+                    "{type_name}: its defaults break the check of the set, which no line mends"
                 )
                 .into_boxed_str(),
             });

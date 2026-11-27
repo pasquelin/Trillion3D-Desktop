@@ -254,11 +254,9 @@ impl SettingsService {
     /// point 51 (c)).
     pub(crate) fn note_refused(&mut self, refused: &[(Box<str>, crate::source::FileError)]) {
         for (path, error) in refused {
-            self.out.notes.push(crate::registry::types::Note {
-                code: error.code,
-                key: error.key,
-                message: crate::registry::types::line_refusal_text(path, error).into_boxed_str(),
-            });
+            self.out
+                .notes
+                .push(crate::registry::types::line_refusal_note(path, error));
         }
     }
 

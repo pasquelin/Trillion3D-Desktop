@@ -77,18 +77,12 @@ pub(crate) struct ProfileBook {
 impl ProfileBook {
     /// The profile `name` of the group selector `selector`.
     pub(crate) fn find(&self, selector: SettingKey, name: NameId) -> Option<&CompiledProfile> {
-        self.profiles
-            .binary_search_by(|profile| (profile.selector, profile.id).cmp(&(selector, Some(name))))
-            .ok()
-            .and_then(|at| self.profiles.get(at))
+        self.profile(selector, Some(name))
     }
 
     /// The profile of the free selector `selector`.
     pub(crate) fn free(&self, selector: SettingKey) -> Option<&CompiledProfile> {
-        self.profiles
-            .binary_search_by(|profile| (profile.selector, profile.id).cmp(&(selector, None)))
-            .ok()
-            .and_then(|at| self.profiles.get(at))
+        self.profile(selector, None)
     }
 
     /// The profile of `selector` named `name` (`None` for a free one).
