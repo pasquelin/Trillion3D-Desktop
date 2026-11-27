@@ -4,7 +4,8 @@
 //! `'static`, as the system names each parameter; what a task receives is the type at the
 //! lifetimes of the task, each field made from its parameter at those lifetimes. A grouping
 //! has no lifetime, one (the task's), or two: the task's first, the world's second, as
-//! `&'w mut DeferredWriter<'x>` and `EventOutbox<'w, 'x, E>` need.
+//! `&'w mut DeferredWriter<'x>` and `EventOutbox<'w, 'x, E>` need. Its gate is open when the
+//! gate of each field is.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -82,6 +83,11 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
                 #(<#types as #need>::plan(&mut state.#ranks, plan)?;)*
                 let _ = (state, plan);
                 ::core::result::Result::Ok(())
+            }
+
+            fn gate(state: &Self::State, plan: &#support::NeedPlan<'_>) -> bool {
+                let _ = (state, plan);
+                true #(&& <#types as #need>::gate(&state.#ranks, plan))*
             }
 
             fn fetch<'a, 'c: 'a, 'b: 'c>(
