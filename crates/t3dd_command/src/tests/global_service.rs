@@ -2264,6 +2264,84 @@ fn a_command_held_at_the_head_for_room_is_asked_for_by_a_take() -> Outcome {
     Ok(())
 }
 
+/// A hook of test that, at the first game action of a boundary (after the start of the
+/// boundary, before its end), fills the queue of the main track, runs the jobs, whose end of a
+/// job of the track then finds no room and sleeps, then takes the calls back out of the queue
+/// as a read of the boundary would.
+struct EndUnderABoundary<'a> {
+    registry: &'a Registry,
+    runner: &'a RecordingRunner,
+    done: bool,
+}
+
+impl crate::play::BoundaryHook for EndUnderABoundary<'_> {
+    fn before_input(
+        &mut self,
+        _stamp: &crate::play::PlayStamp,
+        _command: crate::decl::CommandId,
+    ) -> Result<(), CommandError> {
+        if core::mem::replace(&mut self.done, true) {
+            return Ok(());
+        }
+        let Some(main) = self.registry.track(MAIN) else {
+            return Ok(());
+        };
+        while main.inbound.push(filler()).is_ok() {}
+        self.runner.run_once(self.registry);
+        while main.inbound.pop().is_some() {}
+        Ok(())
+    }
+
+    fn after_input(
+        &mut self,
+        _stamp: &crate::play::PlayStamp,
+        _command: crate::decl::CommandId,
+        _args: &dyn crate::decl::PlayArgs,
+    ) {
+    }
+
+    fn player_change(
+        &mut self,
+        _call: crate::ids::InvocationId,
+        _change: &crate::play::PlayerChange,
+    ) -> crate::play::ChangeRoute {
+        crate::play::ChangeRoute::Here
+    }
+}
+
+#[test]
+fn a_track_job_end_left_by_a_full_queue_comes_back_at_rest() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    // A first action, so that the next one is admitted at once.
+    moved(&registry, &mut source, 0)?;
+    main.step(&registry);
+    drain(&registry);
+    start_job(&registry, &mut source, "gi.track.run")?;
+    moved(&registry, &mut source, 1)?;
+    // Under the boundary, the end of the job finds the queue full and sleeps; the read that
+    // follows makes room: the end of the boundary takes the job up again.
+    let mut hook = EndUnderABoundary {
+        registry: &registry,
+        runner: &runner,
+        done: false,
+    };
+    main.step_with(&registry, Some(&mut hook));
+    assert!(hook.done);
+    drain(&registry);
+    // Its step runs, its end enters the queue, and the next boundary answers the call.
+    assert_eq!(runner.run_once(&registry), 1);
+    main.step(&registry);
+    let out = drain(&registry);
+    assert!(
+        out.iter()
+            .any(|envelope| envelope.job.is_some() && envelope.status == Status::Done),
+        "{out:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn deposit_without_waker_costs_nothing() -> Outcome {
     let registry = registry()?;

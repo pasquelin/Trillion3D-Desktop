@@ -1539,9 +1539,11 @@ impl Registry {
                         Err(back) => envelope = back,
                     }
                 }
-                // The queue of its track full: the job sleeps until the next boundary of the
-                // track, which that boundary, having left calls, asks for; never a turn for
-                // nothing.
+                // The queue of its track full: the job sleeps until the boundary of the track
+                // reads that queue, never a turn for nothing. Due at the step of the boundary
+                // under way, if one is: its end wakes it, once its read made room
+                // (`wake_sleepers_after_read`); otherwise at the step of the last one, and the
+                // next boundary wakes it as it begins.
                 let next = self
                     .track(read_by)
                     .map_or(0, |inbound| inbound.next_tick.load(Ordering::Acquire));
@@ -1554,7 +1556,14 @@ impl Registry {
                 };
                 // Only a wake that comes from now on takes it again: an old one is spent.
                 slot.forget_storage_wake();
-                if self.sleep_until(job, read_by, t3dd_base::TickIndex(next)) {
+                if self.sleep_until(job, read_by, t3dd_base::TickIndex(next.saturating_sub(1))) {
+                    // Against the end of the boundary, which reads the queue then looks for
+                    // the jobs asleep: one of the two sees the other. Room made already, the
+                    // job takes itself up again.
+                    fence(Ordering::SeqCst);
+                    if !queue.is_full() {
+                        self.wake_job(job);
+                    }
                     return self.park(slot, task, false);
                 }
                 JobPoll::Continue(task)
@@ -2771,6 +2780,31 @@ impl Registry {
                 self.wake_job(back.0);
             }
         }
+    }
+
+    /// The boundary of `track` at `tick` read its queue: the jobs whose end found that queue
+    /// full and sleep for it are woken, now that it has room, so that such an end never waits
+    /// for a boundary nobody asks for. Nothing asleep: one look at the sleepers, no barrier,
+    /// no write; the queue still full: nothing more either.
+    ///
+    /// Why nothing is lost: a job that sleeps registers its sleep, passes a barrier, then
+    /// looks at the room of the queue (`post_job_end`); this boundary took calls out of the
+    /// queue, then looks at the sleepers. The pops of the queue, the registering of a sleep and
+    /// the looks at both queues are their sequentially consistent operations
+    /// (`BoundedQueue` over crossbeam's `ArrayQueue`): if this look misses the job, the job's
+    /// look at the room, after its own, sees the pops, and it takes itself up. A barrier here,
+    /// after a look that found the sleepers empty, would order nothing more; one before that
+    /// look would cost every boundary of every step.
+    pub(crate) fn wake_sleepers_after_read(
+        &self,
+        inbound: &crate::registry::TrackInbound,
+        track: TrackId,
+        tick: t3dd_base::TickIndex,
+    ) {
+        if self.sleepers.is_empty() || inbound.inbound.is_full() {
+            return;
+        }
+        self.wake_sleepers(track, tick);
     }
 
     /// Gives a job taken again to the runner (its callers made sure there is one). Refused,

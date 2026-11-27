@@ -833,6 +833,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             reads_held: in_flight > 0,
         },
     );
+    registry.wake_sleepers_after_read(inbound, track, tick);
     // The gestures changed: published for `gesture.list`, read at once.
     if core::mem::take(&mut commands.gestures.changed) {
         inbound.gestures.publish(registry, &commands.gestures);
