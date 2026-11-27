@@ -1913,15 +1913,19 @@ mod tests {
     ///
     /// With debug assertions on, `objc2` checks the signature of every message it sends, and
     /// that check allocates (it reads the method's encoding into boxes, `src/verify.rs` of
-    /// `objc2` 0.6.5): what is counted then is `objc2`'s, not the boundary's. The test runs where
-    /// they are off, as in a game shipped (`CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false`, or
-    /// `--release`).
+    /// `objc2` 0.6.5): what is counted then is `objc2`'s, not the boundary's. The ordinary tests
+    /// keep that check; this one runs in the step `bridge-alloc` of `tools/check.sh`, under the
+    /// profile `bridge-alloc`, without debug assertions, as in a game shipped (amendment 2,
+    /// line 23). Under debug assertions, run by hand, it says it is skipped.
     #[test]
-    #[cfg_attr(
-        debug_assertions,
-        ignore = "objc2 checks every message's signature under debug assertions, which allocates"
-    )]
+    #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
     fn the_path_of_an_image_never_allocates() {
+        if cfg!(debug_assertions) {
+            eprintln!(
+                "skipped: objc2 checks every message under debug assertions, which allocates"
+            );
+            return;
+        }
         for api in paths() {
             let mut opened = open_on(api);
             let device = &opened.device;

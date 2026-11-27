@@ -1458,6 +1458,26 @@ mod tests {
         assert!(objects.iter().all(|object| counted(object) == 2));
     }
 
+    /// `native_read_is_neither_send_nor_clone` (invariant 5 (c); amendment 2, line 13): a read of
+    /// the table cannot leave its thread nor be copied, so it dies with the call that holds it,
+    /// before its guard. Checked when the test compiles: each line below is ambiguous, and so
+    /// refused by the compiler, if the read has the trait.
+    #[test]
+    fn native_read_is_neither_send_nor_clone() {
+        trait AmbiguousIfSend<A> {
+            fn checked() {}
+        }
+        impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+        impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+        trait AmbiguousIfClone<A> {
+            fn checked() {}
+        }
+        impl<T: ?Sized> AmbiguousIfClone<()> for T {}
+        impl<T: ?Sized + Clone> AmbiguousIfClone<u8> for T {}
+        <NativeRead<'static, Probe> as AmbiguousIfSend<_>>::checked();
+        <NativeRead<'static, Probe> as AmbiguousIfClone<_>>::checked();
+    }
+
     /// `a_primed_thread_reads_without_allocating` (invariant 5 (a)): on a new thread, primed, the
     /// first read of the table allocates nothing. (Unprimed, it allocates the thread's node of
     /// `arc-swap`, unless a thread that ended left one to take again.)
