@@ -36,17 +36,17 @@ use crate::source::{
 };
 use crate::value::SettingValue;
 
-pub(crate) use build::NS_PER_MS;
 pub use build::{CommandLineSetting, FreezeReport, SettingsBuilder, SettingsError};
 pub(crate) use engine::Wait;
 use kind::SettingKind;
 use profiles::ProfileBook;
 use publish::{PublishTarget, PublishedCopies, TrackDelta};
 pub use shape::{CompiledShape, ProfileCompiler};
+pub(crate) use t3dd_base::NS_PER_MS;
 use types::{Candidate, Position, Provenance, ProvenanceRow};
 
 /// A context of values: the common one, or one live world, output or user profile.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum Ctx {
     Common,
     Track(usize),
@@ -167,6 +167,13 @@ pub(crate) struct Context {
     pub(crate) own: SourceSnapshot,
     /// The values imposed by the world that decides, sorted (a world only).
     pub(crate) imposed: Vec<(SettingKey, SettingValue)>,
+    /// The values imposed before the imposition not yet judged, sorted: what comes back when
+    /// the check of a set refuses it (`docs/design/reglages.md`, amendment 19, point 50). Kept
+    /// from `impose` to the end of the series that applies it.
+    pub(crate) imposed_before: Vec<(SettingKey, SettingValue)>,
+    /// Whether `imposed_before` holds the imposition of before this series: its buffer stays
+    /// with the world from one series to the next, never freed in the task.
+    pub(crate) before_kept: bool,
     pub(crate) authority: Option<TrackId>,
     pub(crate) apply_at: Option<TickIndex>,
     /// The running values of the sets with fields of its scope.
@@ -224,7 +231,7 @@ pub(crate) struct WaitingFact {
 }
 
 /// One entry of the work list: the rank of the setting, the setting, its context.
-type Work = Reverse<(u32, u32, Ctx)>;
+pub(crate) type Work = Reverse<(u32, u32, Ctx)>;
 
 /// The registry moves into the settings task, on another thread: checked when compiling.
 const _: fn() = || {
@@ -293,11 +300,8 @@ pub struct SettingsRegistry {
     /// The pass of settings of a service batch: open from its first entry to the end of node
     /// S2, one version at most (`docs/design/reglages.md`, amendment 16, point 2).
     pub(crate) pass: engine::Pass,
-    /// Whether a source is judged by the check of its sets, whole, on the structure it gives
-    /// (§3.8, step 7; amendment 19, points 35 and 38): from the moment the files are shaped at
-    /// the freeze, which judges the sources installed before, each in turn.
-    pub(crate) checks_sets: bool,
-    /// The lists of the judgment of a source, kept from one judgment to the next.
+    /// The judgment of the sets with a check, opened at the freeze (§3.8, step 7; amendment
+    /// 19, point 40), and its lists, kept from one pass to the next.
     pub(crate) judging: engine::JudgeScratch,
 }
 
@@ -679,24 +683,12 @@ impl SettingsRegistry {
 
     // ----- resolution ------------------------------------------------------------------
 
-    /// Walks the positions of `key` in `ctx`, from the strongest, until `visit` says stop.
+    /// Walks the positions of `key` in `ctx`, from the strongest, until `visit` says stop: the
+    /// order of the places of the engine (`Place`, in `engine.rs`), which its rankings read.
     pub(crate) fn visit_candidates(
         &self,
         key: SettingKey,
         ctx: Ctx,
-        visit: &mut dyn FnMut(Position, CandidateRef<'_>) -> bool,
-    ) {
-        self.visit_candidates_with(key, ctx, None, visit);
-    }
-
-    /// The same walk, with `substitute` in the place of what its position holds: a source
-    /// judged as it will be, the line it poses, or nothing where it poses none
-    /// (`docs/design/reglages.md` §3.8, step 7; amendment 19, point 38).
-    pub(crate) fn visit_candidates_with(
-        &self,
-        key: SettingKey,
-        ctx: Ctx,
-        substitute: Option<Substitute<'_>>,
         visit: &mut dyn FnMut(Position, CandidateRef<'_>) -> bool,
     ) {
         let Some(info) = self.info(key) else {
@@ -709,36 +701,23 @@ impl SettingsRegistry {
              addressed: bool,
              entry: Option<&SourceEntry>,
              visit: &mut dyn FnMut(Position, CandidateRef<'_>) -> bool| {
-                if !sources.contains(source) {
-                    return false;
-                }
-                at_place(substitute, Position::direct(source, addressed), entry).is_some_and(
-                    |(value, origin)| {
-                        let position = Position::Direct {
-                            source,
-                            addressed,
-                            platform: 0,
-                            auto: matches!(value, EntryValue::Auto),
-                        };
-                        visit_entry(position, value, origin, visit)
-                    },
-                )
+                entry.is_some_and(|entry| {
+                    if !sources.contains(source) {
+                        return false;
+                    }
+                    let position = Position::Direct {
+                        source,
+                        addressed,
+                        platform: 0,
+                        auto: matches!(entry.value, EntryValue::Auto),
+                    };
+                    visit_entry(position, &entry.value, entry.origin, visit)
+                })
             };
-        // The profile of its group: the one substituted, chosen where its selector is.
-        let group: GroupEntry<'_> = match substitute {
-            Some(Substitute {
-                position: Position::Profile { source, selector },
-                entry,
-            }) if info.group_selector == Some(selector) => {
-                entry.map(|(value, origin)| (source, selector, value, origin))
-            }
-            _ => self
-                .group_profile(key, ctx)
-                .map(|(source, selector, entry)| (source, selector, &entry.value, entry.origin)),
-        };
+        let group = self.group_profile(key, ctx);
         let profile =
             |source: Source, visit: &mut dyn FnMut(Position, CandidateRef<'_>) -> bool| {
-                self.visit_profile(key, source, (group, substitute), visit)
+                self.visit_profile(key, source, group, visit)
             };
         if let (Some(context), true) = (context, info.decl.simulation)
             && let Some(authority) = context.authority
@@ -783,22 +762,14 @@ impl SettingsRegistry {
                 let Some(state) = self.platforms.get(platform) else {
                     continue;
                 };
-                let rank = state.rank.unwrap_or_default();
-                let place = Position::Direct {
-                    source: Source::Platform,
-                    addressed: false,
-                    platform: rank,
-                    auto: false,
-                };
-                if let Some((value, origin)) = at_place(substitute, place, state.snapshot.get(key))
-                {
+                if let Some(entry) = state.snapshot.get(key) {
                     let position = Position::Direct {
                         source: Source::Platform,
                         addressed: false,
-                        platform: rank,
-                        auto: matches!(value, EntryValue::Auto),
+                        platform: state.rank.unwrap_or_default(),
+                        auto: matches!(entry.value, EntryValue::Auto),
                     };
-                    if visit_entry(position, value, origin, visit) {
+                    if visit_entry(position, &entry.value, entry.origin, visit) {
                         return;
                     }
                 }
@@ -844,65 +815,40 @@ impl SettingsRegistry {
 
     /// The value the profiles chosen in `source` give `key`, if any: the free profiles first,
     /// the strongest first, then `group`, the profile of its group.
-    /// A free profile substituted is chosen in its source, whether its selector is on or not:
-    /// it is judged as it gives its values.
     fn visit_profile(
         &self,
         key: SettingKey,
         source: Source,
-        (group, substitute): (GroupEntry<'_>, Option<Substitute<'_>>),
+        group: Option<(Source, SettingKey, &profiles::ProfileEntry)>,
         visit: &mut dyn FnMut(Position, CandidateRef<'_>) -> bool,
     ) -> bool {
-        // The free profile substituted in this source, until its place in the order.
-        let mut substituted = substitute.and_then(|substitute| match substitute.position {
-            Position::Profile {
-                source: chosen,
-                selector,
-            } if chosen == source && self.is_free_selector(selector) => {
-                Some((selector, substitute.entry))
-            }
-            _ => None,
-        });
         for &selector in &self.book.free_order {
-            let entry = match substituted {
-                Some((held, entry)) if held == selector => {
-                    substituted = None;
-                    entry
-                }
-                _ => self
-                    .resolved_at(selector, Ctx::Common)
-                    .filter(|state| state.value == SettingValue::Bool(true))
-                    .filter(|state| state.position.source() == source)
-                    .and_then(|_| self.book.free(selector))
+            let chosen = self
+                .resolved_at(selector, Ctx::Common)
+                .filter(|state| state.value == SettingValue::Bool(true))
+                .filter(|state| state.position.source() == source);
+            if chosen.is_some()
+                && let Some(entry) = self
+                    .book
+                    .free(selector)
                     .and_then(|profile| profile.get(key))
-                    .map(|entry| (&entry.value, entry.origin)),
-            };
-            if let Some((value, origin)) = entry
-                && visit_entry(Position::Profile { source, selector }, value, origin, visit)
+                && visit_entry(
+                    Position::Profile { source, selector },
+                    &entry.value,
+                    entry.origin,
+                    visit,
+                )
             {
                 return true;
             }
         }
-        // A free profile the book does not order yet: after those it orders.
-        if let Some((selector, Some((value, origin)))) = substituted
-            && visit_entry(Position::Profile { source, selector }, value, origin, visit)
-        {
-            return true;
-        }
         match group {
-            Some((chosen, selector, value, origin)) if chosen == source => {
-                visit_entry(Position::Profile { source, selector }, value, origin, visit)
+            Some((chosen, selector, entry)) if chosen == source => {
+                let position = Position::Profile { source, selector };
+                visit_entry(position, &entry.value, entry.origin, visit)
             }
             _ => false,
         }
-    }
-
-    /// Whether `selector` chooses a free profile.
-    fn is_free_selector(&self, selector: SettingKey) -> bool {
-        matches!(
-            self.info(selector).and_then(|info| info.decl.selects),
-            Some(crate::decl::Selects::Free(_))
-        )
     }
 
     /// The default of `key` in `ctx`: the value of the declaration, or that of its rule brought
@@ -967,22 +913,9 @@ impl SettingsRegistry {
         ctx: Ctx,
         released: &mut Vec<SettingValue>,
     ) -> Resolved {
-        self.resolve_with(key, ctx, None, released)
-    }
-
-    /// The resolution of `key` in `ctx` with `substitute` in the place of what its position
-    /// holds: what a source judged gives, nothing in the registry changed. The one path of a
-    /// resolution: `resolve` is this one without a substitute.
-    pub(crate) fn resolve_with(
-        &self,
-        key: SettingKey,
-        ctx: Ctx,
-        substitute: Option<Substitute<'_>>,
-        released: &mut Vec<SettingValue>,
-    ) -> Resolved {
         let limit = self.limit_of(key);
         let mut found: Option<(Position, SettingValue, bool)> = None;
-        self.visit_candidates_with(key, ctx, substitute, &mut |position, candidate| {
+        self.visit_candidates(key, ctx, &mut |position, candidate| {
             if !self.admits(key, position, &candidate) {
                 return false;
             }
@@ -1007,64 +940,6 @@ impl SettingsRegistry {
             derived_clamped,
             ..Resolved::new(value, position)
         }
-    }
-}
-
-/// The profile of the group of a setting, chosen in a source: the source, the selector, the
-/// value and where it was written.
-type GroupEntry<'a> = Option<(Source, SettingKey, &'a EntryValue, ValueOrigin)>;
-
-/// A line put in the place of what a source holds, for the judgment of the sets it poses
-/// (`docs/design/reglages.md` §3.8, step 7): the position of the source, and its line, or
-/// none where it poses none.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Substitute<'a> {
-    /// The position of the source: a direct entry (its source, whether it aims at a context,
-    /// the rank of its platform), or the profile of a selector.
-    pub(crate) position: Position,
-    /// The line, and where it was written.
-    pub(crate) entry: Option<(&'a EntryValue, ValueOrigin)>,
-}
-
-impl Substitute<'_> {
-    /// Whether it stands at `place`.
-    pub(crate) fn stands_at(&self, place: Position) -> bool {
-        same_place(self.position, place)
-    }
-}
-
-/// Whether two positions are one place of a resolution, whatever their values: the same
-/// source, the same aim, the same platform, the same selector; `auto` does not count.
-pub(crate) fn same_place(a: Position, b: Position) -> bool {
-    match (a, b) {
-        (
-            Position::Direct {
-                source,
-                addressed,
-                platform,
-                ..
-            },
-            Position::Direct {
-                source: other,
-                addressed: aimed,
-                platform: rank,
-                ..
-            },
-        ) => source == other && addressed == aimed && platform == rank,
-        (a, b) => a == b,
-    }
-}
-
-/// What `place` gives: the line of `substitute` when it stands there, what it holds
-/// otherwise.
-fn at_place<'a>(
-    substitute: Option<Substitute<'a>>,
-    place: Position,
-    held: Option<&'a SourceEntry>,
-) -> Option<(&'a EntryValue, ValueOrigin)> {
-    match substitute {
-        Some(substitute) if substitute.stands_at(place) => substitute.entry,
-        _ => held.map(|entry| (&entry.value, entry.origin)),
     }
 }
 

@@ -46,12 +46,17 @@ const DEFAULT_SUFFIX: &str = "_DEFAULT";
 const RANGE_SUFFIX: &str = "_RANGE";
 /// The suffix of the constant of the bounds of a length.
 const LENGTH_SUFFIX: &str = "_LENGTH";
-/// Fixed (standard): the number types of the Rust language, the only types whose bounds the
-/// constant `<FIELD>_RANGE` holds as a range of the type itself.
+/// Fixed (standard): the number types of the Rust language a setting admits (`SettingType`:
+/// the integers of 8 to 64 bits and the two floats), the only types whose bounds the constant
+/// `<FIELD>_RANGE` holds as a range of the type itself.
 const NUMBER_TYPES: &[&str] = &[
-    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32",
-    "f64",
+    "u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "f32", "f64",
 ];
+/// Fixed (standard): the unsigned number types among them, which hold no negative bound.
+const UNSIGNED_TYPES: &[&str] = &["u8", "u16", "u32", "u64"];
+/// Fixed (standard): the type of the booleans of the Rust language, whose operators a constant
+/// computes.
+const BOOL_TYPE: &str = "bool";
 /// Fixed (standard): the floating-point types of the Rust language, whose bounds are written
 /// as floats.
 const FLOAT_TYPES: &[&str] = &["f32", "f64"];
@@ -739,12 +744,7 @@ fn holds_in_a_constant(expr: &Expr) -> bool {
         Expr::Call(call) => {
             let constructor = match call.func.as_ref() {
                 Expr::Path(path) => path.path.segments.last().is_some_and(|segment| {
-                    segment
-                        .ident
-                        .to_string()
-                        .chars()
-                        .next()
-                        .is_some_and(char::is_uppercase)
+                    segment.ident.to_string().starts_with(char::is_uppercase)
                 }),
                 _ => false,
             };
@@ -763,16 +763,51 @@ fn default_type<'a>(field: &SettingField<'a>) -> &'a Type {
     }
 }
 
+/// Whether `expr` holds an operator anywhere: what a constant computes for a number or a
+/// boolean only, the operators of the other types admitted (a vector of the maths) being no
+/// constant functions (`docs/design/reglages.md`, amendment 19, point 42 (c)). An index or a
+/// field of a constant is no operator: a constant reads it for any type
+/// (`ColorSpace::KNOWN[0]`).
+fn has_operator(expr: &Expr) -> bool {
+    match expr {
+        Expr::Unary(_) | Expr::Binary(_) => true,
+        Expr::Paren(paren) => has_operator(&paren.expr),
+        Expr::Group(group) => has_operator(&group.expr),
+        Expr::Cast(cast) => has_operator(&cast.expr),
+        Expr::Index(index) => has_operator(&index.expr) || has_operator(&index.index),
+        Expr::Field(field) => has_operator(&field.base),
+        Expr::Tuple(tuple) => tuple.elems.iter().any(has_operator),
+        Expr::Array(array) => array.elems.iter().any(has_operator),
+        Expr::Call(call) => call.args.iter().any(has_operator),
+        _ => false,
+    }
+}
+
+/// Whether `ty` is a number of the language a setting admits, or a boolean.
+fn number_or_bool(ty: &Type) -> bool {
+    // An optional one too: `Some(-4)` holds in a constant of an `Option<i16>`
+    // (`docs/design/reglages.md`, amendment 19, point 48 (b)).
+    if let Some((ident, Some(inner))) = last_segment(ty)
+        && ident == OPTION
+    {
+        return number_or_bool(inner);
+    }
+    number_type(ty).is_some()
+        || matches!(bare(ty), Type::Path(path) if path.path.is_ident(BOOL_TYPE))
+}
+
 /// The constant of the default of `field`, `<FIELD>_DEFAULT`, when its default is one value a
-/// constant holds (`holds_in_a_constant`): its name, its type and its value. None for a
-/// default by host (two values) or derived (a rule on the machine).
+/// constant holds (`holds_in_a_constant`), and, when it holds an operator, is a number or a
+/// boolean: its name, its type and its value. None for a default by
+/// host (two values) or derived (a rule on the machine).
 fn default_constant<'a>(field: &'a SettingField) -> Option<(Ident, &'a Type, &'a Expr)> {
+    let ty = default_type(field);
     match field.attrs.default_rule() {
-        Some(DefaultAttr::Value(expr)) if holds_in_a_constant(expr) => Some((
-            suffixed_name(field.ident, DEFAULT_SUFFIX),
-            default_type(field),
-            expr,
-        )),
+        Some(DefaultAttr::Value(expr))
+            if holds_in_a_constant(expr) && (!has_operator(expr) || number_or_bool(ty)) =>
+        {
+            Some((suffixed_name(field.ident, DEFAULT_SUFFIX), ty, expr))
+        }
         _ => None,
     }
 }
@@ -796,6 +831,17 @@ fn number_type(ty: &Type) -> Option<&'static str> {
 fn range_bound(expr: &Expr, ty: &Type, number: &str) -> Option<TokenStream> {
     let float = FLOAT_TYPES.contains(&number);
     match expr {
+        // A written integer the type does not hold gives no constant: the refusal of the
+        // reflection is said first (amendment 19, point 42 (c)).
+        Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Int(int),
+            ..
+        }) if !float && !fits(int, number, false) => None,
+        Expr::Unary(syn::ExprUnary {
+            op: syn::UnOp::Neg(_),
+            expr: inner,
+            ..
+        }) if UNSIGNED_TYPES.contains(&number) || negative_overflows(inner, number) => None,
         Expr::Lit(syn::ExprLit {
             lit: syn::Lit::Int(int),
             ..
@@ -804,21 +850,85 @@ fn range_bound(expr: &Expr, ty: &Type, number: &str) -> Option<TokenStream> {
             let float = syn::LitFloat::new(&text, int.span());
             quote!(#float)
         } else {
+            let int = unsuffixed_int(int);
             quote!(#int)
         }),
         Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Float(_),
+            lit: syn::Lit::Float(written),
             ..
-        }) => float.then(|| quote!(#expr)),
+        }) => float.then(|| {
+            // Rewritten only when it bears a suffix: otherwise as it is written.
+            if written.suffix().is_empty() {
+                quote!(#written)
+            } else {
+                let written = syn::LitFloat::new(written.base10_digits(), written.span());
+                quote!(#written)
+            }
+        }),
         Expr::Unary(syn::ExprUnary {
             op: syn::UnOp::Neg(_),
             expr: inner,
             ..
-        }) => range_bound(inner, ty, number).map(|bound| quote!(-#bound)),
+        }) => match &**inner {
+            // A written integer negated holds once negated, at the end of its type too
+            // (`range(-128..=127)` for an `i8`; point 48 (b)): written as it is, never checked
+            // again as the positive integer it negates.
+            Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Int(int),
+                ..
+            }) if !float => {
+                let int = unsuffixed_int(int);
+                Some(quote!(-#int))
+            }
+            _ => range_bound(inner, ty, number).map(|bound| quote!(-#bound)),
+        },
         Expr::Path(_) => Some(quote!((#expr) as #ty)),
         Expr::Paren(paren) => range_bound(&paren.expr, ty, number),
         Expr::Group(group) => range_bound(&group.expr, ty, number),
         _ => None,
+    }
+}
+
+/// The written integer `int` without the suffix of its type (`8u64` is `8`): a number, as the
+/// reflection reads it, which the constant writes in the type of its field
+/// (`docs/design/reglages.md`, amendment 19, point 55 (c)). Without a suffix, it stays as it
+/// is written, `_` and base included.
+fn unsuffixed_int(int: &syn::LitInt) -> syn::LitInt {
+    if int.suffix().is_empty() {
+        int.clone()
+    } else {
+        syn::LitInt::new(int.base10_digits(), int.span())
+    }
+}
+
+/// Whether the written integer `int`, negated or not, lies within the integer type `number`.
+fn fits(int: &syn::LitInt, number: &str, negative: bool) -> bool {
+    let Ok(value) = int.base10_parse::<i128>() else {
+        return false;
+    };
+    let value = if negative { -value } else { value };
+    let (least, greatest) = match number {
+        "u8" => (i128::from(u8::MIN), i128::from(u8::MAX)),
+        "u16" => (i128::from(u16::MIN), i128::from(u16::MAX)),
+        "u32" => (i128::from(u32::MIN), i128::from(u32::MAX)),
+        "u64" => (i128::from(u64::MIN), i128::from(u64::MAX)),
+        "i8" => (i128::from(i8::MIN), i128::from(i8::MAX)),
+        "i16" => (i128::from(i16::MIN), i128::from(i16::MAX)),
+        "i32" => (i128::from(i32::MIN), i128::from(i32::MAX)),
+        "i64" => (i128::from(i64::MIN), i128::from(i64::MAX)),
+        _ => return true,
+    };
+    (least..=greatest).contains(&value)
+}
+
+/// Whether the negation of the written integer `inner` lies outside the integer type `number`.
+fn negative_overflows(inner: &Expr, number: &str) -> bool {
+    match inner {
+        Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Int(int),
+            ..
+        }) => !FLOAT_TYPES.contains(&number) && !fits(int, number, true),
+        _ => false,
     }
 }
 
@@ -851,7 +961,10 @@ fn length_bound(expr: &Expr) -> Option<TokenStream> {
         Expr::Lit(syn::ExprLit {
             lit: syn::Lit::Int(int),
             ..
-        }) => Some(quote!(#int)),
+        }) => {
+            let int = unsuffixed_int(int);
+            Some(quote!(#int))
+        }
         Expr::Path(_) => Some(quote!(#expr)),
         Expr::Paren(paren) => length_bound(&paren.expr),
         Expr::Group(group) => length_bound(&group.expr),
@@ -1169,6 +1282,7 @@ fn write_set(
     let vis = &input.vis;
     let owner = ident.to_string();
     let decl = format_ident!("__T3DD_SETTINGS_DECL");
+    let texts_static = format_ident!("__T3DD_SETTINGS_TEXTS");
     let new_default = format_ident!("__t3dd_settings_new_default");
     let starting = format_ident!("__t3dd_settings_starting");
     let derived = format_ident!("__t3dd_settings_derived");
@@ -1374,6 +1488,9 @@ fn write_set(
 
     quote! {
         const _: () = {
+            /// The texts of the declaration: one copy, at one address.
+            static #texts_static: [#s::SettingTexts; #count] = [#(#texts),*];
+
             static #decl: #s::SettingSetDecl = #s::SettingSetDecl {
                 domain: #domain,
                 type_name: <#ident as #r::Reflected>::TYPE_DESC.stable_name,
@@ -1409,7 +1526,7 @@ fn write_set(
                 #[doc = #decl_doc]
                 #vis const #decl_constant: &'static #s::SettingSetDecl = &#decl;
                 #[doc = #texts_doc]
-                #vis const #texts_constant: &'static [#s::SettingTexts] = &[#(#texts),*];
+                #vis const #texts_constant: &'static [#s::SettingTexts] = &#texts_static;
                 #(#constants)*
             }
 

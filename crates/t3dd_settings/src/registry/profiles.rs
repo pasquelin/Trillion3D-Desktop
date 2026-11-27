@@ -7,11 +7,10 @@ use t3dd_base::NameKey;
 use t3dd_collections::{NameId, intern};
 
 use crate::codes;
-use crate::decl::{GroupName, Selects, Source};
+use crate::decl::{GroupName, Selects};
 use crate::index::SettingKey;
-use crate::registry::engine::{JudgedLine, JudgedLines, JudgedPlace, written_at};
-use crate::registry::types::{Note, Position};
-use crate::registry::{Ctx, SettingsRegistry, sorted_get};
+use crate::registry::types::Note;
+use crate::registry::{SettingsRegistry, sorted_get};
 use crate::source::{EntryValue, FileLayer, ProfileDef, ValueOrigin};
 
 /// A value of a profile.
@@ -19,6 +18,8 @@ use crate::source::{EntryValue, FileLayer, ProfileDef, ValueOrigin};
 pub(crate) struct ProfileEntry {
     pub(crate) value: EntryValue,
     pub(crate) origin: ValueOrigin,
+    /// The file it is written in: its rank in `CompiledProfile::files`.
+    pub(crate) file: usize,
 }
 
 /// A profile, flattened over its parents.
@@ -28,12 +29,35 @@ pub(crate) struct CompiledProfile {
     pub(crate) name: NameKey,
     pub(crate) id: Option<NameId>,
     pub(crate) values: Vec<(SettingKey, ProfileEntry)>,
+    /// The paths of the files of the profile and its parents, which its values name.
+    pub(crate) files: Vec<Box<str>>,
 }
 
 impl CompiledProfile {
     /// The value it gives `key`.
     pub(crate) fn get(&self, key: SettingKey) -> Option<&ProfileEntry> {
         sorted_get(&self.values, key)
+    }
+
+    /// Puts back the value it gave `key`, taken out by a refusal that went back.
+    pub(crate) fn put(&mut self, key: SettingKey, entry: ProfileEntry) {
+        match self.values.binary_search_by_key(&key, |(held, _)| *held) {
+            Ok(at) => self.values[at].1 = entry,
+            Err(at) => self.values.insert(at, (key, entry)),
+        }
+    }
+
+    /// Takes out the value it gives `key`, if any.
+    pub(crate) fn take(&mut self, key: SettingKey) -> Option<ProfileEntry> {
+        self.values
+            .binary_search_by_key(&key, |(held, _)| *held)
+            .ok()
+            .map(|at| self.values.remove(at).1)
+    }
+
+    /// The path of the file of `entry`, a value of this profile.
+    pub(crate) fn file_of(&self, entry: &ProfileEntry) -> Box<str> {
+        self.files.get(entry.file).cloned().unwrap_or_default()
     }
 
     /// The settings it sets.
@@ -53,26 +77,50 @@ pub(crate) struct ProfileBook {
 impl ProfileBook {
     /// The profile `name` of the group selector `selector`.
     pub(crate) fn find(&self, selector: SettingKey, name: NameId) -> Option<&CompiledProfile> {
-        self.profiles
-            .binary_search_by(|profile| (profile.selector, profile.id).cmp(&(selector, Some(name))))
-            .ok()
-            .and_then(|at| self.profiles.get(at))
+        self.profile(selector, Some(name))
     }
 
     /// The profile of the free selector `selector`.
     pub(crate) fn free(&self, selector: SettingKey) -> Option<&CompiledProfile> {
+        self.profile(selector, None)
+    }
+
+    /// The profile of `selector` named `name` (`None` for a free one).
+    pub(crate) fn profile(
+        &self,
+        selector: SettingKey,
+        name: Option<NameId>,
+    ) -> Option<&CompiledProfile> {
+        let at = self.position(selector, name)?;
+        self.profiles.get(at)
+    }
+
+    /// Where the profile of `selector` named `name` lies in the book.
+    fn position(&self, selector: SettingKey, name: Option<NameId>) -> Option<usize> {
         self.profiles
-            .binary_search_by(|profile| (profile.selector, profile.id).cmp(&(selector, None)))
+            .binary_search_by(|profile| (profile.selector, profile.id).cmp(&(selector, name)))
             .ok()
-            .and_then(|at| self.profiles.get(at))
+    }
+
+    /// The profile of `selector` named `name` (`None` for a free one), to take a value out of
+    /// it: a value the check of its set refuses (`docs/design/reglages.md`, amendment 19,
+    /// point 40 (c)).
+    pub(crate) fn profile_mut(
+        &mut self,
+        selector: SettingKey,
+        name: Option<NameId>,
+    ) -> Option<&mut CompiledProfile> {
+        let at = self.position(selector, name)?;
+        self.profiles.get_mut(at)
     }
 }
 
-/// A profile as read, with whether it ships with the engine: borrowed from its file, never
-/// copied.
+/// A profile as read, with whether it ships with the engine and the path of its file:
+/// borrowed from its file, never copied.
 struct Written<'d> {
     def: &'d ProfileDef,
     engine: bool,
+    path: &'d str,
 }
 
 impl SettingsRegistry {
@@ -82,7 +130,12 @@ impl SettingsRegistry {
         // are checked, which needs the registry, and put back after.
         let project = core::mem::take(&mut self.project.profiles);
         let files = core::mem::take(&mut self.profile_files);
-        let notes = self.compile_from(&project, &files);
+        let path = self
+            .project
+            .origin
+            .as_ref()
+            .map_or_else(Box::default, |origin| origin.path.clone());
+        let notes = self.compile_from((&project, &path), &files);
         self.project.profiles = project;
         self.profile_files = files;
         notes
@@ -91,17 +144,27 @@ impl SettingsRegistry {
     /// Compiles the profiles of `project` and of `files`.
     fn compile_from(
         &mut self,
-        project: &[ProfileDef],
+        (project, project_path): (&[ProfileDef], &str),
         files: &[(FileLayer, crate::source::SourceSnapshot)],
     ) -> Vec<Note> {
         let mut notes = Vec::new();
         let mut written: Vec<Written<'_>> = project
             .iter()
-            .map(|def| Written { def, engine: false })
+            .map(|def| Written {
+                def,
+                engine: false,
+                path: project_path,
+            })
             .collect();
         for (layer, snapshot) in files {
             let engine = *layer == FileLayer::EngineProfiles;
-            written.extend(snapshot.profiles.iter().map(|def| Written { def, engine }));
+            let path = snapshot.origin.as_ref().map_or("", |origin| &*origin.path);
+            written.extend(
+                snapshot
+                    .profiles
+                    .iter()
+                    .map(|def| Written { def, engine, path }),
+            );
         }
         // One profile per selector and name: the project's replaces the engine's; two of one
         // layer keep the first written.
@@ -141,7 +204,7 @@ impl SettingsRegistry {
         let max_depth = usize::try_from(self.own.max_profile_depth).unwrap_or(usize::MAX);
         let mut compiled = Vec::with_capacity(chosen.len());
         for profile in &chosen {
-            if let Some(profile) = self.compile_one(profile.def, &chosen, max_depth, &mut notes) {
+            if let Some(profile) = self.compile_one(profile, &chosen, max_depth, &mut notes) {
                 compiled.push(profile);
             }
         }
@@ -158,11 +221,12 @@ impl SettingsRegistry {
     /// Flattens and checks one profile.
     fn compile_one(
         &mut self,
-        def: &ProfileDef,
+        written: &Written<'_>,
         chosen: &[Written<'_>],
         max_depth: usize,
         notes: &mut Vec<Note>,
     ) -> Option<CompiledProfile> {
+        let def = written.def;
         let selects = self.info(def.selector).and_then(|info| info.decl.selects);
         let group = match selects {
             Some(Selects::Group(group)) => Some(group),
@@ -173,18 +237,16 @@ impl SettingsRegistry {
             }
         };
         // The chain, from the profile up to its root.
-        let mut chain: Vec<&ProfileDef> = vec![def];
+        let mut chain: Vec<&Written<'_>> = vec![written];
         let mut parent = def.extends;
         while let Some(name) = parent {
-            let Some(found) = chosen
-                .iter()
-                .map(|written| written.def)
-                .find(|candidate| candidate.selector == def.selector && candidate.name == name)
-            else {
+            let Some(found) = chosen.iter().find(|candidate| {
+                candidate.def.selector == def.selector && candidate.def.name == name
+            }) else {
                 notes.push(note(codes::PROFILE_UNKNOWN, def.selector, &name));
                 return None;
             };
-            if chain.iter().any(|held| held.name == found.name) {
+            if chain.iter().any(|held| held.def.name == found.def.name) {
                 notes.push(note(codes::PROFILE_CYCLE, def.selector, &def.name));
                 return None;
             }
@@ -193,15 +255,24 @@ impl SettingsRegistry {
                 notes.push(note(codes::PROFILE_TOO_DEEP, def.selector, &def.name));
                 return None;
             }
-            parent = found.extends;
+            parent = found.def.extends;
         }
-        // From the root down: a child's value replaces its parent's.
+        // From the root down: a child's value replaces its parent's. Each names its file.
         let mut values: Vec<(SettingKey, ProfileEntry)> = Vec::new();
+        let mut files: Vec<Box<str>> = Vec::new();
         for link in chain.iter().rev() {
-            for entry in &link.values {
+            let file = match files.iter().position(|held| **held == *link.path) {
+                Some(at) => at,
+                None => {
+                    files.push(Box::from(link.path));
+                    files.len() - 1
+                }
+            };
+            for entry in &link.def.values {
                 let held = ProfileEntry {
                     value: entry.value.clone(),
                     origin: ValueOrigin::File(entry.at),
+                    file,
                 };
                 match values.binary_search_by_key(&entry.key, |(key, _)| *key) {
                     Ok(at) => values[at].1 = held,
@@ -231,98 +302,8 @@ impl SettingsRegistry {
             name: def.name,
             id,
             values,
+            files,
         })
-    }
-
-    /// Judges each profile of the book with a value in a set with a check, on the structure
-    /// it gives where its selector chooses it (`docs/design/reglages.md` §3.8, step 7;
-    /// amendment 19, point 38): its values posed together in the place of the profile its
-    /// selector holds now, whichever that is; while the check refuses, its last value written
-    /// leaves, said at its place. Run on the registry once the book is in place, at the freeze
-    /// and when a shape compiled off the frame is swapped in: whether a value left.
-    pub(crate) fn judge_profiles(&mut self, notes: &mut Vec<Note>) -> bool {
-        if !self.judges() {
-            return false;
-        }
-        let mut any = false;
-        for at in 0..self.book.profiles.len() {
-            let Some(profile) = self.book.profiles.get(at) else {
-                continue;
-            };
-            let (selector, name) = (profile.selector, profile.name);
-            if !profile
-                .values
-                .iter()
-                .any(|(key, _)| self.in_checked_set(*key))
-            {
-                continue;
-            }
-            // Out of the book while it is judged: its values judged take its place.
-            let mut values = self
-                .book
-                .profiles
-                .get_mut(at)
-                .map(|profile| core::mem::take(&mut profile.values))
-                .unwrap_or_default();
-            let source = self
-                .resolved_at(selector, Ctx::Common)
-                .map_or(Source::Declared, |held| held.position.source());
-            let place = JudgedPlace {
-                position: Position::Profile { source, selector },
-                ctx: Ctx::Common,
-                replaces: true,
-            };
-            // The values in the order they were written.
-            let mut order = core::mem::take(&mut self.judging.order);
-            order.clear();
-            order.extend(0..values.len());
-            order.sort_by_key(|&rank| values.get(rank).map(|(_, entry)| written_at(entry.origin)));
-            let mut refused = core::mem::take(&mut self.judging.refused);
-            refused.clear();
-            self.judge_sets(
-                place,
-                &ProfileLines {
-                    values: &values,
-                    order: &order,
-                },
-                &mut refused,
-            );
-            // The values refused, by their rank in the profile, the last first.
-            for line in &mut refused {
-                *line = order.get(*line).copied().unwrap_or(usize::MAX);
-            }
-            refused.sort_unstable();
-            refused.dedup();
-            for &rank in refused.iter().rev() {
-                if rank >= values.len() {
-                    continue;
-                }
-                let (key, entry) = values.remove(rank);
-                let place = match entry.origin {
-                    ValueOrigin::File(place) => {
-                        format!(" (line {}, column {})", place.line, place.column)
-                    }
-                    _ => String::new(),
-                };
-                notes.push(Note {
-                    code: codes::INVALID_COMBINATION,
-                    key: Some(key),
-                    message: format!("{}{place}", name.as_str()).into_boxed_str(),
-                });
-                if let EntryValue::Value(value) = entry.value
-                    && !value.is_scalar()
-                {
-                    self.leaving.push(value);
-                }
-            }
-            any |= refused.iter().any(|&rank| rank != usize::MAX);
-            self.judging.refused = refused;
-            self.judging.order = order;
-            if let Some(profile) = self.book.profiles.get_mut(at) {
-                profile.values = values;
-            }
-        }
-        any
     }
 
     /// Why a value of a profile is refused, if it is: outside the group of its selector, a
@@ -427,26 +408,4 @@ fn free_order(
         keep
     });
     selectors
-}
-
-/// The values of a profile judged, in the order `order` gives: their ranks, as written.
-struct ProfileLines<'a> {
-    values: &'a [(SettingKey, ProfileEntry)],
-    order: &'a [usize],
-}
-
-impl JudgedLines for ProfileLines<'_> {
-    fn count(&self) -> usize {
-        self.order.len()
-    }
-
-    fn line(&self, at: usize) -> Option<JudgedLine<'_>> {
-        let (key, entry) = self.values.get(*self.order.get(at)?)?;
-        Some(JudgedLine {
-            key: *key,
-            value: &entry.value,
-            origin: entry.origin,
-            removable: true,
-        })
-    }
 }

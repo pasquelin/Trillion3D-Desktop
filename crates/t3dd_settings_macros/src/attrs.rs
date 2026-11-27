@@ -635,8 +635,9 @@ impl SettingAttrs {
 }
 
 impl ReflectFieldAttrs {
-    /// Reads, in the `#[reflect(…)]` of a field, its `rename`, `skip` and `default`; every
-    /// other key is the reflection's, and passed over.
+    /// Reads, in the `#[reflect(…)]` of a field, its `rename`, `skip`, `default`, `range` and
+    /// `length` (the last two for the constants of its bounds and the texts of its
+    /// declaration); every other key is the reflection's, and passed over.
     pub(crate) fn read(attrs: &[Attribute]) -> syn::Result<Self> {
         let mut read = Self::default();
         for attr in attrs

@@ -5,6 +5,7 @@
 
 use t3dd_command::{Status, StoragePath, StorageRoot};
 use t3dd_settings::codes;
+use t3dd_settings::commands::FileSettings;
 use t3dd_settings::commands::forms::{
     CheckResult, DiffResult, FileWritten, MigrateResult, ProfileRow, SelectorList,
 };
@@ -488,9 +489,9 @@ fn an_empty_parent_takes_the_parent_away() -> Outcome {
 
 #[test]
 fn profile_diff_lists_all_values() -> Outcome {
-    // `low` (a file of profiles of the project) against `ultra` (of the engine): each setting
-    // either sets, with both values, the one only `ultra` sets without a value on the side
-    // of `low`.
+    // `low` (a file of profiles of the project) against `ultra` (of the engine): every
+    // setting either profile sets, with both values; one only `ultra` sets has no value on
+    // the side of `low`.
     let mut host = shaped();
     let diff = host.run(
         "setting.profile.diff",
@@ -515,8 +516,9 @@ fn profile_diff_lists_all_values() -> Outcome {
     Ok(())
 }
 
-/// The profiles of the engine of a level over a group: `ultra` chooses the budget `fine`.
-const LEVELS: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tier.ultra]\n\"calls.budget\" = \"fine\"\n\n[profiles.calls_budget.fine]\n\n[profiles.calls_budget.coarse]\n";
+/// The profiles of the engine of a level over a group: `ultra` chooses the budget `fine`,
+/// `plain` chooses nothing, `ruled` leaves the free choice `turbo` to its rule.
+const LEVELS: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tier.ultra]\n\"calls.budget\" = \"fine\"\n\n[profiles.calls_tier.plain]\n\n[profiles.calls_tier.ruled]\n\"calls.turbo\" = \"auto\"\n\n[profiles.calls_budget.fine]\n\n[profiles.calls_budget.coarse]\n";
 
 #[test]
 fn selector_deviations_listed() -> Outcome {
@@ -525,17 +527,17 @@ fn selector_deviations_listed() -> Outcome {
         engine: Some(LEVELS),
         ..Start::default()
     });
-    for (budget, departing) in [(None, false), (Some("coarse"), true), (Some("fine"), false)] {
-        if let Some(budget) = budget {
-            let set = host.run(
-                "setting.set",
-                &format!(r#"{{"name":"calls.budget","value":"{budget}"}}"#),
-            );
-            assert_eq!(set.status, Status::Done, "{set:?}");
-        } else {
-            let set = host.run("setting.set", r#"{"name":"calls.tier","value":"ultra"}"#);
-            assert_eq!(set.status, Status::Done, "{set:?}");
-        }
+    // Each write, the budget then chosen, and whether it departs from its level.
+    for (setting, written, budget, departing) in [
+        ("calls.tier", "ultra", "fine", false),
+        ("calls.budget", "coarse", "coarse", true),
+        ("calls.budget", "fine", "fine", false),
+    ] {
+        let set = host.run(
+            "setting.set",
+            &format!(r#"{{"name":"{setting}","value":"{written}"}}"#),
+        );
+        assert_eq!(set.status, Status::Done, "{set:?}");
         let list = host.run("setting.selector.list", "{}");
         let list = list.result_as::<SelectorList>().ok_or("the selectors")?;
         let row = list
@@ -545,11 +547,7 @@ fn selector_deviations_listed() -> Outcome {
             .ok_or("the budget")?;
         // A name is written as a text of JSON.
         assert_eq!(row.level_chooses, "\"fine\"", "{row:?}");
-        assert_eq!(
-            row.chosen,
-            format!("\"{}\"", budget.unwrap_or("fine")),
-            "{row:?}"
-        );
+        assert_eq!(row.chosen, format!("\"{budget}\""), "{row:?}");
         // A budget chosen past its level departs from it, and is listed.
         let expected: &[&str] = if departing { &["calls.budget"] } else { &[] };
         assert_eq!(list.departing_groups, expected, "{list:?}");
@@ -560,6 +558,38 @@ fn selector_deviations_listed() -> Outcome {
             .find(|row| row.name == "calls.tier")
             .ok_or("the tier")?;
         assert_eq!(tier.level_chooses, "", "{tier:?}");
+    }
+    // A level whose profile leaves the budget chooses nothing for it: nothing departs, the
+    // budget chosen in the session as it is. A level whose profile gives the free choice
+    // `turbo` as `auto` chooses what its rule gives on this machine. The session poses the
+    // free choice against its rule (the host gives no unit, and the rule gives `false`): what
+    // the level chooses is read apart from the value that runs, which the session gives.
+    let turbo = host.run("setting.set", r#"{"name":"calls.turbo","value":"true"}"#);
+    assert_eq!(turbo.status, Status::Done, "{turbo:?}");
+    for (tier, selector, ruled) in [
+        ("plain", "calls.budget", false),
+        ("ruled", "calls.turbo", true),
+    ] {
+        let set = host.run(
+            "setting.set",
+            &format!(r#"{{"name":"calls.tier","value":"{tier}"}}"#),
+        );
+        assert_eq!(set.status, Status::Done, "{set:?}");
+        let list = host.run("setting.selector.list", "{}");
+        let list = list.result_as::<SelectorList>().ok_or("the selectors")?;
+        let row = list
+            .selectors
+            .iter()
+            .find(|row| row.name == selector)
+            .ok_or("the selector")?;
+        if ruled {
+            assert_eq!(row.level_chooses, "false", "{tier}: {row:?}");
+            assert_eq!(row.chosen, "true", "{tier}: {row:?}");
+        } else {
+            assert_eq!(row.level_chooses, "", "{tier}: {row:?}");
+            assert_eq!(row.chosen, "\"fine\"", "{tier}: {row:?}");
+        }
+        assert!(list.departing_groups.is_empty(), "{tier}: {list:?}");
     }
     Ok(())
 }
@@ -589,6 +619,76 @@ fn a_new_file_names_the_schema_of_its_setting() -> Outcome {
 }
 
 #[test]
+fn a_schema_path_of_another_form_is_refused() -> Outcome {
+    let mut host = Host::new(Start::default());
+    // Empty: below the length its declaration gives, which the refusal cites as it reads it.
+    let length = FileSettings::SCHEMA_PATH_LENGTH;
+    let set = |host: &mut Host, value: &str| {
+        host.run(
+            "setting.set",
+            &serde_json::json!({"name": "setting.schema_path", "value": value}).to_string(),
+        )
+    };
+    let empty = set(&mut host, "");
+    assert_eq!(empty.error_code(), Some(codes::OUT_OF_RANGE), "{empty:?}");
+    let said = format!("{}..={}", length.start(), length.end());
+    assert!(format!("{empty:?}").contains(&said), "{said}: {empty:?}");
+    // A line break, which would write a second line under `#:schema`; a path that climbs out
+    // of the project; an absolute path; every text the path of the engine would read
+    // otherwise: refused by the check of the set, each saying the rule it breaks
+    // (`docs/design/reglages.md`, amendment 19, point 48 (c)).
+    for (wrong, rule) in [
+        ("a\n\"calls.count\" = 99", "no control character"),
+        ("../x.json", "names no folder `.` or `..`"),
+        ("./x.json", "names no folder `.` or `..`"),
+        ("/x.json", "no `/` at its start or at its end"),
+        ("schemas/", "no `/` at its start or at its end"),
+        ("a//b.json", "no `//`"),
+        ("a:b.json", "separates its folders by `/` alone"),
+        ("a\\b.json", "separates its folders by `/` alone"),
+    ] {
+        let refused = set(&mut host, wrong);
+        assert_eq!(
+            refused.error_code(),
+            Some(codes::INVALID_COMBINATION),
+            "{wrong:?}: {refused:?}"
+        );
+        assert!(
+            format!("{refused:?}").contains(rule),
+            "{wrong:?}: {rule}: {refused:?}"
+        );
+    }
+    // After the refusals, a new file names the default path, relative to it: one folder up
+    // for the file of the project, two for a file of a platform.
+    let written = host.run(
+        "setting.project.set",
+        r#"{"name":"calls.count","value":"9"}"#,
+    );
+    assert_eq!(written.status, Status::Done, "{written:?}");
+    let text = host
+        .file(&project_path(PROJECT_FILE))
+        .ok_or("the file of the project")?;
+    let default = FileSettings::default().schema_path;
+    assert!(
+        text.starts_with(&format!("#:schema ../{default}\n")),
+        "{text}"
+    );
+    let create = host.run(
+        "setting.platform.create",
+        r#"{"platform":"x","conditions":[{"fact":"os","equals":"linux"}]}"#,
+    );
+    assert_eq!(create.status, Status::Done, "{create:?}");
+    let text = host
+        .file(&project_path("settings/platforms/x.toml"))
+        .ok_or("the file of the platform")?;
+    assert!(
+        text.starts_with(&format!("#:schema ../../{default}\n")),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_inherited_value_names_the_file_of_its_parent() -> Outcome {
     let mut host = shaped();
     let create = host.run(
@@ -610,5 +710,46 @@ fn an_inherited_value_names_the_file_of_its_parent() -> Outcome {
         inherited.origin.starts_with("project:engine/calls.toml"),
         "{inherited:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn the_session_given_up_after_a_save_to_the_project_says_its_refusals() -> Outcome {
+    // The player gives a low bound of 3; the session masks it with 1 and lowers the high bound
+    // to 2. Saving the low bound to the project gives the session up: the player's 3 comes back
+    // over a high bound of 2, a line leaves, and the answer of the save says it
+    // (`docs/design/reglages.md`, amendment 19, point 51 (c)).
+    let mut host = Host::new(Start {
+        project: Some(SHAPED),
+        files: FILES,
+        engine: Some(ENGINE),
+        user_place: true,
+        ..Start::default()
+    });
+    for (command, name, value) in [
+        ("setting.user.set", "duo.low", "3"),
+        ("setting.set", "duo.low", "1"),
+        ("setting.set", "duo.high", "2"),
+    ] {
+        let done = host.run(
+            command,
+            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+        );
+        assert_eq!(done.status, Status::Done, "{command} {name}: {done:?}");
+    }
+    let save = host.run("setting.save", r#"{"names":["duo.low"],"to":"project"}"#);
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    let saved = save.result_as::<FileWritten>().ok_or("the files")?;
+    assert!(
+        saved
+            .refused
+            .iter()
+            .any(|entry| entry.name.starts_with("duo.")
+                && entry.code == codes::INVALID_COMBINATION.to_string()),
+        "{saved:?}"
+    );
+    let low: u64 = value(&mut host, "duo.low")?.parse()?;
+    let high: u64 = value(&mut host, "duo.high")?.parse()?;
+    assert!(low < high, "{low} {high}");
     Ok(())
 }
