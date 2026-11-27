@@ -4,8 +4,13 @@
 
 use t3dd_alloc::MemoryAccount;
 
-/// The bytes of an entry.
-const ENTRY_BYTES: u32 = 4;
+/// Fixed (structure): the bytes of an entry, a `u32`; its size fits a `u32`, checked when the
+/// crate compiles.
+const ENTRY_BYTES: u32 = {
+    let bytes = size_of::<u32>();
+    assert!(bytes <= u32::MAX as usize);
+    bytes as u32
+};
 
 /// The value of an empty entry.
 const EMPTY: u32 = 0;

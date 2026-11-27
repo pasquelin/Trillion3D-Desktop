@@ -1894,7 +1894,7 @@ fn capped_lines(more: &[(&'static str, &'static SettingSetDecl)]) -> SettingsReg
 }
 
 #[test]
-fn a_line_that_left_for_another_set_comes_back_with_the_imposition() {
+fn an_imposition_another_set_refuses_first_leaves_the_state_of_no_imposition() {
     // The pace imposed breaks the cap of the session and the stride it gives breaks `gait`.
     // `gait`, judged first, takes the pace imposed out before any line leaves for `pace`: the
     // state is that of no imposition (point 54 (a)). The test where a line leaves first and

@@ -70,6 +70,8 @@ const GIB: u32 = in_32_bits(t3dd_base::GIB);
 pub const FILE_BYTES_LEAST: u32 = 64 * KIB;
 
 /// Setting bound (setting.file_max_bytes): the greatest, 1 GiB: past any file of settings.
+/// Visible in the crate only, as its neighbour: `pub` in this private module, given out by no
+/// `use`.
 pub const FILE_BYTES_MOST: u32 = GIB;
 
 /// The settings the reading and the writing of the files of settings take.
