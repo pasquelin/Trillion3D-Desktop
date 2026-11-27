@@ -7,8 +7,10 @@
 //! `settings/project.toml` at the root of the repository, versioned and reviewed; the session,
 //! the arguments of the command that reads them. A setting takes effect at the next call of the
 //! command that reads it: every call resolves its settings again, none changes a call that runs.
-//! The steps of `tools/check.sh` and the continuous integration pass no argument for a setting:
-//! they read the value of the project.
+//! The steps of `tools/check.sh` and the continuous integration read the values of the project,
+//! but for the two arguments they pass: `report_dir`, to `dev.settings_coverage.check`, and
+//! `trials`, to the measures of `build-time-tool`. A setting no argument of a call carries takes
+//! no value of the session: its sources say so.
 
 use std::fs;
 use std::path::Path;
@@ -150,7 +152,7 @@ pub struct BuildTimeSettings {
     #[reflect(range(0..=u32::MAX), unit = "count(lines)")]
     #[setting(default = 20, machine = none,
               origin = "reasoning: the end of a failed build, where the compiler says why, within one screen",
-              sources = "project, session", writer = author)]
+              sources = "project", writer = author)]
     pub failed_log_lines: u32,
 
     /// The size of the pieces in which the end of a log is read, from its end, until it holds
@@ -158,7 +160,7 @@ pub struct BuildTimeSettings {
     #[reflect(range(1..=u32::MAX), unit = "bytes")]
     #[setting(default = 8_192, machine = none,
               origin = "reasoning: a few pages of memory read once for the lines a failed build shows",
-              sources = "project, session", writer = author)]
+              sources = "project", writer = author)]
     pub log_read_chunk_bytes: u32,
 }
 
@@ -306,7 +308,7 @@ pub struct BenchSettings {
     #[reflect(range(0..=u32::MAX), unit = "s")]
     #[setting(default = COOLDOWN_DEFAULT, machine = none,
               origin = "reasoning: the pause of the benches of bench-runner (bench/shared/README.md, « Réglages »)",
-              sources = "project, session", writer = author)]
+              sources = "project", writer = author)]
     pub cooldown_seconds: u32,
 
     /// Whether a compiler running is allowed beside a measure; the result says so (DEC-103).
@@ -609,6 +611,7 @@ mod tests {
         BenchSettings, CheckSettings, CrateGraphSettings, HardcodedSettings, PROJECT_FILE, SETS,
         Session, resolve,
     };
+    use crate::error::Error;
     use crate::test_support::TemporaryDirectory;
 
     /// The root of a repository with no project file.
@@ -741,6 +744,97 @@ mod tests {
                 "{text}"
             );
         }
+        Ok(())
+    }
+
+    /// The manual of the tooling, where a person reads the defaults and the bounds of the
+    /// settings `dev.*`: the file and the heading of its table.
+    const MANUAL: &str = "docs/manual/workspace-tools.md";
+    const TABLE_HEADING: &str = "| Setting | What it says | Default | Bounds | Sources |";
+
+    /// The bounds of a setting as the table of the manual writes them, from its schema.
+    fn bounds_text(schema: &bench_runner::serde_json::Value) -> String {
+        let pair = |least: &str, most: &str| {
+            schema
+                .get(least)
+                .zip(schema.get(most))
+                .map(|(least, most)| format!("`{least}` to `{most}`"))
+        };
+        let numbers = pair("minimum", "maximum");
+        let text = pair("minLength", "maxLength").map(|length| format!("{length} characters"));
+        let list =
+            pair("minItems", "maxItems").map(|length| match schema.get("items").map(bounds_text) {
+                Some(each) if each != "—" => format!("{length} items, each {each}"),
+                _ => format!("{length} items"),
+            });
+        numbers.or(text).or(list).unwrap_or_else(|| "—".to_owned())
+    }
+
+    /// The table of the settings of the tooling in the manual says the defaults, the bounds and
+    /// the sources the declarations give: the manual cannot lie about them.
+    #[test]
+    fn the_table_of_the_manual_says_what_the_declarations_give() -> crate::error::Result<()> {
+        use bench_runner::serde_json::{self, Value};
+        let root = bare()?;
+        let resolved = resolve(root.path(), &Session::new()).map_err(failed)?;
+        let catalog = t3dd_settings::commands::SettingsCatalog::freeze(resolved.registry());
+        let schema: Value =
+            serde_json::from_slice(&catalog.schema().full).map_err(|source| Error::Json {
+                origin: "the schema of the settings".to_owned(),
+                source,
+            })?;
+        let manual = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(MANUAL);
+        let text = std::fs::read_to_string(&manual).map_err(Error::io("read", &manual))?;
+        let rows: Vec<Vec<&str>> = text
+            .lines()
+            .skip_while(|line| *line != TABLE_HEADING)
+            .skip(2)
+            .take_while(|line| line.starts_with('|'))
+            .map(|line| line.trim_matches('|').split(" | ").map(str::trim).collect())
+            .collect();
+        let mut named = 0;
+        for row in &rows {
+            let [setting, _, default, bounds, sources] = row.as_slice() else {
+                panic!("a row of the table has five cells: {row:?}");
+            };
+            let name = setting.trim_matches('`');
+            // The settings of the machine side are those of the benches, said there.
+            if name.ends_with(".*") {
+                continue;
+            }
+            named += 1;
+            let entry = schema
+                .get("$defs")
+                .and_then(|defs| defs.get(name))
+                .unwrap_or_else(|| panic!("the manual names `{name}`, which no setting is"));
+            let plain = entry
+                .get("anyOf")
+                .and_then(|choices| choices.get(0))
+                .unwrap_or(entry);
+            let declared = entry.get("x-t3dd-default").cloned().unwrap_or(Value::Null);
+            let written = default.trim_matches('`');
+            let written =
+                serde_json::from_str(written).unwrap_or_else(|_| Value::String(written.to_owned()));
+            assert_eq!(written, declared, "the default of `{name}`");
+            assert_eq!(*bounds, bounds_text(plain), "the bounds of `{name}`");
+            let declared: Vec<&str> = entry
+                .get("x-t3dd-sources")
+                .and_then(Value::as_array)
+                .map(|sources| sources.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            let written: Vec<&str> = sources.split(", ").collect();
+            assert_eq!(written, declared, "the sources of `{name}`");
+        }
+        let ours = (0..resolved.registry().decl_index().len())
+            .filter_map(|at| u32::try_from(at).ok().map(SettingKey))
+            .filter(|key| {
+                let name = resolved.registry().decl_index().name(*key);
+                name.starts_with("dev.") && !name.starts_with("dev.bench.")
+            })
+            .count();
+        assert_eq!(named, ours, "the table names every setting of the tooling");
         Ok(())
     }
 

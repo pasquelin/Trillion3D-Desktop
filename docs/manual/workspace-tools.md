@@ -108,22 +108,22 @@ format = "t3dd.settings.v1"
 "dev.check.shell" = "/usr/local/bin/bash"
 ```
 
-| Setting | What it says | Default | Sources |
-|---------|--------------|---------|---------|
-| `dev.hardcoded.allowed_literals` | the literals `dev.hardcoded.check` admits anywhere, 16 at most | `[0, 1]` | project, session |
-| `dev.hardcoded.paths` | the code `dev.hardcoded.check` reads, 256 paths at most | `["crates/*/src"]` | project, session |
-| `dev.settings_coverage.report_dir` | the folder of the report of `dev.settings_coverage.check` | `bench/resultats/brut/settings-coverage/<date>/` | project, session |
-| `dev.crate_graph.game_workspaces` | the games whose graph `dev.crate_graph.check` reads, 64 at most | `["examples/p1-simulation"]` | project only: a merge never takes a value typed for one call |
-| `dev.build_time.cargo_color` | the color of the timed builds | `never` | project, session |
-| `dev.build_time.results_dir` | the folder of the files of a series | `bench/resultats/brut/temps-de-build/<date>/` | project, session |
-| `dev.build_time.trial_timeout_seconds` | the longest time of a timed build, `0` for none | `0` | project, session |
-| `dev.build_time.trials` | the timed builds of a measure, at least 1 | `5` | project, session |
-| `dev.build_time.failed_log_lines` | the lines of its log the error of a failed build shows | `20` | project, session |
-| `dev.build_time.log_read_chunk_bytes` | the pieces in which the end of a log is read: a cost, never a result | `8192` | project, session |
-| `dev.bench.*` | the machine side of a series and of the benches (see [Run a series](#run-a-series-devbuild_timerun_series)) | those of the benches | project, session |
-| `dev.conformity.threads` | the threads of `dev.conformity.check`, `0` for one per core | `0` | project, session |
-| `dev.check.shell` | the bash that runs `tools/check.sh` | `auto` | project, session |
-| `dev.check.tail_lines` | the last lines of each step `dev.check.run` keeps | `20` | project, session |
+| Setting | What it says | Default | Bounds | Sources |
+|---------|--------------|---------|--------|---------|
+| `dev.hardcoded.allowed_literals` | the literals `dev.hardcoded.check` admits anywhere | `[0, 1]` | `0` to `16` items, each `-9007199254740991` to `9007199254740991` | project, session |
+| `dev.hardcoded.paths` | the code `dev.hardcoded.check` reads | `["crates/*/src"]` | `1` to `256` items | project, session |
+| `dev.settings_coverage.report_dir` | the folder of the report of `dev.settings_coverage.check` | `bench/resultats/brut/settings-coverage/<date>/` | `1` to `4096` characters | project, session |
+| `dev.crate_graph.game_workspaces` | the games whose graph `dev.crate_graph.check` reads, and the games of `dev.settings_coverage.check`; a merge never takes a value typed for one call | `["examples/p1-simulation"]` | `0` to `64` items | project |
+| `dev.build_time.cargo_color` | the color of the timed builds | `never` | — | project, session |
+| `dev.build_time.results_dir` | the folder of the files of a series | `bench/resultats/brut/temps-de-build/<date>/` | `1` to `4096` characters | project, session |
+| `dev.build_time.trial_timeout_seconds` | the longest time of a timed build, `0` for none | `0` | `0` to `4294967295` | project, session |
+| `dev.build_time.trials` | the timed builds of a measure | `5` | `1` to `4294967295` | project, session |
+| `dev.build_time.failed_log_lines` | the lines of its log the error of a failed build shows | `20` | `0` to `4294967295` | project |
+| `dev.build_time.log_read_chunk_bytes` | the pieces in which the end of a log is read: a cost, never a result | `8192` | `1` to `4294967295` | project |
+| `dev.bench.*` | the machine side of a series and of the benches (see [Run a series](#run-a-series-devbuild_timerun_series)) | those of the benches | those of the benches | project, session |
+| `dev.conformity.threads` | the threads of `dev.conformity.check`, `0` for one per core | `0` | `0` to `4294967295` | project, session |
+| `dev.check.shell` | the bash that runs `tools/check.sh` | `auto` | `1` to `4096` characters | project, session |
+| `dev.check.tail_lines` | the last lines of each step `dev.check.run` keeps | `20` | `0` to `4294967295` | project, session |
 
 `<date>` in a folder stands for the date of the call, in UTC, so that each call writes a folder
 of its own. `dev.bench.load_limit_percent` takes `auto`, in any source, for its rule. The
@@ -162,12 +162,12 @@ envelope in a file, redirect standard output.
 | Argument | Meaning | Default |
 |----------|---------|---------|
 | `mode` | the measure: `cold`, `incremental`, `no_change` or `fresh_tree` | required |
-| `trials` | number of timed builds, a whole number, at least 1 (the setting `dev.build_time.trials`) | `5` |
+| `trials` | number of timed builds, a whole number (the setting `dev.build_time.trials`) | that of the setting |
 | `profile` | Cargo profile of the measured build | `dev` |
 | `modified_crate` | crate changed before each trial; `incremental` only | `t3dd_engine` |
 | `allow_dependents` | accept a modified crate that other crates depend on; `incremental` only | `false` |
 | `seed` | what prepares each tree of `fresh_tree`, untimed: `none`, nothing; `clone:<DIR>`, the build directory `<DIR>` of a tree already built, cloned into the new tree; or `wrapper`, a compiler wrapper with a cache, which the priming build fills (give it in `cargo_args`: `["--config", "build.rustc-wrapper=<program>"]`). `fresh_tree` only | `none` |
-| `cargo_color` | the color Cargo writes the timed builds in: `never`, `always` or `auto` (the setting `dev.build_time.cargo_color`) | `never` |
+| `cargo_color` | the color Cargo writes the timed builds in: `never`, `always` or `auto` (the setting `dev.build_time.cargo_color`) | that of the setting |
 | `trial_timeout_seconds` | longest time of a timed build; a build past it is stopped, with what it started, and the measure fails: a build stopped gives no figure. `0` for none (the setting `dev.build_time.trial_timeout_seconds`) | `0` |
 | `build_dir` | where the measure copies and builds the workspace | `<target directory>/xtask/build-time` |
 | `keep_build_dir` | keep the directory of the measure when it ends | `false` |
@@ -503,7 +503,7 @@ required. The arguments are those of the measure, plus these:
 
 | Argument | Meaning | Default |
 |----------|---------|---------|
-| `results_dir` | folder of the files of the series, relative to the folder of the call; it must be one git ignores, or outside the repository (the setting `dev.build_time.results_dir`, whose value of the project or default is relative to the root) | `bench/resultats/brut/temps-de-build/<date>/` |
+| `results_dir` | folder of the files of the series, relative to the folder of the call; it must be one git ignores, or outside the repository (the setting `dev.build_time.results_dir`, whose value of the project or default is relative to the root) | that of the setting |
 | `trial` | a trial: it proves the series runs and is not a measure. No wait; a tree with changes and a compiler running are accepted, and listed | `false` |
 | `load_limit_percent` | total load of the other programs under which the series starts, in percent of one core, as a text: a number, or `auto`, the rule on the levels of cores of the machine (the setting `dev.bench.load_limit_percent`): one core for each logical core of every level but the fastest, one core on a machine of one level. On a chip of 8 performance and 4 efficiency cores, `auto` gives 400. On the systems of Apple, the levels are read from `hw.nperflevels`. On Linux, by the type of each core where the system gives it, otherwise by steps of highest frequency (values within 10 % one level), online cores only. On Windows and elsewhere, the levels are not read: one level, so 100 | `auto` |
 | `wait_limit_seconds` | longest wait for that; past it, the series starts and its result says the machine was not at rest | `600` |
@@ -701,8 +701,8 @@ This is the shape only; the values are placeholders.
 | `passed` | `true` when there is no violation |
 | `violations` | one object per violation: its `kind`, a `message` that says what is wrong, and its `fields`, a JSON object written as text: the crate, the dependency, the key, the file… as they apply |
 
-The games are those of `dev.crate_graph.game_workspaces`, `examples/p1-simulation` by
-default; only the project file changes it. The domains no module may own,
+The games are those of `dev.crate_graph.game_workspaces` (its default is in the table of the
+settings of the tooling); only the project file changes it. The domains no module may own,
 those of the foundation, of the `t3dd` tool and of the tooling (`dev`), and the domains
 reserved for one module, are the lists the command registry publishes (`t3dd_command`): one
 list for the engine and for this check.
@@ -926,8 +926,9 @@ cargo xtask call dev.hardcoded.check --args '{"paths": ["crates/t3dd_base/src"],
 
 No value of behaviour is written as a bare number in the code of the engine: a value is a
 setting, or a constant with a name and a reason. The check reads every file of Rust under the
-paths of `dev.hardcoded.paths` (by default `crates/*/src`, where `*` stands for any text within
-one part of a path), in parallel on the cores of the machine, and refuses every numeric literal
+paths of `dev.hardcoded.paths` (by default the code of the crates of the engine, as the table
+of the settings of the tooling says; `*` stands for any text within one part of a path), in
+parallel on the cores of the machine, and refuses every numeric literal
 in the position of an expression, but:
 
 - in an attribute: `#[setting(default = 4)]`, `#[reflect(range(1..=8))]` are declarations.
@@ -955,8 +956,9 @@ in the position of an expression, but:
   (`#[reflect(range(2..=MOST_GRAPHS))]`, `#[setting(default = MOST_GRAPHS)]`): its value is
   written once, in the constant. A default or a bound of any other setting is written only in
   its declaration, never in a constant;
-- a literal of `dev.hardcoded.allowed_literals` (`0` and `1` by default), whatever its suffix,
-  `0.0` and `1.0` with them; `-1` is the value `-1`. Not when it is alone the value of a
+- a literal of `dev.hardcoded.allowed_literals` (its default is in the table of the settings of
+  the tooling), whatever its suffix, a whole float with it (`1.0` for `1`); `-1` is the value
+  `-1`. Not when it is alone the value of a
   constant: a `const` or a `static` of a type of number whose initializer is one literal, even
   one of the list, says what it is by its phrase, `Fixed (<kind>):` or `Setting …`
   (`constant-without-phrase`). A counter at zero (`AtomicU64::new(0)`), a value built or an
@@ -1156,7 +1158,7 @@ It runs `tools/check.sh` through `bash`, on every system, with its default steps
 the script, so that each event says how many there are) or the `steps` named. It writes what
 they say on standard error as it comes, and answers one entry per step: its `name`, whether it
 `passed`, how long it took (`milliseconds`), and the last `tail_lines` lines it wrote
-(`log_tail`; the setting `dev.check.tail_lines`, 20 by default). Each step that ends is the event `dev.check.step_done`. The
+(`log_tail`; the setting `dev.check.tail_lines`). Each step that ends is the event `dev.check.step_done`. The
 command fails (`dev.check.step_failed`, status `1`) when a step fails, or when the script
 itself ends badly, stopped in the middle of a step. A step the script does not know is
 refused (status `2`), and so is a word it would take for an option or for its help (one that
