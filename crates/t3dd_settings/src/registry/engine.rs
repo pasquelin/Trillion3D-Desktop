@@ -694,8 +694,11 @@ impl SettingsRegistry {
                 break;
             }
         }
-        // What the judgments left to free joins what this check leaves, off the frame.
-        released.append(&mut self.leaving);
+        // The judgments gave back to `released` itself: the registry left nothing aside.
+        debug_assert!(
+            self.leaving.is_empty(),
+            "a judgment gives back to `released`"
+        );
         self.leaving = released;
         judgment
     }
@@ -4648,12 +4651,18 @@ impl DrySupport for InPlace<'_> {
         &mut self,
         (set, ctx): (usize, Ctx),
         (posed, tried): (Position, &[(SettingKey, Resolved)]),
-        _released: &mut Vec<SettingValue>,
+        released: &mut Vec<SettingValue>,
     ) -> Result<(), Refusal> {
-        if !self.0.caught_up(ctx) {
-            return Ok(());
-        }
-        self.0.judge_tried((set, ctx), (posed, tried))
+        // What the judgment gives back goes to `released`, the list of the caller, which has
+        // its room: the registry holds it while it judges, then gives it back.
+        core::mem::swap(released, &mut self.0.leaving);
+        let judged = if self.0.caught_up(ctx) {
+            self.0.judge_tried((set, ctx), (posed, tried))
+        } else {
+            Ok(())
+        };
+        core::mem::swap(released, &mut self.0.leaving);
+        judged
     }
 }
 
