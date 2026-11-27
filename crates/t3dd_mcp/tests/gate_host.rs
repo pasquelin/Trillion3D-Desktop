@@ -57,6 +57,24 @@ pub mod relay {
         Ok(Relayed { value: args.value })
     }
 
+    /// Stay in the gate until the test lets the call go.
+    ///
+    /// The value is given back at once, after the word of the test when it holds the call
+    /// (`HELD_IN_THE_GATE`).
+    #[command(name = "relay.gate.wait", effect = observe, phase = immediate,
+              example(args = r#"{"value": 1}"#))]
+    fn held(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Relayed, CommandError> {
+        let held = super::HELD_IN_THE_GATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some((inside, word)) = held {
+            let _told = inside.send(());
+            let _heard = word.recv();
+        }
+        Ok(Relayed { value: args.value })
+    }
+
     /// Give the value back at the boundary of the main track.
     #[command(name = "relay.value.set", effect = control, example(args = r#"{"value": 1}"#))]
     fn later(args: &ValueArgs, _ctx: &mut ControlCtx<'_>) -> Result<Relayed, CommandError> {
@@ -69,6 +87,10 @@ pub mod relay {
         Ok(Plan::default())
     }
 }
+
+/// What holds the next call of `relay.gate.wait` in the gate: it says it is inside, then waits
+/// for the word of the test. One test only sets it.
+static HELD_IN_THE_GATE: Mutex<Option<(Sender<()>, Receiver<()>)>> = Mutex::new(None);
 
 /// The directory of the modules of the tests.
 static DIRECTORY: &[KnownModule] = &[KnownModule {
@@ -399,6 +421,35 @@ fn gate_host_close_answers_waiting_calls() -> Outcome {
     closing.join().map_err(|_| "the close panicked")?;
     gate.close();
     assert_eq!(gate.unclaimed_envelopes(), u64::from(queued));
+    Ok(())
+}
+
+#[test]
+fn gate_host_closes_while_a_call_is_in_the_gate() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let gate = gate(&registry)?;
+    let (inside, inside_told) = mpsc::channel();
+    let (word, word_heard) = mpsc::channel();
+    *HELD_IN_THE_GATE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some((inside, word_heard));
+    let held = {
+        let gate = gate.clone();
+        std::thread::spawn(move || gate.call(&HostCall::new("relay.gate.wait", &value_args(5))))
+    };
+    // The call is in the gate, the source under its lock: the close neither waits for it nor
+    // panics, and a call after it hears `link.interrupted` at once.
+    inside_told.recv()?;
+    gate.close();
+    gate.close();
+    assert!(interrupted(
+        &gate.call(&HostCall::new("relay.value.get", &value_args(6)))
+    )?);
+    // The call deposited gets its one answer: the gate answered it.
+    word.send(())?;
+    let answer = json_of(&held.join().map_err(|_| "the caller panicked")?)?;
+    assert_eq!(answer["status"], "done", "{answer}");
+    assert_eq!(answer["result"]["value"], 5, "{answer}");
     Ok(())
 }
 

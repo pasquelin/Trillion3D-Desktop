@@ -544,8 +544,8 @@ pub fn serve_lines(
 /// requests that follow are answered meanwhile, in the order their calls end. Past
 /// `mcp.concurrent_calls` calls in flight, a call that waits goes with no wait, any other waits
 /// for its place. A cancelled call is not answered, and the job it launched is cancelled; a
-/// call cancelled before its place never reaches the host. Only answers and the notifications
-/// of a request in flight are written, never a request of the server.
+/// call cancelled before its place never reaches the host. Only answers and notifications are
+/// written, never a request of the server (a confirmation is asked by a result).
 ///
 /// It returns once every thread it started has ended, each counted by the last event it sends:
 /// none is left running. A thread that does not start is an error of input and output: nothing
