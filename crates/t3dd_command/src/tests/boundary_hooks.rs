@@ -309,6 +309,16 @@ fn player_change_dated_for_group_is_not_applied_here() -> Outcome {
 }
 
 #[test]
+fn registry_finds_the_player_commands_at_its_freeze() -> Outcome {
+    let registry = registry()?;
+    // Found once, by their declarations: the same numbers as their names give.
+    assert!(registry.player_add.is_some() && registry.player_remove.is_some());
+    assert_eq!(registry.player_add, registry.find("play.player.add"));
+    assert_eq!(registry.player_remove, registry.find("play.player.remove"));
+    Ok(())
+}
+
+#[test]
 fn player_removal_unread_fails_the_call() -> Outcome {
     let registry = registry()?;
     let mut track = track_of(&registry, 1)?;

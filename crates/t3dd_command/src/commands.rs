@@ -17,6 +17,9 @@ pub(crate) use declared::{
     CallList, EventPage, GestureList, HistoryPage, JobList, ListResult, PlayerList, ScriptErrors,
 };
 pub use declared::{JobReport, NoArgs, NoResult};
+/// The commands that change the players of a world, and their arguments, as the boundary
+/// reads them.
+pub(crate) use declared::{PLAYER_ADD, PLAYER_REMOVE, PlayArgs as PlayerArgs};
 
 #[crate::command_set]
 mod declared {
@@ -2570,6 +2573,13 @@ mod declared {
     /// history, which node 1 holds. Taken from their declarations, written once.
     pub(crate) const NODE1_READS: [&str; 2] =
         [HistoryListCommand::REF.name, HistoryGetCommand::REF.name];
+
+    /// The declaration of `play.player.add`: found at the freeze by its address.
+    pub(crate) const PLAYER_ADD: &CommandDecl =
+        <PlayPlayerAddCommand as crate::decl::TypedCommand>::DECL;
+    /// The declaration of `play.player.remove`: found at the freeze by its address.
+    pub(crate) const PLAYER_REMOVE: &CommandDecl =
+        <PlayPlayerRemoveCommand as crate::decl::TypedCommand>::DECL;
 
     /// Whether the command of `decl` is played at once, on the caller's thread.
     const fn played_at_once(decl: &CommandDecl) -> bool {

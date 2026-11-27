@@ -284,6 +284,10 @@ pub struct Registry {
     /// The commands by the address of their declaration: a command sent by a system is
     /// found without hashing its name.
     pub(crate) by_decl: FastMap<usize, CommandId>,
+    /// The commands that add and remove a player of a world, found at the freeze by their
+    /// declaration: a hook of the boundary routes them.
+    pub(crate) player_add: Option<CommandId>,
+    pub(crate) player_remove: Option<CommandId>,
     pub(crate) clock: MonotonicClock,
     pub(crate) error_codes: Box<[t3dd_base::ErrorCode]>,
     /// The rank of each code in `error_codes`, made at the freeze: one lookup, at a
@@ -624,7 +628,10 @@ impl RegistryBuilder {
             .filter_map(|(rank, command)| {
                 Some((decl_key(command.decl), CommandId(u32::try_from(rank).ok()?)))
             })
-            .collect();
+            .collect::<FastMap<usize, CommandId>>();
+        let found = |decl: &'static CommandDecl| by_decl.get(&decl_key(decl)).copied();
+        let player_add = found(crate::commands::PLAYER_ADD);
+        let player_remove = found(crate::commands::PLAYER_REMOVE);
         let storage: Box<dyn StorageBackend> = self
             .storage
             .unwrap_or_else(|| Box::new(MemoryStorage::new()));
@@ -686,6 +693,8 @@ impl RegistryBuilder {
             ),
             node1_reads,
             by_decl,
+            player_add,
+            player_remove,
             clock: MonotonicClock::start(),
             code_ranks: error_codes
                 .iter()

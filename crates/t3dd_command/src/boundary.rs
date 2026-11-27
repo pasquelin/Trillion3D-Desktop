@@ -290,10 +290,6 @@ pub struct TrackCommands {
     /// The step whose boundary the commands of the systems opened (`sent_calls`): taken by
     /// node 1 of that step, which goes on from their ranks instead of starting again.
     opened_at: Option<TickIndex>,
-    /// The commands that change the players of the world, found when the track opened: a
-    /// hook of the boundary routes them.
-    player_add: Option<CommandId>,
-    player_remove: Option<CommandId>,
     /// The budget whose delay of `busy` the track published last: published again only when
     /// it changes.
     published_retry: Option<BoundaryBudget>,
@@ -358,39 +354,31 @@ impl TrackCommands {
         self.rank += 1;
         rank
     }
-
-    /// The change of players `envelope` asks, when its command is one. A removal whose
-    /// player cannot be read is refused: applied nowhere, never past the hook.
-    fn player_change(
-        &self,
-        envelope: &Envelope,
-        decl: &CommandDecl,
-    ) -> Result<Option<PlayerChange>, CommandError> {
-        let Some(command) = envelope.command else {
-            return Ok(None);
-        };
-        if Some(command) == self.player_add {
-            return Ok(Some(PlayerChange::Add));
-        }
-        if Some(command) != self.player_remove {
-            return Ok(None);
-        }
-        envelope
-            .args
-            .as_deref()
-            .and_then(|args| args.field(decl.args.field_rank(PLAYER_FIELD)?))
-            .and_then(t3dd_reflect::value_as::<u32>)
-            .map(|player| Some(PlayerChange::Remove(PlayerId::from_raw(*player))))
-            .ok_or_else(crate::gate::internal)
-    }
 }
 
-/// The command that adds a player to a world.
-const PLAYER_ADD: &str = "play.player.add";
-/// The command that removes a player from a world.
-const PLAYER_REMOVE: &str = "play.player.remove";
-/// The argument of `play.player.remove` that names the player.
-const PLAYER_FIELD: &str = "player";
+/// The change of players `envelope` asks, when its command is one of the two the registry
+/// found at its freeze; its player read by the type of its arguments. A removal whose player
+/// cannot be read is refused: applied nowhere, never past the hook.
+fn player_change(
+    registry: &Registry,
+    envelope: &Envelope,
+) -> Result<Option<PlayerChange>, CommandError> {
+    let Some(command) = envelope.command else {
+        return Ok(None);
+    };
+    if Some(command) == registry.player_add {
+        return Ok(Some(PlayerChange::Add));
+    }
+    if Some(command) != registry.player_remove {
+        return Ok(None);
+    }
+    envelope
+        .args
+        .as_deref()
+        .and_then(t3dd_reflect::value_as::<crate::commands::PlayerArgs>)
+        .map(|args| Some(PlayerChange::Remove(PlayerId::from_raw(args.player))))
+        .ok_or_else(crate::gate::internal)
+}
 
 /// What node 1 receives: the world of its track in exclusive, the history, the step, the
 /// budget and the bounds of the game actions read in the version of settings applied to
@@ -535,8 +523,6 @@ impl Registry {
             gestures: GestureTable::new(crate::settings::bounds::GESTURE_MAX_OPEN_MOST),
             rank: 0,
             opened_at: None,
-            player_add: self.find(PLAYER_ADD),
-            player_remove: self.find(PLAYER_REMOVE),
             published_retry: None,
         })
     }
@@ -785,7 +771,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         // left as it is and the call answered `pending`, its end to come under its
         // invocation. Without a hook, one read of an `Option`.
         if let Some(hook) = lend(&mut hook) {
-            let route = match commands.player_change(&envelope, decl) {
+            let route = match player_change(registry, &envelope) {
                 Ok(Some(change)) => hook.player_change(envelope.invocation, &change),
                 Ok(None) => ChangeRoute::Here,
                 Err(error) => {
