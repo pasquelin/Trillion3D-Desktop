@@ -645,34 +645,21 @@ impl SettingsRegistry {
         ctx: Ctx,
         error: CombinationError,
     ) -> Option<Removed> {
-        let members = self.sets.get(set).map_or(0, |state| state.members.len());
-        let member = |registry: &Self, at: usize| {
-            registry
-                .sets
-                .get(set)
-                .and_then(|state| state.members.get(at))
-                .copied()
-        };
-        let any_named = (0..members)
-            .filter_map(|at| member(self, at))
-            .any(|key| self.named_by(key, &error));
+        let members = self
+            .sets
+            .get(set)
+            .map_or(&[][..], |state| &state.members[..]);
+        let any_named = members.iter().any(|&key| self.named_by(key, &error));
         // A name that is none of the settings of the set is a fault of its declaration, which
         // the coverage says (`docs/design/reglages.md`, amendment 19, point 43 (b)).
         let misnamed = error.settings.iter().any(|named| {
-            !(0..members).filter_map(|at| member(self, at)).any(|key| {
-                self.name(key) == *named
-                    || self.info(key).is_some_and(|info| info.decl.name == *named)
-            })
+            !members
+                .iter()
+                .any(|&key| self.names_setting(key, named))
         });
-        if misnamed && !self.judging.misnamed.contains(&set) {
-            self.judging.misnamed.push(set);
-        }
         // The best line so far: its key, its context, where it stands, and its rank.
         let mut best: Option<(SettingKey, Ctx, Line, LineRank)> = None;
-        for at in 0..members {
-            let Some(key) = member(self, at) else {
-                continue;
-            };
+        for &key in members {
             if any_named && !self.named_by(key, &error) {
                 continue;
             }
@@ -699,6 +686,9 @@ impl SettingsRegistry {
             if best.as_ref().is_none_or(|(_, _, _, held)| rank < *held) {
                 best = Some((key, at_ctx, line, rank));
             }
+        }
+        if misnamed && !self.judging.misnamed.contains(&set) {
+            self.judging.misnamed.push(set);
         }
         let Some((key, at_ctx, line, _)) = best else {
             if self.judging.arriving.is_none() && !self.judging.declared.contains(&set) {
@@ -734,12 +724,15 @@ impl SettingsRegistry {
     /// Whether `error` names `key`: by its name, or by the name of its declaration for a
     /// setting per key (`name.*`).
     fn named_by(&self, key: SettingKey, error: &CombinationError) -> bool {
-        let name = self.name(key);
-        let declared = self.info(key).map(|info| info.decl.name);
         error
             .settings
             .iter()
-            .any(|named| *named == name || Some(*named) == declared)
+            .any(|named| self.names_setting(key, named))
+    }
+
+    /// Whether `named` is the name of `key`, or that of its declaration for a setting per key.
+    fn names_setting(&self, key: SettingKey, named: &str) -> bool {
+        self.name(key) == named || self.info(key).is_some_and(|info| info.decl.name == named)
     }
 
     /// What a refusal says: the setting, the reason, and the others in cause with the source
@@ -945,11 +938,8 @@ impl SettingsRegistry {
         ctx: Ctx,
         line: Line,
     ) -> Option<(SourceEntry, Box<str>)> {
-        let path_of = |snapshot: &SourceSnapshot| -> Box<str> {
-            snapshot
-                .origin
-                .as_ref()
-                .map_or_else(Box::default, |origin| origin.path.clone())
+        let path_of = |origin: Option<&crate::source::FileOrigin>| -> Box<str> {
+            origin.map_or_else(Box::default, |origin| origin.path.clone())
         };
         match line {
             Line::SessionCommon => {
@@ -979,25 +969,21 @@ impl SettingsRegistry {
             }
             Line::UserCommon => {
                 let taken = self.user.get_mut(key.index())?.take()?;
-                let path = self
-                    .user_origin
-                    .as_ref()
-                    .map_or_else(Box::default, |origin| origin.path.clone());
-                Some((taken, path))
+                Some((taken, path_of(self.user_origin.as_ref())))
             }
             Line::UserOwn | Line::Scene => {
                 let own = &mut self.context_mut(ctx)?.own;
                 let taken = sorted_pose(&mut own.values, key, None)?;
-                Some((taken, path_of(own)))
+                Some((taken, path_of(own.origin.as_ref())))
             }
             Line::Platform(at) => {
                 let snapshot = &mut self.platforms.get_mut(at)?.snapshot;
                 let taken = sorted_pose(&mut snapshot.values, key, None)?;
-                Some((taken, path_of(snapshot)))
+                Some((taken, path_of(snapshot.origin.as_ref())))
             }
             Line::Project => {
                 let taken = sorted_pose(&mut self.project.values, key, None)?;
-                Some((taken, path_of(&self.project)))
+                Some((taken, path_of(self.project.origin.as_ref())))
             }
             // A profile keeps no path: it is named by its selector and its name.
             Line::Profile(selector, name) => {
@@ -3787,14 +3773,14 @@ pub(crate) struct Removed {
 /// The source whose lines arrive, judged first (`docs/design/reglages.md`, amendment 19,
 /// point 40 (c)): the position of its entries and the context of its file.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Arriving {
+struct Arriving {
     /// The position of its entries: a direct entry of a source.
-    pub(crate) position: Position,
+    position: Position,
     /// The context of its file: the common one, a world, a user profile.
-    pub(crate) ctx: Ctx,
+    ctx: Ctx,
     /// Whether only the entries it posed are its own: an import into the session, which
     /// adds to it.
-    pub(crate) keys_only: bool,
+    keys_only: bool,
 }
 
 /// Where a line that gives a value lies, to take it out.
@@ -3850,7 +3836,7 @@ pub(crate) struct JudgeScratch {
     /// The lines refused, each with the path of its file.
     pub(crate) errors: Vec<(Box<str>, FileError)>,
     /// The source whose lines arrive, if one does.
-    pub(crate) arriving: Option<Arriving>,
+    arriving: Option<Arriving>,
     /// Whether only the lines of a context may leave: its birth.
     own_only: bool,
     /// The settings an import into the session posed.
@@ -3871,7 +3857,7 @@ fn push_unique<T: PartialEq>(list: &mut Vec<T>, item: T) {
 }
 
 /// Where a line was written, to order the lines of a source: a line of no file first.
-pub(crate) fn written_at(origin: ValueOrigin) -> (u32, u32) {
+fn written_at(origin: ValueOrigin) -> (u32, u32) {
     match origin {
         ValueOrigin::File(at) => (at.line, at.column),
         _ => (0, 0),
