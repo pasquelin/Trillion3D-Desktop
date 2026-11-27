@@ -9,6 +9,7 @@ use t3dd_base::{
     TimecodeFormat, TrackId,
 };
 
+use crate::error::CommandError;
 use crate::ids::{CallOrigin, SourceId};
 use crate::settings::defaults;
 
@@ -394,18 +395,42 @@ pub enum Admission {
 }
 
 impl PlayerTable {
-    /// A table of `limits.max_players` players, every place reserved now.
-    pub fn new(limits: &PlayLimits) -> Self {
+    /// A table of `limits.max_players` players, every place reserved now, each with
+    /// `limits.seq_sources_per_player` windows. Either out of its range is refused with
+    /// `command.invalid_arguments` and the range, never brought back into it: the limits of
+    /// a world come checked by the registry of settings, code without one may hand any.
+    pub fn new(limits: &PlayLimits) -> Result<Self, CommandError> {
+        for (key, value, least, most) in [
+            (
+                "command.play.max_players",
+                limits.max_players,
+                PLAY_MAX_PLAYERS_LEAST,
+                PLAY_MAX_PLAYERS_MOST,
+            ),
+            (
+                "command.play.seq_sources_per_player",
+                limits.seq_sources_per_player,
+                PLAY_SEQ_SOURCES_PER_PLAYER_LEAST,
+                PLAY_SEQ_SOURCES_PER_PLAYER_MOST,
+            ),
+        ] {
+            if !(least..=most).contains(&value) {
+                return Err(crate::error::built(
+                    crate::codes::INVALID_ARGUMENTS,
+                    format!("`{key}` is {value}, out of its range: {least} to {most}"),
+                ));
+            }
+        }
         let capacity = usize::try_from(limits.max_players).unwrap_or(usize::MAX);
         let per = usize::try_from(limits.seq_sources_per_player).unwrap_or(usize::MAX);
-        Self {
+        Ok(Self {
             rows: Vec::with_capacity(capacity),
             windows: Vec::with_capacity(capacity.saturating_mul(per)),
             sources_per_player: per,
             capacity,
             next_id: PlayerId::FIRST_LOCAL.to_raw(),
             revision: 0,
-        }
+        })
     }
 
     /// The revision of the table: one more at each change of its players.
@@ -729,8 +754,8 @@ mod tests {
     }
 
     #[test]
-    fn play_duplicates_apply_once() {
-        let mut table = PlayerTable::new(&PlayLimits::with_rules(120));
+    fn play_duplicates_apply_once() -> Result<(), CommandError> {
+        let mut table = PlayerTable::new(&PlayLimits::with_rules(120))?;
         let player = table.add(true);
         assert_eq!(player, Some(PlayerId::FIRST_LOCAL));
         let tick = TickIndex(1);
@@ -745,11 +770,12 @@ mod tests {
         let local = stamp(0, 1, 3, CallOrigin::Local);
         assert_eq!(table.admit(&local, tick, 100, false), Admission::Apply);
         assert_eq!(table.admit(&local, tick, 100, false), Admission::Apply);
+        Ok(())
     }
 
     #[test]
-    fn play_rate_limited_per_player() {
-        let mut table = PlayerTable::new(&PlayLimits::with_rules(120));
+    fn play_rate_limited_per_player() -> Result<(), CommandError> {
+        let mut table = PlayerTable::new(&PlayLimits::with_rules(120))?;
         table.add(true);
         table.add(true);
         let tick = TickIndex(4);
@@ -772,12 +798,13 @@ mod tests {
             Admission::Apply
         );
         assert_eq!(table.rows()[0].rate_limited, 1);
+        Ok(())
     }
 
     #[test]
-    fn play_source_places_freed_at_end() {
+    fn play_source_places_freed_at_end() -> Result<(), CommandError> {
         let limits = PlayLimits::with_rules(120);
-        let mut table = PlayerTable::new(&limits);
+        let mut table = PlayerTable::new(&limits)?;
         table.add(true);
         let tick = TickIndex(1);
         for source in 0..limits.seq_sources_per_player {
@@ -793,12 +820,13 @@ mod tests {
         );
         table.source_ended(SourceId::live(0));
         assert_eq!(table.admit(&extra, tick, 100, false), Admission::Apply);
+        Ok(())
     }
 
     #[test]
-    fn removed_player_is_unknown_and_copy_allocates_nothing() {
+    fn removed_player_is_unknown_and_copy_allocates_nothing() -> Result<(), CommandError> {
         let limits = PlayLimits::with_rules(120);
-        let mut table = PlayerTable::new(&limits);
+        let mut table = PlayerTable::new(&limits)?;
         let Some(player) = table.add(true) else {
             panic!("a table of 64 takes a player");
         };
@@ -807,7 +835,7 @@ mod tests {
             table.admit(&stamp(0, 1, 1, CallOrigin::Local), TickIndex(1), 5, false),
             Admission::UnknownPlayer
         );
-        let mut copy = PlayerTable::new(&limits);
+        let mut copy = PlayerTable::new(&limits)?;
         let allocations = allocation_counter::measure(|| table.copy_into(&mut copy)).count_total;
         assert_eq!(allocations, 0);
         assert_eq!(copy.rows(), table.rows());
@@ -815,5 +843,6 @@ mod tests {
         published.publish(&table);
         assert_eq!(published.knows(player), PlayerKnown::Removed);
         assert_eq!(published.knows(PlayerId::from_raw(1)), PlayerKnown::Unknown);
+        Ok(())
     }
 }

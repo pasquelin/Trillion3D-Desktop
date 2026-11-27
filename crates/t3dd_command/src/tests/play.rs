@@ -654,10 +654,10 @@ fn recorded_stamp_only_from_a_replay_and_never_the_world() -> Outcome {
 }
 
 #[test]
-fn refused_by_quota_may_be_sent_again() {
+fn refused_by_quota_may_be_sent_again() -> Outcome {
     use crate::play::Admission;
     let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
-    let mut table = PlayerTable::new(&limits);
+    let mut table = PlayerTable::new(&limits)?;
     let player = table.add(true).unwrap_or(PlayerId::WORLD);
     let stamp = |seq| crate::play::PlayStamp {
         player,
@@ -684,6 +684,47 @@ fn refused_by_quota_may_be_sent_again() {
         table.admit(&stamp(1), TickIndex(2), 1, false),
         Admission::Duplicate
     );
+    Ok(())
+}
+
+#[test]
+fn player_table_out_of_its_range_refused() {
+    let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
+    // Under or past its range, refused with it, never brought back into it.
+    for (limits, said) in [
+        (
+            PlayLimits {
+                seq_sources_per_player: 0,
+                ..limits
+            },
+            "`command.play.seq_sources_per_player` is 0, out of its range: 1 to 64",
+        ),
+        (
+            PlayLimits {
+                max_players: 0,
+                ..limits
+            },
+            "`command.play.max_players` is 0, out of its range: 1 to 65536",
+        ),
+        (
+            PlayLimits {
+                max_players: crate::play::PLAY_MAX_PLAYERS_MOST + 1,
+                ..limits
+            },
+            "`command.play.max_players` is 65537, out of its range: 1 to 65536",
+        ),
+    ] {
+        let refused = PlayerTable::new(&limits).err();
+        assert_eq!(
+            refused.as_ref().map(|error| error.code()),
+            Some(codes::INVALID_ARGUMENTS)
+        );
+        assert!(
+            refused.is_some_and(|error| error.to_string().contains(said)),
+            "{said}"
+        );
+    }
+    assert!(PlayerTable::new(&limits).is_ok());
 }
 
 #[test]

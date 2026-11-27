@@ -58,17 +58,20 @@ pub(crate) struct TestWorld {
 }
 
 impl TestWorld {
+    /// A world of a solo player; limits out of their ranges leave it without a table of
+    /// players, which its tests find missing.
     pub(crate) fn new(limits: &PlayLimits, inbound: u32) -> Self {
-        let mut players = PlayerTable::new(limits);
-        players.add(true);
+        let mut resources: Vec<Box<dyn Any + Send + Sync>> =
+            vec![Box::new(BoundaryReads::new(inbound))];
+        if let Ok(mut players) = PlayerTable::new(limits) {
+            players.add(true);
+            resources.push(Box::new(players));
+        }
+        resources.push(Box::new(OpenDocuments::default()));
         Self {
             value: 0,
             moves: Vec::with_capacity(4096),
-            resources: vec![
-                Box::new(BoundaryReads::new(inbound)),
-                Box::new(players),
-                Box::new(OpenDocuments::default()),
-            ],
+            resources,
         }
     }
 

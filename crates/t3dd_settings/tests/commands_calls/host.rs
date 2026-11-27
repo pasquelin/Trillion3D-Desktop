@@ -421,7 +421,7 @@ impl Host {
         let main = commands
             .open_track(MAIN_TRACK, &limits)
             .ok_or("the main track opens")?;
-        let mut players = PlayerTable::new(&limits);
+        let mut players = PlayerTable::new(&limits)?;
         players.add(true);
         let world = MainWorld {
             resources: vec![
