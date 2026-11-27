@@ -1765,7 +1765,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         else {
             break;
         };
-        pass.left[LEFT_GLOBAL].taken += 1;
+        pass.global_taken += 1;
         let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
             pass.lost(envelope);
             continue;
@@ -1780,7 +1780,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             // retries just played left no place for its answer: the newer one waits at the
             // head, after them.
             if pass.retry_due_ones() || !pass.has_room() {
-                pass.left[LEFT_GLOBAL].taken -= 1;
+                pass.global_taken -= 1;
                 pass.leave(LEFT_GLOBAL, left + 1);
                 pass.hold_at_head(envelope);
                 break;
@@ -1909,8 +1909,6 @@ struct LeftAtHead {
     read: usize,
     /// The same, as this pass goes.
     counted: usize,
-    /// How many it took from the head of the global queue in this pass.
-    taken: usize,
     /// How many the last refusal of the pass left at its head, when one did.
     left: Option<usize>,
     /// Whether that refusal was for want of a place for their answers, not the budget.
@@ -1946,6 +1944,8 @@ pub(crate) struct ServicePass<'w> {
     begun: bool,
     /// What it leaves at the head of each list it serves.
     left: [LeftAtHead; LEFT_LISTS],
+    /// How many it took from the head of the global queue.
+    global_taken: usize,
     /// Why the last element refused did not begin: no place for its answer, or the budget.
     refused_by_room: bool,
 }
@@ -1984,11 +1984,11 @@ impl<'w> ServicePass<'w> {
                 LeftAtHead {
                     read,
                     counted: read,
-                    taken: 0,
                     left: None,
                     by_room: false,
                 }
             }),
+            global_taken: 0,
             refused_by_room: false,
         }
     }
@@ -2040,7 +2040,7 @@ impl<'w> ServicePass<'w> {
     /// yet; those at its head counted already, less those taken, are kept.
     fn count_places(&mut self) -> u64 {
         let left = &mut self.left[LEFT_GLOBAL];
-        let still = left.counted.saturating_sub(left.taken);
+        let still = left.counted.saturating_sub(self.global_taken);
         match left.left {
             Some(count) => {
                 left.counted = count;

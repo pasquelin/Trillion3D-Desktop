@@ -433,12 +433,15 @@ mod declared {
     pub struct StatusResult {
         /// How many times the catalogue was built: once.
         pub catalog_builds: u64,
-        /// Waits of calls left for a later boundary or pass by the budget: each wait counted
-        /// once, under the reason of the first pass that left it; a call that waits again
-        /// later (prepared again, an end applied in one more slice) counts once more.
+        /// Calls left for a later boundary or pass by the budget. The boundary of a track
+        /// counts a call once, however many boundaries it waits, its end applied in slices
+        /// included. Node S2 counts each wait once, at the end of the first pass that leaves
+        /// it, under the reason of that pass; a call that waits again (prepared again, an end
+        /// applied in one more slice) counts once more.
         pub deferred_by_budget: u64,
         /// Waits of global calls left for a later pass for want of a place for their answers:
-        /// each wait counted once, under the reason of the first pass that left it.
+        /// each wait counted once, at the end of the first pass that leaves it, under the
+        /// reason of that pass.
         pub deferred_by_room: u64,
         /// Commands that passed the budget alone.
         pub slow_commands: u64,
