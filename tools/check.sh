@@ -157,6 +157,18 @@ settings_no_default() {
             --arg refused toml_edit --arg refused toml_parser
 }
 
+# The coverage of the settings, its dated report written in a folder of its own, outside the
+# repository, removed once the step ends: a run leaves nothing on the disk (DEC-131). The result
+# the command prints holds what the report holds.
+settings_coverage() {
+    local folder status
+    folder=$(mktemp -d) || return
+    cargo xtask call dev.settings_coverage.check --arg report_dir "$folder/<date>/"
+    status=$?
+    rm -rf "$folder"
+    return "$status"
+}
+
 # Runs the ignored test of the package `$1` whose whole path is `$2`, alone, and fails
 # unless it ran (`dev.ignored_test.run`): a test renamed would otherwise leave its step
 # passing with nothing run. More arguments of the call may follow (`--arg cargo_args <word>`).
@@ -301,8 +313,9 @@ step() {
             description="no value of behaviour written as a literal under the paths of dev.hardcoded.paths, the tests left out"
             set -- cargo xtask call dev.hardcoded.check ;;
         settings-coverage)
-            description="coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone, the game checked by the tool t3dd once both exist, a dated report written"
-            set -- cargo xtask call dev.settings_coverage.check ;;
+            description="coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone, the game checked by the tool t3dd once both exist, the constants of settings joined; its report written in a temporary folder, removed"
+            shown="cargo xtask call dev.settings_coverage.check, its report_dir a temporary folder removed after the call"
+            set -- settings_coverage ;;
         command-parity)
             description="parity of the commands of the tooling: the catalogue follows its schema; each command in it, its help and its gate; the tools of MCP follow the catalogue"
             shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask, then test parity_mcp_schemas of t3dd_mcp (--test surface)"

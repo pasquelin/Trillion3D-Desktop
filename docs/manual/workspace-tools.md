@@ -1097,8 +1097,10 @@ The result says whether the coverage is whole (`passed`), whether the test passe
 printed, what the point of the game said, the constants unverified, and the file of the
 report. A coverage that is not
 whole fails the command (`dev.settings_coverage.incomplete`, status `1`), and the step
-`settings-coverage` with it. Each run of the step writes a report of its own: remove the old
-folders under `bench/resultats/brut/settings-coverage/` once copied.
+`settings-coverage` with it. The step writes the report in a temporary folder, outside the
+repository, and removes it once the call ends: ten runs of the step leave nothing on the disk,
+the result printed holding what the report holds. A report to keep is written by a call by hand,
+in the folder of `dev.settings_coverage.report_dir`.
 
 ## Check a graph without options: `dev.bare_graph.check`
 
