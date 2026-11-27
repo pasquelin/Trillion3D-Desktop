@@ -391,7 +391,9 @@ impl<'s> OrderIndex<'s> {
 
     /// The places of the systems of `module`, phase by phase, in their order.
     fn of_module(&self, module: &str) -> &[usize] {
-        run_of(&self.by_module, module, |place| self.systems[place].decl.module)
+        run_of(&self.by_module, module, |place| {
+            self.systems[place].decl.module
+        })
     }
 
     /// The places of the systems of `module` in `phase`, in their order.
