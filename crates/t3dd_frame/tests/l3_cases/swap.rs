@@ -16,17 +16,20 @@ use t3dd_settings::SettingValue;
 
 use super::service::commands;
 use super::trial::{SECOND, TestSettings, add_served_track, core, ran, service_graph};
-use crate::l2_common::{Rig, STEP_120, locked, wait_for, within};
+use crate::l2_common::{Lift, Rig, STEP_120, locked, wait_for, within};
 
-/// A double of the reloader: says, at each swap, whether the world was out of a step and how
+/// A double of the reloader: says, at each call, whether the world was out of a step and how
 /// many steps it had opened; sleeps `sleep`, says its photo took `snapshot_ns`; while `hold`
-/// is set, waits before it ends.
+/// is set, waits before it ends; while `idle` is set, has nothing to swap; while `fail` is
+/// set, fails.
 struct Reloader {
     calls: Arc<Mutex<Vec<(bool, u64)>>>,
     sleep: Duration,
     snapshot_ns: u64,
     hold: Arc<AtomicBool>,
     entered: Arc<AtomicBool>,
+    idle: Arc<AtomicBool>,
+    fail: Arc<AtomicBool>,
 }
 
 impl Reloader {
@@ -38,21 +41,32 @@ impl Reloader {
             snapshot_ns: 0,
             hold: Arc::new(AtomicBool::new(false)),
             entered: Arc::new(AtomicBool::new(false)),
+            idle: Arc::new(AtomicBool::new(false)),
+            fail: Arc::new(AtomicBool::new(false)),
         }
     }
 }
 
 impl CodeSwap for Reloader {
-    fn swap(&mut self, ctx: &mut ServiceContext<'_>) -> Result<SwapReport, FrameError> {
+    fn swap(&mut self, ctx: &mut ServiceContext<'_>) -> Result<Option<SwapReport>, FrameError> {
         self.entered.store(true, Ordering::Release);
         locked(&self.calls).push((ctx.world.step().is_none(), ctx.world.steps_opened()));
+        if self.idle.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        if self.fail.load(Ordering::Acquire) {
+            return Err(t3dd_base::EngineError::new(
+                t3dd_frame::track::codes::UNKNOWN_TRACK,
+                t3dd_base::message!("the double of the reloader fails"),
+            ));
+        }
         std::thread::sleep(self.sleep);
         while self.hold.load(Ordering::Acquire) {
             std::thread::yield_now();
         }
-        Ok(SwapReport {
+        Ok(Some(SwapReport {
             snapshot_ns: self.snapshot_ns,
-        })
+        }))
     }
 }
 
@@ -114,9 +128,16 @@ fn reload_caps_read_at_each_swap() {
         reloader.sleep = Duration::from_nanos(2 * STEP_120);
         rig.conductor
             .set_service_hook(Some(ServiceHook::CodeSwap(Box::new(reloader))));
+        // A cap far past any pause the machine may give the double, whatever its load.
+        settings.write(
+            &mut rig,
+            main,
+            "frame.reload.max_pause_steps",
+            SettingValue::Unsigned(10_000),
+        );
         let start = rig.conductor.time();
         rig.settle(start);
-        // A pause of two steps under the cap of 30 steps declared.
+        // A pause of about two steps under the cap.
         rig.ask_service(main);
         rig.settle(start);
         assert_eq!(swaps(&mut rig), (1, 0));
@@ -171,7 +192,8 @@ fn service_hook_placed_while_out_waits_for_the_return() {
         let held = Reloader::new(&first);
         let hold = Arc::clone(&held.hold);
         let entered = Arc::clone(&held.entered);
-        hold.store(true, Ordering::Release);
+        // Lifted even if an assertion below fails: the worker never spins forever.
+        let lift = Lift::holding(&hold);
         rig.conductor
             .set_service_hook(Some(ServiceHook::CodeSwap(Box::new(held))));
         let start = rig.conductor.time();
@@ -186,7 +208,7 @@ fn service_hook_placed_while_out_waits_for_the_return() {
             .set_service_hook(Some(ServiceHook::CodeSwap(Box::new(Reloader::new(
                 &second,
             )))));
-        hold.store(false, Ordering::Release);
+        drop(lift);
         rig.settle(start);
         // Placed at the return: the next lot of service calls the second hook, not the first.
         rig.ask_service(main);
@@ -194,4 +216,44 @@ fn service_hook_placed_while_out_waits_for_the_return() {
         assert_eq!(locked(&first).len(), 1);
         assert_eq!(locked(&second).len(), 1);
     });
+}
+
+#[test]
+fn swap_counted_only_when_code_swapped() {
+    within(|| {
+        let (mut rig, main, _, _settings) = main_rig();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let reloader = Reloader::new(&calls);
+        let idle = Arc::clone(&reloader.idle);
+        let fail = Arc::clone(&reloader.fail);
+        idle.store(true, Ordering::Release);
+        rig.conductor
+            .set_service_hook(Some(ServiceHook::CodeSwap(Box::new(reloader))));
+        let start = rig.conductor.time();
+        rig.settle(start);
+        // Called, nothing to swap: nothing counted.
+        rig.ask_service(main);
+        rig.settle(start);
+        assert_eq!(locked(&calls).len(), 1);
+        assert_eq!(counts(&mut rig), (0, 0, 0));
+        // A swap that fails: counted as failed, not as a swap.
+        idle.store(false, Ordering::Release);
+        fail.store(true, Ordering::Release);
+        rig.ask_service(main);
+        rig.settle(start);
+        assert_eq!(counts(&mut rig), (0, 1, 0));
+        // A swap made: counted.
+        fail.store(false, Ordering::Release);
+        rig.ask_service(main);
+        rig.settle(start);
+        assert_eq!(locked(&calls).len(), 3);
+        assert_eq!(counts(&mut rig), (1, 1, 0));
+    });
+}
+
+/// The swaps made, failed and past a cap.
+fn counts(rig: &mut Rig) -> (u64, u64, u64) {
+    rig.conductor.main_service_load().map_or((0, 0, 0), |load| {
+        (load.swaps, load.swaps_failed, load.swaps_overran)
+    })
 }

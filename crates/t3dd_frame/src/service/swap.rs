@@ -37,13 +37,14 @@ pub struct SwapReport {
 
 /// The swap of the game code (P7's reloader), between two steps.
 pub trait CodeSwap: Send {
-    /// Swaps the code: the photo of reload, the code replaced, the modules touched stopped and
-    /// installed again, their fields read back.
+    /// Swaps the code when there is code to swap: the photo of reload, the code replaced, the
+    /// modules touched stopped and installed again, their fields read back. `None`: nothing to
+    /// swap at this lot, nothing counted.
     ///
     /// # Errors
     ///
     /// Why the swap failed: the steps go on with the code before.
-    fn swap(&mut self, ctx: &mut ServiceContext<'_>) -> Result<SwapReport, FrameError>;
+    fn swap(&mut self, ctx: &mut ServiceContext<'_>) -> Result<Option<SwapReport>, FrameError>;
 }
 
 /// A hook of the service lot.
@@ -92,19 +93,35 @@ impl ExclusiveTask for ServiceHookNode {
         let Some(hook) = load.hook.as_mut() else {
             return Ok(ExclusiveOutcome::Continue);
         };
-        let (pause_steps, snapshot_permille) = caps(world);
         let started = self.clock.now();
         let result = match hook {
             ServiceHook::CodeSwap(swap) => swap.swap(&mut ServiceContext { track, world }),
         };
+        let report = match result {
+            // Nothing to swap: nothing counted, no cap read.
+            Ok(None) => return Ok(ExclusiveOutcome::Continue),
+            Ok(Some(report)) => report,
+            Err(error) => {
+                load.swaps_failed = load.swaps_failed.saturating_add(1);
+                t3dd_journal::journal!(
+                    warn,
+                    "frame",
+                    "the swap of the code failed ({}): the steps go on with the code before",
+                    error.code.as_str()
+                );
+                return Ok(ExclusiveOutcome::Continue);
+            }
+        };
         let pause = self.clock.now().0.saturating_sub(started.0);
+        load.swaps = load.swaps.saturating_add(1);
+        // The caps are read after a swap only, in the copies of the main world.
+        let (pause_steps, snapshot_permille) = caps(world);
         let pause_cap = step_ns.saturating_mul(pause_steps);
         let snapshot_cap = u64::try_from(
             u128::from(step_ns) * u128::from(snapshot_permille) / u128::from(PERMILLE),
         )
         .unwrap_or(u64::MAX);
-        load.swaps = load.swaps.saturating_add(1);
-        let snapshot = result.as_ref().map_or(0, |report| report.snapshot_ns);
+        let snapshot = report.snapshot_ns;
         let pause_over = pause > pause_cap;
         let snapshot_over = snapshot > snapshot_cap;
         if pause_over || snapshot_over {
@@ -126,14 +143,6 @@ impl ExclusiveTask for ServiceHookNode {
                 "frame.reload_overran: the photo of reload of the swap lasted {} ns, past its cap of {} ns",
                 snapshot,
                 snapshot_cap
-            );
-        }
-        if let Err(error) = result {
-            t3dd_journal::journal!(
-                warn,
-                "frame",
-                "the swap of the code failed ({}): the steps go on with the code before",
-                error.code.as_str()
             );
         }
         Ok(ExclusiveOutcome::Continue)

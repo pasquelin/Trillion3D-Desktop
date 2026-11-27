@@ -177,8 +177,10 @@ pub struct MainServiceLoad {
     pub due: ServiceDue,
     /// The hook of the service lot (frame-L3): the swap of the game code, between two steps.
     pub hook: Option<ServiceHook>,
-    /// The swaps of the game code the hook ran (read by `frame.status`, frame-L6).
+    /// The swaps of the game code the hook made (read by `frame.status`, frame-L6).
     pub swaps: u64,
+    /// The swaps of the game code that failed (read by `frame.status`, frame-L6).
+    pub swaps_failed: u64,
     /// The swaps whose pause or photo passed its cap (read by `frame.status`, frame-L6).
     pub swaps_overran: u64,
 }
@@ -195,6 +197,7 @@ impl MainServiceLoad {
             due: ServiceDue(None),
             hook: None,
             swaps: 0,
+            swaps_failed: 0,
             swaps_overran: 0,
         }
     }

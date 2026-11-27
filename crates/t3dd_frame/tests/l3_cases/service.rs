@@ -21,7 +21,7 @@ use super::trial::{
     SECOND, add_served_track, core, install_copies, service_graph, session_write, settings_registry,
 };
 use crate::l2_common::settings::{TRIAL_OUTPUT_SET, TRIAL_TRACK_SET, key};
-use crate::l2_common::{Rig, STEP_120, wait_for, within};
+use crate::l2_common::{Lift, Rig, STEP_120, wait_for, within};
 
 /// The facts of the host of the tests.
 fn host() -> HostFacts {
@@ -255,7 +255,8 @@ fn version_dated_at_first_unplanned_step_of_a_track_in_flight() {
             rig.settle(Nanos(start.0 + step * STEP_120));
         }
         // The second track takes a lot of three steps, 3 to 5, and is held in its first.
-        HOLD.store(true, Ordering::Release);
+        // Lifted even if an assertion below fails: the worker never spins forever.
+        let lift = Lift::holding(&HOLD);
         let now = Nanos(start.0 + 5 * STEP_120);
         rig.cycle(now);
         wait_for("the lot of the second track is in flight", || {
@@ -273,7 +274,7 @@ fn version_dated_at_first_unplanned_step_of_a_track_in_flight() {
                 && rig.conductor.main_service_load().is_some()
                 && rig.conductor.in_flight() == 1
         });
-        HOLD.store(false, Ordering::Release);
+        drop(lift);
         rig.settle(now);
         // Dated at the first step the lot in flight had not planned: 6, never 3.
         let next = rig
