@@ -205,10 +205,16 @@ impl Answers {
         asked
     }
 
-    /// Gives back the place `rank`, to a call that waits for one.
+    /// Gives back the place `rank`, to a call that waits for one, woken only when one does. No
+    /// wake is lost: the count and the places are read and written under the same lock of the
+    /// table. A call counts itself before it sleeps and gives the lock back only by sleeping:
+    /// counted, it sleeps already, or wakes to look again. Not yet counted, it looks at the
+    /// places after this one is given back, and takes it.
     fn free(&self, table: &mut Table, rank: usize) {
         table.slots[rank] = Slot::Free;
-        self.room.notify_one();
+        if table.waiting_for_place > 0 {
+            self.room.notify_one();
+        }
     }
 
     /// The end of the deposit of the call in place `rank`, under the lock of the table: what the

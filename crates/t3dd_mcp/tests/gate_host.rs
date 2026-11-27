@@ -398,6 +398,39 @@ fn gate_host_answers_each_call_with_its_own_envelope() -> Outcome {
 }
 
 #[test]
+fn a_call_waiting_for_a_place_takes_one_given_back() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    let gate = gate(&registry)?;
+    let places = McpSettings::default().call_threads();
+    // One call more than places, each queued for the boundary: one waits for a place.
+    let callers: Vec<_> = (0..=u32::try_from(places)?)
+        .map(|value| {
+            let gate = gate.clone();
+            std::thread::spawn(move || {
+                (
+                    value,
+                    gate.call(&HostCall::new("relay.value.set", &value_args(value))),
+                )
+            })
+        })
+        .collect();
+    until("one call asleep waiting for a place", || {
+        gate.calls_waiting_for_a_place() == 1
+    })?;
+    // The calls in their places answered at the boundary: their places given back, the call
+    // that waited takes one, and is answered at the next boundary.
+    boundary.apply(&registry, u32::try_from(places)?)?;
+    boundary.apply(&registry, 1)?;
+    for caller in callers {
+        let (value, answer) = joined(caller, "the answer of a call")?;
+        let answer = json_of(&answer)?;
+        assert_eq!(answer["result"]["value"], value, "{answer}");
+    }
+    assert_eq!(gate.calls_waiting_for_a_place(), 0);
+    Ok(())
+}
+
+#[test]
 fn gate_host_router_sleeps_at_rest() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let gate = gate(&registry)?;
