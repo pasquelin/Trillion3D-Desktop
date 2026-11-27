@@ -377,7 +377,8 @@ pub(crate) fn notify(shared: &Shared, family: Family, start: usize) {
     if shared.sleep.searching(family) > 0 {
         return;
     }
-    let count = shared.tunables.wake_count.load(Ordering::Relaxed).max(1);
+    // One at least by its rule: 1 for a chain, `searchers_of` (one at least) for a burst.
+    let count = shared.tunables.wake_count.load(Ordering::Relaxed);
     for _ in 0..count {
         if !wake_one(shared, family, start) {
             break;
@@ -904,13 +905,13 @@ mod calibration_tests {
     /// Round trips asked: more than fit in the bound, so that the pinger stops at it,
     /// often in the middle of a trip.
     const ROUND_TRIPS: u32 = 1_000_000;
+    /// The bound of time of a wait of a test: past it, the test fails instead of hanging.
+    const LIMIT: Duration = Duration::from_secs(60);
 
     /// `task.spin_calibration.max_ms` (amendment 26 point 16 (j)): a pinger that no ponger
     /// answers calibrates as long as its bound, and no shorter: the shortest bound the setting
-    /// admits ends it sooner than the default. Bounded below by each bound, and above by the
-    /// default for the shortest: a margin of the default less the shortest, read from the
-    /// declared values, not a promise. The calibrating thread held off its core longer than
-    /// that fails it on a loaded machine; a failure at rest says the bound was not kept.
+    /// admits ends it sooner than the default, which the shortest of its measures shows
+    /// whatever the load (amendment 26 point 22).
     #[test]
     fn the_calibration_lasts_its_bound() -> Result<(), TaskError> {
         use crate::commands::TaskSpinCalibrationSettings;
@@ -933,12 +934,23 @@ mod calibration_tests {
             shared.sleep.ball.store(BALL_IDLE, Ordering::Release);
             started.elapsed()
         };
-        let (short, long) = (lasted(shortest), lasted(default));
-        assert!(short >= Duration::from_nanos(shortest.0), "{short:?}");
+        let long = lasted(default);
         assert!(long >= Duration::from_nanos(default.0), "{long:?}");
         // The shortest bound ends the calibration sooner than the default: the setting
-        // changes what it bounds (a margin of the default less the shortest).
-        assert!(short < Duration::from_nanos(default.0), "{short:?}");
+        // changes what it bounds. A suspension of the thread only lengthens a measure, so the
+        // shortest of the measures is kept, measured again until one ends under the default,
+        // under a bound: the fact is waited for, on a loaded machine too.
+        let started = std::time::Instant::now();
+        let mut shortest_seen = Duration::MAX;
+        while shortest_seen >= Duration::from_nanos(default.0) && started.elapsed() < LIMIT {
+            let short = lasted(shortest);
+            assert!(short >= Duration::from_nanos(shortest.0), "{short:?}");
+            shortest_seen = shortest_seen.min(short);
+        }
+        assert!(
+            shortest_seen < Duration::from_nanos(default.0),
+            "{shortest_seen:?}"
+        );
         Ok(())
     }
 

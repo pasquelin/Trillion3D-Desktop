@@ -89,6 +89,8 @@ impl ArenaPolicyWords {
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::{AtomicBool, Ordering};
+    use core::time::Duration;
+    use std::time::Instant;
 
     use t3dd_alloc::settings::{ArenaPolicy, ArenaRetention};
     use t3dd_base::NanoDuration;
@@ -113,44 +115,54 @@ mod tests {
         ]
     }
 
-    /// A read during writes gives one of the policies written whole, never a mix of two, and
-    /// a read after them the last one, at a sequence that moved.
+    /// The bound of time of the test: past it, it fails instead of hanging.
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    /// A read among writes gives one of the policies written whole, never a mix of two, and a
+    /// read after them the last one, at a sequence that moved. The writer writes until a read
+    /// fell among its writes (after the first, before the last): the fact is waited for,
+    /// under a bound, on any machine.
     #[test]
     fn a_read_never_mixes_two_policies() {
         let [first, second] = policies();
         let words = ArenaPolicyWords::new(first);
-        let (reading, done) = (AtomicBool::new(false), AtomicBool::new(false));
+        let start = words.sequence();
+        let (among, done) = (AtomicBool::new(false), AtomicBool::new(false));
         std::thread::scope(|scope| {
-            scope.spawn(|| {
-                // The writes begin once the reader is about to read: more reads fall among
-                // them; the flag does not promise an overlap, and `read > 0` holds by the last
-                // read.
-                while !reading.load(Ordering::Acquire) {
-                    std::thread::yield_now();
-                }
-                for turn in 0..100_000_u32 {
-                    words.write(if turn & 1 == 0 { second } else { first });
+            let writer = scope.spawn(|| {
+                let started = Instant::now();
+                let mut next = second;
+                // A read seen among the writes is confirmed by one more write after it.
+                let mut confirmed = false;
+                while !confirmed && started.elapsed() < LIMIT {
+                    confirmed = among.load(Ordering::Acquire);
+                    words.write(next);
+                    next = if next == first { second } else { first };
                 }
                 done.store(true, Ordering::Release);
+                (confirmed, if next == first { second } else { first })
             });
-            reading.store(true, Ordering::Release);
-            let mut read = 0_u64;
             loop {
                 // `done` is taken before the read: once it is set, the read that follows comes
                 // after the last write, and is always whole.
                 let finished = done.load(Ordering::Acquire);
-                if let Some((policy, _)) = words.read() {
+                if let Some((policy, sequence)) = words.read() {
                     assert!(policy == first || policy == second, "{policy:?}");
-                    read += 1;
+                    if sequence != start && !finished {
+                        among.store(true, Ordering::Release);
+                    }
                 }
                 if finished {
                     break;
                 }
             }
-            assert!(read > 0);
+            let Ok((confirmed, written)) = writer.join() else {
+                panic!("the writer failed");
+            };
+            assert!(confirmed, "no read fell among the writes within {LIMIT:?}");
+            let (last, sequence) = words.read_whole();
+            assert_eq!(last, written);
+            assert_ne!(sequence, start);
         });
-        let (last, sequence) = words.read_whole();
-        assert_eq!(last, first);
-        assert_ne!(sequence, 0);
     }
 }
