@@ -150,10 +150,11 @@ pub const ZONE_TEXT_MAX_BYTES_DEFAULT: u64 = 1_024;
 /// Setting bound (profiling.zone_text_max_bytes): one byte, the least text.
 pub const ZONE_TEXT_MAX_BYTES_LEAST: u64 = 1;
 
-/// Setting bound (profiling.zone_text_max_bytes): the most bytes the protocol of the profiler
-/// counts the length of a text in, 16 bits.
+/// Setting bound (profiling.zone_text_max_bytes): one byte under the most a length of 16 bits
+/// counts: the client of the profiler takes the length of a text in 16 bits, and stops the
+/// process on a text of exactly `u16::MAX` bytes (its length must be strictly under it).
 // A widening cast: exact.
-pub const ZONE_TEXT_MAX_BYTES_MOST: u64 = u16::MAX as u64;
+pub const ZONE_TEXT_MAX_BYTES_MOST: u64 = (u16::MAX - 1) as u64;
 
 /// The build setting `profiling.zone_text_max_bytes`, read once, at compile time, with
 /// instrumentation only: the one build where a text is cut.

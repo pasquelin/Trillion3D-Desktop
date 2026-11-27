@@ -73,7 +73,7 @@ pub fn install_hash_seed(seed: u64) {
 /// Fixed (structure): rotation of the installed seed into the first per-table seed, half
 /// the width of the word, so that the per-table and the shared parts are not the same word.
 /// Any rotation but zero would do: an invariant of the derivation, not a behaviour.
-const TABLE_SEED_ROTATION: u32 = 32;
+const TABLE_SEED_ROTATION: u32 = u64::BITS / 2;
 
 /// Whether `install_hash_seed` was called.
 pub fn hash_seed_installed() -> bool {

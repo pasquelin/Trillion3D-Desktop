@@ -248,6 +248,25 @@ mod tests {
         assert_eq!(kept_zone_text(&across), &across[..most - 1]);
     }
 
+    /// A text as long as the upper bound of `profiling.zone_text_max_bytes` reaches the
+    /// client, which takes a length strictly under `u16::MAX` and stops the process
+    /// otherwise: the process goes on. Built with the variable of the build at that bound,
+    /// `attach_text` cuts a longer text to it and sends it the same way.
+    #[test]
+    fn a_text_of_the_upper_bound_reaches_the_client() {
+        let Ok(most) = usize::try_from(crate::ZONE_TEXT_MAX_BYTES_MOST) else {
+            panic!("the upper bound of the length of a text does not fit a length");
+        };
+        let text = "a".repeat(most);
+        let span = Client::start().span(
+            tracy_client::span_location!("test text at the upper bound"),
+            super::NO_CALL_STACK,
+        );
+        span.emit_text(&text);
+        let zone = crate::cpu_zone!("test text cut at the build setting");
+        zone.attach_text(&format!("{text}a"));
+    }
+
     /// Calls made in a row. On a busy machine one call that returned at once cannot be
     /// told from one that waited: a wait is too short. This many waits cannot be missed.
     const CALLS: u32 = 200;

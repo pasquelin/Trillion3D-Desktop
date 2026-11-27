@@ -7,7 +7,7 @@
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use t3dd_base::{ArgValue, HasErrorCode, ModuleName, RawHandle, TickIndex};
 use t3dd_journal::{
@@ -411,6 +411,12 @@ fn a_limit_stops_the_read_where_it_says() {
 /// The file of the journal is one for the process: the tests that ask for it take turns.
 static FILE_TURN: Mutex<()> = Mutex::new(());
 
+/// Fixed (structure): the longest a test waits for a record to reach the history before it
+/// fails, a minute: far past what a drain takes on a machine loaded many times over. It
+/// only ends a test that would otherwise wait forever; a test that passes waits for the
+/// record, never for this delay.
+const RECORD_DEADLINE: Duration = Duration::from_secs(60);
+
 /// Runs one drain of this thread's own, after any other at work: it starts after every call
 /// made before, so it follows every request for the file made before.
 fn drain_once() {
@@ -432,7 +438,13 @@ fn the_file_of_the_journal_receives_each_record() -> std::io::Result<()> {
     set_journal_file(Some(&path));
     drain_once();
     journal!(warn, "test.records.file", "into the file {}", 5_u32);
+    let written = Instant::now();
     while read_channel("test.records.file").records.is_empty() {
+        if written.elapsed() >= RECORD_DEADLINE {
+            panic!(
+                "the record written for the file did not reach the history in {RECORD_DEADLINE:?}"
+            );
+        }
         drain_once();
     }
     // Closes the file: this drain runs after the one that moved the record, which flushed it.

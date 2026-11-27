@@ -8,7 +8,7 @@ use std::time::Duration;
 use t3dd_base::HostProfile;
 use t3dd_journal::settings::HISTORY_RECORDS_LOWEST;
 use t3dd_journal::{
-    JournalEntry, JournalFilter, JournalGap, JournalSettingsValues, JournalSink,
+    JournalEntry, JournalFilter, JournalGap, JournalLevel, JournalSettingsValues, JournalSink,
     apply_journal_settings, drain, journal, read_after, register_current_thread,
 };
 
@@ -42,15 +42,38 @@ fn values_are_put_in_force_as_given_and_the_history_takes_its_size() {
     for record in 0..written {
         journal!(info, "test.settings", "{}", record);
     }
+    settle();
+    let mut counted = Counted::default();
+    let report = read_after(0, &JournalFilter::ALL, &mut counted);
+    assert_eq!(counted.records, u64::from(history_records));
+    assert_eq!(report.missed, u64::from(written - history_records));
+    assert_eq!(report.last, u64::from(written));
+
+    // The level of a channel the journal does not know is put in force too: at `error`, a
+    // warning of such a channel is left out, an error kept.
+    apply_journal_settings(&JournalSettingsValues {
+        unlisted_level: JournalLevel::Error,
+        ..values
+    });
+    journal!(warn, "test.settings.unlisted", "left out");
+    journal!(error, "test.settings.unlisted", "kept");
+    settle();
+    let mut unlisted = Counted::default();
+    let filter = JournalFilter {
+        channel: Some("test.settings.unlisted"),
+        ..JournalFilter::ALL
+    };
+    read_after(report.last, &filter, &mut unlisted);
+    assert_eq!(unlisted.records, 1);
+}
+
+/// Drains until a drain that started after every record written so far has run: the second
+/// pass starts later than any instant read before the call.
+fn settle() {
     for _ in 0..2 {
         while drain().busy {
             std::thread::yield_now();
         }
         std::thread::sleep(Duration::from_millis(1));
     }
-    let mut counted = Counted::default();
-    let report = read_after(0, &JournalFilter::ALL, &mut counted);
-    assert_eq!(counted.records, u64::from(history_records));
-    assert_eq!(report.missed, u64::from(written - history_records));
-    assert_eq!(report.last, u64::from(written));
 }
