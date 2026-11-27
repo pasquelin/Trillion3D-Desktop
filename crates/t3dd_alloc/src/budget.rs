@@ -29,7 +29,8 @@ const DEVICE_CLASS_TEXT_FORM: &str =
     "one of `desktop`, `laptop`, `console`, `handheld`, `tablet`, `phone`, `browser`";
 
 impl DeviceClass {
-    /// Every class, in the order of the text form list.
+    /// Fixed (structure): every class, in the order of the text form list and of the
+    /// variants.
     pub const ALL: [DeviceClass; 7] = [
         Self::Desktop,
         Self::Laptop,
