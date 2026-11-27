@@ -27,6 +27,7 @@ use super::service::{ServiceDemand, ServiceSource};
 use super::waiter::{ConductorWaiter, WaitPrecision, WakeCause, WakeHandle};
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
+use crate::idle::{Rest, due_to_wake, wake_track};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{ServiceGraph, ServiceHook};
@@ -328,6 +329,8 @@ pub struct FrameConductor {
     last_now: Nanos,
     stop: Arc<AtomicBool>,
     status: ConductorStatus,
+    /// The wake of the log armed while no lot is in flight and no track plays.
+    rest: Rest,
 }
 
 /// The input of a track's lots, from its carrier.
@@ -537,6 +540,7 @@ impl FrameConductor {
             last_now: clock.now(),
             stop: Arc::new(AtomicBool::new(false)),
             status: ConductorStatus::default(),
+            rest: Rest::default(),
         };
         // The hook of end of the lots of steps (frame-L3): a step a failed run leaves is closed
         // on the worker, before its world comes back. Placed here, so that no host forgets it;
@@ -1433,6 +1437,12 @@ impl FrameConductor {
             self.status.sleeps_skipped += 1;
             return;
         }
+        let resting = self.in_flight == 0
+            && self
+                .tracks
+                .iter()
+                .all(|(_, track)| track.state != TrackState::Awake);
+        self.rest.before_wait(resting, &mut self.attached);
         self.status.waits += 1;
         match self.waiter.wait_until(until) {
             WakeCause::Deadline => self.status.wakes_at_deadline += 1,
@@ -1619,6 +1629,7 @@ impl FrameConductor {
             self.mark(PacingMarker::SimStart, image);
         }
         report.deadline = self.deadline(now, paced);
+        self.rest.after_cycle(report.launched);
         Ok(report)
     }
 
@@ -2365,14 +2376,14 @@ impl FrameConductor {
             TrackState::Paused { .. } if mailbox => false,
             TrackState::Paused { .. } => return StepsLaunch::Nothing,
             TrackState::Asleep { until, .. } => {
-                let reached = until.is_some_and(|until| sim.clock.due_at(until) <= now);
+                let reached = until.is_some_and(|until| due_to_wake(&sim.clock, until, now) <= now);
                 // Buffers left in its mailbox wake it too: they apply at its next step.
                 if !reached && !mailbox {
                     return StepsLaunch::Nothing;
                 }
-                // Out of its sleep: its next step is due now, without a burst (frame-L5 owns
-                // the jump over the steps proven empty); in lockstep, in its turn only.
-                sim.resume(now);
+                // Out of its sleep: past the steps it slept through, or due now without a
+                // burst after a sleep without a deadline; in lockstep, in its turn only.
+                wake_track(sim, now);
                 if sim.clock.mode() == ClockMode::Lockstep && !in_turn {
                     return StepsLaunch::Nothing;
                 }
@@ -2832,7 +2843,7 @@ impl FrameConductor {
                 TrackState::Asleep {
                     until: Some(until), ..
                 } => {
-                    deadline = earlier(deadline, track.clock.due_at(until).max(now));
+                    deadline = earlier(deadline, due_to_wake(&track.clock, until, now));
                 }
                 TrackState::Asleep { until: None, .. } | TrackState::Paused { .. } => {}
             }
