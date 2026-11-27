@@ -4537,3 +4537,118 @@ fn written_at(origin: ValueOrigin) -> (u32, u32) {
         _ => (0, 0),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
+    use t3dd_collections::ContentHash;
+    use t3dd_reflect::Reflect;
+
+    use super::*;
+    use crate::source::{FileOrigin, FilePosition, ParsedSettingsFile, prepare_source};
+    use crate::{Settings, SettingsBatch, SettingsBuilder, SettingsEntry, VersionOut};
+
+    /// A pace per world, imposed by an authority, that every source of a world may give.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "walk.settings", version = 1, default)]
+    #[settings(domain = "walk", group = none)]
+    struct WalkSettings {
+        /// The pace.
+        #[reflect(range(0..=64), unit = "none")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test", scope = track,
+                  sources = "project, user, scene, session", writer = player, simulation)]
+        rate: u32,
+    }
+
+    /// A file of `layer` that gives the pace `value`.
+    fn file(registry_index: &crate::DeclIndex, layer: FileLayer, value: u64) -> ParsedSettingsFile {
+        let path = "walk.toml";
+        let mut parsed = ParsedSettingsFile::new(FileOrigin {
+            layer,
+            path: Box::from(path),
+            content: ContentHash::of(path.as_bytes()),
+        });
+        parsed.push_value(
+            registry_index,
+            "walk.rate",
+            EntryValue::Value(SettingValue::Unsigned(value)),
+            FilePosition { line: 1, column: 1 },
+        );
+        parsed
+    }
+
+    /// A write of `source` of the pace, `name` naming where.
+    fn write(name: &str, source: Source, value: u64) -> SettingsEntry {
+        SettingsEntry::Write(crate::WriteRequest {
+            target: crate::SettingTarget::Name(Box::from(name)),
+            value: EntryValue::Value(SettingValue::Unsigned(value)),
+            source,
+            dry_run: false,
+        })
+    }
+
+    #[test]
+    fn the_walk_of_the_resolution_follows_the_table_of_places() {
+        // A pace in every place a world may hold one, a different value in each: the walk
+        // goes through them in the order of `Place`, strongest first. If the walk or the table
+        // changed alone, the places read would be out of order.
+        let mut start = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        if let Err(error) = start.add_set(ModuleName("walk"), WalkSettings::DECL) {
+            panic!("the set is declared: {error}");
+        }
+        let index = start.decl_index().clone();
+        start.add_source_file(file(&index, FileLayer::Project, 2));
+        let Ok((mut registry, _)) = start.freeze() else {
+            panic!("the registry freezes");
+        };
+        let track = TrackId::from_raw(0);
+        let Ok(main) = NameKey::new("main") else {
+            panic!("a name");
+        };
+        let scene = prepare_source(
+            &crate::SourceSnapshot::default(),
+            file(&index, FileLayer::Scene(track), 3),
+        );
+        registry.track_born(track, Some(main), Some(scene));
+        let mut batch = SettingsBatch::new();
+        let mut out = VersionOut::new();
+        for (at, entry) in (1..).zip([
+            write("walk.rate", Source::User, 4),
+            write("walk.rate", Source::Session, 5),
+            write("walk.rate@main", Source::Session, 6),
+        ]) {
+            batch.push(at, entry);
+        }
+        registry.apply_batch(&mut batch, &mut out);
+        let Lookup::Found { key, .. } = registry.decl_index().lookup("walk.rate") else {
+            panic!("the pace is declared");
+        };
+        let mut values = ImposedValues::new(TrackId::from_raw(1));
+        values.push(key, SettingValue::Unsigned(7));
+        if let Err(error) = registry.impose(track, &values, TickIndex(0)) {
+            panic!("imposed: {error}");
+        }
+        registry.apply_batch(&mut batch, &mut out);
+        let Some(ctx) = registry.track_ctx(track) else {
+            panic!("the world");
+        };
+        let mut places = Vec::new();
+        registry.visit_candidates(key, ctx, &mut |position, _| {
+            places.push(place_of(position));
+            false
+        });
+        assert_eq!(
+            places,
+            [
+                Place::Imposed,
+                Place::SessionAimed,
+                Place::Session,
+                Place::User,
+                Place::Scene,
+                Place::Project,
+                Place::Default
+            ]
+        );
+        assert!(places.is_sorted(), "{places:?}");
+    }
+}

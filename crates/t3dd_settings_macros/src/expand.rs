@@ -857,8 +857,13 @@ fn range_bound(expr: &Expr, ty: &Type, number: &str) -> Option<TokenStream> {
             lit: syn::Lit::Float(written),
             ..
         }) => float.then(|| {
-            let written = syn::LitFloat::new(written.base10_digits(), written.span());
-            quote!(#written)
+            // Rewritten only when it bears a suffix: otherwise as it is written.
+            if written.suffix().is_empty() {
+                quote!(#written)
+            } else {
+                let written = syn::LitFloat::new(written.base10_digits(), written.span());
+                quote!(#written)
+            }
         }),
         Expr::Unary(syn::ExprUnary {
             op: syn::UnOp::Neg(_),
@@ -886,9 +891,14 @@ fn range_bound(expr: &Expr, ty: &Type, number: &str) -> Option<TokenStream> {
 
 /// The written integer `int` without the suffix of its type (`8u64` is `8`): a number, as the
 /// reflection reads it, which the constant writes in the type of its field
-/// (`docs/design/reglages.md`, amendment 19, point 55 (c)).
+/// (`docs/design/reglages.md`, amendment 19, point 55 (c)). Without a suffix, it stays as it
+/// is written, `_` and base included.
 fn unsuffixed_int(int: &syn::LitInt) -> syn::LitInt {
-    syn::LitInt::new(int.base10_digits(), int.span())
+    if int.suffix().is_empty() {
+        int.clone()
+    } else {
+        syn::LitInt::new(int.base10_digits(), int.span())
+    }
 }
 
 /// Whether the written integer `int`, negated or not, lies within the integer type `number`.

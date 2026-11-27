@@ -296,6 +296,15 @@ fn settings_task_allocates_nothing_in_steady_state() {
             SettingValue::Unsigned(2 + parity),
             "round {step}: the profile switched the cascades"
         );
+        // The stride imposed is the one the main world runs.
+        let Some(stride_copy) = worlds[0].get(StrideSettings::DECL) else {
+            panic!("a copy of the stride");
+        };
+        assert_eq!(
+            stride_copy.read(StrideSettings::RATE.field),
+            SettingValue::Unsigned(2 + parity),
+            "round {step}: the stride imposed holds in the main world"
+        );
         // What the worlds gave back is freed off the frame, by the service batch.
         out.free_released();
         if parity == 1 {
