@@ -65,22 +65,18 @@ impl QueueObject {
 
 /// Fixed (format): the value of a queue on which nothing was ever submitted; the GPU has
 /// reached it already, and the first submission signals the value after it.
-const NOTHING_SUBMITTED: u64 = 0;
+pub(crate) const NOTHING_SUBMITTED: u64 = 0;
 
-/// The values of the timelines the boundary reads: what was submitted, what the GPU reached,
-/// and whether the device is lost.
+/// The values of the timelines the boundary reads: what was submitted, and what the GPU
+/// reached.
 ///
 /// The device implements it from its queues and their shared events; the epochs and the
 /// readback slots read it at the service point and when a slot is taken.
-pub trait TimelineValues {
-    /// The number of native queues.
-    fn queue_count(&self) -> usize;
+pub(crate) trait TimelineValues {
     /// The value the last submission of `queue` signals once done.
     fn submitted(&self, queue: NativeQueue) -> u64;
     /// The value the GPU reached on `queue`.
     fn completed(&self, queue: NativeQueue) -> u64;
-    /// Whether the device is lost: no value is reached any more.
-    fn lost(&self) -> bool;
 }
 
 /// A native queue of a device, by its index; only [`QueueTimelines::queue`] makes one, checked

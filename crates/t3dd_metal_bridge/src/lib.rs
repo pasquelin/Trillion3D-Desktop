@@ -162,6 +162,8 @@ pub enum BridgeError {
     /// A resource of its own allocation not yet in the committed residency set: it may be named
     /// after the next service point (`gpu.not_resident_yet`).
     NotResidentYet,
+    /// The parts of a batch given back to a pool that did not make them (`gpu.wrong_pool`).
+    WrongPool,
 }
 
 impl BridgeError {
@@ -193,6 +195,7 @@ impl BridgeError {
             Self::ReadbackMarksFull => "gpu.readback_marks_full",
             Self::WrongThread => "gpu.watch_thread",
             Self::NotResidentYet => "gpu.not_resident_yet",
+            Self::WrongPool => "gpu.wrong_pool",
         }
     }
 }

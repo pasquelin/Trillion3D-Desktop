@@ -244,15 +244,23 @@ impl Epochs {
         self.device
     }
 
-    /// Opens a guard for a batch of `kind`. Three atomic operations, more only when the epoch
-    /// moves meanwhile: no allocation, no lock, no wait.
+    /// Opens a guard for a batch of `kind`, the guard holding a new count of these epochs: for
+    /// the tests, which open guards outside any pool.
+    #[cfg(test)]
+    pub(crate) fn open(self: &Arc<Self>, kind: BatchKind) -> EpochGuard {
+        Self::open_owned(Arc::clone(self), kind)
+    }
+
+    /// Opens a guard for a batch of `kind`, the guard taking `this`, the count of these epochs its
+    /// pool holds: no count is added or taken by the opening. Three atomic operations, more only
+    /// when the epoch moves meanwhile: no allocation, no lock, no wait.
     #[inline]
-    pub fn open(self: &Arc<Self>, kind: BatchKind) -> EpochGuard {
+    pub(crate) fn open_owned(this: Arc<Self>, kind: BatchKind) -> EpochGuard {
         loop {
-            let epoch = self.open_read();
-            self.open_count(epoch, kind);
-            if self.open_confirm(epoch, kind) {
-                return self.guard(epoch, kind);
+            let epoch = this.open_read();
+            this.open_count(epoch, kind);
+            if this.open_confirm(epoch, kind) {
+                return Self::guard_owned(this, epoch, kind);
             }
         }
     }
@@ -283,11 +291,18 @@ impl Epochs {
         false
     }
 
-    /// The guard of a batch counted and confirmed in `epoch`.
-    #[inline]
+    /// The guard of a batch counted and confirmed in `epoch`, for the tests that open a guard
+    /// step by step.
+    #[cfg(test)]
     pub(crate) fn guard(self: &Arc<Self>, epoch: u64, kind: BatchKind) -> EpochGuard {
+        Self::guard_owned(Arc::clone(self), epoch, kind)
+    }
+
+    #[inline]
+    fn guard_owned(this: Arc<Self>, epoch: u64, kind: BatchKind) -> EpochGuard {
         EpochGuard {
-            epochs: Arc::clone(self),
+            device: this.device,
+            epochs: Some(this),
             epoch,
             kind,
         }
@@ -336,7 +351,10 @@ impl Epochs {
     /// caller at a time: a second, meanwhile, returns [`ServiceBusy`] at once.
     ///
     /// `values` gives the values submitted and reached on each native queue of the device.
-    pub fn service(&self, values: &dyn TimelineValues) -> Result<ServiceReport, ServiceBusy> {
+    pub(crate) fn service(
+        &self,
+        values: &dyn TimelineValues,
+    ) -> Result<ServiceReport, ServiceBusy> {
         let _servicing = self.begin_service()?;
         let epoch = self.current.load(Ordering::SeqCst);
         let mut advanced = false;
@@ -439,8 +457,10 @@ impl Epochs {
 /// which is safe, and [`ServiceReport::blocked_since`] says it.
 #[derive(Debug)]
 #[must_use = "a guard dropped at once protects nothing"]
-pub struct EpochGuard {
-    epochs: Arc<Epochs>,
+pub(crate) struct EpochGuard {
+    /// The epochs it counts in; taken out only when the guard closes.
+    epochs: Option<Arc<Epochs>>,
+    device: DeviceId,
     epoch: u64,
     kind: BatchKind,
 }
@@ -448,20 +468,34 @@ pub struct EpochGuard {
 impl EpochGuard {
     /// The device the guard belongs to.
     #[inline]
-    pub fn device(&self) -> DeviceId {
-        self.epochs.device
+    pub(crate) fn device(&self) -> DeviceId {
+        self.device
     }
 
     /// The epoch the guard was opened in.
-    #[inline]
-    pub fn epoch(&self) -> u64 {
+    #[cfg(test)]
+    pub(crate) fn epoch(&self) -> u64 {
         self.epoch
+    }
+
+    /// Closes the guard, once its batch is submitted and the value recorded, and gives back the
+    /// count of the epochs it held, for its pool: one atomic operation, no count added or taken.
+    #[inline]
+    pub(crate) fn close(mut self) -> Option<Arc<Epochs>> {
+        let epochs = self.epochs.take();
+        if let Some(epochs) = &epochs {
+            epochs.uncount(self.epoch, self.kind);
+        }
+        epochs
     }
 }
 
 impl Drop for EpochGuard {
+    /// A guard that dies unclosed (its batch thrown away) gives its count back.
     fn drop(&mut self) {
-        self.epochs.uncount(self.epoch, self.kind);
+        if let Some(epochs) = self.epochs.take() {
+            epochs.uncount(self.epoch, self.kind);
+        }
     }
 }
 
@@ -493,7 +527,7 @@ impl KeptObjects {
         if guard.device() != table.device() {
             return Err(BridgeError::WrongDevice);
         }
-        let checked_at = guard.epochs.retirements();
+        let checked_at = table.retirements();
         for &object in objects {
             table.resolve(guard, object)?;
         }
@@ -524,7 +558,7 @@ impl KeptObjects {
         if guard.device() != self.device || table.device() != self.device {
             return Err(KeptVerifyError::WrongDevice);
         }
-        let retirements = guard.epochs.retirements();
+        let retirements = table.retirements();
         if retirements == self.checked_at.load(Ordering::Relaxed) {
             return Ok(());
         }
@@ -606,7 +640,6 @@ pub(crate) mod tests {
     pub(crate) struct TestValues<'t> {
         pub(crate) timelines: &'t QueueTimelines,
         pub(crate) completed: Vec<Cell<u64>>,
-        pub(crate) lost: Cell<bool>,
     }
 
     impl<'t> TestValues<'t> {
@@ -614,7 +647,6 @@ pub(crate) mod tests {
             Self {
                 timelines,
                 completed: (0..timelines.count()).map(|_| Cell::new(0)).collect(),
-                lost: Cell::new(false),
             }
         }
 
@@ -632,17 +664,11 @@ pub(crate) mod tests {
     }
 
     impl TimelineValues for TestValues<'_> {
-        fn queue_count(&self) -> usize {
-            self.timelines.count()
-        }
         fn submitted(&self, queue: NativeQueue) -> u64 {
             self.timelines.submitted(queue)
         }
         fn completed(&self, queue: NativeQueue) -> u64 {
             self.completed[queue.index()].get()
-        }
-        fn lost(&self) -> bool {
-            self.lost.get()
         }
     }
 

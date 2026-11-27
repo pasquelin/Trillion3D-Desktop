@@ -61,7 +61,15 @@ impl QueueEvents {
         self.event(queue).map_or(0, |event| event.signaledValue())
     }
 
-    fn retained(&self) -> Box<[Retained<ProtocolObject<dyn MTLSharedEvent>>]> {
+    /// A count of the event of `queue`, for a pool of that queue.
+    pub(crate) fn retained(
+        &self,
+        queue: NativeQueue,
+    ) -> Option<Retained<ProtocolObject<dyn MTLSharedEvent>>> {
+        self.events.get(queue.index()).cloned()
+    }
+
+    fn all_retained(&self) -> Box<[Retained<ProtocolObject<dyn MTLSharedEvent>>]> {
         self.events.iter().map(Retained::clone).collect()
     }
 }
@@ -146,7 +154,7 @@ impl Watcher {
             .collect();
         Self {
             device,
-            events: events.retained(),
+            events: events.all_retained(),
             listener: MTLSharedEventListener::new(),
             blocks,
             shared,

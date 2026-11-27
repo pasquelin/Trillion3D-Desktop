@@ -2,17 +2,21 @@
 //! §3.10, §3.11; F15, F16a, F16h, F16i, F16o, F18 of the audit: P37, P38, P40, P53 to P57, P67 to
 //! P69, P72 to P75; the marks P173 and P174 of the `unsafe` of structure).
 //!
-//! - A [`CommandPool`] is owned by one worker: under Metal 4, its command allocator, reset only
-//!   once nothing it holds is open or in flight (P38); under both paths, the native parts of one
-//!   batch, taken by [`crate::device::BridgeDevice::open_batch`] and given back once the batch is
-//!   submitted ([`CommandPool::recycle`]).
-//! - A [`NativeBatch`] holds its command buffer, its open encoder, its epoch guard and the marks
-//!   of the readback slots it writes. It is `Send` and not `Sync`: one worker encodes it, then the
-//!   submission takes it (P69, P173).
+//! - A [`CommandPool`] is owned by one worker. It keeps the **parts** of its batches, made once
+//!   and moved whole, by one pointer, from the pool to the batch, from the batch to its
+//!   submission, and back to the pool ([`CommandPool::recycle`]): the command buffer, its pass
+//!   descriptor and, under Metal 4, its command allocator; the reserves of its readback marks and
+//!   of its waits; the counts of the device's epochs and readback slots the batch uses. Nothing
+//!   is allocated, and no shared count is touched, per batch.
+//! - Under Metal 4, the allocator is reset only while its parts are in hand, so while no batch of
+//!   them is open, and once the GPU reached the value their last submission signals, noted at that
+//!   submission (P38). Parts given back to another pool are refused (`gpu.wrong_pool`).
+//! - A [`NativeBatch`] holds its parts and its epoch guard. It is `Send` and not `Sync`: one
+//!   worker encodes it, then the submission takes it (P69, P173).
 //! - Each command checks its slots (alive, of this device, of their generation, in the batch's
 //!   guard: P68), their uses and their ranges (P53 to P57) before its native call, and reads each
 //!   object for that call alone (invariant 5 (b)).
-//! - [`crate::device::BridgeDevice::submit`] takes the queue's token (P75), signals the value the
+//! - [`crate::BridgeDevice::submit`] takes the queue's token (P75), signals the value the
 //!   boundary gives (P73), records it, then closes the guard (§3.12 point 3).
 
 use core::ptr::NonNull;
@@ -26,17 +30,18 @@ use objc2_metal::{
     MTL4ComputeCommandEncoder, MTL4RenderPassDescriptor, MTLBlitCommandEncoder, MTLBuffer,
     MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLDevice, MTLEvent,
     MTLLoadAction, MTLOrigin, MTLRenderPassColorAttachmentDescriptor, MTLRenderPassDescriptor,
-    MTLSize, MTLStoreAction, MTLTexture,
+    MTLSharedEvent, MTLSize, MTLStoreAction, MTLTexture,
 };
 
 use crate::BridgeError;
 use crate::device::{BridgeDevice, DeviceId};
-use crate::epoch::{BatchKind, EpochGuard, KeptObjects, KeptVerifyError};
+use crate::epoch::{BatchKind, EpochGuard, Epochs, KeptObjects, KeptVerifyError};
+use crate::event::QueueEvents;
 use crate::memory::{
     BufferObject, BufferUsage, MemoryKind, NativeObject, TextureObject, TextureUsage,
 };
-use crate::queue::{NativeQueue, NativeWait, QueueObject};
-use crate::readback::{ReadSlot, WriteMark};
+use crate::queue::{NOTHING_SUBMITTED, NativeQueue, NativeWait, QueueObject};
+use crate::readback::{Marks, ReadSlot};
 use crate::table::NativeSlot;
 
 /// Fixed (standard): the multiple of bytes the offsets and the sizes of a copy between buffers keep
@@ -62,71 +67,207 @@ const COLOUR_CHANNELS: usize = 4;
 /// A clearing colour: red, green, blue, alpha.
 pub type ClearColour = [f64; COLOUR_CHANNELS];
 
-/// The encoder open in a batch, if any: copies follow each other in one encoder.
+/// The copy encoder open in a batch: copies follow each other in one encoder.
 #[derive(Debug)]
-enum OpenEncoder {
-    None,
-    Copy4(Retained<ProtocolObject<dyn MTL4ComputeCommandEncoder>>),
-    Copy3(Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>),
+enum CopyEncoder {
+    Metal4(Retained<ProtocolObject<dyn MTL4ComputeCommandEncoder>>),
+    Metal3(Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>),
 }
 
-/// The native parts of a batch: its command buffer, its open encoder, its pass descriptor.
+impl CopyEncoder {
+    fn end(self) {
+        match self {
+            Self::Metal4(encoder) => encoder.endEncoding(),
+            Self::Metal3(encoder) => encoder.endEncoding(),
+        }
+    }
+}
+
+/// The native parts of a batch, of one path: its queue, its command buffer, its pass descriptor
+/// and, under Metal 4, its command allocator.
 #[derive(Debug)]
 enum Parts {
     Metal4 {
+        /// The queue the batch is submitted on; `objc2-metal` marks it `Send` and `Sync`.
+        queue: Retained<ProtocolObject<dyn MTL4CommandQueue>>,
+        /// The allocator of the command buffer's memory (P174).
+        allocator: Retained<ProtocolObject<dyn MTL4CommandAllocator>>,
+        /// The command buffer, begun again at each opening.
         buffer: Retained<ProtocolObject<dyn MTL4CommandBuffer>>,
         pass: Retained<MTL4RenderPassDescriptor>,
         /// The pass's cleared attachment, its actions set once.
         attachment: Retained<MTLRenderPassColorAttachmentDescriptor>,
     },
     Metal3 {
-        buffer: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
+        /// The queue the batch is submitted on; `objc2-metal` marks it `Send` and `Sync`.
+        queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+        /// The command buffer of the last opening: a command buffer of Metal 3 is committed once,
+        /// so each opening makes a new one, which replaces this one.
+        buffer: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
         pass: Retained<MTLRenderPassDescriptor>,
         /// The pass's cleared attachment, its actions set once.
         attachment: Retained<MTLRenderPassColorAttachmentDescriptor>,
     },
 }
 
-/// The native parts of one batch, moved between threads (P173).
+/// The native parts of one batch and its open encoder, moved between threads (P173, P174).
 #[derive(Debug)]
 struct BatchNative {
     parts: Parts,
-    encoder: OpenEncoder,
+    encoder: Option<CopyEncoder>,
 }
 
 // SAFETY: P173 — "only one thread of the processor may access a command buffer at a time" (Metal
 // programming guide, read): the command buffer, its pass descriptor and its open encoder are owned
 // by one batch, which one worker encodes, then moves whole to the submission, or by one pool, which
-// one worker owns. They move between threads; nothing shares them by reference, so no `Sync`.
+// one worker owns. P174 — not verified (Apple's rule on an allocator used from several threads is
+// not read, `metal-pont-L1`): the allocator moves with them, and only their owner calls it, at
+// the opening of a batch. They move between threads; nothing shares them by reference, so no
+// `Sync`.
 unsafe impl Send for BatchNative {}
 
-/// The command allocator of Metal 4 of one pool (P174).
+/// What a pool shares with the parts of its batches: whether one of its batches is open, and the
+/// event of its queue.
 #[derive(Debug)]
-struct PoolAllocator(Retained<ProtocolObject<dyn MTL4CommandAllocator>>);
+struct PoolShared {
+    /// Whether a batch of the pool is open: raised by the pool's owner alone; lowered by the
+    /// submission or by the death of the batch, on any thread.
+    open: AtomicBool,
+    /// The shared event of the pool's queue; `objc2-metal` marks it `Send` and `Sync`.
+    event: Retained<ProtocolObject<dyn MTLSharedEvent>>,
+}
 
-// SAFETY: P174 — not verified (Apple's rule on an allocator used from several threads is not
-// read, `metal-pont-L1`): the allocator is owned by its pool, which one worker owns (`WorkerLocal`);
-// it moves with the pool, and only the pool's owner calls it, at the opening of a batch. No `Sync`.
-unsafe impl Send for PoolAllocator {}
+impl PoolShared {
+    /// Whether the GPU reached `value` on the pool's queue: one message to its event.
+    #[inline]
+    fn reached(&self, value: u64) -> bool {
+        self.event.signaledValue() >= value
+    }
+}
+
+/// The parts of one batch: made once per pool, moved pool → batch → submission → pool.
+#[derive(Debug)]
+struct BatchParts {
+    queue: NativeQueue,
+    native: BatchNative,
+    /// The marks of the readback slots the batch writes, and the device's slots.
+    marks: Marks,
+    /// The waits of the batch, reserved by its pool.
+    waits: Vec<NativeWait>,
+    /// What the pool that made the parts shares with them: the parts are of that pool alone.
+    lease: Arc<PoolShared>,
+    /// The device's epochs, lent to the guard of the open batch and given back at its closing.
+    epochs: Option<Arc<Epochs>>,
+    /// Whether the command buffer is begun and not committed: a batch of these parts is open.
+    open: bool,
+    /// The value the last submission of these parts signals, noted at that submission.
+    value: u64,
+}
+
+impl BatchParts {
+    /// Begins the command buffer of a new batch (P38): under Metal 4, resets the allocator and
+    /// begins the command buffer with it; under Metal 3, makes a new command buffer and encodes the
+    /// batch's waits in it. The caller holds the parts, and the GPU reached their last value.
+    fn begin(&mut self, waits: &[NativeWait], events: &QueueEvents) -> Result<(), BridgeError> {
+        match &mut self.native.parts {
+            Parts::Metal4 {
+                allocator, buffer, ..
+            } => {
+                // Nothing the allocator holds is open or in flight: its parts are in hand, so no
+                // batch of them is open, and the GPU reached their last value (P38).
+                allocator.reset();
+                buffer.beginCommandBufferWithAllocator(allocator);
+            }
+            Parts::Metal3 { queue, buffer, .. } => {
+                let made = queue
+                    .commandBufferWithUnretainedReferences()
+                    .ok_or(BridgeError::NativeRefused)?;
+                for wait in waits {
+                    // Each wait was checked against this device's queues (P74).
+                    if let Some(event) = events.event(wait.queue) {
+                        made.encodeWaitForEvent_value(ProtocolObject::from_ref(event), wait.value);
+                    }
+                }
+                *buffer = made;
+            }
+        }
+        self.waits.extend_from_slice(waits);
+        self.open = true;
+        Ok(())
+    }
+
+    /// Ends the batch and commits it: under Metal 4, the queue waits the batch's waits, then the
+    /// command buffer is ended, committed, and the queue signals `value`; under Metal 3, the signal
+    /// is encoded, then the command buffer committed. The caller holds the queue's token.
+    fn commit(&mut self, events: &QueueEvents, value: u64) {
+        self.native.end_encoder();
+        let event: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&*self.lease.event);
+        match &self.native.parts {
+            Parts::Metal4 { queue, buffer, .. } => {
+                for wait in &self.waits {
+                    // Each wait was checked against this device's queues at the opening (P74).
+                    if let Some(other) = events.event(wait.queue) {
+                        queue.waitForEvent_value(ProtocolObject::from_ref(other), wait.value);
+                    }
+                }
+                buffer.endCommandBuffer();
+                commit_one(queue, buffer);
+                queue.signalEvent_value(event, value);
+            }
+            Parts::Metal3 { buffer, .. } => {
+                buffer.encodeSignalEvent_value(event, value);
+                buffer.commit();
+            }
+        }
+    }
+
+    /// The batch is submitted and signals `value`: noted, the marks turn `Written`, the waits are
+    /// cleared, and the pool may open its next batch once the GPU reached the value. `Release`:
+    /// the submission happens before the pool's next opening, which reads the flag with `Acquire`.
+    fn submitted(&mut self, value: u64) {
+        self.open = false;
+        self.value = value;
+        self.marks.submitted(self.queue, value);
+        self.waits.clear();
+        self.lease.open.store(false, Ordering::Release);
+    }
+
+    /// The batch is thrown away, never committed: its encoder and its command buffer are ended,
+    /// its marks free their slots, and its pool may open its next batch. `Release`: the end of the
+    /// command buffer happens before the pool's next opening.
+    fn discard(&mut self) {
+        if !self.open {
+            return;
+        }
+        self.native.end_encoder();
+        if let Parts::Metal4 { buffer, .. } = &self.native.parts {
+            buffer.endCommandBuffer();
+        }
+        self.marks.discard_all();
+        self.waits.clear();
+        self.open = false;
+        self.lease.open.store(false, Ordering::Release);
+    }
+}
+
+impl Drop for BatchParts {
+    /// The parts of a batch thrown away: it is ended, never committed.
+    fn drop(&mut self) {
+        self.discard();
+    }
+}
 
 /// The command pool of one worker, for batches of one native queue.
 #[derive(Debug)]
 pub struct CommandPool {
     device: DeviceId,
     queue: NativeQueue,
-    allocator: Option<PoolAllocator>,
-    /// The native parts of the next batch, while no batch of this pool is out.
-    spare: Option<BatchNative>,
-    /// The marks and the waits of the next batch, reserved at the pool's creation.
-    marks: Vec<WriteMark>,
-    waits: Vec<NativeWait>,
+    shared: Arc<PoolShared>,
+    /// The parts of the next batch, while no batch of this pool holds them.
+    spare: Option<Box<BatchParts>>,
+    /// The readback marks and the waits a batch of the pool reserves.
     marks_capacity: usize,
     waits_capacity: usize,
-    /// The value the last batch of this pool signals, on its queue.
-    last: Option<u64>,
-    /// Whether a batch of this pool is out: opened, and neither given back nor thrown away. A
-    /// batch thrown away on another thread lowers it.
-    out: Arc<AtomicBool>,
 }
 
 impl CommandPool {
@@ -135,33 +276,44 @@ impl CommandPool {
         self.queue
     }
 
-    /// Gives back the parts of a batch once submitted: the pool can open the next batch once the
-    /// GPU reached the value it signals.
+    /// Whether `parts` were made by this pool.
+    #[inline]
+    fn owns(&self, parts: &BatchParts) -> bool {
+        Arc::ptr_eq(&parts.lease, &self.shared)
+    }
+
+    /// Gives back the parts of a batch once submitted: the pool opens its next batch with them,
+    /// once the GPU reached the value they signal. Refused for the parts of another pool
+    /// (`gpu.wrong_pool`), which are then let go as a batch submitted is (P38).
     pub fn recycle(&mut self, spent: SpentBatch) -> Result<(), BridgeError> {
-        if spent.device != self.device || spent.queue != self.queue {
-            return Err(BridgeError::WrongDevice);
+        if !self.owns(&spent.parts) {
+            return Err(BridgeError::WrongPool);
         }
-        let SpentBatch {
-            native,
-            mut marks,
-            mut waits,
-            value,
-            ..
-        } = spent;
-        marks.clear();
-        waits.clear();
-        self.spare = Some(native);
-        self.marks = marks;
-        self.waits = waits;
-        self.last = Some(value);
-        // The pool's owner alone raises it, and the batch's death or this call lowers it.
-        self.out.store(false, Ordering::Release);
+        self.spare = Some(spent.parts);
+        Ok(())
+    }
+
+    /// Throws away a batch of this pool, never submitted, and keeps its parts for the next
+    /// batch: its encoder and its command buffer are ended, its marks free their slots, its guard
+    /// closes. Refused for a batch of another pool (`gpu.wrong_pool`), which is then thrown away
+    /// as a batch that dies is. No allocation.
+    pub fn discard(&mut self, batch: NativeBatch) -> Result<(), BridgeError> {
+        let NativeBatch { guard, mut parts } = batch;
+        if !self.owns(&parts) {
+            return Err(BridgeError::WrongPool);
+        }
+        parts.discard();
+        parts.epochs = guard.close();
+        self.spare = Some(parts);
         Ok(())
     }
 }
 
-/// A batch being encoded: its native command buffer, its epoch guard, the marks of the readback
-/// slots it writes and the waits it was opened with. `Send`, not `Sync` (P69):
+/// A batch being encoded: its parts (its command buffer, the marks of the readback slots it
+/// writes, the waits it was opened with) and its epoch guard.
+///
+/// `batch_is_not_sync`: on the Apple systems, where the crate has its code, a batch is `Send` and
+/// not `Sync` (P69), so this does not compile:
 ///
 /// ```compile_fail
 /// fn shared<T: Sync>() {}
@@ -169,14 +321,8 @@ impl CommandPool {
 /// ```
 #[derive(Debug)]
 pub struct NativeBatch {
-    device: DeviceId,
-    queue: NativeQueue,
     guard: EpochGuard,
-    native: Option<BatchNative>,
-    marks: Vec<WriteMark>,
-    waits: Vec<NativeWait>,
-    /// The flag of its pool, lowered if the batch is thrown away.
-    pool_out: Arc<AtomicBool>,
+    parts: Box<BatchParts>,
 }
 
 /// What a submission gives back: the value it signals, and the parts of the batch for its pool.
@@ -191,12 +337,7 @@ pub struct Submitted {
 /// The parts of a submitted batch, given back to its pool.
 #[derive(Debug)]
 pub struct SpentBatch {
-    device: DeviceId,
-    queue: NativeQueue,
-    native: BatchNative,
-    marks: Vec<WriteMark>,
-    waits: Vec<NativeWait>,
-    value: u64,
+    parts: Box<BatchParts>,
 }
 
 /// A submission refused before any native call: the batch is given back, untouched.
@@ -204,8 +345,8 @@ pub struct SpentBatch {
 pub struct SubmitRefused {
     /// Why.
     pub error: BridgeError,
-    /// The batch, boxed on this refused path only.
-    pub batch: Box<NativeBatch>,
+    /// The batch.
+    pub batch: NativeBatch,
 }
 
 /// A copy between two buffers.
@@ -313,32 +454,29 @@ const ORIGIN: MTLOrigin = MTLOrigin { x: 0, y: 0, z: 0 };
 impl BatchNative {
     /// Ends the open encoder, if any.
     fn end_encoder(&mut self) {
-        match core::mem::replace(&mut self.encoder, OpenEncoder::None) {
-            OpenEncoder::None => {}
-            OpenEncoder::Copy4(encoder) => encoder.endEncoding(),
-            OpenEncoder::Copy3(encoder) => encoder.endEncoding(),
+        if let Some(encoder) = self.encoder.take() {
+            encoder.end();
         }
     }
 
-    /// Opens a copy encoder, unless one is open: copies follow each other in it.
-    fn copy_encoder(&mut self) -> Result<(), BridgeError> {
-        if !matches!(self.encoder, OpenEncoder::None) {
-            return Ok(());
-        }
-        self.encoder = match &self.parts {
-            Parts::Metal4 { buffer, .. } => OpenEncoder::Copy4(
-                buffer
-                    .computeCommandEncoder()
-                    .ok_or(BridgeError::NativeRefused)?,
-            ),
-            Parts::Metal3 { buffer, .. } => OpenEncoder::Copy3(
-                buffer
-                    .as_ref()
-                    .and_then(|buffer| buffer.blitCommandEncoder())
-                    .ok_or(BridgeError::NativeRefused)?,
-            ),
+    /// The open copy encoder, opened unless one is: copies follow each other in it.
+    fn copy_encoder(&mut self) -> Result<&CopyEncoder, BridgeError> {
+        let encoder = match self.encoder.take() {
+            Some(open) => open,
+            None => match &self.parts {
+                Parts::Metal4 { buffer, .. } => CopyEncoder::Metal4(
+                    buffer
+                        .computeCommandEncoder()
+                        .ok_or(BridgeError::NativeRefused)?,
+                ),
+                Parts::Metal3 { buffer, .. } => CopyEncoder::Metal3(
+                    buffer
+                        .blitCommandEncoder()
+                        .ok_or(BridgeError::NativeRefused)?,
+                ),
+            },
         };
-        Ok(())
+        Ok(self.encoder.insert(encoder))
     }
 
     /// Copies `bytes` bytes between two buffers, every precondition checked by the caller.
@@ -350,9 +488,8 @@ impl BatchNative {
         destination_offset: usize,
         bytes: usize,
     ) -> Result<(), BridgeError> {
-        self.copy_encoder()?;
-        match &self.encoder {
-            OpenEncoder::Copy4(encoder) => {
+        match self.copy_encoder()? {
+            CopyEncoder::Metal4(encoder) => {
                 // SAFETY: P53 — both ranges are inside their buffers and aligned (checked by
                 // `copy_buffer` and `read_back`); P55 — in one buffer they do not overlap; P56 —
                 // the uses are present; P68 — both buffers are live slots of this device, read in
@@ -368,7 +505,7 @@ impl BatchNative {
                     );
                 }
             }
-            OpenEncoder::Copy3(encoder) => {
+            CopyEncoder::Metal3(encoder) => {
                 // SAFETY: as above (P53, P55, P56, P68), on the blit encoder of Metal 3.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
@@ -380,7 +517,6 @@ impl BatchNative {
                     );
                 }
             }
-            OpenEncoder::None => return Err(BridgeError::NativeRefused),
         }
         Ok(())
     }
@@ -395,11 +531,10 @@ impl BatchNative {
         bytes_per_row: usize,
         bytes_per_image: usize,
     ) -> Result<(), BridgeError> {
-        self.copy_encoder()?;
         let source: &ProtocolObject<dyn MTLTexture> = &texture.native.0;
         let size = texture_size(texture);
-        match &self.encoder {
-            OpenEncoder::Copy4(encoder) => {
+        match self.copy_encoder()? {
+            CopyEncoder::Metal4(encoder) => {
                 // SAFETY: P53 — the size is the texture's own, slice and level its only ones; the
                 // destination range holds the packed rows (checked by `read_back`); P56 — the
                 // texture has the use; P68 — the texture is a live slot read in the open guard,
@@ -411,7 +546,7 @@ impl BatchNative {
                     );
                 }
             }
-            OpenEncoder::Copy3(encoder) => {
+            CopyEncoder::Metal3(encoder) => {
                 // SAFETY: as above (P53, P56, P68), on the blit encoder of Metal 3.
                 unsafe {
                     encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
@@ -420,7 +555,6 @@ impl BatchNative {
                     );
                 }
             }
-            OpenEncoder::None => return Err(BridgeError::NativeRefused),
         }
         Ok(())
     }
@@ -435,11 +569,10 @@ impl BatchNative {
         bytes_per_image: usize,
         texture: &TextureObject,
     ) -> Result<(), BridgeError> {
-        self.copy_encoder()?;
         let destination: &ProtocolObject<dyn MTLTexture> = &texture.native.0;
         let size = texture_size(texture);
-        match &self.encoder {
-            OpenEncoder::Copy4(encoder) => {
+        match self.copy_encoder()? {
+            CopyEncoder::Metal4(encoder) => {
                 // SAFETY: P53 — the source range holds every row of the texture at the given
                 // pitch, and the size is the texture's own (checked by `copy_buffer_to_texture`);
                 // P56 — the uses are present; P68 — both are live slots read in the open guard.
@@ -450,7 +583,7 @@ impl BatchNative {
                     );
                 }
             }
-            OpenEncoder::Copy3(encoder) => {
+            CopyEncoder::Metal3(encoder) => {
                 // SAFETY: as above (P53, P56, P68), on the blit encoder of Metal 3.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
@@ -459,7 +592,6 @@ impl BatchNative {
                     );
                 }
             }
-            OpenEncoder::None => return Err(BridgeError::NativeRefused),
         }
         Ok(())
     }
@@ -485,8 +617,7 @@ impl BatchNative {
                 .renderCommandEncoderWithDescriptor(pass)
                 .map(|encoder| encoder.endEncoding()),
             Parts::Metal3 { buffer, pass, .. } => buffer
-                .as_ref()
-                .and_then(|buffer| buffer.renderCommandEncoderWithDescriptor(pass))
+                .renderCommandEncoderWithDescriptor(pass)
                 .map(|encoder| encoder.endEncoding()),
         };
         // The descriptor keeps no texture past the pass.
@@ -498,16 +629,35 @@ impl BatchNative {
 impl NativeBatch {
     /// The device of the batch.
     pub fn device(&self) -> DeviceId {
-        self.device
+        self.guard.device()
     }
 
     /// The queue the batch is submitted on.
     pub fn queue(&self) -> NativeQueue {
-        self.queue
+        self.parts.queue
+    }
+
+    /// Makes the batch wait, on the GPU, for the value 1 of a new event that the test signals
+    /// from the processor (`setSignaledValue`): until then, the batch is in flight and not done,
+    /// whatever the load of the machine.
+    #[cfg(test)]
+    pub(crate) fn hold_on_gpu(
+        &self,
+        device: &BridgeDevice,
+    ) -> Retained<ProtocolObject<dyn MTLSharedEvent>> {
+        use crate::test_support::Must;
+        let event = device.native().newSharedEvent().must();
+        let held: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&*event);
+        match &self.parts.native.parts {
+            // The queue waits before the command buffers committed after this call.
+            Parts::Metal4 { queue, .. } => queue.waitForEvent_value(held, 1),
+            Parts::Metal3 { buffer, .. } => buffer.encodeWaitForEvent_value(held, 1),
+        }
+        event
     }
 
     fn check(&self, device: &BridgeDevice) -> Result<(), BridgeError> {
-        if device.id() == self.device {
+        if device.id() == self.guard.device() {
             Ok(())
         } else {
             Err(BridgeError::WrongDevice)
@@ -552,8 +702,7 @@ impl NativeBatch {
         if !texture.usage.contains(TextureUsage::RENDER_TARGET) || texture.format.is_depth() {
             return Err(BridgeError::UsageMismatch);
         }
-        let native = self.native.as_mut().ok_or(BridgeError::NativeRefused)?;
-        native.clear(texture, color)
+        self.parts.native.clear(texture, color)
     }
 
     /// Copies between two buffers (F16h; P53 to P56): both live, of this device, with the uses,
@@ -593,8 +742,9 @@ impl NativeBatch {
             to_native(copy.destination_offset)?,
             to_native(copy.bytes)?,
         );
-        let native = self.native.as_mut().ok_or(BridgeError::NativeRefused)?;
-        native.copy_buffers(&source.native.0, from, &destination.native.0, to, bytes)
+        self.parts
+            .native
+            .copy_buffers(&source.native.0, from, &destination.native.0, to, bytes)
     }
 
     /// Copies packed rows of a buffer into a whole 2D texture (F16h; P53, P56): the rows at least
@@ -634,14 +784,16 @@ impl NativeBatch {
             to_native(copy.bytes_per_row)?,
             to_native(image)?,
         );
-        let native = self.native.as_mut().ok_or(BridgeError::NativeRefused)?;
-        native.copy_buffer_to_texture(&source.native.0, offset, pitch, image, texture)
+        self.parts
+            .native
+            .copy_buffer_to_texture(&source.native.0, offset, pitch, image, texture)
     }
 
     /// Copies into the readback slot `slot` (F16o; P67): marks the slot written by this batch
     /// first (`Free → Writing`, refused while it is borrowed or written), then encodes the copy,
     /// the range inside the slot. The mark is kept by the batch: the submission turns it into
-    /// `Written`, a batch thrown away frees the slot.
+    /// `Written`, a batch thrown away frees the slot. The slots are the batch's own count of the
+    /// device's: no count is touched.
     pub fn read_back(
         &mut self,
         device: &BridgeDevice,
@@ -649,13 +801,15 @@ impl NativeBatch {
         slot: ReadSlot,
     ) -> Result<(), BridgeError> {
         self.check(device)?;
-        if self.marks.len() == self.marks.capacity() {
+        let parts = &mut *self.parts;
+        if parts.marks.is_full() {
             return Err(BridgeError::ReadbackMarksFull);
         }
-        let ring = device.readback_slots();
+        let ring = parts.marks.slots();
         let (offset, room) = ring.range_of(slot)?;
+        let slots_buffer = ring.buffer()?;
         let table = device.table();
-        match from {
+        let mark = match from {
             ReadSource::Buffer {
                 buffer,
                 offset: from_offset,
@@ -670,21 +824,20 @@ impl NativeBatch {
                 if bytes == 0 || bytes > room || !aligned(from_offset) || !aligned(bytes) {
                     return Err(BridgeError::OutOfBounds);
                 }
-                let mark = device.readback_slots().begin_write(slot, device)?;
-                let (from_offset, to_offset, bytes) = (
+                let (from_offset, to_offset, length) = (
                     to_native(from_offset)?,
                     to_native(offset)?,
                     to_native(bytes)?,
                 );
-                let native = self.native.as_mut().ok_or(BridgeError::NativeRefused)?;
-                native.copy_buffers(
+                let mark = ring.begin_write(slot, bytes, device)?;
+                let copied = parts.native.copy_buffers(
                     &source.native.0,
                     from_offset,
-                    ring.buffer()?,
+                    slots_buffer,
                     to_offset,
-                    bytes,
-                )?;
-                self.marks.push(mark);
+                    length,
+                );
+                (mark, copied)
             }
             ReadSource::Texture { texture } => {
                 let read = table.read(&self.guard, texture)?;
@@ -696,36 +849,36 @@ impl NativeBatch {
                 if all > room {
                     return Err(BridgeError::OutOfBounds);
                 }
-                let mark = device.readback_slots().begin_write(slot, device)?;
-                let (to_offset, row, all) = (to_native(offset)?, to_native(row)?, to_native(all)?);
-                let native = self.native.as_mut().ok_or(BridgeError::NativeRefused)?;
-                native.copy_texture_to_buffer(source, ring.buffer()?, to_offset, row, all)?;
-                self.marks.push(mark);
+                let (to_offset, row_bytes, all_bytes) =
+                    (to_native(offset)?, to_native(row)?, to_native(all)?);
+                let mark = ring.begin_write(slot, all, device)?;
+                let copied = parts.native.copy_texture_to_buffer(
+                    source,
+                    slots_buffer,
+                    to_offset,
+                    row_bytes,
+                    all_bytes,
+                );
+                (mark, copied)
             }
-        }
-        Ok(())
-    }
-}
-
-impl Drop for NativeBatch {
-    /// A batch thrown away: its encoder and its command buffer are ended, never submitted; its
-    /// marks free their slots; its guard closes.
-    fn drop(&mut self) {
-        if let Some(native) = self.native.as_mut() {
-            native.end_encoder();
-            if let Parts::Metal4 { buffer, .. } = &native.parts {
-                buffer.endCommandBuffer();
+        };
+        let (mark, copied) = mark;
+        match copied {
+            Ok(()) => {
+                parts.marks.keep(mark);
+                Ok(())
             }
-            // Never submitted: the pool may open its next batch, with new parts. `Release`:
-            // the end of the command buffer happens before the pool's next opening.
-            self.pool_out.store(false, Ordering::Release);
+            Err(error) => {
+                parts.marks.slots().discard(mark);
+                Err(error)
+            }
         }
     }
 }
 
 impl BridgeDevice {
-    /// A command pool for batches of `queue` (F15): under Metal 4, its own command allocator.
-    /// Its marks and waits are reserved here, `marks` and `waits` per batch. Off the image.
+    /// A command pool for batches of `queue` (F15). Its batches reserve `marks` readback marks
+    /// and `waits` waits; their parts are made at the first opening. Off the image.
     pub fn create_pool(
         &self,
         queue: NativeQueue,
@@ -733,36 +886,32 @@ impl BridgeDevice {
         waits: usize,
     ) -> Result<CommandPool, BridgeError> {
         self.timelines().queue(queue.index())?;
-        let allocator = match self.queue_object(queue)? {
-            QueueObject::Metal4(_) => Some(PoolAllocator(
-                self.native()
-                    .newCommandAllocator()
-                    .ok_or(BridgeError::NativeRefused)?,
-            )),
-            QueueObject::Metal3(_) => None,
-        };
+        let event = self
+            .events()
+            .retained(queue)
+            .ok_or(BridgeError::UnknownQueue)?;
         Ok(CommandPool {
             device: self.id(),
             queue,
-            allocator,
+            shared: Arc::new(PoolShared {
+                open: AtomicBool::new(false),
+                event,
+            }),
             spare: None,
-            marks: Vec::with_capacity(marks),
-            waits: Vec::with_capacity(waits),
             marks_capacity: marks,
             waits_capacity: waits,
-            last: None,
-            out: Arc::new(AtomicBool::new(false)),
         })
     }
 
-    /// Opens a batch in `pool` (F15): refused while a batch of the pool is out, or while the GPU
-    /// has not reached the last one it submitted (P38: the allocator is reset only then; the
-    /// worker takes a spare pool instead, without waiting). `waits` are the values of other
-    /// queues the batch waits for, each already submitted (P74), at most the pool's reserve.
+    /// Opens a batch in `pool` (F15): refused while a batch of the pool is open, or while the GPU
+    /// has not reached the last value its parts signalled (P38: the allocator is reset only
+    /// then; the worker takes a spare pool instead, without waiting). `waits` are the values of
+    /// other queues the batch waits for, each already submitted (P74), at most the pool's reserve.
     ///
-    /// Cost on the path of an image: the guard's three atomic operations; under Metal 4, the
-    /// allocator's reset and the command buffer's begin, two messages; under Metal 3, the new
-    /// command buffer, one message, and one per wait.
+    /// Cost on the path of an image: one atomic read of the pool, one message to its event, the
+    /// guard's three atomic operations; under Metal 4, the allocator's reset and the command
+    /// buffer's begin, two messages; under Metal 3, the new command buffer, one message, and one
+    /// per wait. No allocation, no count touched, once the pool's parts are made.
     pub fn open_batch(
         &self,
         pool: &mut CommandPool,
@@ -772,74 +921,46 @@ impl BridgeDevice {
         if pool.device != self.id() {
             return Err(BridgeError::WrongDevice);
         }
-        // `Acquire`: pairs with the `Release` of a batch thrown away on another thread.
-        if pool.out.load(Ordering::Acquire) {
-            return Err(BridgeError::PoolBusy);
-        }
-        if let Some(last) = pool.last
-            && self.completed(pool.queue) < last
-        {
+        // `Acquire`: pairs with the `Release` of the submission, or of a batch thrown away, on
+        // another thread.
+        if pool.shared.open.load(Ordering::Acquire) {
             return Err(BridgeError::PoolBusy);
         }
         if waits.len() > pool.waits_capacity {
             return Err(BridgeError::WaitsFull);
         }
-        // After a batch thrown away, its reserves went with it: made again, once.
-        if pool.marks.capacity() < pool.marks_capacity {
-            pool.marks = Vec::with_capacity(pool.marks_capacity);
-        }
-        if pool.waits.capacity() < pool.waits_capacity {
-            pool.waits = Vec::with_capacity(pool.waits_capacity);
-        }
         for &wait in waits {
             self.timelines().check_wait(wait)?;
         }
-        let native = match pool.spare.take() {
-            Some(native) => native,
-            None => self.new_batch_parts(pool.queue)?,
+        let mut parts = match pool.spare.take() {
+            Some(parts) => parts,
+            None => self.new_batch_parts(pool)?,
         };
-        let mut native = native;
-        match (&mut native.parts, self.queue_object(pool.queue)?) {
-            (Parts::Metal4 { buffer, .. }, QueueObject::Metal4(_)) => {
-                let allocator = pool.allocator.as_ref().ok_or(BridgeError::NativeRefused)?;
-                // Nothing the allocator holds is open or in flight: no batch of the pool is out,
-                // and the GPU reached the last one (P38).
-                allocator.0.reset();
-                buffer.beginCommandBufferWithAllocator(&allocator.0);
-            }
-            (Parts::Metal3 { buffer, .. }, QueueObject::Metal3(queue)) => {
-                let made = queue
-                    .commandBufferWithUnretainedReferences()
-                    .ok_or(BridgeError::NativeRefused)?;
-                for wait in waits {
-                    let event = self
-                        .events()
-                        .event(wait.queue)
-                        .ok_or(BridgeError::UnknownQueue)?;
-                    made.encodeWaitForEvent_value(ProtocolObject::from_ref(event), wait.value);
-                }
-                *buffer = Some(made);
-            }
-            _ => return Err(BridgeError::NativeRefused),
+        if !pool.shared.reached(parts.value) {
+            pool.spare = Some(parts);
+            return Err(BridgeError::PoolBusy);
         }
-        let mut batch_waits = core::mem::take(&mut pool.waits);
-        batch_waits.extend_from_slice(waits);
-        pool.out.store(true, Ordering::Relaxed);
+        if let Err(error) = parts.begin(waits, self.events()) {
+            pool.spare = Some(parts);
+            return Err(error);
+        }
+        // The pool's owner alone raises it: `Relaxed`.
+        pool.shared.open.store(true, Ordering::Relaxed);
+        let epochs = parts
+            .epochs
+            .take()
+            .unwrap_or_else(|| Arc::clone(self.epochs()));
         Ok(NativeBatch {
-            device: self.id(),
-            queue: pool.queue,
-            guard: self.epochs().open(kind),
-            native: Some(native),
-            marks: core::mem::take(&mut pool.marks),
-            waits: batch_waits,
-            pool_out: Arc::clone(&pool.out),
+            guard: Epochs::open_owned(epochs, kind),
+            parts,
         })
     }
 
-    /// The native parts of a batch, made once per pool (or again after a batch was thrown away).
-    fn new_batch_parts(&self, queue: NativeQueue) -> Result<BatchNative, BridgeError> {
-        let parts = match self.queue_object(queue)? {
-            QueueObject::Metal4(_) => {
+    /// The parts of the batches of `pool`, made at its first opening, or again once a batch took
+    /// them away for good (thrown away, or never given back). Off the image: it allocates.
+    fn new_batch_parts(&self, pool: &CommandPool) -> Result<Box<BatchParts>, BridgeError> {
+        let parts = match self.queue_object(pool.queue)? {
+            QueueObject::Metal4(queue) => {
                 let pass = MTL4RenderPassDescriptor::new();
                 // SAFETY: P40 — the first colour attachment exists on every device: the index is
                 // inside the array.
@@ -848,6 +969,11 @@ impl BridgeDevice {
                         .objectAtIndexedSubscript(CLEARED_ATTACHMENT)
                 };
                 Parts::Metal4 {
+                    queue: Retained::clone(queue),
+                    allocator: self
+                        .native()
+                        .newCommandAllocator()
+                        .ok_or(BridgeError::NativeRefused)?,
                     buffer: self
                         .native()
                         .newCommandBuffer()
@@ -856,7 +982,7 @@ impl BridgeDevice {
                     pass,
                 }
             }
-            QueueObject::Metal3(_) => {
+            QueueObject::Metal3(queue) => {
                 let pass = MTLRenderPassDescriptor::new();
                 // SAFETY: P40 — the first colour attachment exists on every device.
                 let attachment = unsafe {
@@ -864,114 +990,63 @@ impl BridgeDevice {
                         .objectAtIndexedSubscript(CLEARED_ATTACHMENT)
                 };
                 Parts::Metal3 {
-                    buffer: None,
+                    buffer: queue
+                        .commandBufferWithUnretainedReferences()
+                        .ok_or(BridgeError::NativeRefused)?,
+                    queue: Retained::clone(queue),
                     attachment: clearing(attachment),
                     pass,
                 }
             }
         };
-        Ok(BatchNative {
-            parts,
-            encoder: OpenEncoder::None,
-        })
+        Ok(Box::new(BatchParts {
+            queue: pool.queue,
+            native: BatchNative {
+                parts,
+                encoder: None,
+            },
+            marks: Marks::new(Arc::clone(self.readback_slots()), pool.marks_capacity),
+            waits: Vec::with_capacity(pool.waits_capacity),
+            lease: Arc::clone(&pool.shared),
+            epochs: Some(Arc::clone(self.epochs())),
+            open: false,
+            value: NOTHING_SUBMITTED,
+        }))
     }
 
     /// Submits `batch` on its queue (F18; P72 to P75): takes the queue's token, refused while
     /// another submitter holds it; ends the batch; makes the queue wait the batch's waits (Metal
     /// 4), commits, signals the value the boundary gives and records it; turns the batch's marks
     /// into `Written`; closes its guard, after the value is recorded. The batch is consumed (P72:
-    /// submitted once).
+    /// submitted once); a refused one is given back, untouched, without an allocation.
     ///
     /// Cost on the path of an image: one swap of the token, and under Metal 4 one message per
     /// wait, the end of the command buffer, one commit and one signal; under Metal 3, the signal
-    /// encoded and one commit; one store of the value, one swap per mark, the guard's closing.
-    pub fn submit(&self, mut batch: NativeBatch) -> Result<Submitted, SubmitRefused> {
-        if batch.device != self.id() {
+    /// encoded and one commit; one store of the value, one swap per mark, one store of the pool's
+    /// flag, the guard's closing.
+    pub fn submit(&self, batch: NativeBatch) -> Result<Submitted, SubmitRefused> {
+        if batch.guard.device() != self.id() {
             return Err(SubmitRefused {
                 error: BridgeError::WrongDevice,
-                batch: Box::new(batch),
+                batch,
             });
         }
-        let queue = batch.queue;
-        let (object, event) = match (self.queue_object(queue), self.events().event(queue)) {
-            (Ok(object), Some(event)) => (object, event),
-            _ => {
-                return Err(SubmitRefused {
-                    error: BridgeError::UnknownQueue,
-                    batch: Box::new(batch),
-                });
-            }
-        };
-        let mut token = match self.timelines().take_token(queue) {
+        let mut token = match self.timelines().take_token(batch.parts.queue) {
             Ok(token) => token,
-            Err(error) => {
-                return Err(SubmitRefused {
-                    error,
-                    batch: Box::new(batch),
-                });
-            }
+            Err(error) => return Err(SubmitRefused { error, batch }),
         };
-        let Some(mut native) = batch.native.take() else {
-            return Err(SubmitRefused {
-                error: BridgeError::NativeRefused,
-                batch: Box::new(batch),
-            });
-        };
-        native.end_encoder();
-        let event: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(event);
+        let NativeBatch { guard, mut parts } = batch;
         let value = token.next_value();
-        match (&native.parts, object) {
-            (Parts::Metal4 { buffer, .. }, QueueObject::Metal4(queue)) => {
-                for wait in &batch.waits {
-                    if let Some(other) = self.events().event(wait.queue) {
-                        queue.waitForEvent_value(ProtocolObject::from_ref(other), wait.value);
-                    }
-                }
-                buffer.endCommandBuffer();
-                commit_one(queue, buffer);
-                queue.signalEvent_value(event, value.value());
-            }
-            (
-                Parts::Metal3 {
-                    buffer: Some(buffer),
-                    ..
-                },
-                QueueObject::Metal3(_),
-            ) => {
-                buffer.encodeSignalEvent_value(event, value.value());
-                buffer.commit();
-            }
-            _ => {
-                batch.native = Some(native);
-                return Err(SubmitRefused {
-                    error: BridgeError::NativeRefused,
-                    batch: Box::new(batch),
-                });
-            }
-        }
-        let signalled = value.value();
+        let signaled = value.value();
+        parts.commit(self.events(), signaled);
         token.record(value);
         drop(token);
-        if let Parts::Metal3 { buffer, .. } = &mut native.parts {
-            *buffer = None;
-        }
-        let mut marks = core::mem::take(&mut batch.marks);
-        for mark in marks.drain(..) {
-            mark.submitted(queue, signalled);
-        }
-        let waits = core::mem::take(&mut batch.waits);
-        // The guard closes with the batch, after the value is recorded (§3.12 point 3).
-        drop(batch);
+        parts.submitted(signaled);
+        // The guard closes after the value is recorded (§3.12 point 3).
+        parts.epochs = guard.close();
         Ok(Submitted {
-            value: signalled,
-            spent: SpentBatch {
-                device: self.id(),
-                queue,
-                native,
-                marks,
-                waits,
-                value: signalled,
-            },
+            value: signaled,
+            spent: SpentBatch { parts },
         })
     }
 }

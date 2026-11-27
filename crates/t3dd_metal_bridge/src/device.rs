@@ -25,7 +25,7 @@
 //! audit).
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use objc2::rc::Retained;
@@ -281,7 +281,6 @@ pub fn open(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, BridgeE
             readback,
             bind,
             limits,
-            lost: AtomicBool::new(false),
         },
         service: ServicePoint::new(id, residency),
         watcher,
@@ -303,8 +302,6 @@ pub struct BridgeDevice {
     readback: Arc<ReadbackSlots>,
     bind: BindTable,
     limits: MemoryLimits,
-    /// Set at the first loss read: no value is reached any more (F4 comes with `metal-pont-L2`).
-    lost: AtomicBool,
 }
 
 impl BridgeDevice {
@@ -508,20 +505,12 @@ impl BridgeDevice {
 }
 
 impl TimelineValues for BridgeDevice {
-    fn queue_count(&self) -> usize {
-        self.timelines.count()
-    }
-
     fn submitted(&self, queue: NativeQueue) -> u64 {
         self.timelines.submitted(queue)
     }
 
     fn completed(&self, queue: NativeQueue) -> u64 {
         self.events.completed(queue)
-    }
-
-    fn lost(&self) -> bool {
-        self.lost.load(Ordering::Acquire)
     }
 }
 
@@ -585,6 +574,7 @@ mod tests {
     use crate::table::{NotYet, ReleaseRefusal};
     use crate::test_support::Must;
     use core::time::Duration;
+    use objc2_metal::MTLSharedEvent;
 
     /// The delay after which a wait for the GPU says the test failed: never a condition of
     /// success, only the bound of a fault.
@@ -759,10 +749,13 @@ mod tests {
             let ReadOutcome::Ready(borrow) = device.try_take(slot).must() else {
                 panic!("the slot is written and its writer done");
             };
+            // The borrow gives the bytes copied, the packed rows of the texture, not the whole
+            // slot.
             let texels = SIDE as usize * SIDE as usize;
-            assert_eq!(borrow.bytes().len(), 256);
+            assert_eq!(borrow.bytes().len(), texels * 4);
             assert!(
-                borrow.bytes()[..texels * 4]
+                borrow
+                    .bytes()
                     .chunks(4)
                     .all(|texel| texel == [255, 0, 0, 255])
             );
@@ -1120,6 +1113,57 @@ mod tests {
                 .err(),
             Some(BridgeError::WaitNotSubmitted)
         );
+    }
+
+    /// `recycle_refuses_another_pool`: two pools of one queue; B opens a batch, A opens one and
+    /// submits it; the parts of A's batch given to B are refused, so B never resets an allocator
+    /// under its open batch, and A takes them back. The value of a pool's batch is noted at its
+    /// submission: before it is recycled, the pool refuses to reuse its parts until the GPU
+    /// reached that value, and a batch thrown away into its pool keeps its parts.
+    #[test]
+    fn recycle_refuses_another_pool() {
+        for api in paths() {
+            let opened = open_on(api);
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut pool_a = device.create_pool(queue, 1, 1).must();
+            let mut pool_b = device.create_pool(queue, 1, 1).must();
+            let b1 = device.open_batch(&mut pool_b, BatchKind::Frame, &[]).must();
+            let a1 = device.open_batch(&mut pool_a, BatchKind::Frame, &[]).must();
+            let submitted = device.submit(a1).must();
+            let value = submitted.value;
+            assert_eq!(pool_b.recycle(submitted.spent), Err(BridgeError::WrongPool));
+            // B's batch is still its own, open: B opens nothing more, and takes it back.
+            assert_eq!(
+                device.open_batch(&mut pool_b, BatchKind::Frame, &[]).err(),
+                Some(BridgeError::PoolBusy)
+            );
+            assert_eq!(pool_a.discard(b1).err(), Some(BridgeError::WrongPool));
+            let b2 = device.open_batch(&mut pool_b, BatchKind::Frame, &[]).must();
+            pool_b.discard(b2).must();
+            // A's parts were let go with the refused batch: A makes others. Their value is the
+            // one noted at their submission: recycled while the GPU holds the batch, they are
+            // not reused before the GPU reached it.
+            wait_done(&opened, queue, value);
+            let device = &opened.device;
+            let a2 = device.open_batch(&mut pool_a, BatchKind::Frame, &[]).must();
+            let held = a2.hold_on_gpu(device);
+            let again = device.submit(a2).must();
+            assert!(again.value > value);
+            pool_a.recycle(again.spent).must();
+            assert_eq!(
+                device.open_batch(&mut pool_a, BatchKind::Frame, &[]).err(),
+                Some(BridgeError::PoolBusy)
+            );
+            held.setSignaledValue(1);
+            wait_done(&opened, queue, again.value);
+            assert!(
+                opened
+                    .device
+                    .open_batch(&mut pool_a, BatchKind::Frame, &[])
+                    .is_ok()
+            );
+        }
     }
 
     /// A kept form is checked in the guard of the batch that executes it again: one that names

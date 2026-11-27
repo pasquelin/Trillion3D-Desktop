@@ -304,6 +304,12 @@ impl<T> NativeTable<T> {
         self.device
     }
 
+    /// `R`, the retire counter of the table's epochs.
+    #[inline]
+    pub(crate) fn retirements(&self) -> u64 {
+        self.epochs.retirements()
+    }
+
     /// The number of slots.
     pub(crate) fn capacity(&self) -> usize {
         self.slots.len()

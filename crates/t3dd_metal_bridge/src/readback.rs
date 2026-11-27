@@ -10,8 +10,8 @@
 //!
 //! 1. Encoding a command that writes the slot asks `Free → Writing` ([`ReadbackSlots::begin_write`]);
 //!    a slot in any other state is refused at the encoding (`gpu.readback_in_use`).
-//! 2. Submitting that batch does `Writing → Written` ([`WriteMark::submitted`]); throwing it
-//!    away does `Writing → Free` (the mark dies).
+//! 2. Submitting that batch does `Writing → Written` ([`ReadbackSlots::submitted`]); throwing
+//!    it away does `Writing → Free` ([`ReadbackSlots::discard`], by its [`Marks`] when it dies).
 //! 3. Borrowing asks `Written → Borrowed`, and only once the queue reached the value noted
 //!    ([`ReadbackSlots::try_take`]); the borrow ([`MappedRead`]) does `Borrowed → Free` when it
 //!    dies.
@@ -72,6 +72,8 @@ struct ReadbackSlot {
     queue: AtomicUsize,
     /// The value that batch signals, written before `Written` or `Dropped`.
     value: AtomicU64,
+    /// The bytes that batch copies into the slot, written before `Written` or `Dropped`.
+    bytes: AtomicU64,
 }
 
 impl ReadbackSlot {
@@ -102,7 +104,7 @@ pub struct ReadSlot {
 
 /// The readback slots of one device, reserved at their creation.
 #[derive(Debug)]
-pub struct ReadbackSlots {
+pub(crate) struct ReadbackSlots {
     device: DeviceId,
     slots: Box<[ReadbackSlot]>,
     /// The bytes of the slots; none in the tests of the states alone.
@@ -116,8 +118,6 @@ pub enum ReadOutcome<'r> {
     Ready(MappedRead<'r>),
     /// The batch is not submitted, or not done on the GPU yet.
     NotYet,
-    /// The device is lost: the slot will never be read.
-    Lost,
 }
 
 impl ReadbackSlots {
@@ -142,6 +142,7 @@ impl ReadbackSlots {
                     state: AtomicU32::new(ReadState::Free as u32),
                     queue: AtomicUsize::new(0),
                     value: AtomicU64::new(0),
+                    bytes: AtomicU64::new(0),
                 })
                 .collect(),
         })
@@ -169,14 +170,19 @@ impl ReadbackSlots {
             .ok_or(BridgeError::ReadbackNotRequested)
     }
 
-    /// The bytes of the slot of index `index`, for a borrow just granted.
+    /// The bytes the writer of the slot of index `index` copied, for a borrow just granted: read
+    /// after the `Acquire` that saw `Written`, which publishes their count.
     fn bytes_of(&self, index: usize) -> &[u8] {
         let Some(memory) = &self.memory else {
             return &[];
         };
+        let copied = self.slots[index]
+            .bytes
+            .load(Ordering::Relaxed)
+            .min(memory.slot_bytes);
         let (Ok(start), Ok(length)) = (
             usize::try_from(memory.slot_bytes).map(|bytes| bytes.saturating_mul(index)),
-            usize::try_from(memory.slot_bytes),
+            usize::try_from(copied),
         ) else {
             return &[];
         };
@@ -206,7 +212,7 @@ impl ReadbackSlots {
     }
 
     /// The slot of index `index`, refused past the slots (`gpu.readback_not_requested`).
-    pub fn slot(&self, index: usize) -> Result<ReadSlot, BridgeError> {
+    pub(crate) fn slot(&self, index: usize) -> Result<ReadSlot, BridgeError> {
         if index < self.slots.len() {
             Ok(ReadSlot {
                 device: self.device,
@@ -227,17 +233,18 @@ impl ReadbackSlots {
             .ok_or(BridgeError::ReadbackNotRequested)
     }
 
-    /// Marks `slot` as written by a batch being encoded (transition 1, P67): refused while it
-    /// is borrowed or written by a batch not yet done (`gpu.readback_in_use`). A slot given up
-    /// whose writer is done is taken at once.
+    /// Marks `slot` as written by a batch being encoded, which copies `bytes` bytes into it
+    /// (transition 1, P67): refused while it is borrowed or written by a batch not yet done
+    /// (`gpu.readback_in_use`). A slot given up whose writer is done is taken at once.
     ///
     /// `Acquire`: it pairs with the `Release` of the borrow that freed the slot, so that the
     /// reading of the old bytes happens before the encoding of the copy that writes new ones.
     /// One compare-and-swap; one more for a slot given up.
     #[inline]
-    pub fn begin_write(
-        self: &Arc<Self>,
+    pub(crate) fn begin_write(
+        &self,
         slot: ReadSlot,
+        bytes: u64,
         values: &dyn TimelineValues,
     ) -> Result<WriteMark, BridgeError> {
         let target = self.slot_of(slot)?;
@@ -258,25 +265,66 @@ impl ReadbackSlots {
             return Err(BridgeError::ReadbackInUse);
         }
         Ok(WriteMark {
-            slots: Arc::clone(self),
             index: slot.index,
-            submitted: false,
+            bytes,
         })
     }
 
+    /// The batch that writes the slot of `mark` is submitted on `queue`, and signals `value` once
+    /// done (transition 2): `Writing → Written`, or `WritingDropped → Dropped` if the slot was
+    /// given up meanwhile.
+    ///
+    /// The queue, the value and the bytes copied are written first, then the state with
+    /// `Release`: whoever reads the state with `Acquire` reads them.
+    pub(crate) fn submitted(&self, mark: WriteMark, queue: NativeQueue, value: u64) {
+        let Some(target) = self.slots.get(mark.index) else {
+            return;
+        };
+        target.queue.store(queue.index(), Ordering::Relaxed);
+        target.value.store(value, Ordering::Relaxed);
+        target.bytes.store(mark.bytes, Ordering::Relaxed);
+        if target
+            .swap(ReadState::Writing, ReadState::Written, Ordering::Release)
+            .is_err()
+        {
+            // Only giving up moves a slot being written: it is `WritingDropped`.
+            let _given_up = target.swap(
+                ReadState::WritingDropped,
+                ReadState::Dropped,
+                Ordering::Release,
+            );
+        }
+    }
+
+    /// The batch that writes the slot of `mark` is thrown away, never submitted: the slot is free
+    /// at once, given up or not. `Release`: the end of the batch happens before the next writer.
+    pub(crate) fn discard(&self, mark: WriteMark) {
+        let Some(target) = self.slots.get(mark.index) else {
+            return;
+        };
+        if target
+            .swap(ReadState::Writing, ReadState::Free, Ordering::Release)
+            .is_err()
+        {
+            let _given_up = target.swap(
+                ReadState::WritingDropped,
+                ReadState::Free,
+                Ordering::Release,
+            );
+        }
+    }
+
     /// Tries to read `slot` (transition 3), without ever waiting: [`ReadOutcome::Ready`] once its
-    /// batch is submitted and done on the GPU, [`ReadOutcome::NotYet`] before,
-    /// [`ReadOutcome::Lost`] once the device is lost. Refused if the slot is borrowed already
-    /// (`gpu.readback_in_use`) or was not requested (`gpu.readback_not_requested`).
-    pub fn try_take(
+    /// batch is submitted and done on the GPU, [`ReadOutcome::NotYet`] before. Refused if the
+    /// slot is borrowed already (`gpu.readback_in_use`) or was not requested
+    /// (`gpu.readback_not_requested`). The loss of the device, which no slot survives, comes with
+    /// its reading (F4, `metal-pont-L2`).
+    pub(crate) fn try_take(
         &self,
         slot: ReadSlot,
         values: &dyn TimelineValues,
     ) -> Result<ReadOutcome<'_>, BridgeError> {
         let target = self.slot_of(slot)?;
-        if values.lost() {
-            return Ok(ReadOutcome::Lost);
-        }
         match target.state.load(Ordering::Acquire) {
             state if state == ReadState::Written as u32 => {
                 if !target.writer_done(values) {
@@ -304,7 +352,7 @@ impl ReadbackSlots {
     ///
     /// `Relaxed`: giving up publishes nothing; the queue and the value stay published by the
     /// submission, whose release sequence this read-modify-write continues.
-    pub fn abandon(&self, slot: ReadSlot) -> Result<(), BridgeError> {
+    pub(crate) fn abandon(&self, slot: ReadSlot) -> Result<(), BridgeError> {
         let target = self.slot_of(slot)?;
         loop {
             let state = target.state.load(Ordering::Relaxed);
@@ -329,7 +377,7 @@ impl ReadbackSlots {
 
     /// Frees the slots given up whose writer is done (transition 5), at the service point. One
     /// atomic read per slot, one swap per slot freed.
-    pub fn reclaim(&self, values: &dyn TimelineValues) {
+    pub(crate) fn reclaim(&self, values: &dyn TimelineValues) {
         for target in self.slots.iter() {
             if target.state.load(Ordering::Acquire) == ReadState::Dropped as u32
                 && target.writer_done(values)
@@ -343,65 +391,79 @@ impl ReadbackSlots {
     }
 }
 
-/// The mark of a batch being encoded that writes a readback slot. Given its submission once
-/// ([`WriteMark::submitted`]); if it dies first, the batch was thrown away and the slot is free
-/// again.
+/// The mark of a batch being encoded that writes a readback slot: its index and the bytes the
+/// batch copies. Given to [`ReadbackSlots::submitted`] or [`ReadbackSlots::discard`] once; the
+/// [`Marks`] of a batch does it.
 #[derive(Debug)]
-#[must_use = "a mark dropped frees its slot: the batch was thrown away"]
-pub struct WriteMark {
-    slots: Arc<ReadbackSlots>,
+#[must_use = "a mark is given back by its batch's submission or discard"]
+pub(crate) struct WriteMark {
     index: usize,
-    submitted: bool,
+    bytes: u64,
 }
 
-impl WriteMark {
-    /// The batch that writes the slot is submitted on `queue`, and signals `value` once done
-    /// (transition 2): `Writing → Written`, or `WritingDropped → Dropped` if the slot was given
-    /// up meanwhile.
-    ///
-    /// The queue and the value are written first, then the state with `Release`: whoever reads
-    /// the state with `Acquire` reads them.
-    pub fn submitted(mut self, queue: NativeQueue, value: u64) {
-        let target = &self.slots.slots[self.index];
-        target.queue.store(queue.index(), Ordering::Relaxed);
-        target.value.store(value, Ordering::Relaxed);
-        if target
-            .swap(ReadState::Writing, ReadState::Written, Ordering::Release)
-            .is_err()
-        {
-            // Only giving up moves a slot being written: it is `WritingDropped`.
-            let _given_up = target.swap(
-                ReadState::WritingDropped,
-                ReadState::Dropped,
-                Ordering::Release,
-            );
+/// The marks of one batch, and the slots they mark. The marks are given back by the submission;
+/// a batch thrown away frees its slots when its marks die. The list is reserved by the batch's
+/// pool, and its count of the slots moves with it: no count is added or taken per batch.
+#[derive(Debug)]
+pub(crate) struct Marks {
+    slots: Arc<ReadbackSlots>,
+    list: Vec<WriteMark>,
+}
+
+impl Marks {
+    /// The marks of the batches of a pool, `capacity` per batch. Allocates once, at the pool's
+    /// creation.
+    pub(crate) fn new(slots: Arc<ReadbackSlots>, capacity: usize) -> Self {
+        Self {
+            slots,
+            list: Vec::with_capacity(capacity),
         }
-        self.submitted = true;
+    }
+
+    /// The slots the marks are of.
+    #[inline]
+    pub(crate) fn slots(&self) -> &ReadbackSlots {
+        &self.slots
+    }
+
+    /// The batch is thrown away: every mark frees its slot.
+    pub(crate) fn discard_all(&mut self) {
+        for mark in self.list.drain(..) {
+            self.slots.discard(mark);
+        }
+    }
+
+    /// Whether the reserve of marks is full: one more readback in the batch is refused.
+    #[inline]
+    pub(crate) fn is_full(&self) -> bool {
+        self.list.len() == self.list.capacity()
+    }
+
+    /// Keeps a mark: never past the reserve (the caller checked it), so never an allocation.
+    #[inline]
+    pub(crate) fn keep(&mut self, mark: WriteMark) {
+        self.list.push(mark);
+    }
+
+    /// The batch is submitted on `queue` and signals `value`: every mark turns `Written`. One
+    /// compare-and-swap per mark.
+    #[inline]
+    pub(crate) fn submitted(&mut self, queue: NativeQueue, value: u64) {
+        for mark in self.list.drain(..) {
+            self.slots.submitted(mark, queue, value);
+        }
     }
 }
 
-impl Drop for WriteMark {
+impl Drop for Marks {
+    /// A batch thrown away: its slots are free again.
     fn drop(&mut self) {
-        if self.submitted {
-            return;
-        }
-        let target = &self.slots.slots[self.index];
-        // The batch never reached the GPU: the slot is free at once, given up or not.
-        if target
-            .swap(ReadState::Writing, ReadState::Free, Ordering::Release)
-            .is_err()
-        {
-            let _given_up = target.swap(
-                ReadState::WritingDropped,
-                ReadState::Free,
-                Ordering::Release,
-            );
-        }
+        self.discard_all();
     }
 }
 
 /// A borrow of a readback slot whose writer is done: while it lives, no batch writing the slot
-/// can be encoded. It cannot outlive its slots.
+/// can be encoded. It borrows its device: it cannot outlive it (P5).
 #[derive(Debug)]
 pub struct MappedRead<'r> {
     slots: &'r ReadbackSlots,
@@ -415,7 +477,7 @@ impl MappedRead<'_> {
         self.slots.device
     }
 
-    /// The bytes of the slot, as the GPU wrote them.
+    /// The bytes the batch copied into the slot, as the GPU wrote them.
     pub fn bytes(&self) -> &[u8] {
         self.bytes
     }
@@ -444,14 +506,12 @@ mod tests {
     /// Values a test sets from any thread.
     struct SharedValues {
         completed: Vec<AtomicU64>,
-        lost: AtomicBool,
     }
 
     impl SharedValues {
         fn new(queues: usize) -> Self {
             Self {
                 completed: (0..queues).map(|_| AtomicU64::new(0)).collect(),
-                lost: AtomicBool::new(false),
             }
         }
         fn complete(&self, queue: usize, value: u64) {
@@ -460,18 +520,23 @@ mod tests {
     }
 
     impl TimelineValues for SharedValues {
-        fn queue_count(&self) -> usize {
-            self.completed.len()
-        }
         fn submitted(&self, _queue: NativeQueue) -> u64 {
             0
         }
         fn completed(&self, queue: NativeQueue) -> u64 {
             self.completed[queue.index()].load(Ordering::Acquire)
         }
-        fn lost(&self) -> bool {
-            self.lost.load(Ordering::Acquire)
-        }
+    }
+
+    /// The bytes a test's writer says it copies.
+    const COPIED: u64 = 4;
+
+    fn write(
+        slots: &ReadbackSlots,
+        slot: ReadSlot,
+        values: &SharedValues,
+    ) -> Result<WriteMark, BridgeError> {
+        slots.begin_write(slot, COPIED, values)
     }
 
     fn setup(count: usize) -> (Arc<ReadbackSlots>, ReadSlot, SharedValues, QueueTimelines) {
@@ -490,12 +555,12 @@ mod tests {
     fn readback_writer_blocks_borrow() {
         let (slots, slot, values, timelines) = setup(1);
         let queue = timelines.queue(0).must();
-        let mark = slots.begin_write(slot, &values).must();
+        let mark = write(&slots, slot, &values).must();
         assert!(matches!(
             slots.try_take(slot, &values),
             Ok(ReadOutcome::NotYet)
         ));
-        mark.submitted(queue, 3);
+        slots.submitted(mark, queue, 3);
         values.complete(0, 2);
         assert!(matches!(
             slots.try_take(slot, &values),
@@ -511,12 +576,12 @@ mod tests {
     fn readback_borrow_blocks_writer() {
         let (slots, slot, values, timelines) = setup(1);
         let queue = timelines.queue(0).must();
-        slots.begin_write(slot, &values).must().submitted(queue, 1);
+        slots.submitted(write(&slots, slot, &values).must(), queue, 1);
         values.complete(0, 1);
         let borrow = slots.try_take(slot, &values).must();
         assert!(matches!(borrow, ReadOutcome::Ready(_)));
         assert_eq!(
-            slots.begin_write(slot, &values).map(|_| ()),
+            write(&slots, slot, &values).map(|_| ()),
             Err(BridgeError::ReadbackInUse)
         );
         assert_eq!(slots.abandon(slot), Err(BridgeError::ReadbackInUse));
@@ -525,18 +590,18 @@ mod tests {
             Err(BridgeError::ReadbackInUse)
         );
         drop(borrow);
-        assert!(slots.begin_write(slot, &values).is_ok());
+        assert!(write(&slots, slot, &values).is_ok());
     }
 
     #[test]
     fn a_batch_thrown_away_frees_its_slot() {
         let (slots, slot, values, _timelines) = setup(1);
-        drop(slots.begin_write(slot, &values).must());
+        slots.discard(write(&slots, slot, &values).must());
         // Given up while its batch is encoded, then thrown away: free at once.
-        let mark = slots.begin_write(slot, &values).must();
+        let mark = write(&slots, slot, &values).must();
         slots.abandon(slot).must();
-        drop(mark);
-        assert!(slots.begin_write(slot, &values).is_ok());
+        slots.discard(mark);
+        assert!(write(&slots, slot, &values).is_ok());
     }
 
     /// `dropped_slot_waits_for_its_writer_on_another_queue`: a slot given up after its batch was
@@ -547,12 +612,12 @@ mod tests {
     fn dropped_slot_waits_for_its_writer_on_another_queue() {
         let (slots, slot, values, timelines) = setup(1);
         let first = timelines.queue(0).must();
-        slots.begin_write(slot, &values).must().submitted(first, 5);
+        slots.submitted(write(&slots, slot, &values).must(), first, 5);
         slots.abandon(slot).must();
         values.complete(1, 100);
         slots.reclaim(&values);
         assert_eq!(
-            slots.begin_write(slot, &values).map(|_| ()),
+            write(&slots, slot, &values).map(|_| ()),
             Err(BridgeError::ReadbackInUse)
         );
         let start = Barrier::new(2);
@@ -560,9 +625,9 @@ mod tests {
             scope.spawn(|| {
                 start.wait();
                 loop {
-                    if let Ok(mark) = slots.begin_write(slot, &values) {
+                    if let Ok(mark) = write(&slots, slot, &values) {
                         assert!(values.completed(first) >= 5);
-                        drop(mark);
+                        slots.discard(mark);
                         return;
                     }
                     std::hint::spin_loop();
@@ -574,27 +639,14 @@ mod tests {
             values.complete(0, 5);
         });
         // Given up before its submission: the submission makes it `Dropped`, with its value.
-        let mark = slots.begin_write(slot, &values).must();
+        let mark = write(&slots, slot, &values).must();
         slots.abandon(slot).must();
-        mark.submitted(first, 9);
+        slots.submitted(mark, first, 9);
         slots.reclaim(&values);
-        assert!(slots.begin_write(slot, &values).is_err());
+        assert!(write(&slots, slot, &values).is_err());
         values.complete(0, 9);
         slots.reclaim(&values);
-        assert!(slots.begin_write(slot, &values).is_ok());
-    }
-
-    #[test]
-    fn a_lost_device_lends_nothing() {
-        let (slots, slot, values, timelines) = setup(1);
-        let queue = timelines.queue(0).must();
-        slots.begin_write(slot, &values).must().submitted(queue, 1);
-        values.complete(0, 1);
-        values.lost.store(true, Ordering::Release);
-        assert!(matches!(
-            slots.try_take(slot, &values),
-            Ok(ReadOutcome::Lost)
-        ));
+        assert!(write(&slots, slot, &values).is_ok());
     }
 
     #[test]
@@ -602,7 +654,7 @@ mod tests {
         let (slots, _slot, values, _timelines) = setup(1);
         let (other, foreign, _, _) = setup(1);
         assert_eq!(
-            slots.begin_write(foreign, &values).map(|_| ()),
+            write(&slots, foreign, &values).map(|_| ()),
             Err(BridgeError::WrongDevice)
         );
         assert_eq!(slots.abandon(foreign), Err(BridgeError::WrongDevice));
@@ -621,7 +673,7 @@ mod tests {
         interleavings::each(&[2, 3, 1, 1], &mut |schedule| {
             let (slots, slot, values, timelines) = setup(1);
             let queue = timelines.queue(0).must();
-            slots.begin_write(slot, &values).must().submitted(queue, 1);
+            slots.submitted(write(&slots, slot, &values).must(), queue, 1);
             let mut writer = 0;
             let mut mark = None;
             let mut reader = 0;
@@ -630,10 +682,10 @@ mod tests {
                 match actor {
                     0 => {
                         match writer {
-                            0 => mark = slots.begin_write(slot, &values).ok(),
+                            0 => mark = write(&slots, slot, &values).ok(),
                             _ => {
                                 if let Some(mark) = mark.take() {
-                                    mark.submitted(queue, 2);
+                                    slots.submitted(mark, queue, 2);
                                 }
                             }
                         }
@@ -663,6 +715,9 @@ mod tests {
                 }
                 assert!(!(borrow.is_some() && mark.is_some()), "{schedule:?}");
             }
+            if let Some(mark) = mark {
+                slots.discard(mark);
+            }
         });
     }
 
@@ -688,7 +743,7 @@ mod tests {
                 start.wait();
                 let mut value = 0;
                 while value < ROUNDS && !reader_done.load(Ordering::Acquire) {
-                    let Ok(mark) = slots.begin_write(slot, &values) else {
+                    let Ok(mark) = write(&slots, slot, &values) else {
                         std::hint::spin_loop();
                         continue;
                     };
@@ -696,7 +751,7 @@ mod tests {
                     value += 1;
                     // The copy writes the slot, then the GPU is done with it.
                     bytes.store(value, Ordering::Release);
-                    mark.submitted(queue, value);
+                    slots.submitted(mark, queue, value);
                     values.complete(0, value);
                 }
             });
