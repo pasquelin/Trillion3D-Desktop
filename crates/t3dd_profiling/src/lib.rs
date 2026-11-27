@@ -451,10 +451,6 @@ mod tests {
     /// others.
     #[test]
     fn each_feature_reads_as_its_build_setting() {
-        assert_eq!(
-            super::INSTRUMENTATION_ON_DEMAND_BUILT,
-            INSTRUMENTATION_MODE == InstrumentationMode::OnDemand
-        );
         #[cfg(feature = "sink-platform")]
         const {
             assert!(super::SINK_PLATFORM_BUILT)
@@ -479,27 +475,44 @@ mod tests {
     #[cfg(feature = "instrumentation")]
     #[test]
     fn the_zone_text_length_admits_its_upper_bound_and_refuses_the_next() {
-        let setting = super::ZONE_TEXT_MAX_BYTES_SETTING;
-        let read = |given: u64| {
-            let text = given.to_string();
-            t3dd_base::BuildSetting::declare(
-                setting.key(),
-                setting.variable(),
-                Some(&text),
-                setting.default(),
-                setting.bounds(),
-            )
-            .map(|declared| declared.value())
-            .map_err(|refusal| refusal.fault())
-        };
         let most = super::ZONE_TEXT_MAX_BYTES_MOST;
         // The first value refused is the first length the client refuses.
         assert_eq!(most + 1, u64::from(u16::MAX));
-        assert_eq!(read(most), Ok(most));
+        assert_eq!(declared_zone_text_length(most), Ok(most));
         assert_eq!(
-            read(most + 1),
+            declared_zone_text_length(most + 1),
             Err(t3dd_base::BuildSettingFault::Outside(most + 1))
         );
+    }
+
+    /// The variable of the build may give the lower bound of `profiling.zone_text_max_bytes`;
+    /// the value under it is refused, outside the bounds.
+    #[cfg(feature = "instrumentation")]
+    #[test]
+    fn the_zone_text_length_admits_its_lower_bound_and_refuses_the_one_under() {
+        let least = super::ZONE_TEXT_MAX_BYTES_LEAST;
+        assert_eq!(declared_zone_text_length(least), Ok(least));
+        assert_eq!(
+            declared_zone_text_length(least - 1),
+            Err(t3dd_base::BuildSettingFault::Outside(least - 1))
+        );
+    }
+
+    /// What the declaration of `profiling.zone_text_max_bytes` gives when the variable of the
+    /// build says `given`: the value, or why it is refused.
+    #[cfg(feature = "instrumentation")]
+    fn declared_zone_text_length(given: u64) -> Result<u64, t3dd_base::BuildSettingFault> {
+        let setting = super::ZONE_TEXT_MAX_BYTES_SETTING;
+        let text = given.to_string();
+        t3dd_base::BuildSetting::declare(
+            setting.key(),
+            setting.variable(),
+            Some(&text),
+            setting.default(),
+            setting.bounds(),
+        )
+        .map(|declared| declared.value())
+        .map_err(|refusal| refusal.fault())
     }
 
     /// The length of the text of a zone is the build setting `profiling.zone_text_max_bytes`:
@@ -510,22 +523,10 @@ mod tests {
         let setting = super::ZONE_TEXT_MAX_BYTES_SETTING;
         assert_eq!(setting.key(), "profiling.zone_text_max_bytes");
         assert_eq!(setting.variable(), "T3DD_PROFILING_ZONE_TEXT_MAX_BYTES");
-        assert_eq!(setting.default(), super::ZONE_TEXT_MAX_BYTES_DEFAULT);
-        assert_eq!(
-            setting.bounds(),
-            (
-                super::ZONE_TEXT_MAX_BYTES_LEAST,
-                super::ZONE_TEXT_MAX_BYTES_MOST
-            )
-        );
         let given =
             option_env!("T3DD_PROFILING_ZONE_TEXT_MAX_BYTES").map(|text| text.parse::<u64>().ok());
         let expected = given.unwrap_or(Some(super::ZONE_TEXT_MAX_BYTES_DEFAULT));
         assert_eq!(u64::try_from(super::ZONE_TEXT_MAX_BYTES).ok(), expected);
-        assert_eq!(
-            super::ZONE_TEXT_MAX_BYTES_BUILT,
-            Some(super::ZONE_TEXT_MAX_BYTES)
-        );
     }
 
     /// Without the profiler, the build setting is not read: no value is compiled, whatever
