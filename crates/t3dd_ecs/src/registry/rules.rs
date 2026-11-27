@@ -319,7 +319,8 @@ pub(crate) fn log_max_bytes_rule(
 ) -> u64 {
     // A cast from a float saturates; a share of a power of two is exact under 2⁵³ bytes.
     let share = (allowed_bytes as f64 * memory_fraction) as u64;
-    share.max(floor_bytes).min(cap_bytes.max(floor_bytes))
+    // The floor last: it wins over a cap under it, which the declaration refuses.
+    share.min(cap_bytes).max(floor_bytes)
 }
 
 /// `ecs.log.retained_ticks` = `auto`: `factor` times `frame.sim.max_backlog_ticks`, within the
