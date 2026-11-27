@@ -31,7 +31,7 @@ use crate::deferred::batch::BatchCounters;
 use crate::deferred::hooks::Hooks;
 use crate::deferred::lanes::DeferredCells;
 use crate::deferred::plan::ApplyState;
-use crate::deferred::values::holds_references;
+use crate::deferred::values::references_by_key;
 use crate::entity::EntityHandle;
 use crate::entity::bundle::{BundleVisitor, ComponentBundle};
 use crate::entity::keyed::KeyedColumn;
@@ -287,7 +287,7 @@ pub struct WorldStatus {
     /// The target size of a chunk (`ecs.chunk.target_bytes`).
     pub chunk_target_bytes: u32,
     /// Whether the chunk rule read the first-level cache; false when it took
-    /// `L1D_UNKNOWN_BYTES` (said in the journal too).
+    /// `ecs.chunk.unread_l1d_bytes` in its place (said in the journal too).
     pub chunk_rule_read_the_cache: bool,
     /// The stable identities indexed.
     pub identities: u64,
@@ -371,15 +371,28 @@ impl World {
         types: &FrozenTypes,
         rules: &EcsRules,
     ) -> Result<Self, EcsError> {
+        // The target size left to the rule takes the fallback in place of the cache unread; a
+        // size the settings give may have been written, so it is not called a fallback.
+        let target_by_rule = rules.chunk_target_bytes.is_none();
         let rules = rules.bounded();
         if !rules.chunk_rule_read_the_cache() {
-            t3dd_journal::journal!(
-                warn,
-                "ecs",
-                "the first-level data cache of the frame workers is unknown: chunks aim at {} bytes, from the fallback of {} bytes",
-                rules.chunk_target(),
-                crate::registry::rules::L1D_UNKNOWN_BYTES
-            );
+            if target_by_rule {
+                t3dd_journal::journal!(
+                    warn,
+                    "ecs",
+                    "the first-level data cache of the frame workers is unknown: chunks aim at {} bytes, from the fallback of {} bytes (ecs.chunk.unread_l1d_bytes)",
+                    rules.chunk_target(),
+                    rules.chunk_unread_l1d_bytes
+                );
+            } else {
+                t3dd_journal::journal!(
+                    warn,
+                    "ecs",
+                    "the first-level data cache of the frame workers is unknown: chunks aim at {} bytes, the size ecs.chunk.target_bytes gives (its rule takes {} bytes for the cache, ecs.chunk.unread_l1d_bytes)",
+                    rules.chunk_target(),
+                    rules.chunk_unread_l1d_bytes
+                );
+            }
         }
         let page_bytes = rules.facts.page_bytes;
         let storage_account =
@@ -411,14 +424,7 @@ impl World {
         relations.sort_unstable_by_key(|key| types.name_of(*key));
         let mut outside: Vec<ComponentKey> = keyed_keys.iter().chain(&relations).copied().collect();
         outside.sort_unstable_by_key(|key| types.name_of(*key));
-        let references: Box<[bool]> = types
-            .keys()
-            .map(|key| {
-                types
-                    .decl(key)
-                    .is_ok_and(|decl| holds_references(decl.desc))
-            })
-            .collect();
+        let references = references_by_key(types);
         let stores = Stores::new(types, storage_account)?;
         let archetypes = ArchetypeGraph::new(types, &rules)?;
         let empty = archetypes.get(EMPTY_ARCHETYPE)?;

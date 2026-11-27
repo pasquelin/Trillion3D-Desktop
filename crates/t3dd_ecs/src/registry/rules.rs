@@ -14,8 +14,9 @@ use crate::settings::{
 };
 
 /// The first-level data cache the chunk rule takes when the fact `cpu.levels.l1d_bytes` is
-/// missing: the default of `ecs.chunk.unread_l1d_bytes`, read from its declaration, for the
-/// words of the journal of the world.
+/// missing: the default of `ecs.chunk.unread_l1d_bytes`, read from its declaration. Read by
+/// the tests of the rules.
+#[cfg(test)]
 pub(crate) const L1D_UNKNOWN_BYTES: u32 = EcsChunkSettings::UNREAD_L1D_BYTES_DEFAULT;
 
 /// The fewest steps the structure log keeps: the lower bound of `ecs.log.retained_ticks`,
@@ -317,10 +318,20 @@ pub(crate) fn log_max_bytes_rule(
     floor_bytes: u64,
     cap_bytes: u64,
 ) -> u64 {
-    // A cast from a float saturates; a share of a power of two is exact under 2⁵³ bytes.
-    let share = (allowed_bytes as f64 * memory_fraction) as u64;
     // The floor last: it wins over a cap under it, which the declaration refuses.
-    share.min(cap_bytes).max(floor_bytes)
+    share_of_bytes(allowed_bytes, memory_fraction)
+        .min(cap_bytes)
+        .max(floor_bytes)
+}
+
+/// The share `fraction` of `bytes`, rounded down to a whole byte and saturated: under zero, or
+/// not a number, gives 0; past `u64::MAX`, `u64::MAX`. `bytes` is read as a real exactly up to
+/// 2⁵³, rounded to the nearest real past it (`t3dd_base::noise::real`): a share of a power of
+/// two, such as the default 1/1 024, is then exact to the byte.
+fn share_of_bytes(bytes: u64, fraction: f64) -> u64 {
+    let share = t3dd_base::noise::real(bytes) * fraction;
+    // The conversion of a real to an integer rounds toward zero and saturates, as said above.
+    share as u64
 }
 
 /// `ecs.log.retained_ticks` = `auto`: `factor` times `frame.sim.max_backlog_ticks`, within the

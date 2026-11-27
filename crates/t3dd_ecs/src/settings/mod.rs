@@ -7,7 +7,9 @@
 //! - `world`: the settings the merged code of the world reads (lot levee-ecs-a),
 //!   `EcsSettings`;
 //! - `spatial`: those of the placement and the hierarchy (lot ecs-L7);
-//! - `commands`: those of the commands of the world (lot ecs-L8), which inscribes them all.
+//! - `commands`: those of the commands of the world (lot ecs-L8).
+//!
+//! The facade inscribes them (lot core-L7a).
 
 mod commands;
 mod spatial;
@@ -17,6 +19,8 @@ pub use crate::registry::rules::{RuleField, RuleFields, RulesApplied};
 pub use world::{
     EcsApplySettings, EcsArchetypeSettings, EcsAuthoritySettings, EcsChunkSettings,
     EcsDeferredSettings, EcsEntitySettings, EcsEventsSettings, EcsLogSettings, EcsSettings,
-    LOG_BYTES_LEAST, LOG_BYTES_MOST, REFERENCE_DEPTH, REFERENCE_DEPTH_DEFAULT,
-    REFERENCE_DEPTH_LEAST, REFERENCE_DEPTH_MOST,
+    REFERENCE_DEPTH,
 };
+
+#[cfg(test)]
+pub(crate) use world::REFERENCE_DEPTH_MOST;

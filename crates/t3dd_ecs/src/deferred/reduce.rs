@@ -146,8 +146,13 @@ const TREE_NODES: usize = u32::BITS as usize + 2;
 
 /// Fixed (structure): the neighbours a node of the tree of the sums adds, the pairs aligned on
 /// their rank that fix the order of the additions, so the result is the same to the bit (§9,
-/// constants kept: changing it would change every reduction, as a format would).
+/// constants kept: changing it would change every reduction, as a format would). It can only
+/// be two: the walk takes a pair as a node and the one after it, and an odd count leaves one
+/// alone; a check at compile time holds it.
 const PAIR: usize = 2;
+
+/// Fixed (structure): `PAIR` is two, by the form of the walk of the pairs.
+const _: () = assert!(PAIR == 2);
 
 /// A node of the tree of one group, waiting for a neighbour on its right: the first rank it
 /// covers, and the sum of its present leaves.

@@ -8,9 +8,10 @@
 //! A name of setting is the domain of its set followed by the name of its field: one set per
 //! domain, gathered in `EcsSettings`.
 //!
-//! Three defaults are rules on the machine (DEC-105), written once in `registry::rules` and
-//! run here on the facts and the settings they declare: the target size of a chunk, the bound
-//! of the structure log and the steps it keeps.
+//! Two defaults are rules on the machine (DEC-105), written once in `registry::rules` and run
+//! here by the registry on the facts and the settings they declare: the target size of a chunk
+//! and the bound of the structure log. The rule `auto` of the steps the log keeps is applied
+//! by the rules of the world (`EcsRules::from_settings`), on the backlog of its track.
 
 use t3dd_base::{BuildSetting, build_setting};
 use t3dd_reflect::Reflect;
@@ -66,6 +67,10 @@ const MEMORY_FRACTION: &str = "ecs.log.memory_fraction";
 const DERIVED_FLOOR: &str = "ecs.log.derived_floor_bytes";
 /// The cap of the rule of the bound of the log.
 const DERIVED_CAP: &str = "ecs.log.derived_cap_bytes";
+/// The fewest rows of a chunk.
+const MIN_ROWS: &str = "ecs.chunk.min_rows";
+/// The most rows of a chunk.
+const MAX_ROWS: &str = "ecs.chunk.max_rows";
 
 /// The value of the unsigned setting `name` the view reads.
 fn setting_unsigned(view: &FactView<'_>, name: &str) -> Option<u64> {
@@ -140,7 +145,7 @@ pub const LOG_BYTES_MOST: u64 = 4_294_967_296;
 /// The settings of the domain `ecs.chunk`: the chunks of the columns of the archetypes.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "ecs.chunk_settings", version = 1, default)]
-#[settings(domain = "ecs.chunk", group = none)]
+#[settings(domain = "ecs.chunk", group = none, check = chunk_settings_valid)]
 pub struct EcsChunkSettings {
     /// The target size of a chunk: the greatest power of two at or below `l1_fraction` times
     /// the first-level data cache of the level of the frame workers, between one page and
@@ -197,6 +202,20 @@ pub struct EcsChunkSettings {
               origin = "reasoning: the most common first-level data cache of the cores aimed at, the former fallback of the rule (§9)",
               sources = "project, platform", writer = author)]
     pub unread_l1d_bytes: u32,
+}
+
+/// The fewest rows of a chunk stay at or under the most (REG-6): the rule of the rows would
+/// otherwise keep the fewest without a word.
+fn chunk_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    let fewest = set.read(EcsChunkSettings::MIN_ROWS.field).as_unsigned();
+    let most = set.read(EcsChunkSettings::MAX_ROWS.field).as_unsigned();
+    match (fewest, most) {
+        (Some(fewest), Some(most)) if fewest > most => Err(CombinationError {
+            settings: &[MAX_ROWS, MIN_ROWS],
+            reason: "the fewest rows of a chunk stay at or under the most",
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// The settings of the domain `ecs.entity`: the table of the entities.
@@ -288,7 +307,7 @@ pub struct EcsLogSettings {
 
     /// The least bound the rule of `ecs.log.max_bytes` gives.
     #[reflect(range(LOG_BYTES_LEAST..=LOG_BYTES_MOST), unit = "bytes")]
-    #[setting(default = 1_048_576, machine = none,
+    #[setting(default = LOG_BYTES_LEAST, machine = none,
               origin = "reasoning: a small machine still keeps a few steps of changes",
               sources = "project", writer = author)]
     pub derived_floor_bytes: u64,
@@ -385,8 +404,11 @@ pub struct EcsDeferredSettings {
 
 // ----- the whole -------------------------------------------------------------------------
 
-/// Every setting of the world the merged code reads: one set per domain. The world is made of
-/// them (`EcsRules::from_settings`); a world without a registry takes their `Default`.
+/// The settings of the world: one set per domain. A world is made of them as the registry
+/// resolved them (`EcsRules::from_settings`); a world without a registry is made by
+/// `EcsRules::with_rules`, which runs the rules of the machine on its facts. Nothing in this
+/// crate reads `ecs.authority.check` nor `ecs.archetype.warn_tail_fraction` yet: their readers
+/// come with the lot levee-ecs-b.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct EcsSettings {
     /// `ecs.chunk.*`.
