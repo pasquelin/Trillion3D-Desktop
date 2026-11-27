@@ -141,8 +141,10 @@ pub(crate) struct OutcomeWords {
     detail: u32,
 }
 
-/// The kinds of `OutcomeWords`.
+/// Fixed (structure): the kind of `OutcomeWords` where every node ended, the first of the
+/// three kinds.
 const DONE: u32 = 0;
+/// Fixed (structure): the kind of an outcome ended early by a node.
 const ENDED: u32 = 1;
 /// Fixed (structure): the kind of an outcome that failed.
 const FAILED: u32 = 2;
