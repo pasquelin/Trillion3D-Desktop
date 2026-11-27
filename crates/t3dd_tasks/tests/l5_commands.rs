@@ -24,10 +24,10 @@ use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec,
     ExclusiveOutcome, ExclusiveTask, GraphList, GraphReport, GraphSlot, GraphSpec, LaneList,
     LaneSpec, MOST_BLOCKS, MOST_ROWS, NodeKind, NodeSpec, PlanInput, ProbeValue, RunInput,
-    RunOutcome, RunWait, Scheduler, SchedulerConfig, StatusReport, TaskContext, TaskEvents,
-    TaskFault, TaskKind, TaskPayload, TaskSettingSets, ThreadList, ThrottleEvents, ThrottleReading,
-    TimerList, TimerSpec, TopologyReport, VersionBase, WorkPlan, WorkerList, WorkerRuleEntry,
-    graph_codes, task_codes,
+    RunOutcome, RunWait, Scheduler, StatusReport, TaskContext, TaskEvents, TaskFault, TaskKind,
+    TaskPayload, TaskSettingSets, ThreadList, ThrottleEvents, ThrottleReading, TimerList,
+    TimerSpec, TopologyReport, VersionBase, WorkPlan, WorkerList, WorkerRuleEntry, graph_codes,
+    task_codes,
 };
 use t3dd_topology::{
     AbsentFact, EnergyState, LevelDescription, ProbeBlocked, ThermalLevel, ThreadClass,
@@ -202,14 +202,7 @@ fn absent_facts_are_reported() {
             fact: TopologyFact::LowPowerMode,
             reason: "the system does not say its energy mode",
         });
-        // On two levels the rule gives the service the lowest class of the system (`idle`
-        // under macOS), which a loaded machine keeps off the cores for tens of seconds, and
-        // the stop waits for every worker: the class of a machine at rest, which this test of
-        // the report does not judge.
-        let mut config = SchedulerConfig {
-            service_class: Some(ThreadClass::Standard),
-            ..quiet()
-        };
+        let mut config = quiet();
         // A rule other than the declared one: the report gives the rule in force.
         config.worker_rules.frame_min_share =
             *t3dd_tasks::TaskRuleSettings::FRAME_MIN_SHARE_RANGE.end();

@@ -1036,8 +1036,8 @@ fn settles(scheduler: &Scheduler, count: Counter) -> bool {
 
 /// The machine of a test of the tail rule: two levels, where the rule is on by itself — a
 /// configuration may not force it, `task.tail_fast_only` offers `auto` and `off` only. The
-/// service of the standard class: the stop waits for every worker, which the lowest class
-/// may keep off the cores of a loaded machine.
+/// service of the standard class: these tests watch the slow helper sleep and run, which the
+/// lowest class may keep off the cores of a loaded machine.
 fn tail_machine() -> t3dd_topology::CpuTopology {
     levels(&[("Performance", 2), ("Efficiency", 2)])
 }

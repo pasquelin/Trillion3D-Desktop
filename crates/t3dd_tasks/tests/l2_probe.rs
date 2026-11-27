@@ -34,17 +34,6 @@ fn probes(status: &SchedulerStatus) -> u64 {
     status.counter(Counter::ProbesRun)
 }
 
-/// `config` with the service family of the standard class. On two levels, the rule gives the
-/// service the lowest class of the system (`idle` under macOS), which a loaded machine keeps
-/// off the cores for tens of seconds, and the stop still waits for every worker to leave: a
-/// test on two levels would end only when the machine lets its service run. These tests prove
-/// the probe and the measure, not the class: theirs is the one of a machine at rest, until the
-/// stop no longer waits for the workers of service asleep.
-fn standard_service(mut config: SchedulerConfig) -> SchedulerConfig {
-    config.service_class = Some(t3dd_topology::ThreadClass::Standard);
-    config
-}
-
 /// The settings of a probe that runs at the shortest interval its setting admits.
 fn probing() -> SchedulerConfig {
     let mut config = SchedulerConfig::default();
@@ -195,7 +184,7 @@ fn main_thread_class_reread_at_probe_rhythm() {
 fn level_calibration_after_spin_calibration_never_together() {
     within(|| {
         let scheduler = Scheduler::start(
-            &standard_service(SchedulerConfig::default()),
+            &SchedulerConfig::default(),
             &levels(&[("Performance", 2), ("Efficiency", 2)]),
         )?;
         let calibration = scheduler.status().calibration;
@@ -274,7 +263,7 @@ fn rested(scheduler: &Scheduler) -> bool {
 #[test]
 fn level_remeasure_waits_for_nothing_in_flight() {
     within(|| {
-        let mut config = standard_service(probing());
+        let mut config = probing();
         // The longest window its setting admits, so that the run opened below falls in it, even
         // on a busy machine that stalls the test between the launch and the opening.
         config.throttle.level_calibration = NanoDuration(
@@ -345,7 +334,7 @@ fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
         let mut config = SchedulerConfig {
             frame_workers: Count::Set(2),
             service_workers: Count::Set(2),
-            ..standard_service(SchedulerConfig::default())
+            ..SchedulerConfig::default()
         };
         config.throttle.level_calibration = NanoDuration(100_000_000);
         let kept_off = KeptOff::default();
@@ -397,7 +386,7 @@ fn a_rule_past_the_bounds_of_its_setting_is_brought_to_them() {
             Ok(topology) => topology,
             Err(error) => panic!("{error}"),
         };
-        let mut config = standard_service(quiet_config());
+        let mut config = quiet_config();
         let margin = config.throttle.factor_margin;
         // The widest margin: the factor of the ratio brought back passes its most too.
         config.throttle.factor_margin = *TaskThrottleSettings::FACTOR_MARGIN_RANGE.end();
