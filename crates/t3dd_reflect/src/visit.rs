@@ -44,7 +44,7 @@ pub trait ValueVisitor {
     /// A reference to an entity.
     fn entity(&mut self, value: RawHandle);
     /// A position in the world.
-    fn world_position(&mut self, value: [f64; 3]);
+    fn world_position(&mut self, value: [f64; t3dd_math::AXES]);
     /// The identity of an asset.
     fn asset_ref(&mut self, value: AssetId);
     /// A rational rate.
