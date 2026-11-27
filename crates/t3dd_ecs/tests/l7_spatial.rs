@@ -27,3 +27,6 @@ mod jump;
 
 #[path = "l7_spatial/settings.rs"]
 mod settings;
+
+#[path = "l7_spatial/deferred.rs"]
+mod deferred;

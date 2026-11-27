@@ -31,6 +31,8 @@ mod placement;
 mod propagate;
 mod rows;
 mod table;
+#[cfg(test)]
+mod tests;
 
 pub use calibrate::calibrate_propagation;
 pub use links::{ChildPlace, PARENT_LINK_NAME};

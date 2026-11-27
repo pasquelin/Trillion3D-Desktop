@@ -125,6 +125,14 @@ pub(crate) struct StepWork {
     nodes: Vec<ArchetypeId>,
 }
 
+impl StepWork {
+    /// The room of the set of the dirty nodes, in bits.
+    #[cfg(test)]
+    pub(crate) fn dirty_room(&self) -> usize {
+        self.dirty.capacity()
+    }
+}
+
 /// What a run did, counted once per task.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct Ran {
@@ -962,6 +970,32 @@ impl SystemNeed for Propagation<'_> {
             version: ctx.version(),
             blocks: ctx.blocks(),
         })
+    }
+}
+
+impl PropagationState {
+    /// The state of the keys `keys`.
+    #[cfg(test)]
+    pub(crate) fn for_keys(keys: SpatialKeys) -> Self {
+        Self { keys }
+    }
+}
+
+impl<'a> Propagation<'a> {
+    /// The parameter of the task of the blocks `blocks`, out of a node.
+    #[cfg(test)]
+    pub(crate) fn for_blocks(
+        state: &PropagationState,
+        share: &'a StorageShare,
+        version: WorldVersion,
+        blocks: Range<u32>,
+    ) -> Self {
+        Self {
+            keys: state.keys,
+            share,
+            version,
+            blocks,
+        }
     }
 }
 

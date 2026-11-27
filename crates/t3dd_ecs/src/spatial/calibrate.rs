@@ -38,6 +38,8 @@ pub(crate) struct Calibration {
     /// The nodes and the depth of its tree.
     pub(crate) nodes: u32,
     pub(crate) depth: u16,
+    /// The runs of both forms, timed or not.
+    pub(crate) runs: u32,
     /// What the last timed run of each form did.
     pub(crate) in_series: Ran,
     pub(crate) by_depths: Ran,
@@ -100,6 +102,7 @@ pub(crate) fn calibrate(
         applications: status.applications,
         nodes: status.nodes,
         depth: status.depth,
+        runs: moves,
         in_series,
         by_depths,
     })
@@ -219,4 +222,13 @@ fn time(
         last = ran;
     }
     Ok((best, last))
+}
+
+impl World {
+    /// Gives the world the costs of the propagation calibrated on this machine
+    /// (`calibrate_propagation`): the choice of its form reads them from its next run.
+    pub fn set_propagation_costs(&mut self, costs: PropagationCosts) -> Result<(), EcsError> {
+        self.resource_mut::<HierarchyTable>()?.costs = Some(costs);
+        Ok(())
+    }
 }

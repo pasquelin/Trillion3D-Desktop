@@ -77,6 +77,8 @@ pub(crate) struct Tree {
 pub(crate) struct TableBlock {
     /// The nodes of its segments, back to back; those of retired trees wait to be compacted.
     pub(crate) nodes: Vec<TreeNode>,
+    /// Its room, in nodes, fixed when it is made: its nodes never pass it, so never move.
+    room: usize,
     /// The bit of its first node in the set of the dirty nodes of the propagation: the room
     /// of the blocks before it.
     pub(crate) first_bit: usize,
@@ -87,7 +89,7 @@ pub(crate) struct TableBlock {
 impl TableBlock {
     /// The room of the block, in nodes.
     pub(crate) fn room(&self) -> usize {
-        self.nodes.capacity()
+        self.room
     }
 }
 
@@ -423,17 +425,27 @@ impl HierarchyTable {
         self.built_at = self.built_at.max(version);
     }
 
-    /// The block a segment of `len` nodes goes in: the last one when it has the room, else a
-    /// new one, of the room of a block, or of the segment when it is bigger.
+    /// The block a segment of `len` nodes goes in: the first one with the room past its
+    /// nodes (a block compacted is filled again), else a new one, of the room of a block, or,
+    /// for a segment bigger than a block, of the power of two above it: a tree that grows node
+    /// by node takes a new block only when it doubles, and the blocks it leaves take the trees
+    /// that come after. Out of a step: a walk of the blocks.
     fn block_for(&mut self, len: usize) -> usize {
-        if let Some(last) = self.blocks.last()
-            && last.room().saturating_sub(last.nodes.len()) >= len
+        if let Some(found) = self
+            .blocks
+            .iter()
+            .position(|block| block.room.saturating_sub(block.nodes.len()) >= len)
         {
-            return self.blocks.len().saturating_sub(1);
+            return found;
         }
-        let room = len.max(self.nodes_per_block);
+        let room = if len > self.nodes_per_block {
+            len.checked_next_power_of_two().unwrap_or(len)
+        } else {
+            self.nodes_per_block
+        };
         self.blocks.push(TableBlock {
             nodes: Vec::with_capacity(room),
+            room,
             first_bit: self.bits,
             dead: 0,
         });

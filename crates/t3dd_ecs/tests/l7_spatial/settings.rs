@@ -12,11 +12,16 @@ use t3dd_settings::{
     SettingsBuilder,
 };
 
-use crate::support::{Outcome, place, placement, spawn, world};
+use crate::support::{LEVELS, Outcome, place, placement, recursive, same_bits, spawn, world};
 
 /// Gives `world` the copy of `ecs.spatial.*` where the setting `name` is `value`, written in
 /// the file of the project, and applies its rules.
 fn set(world: &mut World, name: &str, value: f64) -> Outcome {
+    set_value(world, name, SettingValue::Float(value))
+}
+
+/// `set`, for a setting of any value.
+fn set_value(world: &mut World, name: &str, value: SettingValue) -> Outcome {
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
     builder.add_set(ModuleName("ecs"), EcsSpatialSettings::DECL)?;
     let path = "settings/project.toml";
@@ -28,7 +33,7 @@ fn set(world: &mut World, name: &str, value: f64) -> Outcome {
     parsed.push_value(
         builder.decl_index(),
         name,
-        EntryValue::Value(SettingValue::Float(value)),
+        EntryValue::Value(value),
         FilePosition { line: 1, column: 1 },
     );
     builder.add_source_file(parsed);
@@ -48,6 +53,8 @@ fn the_margin_of_the_levels_changes_the_form() -> Outcome {
         world.set_propagation_costs(PropagationCosts {
             dirty_trees_ns: 4.0,
             levels_ns: 1.0,
+            workers: 1,
+            wake_ns: 0.0,
         })?;
         set(&mut world, "ecs.spatial.level_pass_margin", margin)?;
         assert_eq!(world.spatial_rules()?.level_pass_margin, margin);
@@ -98,6 +105,46 @@ fn the_shear_tolerance_changes_what_is_sheared() -> Outcome {
         }
         let rules = world.spatial_rules()?;
         assert_eq!(slanted.is_sheared(rules.shear_tolerance), sheared);
+    }
+    Ok(())
+}
+
+/// A chain of six nodes moved at its root, by depths: two passes when
+/// `ecs.spatial.depth_passes` is 2 (the last doing the depths 1 to 5 in turn), four when it is
+/// 4; the same placements, exact, either way.
+#[test]
+fn the_passes_by_depths_follow_their_setting() -> Outcome {
+    for passes in [2_u32, 4] {
+        let mut world = world()?;
+        world.set_propagation_costs(LEVELS)?;
+        set_value(
+            &mut world,
+            "ecs.spatial.depth_passes",
+            SettingValue::Unsigned(u64::from(passes)),
+        )?;
+        assert_eq!(world.spatial_rules()?.depth_passes, passes);
+        let root = spawn(&mut world, placement([1.0; 3], 0.1, [1.0; 3]), None)?;
+        let mut chain = vec![root];
+        for at in 0..5 {
+            let parent = chain.last().copied();
+            chain.push(spawn(
+                &mut world,
+                placement([f64::from(at); 3], 0.2, [1.0, 2.0, 1.0]),
+                parent,
+            )?);
+        }
+        world.run(&PROPAGATE)?;
+        let before = world.hierarchy_status()?;
+        place(&mut world, root, placement([3.0; 3], 0.3, [1.0; 3]))?;
+        world.run(&PROPAGATE)?;
+        let after = world.hierarchy_status()?;
+        assert_eq!(after.level_runs - before.level_runs, 1);
+        assert_eq!(after.depth_passes - before.depth_passes, u64::from(passes));
+        assert_eq!(after.nodes_computed - before.nodes_computed, 6);
+        for &entity in &chain {
+            let held = crate::support::global(&mut world, entity)?;
+            assert!(same_bits(&held, &recursive(&mut world, entity)?));
+        }
     }
     Ok(())
 }

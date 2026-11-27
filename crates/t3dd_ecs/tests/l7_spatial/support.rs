@@ -33,12 +33,16 @@ pub fn world() -> Result<TestWorld, EcsError> {
 pub const DIRTY_TREES: PropagationCosts = PropagationCosts {
     dirty_trees_ns: 1.0,
     levels_ns: 1.0e12,
+    workers: 1,
+    wake_ns: 0.0,
 };
 
 /// The costs that make the propagation go by levels whatever moves.
 pub const LEVELS: PropagationCosts = PropagationCosts {
     dirty_trees_ns: 1.0e12,
     levels_ns: 1.0,
+    workers: 1,
+    wake_ns: 0.0,
 };
 
 /// A placement of the test: at `position`, turned by `turn` radians around an axis, scaled.
