@@ -646,6 +646,7 @@ pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
         host_sets: launch.sets,
         pending_facts: None,
         flush: false,
+        active_since_poll: false,
     };
     Ok(RunningHost {
         service_loop,

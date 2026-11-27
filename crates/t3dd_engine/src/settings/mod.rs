@@ -147,7 +147,7 @@ pub fn inscribe_every_set(
 
 /// The running values of `set`, as its type; its declared defaults where the registry holds
 /// none, which an inscribed set never is.
-pub fn resolved<T: Reflect + Clone + Default>(
+pub(crate) fn resolved<T: Reflect + Clone + Default>(
     registry: &SettingsRegistry,
     set: &'static SettingSetDecl,
 ) -> T {

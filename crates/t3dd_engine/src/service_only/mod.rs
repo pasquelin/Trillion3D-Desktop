@@ -178,6 +178,8 @@ pub struct ServiceOnlyLoop {
     /// Whether the files of the player that wait are written now, their delay ended: the
     /// stop.
     pub(crate) flush: bool,
+    /// Whether a lot applied a call or changed a set since the last reading of the pressure.
+    pub(crate) active_since_poll: bool,
 }
 
 /// A duration of microseconds as nanoseconds.
@@ -236,12 +238,15 @@ impl ServiceOnlyLoop {
         }
         self.lent.service.free_released();
         let _woken = self.commands.service_storage();
+        let applied = boundary.applied.saturating_add(global.applied);
+        self.active_since_poll |= changed || applied != u32::MIN;
         self.serve_scheduler();
-        self.state.lots.fetch_add(1, Ordering::Relaxed);
-        LotReport {
-            changed,
-            applied: boundary.applied.saturating_add(global.applied),
+        // The journal is a task of the service: its rings drained when they hold records.
+        if t3dd_journal::any_ring_pending() {
+            let _drained = t3dd_journal::drain();
         }
+        self.state.lots.fetch_add(1, Ordering::Relaxed);
+        LotReport { changed, applied }
     }
 
     /// The sets a pass changed, put in force: the foundation, the scheduler, the sets of the
@@ -341,7 +346,10 @@ impl ServiceOnlyLoop {
     /// Reads the pressure and the allowed memory, pushes what changed, and says when to read
     /// again.
     fn poll_pressure(&mut self) {
-        let poll = self.pressure.poll(true);
+        // At rest when no lot since the last reading applied a call or changed a set: the
+        // interval then grows to its ceiling.
+        let poll = self.pressure.poll(!self.active_since_poll);
+        self.active_since_poll = false;
         let now = self.clock.now();
         self.next_pressure = poll.next_poll_ms.map(|ms| {
             Nanos(

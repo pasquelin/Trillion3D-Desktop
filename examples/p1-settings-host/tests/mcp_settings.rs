@@ -1,0 +1,401 @@
+//! The program `p1-settings-host` launched as a client of MCP launches it (docs/design/core.md
+//! amendment 25, lot `core-L7a`): a subprocess whose standard input takes the requests and whose
+//! standard output gives the answers, one message of JSON-RPC per line. Each test runs it on a
+//! project of its own, in the temporary folder of the system, its folders of the user given as
+//! facts so that nothing of the person running the tests is read or written; the program is
+//! always quit at the end of a test, and waited for.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde_json::{Value, json};
+
+/// Numbers the folders of the tests apart.
+static FOLDERS: AtomicU64 = AtomicU64::new(0);
+
+/// The version of the protocol the client asks.
+const PROTOCOL: &str = "2025-06-18";
+
+/// A project of a test, removed at the end.
+struct Project {
+    root: PathBuf,
+}
+
+impl Project {
+    /// A project whose file of settings holds `project_toml`, when given.
+    fn new(project_toml: Option<&str>) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "t3dd-settings-host-{}-{}",
+            std::process::id(),
+            FOLDERS.fetch_add(1, Ordering::Relaxed)
+        ));
+        for folder in ["project/settings", "user", "data", "cache"] {
+            if let Err(error) = std::fs::create_dir_all(root.join(folder)) {
+                panic!("the folder of a test is made: {error}");
+            }
+        }
+        if let Some(text) = project_toml
+            && let Err(error) = std::fs::write(root.join("project/settings/project.toml"), text)
+        {
+            panic!("the file of the project is written: {error}");
+        }
+        Self { root }
+    }
+
+    /// The arguments of a launch on this project, then `more`.
+    fn arguments(&self, more: &[&str]) -> Vec<String> {
+        let fact =
+            |name: &str, folder: &Path| format!("--fact={name}={:?}", folder.display().to_string());
+        let mut arguments = vec![
+            String::from("--project"),
+            self.root.join("project").display().to_string(),
+            fact("os.user_config_dir", &self.root.join("user")),
+            fact("os.user_data_dir", &self.root.join("data")),
+            fact("os.user_cache_dir", &self.root.join("cache")),
+        ];
+        arguments.extend(more.iter().map(|argument| (*argument).to_owned()));
+        arguments
+    }
+
+    /// The program launched on this project with `more`.
+    fn launch(&self, more: &[&str]) -> Host {
+        let spawned = Command::new(env!("CARGO_BIN_EXE_p1-settings-host"))
+            .args(self.arguments(more))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match spawned {
+            Ok(child) => child,
+            Err(error) => panic!("the program starts: {error}"),
+        };
+        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+            panic!("the program has its standard input and output");
+        };
+        Host {
+            child,
+            input: Some(input),
+            output: BufReader::new(output),
+            next_id: 0,
+            lines: Vec::new(),
+        }
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _removed = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// The program running, as its client sees it. Quit and waited for when dropped.
+struct Host {
+    child: Child,
+    input: Option<ChildStdin>,
+    output: BufReader<ChildStdout>,
+    next_id: u64,
+    /// Every line the program wrote on its standard output so far.
+    lines: Vec<String>,
+}
+
+impl Host {
+    /// Writes `message` as one line.
+    fn send(&mut self, message: &Value) {
+        let Some(input) = self.input.as_mut() else {
+            panic!("the input of the program is open");
+        };
+        if let Err(error) = writeln!(input, "{message}").and_then(|()| input.flush()) {
+            panic!("the program reads its input: {error}");
+        }
+    }
+
+    /// The next line of the standard output, as JSON; `None` at its end.
+    fn read(&mut self) -> Option<Value> {
+        let mut line = String::new();
+        match self.output.read_line(&mut line) {
+            Ok(0) => None,
+            Ok(_) => {
+                self.lines.push(line.clone());
+                match serde_json::from_str(&line) {
+                    Ok(value) => Some(value),
+                    Err(error) => panic!("a line of the output is JSON: {error}: {line}"),
+                }
+            }
+            Err(error) => panic!("the output of the program is read: {error}"),
+        }
+    }
+
+    /// Sends the request `method` and returns its answer.
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        while let Some(message) = self.read() {
+            if message["id"] == json!(id) {
+                return message;
+            }
+        }
+        panic!("{method}: the output ended before its answer");
+    }
+
+    /// Opens the session of MCP.
+    fn initialize(&mut self) -> Value {
+        let answer = self.request(
+            "initialize",
+            json!({
+                "protocolVersion": PROTOCOL,
+                "capabilities": {},
+                "clientInfo": {"name": "mcp_settings", "version": "0"},
+            }),
+        );
+        self.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        answer
+    }
+
+    /// Calls the tool `name` with `arguments`: the envelope it answers.
+    fn call(&mut self, name: &str, arguments: Value) -> Value {
+        let answer = self.request("tools/call", json!({"name": name, "arguments": arguments}));
+        answer["result"]["structuredContent"].clone()
+    }
+
+    /// Closes the input and waits for the program: its status, its standard error, and every
+    /// line of its standard output.
+    fn finish(mut self) -> (ExitStatus, String, Vec<String>) {
+        drop(self.input.take());
+        while self.read().is_some() {}
+        let status = match self.child.wait() {
+            Ok(status) => status,
+            Err(error) => panic!("the program is waited for: {error}"),
+        };
+        let mut errors = String::new();
+        if let Some(mut stderr) = self.child.stderr.take() {
+            let _read = stderr.read_to_string(&mut errors);
+        }
+        (status, errors, std::mem::take(&mut self.lines))
+    }
+}
+
+impl Drop for Host {
+    fn drop(&mut self) {
+        drop(self.input.take());
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _killed = self.child.kill();
+        }
+        let _waited = self.child.wait();
+    }
+}
+
+/// A value the server wrote as a text of no trust (`«untrusted:…»`), as its text.
+fn untrusted(value: &Value) -> String {
+    let text = value.as_str().unwrap_or_default();
+    text.strip_prefix("«untrusted:")
+        .and_then(|rest| rest.strip_suffix('»'))
+        .unwrap_or(text)
+        .to_owned()
+}
+
+/// The names of the tools the server lists, every page.
+fn tools(host: &mut Host) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut cursor = Value::Null;
+    loop {
+        let params = if cursor.is_null() {
+            json!({})
+        } else {
+            json!({"cursor": cursor})
+        };
+        let answer = host.request("tools/list", params);
+        let listed = answer["result"]["tools"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        names.extend(
+            listed
+                .iter()
+                .filter_map(|tool| tool["name"].as_str().map(str::to_owned)),
+        );
+        cursor = answer["result"]["nextCursor"].clone();
+        if cursor.is_null() {
+            return names;
+        }
+    }
+}
+
+/// The value and the position of `name`, as `setting.get` answers them.
+fn get(host: &mut Host, name: &str) -> (String, String) {
+    let envelope = host.call("setting.get", json!({"names": [name]}));
+    let state = &envelope["result"]["states"][0];
+    (untrusted(&state["value"]), untrusted(&state["position"]))
+}
+
+#[test]
+fn mcp_lists_describes_and_reads_every_setting() {
+    let project = Project::new(None);
+    let mut host = project.launch(&[]);
+    let opened = host.initialize();
+    assert!(opened["result"]["protocolVersion"].is_string(), "{opened}");
+    // The tools of the core of the surface, the commands of the settings reached through them.
+    let tools = tools(&mut host);
+    for tool in ["command.call", "command.describe", "command.search"] {
+        assert!(tools.iter().any(|name| name == tool), "{tool} in {tools:?}");
+    }
+    for command in [
+        "setting.list",
+        "setting.describe",
+        "setting.get",
+        "engine.host.status",
+    ] {
+        let described = host.call("command.describe", json!({"name": command}));
+        assert_eq!(described["status"], json!("done"), "{command}: {described}");
+    }
+    let listed = host.call("setting.list", json!({"limit": 10_000}));
+    let names: Vec<String> = listed["result"]["rows"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|row| untrusted(&row["name"]))
+        .collect();
+    for name in [
+        "name.max_bytes",
+        "memory.arena.retention",
+        "engine.service_only.lot_budget_us",
+        "task.frame_workers",
+        "frame.sim.catchup_span_ms",
+        "mcp.concurrent_calls",
+    ] {
+        assert!(
+            names.iter().any(|listed| listed == name),
+            "{name} is listed"
+        );
+    }
+    let read = host.call("setting.get", json!({"names": names, "limit": 10_000}));
+    let states = read["result"]["states"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        states.len(),
+        names.len(),
+        "every setting listed is read: {read}"
+    );
+    let described = host.call(
+        "setting.describe",
+        json!({"name": "engine.service_only.lot_budget_us"}),
+    );
+    assert_eq!(described["status"], json!("done"), "{described}");
+    assert_eq!(untrusted(&described["result"]["default"]), "\"auto\"");
+}
+
+#[test]
+fn mcp_write_refused_without_a_grant() {
+    let project = Project::new(None);
+    let mut host = project.launch(&[]);
+    host.initialize();
+    let refused = host.call(
+        "setting.set",
+        json!({"name": "name.max_bytes", "value": "200"}),
+    );
+    assert_eq!(
+        refused["error"]["code"],
+        json!("command.needs_confirmation"),
+        "{refused}"
+    );
+    assert_eq!(get(&mut host, "name.max_bytes").0, "255");
+}
+
+#[test]
+fn mcp_written_setting_reads_back_with_its_source() {
+    let project = Project::new(None);
+    let mut host = project.launch(&["--grant", "control"]);
+    host.initialize();
+    let written = host.call(
+        "setting.set",
+        json!({"name": "name.max_bytes", "value": "200"}),
+    );
+    assert_eq!(written["status"], json!("done"), "{written}");
+    let (value, position) = get(&mut host, "name.max_bytes");
+    assert_eq!(value, "200");
+    assert_eq!(position, "session");
+    let status = host.call("engine.host.status", json!({}));
+    assert_eq!(status["status"], json!("done"), "{status}");
+    assert!(status["result"]["changed_lots"] != json!("0"), "{status}");
+}
+
+#[test]
+fn project_file_checked_at_start() {
+    let refused = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"name.max_bytes\" = 99999\n",
+    ));
+    let host = refused.launch(&["--set", "setting.strict_files=true"]);
+    let (status, errors, _) = host.finish();
+    assert!(!status.success(), "a file refused stops the start");
+    assert!(errors.contains("engine.file_refused"), "{errors}");
+    assert!(errors.contains("settings/project.toml"), "{errors}");
+    let read = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"name.max_bytes\" = 100\n",
+    ));
+    let mut host = read.launch(&[]);
+    host.initialize();
+    let (value, position) = get(&mut host, "name.max_bytes");
+    assert_eq!(value, "100");
+    assert_eq!(position, "project");
+}
+
+#[test]
+fn stdout_holds_only_mcp_messages() {
+    // A value out of its bounds, kept out without strict files: the start warns, on the
+    // standard error.
+    let project = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"name.max_bytes\" = 99999\n",
+    ));
+    let mut host = project.launch(&["--grant", "control"]);
+    host.initialize();
+    host.send(&json!("not a request"));
+    let refused = host.read();
+    assert!(
+        refused.is_some_and(|message| message["error"].is_object()),
+        "a message that is no request gets its error"
+    );
+    let _written = host.call(
+        "setting.set",
+        json!({"name": "journal.file", "value": "\"\""}),
+    );
+    let _status = host.call("engine.host.status", json!({}));
+    let (status, errors, lines) = host.finish();
+    assert!(status.success(), "{errors}");
+    assert!(
+        errors.contains("settings/project.toml"),
+        "the warning goes to the standard error: {errors}"
+    );
+    assert!(!lines.is_empty());
+    for line in &lines {
+        let message: Value = match serde_json::from_str(line) {
+            Ok(message) => message,
+            Err(error) => panic!("{error}: {line}"),
+        };
+        assert_eq!(message["jsonrpc"], json!("2.0"), "{line}");
+    }
+}
+
+#[test]
+fn host_stops_when_input_ends() {
+    let project = Project::new(None);
+    let mut host = project.launch(&[]);
+    host.initialize();
+    // A call on its way when the input ends: it is answered, then the program returns.
+    host.send(&json!({
+        "jsonrpc": "2.0",
+        "id": "last",
+        "method": "tools/call",
+        "params": {"name": "setting.get", "arguments": {"names": ["name.max_bytes"]}},
+    }));
+    let (status, errors, lines) = host.finish();
+    assert!(status.success(), "{errors}");
+    let answered = lines.iter().any(|line| {
+        serde_json::from_str::<Value>(line).is_ok_and(|message| message["id"] == json!("last"))
+    });
+    assert!(answered, "the call on its way is answered: {lines:?}");
+}

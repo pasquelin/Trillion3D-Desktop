@@ -14,10 +14,22 @@ use t3dd_command::{CallRequest, CallSource, CallTicket, Envelope, Grants, Status
 use t3dd_engine::settings::boundary::BOUNDARY_READER;
 use t3dd_engine::settings::command::{CommandPlaySettings, CommandSettings};
 use t3dd_engine::settings::foundation::{JournalSettings, LOT_BUDGET_US_UNTIL_RATE};
-use t3dd_engine::settings::{FRAME_SETS, command_core_sets, engine_core_sets, resolved};
+use t3dd_engine::settings::{FRAME_SETS, command_core_sets, engine_core_sets};
 use t3dd_engine::{BootStep, HostLaunch, RunningHost, ServiceOnlyLoop, start};
-use t3dd_reflect::Reflect;
+use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
+
+/// The values of `set` the registry of `host` resolved.
+fn current<T: Reflect + Clone>(host: &RunningHost, set: &'static SettingSetDecl) -> T {
+    match host
+        .settings()
+        .current(set, None)
+        .and_then(|values| value_as::<T>(values))
+    {
+        Some(values) => values.clone(),
+        None => panic!("{} is inscribed", set.type_name),
+    }
+}
 
 /// The hosts share the globals of the foundation: one test at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -366,22 +378,20 @@ fn reload_host_setting_waits_for_the_next_launch() {
     let _alone = alone();
     let project = Project::new(None);
     let mut host = project.launch(&[], &[]);
-    let before =
-        resolved::<JournalSettings>(host.settings(), JournalSettings::DECL).history_records;
+    let before = current::<JournalSettings>(&host, JournalSettings::DECL).history_records;
     let written = set(&mut host, "journal.history_records", "2048");
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
     let pending = call(&mut host, &mut person(), "setting.pending.list", "{}");
     let listed = json(&host, &pending).to_string();
     assert!(listed.contains("journal.history_records"), "{listed}");
-    let running =
-        resolved::<JournalSettings>(host.settings(), JournalSettings::DECL).history_records;
+    let running = current::<JournalSettings>(&host, JournalSettings::DECL).history_records;
     assert_eq!(
         running, before,
         "the running value waits for the next launch"
     );
     // The next launch takes it.
     let next = project.launch(&["--set", "journal.history_records=2048"], &[]);
-    let taken = resolved::<JournalSettings>(next.settings(), JournalSettings::DECL).history_records;
+    let taken = current::<JournalSettings>(&next, JournalSettings::DECL).history_records;
     assert_eq!(taken, 2048);
 }
 
@@ -625,5 +635,70 @@ fn pending_user_files_written_at_stop() {
         text.contains("setting.list_page_size"),
         "{}: {text}",
         file.display()
+    );
+}
+
+/// The budget of the rings the registry computes, 8 GiB of memory allowed given, with `values`
+/// in the file of the project.
+fn rings_budget(values: &str) -> u64 {
+    let project = Project::new(Some(&format!(
+        "format = \"t3dd.settings.v1\"\n[values]\n{values}\n"
+    )));
+    let host = project.launch(&["--fact", "memory.allowed_bytes=8589934592"], &[]);
+    current::<JournalSettings>(&host, JournalSettings::DECL).rings_max_bytes
+}
+
+#[test]
+fn journal_ring_rule_follows_each_of_its_settings() {
+    let _alone = alone();
+    let mib = t3dd_base::MIB;
+    // A thousand and twenty-fourth of 8 GiB, between the floor and the cap of the defaults.
+    assert_eq!(rings_budget(""), 8 * mib);
+    assert_eq!(
+        rings_budget("\"journal.rings_memory_fraction\" = 0.001953125"),
+        16 * mib
+    );
+    assert_eq!(
+        rings_budget("\"journal.rings_derived_floor_bytes\" = 33554432"),
+        32 * mib
+    );
+    assert_eq!(
+        rings_budget("\"journal.rings_derived_cap_bytes\" = 4194304"),
+        4 * mib
+    );
+}
+
+#[test]
+fn journal_ring_rule_reads_its_declared_settings() {
+    let Some(t3dd_settings::DefaultRule::Derived { reads, .. }) = JournalSettings::RINGS_MAX_BYTES
+        .decl()
+        .map(|setting| setting.default)
+    else {
+        panic!("the budget of the rings is derived");
+    };
+    let read = [
+        JournalSettings::RINGS_MEMORY_FRACTION,
+        JournalSettings::RINGS_DERIVED_FLOOR_BYTES,
+        JournalSettings::RINGS_DERIVED_CAP_BYTES,
+    ];
+    let mut expected = vec!["memory.allowed_bytes"];
+    expected.extend(
+        read.iter()
+            .filter_map(|setting| setting.decl())
+            .map(|setting| setting.name),
+    );
+    assert_eq!(reads, expected.as_slice());
+    let defaults = JournalSettings::default();
+    assert_eq!(
+        defaults.rings_memory_fraction,
+        t3dd_journal::rules::DEFAULT_RINGS_MEMORY_FRACTION
+    );
+    assert_eq!(
+        defaults.rings_derived_floor_bytes,
+        t3dd_journal::rules::DEFAULT_RINGS_DERIVED_FLOOR_BYTES
+    );
+    assert_eq!(
+        defaults.rings_derived_cap_bytes,
+        t3dd_journal::rules::DEFAULT_RINGS_DERIVED_CAP_BYTES
     );
 }
