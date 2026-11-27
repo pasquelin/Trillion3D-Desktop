@@ -696,7 +696,104 @@ impl World {
 
 #[cfg(test)]
 mod tests {
-    use super::{CANONICAL_NAN_BITS, Tag};
+    use super::{CANONICAL_NAN_BITS, FingerprintForm, Tag};
+    use crate::{
+        BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet,
+        EcsError, EcsFacts, EcsRules, Role, StableIdentity, TypeRegistry, World,
+    };
+    use t3dd_base::StableId;
+    use t3dd_collections::ContentHash;
+
+    /// A place, written by an author.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "pin.place")]
+    struct Place {
+        x: f32,
+        y: f32,
+    }
+
+    /// A count, made by the simulation.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "pin.count")]
+    struct Count {
+        value: u32,
+    }
+
+    impl Component for Place {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Place>().with_role(Role::Authored);
+    }
+
+    impl Component for Count {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Count>();
+    }
+
+    static PIN_TYPES: ComponentSet = ComponentSet {
+        module: "pin",
+        components: &[Place::DECL, Count::DECL],
+    };
+
+    /// A place and an identity, moved.
+    struct Placed(Option<Place>, Option<StableIdentity>);
+
+    impl ComponentBundle for Placed {
+        fn visit(&mut self, visitor: &mut dyn BundleVisitor) {
+            visitor.component(Place::DECL, BundleValue::Moved(&mut self.0));
+            visitor.component(StableIdentity::DECL, BundleValue::Moved(&mut self.1));
+        }
+    }
+
+    /// A small world written in the test: three placed entities with an identity, a count on
+    /// the second, the first destroyed.
+    fn small_world() -> Result<World, EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&PIN_TYPES);
+        let types = registry.freeze()?;
+        let facts = EcsFacts {
+            l1d_bytes: Some(64 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        };
+        let mut world = World::new(&types, &EcsRules::with_rules(facts))?;
+        let placed = |rank: u16| {
+            let value = f32::from(rank);
+            Placed(
+                Some(Place {
+                    x: value,
+                    y: -value,
+                }),
+                Some(StableIdentity(StableId::from_parts(7, u64::from(rank)))),
+            )
+        };
+        let first = world.create_now(&mut placed(0))?;
+        let second = world.create_now(&mut placed(1))?;
+        world.create_now(&mut placed(2))?;
+        world.insert_now(second, Count { value: 41 })?;
+        world.destroy_now(first)?;
+        Ok(world)
+    }
+
+    /// The fingerprints of a small world are those written here: a format machines compare
+    /// with each other, whose order of writing, byte order or hash cannot change in silence.
+    #[test]
+    fn the_fingerprints_of_a_small_world_are_pinned() -> Result<(), Box<dyn std::error::Error>> {
+        let world = small_world()?;
+        let layout = world.fingerprint(FingerprintForm::Layout)?;
+        let content = world.fingerprint(FingerprintForm::Content)?;
+        assert_eq!(
+            layout,
+            ContentHash::parse("697434d6b8f6ef1ddab7ec4c0cd9177fa9a3c8a656666d16df16994436762fa2")?
+        );
+        assert_eq!(
+            content,
+            ContentHash::parse("af3d17471722552fcb2df6a64c525b2c729c066ee2ef5943f1d331fef6dfe7ec")?
+        );
+        Ok(())
+    }
 
     /// The numbers of the tags and the pattern of a NaN are part of every fingerprint: a
     /// change of one is a change of the format, seen here first.

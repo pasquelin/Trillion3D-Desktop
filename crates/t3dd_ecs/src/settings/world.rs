@@ -787,6 +787,51 @@ mod tests {
         assert_eq!((target.len(), log.len()), (4, 4));
     }
 
+    /// The fewest rows of a chunk above the most is refused, naming both keys; equal, admitted
+    /// (amendment 25 point 29 (b)).
+    #[test]
+    fn the_fewest_rows_stay_at_or_under_the_most() -> Outcome {
+        let mut chunk = EcsChunkSettings::default();
+        assert!(chunk_settings_valid(&chunk).is_ok());
+        chunk.min_rows = 1024;
+        chunk.max_rows = 1024;
+        assert!(chunk_settings_valid(&chunk).is_ok());
+        chunk.min_rows = 4096;
+        assert_eq!(
+            chunk_settings_valid(&chunk).map_err(|error| error.settings),
+            Err(&[MAX_ROWS, MIN_ROWS][..])
+        );
+        let name = |setting: SettingRef| setting.decl().map(|decl| decl.name);
+        assert_eq!(name(EcsChunkSettings::MAX_ROWS), Some(MAX_ROWS));
+        assert_eq!(name(EcsChunkSettings::MIN_ROWS), Some(MIN_ROWS));
+        // The registry takes back a line that breaks it: the two values never hold together.
+        let registry = registry_with(
+            FactSet::new(),
+            &[
+                (MAX_ROWS, SettingValue::Unsigned(1024)),
+                (MIN_ROWS, SettingValue::Unsigned(4096)),
+            ],
+        )?;
+        let rows = |name| value(&registry, name).and_then(|value| value.as_unsigned());
+        let (most, fewest) = (rows(MAX_ROWS), rows(MIN_ROWS));
+        assert_ne!((most, fewest), (Some(1024), Some(4096)));
+        assert!(
+            fewest <= most,
+            "{fewest:?} rows at the fewest, {most:?} at the most"
+        );
+        // Equal, both are kept.
+        let registry = registry_with(
+            FactSet::new(),
+            &[
+                (MAX_ROWS, SettingValue::Unsigned(1024)),
+                (MIN_ROWS, SettingValue::Unsigned(1024)),
+            ],
+        )?;
+        let rows = |name| value(&registry, name).and_then(|value| value.as_unsigned());
+        assert_eq!((rows(MAX_ROWS), rows(MIN_ROWS)), (Some(1024), Some(1024)));
+        Ok(())
+    }
+
     #[test]
     fn the_cap_of_the_log_stays_above_its_floor() {
         let mut log = EcsLogSettings::default();

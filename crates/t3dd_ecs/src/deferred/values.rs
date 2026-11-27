@@ -255,6 +255,9 @@ struct ReferenceWalk {
     /// The descriptions met, each meeting counted, answered or not: the cost a test reads.
     #[cfg(test)]
     met: u64,
+    /// The descriptions walked past the table, the walks a test reads.
+    #[cfg(test)]
+    walked: u64,
 }
 
 /// What the walk of one description gives.
@@ -289,6 +292,8 @@ impl ReferenceWalk {
             open: Vec::new(),
             #[cfg(test)]
             met: 0,
+            #[cfg(test)]
+            walked: 0,
         }
     }
 
@@ -324,6 +329,10 @@ impl ReferenceWalk {
                 earliest: usize::MAX,
                 from_depth: true,
             };
+        }
+        #[cfg(test)]
+        {
+            self.walked = self.walked.saturating_add(1);
         }
         let rank = self.open.len();
         self.open.push(address);
@@ -385,6 +394,7 @@ pub(crate) fn replace_references(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Component, ComponentDecl, ComponentSet, TypeRegistry};
 
     /// Whether a value of `desc` may hold a reference, by a walk of its own.
     fn holds_references(desc: &'static TypeDesc) -> bool {
@@ -521,6 +531,37 @@ mod tests {
         assert!(walk.open.is_empty());
     }
 
+    /// A number deep in a holder.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.deep_number")]
+    struct DeepNumber {
+        value: u32,
+    }
+
+    /// The holder of the number.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.number_holder")]
+    struct NumberHolder {
+        number: DeepNumber,
+    }
+
+    /// A « may hold one » that comes only from the depth reached is not kept: the same
+    /// description, met again higher up by the same walk, is walked to its end and answers
+    /// « no ».
+    #[test]
+    fn a_yes_from_the_depth_alone_is_not_kept() -> Result<(), &'static str> {
+        let holder = <NumberHolder as Reflected>::TYPE_DESC;
+        // The description the holder names, the one the walk met (a constant has no single
+        // address, so not `<DeepNumber as Reflected>::TYPE_DESC`).
+        let number = (holder.fields.first().ok_or("the field of the holder")?.kind)();
+        // The holder at 0, its number at 1, the `u32` at 2: the depth, so « may hold one ».
+        let mut walk = ReferenceWalk::down_to(2);
+        assert!(walk.holds_at(holder, 0));
+        assert!(!walk.holds_at(number, 0));
+        assert!(walk.open.is_empty());
+        Ok(())
+    }
+
     /// A chain of distinct structures, each but the last holding the next twice, the last
     /// holding a number: no reference anywhere.
     macro_rules! chain {
@@ -559,6 +600,108 @@ mod tests {
         let types = walk.seen.len();
         assert!(types <= 33, "{types} types met");
         assert!(walk.met <= 2 * 31, "{} meetings", walk.met);
+        Ok(())
+    }
+
+    /// A part several components share, without a reference.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "share.common")]
+    struct Common {
+        first: u32,
+        second: u32,
+    }
+
+    /// A component holding the common part.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "share.first")]
+    struct First {
+        common: Common,
+    }
+
+    /// Another, holding it too.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "share.second")]
+    struct Second {
+        common: Common,
+    }
+
+    /// A third, holding it and a reference.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "share.third")]
+    struct Third {
+        common: Common,
+        target: EntityHandle,
+    }
+
+    impl Component for First {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<First>();
+    }
+
+    impl Component for Second {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Second>();
+    }
+
+    impl Component for Third {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Third>();
+    }
+
+    static SHARE_TYPES: ComponentSet = ComponentSet {
+        module: "share",
+        components: &[First::DECL, Second::DECL, Third::DECL],
+    };
+
+    /// One walk serves every type (amendment 25 point 29 (a)): the part the three components
+    /// share is walked once, where a walk per type walked it three times; every type answers
+    /// as a walk of its own does.
+    #[test]
+    fn one_walk_serves_every_type() {
+        let components = [
+            <First as Reflected>::TYPE_DESC,
+            <Second as Reflected>::TYPE_DESC,
+            <Third as Reflected>::TYPE_DESC,
+        ];
+        let mut shared = ReferenceWalk::down_to(REFERENCE_DEPTH);
+        let mut alone_walked = 0;
+        for desc in components {
+            let mut alone = ReferenceWalk::down_to(REFERENCE_DEPTH);
+            assert_eq!(shared.holds_at(desc, 0), alone.holds_at(desc, 0));
+            alone_walked += alone.walked;
+        }
+        // Alone: each component, its common part and the number of that part, 3 × 3. Shared:
+        // the three components, the common part and its number once.
+        assert_eq!((alone_walked, shared.walked), (9, 5));
+        // Walked again, the types are answered from the table, without an allocation.
+        let mut again = [false; 3];
+        let allocations = allocation_counter::measure(|| {
+            for (answer, desc) in again.iter_mut().zip(components) {
+                *answer = shared.holds_at(desc, 0);
+            }
+        })
+        .count_total;
+        assert_eq!(allocations, 0);
+        assert_eq!(again, [false, false, true]);
+    }
+
+    /// The answers by key that the creation of a world takes are those of a walk per type.
+    #[test]
+    fn the_answers_by_key_are_those_of_a_walk_per_type() -> Result<(), EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&SHARE_TYPES);
+        let types = registry.freeze()?;
+        let by_key = references_by_key(&types);
+        let alone: Vec<bool> = types
+            .keys()
+            .map(|key| {
+                types
+                    .decl(key)
+                    .is_ok_and(|decl| holds_references(decl.desc))
+            })
+            .collect();
+        assert_eq!(&*by_key, &alone[..]);
+        let third = types.key_of::<Third>().ok_or(EcsError::UnknownType)?;
+        let first = types.key_of::<First>().ok_or(EcsError::UnknownType)?;
+        assert_eq!(by_key.get(third.index()), Some(&true));
+        assert_eq!(by_key.get(first.index()), Some(&false));
         Ok(())
     }
 }

@@ -560,6 +560,8 @@ impl RulesApplied {
 mod tests {
     use t3dd_base::{GIB, MIB};
 
+    use t3dd_settings::{SettingRef, TakesEffect};
+
     use super::*;
     use crate::settings::EcsDeferredSettings;
 
@@ -903,6 +905,146 @@ mod tests {
             EcsRules::from_settings(&settings, facts).log_retained_ticks,
             80
         );
+    }
+
+    /// The bound of the log, rewritten as « the cap, then the floor » with a named conversion,
+    /// gives what its first form gave in every case, a floor above the cap included.
+    #[test]
+    fn the_rule_of_the_log_gives_what_its_first_form_gave() {
+        let first_form = |allowed: u64, fraction: f64, floor: u64, cap: u64| {
+            let share = (allowed as f64 * fraction) as u64;
+            share.max(floor).min(cap.max(floor))
+        };
+        let bytes = [
+            0,
+            1,
+            2,
+            1_023,
+            1_024,
+            MIB - 1,
+            MIB,
+            MIB + 1,
+            16 * GIB,
+            (1 << 53) - 1,
+            1 << 53,
+            (1 << 53) + 1,
+            (1 << 63) + 12_345,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        let fractions = [
+            0.0,
+            EcsLogSettings::MEMORY_FRACTION_DEFAULT,
+            0.3,
+            1.0,
+            2.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+        ];
+        for allowed in bytes {
+            for fraction in fractions {
+                for floor in bytes {
+                    for cap in bytes {
+                        assert_eq!(
+                            log_max_bytes_rule(allowed, fraction, floor, cap),
+                            first_form(allowed, fraction, floor, cap),
+                            "{allowed} × {fraction}, floor {floor}, cap {cap}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The field after `field` in `EcsRules`: a `match` without a default arm, so that a field
+    /// added stops the compilation here until its place is said.
+    const fn next_field(field: RuleField) -> Option<RuleField> {
+        use RuleField as F;
+        match field {
+            F::ChunkTargetBytes => Some(F::ChunkL1Fraction),
+            F::ChunkL1Fraction => Some(F::ChunkMinRows),
+            F::ChunkMinRows => Some(F::ChunkMaxRows),
+            F::ChunkMaxRows => Some(F::ChunkSparePerColumn),
+            F::ChunkSparePerColumn => Some(F::ChunkUnreadL1dBytes),
+            F::ChunkUnreadL1dBytes => Some(F::EntityMax),
+            F::EntityMax => Some(F::EntityBlockEntries),
+            F::EntityBlockEntries => Some(F::ApplyBatchBudgetFraction),
+            F::ApplyBatchBudgetFraction => Some(F::WorldBatchRowsPerStep),
+            F::WorldBatchRowsPerStep => Some(F::WorldBatchBytesPerStep),
+            F::WorldBatchBytesPerStep => Some(F::LogMaxBytes),
+            F::LogMaxBytes => Some(F::LogRetainedTicks),
+            F::LogRetainedTicks => Some(F::LogRetainedTicksWritten),
+            F::LogRetainedTicksWritten => Some(F::LogRetainedBacklogFactor),
+            F::LogRetainedBacklogFactor => Some(F::ArchetypeWarnTailFraction),
+            F::ArchetypeWarnTailFraction => Some(F::EventsRetentionSteps),
+            F::EventsRetentionSteps => Some(F::Facts),
+            F::Facts => None,
+        }
+    }
+
+    /// The setting a field is drawn from; `None` for the facts. A `match` without a default
+    /// arm, as `next_field`.
+    const fn setting_of(field: RuleField) -> Option<SettingRef> {
+        use RuleField as F;
+        Some(match field {
+            F::ChunkTargetBytes => EcsChunkSettings::TARGET_BYTES,
+            F::ChunkL1Fraction => EcsChunkSettings::L1_FRACTION,
+            F::ChunkMinRows => EcsChunkSettings::MIN_ROWS,
+            F::ChunkMaxRows => EcsChunkSettings::MAX_ROWS,
+            F::ChunkSparePerColumn => EcsChunkSettings::SPARE_PER_COLUMN,
+            F::ChunkUnreadL1dBytes => EcsChunkSettings::UNREAD_L1D_BYTES,
+            F::EntityMax => EcsEntitySettings::MAX,
+            F::EntityBlockEntries => EcsEntitySettings::BLOCK_ENTRIES,
+            F::ApplyBatchBudgetFraction => EcsApplySettings::BATCH_BUDGET_FRACTION,
+            F::WorldBatchRowsPerStep => EcsApplySettings::WORLD_BATCH_ROWS_PER_STEP,
+            F::WorldBatchBytesPerStep => EcsApplySettings::WORLD_BATCH_BYTES_PER_STEP,
+            F::LogMaxBytes => EcsLogSettings::MAX_BYTES,
+            F::LogRetainedTicks | F::LogRetainedTicksWritten => EcsLogSettings::RETAINED_TICKS,
+            F::LogRetainedBacklogFactor => EcsLogSettings::RETAINED_BACKLOG_FACTOR,
+            F::ArchetypeWarnTailFraction => EcsArchetypeSettings::WARN_TAIL_FRACTION,
+            F::EventsRetentionSteps => EcsEventsSettings::RETENTION_STEPS,
+            F::Facts => return None,
+        })
+    }
+
+    /// `RuleField::ALL` holds every field once, in the order of `EcsRules`, and each has its
+    /// bit in the mask of a `RuleFields`.
+    #[test]
+    fn every_field_of_the_rules_is_listed_in_order() {
+        let mut chain = vec![RuleField::ChunkTargetBytes];
+        while let Some(next) = chain.last().copied().and_then(next_field) {
+            chain.push(next);
+        }
+        assert_eq!(RuleField::ALL, &chain[..]);
+        for (rank, field) in RuleField::ALL.iter().enumerate() {
+            assert_eq!(*field as usize, rank, "{field:?}");
+        }
+        assert!(u32::try_from(RuleField::ALL.len()).is_ok_and(|count| count <= u32::BITS));
+        let mut mask = 0_u32;
+        for field in RuleField::ALL {
+            assert_eq!(mask & field.bit(), 0, "{field:?}");
+            mask |= field.bit();
+        }
+        assert_eq!(mask.count_ones() as usize, RuleField::ALL.len());
+    }
+
+    /// The fields taken « at the reload » are those whose setting is declared `reload`.
+    #[test]
+    fn the_fields_taken_at_the_reload_are_those_declared_so() -> Result<(), &'static str> {
+        for field in RuleField::ALL {
+            let Some(setting) = setting_of(*field) else {
+                continue;
+            };
+            let decl = setting.decl().ok_or("a setting of the rules is declared")?;
+            assert_eq!(
+                matches!(decl.takes_effect, TakesEffect::Reload { .. }),
+                field.moment() == Moment::AtReload,
+                "{field:?}, {}",
+                decl.name
+            );
+        }
+        Ok(())
     }
 
     /// Each change lands at the moment the design promises (amendment 25 point 2).
