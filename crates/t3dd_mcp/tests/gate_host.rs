@@ -405,21 +405,23 @@ fn gate_host_answers_each_call_with_its_own_envelope() -> Outcome {
 }
 
 #[test]
-fn a_call_waiting_for_a_place_takes_one_given_back() -> Outcome {
+fn calls_waiting_for_a_place_each_take_one_given_back() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let gate = gate(&registry)?;
     let places = McpSettings::default().call_threads();
-    // One call more than places, each queued for the boundary: one waits for a place.
-    let callers: Vec<_> = (0..=u32::try_from(places)?)
+    // Twice as many calls as places, each queued for the boundary: as many wait for a place
+    // as there are places.
+    let calls = u32::try_from(2 * places)?;
+    let callers: Vec<_> = (0..calls)
         .map(|value| (value, set_on_a_thread(&gate, value)))
         .collect();
-    until("one call asleep waiting for a place", || {
-        gate.calls_waiting_for_a_place() == 1
+    until("as many calls asleep waiting for a place as places", || {
+        gate.calls_waiting_for_a_place() == places
     })?;
-    // The calls in their places answered at the boundary: their places given back, the call
-    // that waited takes one, and is answered at a boundary after (one boundary applies every
-    // call queued: counted all together).
-    boundary.apply(&registry, u32::try_from(places + 1)?)?;
+    // The calls in their places answered at the boundary: their places given back one after
+    // the other, each wakes one call that waits, which takes it and is answered at a boundary
+    // after (one boundary applies every call queued: counted all together).
+    boundary.apply(&registry, calls)?;
     for (value, caller) in callers {
         let answer = json_of(&joined(caller, "the answer of a call")?)?;
         assert_eq!(answer["result"]["value"], value, "{answer}");
