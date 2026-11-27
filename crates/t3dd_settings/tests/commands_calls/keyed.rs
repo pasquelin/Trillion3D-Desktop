@@ -391,10 +391,11 @@ fn keyed_default_constant_is_named() -> Outcome {
         !named.iter().any(|line| line.starts_with(SLOW)),
         "{named:?}"
     );
-    // The line of a declaration reads its own default, even when its first key has one of its
+    // The line of a declaration reads its own default, even when every key has one of its
     // own: a default of the declaration out of its bounds is still said.
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.declare_keys(LANE_KINDS, &lane_keys());
+    let own = swift(SettingValue::Unsigned(u64::from(FAST_LANE_WEIGHT)));
+    builder.declare_keys(LANE_KINDS, &[DeclaredKey::with_default(key("fast"), own)]);
     builder.add_set(LANE_MODULE, WideSettings::DECL)?;
     let (registry, _) = builder.freeze()?;
     let coverage = SettingsSearch::coverage_of(&registry);
