@@ -695,6 +695,7 @@ impl Track {
                 budget: self.budget,
                 play_limits: self.limits,
                 commands: &mut self.commands,
+                hook: None,
             },
         );
         let reads = crate::boundary::boundary_read_count(&self.world);

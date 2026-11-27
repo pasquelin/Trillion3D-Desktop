@@ -22,7 +22,9 @@ use crate::context::{
     CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, ObserveCtx, PlayCtx, WorldAccess,
     WorldRead,
 };
-use crate::decl::{CommandDecl, CommandId, Effect, Entry, PlayKind, Scope, SystemSendable};
+use crate::decl::{
+    CommandDecl, CommandId, Effect, Entry, PlayArgs, PlayKind, Scope, SystemSendable,
+};
 use crate::envelope::{CallKind, Envelope, Status, Warnings};
 use crate::error::{CommandError, built};
 use crate::events::CoreTopic;
@@ -31,7 +33,10 @@ use crate::grammar;
 use crate::history::StepSink;
 use crate::ids::{CallOrigin, DocumentId, GestureId, SourceId, StepGroup, StepScope};
 use crate::jobs::{HeldStart, ReadyPrepared};
-use crate::play::{Admission, DateKind, PlayLimits, PlayStamp, PlayerTable, StampTarget};
+use crate::play::{
+    Admission, BoundaryHook, ChangeRoute, DateKind, PlayLimits, PlayStamp, PlayerChange,
+    PlayerTable, StampTarget,
+};
 use crate::record::CallRecordEntry;
 use crate::registry::{Registry, capacity};
 use crate::settings::{BoundaryBudget, LiveSettings};
@@ -62,6 +67,11 @@ impl BoundaryReads {
             pending: BoundedQueue::new(inbound_places),
             finished: BoundedQueue::new(inbound_places),
         }
+    }
+
+    /// The number of reads ranged for node 2 and not yet played: what its plan reads.
+    pub fn pending_len(&self) -> u32 {
+        u32::try_from(self.pending.len()).unwrap_or(u32::MAX)
     }
 }
 
@@ -274,7 +284,16 @@ pub struct TrackCommands {
     pub(crate) record: Option<SequencedRing<CallRecordEntry>>,
     pub(crate) ids: IdSource,
     pub(crate) gestures: GestureTable,
+    /// The rank of the next call recorded at this boundary: the commands of the systems, the
+    /// game actions, then the calls of the surfaces, one order for the step.
     rank: u32,
+    /// The step whose boundary the commands of the systems opened (`sent_calls`): taken by
+    /// node 1 of that step, which goes on from their ranks instead of starting again.
+    opened_at: Option<TickIndex>,
+    /// The commands that change the players of the world, found when the track opened: a
+    /// hook of the boundary routes them.
+    player_add: Option<CommandId>,
+    player_remove: Option<CommandId>,
     /// The budget whose delay of `busy` the track published last: published again only when
     /// it changes.
     published_retry: Option<BoundaryBudget>,
@@ -308,7 +327,62 @@ impl TrackCommands {
     pub fn install_ids(&mut self, ids: IdSource) -> IdSource {
         core::mem::replace(&mut self.ids, ids)
     }
+
+    /// The sink of the commands the systems of the track sent during step `tick - 1`, drained
+    /// by node 1 of step `tick` before the game actions (`World::drain_sent_commands`): they
+    /// draw on the source of identities of the track, take the first ranks of the boundary
+    /// and enter its record. It opens the boundary: the ranks start again from zero, and
+    /// `apply_surface_writes` of the same step goes on after them.
+    pub fn sent_calls<'a>(
+        &'a mut self,
+        registry: &'a Registry,
+        tick: TickIndex,
+        track: TrackId,
+        documents: &'a mut dyn StepSink,
+    ) -> SentCalls<'a> {
+        self.rank = 0;
+        self.opened_at = Some(tick);
+        SentCalls {
+            commands: self,
+            registry,
+            tick,
+            track,
+            documents,
+            ranked: None,
+        }
+    }
+
+    /// The rank of the next call recorded at this boundary.
+    fn take_rank(&mut self) -> u32 {
+        let rank = self.rank;
+        self.rank += 1;
+        rank
+    }
+
+    /// The change of players `envelope` asks, when its command is one.
+    fn player_change(&self, envelope: &Envelope, decl: &CommandDecl) -> Option<PlayerChange> {
+        let command = envelope.command?;
+        if Some(command) == self.player_add {
+            return Some(PlayerChange::Add);
+        }
+        if Some(command) != self.player_remove {
+            return None;
+        }
+        let field = envelope
+            .args
+            .as_deref()?
+            .field(decl.args.field_rank(PLAYER_FIELD)?)?;
+        let player = *t3dd_reflect::value_as::<u32>(field)?;
+        Some(PlayerChange::Remove(PlayerId::from_raw(player)))
+    }
 }
+
+/// The command that adds a player to a world.
+const PLAYER_ADD: &str = "play.player.add";
+/// The command that removes a player from a world.
+const PLAYER_REMOVE: &str = "play.player.remove";
+/// The argument of `play.player.remove` that names the player.
+const PLAYER_FIELD: &str = "player";
 
 /// What node 1 receives: the world of its track in exclusive, the history, the step, the
 /// budget and the bounds of the game actions read in the version of settings applied to
@@ -328,6 +402,9 @@ pub struct BoundaryInput<'w> {
     pub play_limits: PlayLimits,
     /// What the boundary holds of its own.
     pub commands: &'w mut TrackCommands,
+    /// The hook called around each game action and before each change of players; none
+    /// for a track alone.
+    pub hook: Option<&'w mut dyn BoundaryHook>,
 }
 
 /// What a boundary did.
@@ -449,6 +526,9 @@ impl Registry {
             ids,
             gestures: GestureTable::new(crate::settings::bounds::GESTURE_MAX_OPEN_MOST),
             rank: 0,
+            opened_at: None,
+            player_add: self.find(PLAYER_ADD),
+            player_remove: self.find(PLAYER_REMOVE),
             published_retry: None,
         })
     }
@@ -509,11 +589,16 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         budget,
         play_limits,
         commands,
+        mut hook,
     } = input;
     let mut report = BoundaryReport::default();
     let start = registry.clock.now().0;
     let mut woke = false;
-    commands.rank = 0;
+    // The commands of the systems opened this boundary: its calls rank after theirs.
+    // Otherwise the ranks of the step start here.
+    if commands.opened_at.take() != Some(tick) {
+        commands.rank = 0;
+    }
     // `history.max_steps` and `history.max_bytes` changed: in force from this boundary.
     if let Some(store) = steps.store() {
         let bounds = registry.history_bounds();
@@ -599,6 +684,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         budget,
         play_limits,
         commands,
+        lend(&mut hook),
         &mut report,
         &mut woke,
     );
@@ -687,6 +773,18 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             }
             continue;
         }
+        // A change of players goes where the hook says: dated for the group, this world is
+        // left as it is. Without a hook, one read of an `Option`.
+        if let Some(hook) = lend(&mut hook)
+            && let Some(change) = commands.player_change(&envelope, decl)
+            && hook.player_change(&change) == ChangeRoute::DatedForGroup
+        {
+            finish(&mut envelope, Ok(crate::decl::Applied::Done));
+            report.applied += 1;
+            record_call(registry, commands, &envelope, tick);
+            put_out(registry, &mut commands.waiting, envelope, &mut woke);
+            continue;
+        }
         let began = registry.clock.now().0;
         let ran = apply_one(
             registry,
@@ -735,7 +833,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
 
 /// Applies the game actions due at `tick`: joined from the table of dated actions, sorted
 /// in place by `(date, player, source, seq)`, admitted by the table of players (known,
-/// duplicate, quota), then run.
+/// duplicate, quota), then run, the hook called around each.
 #[expect(
     clippy::too_many_arguments,
     reason = "the parts of node 1, each borrowed apart"
@@ -747,6 +845,7 @@ fn play_actions(
     budget: BoundaryBudget,
     limits: PlayLimits,
     commands: &mut TrackCommands,
+    mut hook: Option<&mut dyn BoundaryHook>,
     report: &mut BoundaryReport,
     woke: &mut bool,
 ) {
@@ -818,8 +917,16 @@ fn play_actions(
     let mut order = core::mem::take(&mut commands.order);
     for mut envelope in order.drain(..) {
         if envelope.status == Status::Pending {
-            run_play(registry, &mut envelope, world);
-            if envelope.status != Status::Failed {
+            let refused = match lend(&mut hook) {
+                None => {
+                    run_play(registry, &mut envelope, world);
+                    false
+                }
+                Some(hook) => run_play_hooked(registry, &mut envelope, world, hook),
+            };
+            if refused {
+                report.play_refused += 1;
+            } else if envelope.status != Status::Failed {
                 report.play_applied += 1;
             }
         } else if envelope.status == Status::Failed {
@@ -904,6 +1011,56 @@ fn run_play(registry: &Registry, envelope: &mut Envelope, world: &mut dyn WorldA
     envelope.args = Some(args);
     envelope.result = Some(result);
     finish(envelope, outcome);
+}
+
+/// The hook of the boundary, lent for one call.
+fn lend<'a>(hook: &'a mut Option<&mut dyn BoundaryHook>) -> Option<&'a mut dyn BoundaryHook> {
+    match hook {
+        Some(hook) => Some(&mut **hook),
+        None => None,
+    }
+}
+
+/// Runs a game action between the two calls of the hook of the boundary. Whether the hook
+/// refused it: its call failed with the hook's error, applied nowhere.
+fn run_play_hooked(
+    registry: &Registry,
+    envelope: &mut Envelope,
+    world: &mut dyn WorldAccess,
+    hook: &mut dyn BoundaryHook,
+) -> bool {
+    let (Some(stamp), Some(command)) = (envelope.stamp, envelope.command) else {
+        envelope.fail(crate::gate::internal());
+        return false;
+    };
+    if let Err(error) = hook.before_input(&stamp, command) {
+        envelope.fail(error);
+        return true;
+    }
+    run_play(registry, envelope, world);
+    if envelope.status != Status::Failed
+        && let Some(args) = envelope.args.as_deref()
+    {
+        hook.after_input(&stamp, command, &AppliedArgs { command, args });
+    }
+    false
+}
+
+/// The arguments of an applied game action, as the hook receives them: borrowed from its
+/// envelope, nothing copied.
+struct AppliedArgs<'a> {
+    command: CommandId,
+    args: &'a dyn Reflect,
+}
+
+impl PlayArgs for AppliedArgs<'_> {
+    fn command(&self) -> CommandId {
+        self.command
+    }
+
+    fn as_any(&self) -> &dyn core::any::Any {
+        self.args
+    }
 }
 
 /// Whether a call applied at a boundary is over.
@@ -1281,8 +1438,7 @@ fn record_call(
     envelope: &Envelope,
     tick: TickIndex,
 ) {
-    let rank = commands.rank;
-    commands.rank += 1;
+    let rank = commands.take_rank();
     // Without a record (`session.calls_capacity` 0), nothing written.
     if let Some(record) = commands.record.as_mut() {
         record.push(CallRecordEntry::of(registry, envelope, tick, rank));
@@ -1304,10 +1460,8 @@ fn record_call(
 
 /// The number of reads ranged for node 2: zero, the node finishes in place without a task.
 pub fn boundary_read_count(world: &dyn WorldRead) -> u32 {
-    crate::context::with_resource::<BoundaryReads, _>(world, |reads| {
-        u32::try_from(reads.pending.len()).unwrap_or(u32::MAX)
-    })
-    .unwrap_or(0)
+    crate::context::with_resource::<BoundaryReads, _>(world, BoundaryReads::pending_len)
+        .unwrap_or(0)
 }
 
 /// The work of node 2: plays up to `range.len()` reads, each seeing the state after the
@@ -1464,6 +1618,57 @@ pub struct GlobalInput<'w> {
     /// always begins, the budget spent or not, so that each pass moves on; what is not begun
     /// by then after it stays for the next pass, in its order, nothing lost.
     pub deadline: Nanos,
+}
+
+/// What node S2 holds of its own from one pass to the next: the table of the envelopes a
+/// full outbound queue leaves waiting, reserved when it opens, and its source of
+/// identities, taken from the source of the session as a track takes its own. Opened once
+/// (`Registry::open_global`), lent to each pass (`GlobalCommands::input`).
+pub struct GlobalCommands {
+    waiting: VecDeque<Box<Envelope>>,
+    ids: IdSource,
+}
+
+impl Registry {
+    /// Opens what node S2 holds of its own: its waiting table, reserved now for as many
+    /// envelopes as the global queue holds calls (`command.inbound_capacity`, as the queue
+    /// was made at the freeze), and its range of the source of identities of the session.
+    /// `None` when the session has no range left.
+    pub fn open_global(&self) -> Option<GlobalCommands> {
+        let ids = self.track_ids()?;
+        Some(GlobalCommands {
+            waiting: VecDeque::with_capacity(self.global_queue.capacity()),
+            ids,
+        })
+    }
+}
+
+impl GlobalCommands {
+    /// What one pass of node S2 receives: what the lot lends, the history, the step, the
+    /// record and the deadline given; the waiting table and the identities, its own.
+    pub fn input<'w>(
+        &'w mut self,
+        lent: &'w mut dyn WorldAccess,
+        documents: &'w mut dyn StepSink,
+        tick: TickIndex,
+        record: Option<&'w mut SequencedRing<CallRecordEntry>>,
+        deadline: Nanos,
+    ) -> GlobalInput<'w> {
+        GlobalInput {
+            lent,
+            steps: documents,
+            tick,
+            waiting: &mut self.waiting,
+            ids: &mut self.ids,
+            record,
+            deadline,
+        }
+    }
+
+    /// The number of envelopes waiting for a place in the outbound queue.
+    pub fn waiting(&self) -> usize {
+        self.waiting.len()
+    }
 }
 
 /// The work of node S2: the global commands accepted at the boundary of the main track,
@@ -2187,6 +2392,107 @@ pub trait SentCommandSink {
     /// Records the outcome of a command (counted for the diagnosis, not replayed).
     fn record(&mut self, command: CommandId, status: Status);
 }
+
+/// The sink of the commands sent by the systems of a track, on what its boundary holds
+/// (`TrackCommands::sent_calls`): its source of identities, its ranks, its record. Lives on
+/// the stack of node 1; nothing allocates.
+pub struct SentCalls<'a> {
+    commands: &'a mut TrackCommands,
+    registry: &'a Registry,
+    tick: TickIndex,
+    track: TrackId,
+    documents: &'a mut dyn StepSink,
+    /// The rank `next_rank` gave the game action being run: its record keeps it, so that
+    /// its number and its rank are one.
+    ranked: Option<u32>,
+}
+
+impl SentCommandSink for SentCalls<'_> {
+    fn registry(&self) -> &Registry {
+        self.registry
+    }
+
+    fn tick(&self) -> TickIndex {
+        self.tick
+    }
+
+    fn track(&self) -> TrackId {
+        self.track
+    }
+
+    fn steps(&mut self) -> &mut dyn StepSink {
+        &mut *self.documents
+    }
+
+    fn ids(&mut self) -> &mut IdSource {
+        &mut self.commands.ids
+    }
+
+    fn next_rank(&mut self) -> u32 {
+        let rank = self.commands.take_rank();
+        self.ranked = Some(rank);
+        rank
+    }
+
+    /// Writes the fixed record of the command at its rank, without arguments: the systems
+    /// send it again when the calls from outside are replayed, so no script replays it
+    /// (its source is the systems', no caller's). `command.applied` says it, like any call
+    /// of the boundary.
+    fn record(&mut self, command: CommandId, status: Status) {
+        let stamped = self.ranked.is_some();
+        let rank = match self.ranked.take() {
+            Some(rank) => rank,
+            None => self.commands.take_rank(),
+        };
+        let invocation = crate::ids::InvocationId {
+            source: SourceId::SYSTEM,
+            seq: rank,
+        };
+        if let Some(record) = self.commands.record.as_mut() {
+            record.push(CallRecordEntry {
+                source: invocation.source.to_word(),
+                seq: invocation.seq,
+                command: command.0,
+                track: self.track.to_raw(),
+                tick: self.tick.0,
+                rank,
+                status: status as u8,
+                origin: CallOrigin::System as u8,
+                code: NO_CODE,
+                args_at: 0,
+                args_len: 0,
+                player: if stamped {
+                    PlayerId::WORLD.to_raw()
+                } else {
+                    0
+                },
+                stamp_source: if stamped {
+                    invocation.source.to_word()
+                } else {
+                    0
+                },
+                stamp_seq: if stamped { rank } else { 0 },
+                stamped,
+                pass: 0,
+            });
+        }
+        self.registry.emit_core(
+            CoreTopic::Applied,
+            self.track,
+            self.tick,
+            invocation,
+            [
+                u64::from(command.0),
+                status as u64,
+                u64::from(rank),
+                APPLIED_AT_BOUNDARY,
+            ],
+        );
+    }
+}
+
+/// The rank of the error code of a record that has none.
+const NO_CODE: u32 = u32::MAX;
 
 /// Runs a command sent by a system, on `&mut World`, without serialization: the drain
 /// function monomorphized for `C`, which `World::drain_sent_commands` calls in the order of
