@@ -12,6 +12,7 @@
 //! and refuses when the hash of that graph or its modules differ from the mark.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::Path;
 
 use t3dd_base::{BuiltDetail, EngineError, MessageTemplate};
@@ -19,7 +20,7 @@ use t3dd_base::{BuiltDetail, EngineError, MessageTemplate};
 use crate::build_mark::BuildMarkText;
 use crate::changes::widenings;
 use crate::codes;
-use crate::error::{fail, path, read_optional_bytes, text, texts, with_detail};
+use crate::error::{fail, io_failed, path, read_optional_bytes, text, texts, with_detail};
 use crate::generate::joined;
 use crate::graph::{PackageIndex, ResolvedGraph};
 use crate::programs::{MetadataRequest, target_name};
@@ -202,7 +203,18 @@ impl Project<'_> {
     /// `project.module.check_presence`: proves, on the binary at `binary`, which modules it
     /// links and with which options, against the graph Cargo resolves for its build mark.
     pub fn check_presence(&self, binary: &Path) -> Result<PresenceReport, EngineError> {
-        let mark = BuildMarkText::find_in_file(binary, self.read_block_bytes())?;
+        let mut file =
+            std::fs::File::open(binary).map_err(|error| io_failed("read", binary, &error))?;
+        self.check_presence_of(binary, &mut file)
+    }
+
+    /// [`Project::check_presence`], the binary at `binary` read from `reader`.
+    fn check_presence_of(
+        &self,
+        binary: &Path,
+        reader: &mut dyn Read,
+    ) -> Result<PresenceReport, EngineError> {
+        let mark = BuildMarkText::find_in_reader(reader, binary, self.read_block_bytes())?;
         let Some(graph_hash) = mark.graph.filter(|_| mark.output.is_some()) else {
             return Err(fail(
                 codes::MARK_UNGENERATED,
@@ -339,5 +351,67 @@ impl Project<'_> {
             absent,
             mark,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::programs::RustTools;
+    use crate::settings::{PresenceSettings, ProjectSettings};
+
+    /// A reader of bytes that notes the largest read asked of it.
+    struct Noting<'b> {
+        bytes: &'b [u8],
+        largest: usize,
+    }
+
+    impl Read for Noting<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.largest = self.largest.max(buf.len());
+            self.bytes.read(buf)
+        }
+    }
+
+    #[test]
+    fn the_blocks_of_the_setting_are_those_check_presence_reads() -> Result<(), EngineError> {
+        let catalog = crate::catalog::tests::sample();
+        let tools = RustTools::default();
+        let least = crate::build_mark::LEAST_READ_BLOCK_BYTES;
+        let least_bytes = usize::try_from(least).unwrap_or(usize::MAX);
+        // A binary of several blocks without a mark: refused once it is read whole.
+        let binary = vec![0_u8; least_bytes * 8];
+        let mut largest = Vec::new();
+        for read_block_bytes in [least, least * 4] {
+            let settings = ProjectSettings {
+                presence: PresenceSettings { read_block_bytes },
+                ..ProjectSettings::default()
+            };
+            let project = Project::new(
+                PathBuf::from("game"),
+                PathBuf::from("engine"),
+                &catalog,
+                &tools,
+                "aarch64-apple-darwin",
+                &settings,
+            )?;
+            let mut reader = Noting {
+                bytes: &binary,
+                largest: 0,
+            };
+            let refused = project
+                .check_presence_of(Path::new("binary"), &mut reader)
+                .err();
+            assert_eq!(refused.map(|error| error.code), Some(codes::MARK_ABSENT));
+            // Never more read at once than a block of the setting.
+            let block = usize::try_from(read_block_bytes).unwrap_or(usize::MAX);
+            assert!(reader.largest <= block, "{} past {block}", reader.largest);
+            largest.push(reader.largest);
+        }
+        // A larger block of the setting is read by larger reads.
+        assert!(largest[1] > largest[0], "{largest:?}");
+        Ok(())
     }
 }

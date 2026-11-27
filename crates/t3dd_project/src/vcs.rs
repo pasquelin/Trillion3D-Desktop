@@ -81,10 +81,15 @@ const LFS_PATTERNS_SETTING: &[&str] = &[name_of(VcsSettings::LFS_PATTERNS)];
 /// `project.vcs.ignore_patterns`, as a refusal of the check of the set names it.
 const IGNORE_PATTERNS_SETTING: &[&str] = &[name_of(VcsSettings::IGNORE_PATTERNS)];
 
-/// The form of a pattern of git, said by its refusals.
+/// The form of a heavy pattern, said by its refusals.
 const PATTERN_FORM: &str = "each pattern holds on one line, without a control character, and is \
-never empty: it is copied into .gitattributes or .gitignore, where a line end would add lines \
-and an empty pattern would make the attributes after it a pattern";
+never empty: it is copied into .gitattributes, where a line end would add lines and an empty \
+pattern would make the attributes after it a pattern";
+
+/// The form of a path git ignores, said by its refusals: the reason of `.gitignore`.
+const IGNORE_PATTERN_FORM: &str = "each path holds on one line, without a control character, and \
+is never empty: it is copied into .gitignore, where a line end would add lines and an empty \
+line ignores nothing";
 
 /// Whether `pattern` can be written as a pattern of a line: not empty, on one line, without
 /// a control character.
@@ -118,16 +123,23 @@ blank line): write \\# to mean the character itself, and \\ before a last space 
 /// What `.gitignore` drops at the end of a line, unless escaped (`gitignore(5)`, git 2.54).
 const TRAILING_SPACE: char = ' ';
 
-/// A last space `.gitignore` keeps: escaped by a backslash (`gitignore(5)`, git 2.54).
-const ESCAPED_TRAILING_SPACE: &str = "\\ ";
+/// What escapes a character of `.gitignore`, the last space among them (`gitignore(5)`,
+/// git 2.54).
+const IGNORE_ESCAPE: char = '\\';
 
 /// Whether the path git ignores `pattern`, once written, is read by git as written: a
 /// pattern of a line that does not start with the mark of a comment and does not end with a
-/// space git drops.
+/// space git drops. Git reads the backslashes by pairs: a last space is kept only behind an
+/// odd count of them (docs/design/core.md, amendment 24, point 41).
 fn is_ignore_pattern(pattern: &str) -> bool {
     is_pattern_line(pattern)
         && !pattern.starts_with(COMMENT_MARK)
-        && (!pattern.ends_with(TRAILING_SPACE) || pattern.ends_with(ESCAPED_TRAILING_SPACE))
+        && pattern.strip_suffix(TRAILING_SPACE).is_none_or(|rest| {
+            rest.chars()
+                .rev()
+                .take_while(|character| *character == IGNORE_ESCAPE)
+                .fold(false, |odd, _| !odd)
+        })
 }
 
 /// Whether the heavy pattern `pattern`, once written, is read by git as a pattern: a pattern
@@ -256,7 +268,7 @@ impl VcsSettings {
         } else if fault(&self.lfs_patterns, is_heavy_pattern) {
             (LFS_PATTERNS_SETTING, HEAVY_PATTERN_MARKS)
         } else if fault(&self.ignore_patterns, is_pattern_line) {
-            (IGNORE_PATTERNS_SETTING, PATTERN_FORM)
+            (IGNORE_PATTERNS_SETTING, IGNORE_PATTERN_FORM)
         } else if fault(&self.ignore_patterns, is_ignore_pattern) {
             (IGNORE_PATTERNS_SETTING, IGNORE_PATTERN_MARKS)
         } else {
@@ -1005,13 +1017,14 @@ mod tests {
         assert!(lines.contains(&format!("\\!draft.bin {LFS_ATTRIBUTES}")));
         // The paths git ignores keep their own rules: a negative pattern means something
         // there, and an escaped last space is kept; a comment, a last space git drops and a
-        // line of spaces only, which .gitignore cannot quote, are refused.
+        // line of spaces only, which .gitignore cannot quote, are refused. Git reads the
+        // backslashes by pairs: behind two, the last space is not escaped; behind three, it is.
         let ignored = VcsSettings {
-            ignore_patterns: pattern_list(&["!keep.bin", "\\#notes", "a b\\ "]),
+            ignore_patterns: pattern_list(&["!keep.bin", "\\#notes", "a b\\ ", "a\\\\\\ "]),
             ..VcsSettings::default()
         };
         assert!(ignored.check().is_ok());
-        for pattern in ["#notes", "   ", "a b "] {
+        for pattern in ["#notes", "   ", "a b ", "a\\\\ "] {
             let refused = VcsSettings {
                 ignore_patterns: pattern_list(&[pattern]),
                 ..VcsSettings::default()
@@ -1026,6 +1039,17 @@ mod tests {
                 "{pattern:?}"
             );
         }
+        // An empty path is refused with the reason of .gitignore, not that of the attributes.
+        let empty = VcsSettings {
+            ignore_patterns: pattern_list(&[""]),
+            ..VcsSettings::default()
+        }
+        .check()
+        .err();
+        assert!(empty.is_some_and(|error| {
+            let text = error.to_string();
+            text.contains(".gitignore") && !text.contains("attributes")
+        }));
     }
 
     #[test]

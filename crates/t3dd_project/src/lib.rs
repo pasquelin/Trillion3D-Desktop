@@ -44,9 +44,7 @@ mod suggest;
 mod vcs;
 mod writer;
 
-pub use build_mark::{
-    BUILD_MARK_FORMAT, BuildMarkText, DESCRIPTIONS_CRATE, DESCRIPTIONS_OPTION, MULTIPLAYER_OPTIONS,
-};
+pub use build_mark::{BUILD_MARK_FORMAT, BuildMarkText, MULTIPLAYER_OPTIONS};
 pub use catalog::{
     CATALOG_FORMAT, CatalogModule, ENGINE_CRATES, EngineCrate, ExportReport, ModuleCatalog,
     export_catalog,

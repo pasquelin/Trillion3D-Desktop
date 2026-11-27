@@ -23,7 +23,8 @@ use crate::error::{fail, text};
 pub const DEVELOPMENT_FEATURE: &str = "t3dd-development";
 
 /// The feature of a game that the output "test" turns on alone; it also turns on the
-/// explanations of the commands.
+/// explanations of the commands, through the entries that turn on the option
+/// `descriptions` of each dependency that offers it.
 pub const TEST_FEATURE: &str = "t3dd-test";
 
 /// What a feature list writes to turn on an optional dependency without making a feature
@@ -117,7 +118,9 @@ pub enum Output {
     /// A build for development: `t3dd-development`, hence `t3dd-test`.
     Development,
     /// The output "test" of a shipped game: `t3dd-test` alone; the link to the tools is
-    /// present and off at launch, the explanations of the commands are there.
+    /// present and off at launch, the explanations of the commands are there through the
+    /// entries of `t3dd-test` that turn on the option `descriptions` of each dependency that
+    /// offers it, as its build mark reads in its graph.
     Test,
     /// The output "production": neither feature.
     Production,

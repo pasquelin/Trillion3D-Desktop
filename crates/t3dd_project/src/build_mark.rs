@@ -36,11 +36,11 @@ pub const MULTIPLAYER_OPTIONS: [&str; 3] = ["rollback", "paired-tracks", "replic
 /// The option of a crate that puts the explanations of the commands in a build: the level
 /// "texts" of the reflection, and the option of a crate that turns it on
 /// (docs/design/core.md §3.2, amendment 24, point 16).
-pub const DESCRIPTIONS_OPTION: &str = "descriptions";
+pub(crate) const DESCRIPTIONS_OPTION: &str = "descriptions";
 
 /// The crate whose option [`DESCRIPTIONS_OPTION`] says whether the explanations of the
 /// commands are in a build: the reflection, which holds them.
-pub const DESCRIPTIONS_CRATE: &str = "t3dd_reflect";
+pub(crate) const DESCRIPTIONS_CRATE: &str = "t3dd_reflect";
 
 /// The last field of a mark, followed by its separator.
 const END_FIELD: &str = "end";
@@ -251,15 +251,14 @@ impl BuildMarkText {
         scan_bytes(bytes).into_one()
     }
 
-    /// Finds the one mark in the file at `path`, read by blocks of `block_bytes`
+    /// Finds the one mark in `reader`, the binary at `path`, read by blocks of `block_bytes`
     /// (`project.presence.read_block_bytes`): a binary is never held whole in memory.
-    pub(crate) fn find_in_file(
+    pub(crate) fn find_in_reader(
+        reader: &mut dyn Read,
         path: &std::path::Path,
         block_bytes: usize,
     ) -> Result<Self, EngineError> {
-        let mut file =
-            std::fs::File::open(path).map_err(|error| io_failed("read", path, &error))?;
-        scan(&mut file, block_bytes)
+        scan(reader, block_bytes)
             .map_err(|error| io_failed("read", path, &error))?
             .into_one()
     }

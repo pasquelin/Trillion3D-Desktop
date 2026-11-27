@@ -109,11 +109,6 @@ impl Project<'_> {
         &self.target
     }
 
-    /// The values of the settings the project was made with.
-    pub fn settings(&self) -> &ProjectSettings {
-        &self.settings
-    }
-
     /// The manifest of the game.
     pub fn manifest_path(&self) -> PathBuf {
         self.root.join(MANIFEST_FILE)
@@ -390,8 +385,11 @@ mod tests {
                 settings,
             )
         };
+        let range = BuildMarkSettings::MAX_VARIANTS_RANGE;
         let below = ProjectSettings {
-            build_mark: BuildMarkSettings { max_variants: 0 },
+            build_mark: BuildMarkSettings {
+                max_variants: range.start() - 1,
+            },
             ..ProjectSettings::default()
         };
         let refused = made(&below).err();
@@ -399,7 +397,8 @@ mod tests {
             refused.as_ref().map(|error| error.code),
             Some(t3dd_settings::codes::OUT_OF_RANGE)
         );
-        assert!(refused.is_some_and(|error| error.to_string().contains("1 to 4096")));
+        let said = format!("{} to {}", range.start(), range.end());
+        assert!(refused.is_some_and(|error| error.to_string().contains(&said)));
         // Within the range, the value given is the value used.
         let most_variants = *BuildMarkSettings::MAX_VARIANTS_RANGE.end();
         let least_block = crate::build_mark::LEAST_READ_BLOCK_BYTES;
@@ -421,7 +420,7 @@ mod tests {
         );
         assert_eq!(u32::try_from(project.read_block_bytes()), Ok(least_block));
         assert_eq!(project.lock_reopen_tries(), 3);
-        assert_eq!(project.clone().settings(), &widest);
+        assert_eq!(project.clone().settings, widest);
         Ok(())
     }
 

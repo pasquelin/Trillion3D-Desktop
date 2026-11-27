@@ -221,30 +221,51 @@ mod tests {
     #[test]
     fn a_value_out_of_its_range_is_refused_with_the_range() {
         assert!(ProjectSettings::default().check().is_ok());
+        // Just out of each range, read from the declarations: below the first two, above
+        // the third.
+        let variants = BuildMarkSettings::MAX_VARIANTS_RANGE;
+        let blocks = PresenceSettings::READ_BLOCK_BYTES_RANGE;
+        let tries = CreateSettings::LOCK_REOPEN_TRIES_RANGE;
+        let (few_variants, small_block, many_tries) =
+            (variants.start() - 1, blocks.start() - 1, tries.end() + 1);
         let cases = [
             ProjectSettings {
-                build_mark: BuildMarkSettings { max_variants: 0 },
+                build_mark: BuildMarkSettings {
+                    max_variants: few_variants,
+                },
                 ..ProjectSettings::default()
             },
             ProjectSettings {
                 presence: PresenceSettings {
-                    read_block_bytes: 1024,
+                    read_block_bytes: small_block,
                 },
                 ..ProjectSettings::default()
             },
             ProjectSettings {
                 create: CreateSettings {
-                    lock_reopen_tries: 65,
+                    lock_reopen_tries: many_tries,
                 },
                 ..ProjectSettings::default()
             },
         ];
         let said = [
-            "project.build_mark.max_variants is 0, out of its range 1 to 4096",
-            "project.presence.read_block_bytes is 1024, out of its range 131072 to 67108864",
-            "project.create.lock_reopen_tries is 65, out of its range 1 to 64",
+            format!(
+                "project.build_mark.max_variants is {few_variants}, out of its range {} to {}",
+                variants.start(),
+                variants.end()
+            ),
+            format!(
+                "project.presence.read_block_bytes is {small_block}, out of its range {} to {}",
+                blocks.start(),
+                blocks.end()
+            ),
+            format!(
+                "project.create.lock_reopen_tries is {many_tries}, out of its range {} to {}",
+                tries.start(),
+                tries.end()
+            ),
         ];
-        for (settings, said) in cases.iter().zip(said) {
+        for (settings, said) in cases.iter().zip(&said) {
             let refused = settings.check().err();
             assert_eq!(
                 refused.as_ref().map(|error| error.code),

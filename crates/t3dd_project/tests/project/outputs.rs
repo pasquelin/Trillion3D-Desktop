@@ -826,6 +826,35 @@ fn a_dependency_for_a_platform_and_renamed_is_told_and_given_its_texts() -> Outc
 }
 
 #[test]
+fn an_engine_whose_named_crates_differ_in_edition_is_not_exported() -> Outcome {
+    let directory = TestDirectory::new("two-editions")?;
+    let engine = directory.path().join("engine");
+    crate::support::write_engine(&engine, crate::support::ENGINE_EDITION)?;
+    // One crate every game names sets its own edition.
+    let base = engine.join("crates/t3dd_base/Cargo.toml");
+    let own =
+        std::fs::read_to_string(&base)?.replace("edition.workspace = true", "edition = \"2021\"");
+    std::fs::write(&base, own)?;
+    let refused = t3dd_project::export_catalog(
+        &engine,
+        &directory.path().join("modules.toml"),
+        &crate::support::tools(),
+        &mut DiskWriter::default(),
+    )
+    .err()
+    .ok_or("two editions among the crates a game names")?;
+    assert_eq!(refused.code, codes::CATALOG_INVALID);
+    let said = refused.to_string();
+    assert!(
+        said.contains("t3dd_base")
+            && said.contains("2021")
+            && said.contains(crate::support::ENGINE_EDITION),
+        "{said}"
+    );
+    Ok(())
+}
+
+#[test]
 fn game_edition_read_from_engine_manifest() -> Outcome {
     let fixture = Fixture::of_edition(TestDirectory::new("edition")?, "2021")?;
     let engine_manifest: toml_edit::DocumentMut =

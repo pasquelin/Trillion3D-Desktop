@@ -681,6 +681,50 @@ fn a_failed_change_of_a_member_gives_back_the_lock_of_its_workspace() -> Outcome
 }
 
 #[test]
+fn a_dependency_the_workspace_renames_is_given_its_texts_by_generate() -> Outcome {
+    let fixture = Fixture::new("member-renamed")?;
+    workspace_listing(fixture.directory.path(), &["member"])?;
+    let (game, _) = fixture.create_game("member", Some(&["scene"]))?;
+    // Edited by hand: the facade taken from the workspace, which renames it, without the
+    // line that turns its texts on.
+    let workspace = fixture.directory.path().join("Cargo.toml");
+    let mut listed = std::fs::read_to_string(&workspace)?;
+    listed.push_str(
+        "\n[workspace.dependencies]\neng = { package = \"t3dd_engine\", path = \"engine/crates/t3dd_engine\" }\n",
+    );
+    std::fs::write(&workspace, listed)?;
+    let manifest = game.join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest)?;
+    let facade = text
+        .lines()
+        .find(|line| line.starts_with("t3dd_engine = "))
+        .ok_or("the dependency on the facade")?
+        .to_owned();
+    let edited = text
+        .replace(&facade, "eng = { workspace = true }")
+        .replace("\"t3dd_engine/descriptions\",", "");
+    std::fs::write(&manifest, edited)?;
+    // The check, from Cargo's description of the game, names what is missing; the
+    // generation writes it; both then agree.
+    let project = fixture.project(&game)?;
+    let refused = project
+        .check()
+        .err()
+        .ok_or("the line of the texts is missing")?;
+    assert!(
+        refused.to_string().contains("lacks eng/descriptions"),
+        "{refused}"
+    );
+    let generated = project.generate(&mut DiskWriter::default())?;
+    assert!(generated.manifest_written);
+    assert!(std::fs::read_to_string(&manifest)?.contains("\"eng/descriptions\","));
+    project.check()?;
+    let again = project.generate(&mut DiskWriter::default())?;
+    assert!(!again.manifest_written && !again.written);
+    Ok(())
+}
+
+#[test]
 fn a_lock_file_that_cannot_be_written_is_a_warning() -> Outcome {
     let fixture = Fixture::new("lock-refused")?;
     let settings = t3dd_project::VcsSettings::default();

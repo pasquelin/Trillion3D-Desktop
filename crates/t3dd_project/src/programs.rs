@@ -405,7 +405,5 @@ mod tests {
         let default = RustTools::default();
         assert_eq!(default.cargo, Path::new(&CargoSettings::default().program));
         assert_eq!(default.rustc, Path::new(&RustcSettings::default().program));
-        assert_eq!(default.cargo, Path::new("cargo"));
-        assert_eq!(default.rustc, Path::new("rustc"));
     }
 }
