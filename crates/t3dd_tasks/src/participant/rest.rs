@@ -49,6 +49,16 @@ pub(crate) fn go_to_rest<A: Atomics>(
     stopping.load(Ordering::Relaxed) && waits.load(Ordering::Relaxed)
 }
 
+/// The look of a worker at the stop between two tasks, at work: one read, no barrier, never
+/// a cost per task beyond it. It lets a worker at work leave at its next task; it does not
+/// order a worker back from rest against a stop that read its mark (the model
+/// `the_look_at_work_never_stands_for_the_return_from_rest`): every return from rest goes
+/// through `back_from_rest` first.
+#[inline]
+pub(crate) fn stop_seen_at_work<A: Atomics>(stopping: &A::Bool) -> bool {
+    stopping.load(Ordering::Acquire)
+}
+
 /// The worker goes back from rest to work: its mark taken off, a barrier, then the stop read.
 /// Whether it must leave instead, having run nothing: the stop may not have waited for it.
 #[inline]
@@ -64,7 +74,7 @@ mod tests {
     use loom::sync::atomic::{AtomicBool, Ordering};
     use loom::thread;
 
-    use super::{at_rest, back_from_rest, begin_wait, go_to_rest, write_stop};
+    use super::{at_rest, back_from_rest, begin_wait, go_to_rest, stop_seen_at_work, write_stop};
     use crate::atomics::{Explored, checker};
 
     /// The times a worker of the model goes from rest to work.
@@ -96,6 +106,11 @@ mod tests {
         }
     }
 
+    /// The model of every return from rest of the worker (`worker.rs`: its entry in its loop,
+    /// the end of its spinning, its wake, the probe, a measure): each goes through
+    /// `back_from_rest`, which this model shows is enough; the model below shows the look at
+    /// work is not, so none of these guards can be left out.
+    ///
     /// A worker born at rest goes back to work twice — a task, then its rest, each time —
     /// while the stop is written and reads its mark, once, then once more as a wake makes it
     /// read again. Whenever the stop leaves the worker (reads it at rest), each task either
@@ -151,6 +166,34 @@ mod tests {
             assert!(
                 seen || woken,
                 "the stop missed a worker back at rest, and nobody woke it"
+            );
+        });
+    }
+
+    /// A worker at rest that went back to work by the look at work alone — without
+    /// `back_from_rest` — while the stop is written and reads its mark: the model finds a task
+    /// run past a stop that left it. The guards of the returns from rest are needed; the look
+    /// at work never stands for them.
+    #[test]
+    #[should_panic(expected = "a worker the stop left ran a task past it")]
+    fn the_look_at_work_never_stands_for_the_return_from_rest() {
+        checker().check(|| {
+            let marks = Marks::new(true);
+            let worker = {
+                let marks = Arc::clone(&marks);
+                thread::spawn(move || {
+                    if !stop_seen_at_work::<Explored>(&marks.stopping) {
+                        marks.ran[0].store(true, Ordering::Relaxed);
+                    }
+                })
+            };
+            write_stop::<Explored>(&marks.stopping);
+            let left = at_rest::<Explored>(&marks.resting);
+            let seen = marks.ran[0].load(Ordering::Relaxed);
+            assert!(worker.join().is_ok());
+            assert!(
+                !left || !marks.ran[0].load(Ordering::Relaxed) || seen,
+                "a worker the stop left ran a task past it"
             );
         });
     }

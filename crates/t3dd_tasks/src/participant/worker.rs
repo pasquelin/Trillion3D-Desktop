@@ -13,7 +13,7 @@ use t3dd_topology::{WorkerPlacement, place_current_thread, worker_placement};
 
 use super::perf_hint::{perf_hint_pending, serve_perf_hint};
 use super::post::notify_shelf;
-use super::rest::{back_from_rest, go_to_rest};
+use super::rest::{back_from_rest, go_to_rest, stop_seen_at_work};
 use super::take::{Found, has_work};
 use super::{Family, Occupant, Shared, TaskContext, lock, put_cell, take_class};
 use crate::atomics::{Hardware, take_spins_before_yield};
@@ -359,7 +359,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let mut left_keeper = false;
     loop {
         // Asked to leave, it decides here, at its rest; kept by a growth meanwhile, it stays.
-        if shared.stopping.load(Ordering::Acquire)
+        if stop_seen_at_work::<Hardware>(&shared.stopping)
             || (slot.state.departure_asked() && slot.state.decide_to_leave())
         {
             break;
