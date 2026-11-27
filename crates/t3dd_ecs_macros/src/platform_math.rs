@@ -6,8 +6,10 @@
 //! seen: the message says both cases) or through the type of a float (`f64::sin(x)`, and
 //! `<f64>::sin(x)`), is refused with the path to take instead; a call written by the path of
 //! another type, or through a trait (`<f64 as Trait>::sin`), passes. The body
-//! is read token by token, the macros it calls with it; a function it calls and a call through
-//! a trait are not seen: the test of the fingerprints between architectures is the guarantee.
+//! is read token by token, the macros it calls with it; a function it calls, a call through a
+//! trait, a float between parentheses (`<(f64)>::sin(x)`) and a float given to a `macro_rules!`
+//! as a type (`<$t>::sin(x)`, with `$t:ty`) are not seen: the test of the fingerprints between
+//! architectures is the guarantee.
 
 use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 use quote::ToTokens;

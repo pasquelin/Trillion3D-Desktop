@@ -43,7 +43,8 @@ pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
                 !::t3dd_ecs::__support::in_ui_module(
                     <#ty as ::t3dd_ecs::Resource>::DECL.desc.stable_name
                 ),
-                "a resource of the interface (its stable name in the module `ui`) is never \
+                "a resource of the interface (its stable name in the module of the interface, \
+                 `UI_MODULE`) is never \
                  `predicted` (`ecs.ui_type_predicted`): the interface lives out of the photo of \
                  the world"
             );

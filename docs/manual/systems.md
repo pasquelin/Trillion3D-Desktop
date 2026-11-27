@@ -82,8 +82,8 @@ a value of the wrong kind, is refused with the form to write.
 A declaration you write by hand with `ComponentDecl` is checked when the types are frozen, for
 what the freeze can see (`ecs.declaration_refused`): a switch, a predicted type and a group key
 dense, a link never predicted, a `cosmetic` type local — in the very words of the refusals when
-your code compiles, read from one rule —, a type of the interface never predicted, the key of
-order of a link and the type of a group key. It cannot see whether the type is `Copy`, and the
+your code compiles, read from one rule —, the key of order of a link and the type of a group
+key; and a type of the interface never predicted (`ecs.ui_type_predicted`). It cannot see whether the type is `Copy`, and the
 marks of a type are those its option needs, whatever the declaration says.
 
 `#[resource(changes_every_step)]` declares a resource that changes at every step (a clock, the
@@ -225,13 +225,15 @@ same bits everywhere. A call of the closed list (`sin`, `cos`, `tan`, `asin`, `a
 `powi`, `cbrt`, `hypot`, `mul_add` and the hyperbolic functions) in its body is refused when
 your code compiles, with the function to call instead. Written by the path of a float
 (`f64::sin(x)`, `<f64>::sin(x)`, `<core::primitive::f64>::sin(x)`), the call is refused as the
-maths of the platform, wherever it is written; the function of a generic type of yours whose
+maths of the platform, wherever it is written save the cases below; the function of a generic type of yours whose
 parameter is a float (`Angle::<f64>::sin(x)`) is yours, and passes. Written as a method
 (`x.log(2.0)`), the type of its receiver is not seen, so the name is refused whatever the
 receiver: if it is not a float, write the call by the path of its type
 (`Journal::log(&journal, …)`), which passes. The check reads the body of the system and the
 macros it calls, nothing more: a function it calls, a call through a trait
-(`<f64 as Trait>::sin`) and a float named by an alias (`type Real = f64`) are not seen.
+(`<f64 as Trait>::sin`), a float named by an alias (`type Real = f64`), a float between
+parentheses (`<(f64)>::sin(x)`) and a float given to a `macro_rules!` as a type
+(`<$t>::sin(x)`, with `$t:ty`) are not seen.
 What guarantees the same bits on every machine is the test of the fingerprints between
 architectures; the check catches the usual mistake early.
 
@@ -290,13 +292,13 @@ A `cosmetic` system reads predicted types freely: the cloth follows the body.
 
 A family groups systems that do not run in full at every step: the decisions of the
 characters one step in four, a search cut by a budget, the physics in several passes per step.
-The family, its cadence and its budget are declared to the template of the step, which gives
-its systems a quota parameter (`StepQuota`, written by the frame). A system joins a family with
+The family, its cadence and its budget will be declared to the template of the step, which will
+give its systems a quota parameter (`StepQuota`, written by the frame). A system joins a family with
 `#[system(family = "npc_decide")]`; an exclusive system cannot (`ecs.family_on_exclusive`,
 refused when your code compiles, and when a declaration written by hand is built): it is a
 barrier, never cut by a quota.
 
-Every parameter may shut its system's door at a step (`SystemNeed::gate`): the quota does,
+Every parameter may shut its system's door at a step (`SystemNeed::gate`): the quota will,
 off its cadence or when it gives nothing. The door is read first, before anything else, so a
 system off its cadence costs one read and runs no block. A step it asked for with `WakeAt` that
 passes while its door is shut does not wake the graph at each step: the system keeps it, and
@@ -310,11 +312,11 @@ A family of several passes per step has one node per pass, each built for its pa
 (`SystemSetup::pass`, which a parameter reads with `NeedBuild::pass`), the passes one after the
 other. A pass sees what the one before wrote. The entities created and destroyed in the passes
 are changed once, at the end of the last pass, in the order of the passes. A pass the step
-does not make (fewer passes than compiled) runs nothing. Each pass reads its inboxes and the
+does not make (fewer passes than compiled) will run nothing, its door shut by the quota. Each pass reads its inboxes and the
 rows added as a system of its own: a system that reads events in each of four passes sees
 them four times. To handle them once, read them at the pass 0 only: a parameter of your own
-reads its pass when it is built (`NeedBuild::pass`), and the quota its family
-(`NeedBuild::family`).
+reads its pass when it is built (`NeedBuild::pass`) and its family (`NeedBuild::family`), as
+the quota will.
 
 ### When a system runs
 

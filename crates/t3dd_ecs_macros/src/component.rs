@@ -341,7 +341,8 @@ fn predicted_checks(ty: &syn::Ident, span: Span) -> TokenStream {
         const _: () = ::t3dd_ecs::__support::require_predicted::<#ty>();
         const _: () = ::core::assert!(
             !::t3dd_ecs::__support::declared_by_ui::<#ty>(),
-            "a type of the interface (its stable name in the module `ui`) is never `predicted` \
+            "a type of the interface (its stable name in the module of the interface, `UI_MODULE`) is \
+             never `predicted` \
              (`ecs.ui_type_predicted`): the interface lives out of the photo of the world"
         );
     }

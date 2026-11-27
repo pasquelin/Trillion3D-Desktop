@@ -339,6 +339,29 @@ fn a_query_of_the_predicted_rows_writes_no_other_by_its_handle() -> Result<(), E
         // Without the filter, every entity is written.
         world.query(&mut plain, version)?.get_mut(entity, |_| ())?;
     }
+    // Its handle allocates nothing, the entity written or refused, once warmed up.
+    if let [kept, off, ..] = handles[..] {
+        let mut query = world.query(&mut predicted, version)?;
+        let mut write = |entity| {
+            let mut written = Ok(());
+            let allocations = allocation_counter::measure(|| {
+                written = query.get_mut(entity, |mut place| place.x = 1.0);
+            })
+            .count_total;
+            (written, allocations)
+        };
+        for _ in 0..3 {
+            assert!(write(kept).0.is_ok());
+            assert!(write(off).0.is_err());
+        }
+        assert_eq!(write(kept), (Ok(()), 0));
+        let (refused, allocations) = write(off);
+        assert!(
+            matches!(refused, Err(EcsError::QueryRefused { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(allocations, 0);
+    }
     // An entity the query would not hold anyway, without `Predicted`, is not one of its rows:
     // no word of the filter of the engine.
     let bare = world.create_now(&mut ReflectedValues(&[]))?;

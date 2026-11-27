@@ -295,7 +295,8 @@ plays): a predicted system may emit it, and `EventDecl::presentation` says so to
 that plays it. The key that lets that module play it once across a replay comes with the
 option `rollback`; until then, a replay sends it again. It travels and is read as any other
 event. A system that says what it touches (`touches(…)`) sends its events by `EventOutbox`,
-never by its deferred writer.
+never by its deferred writer; until the records are checked against it, with the option
+`rollback`, the world trusts it.
 
 ## Commands sent by systems
 

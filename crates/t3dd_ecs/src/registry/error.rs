@@ -10,6 +10,7 @@ use t3dd_reflect::ReflectError;
 
 use crate::deferred::AuthorityCheck;
 use crate::entity::EntityHandle;
+use crate::registry::frozen::UI_MODULE;
 
 /// The codes of the world: a closed list, and `ALL` holds it.
 pub mod codes {
@@ -636,7 +637,7 @@ impl fmt::Display for EcsError {
             ),
             Self::AuthorityMismatch { graph, world } => write!(
                 f,
-                "the graph was built for the mode of authority {graph:?} and the world is in the mode {world:?}: build the graph again for the mode of the world, and prepare the world for it again"
+                "the graph was built for the mode of authority {graph:?} and the world, or a system added to the graph after, is in the mode {world:?}: build the graph again for the mode of the world, and prepare the world for it again"
             ),
             Self::RunWrongWorld => {
                 f.write_str("a node of the world was run on another world than its graph's")
@@ -689,7 +690,7 @@ impl fmt::Display for EcsError {
             ),
             Self::UiTypePredicted { ty } => write!(
                 f,
-                "the type `{ty}` belongs to the interface and is declared `predicted`: the interface lives out of the photo of the world; take `predicted` off it, or move the type out of the module `ui`"
+                "the type `{ty}` belongs to the interface and is declared `predicted`: the interface lives out of the photo of the world; take `predicted` off it, or move the type out of the module `{UI_MODULE}`"
             ),
         }
     }
