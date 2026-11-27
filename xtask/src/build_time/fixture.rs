@@ -79,8 +79,7 @@ pub(super) fn options(measure: Measure) -> Options {
         trial_timeout: None,
         seed: Seed::None,
         cargo_arguments: Vec::new(),
-        failed_log_lines: usize::try_from(settings.failed_log_lines).unwrap_or(usize::MAX),
-        log_read_chunk_bytes: std::num::NonZeroU64::new(u64::from(settings.log_read_chunk_bytes))
-            .unwrap_or(std::num::NonZeroU64::MIN),
+        failed_log_lines: settings.shown_log_lines(),
+        log_read_chunk_bytes: settings.log_chunk().unwrap_or(std::num::NonZeroU64::MIN),
     }
 }

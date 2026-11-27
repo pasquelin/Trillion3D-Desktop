@@ -1,6 +1,6 @@
 //! `dev.build_time.measure` and `dev.build_time.run_series` (`crate::build_time`).
 
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 use t3dd_command::{InvocationId, Registry, command_args, command_result, command_set};
@@ -9,7 +9,7 @@ use crate::build_time::series::{NAME_ARGUMENT, SeriesOptions, series_machine_set
 use crate::build_time::{
     ALLOW_DEPENDENTS_ARGUMENT, CARGO_ARGS_ARGUMENT, CargoColor, DEFAULT_MODIFIED_CRATE,
     DEFAULT_PROFILE, MODE_ARGUMENT, MODIFIED_CRATE_ARGUMENT, Measure, Options, PROFILE_ARGUMENT,
-    ProgressEvent, SEED_ARGUMENT, Seed, TRIALS_ARGUMENT, silences_cargo,
+    ProgressEvent, SEED_ARGUMENT, Seed, silences_cargo,
 };
 use crate::commands::events::{self, topics};
 use crate::error::{Error, Result};
@@ -77,7 +77,7 @@ impl ColorChoice {
 pub struct MeasureArgs {
     /// The measure: `cold`, `incremental`, `no_change` or `fresh_tree`; required.
     pub mode: Option<MeasureMode>,
-    /// The number of timed builds, at least 1 (the setting `dev.build_time.trials`): the value
+    /// The number of timed builds (the setting `dev.build_time.trials`): the value
     /// of the project, or the default of the setting, when absent.
     #[reflect(unit = "count(trials)")]
     pub trials: Option<u32>,
@@ -198,21 +198,8 @@ impl MeasureArgs {
             Measure::Incremental,
         )?;
         only_for(self.seed.is_some(), SEED_ARGUMENT, Measure::FreshTree)?;
-        let trials = usize::try_from(settings.trials)
-            .ok()
-            .and_then(NonZeroUsize::new)
-            .ok_or_else(|| {
-                Error::Usage(format!(
-                    "`{TRIALS_ARGUMENT}` must be a whole number, at least 1: {} is not",
-                    settings.trials
-                ))
-            })?;
-        let log_read_chunk_bytes = NonZeroU64::new(u64::from(settings.log_read_chunk_bytes))
-            .ok_or_else(|| {
-                Error::Usage(
-                    "`dev.build_time.log_read_chunk_bytes` must be at least 1 byte".to_owned(),
-                )
-            })?;
+        let trials = settings.timed_builds()?;
+        let log_read_chunk_bytes = settings.log_chunk()?;
         refuse_empty_or_home(PROFILE_ARGUMENT, &self.profile)?;
         let modified_crate = match &self.modified_crate {
             Some(name) => {
@@ -272,7 +259,7 @@ impl MeasureArgs {
             trial_timeout: NonZeroU64::new(u64::from(settings.trial_timeout_seconds)),
             seed,
             cargo_arguments: self.cargo_args.clone(),
-            failed_log_lines: usize::try_from(settings.failed_log_lines).unwrap_or(usize::MAX),
+            failed_log_lines: settings.shown_log_lines(),
             log_read_chunk_bytes,
         })
     }
@@ -289,7 +276,7 @@ pub struct SeriesArgs {
     pub name: String,
     /// The measure: `cold`, `incremental`, `no_change` or `fresh_tree`; required.
     pub mode: Option<MeasureMode>,
-    /// The number of timed builds, at least 1 (the setting `dev.build_time.trials`): the value
+    /// The number of timed builds (the setting `dev.build_time.trials`): the value
     /// of the project, or the default of the setting, when absent.
     #[reflect(unit = "count(trials)")]
     pub trials: Option<u32>,
@@ -406,9 +393,13 @@ impl SeriesArgs {
                 BenchSettings::LOAD_LIMIT_PERCENT,
                 Some(text.parse::<u32>().map_err(|_| {
                     Error::Usage(format!(
-                        "`{}` is `{}` or a whole number of percent, at least 1: `{text}` is not",
+                        "`{}` is `{}` or a whole number of percent, within the bounds of {}: \
+                         `{text}` is not",
                         bench_runner::LOAD_LIMIT.key,
-                        bench_runner::DERIVED
+                        bench_runner::DERIVED,
+                        BenchSettings::LOAD_LIMIT_PERCENT
+                            .decl()
+                            .map_or(bench_runner::LOAD_LIMIT.key, |decl| decl.name)
                     ))
                 })?),
             ),

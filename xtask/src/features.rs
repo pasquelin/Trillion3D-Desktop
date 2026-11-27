@@ -430,12 +430,12 @@ fn require_targets(root: &Path, targets: &[&str]) -> Result<()> {
 
 /// The variables that name the C compiler and the archiver of `target`: the target with `_`
 /// for `-`, after [`C_COMPILER_VARIABLE`] and [`ARCHIVER_VARIABLE`].
-fn kit_variables(target: &str) -> Vec<String> {
+fn kit_variables(target: &str) -> (String, String) {
     let suffix = target.replace('-', "_");
-    [C_COMPILER_VARIABLE, ARCHIVER_VARIABLE]
-        .iter()
-        .map(|prefix| format!("{prefix}{suffix}"))
-        .collect()
+    (
+        format!("{C_COMPILER_VARIABLE}{suffix}"),
+        format!("{ARCHIVER_VARIABLE}{suffix}"),
+    )
 }
 
 /// Refuses the first of `targets` that takes the C compiler of its kit
@@ -447,11 +447,12 @@ fn require_kit_compilers(targets: &[&str], is_set: &dyn Fn(&str) -> bool) -> Res
         if !KIT_COMPILER_TARGETS.contains(target) {
             continue;
         }
-        let variables = kit_variables(target);
-        if !variables.iter().all(|variable| is_set(variable)) {
+        let (compiler, archiver) = kit_variables(target);
+        if !(is_set(&compiler) && is_set(&archiver)) {
             return Err(Error::KitCompilerMissing {
                 target: (*target).to_owned(),
-                variables,
+                compiler,
+                archiver,
             });
         }
     }
@@ -843,7 +844,10 @@ mod tests {
         assert!(PHONE_TARGETS.contains(&android));
         assert_eq!(
             kit_variables(android),
-            ["CC_aarch64_linux_android", "AR_aarch64_linux_android"]
+            (
+                "CC_aarch64_linux_android".to_owned(),
+                "AR_aarch64_linux_android".to_owned()
+            )
         );
         let none = |_: &str| false;
         let only_the_compiler = |name: &str| name.starts_with(C_COMPILER_VARIABLE);
@@ -852,7 +856,8 @@ mod tests {
             match require_kit_compilers(PHONE_TARGETS, is_set) {
                 Err(refusal @ Error::KitCompilerMissing { .. }) => {
                     let message = refusal.to_string();
-                    for variable in kit_variables(android) {
+                    let (compiler, archiver) = kit_variables(android);
+                    for variable in [compiler, archiver] {
                         assert!(message.contains(&variable), "{message}");
                     }
                     assert!(message.contains("(c_compiler_missing)"), "{message}");

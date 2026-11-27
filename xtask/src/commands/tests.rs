@@ -874,14 +874,8 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
         trial_timeout: std::num::NonZeroU64::new(30),
         seed: Seed::None,
         cargo_arguments: vec!["--package".to_owned(), "leaf".to_owned()],
-        failed_log_lines: usize::try_from(
-            crate::settings::BuildTimeSettings::default().failed_log_lines,
-        )
-        .unwrap_or(usize::MAX),
-        log_read_chunk_bytes: std::num::NonZeroU64::new(u64::from(
-            crate::settings::BuildTimeSettings::default().log_read_chunk_bytes,
-        ))
-        .unwrap_or(std::num::NonZeroU64::MIN),
+        failed_log_lines: crate::settings::BuildTimeSettings::default().shown_log_lines(),
+        log_read_chunk_bytes: crate::settings::BuildTimeSettings::default().log_chunk()?,
     };
     let arguments = replay_arguments(&options, "target/b", None);
     assert_eq!(arguments["mode"], "incremental");

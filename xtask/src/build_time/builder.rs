@@ -902,9 +902,8 @@ mod tests {
         directory.write("log", &format!("{}\n", lines.join("\n")))?;
         let path = directory.path().join("log");
         let settings = crate::settings::BuildTimeSettings::default();
-        let shown = usize::try_from(settings.failed_log_lines).unwrap_or(usize::MAX);
-        let chunk =
-            NonZeroU64::new(u64::from(settings.log_read_chunk_bytes)).unwrap_or(NonZeroU64::MIN);
+        let shown = settings.shown_log_lines();
+        let chunk = settings.log_chunk()?;
         let read = |count| last_lines(&path, count, chunk).map_err(Error::io("read", &path));
         assert_eq!(read(2)?, "line 4998\nline 4999");
         assert_eq!(read(1)?, "line 4999");

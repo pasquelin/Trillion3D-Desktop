@@ -13,6 +13,7 @@
 //! no value of the session: its sources say so.
 
 use std::fs;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::Path;
 
 use t3dd_base::{HostKind, HostProfile, ModuleName};
@@ -111,6 +112,39 @@ pub struct CrateGraphSettings {
               origin = "reasoning: the one game of the workspace in P1 (docs/design/workspace.md §15.12)",
               sources = "project", writer = author)]
     pub game_workspaces: SettingList<String>,
+}
+
+impl BuildTimeSettings {
+    /// The timed builds of a measure, as the measure counts them.
+    pub fn timed_builds(&self) -> crate::error::Result<NonZeroUsize> {
+        usize::try_from(self.trials)
+            .ok()
+            .and_then(NonZeroUsize::new)
+            .ok_or_else(|| out_of_bounds(Self::TRIALS))
+    }
+
+    /// The lines of its log the error of a failed build shows, as a count.
+    pub fn shown_log_lines(&self) -> usize {
+        usize::try_from(self.failed_log_lines).unwrap_or(usize::MAX)
+    }
+
+    /// The pieces in which the end of a log is read, never empty.
+    pub fn log_chunk(&self) -> crate::error::Result<NonZeroU64> {
+        NonZeroU64::new(u64::from(self.log_read_chunk_bytes))
+            .ok_or_else(|| out_of_bounds(Self::LOG_READ_CHUNK_BYTES))
+    }
+}
+
+/// The error of a value the bounds of its setting `setting` refuse, which reached the code all
+/// the same: a defect of the tool, its declaration and its reader no longer agreeing.
+fn out_of_bounds(setting: SettingRef) -> crate::error::Error {
+    crate::error::Error::Failed {
+        message: format!(
+            "the value of the setting {} lies outside what its bounds admit: a defect of the \
+             tool",
+            setting.decl().map_or("of the tooling", |decl| decl.name)
+        ),
+    }
 }
 
 /// The settings of `dev.build_time.measure` and `dev.build_time.run_series`.
@@ -617,6 +651,30 @@ mod tests {
     /// The root of a repository with no project file.
     fn bare() -> crate::error::Result<TemporaryDirectory> {
         TemporaryDirectory::create("settings")
+    }
+
+    /// A count of a measure the bounds of its setting refuse, reached all the same, is a defect
+    /// said, never a measure of no build or a log read in pieces of nothing.
+    #[test]
+    fn a_count_of_a_measure_out_of_its_bounds_is_a_defect_said() {
+        let settings = super::BuildTimeSettings {
+            trials: 0,
+            log_read_chunk_bytes: 0,
+            ..super::BuildTimeSettings::default()
+        };
+        for refused in [
+            settings.timed_builds().err().map(|error| error.to_string()),
+            settings.log_chunk().err().map(|error| error.to_string()),
+        ] {
+            assert!(
+                refused
+                    .as_ref()
+                    .is_some_and(|text| text.contains("a defect of the tool")),
+                "{refused:?}"
+            );
+        }
+        let defaults = super::BuildTimeSettings::default();
+        assert!(defaults.timed_builds().is_ok() && defaults.log_chunk().is_ok());
     }
 
     /// An empty list of the machine side gives no name, never one empty name.

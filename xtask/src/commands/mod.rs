@@ -21,8 +21,8 @@
 
 mod bare_graph;
 mod bench;
-pub mod build_time;
-pub mod check;
+pub(crate) mod build_time;
+pub(crate) mod check;
 mod conformity;
 mod crate_graph;
 mod events;

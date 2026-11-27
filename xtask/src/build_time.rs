@@ -349,10 +349,11 @@ impl Planned {
         let protocol = Protocol::plan(&workspace, options)?;
         let layout = Layout::plan(&workspace, start, options)?;
         if let Protocol::FreshTree = protocol {
+            let (measure, deleted) = layout.resolved_measure_directories();
             options.seed.check(
                 &options.cargo_arguments,
                 &|name| env::var_os(name).is_some(),
-                &layout.resolved_measure_directories(),
+                &[measure, deleted],
             )?;
         }
         Ok(Self {

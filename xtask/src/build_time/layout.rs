@@ -364,7 +364,7 @@ impl Layout {
 
     /// The directory of the measure and the name it takes while it is deleted, resolved as
     /// the system will resolve them: what a run deletes when it starts.
-    pub(super) fn resolved_measure_directories(&self) -> Vec<PathBuf> {
+    pub(super) fn resolved_measure_directories(&self) -> (PathBuf, PathBuf) {
         let resolved = |path: PathBuf| fs::canonicalize(&path).unwrap_or(path);
         let measure = self.resolved_build.join(
             self.measure
@@ -372,7 +372,7 @@ impl Layout {
                 .unwrap_or_else(|| self.measure.as_os_str()),
         );
         let deleted = deleting(&measure);
-        vec![resolved(measure), resolved(deleted)]
+        (resolved(measure), resolved(deleted))
     }
 
     /// The workspace root, as Cargo names it.
