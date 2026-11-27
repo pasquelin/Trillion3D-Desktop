@@ -425,11 +425,12 @@ fn label_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 }
 
 #[test]
-fn a_dry_run_of_a_text_frees_nothing_in_the_task() {
-    // A dry run of a text, in a pass, that the check of its set refuses, and one it admits:
-    // neither frees anything in the task. What they copy, the value it would read back
-    // included, leaves with the values released, freed off the frame (`docs/design/reglages.md`,
-    // amendment 19, point 58 (d)).
+fn a_dry_run_of_a_text_copies_only_what_it_resolves_and_frees_nothing_in_the_task() {
+    // A dry run of a text, in a pass, that the check of its set refuses, and one it admits.
+    // Each copies only what it resolves, the value it would read back; the check takes the
+    // value tried and gives it back, never copies it. Neither frees anything in the task: what
+    // they copy leaves with the values released, freed off the frame
+    // (`docs/design/reglages.md`, amendment 19, points 57 (a) and 58 (d)).
     let mut start = builder(HostProfile::Development);
     if let Err(error) = start.add_set(ModuleName("label"), LabelSettings::DECL) {
         panic!("the label is declared: {error}");
@@ -437,8 +438,8 @@ fn a_dry_run_of_a_text_frees_nothing_in_the_task() {
     let mut registry = freeze(start);
     let mut batch = SettingsBatch::new();
     let mut out = VersionOut::new();
-    // What the task frees for a dry run of `text`, and whether it is refused.
-    let mut freed = |round: u64, text: &str| {
+    // What the task allocates and frees for a dry run of `text`, and whether it is refused.
+    let mut counted = |round: u64, text: &str| {
         batch.push(
             round,
             SettingsEntry::Write(WriteRequest {
@@ -463,16 +464,21 @@ fn a_dry_run_of_a_text_frees_nothing_in_the_task() {
         out.free_released();
         // What is freed: the allocations made, less those still held.
         let freed = i128::from(task.count_total) - i128::from(task.count_current);
-        (freed, refused)
+        (task.count_total, freed, refused)
     };
     // The first rounds make the buffers; the later ones reuse them.
     for round in 0..4 {
-        let admitted = freed(round, "fine");
-        let refused = freed(round, REFUSED_LABEL);
-        assert_eq!((admitted.1, refused.1), (false, true));
+        let admitted = counted(round, "fine");
+        let refused = counted(round, REFUSED_LABEL);
+        assert_eq!((admitted.2, refused.2), (false, true));
         if round > 1 {
             assert_eq!(
                 (admitted.0, refused.0),
+                (1, 1),
+                "round {round}: a dry run of a text copies its resolution, nothing else"
+            );
+            assert_eq!(
+                (admitted.1, refused.1),
                 (0, 0),
                 "round {round}: a dry run of a text, admitted or refused, frees nothing in the task"
             );
