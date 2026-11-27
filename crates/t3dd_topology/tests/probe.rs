@@ -22,12 +22,12 @@ use t3dd_topology::{
     read_level_ratio, release_factor_rule, run_probe_loop, throttle_factor_rule,
 };
 
-/// The rule of the length the design declares: a hundred steps of the clock, from 256
-/// iterations to 1 048 576, the runs a length of the tests (`probe_values`).
+/// The rule of the length the scheduler declares, from the one table (`probe_values`): the
+/// steps of the clock a run lasts, the bounds of the length, the runs a length.
 const LENGTH_RULE: ProbeLengthRule = ProbeLengthRule {
-    min_resolution_multiple: 100,
-    least_iterations: 256,
-    most_iterations: 1_048_576,
+    min_resolution_multiple: probe_values::MIN_RESOLUTION_MULTIPLE,
+    least_iterations: probe_values::LEAST_ITERATIONS,
+    most_iterations: probe_values::MOST_ITERATIONS,
     calibration_runs: probe_values::CALIBRATION_RUNS,
 };
 
@@ -38,16 +38,16 @@ const NOISE: NoiseRule = NoiseRule {
     clock_steps: ONE_STEP_FACTOR,
 };
 
-/// The rule of the interrupted loops the design declares: twice the duration expected, 64
-/// durations at least.
+/// The rule of the interrupted loops the scheduler declares, from the one table
+/// (`probe_values`): the factor past the duration expected, the fewest durations kept.
 const INTERRUPT_RULE: LevelRatioRule = LevelRatioRule {
-    interrupt_factor: 2.0,
-    least_durations: 64,
+    interrupt_factor: probe_values::LEVEL_INTERRUPT_FACTOR,
+    least_durations: probe_values::LEVEL_LEAST_DURATIONS,
     noise: NOISE,
 };
 
-/// The margin of the factor the design declares.
-const MARGIN: f64 = 0.25;
+/// The margin of the factor the scheduler declares (`probe_values`).
+const MARGIN: f64 = probe_values::FACTOR_MARGIN;
 
 /// The step of the monotonic clock of the measuring machine, in nanoseconds: a clock of a
 /// test reads in its steps.
@@ -119,7 +119,7 @@ fn probe_length_follows_clock_resolution() {
     // One nanosecond an iteration; the clock steps 1 ns, then 100 ns (Windows), then
     // 100 µs (a browser).
     let fine = calibrated(&TestClock::new(PS_PER_NS, 1), 1);
-    assert_eq!(fine.iterations, 256);
+    assert_eq!(fine.iterations, LENGTH_RULE.least_iterations);
     let windows = calibrated(&TestClock::new(PS_PER_NS, 100), 100);
     assert_eq!(windows.iterations, 16_384);
     assert!(
@@ -287,8 +287,10 @@ fn throttled_from_start_seen_by_main_thread_class() {
     }
 }
 
-/// The duration of the saturated measure (`task.throttle.level_calibration_ms`, 20 ms).
-const CALIBRATION: NanoDuration = NanoDuration(20_000_000);
+/// The duration of the saturated measure (`task.throttle.level_calibration_ms`, from the one
+/// table).
+const CALIBRATION: NanoDuration =
+    NanoDuration(probe_values::LEVEL_CALIBRATION_MS as u64 * t3dd_base::NS_PER_MS);
 
 /// Every participant plays the probe's loop on its own clock until the deadline of the
 /// measure, keeping its durations in a room reserved before the start.

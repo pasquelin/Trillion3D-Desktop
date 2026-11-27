@@ -659,7 +659,7 @@ fn the_combinations_of_the_new_settings_are_checked() {
 }
 
 /// Amendment 26 point 22 (d): the one table of the values of the tests of `t3dd_topology`,
-/// which cannot read the declarations above it, is the declared defaults.
+/// which cannot read the declarations above it, is the declared defaults and bounds.
 #[test]
 fn the_values_of_the_tests_of_the_topology_are_the_defaults() {
     assert_eq!(
@@ -670,9 +670,34 @@ fn the_values_of_the_tests_of_the_topology_are_the_defaults() {
         topology_levels::SAME_LEVEL_RATIO,
         TaskTopologySettings::SAME_LEVEL_RATIO_DEFAULT
     );
+    type Throttle = TaskThrottleSettings;
     assert_eq!(
         topology_probe::CALIBRATION_RUNS,
-        TaskThrottleSettings::CALIBRATION_RUNS_DEFAULT
+        Throttle::CALIBRATION_RUNS_DEFAULT
+    );
+    assert_eq!(
+        topology_probe::MIN_RESOLUTION_MULTIPLE,
+        Throttle::MIN_RESOLUTION_MULTIPLE_DEFAULT
+    );
+    assert_eq!(
+        topology_probe::LEAST_ITERATIONS..=topology_probe::MOST_ITERATIONS,
+        Throttle::PROBE_ITERATIONS_RANGE
+    );
+    assert_eq!(
+        topology_probe::FACTOR_MARGIN,
+        Throttle::FACTOR_MARGIN_DEFAULT
+    );
+    assert_eq!(
+        topology_probe::LEVEL_INTERRUPT_FACTOR,
+        Throttle::LEVEL_INTERRUPT_FACTOR_DEFAULT
+    );
+    assert_eq!(
+        topology_probe::LEVEL_LEAST_DURATIONS,
+        Throttle::LEVEL_LEAST_DURATIONS_DEFAULT
+    );
+    assert_eq!(
+        topology_probe::LEVEL_CALIBRATION_MS,
+        Throttle::LEVEL_CALIBRATION_MS_DEFAULT
     );
 }
 
