@@ -1990,6 +1990,62 @@ pub struct TaskTopologySettings {
 /// its module is private, and the crate gives it as `ThrottleConfig::SHORTEST_INTERVAL`.
 pub const REREAD_INTERVAL_LEAST_MS: u64 = 500;
 
+/// The refusal of a shorter interval of rereading, with the range it admits, the number read
+/// from `REREAD_INTERVAL_LEAST_MS` when this compiles: the text never copies it (REG-6,
+/// amendment 26 point 22 (b)).
+const REREAD_INTERVAL_REASON: &str = {
+    match core::str::from_utf8(&REREAD_REASON_BYTES) {
+        Ok(reason) => reason,
+        Err(_) => panic!("the refusal of the interval is text"),
+    }
+};
+
+/// The words of the refusal before the number.
+const REREAD_REASON_HEAD: &[u8] = b"the interval of rereading is 0, or at least ";
+/// The words of the refusal after the number.
+const REREAD_REASON_TAIL: &[u8] = b" ms";
+/// The digits of a number written in decimal, by their value.
+const DECIMAL_DIGITS: &[u8] = b"0123456789";
+
+/// The digits of `value` written in decimal.
+const fn decimal_digits(value: u64) -> usize {
+    let base = t3dd_base::DECIMAL_BASE as u64;
+    let (mut left, mut digits) = (value / base, 1);
+    while left > 0 {
+        left /= base;
+        digits += 1;
+    }
+    digits
+}
+
+/// The bytes of the refusal of a shorter interval: its head, the number, its tail.
+const REREAD_REASON_BYTES: [u8; REREAD_REASON_HEAD.len()
+    + decimal_digits(REREAD_INTERVAL_LEAST_MS)
+    + REREAD_REASON_TAIL.len()] = {
+    let base = t3dd_base::DECIMAL_BASE as u64;
+    let digits = decimal_digits(REREAD_INTERVAL_LEAST_MS);
+    let mut bytes = [0; REREAD_REASON_HEAD.len()
+        + decimal_digits(REREAD_INTERVAL_LEAST_MS)
+        + REREAD_REASON_TAIL.len()];
+    let mut at = 0;
+    while at < REREAD_REASON_HEAD.len() {
+        bytes[at] = REREAD_REASON_HEAD[at];
+        at += 1;
+    }
+    let (mut left, mut digit) = (REREAD_INTERVAL_LEAST_MS, digits);
+    while digit > 0 {
+        digit -= 1;
+        bytes[REREAD_REASON_HEAD.len() + digit] = DECIMAL_DIGITS[(left % base) as usize];
+        left /= base;
+    }
+    let mut tail = 0;
+    while tail < REREAD_REASON_TAIL.len() {
+        bytes[REREAD_REASON_HEAD.len() + digits + tail] = REREAD_REASON_TAIL[tail];
+        tail += 1;
+    }
+    bytes
+};
+
 /// An interval of rereading is 0 or at least `REREAD_INTERVAL_LEAST_MS`.
 fn topology_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     reread_interval_valid(
@@ -2006,7 +2062,7 @@ pub(crate) fn reread_interval_valid(interval_ns: Option<u64>) -> Result<(), Comb
     if interval_ns.is_some_and(|ns| ns != 0 && ns < least) {
         return Err(CombinationError {
             settings: &[REREAD_INTERVAL],
-            reason: "the interval of rereading is 0, or at least the shortest interval of the probe its description gives",
+            reason: REREAD_INTERVAL_REASON,
         });
     }
     Ok(())
@@ -2580,6 +2636,20 @@ mod tests {
         assert_eq!(
             blocking_rule(&view),
             SettingValue::Unsigned(u64::from(*blocking.end()))
+        );
+    }
+
+    /// REG-6 and amendment 26 point 22 (b): the refusal of a shorter interval of rereading
+    /// gives the range it admits, its number read from the bound.
+    #[test]
+    fn the_refusal_of_an_interval_gives_its_range() {
+        let shorter = REREAD_INTERVAL_LEAST_MS.saturating_mul(NS_PER_MS) - 1;
+        let Err(refused) = reread_interval_valid(Some(shorter)) else {
+            panic!("a shorter interval is refused");
+        };
+        assert_eq!(
+            refused.reason,
+            format!("the interval of rereading is 0, or at least {REREAD_INTERVAL_LEAST_MS} ms")
         );
     }
 
