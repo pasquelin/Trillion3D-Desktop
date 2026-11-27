@@ -123,7 +123,6 @@ pub use device::{
 ))]
 pub use encode::{
     BufferCopy, BufferToTexture, ClearColor, CommandPool, NativeBatch, ReadSource, SpentBatch,
-    SubmitRefused, Submitted,
 };
 #[cfg(any(
     target_os = "macos",
@@ -252,8 +251,6 @@ pub enum BridgeError {
     /// A batch of the pool is out, or its last one is not done on the GPU (`gpu.pool_busy`):
     /// the worker takes a spare pool, without waiting.
     PoolBusy,
-    /// More waits than the pool reserved for a batch (`gpu.waits_full`).
-    WaitsFull,
     /// More readback copies in one batch than its pool reserved (`gpu.readback_marks_full`).
     ReadbackMarksFull,
     /// The watcher is called from another thread than the one bound to it
@@ -294,7 +291,6 @@ impl BridgeError {
             Self::ViewNotAllowed => "gpu.view_not_allowed",
             Self::CaseTaken => "gpu.case_taken",
             Self::PoolBusy => "gpu.pool_busy",
-            Self::WaitsFull => "gpu.waits_full",
             Self::ReadbackMarksFull => "gpu.readback_marks_full",
             Self::NotWatchThread => "gpu.not_watch_thread",
             Self::NotResidentYet => "gpu.not_resident_yet",
