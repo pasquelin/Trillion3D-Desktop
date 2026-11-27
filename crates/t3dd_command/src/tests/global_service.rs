@@ -2249,28 +2249,7 @@ fn a_retry_cut_by_the_deadline_asks_for_the_service_again() -> Outcome {
 
 #[test]
 fn a_command_held_at_the_head_for_room_is_asked_for_by_a_take() -> Outcome {
-    let settings = settings_with(least_queues);
-    let mut host = Prepared3::with(&settings, true, &WITNESSES_DROPPED)?;
-    let room = host.registry.global_queue.capacity();
-    // The end of a job that gives the tool back, then a prepared command behind it.
-    host.save(1, false)?;
-    host.lot();
-    drain(&host.registry);
-    host.runner.run_once(&host.registry);
-    host.save(0, false)?;
-    host.main.step(&host.registry);
-    // A command waiting for a retry, which answers as soon as it is retried.
-    host.registry
-        .later
-        .push(numbered(90, 1))
-        .map_err(|_| "a place")?;
-    // The outbound queue full, the waiting table two places from its reserve: the end and
-    // the retry it makes due take them, the newer one waits at the head for want of a place
-    // for its answer.
-    fill_the_outbound_queue(&host.registry);
-    while host.waiting.len() + 2 < room {
-        host.waiting.push_back(filler());
-    }
+    let (mut host, _) = a_newer_one_to_hold_at_the_head()?;
     let wakes = count_service_wakes(&host.registry);
     host.lot();
     assert_eq!(host.registry.global_front.len(), 1);
@@ -3569,26 +3548,27 @@ fn exported_session_with_global_calls_replays_alike() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn prepared_command_keeps_the_bound_of_the_waiting_table() -> Outcome {
+/// A host whose next lot holds a newer prepared command at the head of the global queue for
+/// want of a place for its answer: the end of a job that gives the tool back, then a prepared
+/// command that answers at once, behind them a command waiting for a retry; the outbound
+/// queue full, the waiting table two places from its reserve, what the end applied writes
+/// reserved. The end takes a place and makes the retry due, the retry takes the last. With
+/// the calls of the holder, of the retried one and of the newer one.
+fn a_newer_one_to_hold_at_the_head()
+-> Result<(Prepared3, [crate::ids::InvocationId; 3]), Box<dyn std::error::Error>> {
     let settings = settings_with(least_queues);
     let mut host = Prepared3::with(&settings, true, &WITNESSES_DROPPED)?;
     let room = host.registry.global_queue.capacity();
     host.waiting = VecDeque::with_capacity(room);
-    // The end of a job that gives the tool back, at the head of the global queue.
     let holder = host.save(1, false)?;
     host.lot();
     drain(&host.registry);
     host.runner.run_once(&host.registry);
-    // Behind it, a prepared command that answers at once.
     let newer = host.save(0, false)?;
     host.main.step(&host.registry);
-    // A command waiting for a retry, which answers as soon as it is retried.
     let waits = numbered(90, 1);
     let retried = waits.invocation;
     host.registry.later.push(waits).map_err(|_| "a place")?;
-    // The outbound queue full, the table two places from its reserve; what the end
-    // applied writes, reserved.
     fill_the_outbound_queue(&host.registry);
     while host.waiting.len() + 2 < room {
         host.waiting.push_back(filler());
@@ -3598,6 +3578,13 @@ fn prepared_command_keeps_the_bound_of_the_waiting_table() -> Outcome {
         .ok_or("the slot")?
         .poses
         .reserve(room);
+    Ok((host, [holder, retried, newer]))
+}
+
+#[test]
+fn prepared_command_keeps_the_bound_of_the_waiting_table() -> Outcome {
+    let (mut host, [holder, retried, newer]) = a_newer_one_to_hold_at_the_head()?;
+    let room = host.registry.global_queue.capacity();
     // The end takes a place and makes the retry due; the newer one finds a place, then the
     // retry takes the last: the newer one waits at the head of the queue.
     let counted = allocation_counter::measure(|| {
