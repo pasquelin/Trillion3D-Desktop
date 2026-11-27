@@ -1313,9 +1313,13 @@ impl Registry {
             .collect()
     }
 
-    /// The rank of an error code in the closed list of this registry, for the fixed records.
+    /// The rank of an error code in the closed list of this registry, for the fixed records;
+    /// the marker of no code (`NO_CODE`) for a code outside it.
     pub(crate) fn code_rank(&self, code: t3dd_base::ErrorCode) -> u32 {
-        self.code_ranks.get(&code).copied().unwrap_or(u32::MAX)
+        self.code_ranks
+            .get(&code)
+            .copied()
+            .unwrap_or(crate::record::NO_CODE)
     }
 
     /// The folder of the kept copies (`persist.backup_dir`), as applied last: the host

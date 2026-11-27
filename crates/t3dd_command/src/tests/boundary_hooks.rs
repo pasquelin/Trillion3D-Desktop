@@ -745,3 +745,16 @@ fn filler() -> Box<Envelope> {
         crate::ids::Author::FIRST_PERSON,
     ))
 }
+
+#[test]
+fn code_outside_the_registry_is_recorded_as_no_code() -> Outcome {
+    let registry = registry()?;
+    let outside = t3dd_base::ErrorCode::declare("demo.never_declared");
+    // The one marker of the record, whoever writes it.
+    assert_eq!(registry.code_rank(outside), crate::record::NO_CODE);
+    assert_ne!(
+        registry.code_rank(codes::INVALID_ARGUMENTS),
+        crate::record::NO_CODE
+    );
+    Ok(())
+}
