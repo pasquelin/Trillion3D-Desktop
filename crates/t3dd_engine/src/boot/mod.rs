@@ -58,9 +58,7 @@ use crate::settings::apply::{ChangedParts, SocleInForce};
 use crate::settings::boundary::BOUNDARY_READER;
 use crate::settings::command::{CommandPlaySettings, CommandSettings};
 use crate::settings::memory::PRESSURE_READING_OFF;
-use crate::settings::{
-    command_sets, foundation, inscribe_every_set, memory_sets, resolved, task_sets,
-};
+use crate::settings::{command_sets, foundation, inscribe_every_set, memory_sets, resolved};
 use crate::tasks::{
     EnergyFollower, FIRST_SAME_LEVEL_RATIO, SchedulerFacts, scheduler_config, start_scheduler,
     topology_after_freeze,
@@ -611,7 +609,6 @@ pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
     if allowed < BUDGET_BYTES_LOWEST {
         return Err(error::memory_too_small(allowed, BUDGET_BYTES_LOWEST));
     }
-    check_stacks(&registry)?;
     if !given_device_class {
         t3dd_journal::journal!(
             info,
@@ -801,42 +798,4 @@ fn fingerprint(project: &Path) -> u64 {
         .copied()
         .map(u64::from_le_bytes)
         .unwrap_or_default()
-}
-
-/// The stack of a thread that checks a reflected value holds at least the lower bound of its
-/// own setting and the room of a pattern (docs/design/core.md amendment 25 point 12).
-fn check_stacks(registry: &SettingsRegistry) -> Result<(), EngineError> {
-    let room = resolved::<crate::settings::build::PatternSettings>(
-        registry,
-        crate::settings::build::PatternSettings::DECL,
-    )
-    .stack_room_bytes;
-    let tasks = task_sets(registry);
-    let stacks = [
-        (
-            "task.stack_bytes.frame",
-            tasks.stack.frame,
-            *t3dd_tasks::TaskStackSettings::FRAME_RANGE.start(),
-        ),
-        (
-            "task.stack_bytes.service",
-            tasks.stack.service,
-            *t3dd_tasks::TaskStackSettings::SERVICE_RANGE.start(),
-        ),
-        (
-            "task.stack_bytes.dedicated.link",
-            tasks.dedicated_stack.link,
-            *t3dd_tasks::TaskDedicatedStackSettings::LINK_RANGE.start(),
-        ),
-    ];
-    for (name, bytes, least) in stacks {
-        if bytes < least.saturating_add(room) {
-            return Err(error::combination(
-                name,
-                "reflect.pattern.stack_room_bytes",
-                "the stack of a thread that checks a reflected value holds the lower bound of its own setting and the room of a pattern",
-            ));
-        }
-    }
-    Ok(())
 }

@@ -1577,7 +1577,7 @@ pub struct TaskSpinCalibrationSettings {
 /// The settings of the domain `task.stack_bytes`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.stack_settings", version = 1, default)]
-#[settings(domain = "task.stack_bytes", group = none)]
+#[settings(domain = "task.stack_bytes", group = none, check = stacks_valid)]
 pub struct TaskStackSettings {
     /// The stack of a frame worker; taken when the thread is made.
     #[reflect(range(65536..=67108864), unit = "bytes")]
@@ -1597,7 +1597,7 @@ pub struct TaskStackSettings {
 /// The settings of the domain `task.stack_bytes.dedicated`, one per role.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.dedicated_stack_settings", version = 1, default)]
-#[settings(domain = "task.stack_bytes.dedicated", group = none)]
+#[settings(domain = "task.stack_bytes.dedicated", group = none, check = dedicated_stacks_valid)]
 pub struct TaskDedicatedStackSettings {
     /// The stack of the thread of the link; taken when the thread is made.
     #[reflect(range(65536..=67108864), unit = "bytes")]
@@ -1620,6 +1620,89 @@ pub struct TaskDedicatedStackSettings {
               origin = "reasoning: a thread of a device waits for it and plays neither systems nor a recursion of the scene, as the link",
               sources = "project, platform", writer = author)]
     pub peripheral_clock: u64,
+}
+
+/// The setting of the room the check of a reflected value takes on the stack of its thread: a
+/// setting of the build, whose value is the constant of `t3dd_reflect`.
+const PATTERN_ROOM: &str = "reflect.pattern.stack_room_bytes";
+
+/// Why a stack is refused under the room of a pattern.
+const STACK_ROOM_REASON: &str =
+    "a stack holds the least of its own setting and the room of the check of a reflected value";
+
+/// One stack of a set of stacks: its field, the least of its declared range, and the two
+/// settings a refusal names.
+struct StackFloor {
+    /// The field of the stack.
+    field: t3dd_settings::FieldIndex,
+    /// The least of its declared range.
+    least: u64,
+    /// The stack and the room of a pattern, by their full names.
+    named: &'static [&'static str],
+}
+
+/// Each stack of `stacks` in `set` holds at least the least of its own range and the room a
+/// check of a reflected value takes on the stack (`t3dd_reflect::PATTERN_STACK_ROOM_BYTES`):
+/// the one check of every set of stacks, at the freeze and at each write.
+fn stacks_hold_pattern_room(
+    set: &dyn SettingSetValue,
+    stacks: &[StackFloor],
+) -> Result<(), CombinationError> {
+    let room = u64::try_from(t3dd_reflect::PATTERN_STACK_ROOM_BYTES).unwrap_or(u64::MAX);
+    match stacks.iter().find(|stack| {
+        set.read(stack.field)
+            .as_unsigned()
+            .is_some_and(|bytes| bytes < stack.least.saturating_add(room))
+    }) {
+        Some(stack) => Err(CombinationError {
+            settings: stack.named,
+            reason: STACK_ROOM_REASON,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// The stacks of the workers hold the room of a pattern.
+fn stacks_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    stacks_hold_pattern_room(
+        set,
+        &[
+            StackFloor {
+                field: TaskStackSettings::FRAME.field,
+                least: *TaskStackSettings::FRAME_RANGE.start(),
+                named: &["task.stack_bytes.frame", PATTERN_ROOM],
+            },
+            StackFloor {
+                field: TaskStackSettings::SERVICE.field,
+                least: *TaskStackSettings::SERVICE_RANGE.start(),
+                named: &["task.stack_bytes.service", PATTERN_ROOM],
+            },
+        ],
+    )
+}
+
+/// The stacks of the dedicated threads hold the room of a pattern.
+fn dedicated_stacks_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    stacks_hold_pattern_room(
+        set,
+        &[
+            StackFloor {
+                field: TaskDedicatedStackSettings::LINK.field,
+                least: *TaskDedicatedStackSettings::LINK_RANGE.start(),
+                named: &["task.stack_bytes.dedicated.link", PATTERN_ROOM],
+            },
+            StackFloor {
+                field: TaskDedicatedStackSettings::PERIPHERAL.field,
+                least: *TaskDedicatedStackSettings::PERIPHERAL_RANGE.start(),
+                named: &["task.stack_bytes.dedicated.peripheral", PATTERN_ROOM],
+            },
+            StackFloor {
+                field: TaskDedicatedStackSettings::PERIPHERAL_CLOCK.field,
+                least: *TaskDedicatedStackSettings::PERIPHERAL_CLOCK_RANGE.start(),
+                named: &["task.stack_bytes.dedicated.peripheral_clock", PATTERN_ROOM],
+            },
+        ],
+    )
 }
 
 /// The settings of the domain `task.dedicated_class`, one per role.
@@ -2599,6 +2682,12 @@ mod tests {
             service_class_setting_rule(&FactView::of_facts(&hybrid, READS)),
             ServiceClass::Economy.to_value()
         );
+    }
+
+    #[test]
+    fn the_default_stacks_hold_the_pattern_room() {
+        assert!(stacks_valid(&TaskStackSettings::default()).is_ok());
+        assert!(dedicated_stacks_valid(&TaskDedicatedStackSettings::default()).is_ok());
     }
 
     #[test]

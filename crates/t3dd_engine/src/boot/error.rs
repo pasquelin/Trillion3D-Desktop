@@ -44,10 +44,6 @@ error_code!(
     /// The scheduler does not start.
     pub SCHEDULER_REFUSED = "engine.scheduler_refused"
 );
-error_code!(
-    /// A combination of settings of two sets refused at the start.
-    pub COMBINATION_REFUSED = "engine.combination_refused"
-);
 
 /// The template of a refusal of the start: its text is made, its hint says what to do.
 macro_rules! refusal {
@@ -81,7 +77,6 @@ refusal!(
     "give the process more memory, or set the fact memory.allowed_bytes on a machine that has it"
 );
 refusal!(SCHEDULER, "correct the setting of the scheduler named");
-refusal!(COMBINATION, "raise the first setting, or lower the second");
 
 /// An error of the start, of `code`, its text made now.
 fn refused(
@@ -160,15 +155,6 @@ pub fn scheduler(why: &dyn core::fmt::Display) -> EngineError {
         SCHEDULER_REFUSED,
         &SCHEDULER,
         format!("the scheduler does not start: {why}"),
-    )
-}
-
-/// Two settings of two sets that do not hold together.
-pub fn combination(first: &str, second: &str, why: &str) -> EngineError {
-    refused(
-        COMBINATION_REFUSED,
-        &COMBINATION,
-        format!("`{first}` and `{second}` do not hold together: {why}"),
     )
 }
 

@@ -499,6 +499,27 @@ fn build_settings_read_and_refused_on_write() {
 }
 
 #[test]
+fn a_stack_under_its_bound_plus_the_pattern_room_is_refused_at_the_write() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&[], &[]);
+    let least = *t3dd_tasks::TaskStackSettings::FRAME_RANGE.start();
+    let refused = call(
+        &mut host,
+        &mut person(),
+        "setting.project.set",
+        &format!(r#"{{"name":"task.stack_bytes.frame","value":"{least}"}}"#),
+    );
+    let answer = json(&host, &refused).to_string();
+    assert_ne!(refused.status, Status::Done, "{answer}");
+    assert!(answer.contains("task.stack_bytes.frame"), "{answer}");
+    assert!(
+        answer.contains("reflect.pattern.stack_room_bytes"),
+        "{answer}"
+    );
+}
+
+#[test]
 fn topology_reread_only_when_its_settings_differ() {
     let _alone = alone();
     let reread = |values: &str| {
