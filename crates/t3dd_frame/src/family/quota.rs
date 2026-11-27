@@ -30,8 +30,8 @@ use crate::settings::FrameFamilySettings;
 const LEAST_QUOTA: u32 = 1;
 
 /// Fixed (format): why a system that takes `StepQuota` without being a member of a family is
-/// refused when it is built; the error of the step that meets it says it in full.
-pub(crate) const QUOTA_WANTS_A_FAMILY: &str =
+/// refused when it is built; the error of the step that meets it says it whole.
+const QUOTA_WANTS_A_FAMILY: &str =
     "it takes a `StepQuota`, which only a member of a family takes (`family = \"…\"`)";
 
 /// Fixed (structure): no copy of a set of settings in the world at this step, kept in an atomic

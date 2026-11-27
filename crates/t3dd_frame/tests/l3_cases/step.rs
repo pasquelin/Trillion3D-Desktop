@@ -29,6 +29,29 @@ fn names(graph: &StepGraph) -> Vec<&'static str> {
     graph.spec().nodes.iter().map(|node| node.name).collect()
 }
 
+/// A system `cosmetic` that writes a type that is not.
+#[system(module = "trial", cosmetic)]
+fn smudge(mut marks: Query<'_, &mut Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|_| {})
+}
+
+#[test]
+fn a_refused_system_says_why_at_assembly() {
+    within(|| {
+        let world = trial_world();
+        let Err(error) = try_assemble(&world, &[core(&SMUDGE)]) else {
+            panic!("a system cosmetic that writes a type that is not is refused");
+        };
+        // The author of the game reads the system and the type in cause, not a code alone.
+        assert_eq!(error.code, t3dd_ecs::codes::COSMETIC_WRITE_REFUSED);
+        let text = error.to_string();
+        assert!(
+            text.contains("trial.smudge") && text.contains("trial.mark"),
+            "{text}"
+        );
+    });
+}
+
 /// The ordinary graph of the steps of `world` with `systems`, or why it is refused.
 fn try_assemble(world: &World, systems: &[StepSystem]) -> Result<StepGraph, FrameError> {
     StepTemplate::ordinary().assemble(&StepTarget::of(world), systems)

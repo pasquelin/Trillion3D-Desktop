@@ -129,7 +129,7 @@ pub(crate) mod errors {
             phase = name(phases.0),
             other = name(phases.1),
         );
-        order_cycle_built(&ORDER_AGAINST_MODULE, text)
+        built(codes::ORDER_CYCLE, &ORDER_AGAINST_MODULE, text)
     }
 
     /// The template of the refusal of a system ordered against its own module: a text built
@@ -147,16 +147,12 @@ pub(crate) mod errors {
         let text = format!(
             "the constraints of order make a cycle: the system {system} runs after or before its own module {module}, which holds it"
         );
-        order_cycle_built(&ORDER_OWN_MODULE, text)
+        built(codes::ORDER_CYCLE, &ORDER_OWN_MODULE, text)
     }
 
-    /// A cycle of the constraints of order said by `text`, built off the frame, with the hint
-    /// of `template`.
-    fn order_cycle_built(template: &'static MessageTemplate, text: String) -> FrameError {
-        EngineError::new(
-            codes::ORDER_CYCLE,
-            ErrorMessage::built(template, text, Vec::new()),
-        )
+    /// An error of `code` said by `text`, built off the frame, with the hint of `template`.
+    fn built(code: ErrorCode, template: &'static MessageTemplate, text: String) -> FrameError {
+        EngineError::new(code, ErrorMessage::built(template, text, Vec::new()))
     }
 
     /// A system that must run between two members of the family `family` of several passes,
@@ -182,21 +178,31 @@ pub(crate) mod errors {
         )
     }
 
-    /// A system the world refused to build or to gather in the graph of the step: the refusal
-    /// of a quota outside a family says why, for the author of the system; any other its code.
+    /// The template of the refusal of a system by the world: a text built off the frame, which
+    /// holds the reason the world gives whole.
+    static SYSTEM_REFUSED: MessageTemplate =
+        MessageTemplate::checked("{what}", &["what"], None, None);
+
+    /// The template of the refusal of the declaration of a system when it is built, which only
+    /// the quota outside a family gives: the same text, with its hint.
+    static DECLARATION_REFUSED: MessageTemplate = MessageTemplate::checked(
+        "{what}",
+        &["what"],
+        Some("declare the system in a family (family = \"…\"), or take the quota away"),
+        None,
+    );
+
+    /// A system the world refused to build or to gather in the graph of the step: its code and
+    /// the reason the world gives, whole, for the author of the system. Off the frame.
     pub(crate) fn of_system(error: EcsError, system: &'static str) -> FrameError {
-        match error {
-            EcsError::DeclarationRefused { reason, .. }
-                if reason == crate::family::QUOTA_WANTS_A_FAMILY =>
-            {
-                EngineError::new(
-                    error.code(),
-                    message!("the graph of the step could not be made: the system {system} takes a StepQuota, which only a member of a family takes", system = system;
-                             hint = "declare the system in a family (family = \"…\"), or take the quota away"),
-                )
-            }
-            other => of_code(other.code(), system),
-        }
+        let template = match error {
+            EcsError::DeclarationRefused { .. } => &DECLARATION_REFUSED,
+            _ => &SYSTEM_REFUSED,
+        };
+        let text = format!(
+            "the graph of the step could not be made: the system {system} is refused: {error}"
+        );
+        built(error.code(), template, text)
     }
 
     /// An error of the world or of the scheduler, by its code, while a graph of the step is
