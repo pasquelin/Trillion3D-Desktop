@@ -2097,19 +2097,28 @@ fn a_copy_posted_while_the_server_serves_takes_effect_at_the_next_request() -> O
         let (server, _host) = mcp_over(&["garden"], settings.clone())?;
         let inbox = server.settings_inbox();
         let ttl = settings.list_ttl_ms() / 2;
-        let newer = settings.clone().with_list_ttl_ms(ttl)?;
+        let fresher = settings.clone().with_list_ttl_ms(ttl)?;
+        let summed = fresher.clone().with_text_mirror(TextMirror::Summary);
         let list = |id| request(id, "tools/list", json!({"_meta": meta_latest()}));
+        // Posted by the host while the server serves, between two requests.
+        let post = |copy: McpSettings| -> Step {
+            let inbox = inbox.clone();
+            Step::Do(Box::new(move || {
+                inbox.post(&copy);
+                Ok(())
+            }))
+        };
         let lines = steps(
             served,
             server,
             vec![
                 Step::Send(list(1)),
-                // Posted by the host while the server serves, between two requests.
-                Step::Do(Box::new(move || {
-                    inbox.post(&newer);
-                    Ok(())
-                })),
+                post(fresher),
+                // Taken at a list.
                 Step::Send(list(2)),
+                post(summed),
+                // Taken at a call.
+                Step::Send(call_latest(3, "session.info", json!({}))),
             ],
         )?;
         assert_eq!(
@@ -2118,6 +2127,11 @@ fn a_copy_posted_while_the_server_serves_takes_effect_at_the_next_request() -> O
             "{served:?}"
         );
         assert_eq!(answer_of(&lines[2])?["result"]["ttlMs"], ttl, "{served:?}");
+        assert_eq!(
+            answer_of(&lines[4])?["result"]["content"][0]["text"],
+            "session.info done",
+            "{served:?}"
+        );
     }
     Ok(())
 }
