@@ -1001,3 +1001,141 @@ fn a_reference_written_by_key_records_replace() -> Outcome {
     );
     Ok(())
 }
+
+/// A batch of `rows` rows of the type `T` (each made by `make` from its rank) and as many
+/// plain values, in two sections and one group.
+fn batch_of<T: Component>(
+    world: &World,
+    rows: u32,
+    make: fn(u32) -> T,
+) -> Result<t3dd_ecs::CreationBatch, EcsError> {
+    let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
+    let plain = world
+        .types()
+        .key_of::<Plain>()
+        .ok_or(EcsError::UnknownType)?;
+    let mut batch = t3dd_ecs::CreationBatch::new(world.types());
+    let typed = batch.section(&[key])?;
+    let plains = batch.section(&[plain])?;
+    for at in 0..rows {
+        batch.column(typed, key)?.push_reflected(&make(at))?;
+        batch.column(plains, plain)?.push_reflected(&Plain(at))?;
+    }
+    batch.group(&[(typed, 0, rows), (plains, 0, rows)])?;
+    Ok(batch)
+}
+
+/// The allocations of the application of `batch`, made whole.
+fn applied(world: &mut World, batch: &mut t3dd_ecs::CreationBatch) -> Result<u64, EcsError> {
+    let mut progress = Ok(t3dd_ecs::BatchProgress::default());
+    let allocations = allocation_counter::measure(|| {
+        progress = world.apply_creation_batch(batch, t3dd_ecs::BatchOrigin::World);
+    })
+    .count_total;
+    if progress?.done() {
+        Ok(allocations)
+    } else {
+        Err(EcsError::Busy)
+    }
+}
+
+/// A batch of `rows` spots given their companion, and as many plain values.
+fn given_companions(world: &World, rows: u32) -> Result<t3dd_ecs::CreationBatch, EcsError> {
+    let spot = world
+        .types()
+        .key_of::<Spot>()
+        .ok_or(EcsError::UnknownType)?;
+    let mark = world
+        .types()
+        .key_of::<Mark>()
+        .ok_or(EcsError::UnknownType)?;
+    let plain = world
+        .types()
+        .key_of::<Plain>()
+        .ok_or(EcsError::UnknownType)?;
+    let mut batch = t3dd_ecs::CreationBatch::new(world.types());
+    let spots = batch.section(&[spot, mark])?;
+    let plains = batch.section(&[plain])?;
+    for at in 0..rows {
+        batch.column(spots, spot)?.push_reflected(&Spot(at))?;
+        batch
+            .column(spots, mark)?
+            .push_reflected(&Mark(MARK_AT_START))?;
+        batch.column(plains, plain)?.push_reflected(&Plain(at))?;
+    }
+    batch.group(&[(spots, 0, rows), (plains, 0, rows)])?;
+    Ok(batch)
+}
+
+/// The entities the records of `seen` say were created, taken.
+fn created(seen: &SeenLog) -> Vec<EntityHandle> {
+    taken(seen)
+        .iter()
+        .filter(|(kind, _, _)| *kind == StructureKind::Create)
+        .map(|&(_, _, entity)| entity)
+        .collect()
+}
+
+/// Fixed (format): the rows of a batch of trial, over many chunks of a page.
+const BATCH_ROWS: u32 = 2_048;
+
+#[test]
+fn a_batch_birth_gets_its_companion() -> Outcome {
+    let (mut world, seen, _) = world()?;
+    let spot = world.types().key_of::<Spot>().ok_or("spot")?;
+    let reference = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(0))]))?;
+    let placed = world.place(reference)?.archetype;
+    world.destroy_now(reference)?;
+    // The rows reserved where they land, with the companion for the spots: the batch takes
+    // no chunk more.
+    let plain = world.types().key_of::<Plain>().ok_or("plain")?;
+    // Rows over many chunks: a reserve made for another archetype would leave them to take.
+    let rows = BATCH_ROWS;
+    world.reserve_rows(&[spot], rows, None)?;
+    world.reserve_rows(&[plain], rows, None)?;
+    let chunks = world.status()?.chunks;
+    taken(&seen);
+    let mut spots = batch_of(&world, rows, Spot)?;
+    applied(&mut world, &mut spots)?;
+    assert_eq!(world.status()?.chunks, chunks);
+    let born = created(&seen);
+    assert_eq!(born.len(), 2 * usize::try_from(rows)?);
+    let mut with_spot = 0;
+    for &entity in &born {
+        if world.has(entity, spot)? {
+            with_spot += 1;
+            assert_eq!(read::<Mark>(&world, entity)?, Mark(MARK_AT_START));
+            assert_eq!(world.place(entity)?.archetype, placed);
+        } else {
+            assert!(!has::<Mark>(&world, entity)?);
+        }
+    }
+    assert_eq!(with_spot, rows);
+    // Once warm, the companion given by the batch costs it nothing more than the companion
+    // said by the caller: the same allocations (those of a batch, made once each).
+    let mut cost = |world: &mut World, with_companion: bool| -> Result<u64, EcsError> {
+        let mut batch = if with_companion {
+            batch_of(world, 32, Spot)?
+        } else {
+            given_companions(world, 32)?
+        };
+        taken(&seen);
+        let allocations = applied(world, &mut batch)?;
+        for entity in created(&seen) {
+            world.destroy_now(entity)?;
+        }
+        Ok(allocations)
+    };
+    for &entity in &born {
+        world.destroy_now(entity)?;
+    }
+    for _ in 0..3 {
+        cost(&mut world, true)?;
+        cost(&mut world, false)?;
+    }
+    world.reserve_log(512)?;
+    let with_companion = cost(&mut world, true)?;
+    let said = cost(&mut world, false)?;
+    assert_eq!(with_companion, said);
+    Ok(())
+}

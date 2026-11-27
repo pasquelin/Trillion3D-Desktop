@@ -2193,7 +2193,7 @@ enum Placed {
 
 /// Stages the starting value of the companion `companion` of the type `decl` declares, in its
 /// store held by `change`.
-fn stage_companion(
+pub(crate) fn stage_companion(
     change: &mut Change<'_>,
     companion: ComponentKey,
     decl: &ComponentDecl,
@@ -2982,7 +2982,9 @@ fn reserve_chunks(
     let mut change = cells.stores.begin_change(version)?;
     let mut archetypes = cells.archetypes_mut()?;
     let mut archetype = EMPTY_ARCHETYPE;
+    let mut asks_companion = false;
     for &key in keys {
+        asks_companion |= cells.types.decl(key)?.companion.is_some();
         archetype = step_archetype(
             cells,
             rules,
@@ -2992,6 +2994,25 @@ fn reserve_chunks(
             key,
             true,
         )?;
+    }
+    // The archetype the rows land in: with the companion of each type that has one, as a
+    // creation gives it (docs/design/ecs.md amendment 27 point 22 (d)).
+    let asking = if asks_companion { keys } else { &[] };
+    for &key in asking {
+        let decl = cells.types.decl(key)?;
+        if let Some((companion, _)) = cells.companion_of(key, decl)
+            && !archetypes.get(archetype)?.has(companion)
+        {
+            archetype = step_archetype(
+                cells,
+                rules,
+                &mut change,
+                &mut archetypes,
+                archetype,
+                companion,
+                true,
+            )?;
+        }
     }
     let columns = archetypes.get(archetype)?.columns();
     change.reserve(archetype, columns, rows, group)
