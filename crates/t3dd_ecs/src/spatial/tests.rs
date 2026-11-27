@@ -38,10 +38,11 @@ fn facts() -> EcsFacts {
     }
 }
 
-/// The rules of the worlds of the tests: chunks of 1 KiB, so that a forest fills several.
+/// The rules of the worlds of the tests: chunks of a page, the least a world takes, so that a
+/// forest fills several.
 fn rules() -> EcsRules {
     let mut rules = EcsRules::with_rules(facts());
-    rules.chunk_target_bytes = Some(1024);
+    rules.chunk_target_bytes = Some(rules.facts.page_bytes);
     rules.chunk_min_rows = 1;
     rules
 }

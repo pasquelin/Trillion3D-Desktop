@@ -244,7 +244,7 @@ fn derived_system_ignores_entity_filter() -> Outcome {
     let built = PROPAGATE.build_for(&setup)?;
     assert!(built.classes.predicted && built.classes.derived);
     assert!(!built.left_out());
-    world.set_authority_check(AuthorityCheck::Remote);
+    world.set_authority_check(AuthorityCheck::Remote)?;
     assert_eq!(world.left_out().count(), 0);
     // The state received: the parent moves.
     place(
