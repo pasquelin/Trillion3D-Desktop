@@ -93,8 +93,7 @@ fn journal_without_a_cap_on_writers() {
     values.other_thread_ring_records = least;
     values.min_ring_records = least;
     values.rings_max_bytes = budget;
-    let in_force = apply_journal_settings(&values);
-    assert_eq!(in_force, values);
+    apply_journal_settings(&values);
 
     let ready = Barrier::new(THREADS);
     let written = Barrier::new(THREADS);

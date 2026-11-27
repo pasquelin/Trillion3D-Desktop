@@ -9,9 +9,9 @@ use t3dd_collections::FixedRecord;
 use crate::level::JournalLevel;
 use crate::site::JournalSite;
 
-/// The size of a record, in either form: a header of 24 bytes and 104 bytes of encoded
-/// arguments. An invariant of the format: two lines of 64 bytes, one of 128, so that two
-/// records never share a line.
+/// Fixed (format): the size of a record, in either form: a header of 24 bytes and 104 bytes
+/// of encoded arguments. An invariant of the format: two lines of 64 bytes, one of 128, so
+/// that two records never share a line.
 pub const RECORD_BYTES: usize = 128;
 
 /// The marks of a record: its level, whether it names a subject, whether it is a gap.
@@ -19,11 +19,13 @@ pub const RECORD_BYTES: usize = 128;
 pub(crate) struct Marks(u32);
 
 impl Marks {
-    /// The bits of the level: its number, 1 to 5.
+    /// Fixed (format): the bits of the level, its number, 1 to 5, in the three low bits.
     const LEVEL_MASK: u32 = 0b111;
-    /// The record names a subject: its two first values are a handle and a step.
+    /// Fixed (format): the bit above the level that says the record names a subject: its two
+    /// first values are a handle and a step.
     const SUBJECT: u32 = 1 << 3;
-    /// The record is a gap: the records a ring lost, by level, in its five values.
+    /// Fixed (format): the bit above it that says the record is a gap: the records a ring
+    /// lost, by level, in its five values.
     const GAP: u32 = 1 << 4;
 
     /// The marks of a record of `level`.
@@ -100,12 +102,14 @@ pub(crate) struct HistoryRecord {
     pub(crate) args: EncodedArgs,
 }
 
-/// The words of the header of a record of the history: the instant, the rank and the thread,
-/// the marks.
+/// Fixed (format): the words of the header of a record of the history: the instant, the rank
+/// and the thread, the marks.
 const HISTORY_HEADER_WORDS: usize = 3;
 
 impl FixedRecord for HistoryRecord {
     const WORDS: usize = HISTORY_HEADER_WORDS + ENCODED_ARGS_WORDS;
+    type Words = [u64; Self::WORDS];
+    const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
     fn to_words(&self, out: &mut [u64]) {
         out[0] = self.instant.0;
@@ -130,7 +134,7 @@ impl FixedRecord for HistoryRecord {
 }
 
 // Sixteen words: the 128 bytes of the format.
-const _: () = assert!(HistoryRecord::WORDS * 8 == RECORD_BYTES);
+const _: () = assert!(HistoryRecord::WORDS * size_of::<u64>() == RECORD_BYTES);
 // In the ring of a writer, on a target of 64-bit pointers: 8 bytes of reference, 8 of
 // instant, 4 of marks, 104 of values, and the 4 bytes of the thread's place left empty.
 #[cfg(target_pointer_width = "64")]
