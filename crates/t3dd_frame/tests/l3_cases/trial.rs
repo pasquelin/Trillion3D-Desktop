@@ -4,11 +4,10 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, Rate, TickIndex, TrackId};
-use t3dd_collections::ContentHash;
+use t3dd_base::{Rate, TickIndex, TrackId};
 use t3dd_ecs::{
-    Component, ComponentSet, EcsError, EcsFacts, EcsRules, TypeRegistry, World, WorldId,
-    component_set, system,
+    Component, ComponentSet, EcsError, EcsRules, TypeRegistry, World, WorldId, component_set,
+    system,
 };
 use t3dd_frame::clock::{SimClock, StepMode};
 use t3dd_frame::conductor::TrackGraphs;
@@ -19,13 +18,13 @@ use t3dd_frame::step::{
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, PublishTarget,
-    PublishedCopies, SettingSetDecl, SettingTarget, SettingValue, SettingsBatch, SettingsBuilder,
-    SettingsEntry, SettingsRegistry, Source, SourceSnapshot, VersionOut, WriteRequest,
-    prepare_source,
+    PublishTarget, PublishedCopies, SettingSetDecl, SettingValue, SettingsBatch, SettingsEntry,
+    SettingsRegistry, VersionOut,
 };
 use t3dd_tasks::BoundGraph;
 
+use super::commands::project_write;
+use crate::l2_common::facts::test_facts_with_l1d;
 use crate::l2_common::settings::key;
 use crate::l2_common::{Rig, idle_service, locked, spec};
 
@@ -125,6 +124,12 @@ pub fn core(decl: &'static t3dd_ecs::SystemDecl) -> StepSystem {
 
 /// A world of the types of the tests that declares the resources of the step.
 pub fn trial_world() -> World {
+    trial_world_with_l1d(128 * 1024)
+}
+
+/// The world of the trial systems, made for a cache of first level of `l1d_bytes`: what sizes
+/// the blocks of its queries.
+pub fn trial_world_with_l1d(l1d_bytes: u32) -> World {
     let mut types = TypeRegistry::new();
     types.declare(&TRIAL);
     types.declare_resources(&STEP_RESOURCES);
@@ -132,15 +137,7 @@ pub fn trial_world() -> World {
         Ok(types) => types,
         Err(error) => panic!("the types freeze: {error}"),
     };
-    let rules = EcsRules::with_rules(EcsFacts {
-        l1d_bytes: Some(128 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
-    });
+    let rules = EcsRules::with_rules(test_facts_with_l1d(l1d_bytes));
     match World::new(&types, &rules) {
         Ok(world) => world,
         Err(error) => panic!("a world: {error}"),
@@ -246,29 +243,7 @@ pub fn install_copies(rig: &mut Rig, track: TrackId, copies: PublishedCopies) {
     assert!(lot.world.install_settings(copies).is_ok());
 }
 
-/// The entry that writes `value` to `name` (with its address), in the session.
-pub fn session_write(name: &str, value: SettingValue) -> SettingsEntry {
-    SettingsEntry::Write(WriteRequest {
-        target: SettingTarget::Name(Box::from(name)),
-        value: EntryValue::Value(value),
-        source: Source::Session,
-        dry_run: false,
-    })
-}
-
-/// A registry of settings of `sets`, each with the module that declares it.
-pub fn settings_registry(sets: &[(&'static str, &'static SettingSetDecl)]) -> SettingsRegistry {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    for (module, set) in sets {
-        if let Err(error) = builder.add_set(ModuleName(module), set) {
-            panic!("a set of the tests: {error}");
-        }
-    }
-    match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry of settings freezes: {error}"),
-    }
-}
+pub use crate::l2_common::facts::{registry_of as settings_registry, session_write};
 
 /// A registry of settings of the sets a test gives, which makes versions and puts their
 /// buffers in the mailbox of a track at home, as the route of a lot of service would.
@@ -310,25 +285,8 @@ impl TestSettings {
         name: &str,
         value: SettingValue,
     ) {
-        let path = "settings/project.toml";
-        let mut file = ParsedSettingsFile::new(FileOrigin {
-            layer: FileLayer::Project,
-            path: Box::from(path),
-            content: ContentHash::of(name.as_bytes()),
-        });
-        file.push_value(
-            self.registry.decl_index(),
-            name,
-            EntryValue::Value(value),
-            FilePosition { line: 1, column: 1 },
-        );
-        let prepared = prepare_source(&SourceSnapshot::default(), file);
-        self.publish(
-            rig,
-            track,
-            name,
-            SettingsEntry::SwapSource(Box::new(prepared)),
-        );
+        let entry = project_write(self.registry.decl_index(), name, value, self.invocation);
+        self.publish(rig, track, name, entry);
     }
 
     /// Applies `entry`, and puts the buffer of `track` in its mailbox, dated at its next step.

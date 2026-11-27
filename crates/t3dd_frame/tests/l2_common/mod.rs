@@ -3,6 +3,7 @@
 //! stages made of one exclusive node each, a test stage at a cadence of its own, and the
 //! settings of the tests. The one test program of the lot uses all of it.
 
+pub mod facts;
 pub mod scenarios;
 pub mod settings;
 
@@ -15,7 +16,7 @@ use std::time::Instant;
 
 use t3dd_base::{ModuleName, NameKey, Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::intern;
-use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
+use t3dd_ecs::{TypeRegistry, World};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorWaiter, CycleReport, FrameConductor, FrameSettings, ImageInput,
@@ -166,16 +167,7 @@ pub fn world() -> World {
         Ok(types) => types,
         Err(error) => panic!("the types freeze: {error}"),
     };
-    let rules = EcsRules::with_rules(EcsFacts {
-        l1d_bytes: Some(128 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
-    });
-    match World::new(&types, &rules) {
+    match World::new(&types, &facts::test_rules()) {
         Ok(world) => world,
         Err(error) => panic!("a world: {error}"),
     }

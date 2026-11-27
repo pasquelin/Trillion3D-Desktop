@@ -3,44 +3,23 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{HostKind, HostProfile, NameKey, Rate, SessionSeed, TickIndex, TrackId};
-use t3dd_command::{
-    CallSource, Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder,
-    ShippedOutput,
-};
+use t3dd_base::{HostKind, HostProfile, NameKey, Rate, TickIndex, TrackId};
+use t3dd_command::{CallSource, Registry};
 use t3dd_ecs::World;
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{
-    EntryValue, SettingTarget, SettingValue, SettingsBuilder, SettingsEntry, SettingsPublisher,
-    Source, TrackDelta, WriteRequest,
-};
-use t3dd_tasks::{RunInput, RunOutcome, VersionBase};
+use t3dd_settings::{SettingValue, SettingsBuilder, SettingsPublisher, TrackDelta};
+use t3dd_tasks::RunInput;
 
 use super::ServiceTemplate;
 use crate::clock::{RateAnchor, SimStep};
 use crate::conductor::{LotKind, MainServiceLoad, TrackLot};
 use crate::settings::FrameReloadSettings;
 use crate::step::FRAME_MODULE;
-use crate::step::tests::{Outcome, lot_in, play, scheduler, world};
+use crate::step::tests::{AroundLot, Outcome, counted_rounds, lot_in, nothing, scheduler, world};
 
-/// The facts of the host of the tests.
-fn host() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x5e),
-        steps_per_second: 120,
-        project_fingerprint: 0x5e7,
-    }
-}
-
-/// A registry of commands with nothing declared.
+/// The registry of commands of the tests.
 fn commands() -> Outcome<Registry> {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    Ok(RegistryBuilder::new(&[], &settings, host()).freeze()?)
+    Ok(crate::step::tests::commands::test_commands())
 }
 
 /// A settings service of no set.
@@ -55,9 +34,6 @@ fn settings() -> Outcome<SettingsService> {
     ))
 }
 
-/// What runs around a lot of service of a test, off the count.
-type AroundLot<'a> = dyn FnMut(&mut TrackLot, u32) -> Outcome + 'a;
-
 /// Plays `rounds` lots of service of the main track whose world is `world` and whose settings
 /// service is `settings`, and asserts that the lots after the first two allocate nothing;
 /// `before` runs before each lot, `after` after it, both off the count.
@@ -68,14 +44,9 @@ fn counted_service(
     before: &mut AroundLot<'_>,
     after: &mut AroundLot<'_>,
 ) -> Outcome<Box<dyn RunInput>> {
-    let (scheduler, mut me, port, keep) = scheduler()?;
+    let mut test = scheduler()?;
     let commands = Arc::new(commands()?);
-    let bound =
-        ServiceTemplate::main(Arc::clone(&commands), scheduler.clock()).bound(&scheduler)?;
-    let slot = scheduler.reserve_graph_slot()?;
-    if scheduler.install_graph(slot, bound.graph).is_err() {
-        return Err("the graph of service was not installed".into());
-    }
+    let bound = ServiceTemplate::main(Arc::clone(&commands), test.0.clock()).bound(&test.0)?;
     let rate = Rate::whole(120);
     let mut lot = TrackLot::new(
         TrackId::from_raw(0),
@@ -87,35 +58,18 @@ fn counted_service(
     let mut load = MainServiceLoad::new(2);
     load.settings = Some(Box::new(settings));
     lot.service.main = Some(Box::new(load));
-    let mut input: Box<dyn RunInput> = Box::new(lot);
-    let mut base = VersionBase(0);
-    for round in 0..rounds {
-        lot_in(&mut *input)?.prepare(LotKind::Service, true);
-        before(lot_in(&mut *input)?, round)?;
-        let mut back = None;
-        let counted = allocation_counter::measure(|| {
-            back = Some(play(&mut me, port, &keep, slot, base, input));
-        });
-        let back = back.ok_or("the lot came back")??;
-        assert!(
-            matches!(back.outcome, RunOutcome::Done),
-            "{:?}",
-            back.outcome
-        );
-        base = back.report.version_base_end;
-        input = back.input;
-        after(lot_in(&mut *input)?, round)?;
-        if round >= 2 {
-            assert_eq!(counted.count_total, 0, "a lot of service, round {round}");
-        }
-    }
-    scheduler.release_graph_slot(slot)?;
-    Ok(input)
-}
-
-/// Nothing to do around a lot.
-fn nothing(_: &mut TrackLot, _: u32) -> Outcome {
-    Ok(())
+    let mut armed = |lot: &mut TrackLot, round: u32| -> Outcome {
+        lot.prepare(LotKind::Service, true);
+        before(lot, round)
+    };
+    counted_rounds(
+        &mut test,
+        bound.graph,
+        Box::new(lot),
+        rounds,
+        &mut armed,
+        after,
+    )
 }
 
 #[test]
@@ -157,12 +111,10 @@ fn applied_settings_go_back_without_allocation() -> Outcome {
             .as_deref_mut()
             .and_then(|load| load.settings.as_deref_mut())
             .ok_or("the settings service")?;
-        let entry = SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Name(Box::from("frame.reload.max_pause_steps")),
-            value: EntryValue::Value(SettingValue::Unsigned(u64::from(round % 2 + 1))),
-            source: Source::Session,
-            dry_run: false,
-        });
+        let entry = crate::step::tests::facts::session_write(
+            "frame.reload.max_pause_steps",
+            SettingValue::Unsigned(u64::from(round % 2 + 1)),
+        );
         if service.push(entry).is_err() {
             return Err("the service took the write".into());
         }

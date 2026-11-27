@@ -5,11 +5,8 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::{HostKind, HostProfile, Nanos, SessionSeed, TickIndex, TrackId};
-use t3dd_command::{
-    CallSource, Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder,
-    ShippedOutput,
-};
+use t3dd_base::{Nanos, TickIndex, TrackId};
+use t3dd_command::CallSource;
 use t3dd_ecs::{EcsError, World, system};
 use t3dd_frame::conductor::{FrameSettings, SettingsMailbox};
 use t3dd_frame::service::ServiceTemplate;
@@ -19,34 +16,12 @@ use t3dd_frame::step::StepSystem;
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{FieldIndex, SettingValue, SettingsEntry};
 
+pub use super::commands::test_commands as commands;
 use super::trial::{
     SECOND, add_served_track, core, install_copies, service_graph, session_write, settings_registry,
 };
 use crate::l2_common::settings::{TRIAL_OUTPUT_SET, TRIAL_TRACK_SET, key};
 use crate::l2_common::{Lift, Rig, STEP_120, wait_for, within};
-
-/// The facts of the host of the tests.
-fn host() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x5e),
-        steps_per_second: 120,
-        project_fingerprint: 0x5e7,
-    }
-}
-
-/// A registry of commands with nothing declared.
-pub fn commands() -> Registry {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    match RegistryBuilder::new(&[], &settings, host()).freeze() {
-        Ok(registry) => registry,
-        Err(error) => panic!("the registry of commands freezes: {error}"),
-    }
-}
 
 /// A settings service of the sets of the tests.
 fn settings() -> SettingsService {

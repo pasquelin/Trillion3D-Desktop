@@ -5,24 +5,31 @@ use core::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::{HostKind, HostProfile, NameKey, NanoDuration, Rate, TickIndex, TrackId};
-use t3dd_collections::{BoundedQueue, ContentHash};
+use t3dd_base::{NameKey, NanoDuration, Rate, TickIndex, TrackId};
+use t3dd_collections::BoundedQueue;
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
-    AuthorityCheck, Component, ComponentSet, EcsError, EcsFacts, EcsRules, Query, ReflectedValues,
-    TypeRegistry, World, WorldId, component_set, system,
+    AuthorityCheck, Component, ComponentSet, EcsError, Query, ReflectedValues, TypeRegistry, World,
+    WorldId, component_set, system,
 };
 use t3dd_settings::{
-    EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, PublishTarget,
-    SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, SourceSnapshot,
-    TrackDelta, VersionOut, prepare_source,
+    PublishTarget, SettingValue, SettingsBatch, SettingsRegistry, TrackDelta, VersionOut,
 };
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, NodeRank, PortId,
     RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, VersionBase,
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+
+/// The facts of the tests, shared with the tests of integration.
+#[path = "../../tests/l2_common/facts.rs"]
+pub(crate) mod facts;
+
+/// The commands of the tests and the entry of a file of the project, shared with the tests of
+/// L3.
+#[path = "../../tests/l3_cases/commands.rs"]
+pub(crate) mod commands;
 
 use super::template::FRAME_MODULE;
 use super::{STEP_GRAPH, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
@@ -98,19 +105,6 @@ pub(crate) fn scheduler() -> Outcome<(Scheduler, AttachedThread, PortId, Arc<Kee
     Ok((scheduler, me, port, keep))
 }
 
-/// The rules of the worlds of the tests.
-fn test_rules() -> EcsRules {
-    EcsRules::with_rules(EcsFacts {
-        l1d_bytes: Some(128 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
-    })
-}
-
 /// A world of the test's types that declares the resources of the step, with `entities`
 /// marks.
 pub(crate) fn world(entities: u64) -> Outcome<World> {
@@ -118,7 +112,7 @@ pub(crate) fn world(entities: u64) -> Outcome<World> {
     types.declare(&TEST_TYPES);
     types.declare_resources(&STEP_RESOURCES);
     let types = types.freeze()?;
-    let mut world = World::new(&types, &test_rules())?;
+    let mut world = World::new(&types, &facts::test_rules())?;
     for value in 0..entities {
         world.create_now(&mut ReflectedValues(&[(Mark::DECL, &Mark { value })]))?;
     }
@@ -152,16 +146,14 @@ pub(crate) fn play(
     }
 }
 
-/// Makes the lot of `ticks` steps from `first`, with a slot started there.
-fn arm(input: &mut dyn RunInput, first: TickIndex, ticks: u32) -> Outcome {
-    let lot = lot_in(input)?;
+/// Arms `lot` for `ticks` steps from `first`, as the conductor does at a launch.
+fn arm(lot: &mut TrackLot, first: TickIndex, ticks: u32) {
     lot.prepare(LotKind::Step, true);
     lot.plan.first = first;
     lot.plan.ticks = ticks;
     if let Some(slot) = lot.slot.as_mut() {
         slot.restart(first);
     }
-    Ok(())
 }
 
 /// The lot of a track, in an input.
@@ -174,11 +166,57 @@ pub(crate) fn lot_in(input: &mut dyn RunInput) -> Outcome<&mut TrackLot> {
 
 /// What runs around a lot of a test, off the count: the versions of the settings its node 1
 /// applies, made before it, given back after it.
-type AroundLot<'a> = dyn FnMut(&mut TrackLot, TickIndex) -> Outcome + 'a;
+pub(crate) type AroundLot<'a> = dyn FnMut(&mut TrackLot, u32) -> Outcome + 'a;
 
 /// Plays lots of `ticks` steps of `systems` in `world`, with `template`, and asserts that the
 /// lots after the first two allocate nothing; `before` runs before each lot, `after` after
-/// it, both off the count. The lot comes back.
+/// A test scheduler on the test's thread: the scheduler, the thread attached, the port and
+/// what the port keeps.
+pub(crate) type TestScheduler = (Scheduler, AttachedThread, PortId, Arc<Keep>);
+
+/// Plays `rounds` lots of `graph` on `input`, the test thread taking part, and asserts that the
+/// lots after the first two allocate nothing; `before` runs before each lot and `after` after
+/// it, both off the count. The lot comes back. Written once for the lots of steps and of
+/// service (amendment 13 point 87).
+pub(crate) fn counted_rounds(
+    test: &mut TestScheduler,
+    graph: t3dd_tasks::BoundGraph,
+    mut input: Box<dyn RunInput>,
+    rounds: u32,
+    before: &mut AroundLot<'_>,
+    after: &mut AroundLot<'_>,
+) -> Outcome<Box<dyn RunInput>> {
+    let (scheduler, me, port, keep) = test;
+    let slot = scheduler.reserve_graph_slot()?;
+    if scheduler.install_graph(slot, graph).is_err() {
+        return Err("the graph was not installed".into());
+    }
+    let mut base = VersionBase(0);
+    for round in 0..rounds {
+        before(lot_in(&mut *input)?, round)?;
+        let mut back = None;
+        let counted = allocation_counter::measure(|| {
+            back = Some(play(me, *port, keep, slot, base, input));
+        });
+        let back = back.ok_or("the lot came back")??;
+        assert!(
+            matches!(back.outcome, RunOutcome::Done),
+            "{:?}",
+            back.outcome
+        );
+        base = back.report.version_base_end;
+        input = back.input;
+        after(lot_in(&mut *input)?, round)?;
+        if round >= 2 {
+            assert_eq!(counted.count_total, 0, "a lot, round {round}");
+        }
+    }
+    scheduler.release_graph_slot(slot)?;
+    Ok(input)
+}
+
+/// Plays lots of `ticks` steps of `systems` in `world`, with `template`, counted as
+/// `counted_rounds` does; `before` and `after` are given the lot and the first step of each.
 fn counted_lots(
     world: World,
     template: StepTemplate,
@@ -186,22 +224,17 @@ fn counted_lots(
     before: &mut AroundLot<'_>,
     after: &mut AroundLot<'_>,
 ) -> Outcome<Box<dyn RunInput>> {
-    let (scheduler, mut me, port, keep) = scheduler()?;
+    let mut test = scheduler()?;
     let mut world = world;
     let compiled = template
         .assemble(&StepTarget::of(&world), systems)?
-        .compile(&scheduler, None)?;
+        .compile(&test.0, None)?;
     let bound = compiled
         .bind(&mut world)
         .map_err(|refused| refused.error.to_string())?;
-    let slot = scheduler.reserve_graph_slot()?;
-    if scheduler.install_graph(slot, bound).is_err() {
-        return Err("the graph was not installed".into());
-    }
     let rate = Rate::whole(120);
     let track = TrackId::from_raw(0);
     let ticks = 8;
-    // Its plan: the anchor and the step of the rate; `arm` sets its steps before each lot.
     let mut lot = TrackLot::new(
         track,
         world,
@@ -210,44 +243,36 @@ fn counted_lots(
         8,
     );
     lot.slot = Some(FrameSlot::new(track, 64));
-    let mut input: Box<dyn RunInput> = Box::new(lot);
-    let mut base = VersionBase(0);
-    let mut first = TickIndex(0);
-    // Warm: the first lots reserve what they keep; the next allocate nothing.
-    for round in 0..4 {
-        arm(&mut *input, first, ticks)?;
-        before(lot_in(&mut *input)?, first)?;
-        let mut back = None;
-        let counted = allocation_counter::measure(|| {
-            back = Some(play(&mut me, port, &keep, slot, base, input));
-        });
-        let back = back.ok_or("the lot came back")??;
-        assert!(
-            matches!(back.outcome, RunOutcome::Done),
-            "{:?}",
-            back.outcome
-        );
-        assert_eq!(back.report.steps + 1, ticks);
-        base = back.report.version_base_end;
-        input = back.input;
-        after(lot_in(&mut *input)?, first)?;
-        first = TickIndex(first.0 + u64::from(ticks));
-        if round >= 2 {
-            assert_eq!(counted.count_total, 0, "a lot of steps, round {round}");
-        }
-    }
+    let first_of = |round: u32| TickIndex(u64::from(round) * u64::from(ticks));
+    let mut armed = |lot: &mut TrackLot, round: u32| -> Outcome {
+        arm(lot, first_of(round), ticks);
+        before(lot, round)
+    };
+    let mut played = |lot: &mut TrackLot, round: u32| -> Outcome {
+        // Every step of the lot played.
+        assert_eq!(lot.plan.ticks, 0);
+        assert_eq!(lot.plan.first, first_of(round + 1));
+        after(lot, round)
+    };
+    let rounds = 4;
+    let mut input = counted_rounds(
+        &mut test,
+        bound,
+        Box::new(lot),
+        rounds,
+        &mut armed,
+        &mut played,
+    )?;
     let lot = lot_in(&mut *input)?;
     // Each step closed: the world out of a step, its clock at the last step played.
     assert!(lot.world.step().is_none());
     let clock = *lot.world.resource::<SimClock>()?;
-    assert_eq!(clock.tick, TickIndex(first.0 - 1));
-    assert_eq!(lot.plan.ticks, 0);
-    scheduler.release_graph_slot(slot)?;
+    assert_eq!(clock.tick, TickIndex(first_of(rounds).0 - 1));
     Ok(input)
 }
 
 /// Nothing to do around a lot.
-fn nothing(_: &mut TrackLot, _: TickIndex) -> Outcome {
+pub(crate) fn nothing(_: &mut TrackLot, _: u32) -> Outcome {
     Ok(())
 }
 
@@ -314,11 +339,8 @@ struct Versions {
 
 impl Versions {
     fn new() -> Outcome<Self> {
-        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        builder.add_set(FRAME_MODULE, FrameFamilySettings::DECL)?;
-        let (registry, _) = builder.freeze().map_err(|error| error.to_string())?;
         Ok(Self {
-            registry,
+            registry: facts::registry_of(&[(FRAME_MODULE.0, FrameFamilySettings::DECL)]),
             batch: SettingsBatch::new(),
             out: VersionOut::new(),
             made: 0,
@@ -343,20 +365,13 @@ impl Versions {
         } else {
             0.5
         };
-        let mut file = ParsedSettingsFile::new(FileOrigin {
-            layer: FileLayer::Project,
-            path: Box::from("settings/project.toml"),
-            content: ContentHash::of(&self.made.to_le_bytes()),
-        });
-        file.push_value(
+        let entry = commands::project_write(
             self.registry.decl_index(),
             "frame.family.quota_weight",
-            EntryValue::Value(SettingValue::Float(weight)),
-            FilePosition { line: 1, column: 1 },
+            SettingValue::Float(weight),
+            self.made,
         );
-        let prepared = prepare_source(&SourceSnapshot::default(), file);
-        self.batch
-            .push(self.made, SettingsEntry::SwapSource(Box::new(prepared)));
+        self.batch.push(self.made, entry);
         let mut version = self
             .registry
             .apply_batch(&mut self.batch, &mut self.out)
@@ -386,14 +401,17 @@ fn families_and_versions_applied_allocate_nothing() -> Outcome {
     let versions = core::cell::RefCell::new(Versions::new()?);
     versions.borrow_mut().born(&mut world, track)?;
     let template = StepTemplate::ordinary().with_families(test_families()?);
-    // Each lot applies a version at its first step, made off the count, and gives the buffer
-    // back after it.
-    let mut before = |lot: &mut TrackLot, first: TickIndex| -> Outcome {
+    // Each lot applies a version at its first step, made off the count and put in the mailbox,
+    // which node 1 empties into the dated queue in the count; the buffer goes back after it.
+    let mut before = |lot: &mut TrackLot, _: u32| -> Outcome {
         let delta = versions.borrow_mut().next(track)?;
-        lot.queue.push_settings(delta, first);
+        let first = lot.plan.first;
+        if lot.mailbox.push(delta, first).is_err() {
+            return Err("the mailbox took the buffer".into());
+        }
         Ok(())
     };
-    let mut after = |lot: &mut TrackLot, _: TickIndex| -> Outcome {
+    let mut after = |lot: &mut TrackLot, _: u32| -> Outcome {
         let mut back = 0;
         while let Some(delta) = lot.returns.pop() {
             versions.borrow_mut().batch.give_back(delta);
@@ -437,7 +455,7 @@ fn step_graph_compiles_for_a_reserved_world() -> Outcome {
         Err(refused) => refused,
     };
     // The world made then, of the identity reserved, takes it.
-    let mut born = World::with_reserved_id(reserved, &types, &test_rules())?;
+    let mut born = World::with_reserved_id(reserved, &types, &facts::test_rules())?;
     if let Err(refused) = refused.step.bind(&mut born) {
         return Err(refused.error.to_string().into());
     }
