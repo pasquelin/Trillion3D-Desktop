@@ -26,6 +26,7 @@
 - Une dépendance externe qui n'est pas déjà sur la machine ne se télécharge qu'avec l'accord
   du mainteneur : l'auteur travaille hors ligne et s'arrête s'il en manque une.
 - **À écrire par l'agent qui conduit, avant le premier lot de `t3dd_gpu` qui encode** (`gpu.md` §13.6, amendement 1 ligne 28) : l'amendement d'`ordonnanceur.md` « une tâche d'amorçage par worker » (lancer une fois, hors image, une tâche donnée sur chaque worker de frame et de service, et sur tout worker ajouté en marche avant qu'il reçoive du travail). La crate-frontière Metal n'en dépend pas : elle offre la fonction d'amorçage, que son appelant lance.
+- **Reste à écrire par l'agent qui conduit** (`gpu.md` §13.6), chacun avant le lot qui en dépend : l'amendement « réouverture en cascade » de `core.md` (avant `gpu-L8`) ; l'amendement « choix de la version d'un nœud » d'`ordonnanceur.md` (avant `offload-L1`) ; l'entrée de `deny.toml` qui refuse `ash` tant que `tracel-ash` sert (au premier lot de `t3dd_vulkan_bridge`). Fait le 2026-11-27 : la ligne `offload` de la table des modules (`core.md` amendement 26).
 
 ## Lots lancés
 
