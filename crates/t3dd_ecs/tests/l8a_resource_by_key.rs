@@ -49,6 +49,20 @@ static GAME_RESOURCES: ResourceSet = ResourceSet {
     events: &[],
 };
 
+/// A resource of another module, declared by a world with more resources only.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
+#[reflect(name = "more.extra")]
+struct Extra {
+    count: u64,
+}
+
+/// The resources of the module `more`.
+static MORE_RESOURCES: ResourceSet = ResourceSet {
+    module: "more",
+    resources: &[Extra::DECL],
+    events: &[],
+};
+
 /// The score the world holds first.
 const POINTS: u64 = 42;
 
@@ -220,6 +234,38 @@ fn resource_by_key_matches_by_type() -> Outcome {
         POINTS + WRITES
     );
     assert_eq!(world.resource::<Clock>()?.tick, WRITES);
+    // A key out of the table, from a world that declares more resources: refused as a type
+    // unknown, never a panic, by every function by key.
+    let mut registry = TypeRegistry::new();
+    registry.declare_resources(&GAME_RESOURCES);
+    registry.declare_resources(&MORE_RESOURCES);
+    let foreign = registry
+        .freeze()?
+        .resources()
+        .key_of::<Extra>()
+        .ok_or("extra")?;
+    assert!(world.types().resources().decl(foreign).is_none());
+    assert_eq!(
+        world.resource_at::<Extra>(foreign).err(),
+        Some(EcsError::UnknownType)
+    );
+    assert_eq!(
+        world.resource_mut_at::<Extra>(foreign).err(),
+        Some(EcsError::UnknownType)
+    );
+    let share = world.storage_binding()?.share();
+    assert_eq!(
+        share.resource_read_at::<Extra>(foreign).err(),
+        Some(EcsError::UnknownType)
+    );
+    let base = world.version().0 + 1;
+    world.open_step(step(base))?;
+    assert_eq!(
+        share
+            .resource_write_at::<Extra>(foreign, WorldVersion(base + 1))
+            .err(),
+        Some(EcsError::UnknownType)
+    );
     Ok(())
 }
 
