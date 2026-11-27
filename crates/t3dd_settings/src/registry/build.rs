@@ -9,6 +9,7 @@ use t3dd_base::{
     FieldPath, HostKind, HostProfile, KnownModule, ModuleName, MonotonicClock, NS_PER_MS,
     NS_PER_US, NameKey,
 };
+use t3dd_collections::FastMap;
 use t3dd_reflect::{FieldDesc, Reflect, TypeDesc, value_as};
 
 use crate::address::{Address, UserProfileId, split_address};
@@ -18,7 +19,7 @@ use crate::decl::{
     SettingDecl, SettingSetDecl, Source, TakesEffect,
 };
 use crate::fact::FactSet;
-use crate::index::{DeclIndex, IndexRefusal, Lookup, SettingKey};
+use crate::index::{DeclIndex, DeclaredKey, IndexRefusal, Lookup, SettingKey};
 use crate::own::RegistrySettings;
 use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::registry::profiles::ProfileBook;
@@ -88,6 +89,84 @@ pub enum SettingsError {
     UnknownTrack(t3dd_base::TrackId),
     /// A value imposed on a setting that is not `simulation` per world, or of the wrong kind.
     NotSimulation(&'static str),
+    /// The default a module gives one key of a setting per key, refused by the check of a
+    /// value: its kind, its width, its choices, its bounds.
+    KeyDefaultRefused {
+        /// The setting per key, by its declared name (`frame.family.*.budget_permille`).
+        setting: &'static str,
+        /// The key.
+        key: NameKey,
+        /// The module that gives the default.
+        module: ModuleName,
+        /// Why it is refused: boxed, so that an error of the freeze stays small.
+        refusal: Box<Refusal>,
+    },
+    /// A set of keys that breaks a rule of its declaration.
+    BadKeySet {
+        /// The set of keys.
+        keys: &'static str,
+        /// The rule it breaks.
+        fault: KeySetFault,
+    },
+}
+
+/// The rule a set of keys breaks (`docs/design/reglages.md`, amendment 20).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeySetFault {
+    /// A key given twice, with the modules that give the defaults of the two, when they do.
+    KeyTwice {
+        /// The key.
+        key: NameKey,
+        /// The module of the default given the first time, when there is one.
+        first: Option<ModuleName>,
+        /// The module of the default given the second time, when there is one.
+        second: Option<ModuleName>,
+    },
+    /// The set declared again with other keys, defaults or modules.
+    DeclaredTwiceDifferently,
+    /// A default of a key of a setting whose default follows a rule.
+    DefaultOnRule {
+        /// The setting per key.
+        setting: &'static str,
+        /// The key.
+        key: NameKey,
+    },
+    /// A set of keys that gives defaults and serves two settings.
+    DefaultsShared {
+        /// The setting per key it served first.
+        first: &'static str,
+        /// The other one.
+        second: &'static str,
+    },
+}
+
+impl fmt::Display for KeySetFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::KeyTwice { key, first, second } => {
+                write!(f, "the key `{}` is given twice", key.as_str())?;
+                let named: Vec<&str> = [first, second]
+                    .into_iter()
+                    .flatten()
+                    .map(|module| module.0)
+                    .collect();
+                if !named.is_empty() {
+                    write!(f, " (defaults of the modules `{}`)", named.join("`, `"))?;
+                }
+                Ok(())
+            }
+            Self::DeclaredTwiceDifferently => f.write_str("it is declared twice, differently"),
+            Self::DefaultOnRule { setting, key } => write!(
+                f,
+                "the key `{}` of `{setting}` has a default of its own while its setting follows a rule",
+                key.as_str()
+            ),
+            Self::DefaultsShared { first, second } => write!(
+                f,
+                "it gives defaults and serves two settings: `{first}`, `{second}`"
+            ),
+        }
+    }
 }
 
 impl SettingsError {
@@ -100,6 +179,7 @@ impl SettingsError {
             Self::UnknownTrack(_) => Some(codes::UNKNOWN_TRACK),
             Self::UserProfileExists(_) => Some(codes::USER_PROFILE_EXISTS),
             Self::NotSimulation(_) => Some(codes::SOURCE_NOT_ALLOWED),
+            Self::KeyDefaultRefused { refusal, .. } => refusal.code(),
             Self::BadName(_) | Self::Duplicate(_) | Self::OutsideDomain(_) => Some(codes::UNKNOWN),
             _ => None,
         }
@@ -179,6 +259,24 @@ impl fmt::Display for SettingsError {
                     "`{name}` is not a `simulation` setting per world, or its value is not of its kind"
                 )
             }
+            Self::KeyDefaultRefused {
+                setting,
+                key,
+                module,
+                refusal,
+            } => {
+                write!(
+                    f,
+                    "the default the module `{}` gives the key `{}` of `{setting}` is refused",
+                    module.0,
+                    key.as_str()
+                )?;
+                match refusal.code() {
+                    Some(code) => write!(f, ": {code}"),
+                    None => Ok(()),
+                }
+            }
+            Self::BadKeySet { keys, fault } => write!(f, "the set of keys `{keys}`: {fault}"),
         }
     }
 }
@@ -222,7 +320,6 @@ pub struct SettingsBuilder {
     sets: Vec<(ModuleName, &'static SettingSetDecl, Vec<SettingKey>)>,
     facts: FactSet,
     derived_facts: Vec<(&'static str, &'static [&'static str])>,
-    key_sets: Vec<(&'static str, Vec<NameKey>)>,
     files: Vec<ParsedSettingsFile>,
     command_line: Vec<CommandLineSetting>,
     error: Option<SettingsError>,
@@ -244,7 +341,6 @@ impl SettingsBuilder {
             sets: Vec::new(),
             facts: FactSet::new(),
             derived_facts: Vec::new(),
-            key_sets: Vec::new(),
             files: Vec::new(),
             command_line: Vec::new(),
             error: None,
@@ -256,12 +352,16 @@ impl SettingsBuilder {
     }
 
     /// Declares the set `set` of the module `module`. A setting `only_in` development or test
-    /// does not exist in a shipped game.
+    /// does not exist in a shipped game. A builder already refused (a set of keys that breaks
+    /// a rule) says that refusal, not a consequence of it.
     pub fn add_set(
         &mut self,
         module: ModuleName,
         set: &'static SettingSetDecl,
     ) -> Result<(), SettingsError> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
         self.check_domain(module, set)?;
         for setting in set.settings {
             check_declaration(setting, set.domain)?;
@@ -271,24 +371,17 @@ impl SettingsBuilder {
         if let Some(setting) = set.settings.iter().find(|setting| {
             setting
                 .keys
-                .is_some_and(|name| !self.key_sets.iter().any(|(held, _)| *held == name))
+                .is_some_and(|name| self.index.keys_of(name).is_none())
         }) {
             return Err(SettingsError::UnknownKeySet(setting.name));
         }
-        let key_sets = &self.key_sets;
-        let keys_of = |name: &str| {
-            key_sets
-                .iter()
-                .find(|(held, _)| *held == name)
-                .map_or_else(Vec::new, |(_, keys)| keys.clone())
-        };
-        let keys =
-            self.index
-                .add_set(module, set, keep, keys_of)
-                .map_err(|refusal| match refusal {
-                    IndexRefusal::BadName(name) => SettingsError::BadName(name),
-                    IndexRefusal::Duplicate(name) => SettingsError::Duplicate(name),
-                })?;
+        let keys = self
+            .index
+            .add_set(module, set, keep)
+            .map_err(|refusal| match refusal {
+                IndexRefusal::BadName(name) => SettingsError::BadName(name),
+                IndexRefusal::Duplicate(name) => SettingsError::Duplicate(name),
+            })?;
         self.sets.push((module, set, keys));
         Ok(())
     }
@@ -323,11 +416,22 @@ impl SettingsBuilder {
     }
 
     /// Declares the set of keys `name` (`journal_channels`), known at the freeze: a setting
-    /// per key of this set gets one setting per key, in this order. Declared before the sets
-    /// that use it; declared again, it keeps its first keys.
-    pub fn declare_keys(&mut self, name: &'static str, keys: &[NameKey]) {
-        if !self.key_sets.iter().any(|(held, _)| *held == name) {
-            self.key_sets.push((name, keys.to_vec()));
+    /// per key of this set gets one setting per key, in this order, each key with the default
+    /// its module gives it, if any. Declared before the sets that use it; declared again the
+    /// same, nothing changes. A key given twice, or the set declared again differently, is
+    /// refused by the freeze.
+    pub fn declare_keys(&mut self, name: &'static str, keys: &[DeclaredKey]) {
+        if self.error.is_some() {
+            return;
+        }
+        let fault = match self.index.keys_of(name) {
+            Some(held) if held == keys => return,
+            Some(_) => Some(KeySetFault::DeclaredTwiceDifferently),
+            None => key_twice(keys),
+        };
+        match fault {
+            Some(fault) => self.error = Some(SettingsError::BadKeySet { keys: name, fault }),
+            None => self.index.add_key_set(name, keys),
         }
     }
 
@@ -385,6 +489,7 @@ impl SettingsBuilder {
         for (module, decl, keys) in self.sets {
             registry.declare(module, decl, &keys, &context)?;
         }
+        registry.take_key_defaults()?;
         let order = registry.link()?;
         registry.order_scopes(&order);
         step_done("declarations");
@@ -461,6 +566,25 @@ fn freeze_warning(settings: usize, spent: u64, steps: &mut [(&'static str, u64)]
 fn milliseconds(ns: u64) -> String {
     let micros = (ns % NS_PER_MS) / NS_PER_US;
     format!("{}.{micros:03} ms", ns / NS_PER_MS)
+}
+
+/// The first key of `keys` given twice, with the modules of the defaults of the two; none when
+/// each key is given once.
+fn key_twice(keys: &[DeclaredKey]) -> Option<KeySetFault> {
+    let mut first: FastMap<NameKey, usize> = FastMap::default();
+    first.reserve(keys.len());
+    let module = |declared: &DeclaredKey| declared.default.as_ref().map(|default| default.module);
+    for (at, declared) in keys.iter().enumerate() {
+        if let Some(&before) = first.get(&declared.key) {
+            return Some(KeySetFault::KeyTwice {
+                key: declared.key,
+                first: keys.get(before).and_then(module),
+                second: module(declared),
+            });
+        }
+        first.insert(declared.key, at);
+    }
+    None
 }
 
 /// Checks one declaration against the rules the derivation enforces; a declaration written by
@@ -642,6 +766,72 @@ impl SettingsRegistry {
             changed: FieldBits::for_fields(decl.settings.len()),
             scoped,
         });
+        Ok(())
+    }
+
+    /// Takes the default each module gives a key of a setting per key into the default of that
+    /// key, where the resolution reads it: a read, a write and a return to the default cost
+    /// nothing more. Each default passes the check of a value (its kind, its width, its
+    /// choices, its bounds); a set of keys that gives defaults serves one setting, whose
+    /// default is not a rule (`docs/design/reglages.md`, amendment 20).
+    fn take_key_defaults(&mut self) -> Result<(), SettingsError> {
+        // Each set of keys that gives defaults, with the one setting it serves.
+        let mut served: Vec<(&'static str, &'static str)> = Vec::new();
+        for at in 0..self.settings.len() {
+            let Some(key) = crate::registry::key_at(at) else {
+                continue;
+            };
+            let decl = self.settings[at].decl;
+            let (Some(keys), Some(slot)) = (decl.keys, self.settings[at].key_slot) else {
+                continue;
+            };
+            let Some(declared) = self.index.keys_of(keys) else {
+                continue;
+            };
+            // Once per setting, at its first key: whether its set of keys gives defaults, and
+            // then whether another setting is served by it already.
+            if slot == 0 && declared.iter().any(|declared| declared.default.is_some()) {
+                match served.iter().find(|(held, _)| *held == keys) {
+                    Some(&(_, first)) => {
+                        return Err(SettingsError::BadKeySet {
+                            keys,
+                            fault: KeySetFault::DefaultsShared {
+                                first,
+                                second: decl.name,
+                            },
+                        });
+                    }
+                    None => served.push((keys, decl.name)),
+                }
+            }
+            let Some((name_key, mut value, module)) = usize::try_from(slot)
+                .ok()
+                .and_then(|slot| declared.get(slot))
+                .and_then(|declared| {
+                    let default = declared.default.as_ref()?;
+                    Some((declared.key, default.value.clone(), default.module))
+                })
+            else {
+                continue;
+            };
+            if decl.default.is_derived() {
+                return Err(SettingsError::BadKeySet {
+                    keys,
+                    fault: KeySetFault::DefaultOnRule {
+                        setting: decl.name,
+                        key: name_key,
+                    },
+                });
+            }
+            self.check_value(key, &mut value, false)
+                .map_err(|refusal| SettingsError::KeyDefaultRefused {
+                    setting: decl.name,
+                    key: name_key,
+                    module,
+                    refusal: Box::new(refusal),
+                })?;
+            self.settings[at].declared = value;
+        }
         Ok(())
     }
 

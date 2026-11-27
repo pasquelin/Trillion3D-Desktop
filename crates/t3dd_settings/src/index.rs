@@ -8,6 +8,7 @@ use t3dd_collections::{FastMap, FastSet};
 use t3dd_reflect::{FieldDesc, TypeDesc, TypeKind, ValueKind};
 
 use crate::decl::{DefaultContext, FieldIndex, SettingDecl, SettingSetDecl};
+use crate::value::SettingValue;
 
 /// Fixed (structure): the most names an unknown name is answered with, the places of the
 /// array of `Suggestions`, which allocates nothing; the greatest bound of `setting.suggestions`
@@ -45,6 +46,63 @@ struct Planned {
     slot: Option<u32>,
     name: Box<str>,
     former: Vec<Box<str>>,
+}
+
+/// One key of a set of keys (`SettingsBuilder::declare_keys`), with the default its module
+/// gives it, if any (`docs/design/reglages.md`, amendment 20).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeclaredKey {
+    /// The key.
+    pub key: NameKey,
+    /// Its own default; none: the key takes the default of the declaration of its setting.
+    pub default: Option<KeyDefault>,
+}
+
+impl DeclaredKey {
+    /// A key without a default of its own.
+    pub const fn plain(key: NameKey) -> Self {
+        Self { key, default: None }
+    }
+
+    /// A key with the default `default`, given by a module.
+    pub fn with_default(key: NameKey, default: KeyDefault) -> Self {
+        Self {
+            key,
+            default: Some(default),
+        }
+    }
+}
+
+impl From<NameKey> for DeclaredKey {
+    fn from(key: NameKey) -> Self {
+        Self::plain(key)
+    }
+}
+
+/// The default a module gives one key: its value, the module, and the text of the expression
+/// that gives it, so that a check finds the constant it names (`Setting default (<key>):`).
+/// Written by `key_default!`, which takes the value and the text from one expression.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyDefault {
+    /// The value, checked at the freeze against the kind and the bounds of the setting.
+    pub value: SettingValue,
+    /// The module that gives it.
+    pub module: ModuleName,
+    /// The expression that gives it, as written: the path of a constant.
+    pub text: &'static str,
+}
+
+/// The default a module gives one key, from one constant: its value and its path, taken from
+/// the same tokens (`key_default!(ModuleName("npc"), t3dd_npc::DECIDE_BUDGET_PERMILLE)`).
+#[macro_export]
+macro_rules! key_default {
+    ($module:expr, $constant:path) => {
+        $crate::KeyDefault {
+            value: $crate::SettingType::to_value(&$constant),
+            module: $module,
+            text: stringify!($constant),
+        }
+    };
 }
 
 /// The answer to a name.
@@ -115,6 +173,9 @@ pub struct DeclIndex {
     /// The deepest value a declared setting holds, in nested tables and lists: computed once,
     /// as each set is declared, for the readers of the files (amendment 14, point 8).
     value_depth: usize,
+    /// The sets of keys, each with its keys in order and the defaults its modules give them:
+    /// kept after the freeze, for the commands that describe and for a registry made again.
+    key_sets: Vec<(&'static str, Box<[DeclaredKey]>)>,
 }
 
 /// Why a declaration cannot enter the index.
@@ -180,14 +241,38 @@ impl DeclIndex {
         }
     }
 
+    /// Adds the set of keys `name` and its `keys`, in their order.
+    pub(crate) fn add_key_set(&mut self, name: &'static str, keys: &[DeclaredKey]) {
+        self.key_sets.push((name, Box::from(keys)));
+    }
+
+    /// The keys of the set of keys `name`, when it is declared.
+    pub(crate) fn keys_of(&self, name: &str) -> Option<&[DeclaredKey]> {
+        self.key_sets
+            .iter()
+            .find(|(held, _)| *held == name)
+            .map(|(_, keys)| &**keys)
+    }
+
+    /// The sets of keys, in the order they were declared.
+    pub(crate) fn key_sets(&self) -> impl Iterator<Item = (&'static str, &[DeclaredKey])> {
+        self.key_sets.iter().map(|(name, keys)| (*name, &**keys))
+    }
+
+    /// The default a module gives the key of `key`, a setting per key, if any.
+    pub(crate) fn key_default(&self, key: SettingKey) -> Option<&KeyDefault> {
+        let keys = self.keys_of(self.decl(key)?.keys?)?;
+        let slot = usize::try_from(self.key_slot(key)?).ok()?;
+        keys.get(slot)?.default.as_ref()
+    }
+
     /// Adds the settings of `set`, declared by `module`: a setting per key once per key of
-    /// its set of keys (`keys`). Nothing is added when one is refused.
+    /// its set of keys, declared before. Nothing is added when one is refused.
     pub(crate) fn add_set(
         &mut self,
         module: ModuleName,
         set: &'static SettingSetDecl,
         keep: impl Fn(&SettingDecl) -> bool,
-        keys: impl Fn(&str) -> Vec<NameKey>,
     ) -> Result<Vec<SettingKey>, IndexRefusal> {
         // Every name, current and former, with what it names: checked before anything enters.
         let mut planned: Vec<Planned> = Vec::new();
@@ -221,8 +306,14 @@ impl DeclIndex {
             if stars != 1 || !is_setting_name(&setting.name.replace('*', "key")) {
                 return Err(refused);
             }
-            for (slot, key) in keys(set_of_keys).iter().enumerate() {
+            for (slot, declared) in self
+                .keys_of(set_of_keys)
+                .unwrap_or_default()
+                .iter()
+                .enumerate()
+            {
                 let slot = u32::try_from(slot).map_err(|_| refused)?;
+                let key = declared.key;
                 let expand = |template: &str| Box::<str>::from(template.replace('*', key.as_str()));
                 let name = expand(setting.name);
                 if !is_setting_name(&name) {
