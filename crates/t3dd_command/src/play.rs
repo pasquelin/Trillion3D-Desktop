@@ -417,7 +417,7 @@ impl PlayerTable {
             if !(least..=most).contains(&value) {
                 return Err(crate::error::built(
                     crate::codes::INVALID_ARGUMENTS,
-                    format!("`{key}` is {value}, out of its range: {least} to {most}"),
+                    crate::settings::out_of_range_text(key, value, least, most),
                 ));
             }
         }

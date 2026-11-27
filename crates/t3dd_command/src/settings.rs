@@ -682,20 +682,17 @@ impl CommandSettingsValues {
                 0,
                 wide(b::SEARCH_SYNONYMS_MOST),
             ),
+            (
+                "command.search.stop_words",
+                u64::try_from(self.search.stop_words.len()).unwrap_or(u64::MAX),
+                0,
+                wide(b::SEARCH_STOP_WORDS_MOST),
+            ),
         ];
-        let stop_words = (
-            "command.search.stop_words",
-            u64::try_from(self.search.stop_words.len()).unwrap_or(u64::MAX),
-            0,
-            wide(b::SEARCH_STOP_WORDS_MOST),
-        );
         let outside = whole
             .into_iter()
-            .chain([stop_words])
             .find(|(_, value, least, most)| value < least || value > most)
-            .map(|(key, value, least, most)| {
-                format!("`{key}` is {value}, out of its range: {least} to {most}")
-            });
+            .map(|(key, value, least, most)| out_of_range_text(key, value, least, most));
         if outside.is_some() {
             return outside;
         }
@@ -725,10 +722,18 @@ impl CommandSettingsValues {
             .into_iter()
             .chain(weights)
             .find(|(_, value, least, most)| !(least..=most).contains(&value))
-            .map(|(key, value, least, most)| {
-                format!("`{key}` is {value}, out of its range: {least} to {most}")
-            })
+            .map(|(key, value, least, most)| out_of_range_text(key, value, least, most))
     }
+}
+
+/// What a refusal of a value out of its range says: the setting, the value and the range.
+pub(crate) fn out_of_range_text(
+    key: &str,
+    value: impl core::fmt::Display,
+    least: impl core::fmt::Display,
+    most: impl core::fmt::Display,
+) -> String {
+    format!("`{key}` is {value}, out of its range: {least} to {most}")
 }
 
 /// The rule of `history.max_total_bytes`: the share `total_memory_permille`
