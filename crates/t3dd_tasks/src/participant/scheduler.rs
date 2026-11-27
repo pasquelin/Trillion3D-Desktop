@@ -1575,7 +1575,7 @@ mod tests {
     use std::sync::Arc;
 
     use t3dd_alloc::settings::ArenaRetention;
-    use t3dd_base::NanoDuration;
+    use t3dd_base::{ModuleName, NanoDuration};
     use t3dd_topology::ThreadClass;
 
     use super::{Scheduler, look_at_workers, perf_hint_wake_at, searchers_of};
@@ -1587,6 +1587,7 @@ mod tests {
     };
     use crate::queue::Band;
     use crate::threads::{DedicatedRole, NoThreads};
+    use crate::timer::TimerSpec;
 
     /// A scheduler of `config` without any thread of its own, on one fast core.
     fn quiet(config: &SchedulerConfig) -> Scheduler {
@@ -2302,6 +2303,74 @@ mod tests {
             calls.load(Ordering::Acquire),
             0,
             "a worker of service the stop did not wait for called the sink"
+        );
+    }
+
+    /// The timers of the test of the stop that fired: never one.
+    static FIRED_AFTER_THE_STOP: AtomicU64 = AtomicU64::new(0);
+
+    fn count_fired(_: &TaskContext<'_>, _: TaskPayload) {
+        FIRED_AFTER_THE_STOP.fetch_add(1, Ordering::AcqRel);
+    }
+
+    static COUNT_FIRED: TaskKind = TaskKind {
+        name: "test.count_fired",
+        run: count_fired,
+    };
+
+    /// Amendment 26 point 17: a timer due at the stop never fires after it. The worker of
+    /// service keeps time and wakes for a timer due, held there before it takes it — asleep,
+    /// at rest — while the stop comes: the stop does not wait for it; let go, it takes what
+    /// was due, sees the stop as it goes back to work, and leaves without firing the timer.
+    #[test]
+    fn a_timer_due_at_the_stop_never_fires_after_it() {
+        let mut config = alone();
+        config.service_workers = Count::Set(1);
+        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+            panic!("no topology");
+        };
+        let scheduler = match Scheduler::start(&config, &topology) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("no scheduler: {error}"),
+        };
+        let shared = Arc::clone(&scheduler.shared);
+        let Some(place) = (0..shared.worker_places)
+            .find(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
+        else {
+            panic!("no worker of service");
+        };
+        let slot = &shared.slots[place];
+        slot.state.hold_after_sleep.store(true, Ordering::Release);
+        // Due now, without tolerance: the worker, the keeper of time, sleeps to it at once,
+        // wherever it was, and is held as it wakes, the timer due.
+        let armed = scheduler.arm_timer(TimerSpec {
+            name: "test.due_at_the_stop",
+            module: ModuleName("test"),
+            kind: &COUNT_FIRED,
+            payload: TaskPayload::default(),
+            first_due: shared.clock.now(),
+            period: None,
+            tolerance_ns: Some(0),
+        });
+        assert!(armed.is_ok());
+        assert!(
+            until(|| slot.state.held_after_sleep.load(Ordering::Acquire)),
+            "the keeper of time never woke for the timer due"
+        );
+        let report = scheduler.stop();
+        slot.state.hold_after_sleep.store(false, Ordering::Release);
+        assert_eq!(
+            report.workers_left, 1,
+            "the keeper of time asleep is counted"
+        );
+        assert!(
+            until(|| slot.occupant() == Occupant::Free),
+            "the keeper of time let go after the stop never left"
+        );
+        assert_eq!(
+            FIRED_AFTER_THE_STOP.load(Ordering::Acquire),
+            0,
+            "a timer due at the stop fired after it"
         );
     }
 }

@@ -387,7 +387,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         if family == Family::Service {
             rests(shared, slot);
             #[cfg(test)]
-            tests::hold_at_rest(slot);
+            tests::hold_at_point(&slot.state.hold_at_rest, &slot.state.held_at_rest);
         }
         if shared.counting() {
             slot.counters.add(Counter::EmptySearches, 1);
@@ -609,6 +609,10 @@ fn sleep(
         slot.counters.add(Counter::Sleeps, 1);
     }
     let kept_time = park(shared, place, family == Family::Service);
+    #[cfg(test)]
+    if kept_time {
+        tests::hold_at_point(&slot.state.hold_after_sleep, &slot.state.held_after_sleep);
+    }
     let due = if kept_time {
         shared.sleep.take_due(shared.clock.now())
     } else {
@@ -825,15 +829,15 @@ pub(super) mod tests {
         run: hold,
     };
 
-    /// Tests only: holds the worker of `slot` at its rest while the test asks it — at most
-    /// `LIMIT`, so that a test that fails never leaves it hanging.
-    pub(super) fn hold_at_rest(slot: &crate::participant::ParticipantSlot) {
+    /// Tests only: holds the calling worker at a point of the tests while `ask` is set, and
+    /// says so by `held` — at most `LIMIT`, so that a test that fails never leaves it hanging.
+    pub(super) fn hold_at_point(ask: &AtomicBool, held: &AtomicBool) {
         let _ = until(|| {
-            let held = slot.state.hold_at_rest.load(Ordering::Acquire);
-            slot.state.held_at_rest.store(held, Ordering::Release);
-            !held
+            let asked = ask.load(Ordering::Acquire);
+            held.store(asked, Ordering::Release);
+            !asked
         });
-        slot.state.held_at_rest.store(false, Ordering::Release);
+        held.store(false, Ordering::Release);
     }
 
     /// The one wait of the tests of the participants: until `done`, `pause` between two

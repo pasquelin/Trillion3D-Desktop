@@ -171,6 +171,13 @@ pub(crate) struct SlotState {
     /// Tests only: its worker is held at its rest now.
     #[cfg(test)]
     pub(crate) held_at_rest: AtomicBool,
+    /// Tests only: its worker of service is held as it wakes from a sleep where it kept time,
+    /// before it takes what was due, while this is set.
+    #[cfg(test)]
+    pub(crate) hold_after_sleep: AtomicBool,
+    /// Tests only: its worker is held as it wakes now.
+    #[cfg(test)]
+    pub(crate) held_after_sleep: AtomicBool,
     /// Its place in the list of threads, plus one; 0 when none.
     pub(crate) thread_place: AtomicU64,
     /// Its rank in its family: which units `task.pin_workers` gives it.
@@ -249,6 +256,10 @@ impl ParticipantSlot {
                 hold_at_rest: AtomicBool::new(false),
                 #[cfg(test)]
                 held_at_rest: AtomicBool::new(false),
+                #[cfg(test)]
+                hold_after_sleep: AtomicBool::new(false),
+                #[cfg(test)]
+                held_after_sleep: AtomicBool::new(false),
                 thread_place: AtomicU64::new(0),
                 rank: AtomicU32::new(0),
             }),
