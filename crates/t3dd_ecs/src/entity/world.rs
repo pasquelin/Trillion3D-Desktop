@@ -171,9 +171,23 @@ pub(crate) struct WorldCells {
     /// The bytes the nodes of the step `trim` gave back, summed by their shares, since the
     /// world last read them (`World::take_trimmed_by_nodes`).
     pub(crate) trimmed_by_nodes: AtomicU64,
+    /// The times a change of structure took the columns of the archetype an entity leaves:
+    /// the cost a test reads (amendment 27 point 21).
+    #[cfg(test)]
+    pub(crate) column_holds: AtomicU64,
 }
 
 impl WorldCells {
+    /// Counts one taking of the columns of the archetype an entity leaves, for a test.
+    #[cfg(test)]
+    fn count_column_hold(&self) {
+        self.column_holds.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Nothing is counted outside the tests.
+    #[cfg(not(test))]
+    fn count_column_hold(&self) {}
+
     /// The table of the entities, exclusive.
     pub(crate) fn entities_mut(&self) -> Result<AtomicRefMut<'_, EntityTable>, EcsError> {
         self.entities.exclusive()
@@ -513,6 +527,8 @@ impl World {
             settings: AtomicRefCell::new(SettingsCopies::default()),
             settings_version: AtomicU64::new(0),
             trimmed_by_nodes: AtomicU64::new(0),
+            #[cfg(test)]
+            column_holds: AtomicU64::new(0),
         };
         let mut world = Self {
             cells: Arc::new(cells),
@@ -1893,7 +1909,7 @@ fn place_dense(
         had,
         staged,
     } = *insertion;
-    change.hold(graph.get(location.archetype)?.columns())?;
+    hold_from(cells, change, graph.get(location.archetype)?.columns())?;
     if had {
         if decl.group_key {
             // A new value of the group key moves the row to the group of that value: a change
@@ -1963,7 +1979,7 @@ fn remove_dense(
     if !graph.get(location.archetype)?.has(key) {
         return Err(EcsError::NoComponent);
     }
-    change.hold(graph.get(location.archetype)?.columns())?;
+    hold_from(cells, change, graph.get(location.archetype)?.columns())?;
     let to = step_archetype(
         cells,
         rules,
@@ -1982,10 +1998,26 @@ fn remove_dense(
     move_entity(cells, change, &graph, entity, location, target)
 }
 
+/// Holds the columns `columns` of the archetype an entity leaves, once for its whole change:
+/// what the move then reads without taking them again (`move_entity`).
+fn hold_from(
+    cells: &WorldCells,
+    change: &mut Change<'_>,
+    columns: &[ComponentKey],
+) -> Result<(), EcsError> {
+    cells.count_column_hold();
+    change.hold(columns)
+}
+
 /// Moves `entity` from `location` to a row of the group `group` of `to` (the same archetype
 /// when only its group changes); pushes the value staged in the store of `staged` when
 /// given, in place of the value the row had of that type. The entity that takes its old row
-/// is placed again. Every column of both archetypes is held before anything moves.
+/// is placed again.
+///
+/// The caller holds every column of the archetype of `location` already (it read them to
+/// decide the move): they are not taken again here. The columns of `to` are taken by the row
+/// it takes, first, before anything moves (`Change::allocate_row`), so that a refusal still
+/// changes nothing (docs/design/ecs.md amendment 27 point 21).
 fn move_entity(
     cells: &WorldCells,
     change: &mut Change<'_>,
@@ -1999,8 +2031,6 @@ fn move_entity(
     let to_archetype = graph.get(to)?;
     let from_columns = from_archetype.columns();
     let to_columns = to_archetype.columns();
-    change.hold(from_columns)?;
-    change.hold(to_columns)?;
     let mut entities = cells.entities_mut()?;
     let to_row = change.allocate_row(to, to_columns, group, entity)?;
     let moved = change.move_row(
@@ -2063,14 +2093,19 @@ struct StageValues<'a, 's> {
 }
 
 impl StageValues<'_, '_> {
-    /// Stages one value.
+    /// Stages one value. The declaration read is the one of the registry, taken once by the
+    /// key of the type: a bundle names its type by a declaration, and the registry finds the
+    /// key by the type, not by that declaration, so another declaration of the same type
+    /// (written by hand) may say other flags. Its flags and its function of the group then
+    /// all come from that one read (docs/design/ecs.md amendment 27 point 21).
     fn stage(
         &mut self,
-        decl: &'static ComponentDecl,
+        named: &'static ComponentDecl,
         value: BundleValue<'_>,
     ) -> Result<(), EcsError> {
         let cells = self.cells;
-        let key = cells.types.key_of_decl(decl).ok_or(EcsError::UnknownType)?;
+        let key = cells.types.key_of_decl(named).ok_or(EcsError::UnknownType)?;
+        let decl = cells.types.decl(key)?;
         if self.seen.capacity() <= key.index() {
             return Err(EcsError::UnknownType);
         }
@@ -2090,8 +2125,7 @@ impl StageValues<'_, '_> {
                     self.change.stage(key, value)?;
                     self.staged.push(key);
                     if decl.group_key {
-                        self.walked.group =
-                            self.change.staged_group(key, group_of_key(cells, key)?)?;
+                        self.walked.group = self.change.staged_group(key, group_of_decl(decl)?)?;
                     }
                 }
                 self.walked.archetype = step_archetype(
@@ -2556,5 +2590,104 @@ impl<T> core::ops::DerefMut for BlockWrite<'_, T> {
             self.stores.raise_type_version(self.key, self.version);
         }
         self.chunk.parts_mut().0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::Ordering;
+
+    use crate::{
+        Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, GroupKey,
+        ReflectedValues, TypeRegistry, World,
+    };
+
+    /// A position: a value of a column.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "move.spot")]
+    struct Spot(f32);
+
+    impl Component for Spot {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Spot>();
+    }
+
+    /// A team: the key that groups the rows.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "move.team")]
+    struct Team(u16);
+
+    impl GroupKey for Team {
+        fn group_value(&self) -> u128 {
+            u128::from(self.0)
+        }
+    }
+
+    impl Component for Team {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Team>().with_group_key::<Team>();
+    }
+
+    /// A weight: another value of a column.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "move.weight")]
+    struct Weight(u32);
+
+    impl Component for Weight {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Weight>();
+    }
+
+    static MOVE_TYPES: ComponentSet = ComponentSet {
+        module: "move",
+        components: &[Spot::DECL, Team::DECL, Weight::DECL],
+    };
+
+    /// A world of the module `move`, on a machine of a cache of 128 KiB.
+    fn move_world() -> Result<World, EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&MOVE_TYPES);
+        let facts = EcsFacts {
+            l1d_bytes: Some(128 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        };
+        World::new(&registry.freeze()?, &EcsRules::with_rules(facts))
+    }
+
+    /// The columns an entity leaves are taken once for its move, by the change that decides
+    /// it, never again by the move (docs/design/ecs.md amendment 27 point 21): a change of
+    /// group, an addition and a removal each take them once.
+    #[test]
+    fn a_move_takes_its_columns_once() -> Result<(), EcsError> {
+        let mut world = move_world()?;
+        let entity = world.create_now(&mut ReflectedValues(&[
+            (Spot::DECL, &Spot(1.0)),
+            (Team::DECL, &Team(1)),
+        ]))?;
+        let taken = |world: &World| world.cells.column_holds.load(Ordering::Relaxed);
+        let mut before = taken(&world);
+        world.insert_now(entity, Team(2))?;
+        assert_eq!(taken(&world) - before, 1, "a change of group");
+        before = taken(&world);
+        world.insert_now(entity, Weight(3))?;
+        assert_eq!(taken(&world) - before, 1, "an addition");
+        before = taken(&world);
+        let weight = world
+            .types()
+            .key_of::<Weight>()
+            .ok_or(EcsError::UnknownType)?;
+        world.remove_now(entity, weight)?;
+        assert_eq!(taken(&world) - before, 1, "a removal");
+        // The entity is whole after its three moves.
+        let team = world.types().key_of::<Team>().ok_or(EcsError::UnknownType)?;
+        let read = world.read_reflected(entity, team)?;
+        assert_eq!(t3dd_reflect::value_as::<Team>(&*read), Some(&Team(2)));
+        let spot = world.types().key_of::<Spot>().ok_or(EcsError::UnknownType)?;
+        let read = world.read_reflected(entity, spot)?;
+        assert_eq!(t3dd_reflect::value_as::<Spot>(&*read), Some(&Spot(1.0)));
+        Ok(())
     }
 }
