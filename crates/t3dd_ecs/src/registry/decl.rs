@@ -354,6 +354,42 @@ impl ComponentDecl {
     /// A value that changes only through an application, each replacement that changes its
     /// bits recorded (`StructureKind::Replace`); `T` is the type itself, compared by its
     /// `SameBits`. Another `T` compares nothing, and every replacement is then recorded.
+    ///
+    /// A write in place of such a type is refused when the code compiles (docs/design/ecs.md
+    /// amendment 27 point 22 (c)), by a query, `get_mut` or `TrackedMut`:
+    ///
+    /// ```compile_fail,E0080
+    /// #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
+    /// #[reflect(name = "demo.leash")]
+    /// #[component(replace_recorded)]
+    /// struct Leash(u32);
+    ///
+    /// fn tighten(types: &t3dd_ecs::FrozenTypes) {
+    ///     let _ = t3dd_ecs::query::QueryState::<&mut Leash>::new(types);
+    /// }
+    /// let _ = tighten as fn(&t3dd_ecs::FrozenTypes);
+    /// ```
+    ///
+    /// and by the raw slice of a chunk:
+    ///
+    /// ```compile_fail,E0080
+    /// #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
+    /// #[reflect(name = "demo.leash")]
+    /// #[component(replace_recorded)]
+    /// struct Leash(u32);
+    ///
+    /// fn tighten(store: &t3dd_ecs::StoreRead<'_>, archetype: t3dd_ecs::ArchetypeId) {
+    ///     let _ = store.block_mut::<Leash>(
+    ///         archetype,
+    ///         t3dd_ecs::BlockIndex(0),
+    ///         t3dd_ecs::change::WorldVersion(0),
+    ///     );
+    /// }
+    /// let _ = tighten as fn(&t3dd_ecs::StoreRead<'_>, t3dd_ecs::ArchetypeId);
+    /// ```
+    ///
+    /// A reference written by key into a field of it by the deferred writer
+    /// (`DeferredWriter::set_ref`) is applied, and records `Replace`.
     pub const fn replace_recorded<T: Reflected + SameBits>(self) -> Self {
         let mut ops = self.ops;
         ops.same_value = Some(same_value_of::<T>);

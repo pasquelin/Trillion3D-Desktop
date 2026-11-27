@@ -268,6 +268,15 @@ impl<T: Component> RowAccess for &mut T {
     const TYPES: usize = 1;
 
     fn declare(types: &FrozenTypes, out: &mut Vec<DataKey>) -> Result<(), EcsError> {
+        // A type that changes only through an application is never written in place: refused
+        // when the code compiles, for a query, `get_mut` and `TrackedMut` alike, at no cost
+        // when it runs (docs/design/ecs.md amendment 27 point 22 (c)).
+        const {
+            assert!(
+                !T::DECL.replace_recorded,
+                "the type is `replace_recorded`: it changes only through an application, never written in place; give its new value by the deferred writer (`insert`), by `World::insert_now`, or, for a parent, by `set_parent`"
+            );
+        }
         declare_one::<T>(types, out, true, false)
     }
 

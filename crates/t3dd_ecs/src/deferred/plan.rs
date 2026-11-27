@@ -1984,6 +1984,9 @@ impl Planner<'_> {
                 drop(store);
                 if written {
                     self.change.touch(&[key]);
+                    if decl.replace_recorded {
+                        self.record(entity, Some(key), StructureKind::Replace);
+                    }
                 } else {
                     self.refused();
                 }
@@ -2012,6 +2015,12 @@ impl Planner<'_> {
                         handle,
                     },
                 )?;
+                // A reference written by key into a type that changes only through an
+                // application is a replacement of its value, applied here: recorded (amendment
+                // 27 point 22 (c)); its store is replayed at once, so the write is made.
+                if decl.replace_recorded {
+                    self.record(entity, Some(key), StructureKind::Replace);
+                }
             }
         }
         Ok(())

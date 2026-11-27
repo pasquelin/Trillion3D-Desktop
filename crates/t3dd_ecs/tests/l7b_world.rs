@@ -84,8 +84,24 @@ struct Lamp(u32);
 #[component(toggle, switched_off_at_birth, tracking = "rows")]
 struct Flag(u32);
 
+/// A leash to another entity: a reference that changes only through an application.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect, Component)]
+#[reflect(name = "hold.leash", default)]
+#[component(replace_recorded)]
+struct Leash {
+    to: EntityHandle,
+}
+
+impl Default for Leash {
+    fn default() -> Self {
+        Self {
+            to: EntityHandle::DANGLING,
+        }
+    }
+}
+
 static HOLD: ComponentSet =
-    component_set!(hold: Anchor, KeyedAnchor, Plain, Band, Spot, Mark, Lamp, Flag);
+    component_set!(hold: Anchor, KeyedAnchor, Plain, Band, Spot, Mark, Lamp, Flag, Leash);
 
 /// The types of the trial.
 fn types() -> Result<FrozenTypes, EcsError> {
@@ -708,7 +724,10 @@ fn the_points_of_hold_allocate_nothing_once_warm() -> Outcome {
 }
 
 #[test]
-fn a_raw_write_of_a_type_replace_recorded_is_refused() -> Outcome {
+fn a_raw_write_beside_a_type_replace_recorded_is_kept() -> Outcome {
+    // The raw slice of a chunk of a type `replace_recorded` is refused when the code compiles
+    // (the examples of `ComponentDecl::replace_recorded`); another type of the same chunk is
+    // written so, the value that changes only through an application left as it was.
     let (mut world, _, _) = world()?;
     let entity = world.create_now(&mut ReflectedValues(&[
         (Anchor::DECL, &Anchor(1)),
@@ -716,18 +735,9 @@ fn a_raw_write_of_a_type_replace_recorded_is_refused() -> Outcome {
     ]))?;
     let archetype = world.place(entity)?.archetype;
     let block = world.place(entity)?.block;
-    let anchor = world.types().key_of::<Anchor>().ok_or("anchor")?;
     let plain = world.types().key_of::<Plain>().ok_or("plain")?;
     let mut binding = world.storage_binding()?;
     let share = binding.share();
-    // A value that changes only through an application is never written in place: its
-    // replacement would write no record.
-    let refused = share
-        .read_store(anchor)?
-        .block_mut::<Anchor>(archetype, block, t3dd_ecs::change::WorldVersion(0))
-        .err();
-    assert_eq!(refused, Some(EcsError::WrongType));
-    // Another type of the same chunk is written so.
     let plain_store = share.read_store(plain)?;
     let mut written =
         plain_store.block_mut::<Plain>(archetype, block, t3dd_ecs::change::WorldVersion(0))?;
@@ -954,5 +964,40 @@ fn the_setting_of_passes_is_judged_in_the_index() -> Outcome {
         );
         assert!(refused.to_string().contains(said), "{said}: {refused}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_reference_written_by_key_records_replace() -> Outcome {
+    let (mut world, seen, writer) = world()?;
+    let leashed = world.create_now(&mut ReflectedValues(&[(
+        Leash::DECL,
+        &Leash {
+            to: EntityHandle::DANGLING,
+        },
+    )]))?;
+    let leash = world.types().key_of::<Leash>().ok_or("leash")?;
+    let mut to = t3dd_base::FieldPath::EMPTY;
+    to.push(0)?;
+    taken(&seen);
+    // An entity made in the block, and a reference to it written by key into the leash: an
+    // application that replaces the value, recorded, the write made.
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        let made = deferred.create(&mut ReflectedValues(&[(Plain::DECL, &Plain(1))]));
+        deferred.set_ref(leashed, leash, to, made);
+    })?;
+    world.write_queued_now()?;
+    let records = taken(&seen);
+    let made = records
+        .iter()
+        .find(|(kind, _, _)| *kind == StructureKind::Create)
+        .map(|&(_, _, entity)| entity)
+        .ok_or("made")?;
+    assert_eq!(read::<Leash>(&world, leashed)?, Leash { to: made });
+    assert_eq!(
+        records.last(),
+        Some(&(StructureKind::Replace, Some("hold.leash"), leashed))
+    );
     Ok(())
 }
