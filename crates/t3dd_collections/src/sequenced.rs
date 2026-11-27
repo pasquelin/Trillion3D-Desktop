@@ -88,7 +88,7 @@ pub trait FixedRecord: Copy {
     const WORDS: usize;
     /// The buffer of the words of a record: `[u64; Self::WORDS]`. A ring refuses, when it
     /// is compiled, a buffer of another size.
-    type Words: Copy + AsRef<[u64]> + AsMut<[u64]>;
+    type Words: Copy + AsMut<[u64]>;
     /// The buffer with every word zero: `[0; Self::WORDS]`.
     const EMPTY_WORDS: Self::Words;
     /// Writes the record into exactly `WORDS` words.

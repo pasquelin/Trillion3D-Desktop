@@ -4,9 +4,11 @@
 //! [memory.allowed_bytes, journal.rings_memory_fraction, journal.rings_derived_floor_bytes,
 //! journal.rings_derived_cap_bytes])`); a value written in any source replaces the rule. No
 //! factor is written in the rule: each is a setting, passed in, whose default and bounds are
-//! the constants below.
+//! the constants below. The floor and the ceiling take the bounds of
+//! `journal.rings_max_bytes` (`settings::RINGS_MAX_BYTES_LOWEST`,
+//! `settings::RINGS_MAX_BYTES_HIGHEST`): the rule never leaves the bounds of what it gives.
 
-use t3dd_base::{GIB, KIB, MIB};
+use t3dd_base::MIB;
 
 /// Setting default (journal.rings_memory_fraction): the share of the memory the process may
 /// use that the rings of the journal may take, one part in 1 024, about 0.1 %, so that the
@@ -20,21 +22,14 @@ pub const RINGS_MEMORY_FRACTION_HIGHEST: f64 = 1.0 / 16.0;
 
 /// Setting default (journal.rings_derived_floor_bytes): 1 MiB, the least the rule gives: a
 /// tight container still holds the rings of a few threads (floor of
-/// `journal.rings_max_bytes`).
+/// `journal.rings_max_bytes`, within its bounds).
 pub const DEFAULT_RINGS_DERIVED_FLOOR_BYTES: u64 = MIB;
-/// Setting bound (journal.rings_derived_floor_bytes): 64 KiB, the least floor.
-pub const RINGS_DERIVED_FLOOR_BYTES_LOWEST: u64 = 64 * KIB;
-/// Setting bound (journal.rings_derived_floor_bytes): 64 MiB, the most floor.
-pub const RINGS_DERIVED_FLOOR_BYTES_HIGHEST: u64 = 64 * MIB;
 
 /// Setting default (journal.rings_derived_cap_bytes): 256 MiB, the most the rule gives: past
 /// it, a ring per thread of a large machine fits already (ceiling of
-/// `journal.rings_max_bytes`). Refused under the floor, by the declaration.
+/// `journal.rings_max_bytes`, within its bounds). Refused under the floor, by the
+/// declaration.
 pub const DEFAULT_RINGS_DERIVED_CAP_BYTES: u64 = 256 * MIB;
-/// Setting bound (journal.rings_derived_cap_bytes): 1 MiB, the least ceiling.
-pub const RINGS_DERIVED_CAP_BYTES_LOWEST: u64 = MIB;
-/// Setting bound (journal.rings_derived_cap_bytes): 4 GiB, the most ceiling.
-pub const RINGS_DERIVED_CAP_BYTES_HIGHEST: u64 = 4 * GIB;
 
 /// `journal.rings_max_bytes`: the share `fraction` (`journal.rings_memory_fraction`) of the
 /// memory the process may use, the fraction of a byte dropped, between `floor_bytes`
@@ -65,8 +60,10 @@ mod tests {
 
     use super::{
         DEFAULT_RINGS_DERIVED_CAP_BYTES, DEFAULT_RINGS_DERIVED_FLOOR_BYTES,
-        DEFAULT_RINGS_MEMORY_FRACTION, journal_budget_rule,
+        DEFAULT_RINGS_MEMORY_FRACTION, RINGS_MEMORY_FRACTION_HIGHEST, RINGS_MEMORY_FRACTION_LOWEST,
+        journal_budget_rule,
     };
+    use crate::settings::{RINGS_MAX_BYTES_HIGHEST, RINGS_MAX_BYTES_LOWEST};
 
     /// The rule with the defaults of its factors.
     fn by_default(allowed_bytes: u64) -> u64 {
@@ -107,6 +104,36 @@ mod tests {
         }
     }
 
+    /// Whatever its three factors within their bounds, a ceiling never under the floor (the
+    /// declaration refuses it), and whatever the memory allowed, the rule stays within the
+    /// bounds of `journal.rings_max_bytes`, the setting it gives the default of.
+    #[test]
+    fn the_budget_stays_within_its_bounds_at_the_extremes() {
+        let (least, most) = (RINGS_MAX_BYTES_LOWEST, RINGS_MAX_BYTES_HIGHEST);
+        let fractions = [
+            RINGS_MEMORY_FRACTION_LOWEST,
+            DEFAULT_RINGS_MEMORY_FRACTION,
+            RINGS_MEMORY_FRACTION_HIGHEST,
+        ];
+        // The floor and the ceiling take the bounds of `journal.rings_max_bytes`.
+        let floors = [least, DEFAULT_RINGS_DERIVED_FLOOR_BYTES, most];
+        let caps = [least, DEFAULT_RINGS_DERIVED_CAP_BYTES, most];
+        let allowed_sizes = [0, 1, MIB, 128 * MIB, GIB, 8 * GIB, 512 * GIB, u64::MAX];
+        for allowed in allowed_sizes {
+            for fraction in fractions {
+                for floor in floors {
+                    for cap in caps.into_iter().filter(|&cap| cap >= floor) {
+                        let budget = journal_budget_rule(allowed, fraction, floor, cap);
+                        assert!(
+                            (least..=most).contains(&budget),
+                            "{budget} bytes for {allowed} allowed, {fraction}, {floor}, {cap}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Each factor changes what the rule gives.
     #[test]
     fn each_factor_changes_the_budget() {
@@ -116,9 +143,14 @@ mod tests {
         assert_eq!(journal_budget_rule(GIB, 1.0 / 16.0, floor, cap), 64 * MIB);
         assert_eq!(by_default(GIB), floor);
         // A lower floor lets the share through: half a GiB in 1 024 parts is 512 KiB, under
-        // the default floor.
+        // the default floor, above the least floor.
         assert_eq!(
-            journal_budget_rule(GIB / 2, DEFAULT_RINGS_MEMORY_FRACTION, 64 * KIB, cap),
+            journal_budget_rule(
+                GIB / 2,
+                DEFAULT_RINGS_MEMORY_FRACTION,
+                RINGS_MAX_BYTES_LOWEST,
+                cap
+            ),
             512 * KIB
         );
         // A lower ceiling holds a large machine under it.
