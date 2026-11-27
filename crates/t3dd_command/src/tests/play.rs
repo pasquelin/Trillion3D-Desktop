@@ -699,28 +699,46 @@ fn player_table_out_of_its_range_refused() {
                 seq_sources_per_player: 0,
                 ..limits
             },
-            "`command.play.seq_sources_per_player` is 0, out of its range: 1 to 64",
+            format!(
+                "`command.play.seq_sources_per_player` is 0, out of its range: {} to {}",
+                crate::play::PLAY_SEQ_SOURCES_PER_PLAYER_LEAST,
+                crate::play::PLAY_SEQ_SOURCES_PER_PLAYER_MOST
+            ),
         ),
         (
             PlayLimits {
                 seq_sources_per_player: crate::play::PLAY_SEQ_SOURCES_PER_PLAYER_MOST + 1,
                 ..limits
             },
-            "`command.play.seq_sources_per_player` is 65, out of its range: 1 to 64",
+            format!(
+                "`command.play.seq_sources_per_player` is {}, out of its range: {} to {}",
+                crate::play::PLAY_SEQ_SOURCES_PER_PLAYER_MOST + 1,
+                crate::play::PLAY_SEQ_SOURCES_PER_PLAYER_LEAST,
+                crate::play::PLAY_SEQ_SOURCES_PER_PLAYER_MOST
+            ),
         ),
         (
             PlayLimits {
                 max_players: 0,
                 ..limits
             },
-            "`command.play.max_players` is 0, out of its range: 1 to 65536",
+            format!(
+                "`command.play.max_players` is 0, out of its range: {} to {}",
+                crate::play::PLAY_MAX_PLAYERS_LEAST,
+                crate::play::PLAY_MAX_PLAYERS_MOST
+            ),
         ),
         (
             PlayLimits {
                 max_players: crate::play::PLAY_MAX_PLAYERS_MOST + 1,
                 ..limits
             },
-            "`command.play.max_players` is 65537, out of its range: 1 to 65536",
+            format!(
+                "`command.play.max_players` is {}, out of its range: {} to {}",
+                crate::play::PLAY_MAX_PLAYERS_MOST + 1,
+                crate::play::PLAY_MAX_PLAYERS_LEAST,
+                crate::play::PLAY_MAX_PLAYERS_MOST
+            ),
         ),
     ] {
         let refused = PlayerTable::new(&limits).err();
@@ -729,7 +747,7 @@ fn player_table_out_of_its_range_refused() {
             Some(codes::INVALID_ARGUMENTS)
         );
         assert!(
-            refused.is_some_and(|error| error.to_string().contains(said)),
+            refused.is_some_and(|error| error.to_string().contains(&said)),
             "{said}"
         );
     }
@@ -748,14 +766,22 @@ fn track_with_limits_out_of_range_never_opens() -> Outcome {
                 max_per_tick: 0,
                 ..limits
             },
-            "`command.play.max_per_tick` is 0, out of its range: 1 to 4096",
+            format!(
+                "`command.play.max_per_tick` is 0, out of its range: {} to {}",
+                crate::play::PLAY_MAX_PER_TICK_LEAST,
+                crate::play::PLAY_MAX_PER_TICK_MOST
+            ),
         ),
         (
             PlayLimits {
                 pending_capacity: 0,
                 ..limits
             },
-            "`command.play.pending_capacity` is 0, out of its range: 16 to 1048576",
+            format!(
+                "`command.play.pending_capacity` is 0, out of its range: {} to {}",
+                crate::play::PLAY_PENDING_CAPACITY_LEAST,
+                crate::play::PLAY_PENDING_CAPACITY_MOST
+            ),
         ),
     ] {
         let refused = registry.open_track(MAIN, &limits).err();
@@ -764,13 +790,13 @@ fn track_with_limits_out_of_range_never_opens() -> Outcome {
             Some(codes::INVALID_ARGUMENTS)
         );
         assert!(
-            refused.is_some_and(|error| error.to_string().contains(said)),
+            refused.is_some_and(|error| error.to_string().contains(&said)),
             "{said}"
         );
         assert!(
             PlayerTable::new(&limits)
                 .err()
-                .is_some_and(|error| error.to_string().contains(said))
+                .is_some_and(|error| error.to_string().contains(&said))
         );
     }
     assert!(registry.open_track(MAIN, &limits).is_ok());

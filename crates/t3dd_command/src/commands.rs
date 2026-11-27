@@ -72,7 +72,8 @@ mod declared {
     /// with room.
     const JOB_STATE_ARG_MAX_BYTES: u32 = 16;
 
-    /// Fixed (format): the longest token of a confirmation, in hexadecimal digits.
+    /// Fixed (format): the longest token of a confirmation, the 16 hexadecimal digits of a
+    /// token of 64 bits, with room.
     const TOKEN_ARG_MAX_BYTES: u32 = 32;
 
     /// Fixed (format): the longest session handle of a document, `<index>v<generation>`,

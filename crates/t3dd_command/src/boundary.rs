@@ -44,8 +44,16 @@ pub struct BoundaryReads {
 }
 
 impl BoundaryReads {
-    /// The table of reads of a track, reserved when the track is born.
+    /// The table of reads of a track, reserved when the track is born, `inbound_capacity`
+    /// places (`command.inbound_capacity`). It comes checked, in the range of its setting
+    /// (the registry of settings judges; checked in a debug build).
     pub fn new(inbound_capacity: u32) -> Self {
+        debug_assert!(
+            (crate::settings::bounds::INBOUND_CAPACITY_LEAST
+                ..=crate::settings::bounds::INBOUND_CAPACITY_MOST)
+                .contains(&inbound_capacity),
+            "`command.inbound_capacity` out of its range: {inbound_capacity}"
+        );
         Self {
             pending: BoundedQueue::new(capacity(inbound_capacity)),
             finished: BoundedQueue::new(capacity(inbound_capacity)),
@@ -257,7 +265,8 @@ pub struct TrackCommands {
     )]
     order: Vec<Box<Envelope>>,
     capacity: usize,
-    pub(crate) record: SequencedRing<CallRecordEntry>,
+    /// The ring of its record; none at `session.calls_capacity` 0, which records nothing.
+    pub(crate) record: Option<SequencedRing<CallRecordEntry>>,
     pub(crate) ids: IdSource,
     pub(crate) gestures: GestureTable,
     rank: u32,
@@ -382,12 +391,13 @@ impl Registry {
             left.release_prepared();
             self.deliver(left);
         }
-        // Its record, reserved now; the readers of the session read it from its birth.
-        let record = SequencedRing::new(capacity(LiveSettings::get(
-            &self.live.session_calls_capacity,
-        )));
+        // Its record, reserved now; the readers of the session read it from its birth. At
+        // `session.calls_capacity` 0, no record: no ring, nothing to read.
+        let record =
+            crate::registry::record_capacity(LiveSettings::get(&self.live.session_calls_capacity))
+                .map(SequencedRing::new);
         if let Ok(mut reader) = inbound.record.lock() {
-            *reader = Some(record.reader());
+            *reader = record.as_ref().map(SequencedRing::reader);
         }
         let capacity = usize::try_from(LiveSettings::get(&self.live.inbound_capacity))
             .map_err(|_| crate::gate::internal())?;
@@ -1246,9 +1256,10 @@ fn record_call(
 ) {
     let rank = commands.rank;
     commands.rank += 1;
-    commands
-        .record
-        .push(CallRecordEntry::of(registry, envelope, tick, rank));
+    // Without a record (`session.calls_capacity` 0), nothing written.
+    if let Some(record) = commands.record.as_mut() {
+        record.push(CallRecordEntry::of(registry, envelope, tick, rank));
+    }
     // `command.applied`, on explicit subscription: one atomic read when nobody listens.
     registry.emit_core(
         crate::events::CoreTopic::Applied,

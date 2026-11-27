@@ -710,19 +710,11 @@ impl CommandSettingsValues {
                 b::SEARCH_BM25_B_MOST,
             ),
         ];
-        let weights = self.search.field_weights.iter().map(|weight| {
-            (
-                "command.search.field_weights",
-                *weight,
-                b::SEARCH_FIELD_WEIGHT_LEAST,
-                b::SEARCH_FIELD_WEIGHT_MOST,
-            )
-        });
         let outside = float
             .into_iter()
-            .chain(weights)
             .find(|(_, value, least, most)| !(least..=most).contains(&value))
-            .map(|(key, value, least, most)| out_of_range_text(key, value, least, most));
+            .map(|(key, value, least, most)| out_of_range_text(key, value, least, most))
+            .or_else(|| field_weights_refusal(&self.search.field_weights));
         if outside.is_some() {
             return outside;
         }
@@ -739,6 +731,25 @@ impl CommandSettingsValues {
             Some(format!("`{key}`: {}", PathRefusal::of(path)?.said(path)))
         })
     }
+}
+
+/// The refusal of the weights of `command.search.field_weights`, if any: a weight out of its
+/// range, said with the range; or no weight above zero, said with the rule. What the
+/// declaration of the setting and the construction without a registry both run.
+pub fn field_weights_refusal(weights: &[f64]) -> Option<String> {
+    const KEY: &str = "command.search.field_weights";
+    let (least, most) = (
+        bounds::SEARCH_FIELD_WEIGHT_LEAST,
+        bounds::SEARCH_FIELD_WEIGHT_MOST,
+    );
+    if let Some(weight) = weights
+        .iter()
+        .find(|weight| !(least..=most).contains(*weight))
+    {
+        return Some(out_of_range_text(KEY, weight, least, most));
+    }
+    (!weights.iter().any(|weight| *weight > least))
+        .then(|| format!("`{KEY}` weighs no field: at least one weight is above {least}"))
 }
 
 /// What a refusal of a value out of its range says: the setting, the value and the range.
@@ -1317,7 +1328,8 @@ mod tests {
         let second = PathBuf::from("/elsewhere/backup");
         assert_eq!(cell.write(Some(&second)), Ok(()));
         assert_eq!(cell.read(), Some(second.clone()));
-        // A long path of Windows fits; past the cell, refused.
+        // A long path of Windows fits; past the cell, refused. The number is a witness of
+        // that system, not one of ours: the longest path Windows writes, in its long form.
         let windows = PathBuf::from("x".repeat(32_767));
         assert_eq!(cell.write(Some(&windows)), Ok(()));
         assert_eq!(cell.read(), Some(windows.clone()));
@@ -1386,8 +1398,12 @@ mod tests {
         let mut low = values.clone();
         low.confirmation_max_pending = 0;
         assert_eq!(
-            low.out_of_range().as_deref(),
-            Some("`confirmation.max_pending` is 0, out of its range: 1 to 1024")
+            low.out_of_range(),
+            Some(format!(
+                "`confirmation.max_pending` is 0, out of its range: {} to {}",
+                bounds::CONFIRMATION_MAX_PENDING_LEAST,
+                bounds::CONFIRMATION_MAX_PENDING_MOST
+            ))
         );
         let mut high = values.clone();
         high.persist_backups_kept = bounds::PERSIST_BACKUPS_KEPT_MOST + 1;
@@ -1401,6 +1417,17 @@ mod tests {
             weight
                 .out_of_range()
                 .is_some_and(|text| text.contains("command.search.field_weights"))
+        );
+        // Every weight in its range, none above the least: no field weighs, refused with the
+        // rule.
+        let mut none = values.clone();
+        none.search.field_weights = [bounds::SEARCH_FIELD_WEIGHT_LEAST; crate::search::FIELDS];
+        assert_eq!(
+            none.out_of_range(),
+            Some(format!(
+                "`command.search.field_weights` weighs no field: at least one weight is above {}",
+                bounds::SEARCH_FIELD_WEIGHT_LEAST
+            ))
         );
         // A path past its cell is refused with its key and the most a cell holds, never left
         // empty.

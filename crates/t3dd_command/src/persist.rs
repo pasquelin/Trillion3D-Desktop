@@ -762,7 +762,12 @@ impl<'a> StorageCalls<'a> {
     /// The name of the batch of this handler: the token of the process and its number, so
     /// that two processes, or one relaunched after a cut, never take the same.
     pub(crate) fn batch_name(&mut self) -> String {
-        format!("b{:032x}-{}", process_token(), self.batch_number())
+        format!(
+            "b{:0width$x}-{}",
+            process_token(),
+            self.batch_number(),
+            width = TOKEN_DIGITS
+        )
     }
 }
 
@@ -924,6 +929,11 @@ const COPY_DIGITS: usize = 8;
 
 /// The number drawn for the next batch of this process.
 static NEXT_BATCH: AtomicU64 = AtomicU64::new(1);
+
+/// Fixed (format): the hexadecimal digits of a token of 128 bits (`fresh_token`,
+/// `process_token`) written whole, two digits per byte: in the name of a batch, of a file
+/// made aside, of a folder of checkpoints.
+pub(crate) const TOKEN_DIGITS: usize = 2 * size_of::<u128>();
 
 /// A token drawn anew at each call, different from every other of this process and, by the
 /// token of the process, of every other process: the folder of checkpoints of a registry.
@@ -2403,6 +2413,18 @@ mod native {
         _file: File,
     }
 
+    /// The name a file of `real` is made under, aside, before it is renamed onto it: a token
+    /// no one else draws.
+    pub(super) fn aside_of(real: &Path) -> PathBuf {
+        let mut aside = real.as_os_str().to_owned();
+        aside.push(format!(
+            ".{:0width$x}.new",
+            super::fresh_token(),
+            width = super::TOKEN_DIGITS
+        ));
+        PathBuf::from(aside)
+    }
+
     /// What one attempt to hold a file made aside gave.
     pub(super) enum Aside<T> {
         /// Made and held.
@@ -2481,9 +2503,7 @@ mod native {
             // that harvests what a death left) is left to it: another name is drawn, at most
             // `attempts` times (`persist.lock_attempts`).
             let (aside, file) = held_within(attempts, || {
-                let mut aside = real.clone().into_os_string();
-                aside.push(format!(".{:032x}.new", super::fresh_token()));
-                let aside = PathBuf::from(aside);
+                let aside = aside_of(&real);
                 let file = OpenOptions::new()
                     .write(true)
                     .create_new(true)
@@ -3673,6 +3693,24 @@ mod tests {
 
     #[cfg(not(target_family = "wasm"))]
     #[test]
+    fn file_made_aside_is_named_by_a_whole_token() {
+        // The form on disk, byte for byte: the name, a dot, 32 hexadecimal digits, `.new`.
+        // The numbers are its witness, written by hand.
+        let real = std::path::Path::new("project/held.lock");
+        let aside = super::native::aside_of(real).display().to_string();
+        let token = aside
+            .strip_prefix("project/held.lock.")
+            .and_then(|rest| rest.strip_suffix(".new"))
+            .unwrap_or_default();
+        assert_eq!(token.len(), 32, "{aside}");
+        assert!(
+            token.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "{aside}"
+        );
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
     fn lock_attempts_follow_their_setting() -> Outcome {
         let aside = path("aside")?;
         // A file made aside that another writer takes first, `taken` times in a row: what is
@@ -3699,7 +3737,11 @@ mod tests {
         let native = NativeFiles::new(Vec::new());
         let memory = MemoryStorage::new();
         for attempts in [0, crate::settings::bounds::PERSIST_LOCK_ATTEMPTS_MOST + 1] {
-            let said = format!("`persist.lock_attempts` is {attempts}, out of its range: 1 to 64");
+            let said = format!(
+                "`persist.lock_attempts` is {attempts}, out of its range: {} to {}",
+                crate::settings::bounds::PERSIST_LOCK_ATTEMPTS_LEAST,
+                crate::settings::bounds::PERSIST_LOCK_ATTEMPTS_MOST
+            );
             for backend in [&native as &dyn StorageBackend, &memory] {
                 let refused = backend.create_locked(&lock, attempts).err();
                 assert_eq!(refused.map(|error| error.cause), Some(said.clone()));

@@ -715,6 +715,12 @@ impl Registry {
     }
 }
 
+/// The places of a ring of the record of the calls, `session.calls_capacity`: none at 0,
+/// which records nothing; never raised to one.
+pub(crate) fn record_capacity(count: u32) -> Option<NonZeroUsize> {
+    NonZeroUsize::new(usize::try_from(count).ok()?)
+}
+
 /// A capacity of at least one.
 pub(crate) fn capacity(count: u32) -> NonZeroUsize {
     NonZeroUsize::new(usize::try_from(count).unwrap_or(1)).unwrap_or(NonZeroUsize::MIN)
@@ -1123,14 +1129,22 @@ impl Registry {
     }
 
     /// Applies a new version of the settings of this crate, from node S3 of the service lot:
-    /// atomic words and cells of paths, never an allocation. The path fields refused
-    /// (`PathRefusal`: too long, or not text), which keep their value: the declaration
-    /// refuses them at their write (`PathRefusal::check`), this says one that passed it.
+    /// atomic words and cells of paths, never an allocation. `values` is a copy the registry
+    /// of settings checked (it judges, each value in its range: what the construction runs,
+    /// `CommandSettingsValues::out_of_range`, finds nothing in it; checked in a debug build).
+    /// The path fields refused (`PathRefusal`: too long, or not text), which keep their
+    /// value: the declaration refuses them at their write (`PathRefusal::check`), and a
+    /// checked copy holds none; a cell that could not hold one says it.
     pub fn apply_settings(
         &self,
         values: &CommandSettingsValues,
         changed: &CommandSettingsChanged,
     ) -> CommandSettingsChanged {
+        debug_assert!(
+            values.out_of_range().is_none(),
+            "a copy of the settings out of its ranges: {:?}",
+            values.out_of_range()
+        );
         self.live.apply(values, *changed)
     }
 

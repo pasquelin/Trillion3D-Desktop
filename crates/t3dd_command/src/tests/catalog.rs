@@ -426,7 +426,9 @@ fn play_log_replays_the_actions_of_a_step() -> Outcome {
 #[test]
 fn pair_queue_input_full_and_slot() -> Outcome {
     let registry = registry()?;
-    let (mut queue, mut consumer) = crate::pair_queue::PairQueue::new(&registry, 1);
+    // The least places a lane holds: each reserved, then the next refused.
+    let places = crate::play::PLAY_PAIR_QUEUE_CAPACITY_LEAST;
+    let (mut queue, mut consumer) = crate::pair_queue::PairQueue::new(&registry, places);
     let tool = registry.find("demo.set").ok_or("a tool")?;
     assert_eq!(
         queue.reserve(tool).err().map(|error| error.code()),
@@ -441,13 +443,16 @@ fn pair_queue_input_full_and_slot() -> Outcome {
         origin: crate::ids::CallOrigin::Local,
         sub_step: 0,
     };
-    let slot = queue.reserve(input)?;
+    let mut held = Vec::new();
+    for _ in 0..places {
+        held.push(queue.reserve(input)?);
+    }
     assert_eq!(
         queue.reserve(input).err().map(|error| error.code()),
         Some(crate::codes::PAIR_QUEUE_FULL)
     );
     // A place given back after a failure is free again.
-    queue.cancel(slot);
+    queue.cancel(held.pop().ok_or("a place")?);
     assert_eq!(queue.free(input), 1);
     let slot = queue.reserve(input)?;
     queue.commit_erased(slot, &stamp, &MoveArgs { dx: 3 });
@@ -459,6 +464,9 @@ fn pair_queue_input_full_and_slot() -> Outcome {
     );
     assert!(consumer.take_next().is_none());
     assert!(queue.reserve(input).is_ok(), "the place came back");
+    for slot in held {
+        queue.cancel(slot);
+    }
     Ok(())
 }
 

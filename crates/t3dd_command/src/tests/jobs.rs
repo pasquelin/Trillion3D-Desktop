@@ -220,7 +220,8 @@ fn job_resumes_from_checkpoint() -> Outcome {
     assert_eq!(checkpoints[0].stage, 2);
     assert!(!checkpoints[0].stale);
     // The form written, byte for byte: its folder named by 32 hexadecimal digits, its header
-    // ended by an empty line, what follows it the state.
+    // ended by an empty line, what follows it the state. The numbers are the witness of the
+    // form on disk, written by hand so that a change of the constants is seen here.
     let relative = &checkpoints[0].path.relative;
     let token = relative.split('/').next().ok_or("a folder")?;
     assert_eq!(token.len(), 32, "{relative}");

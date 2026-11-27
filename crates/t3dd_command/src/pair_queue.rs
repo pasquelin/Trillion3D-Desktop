@@ -39,25 +39,43 @@ pub struct PairSlot {
     value: Box<dyn Reflect>,
 }
 
+/// A place given back to its lane: the lane, and the value its place holds.
+type Returned = (usize, Box<dyn Reflect>);
+
+/// The mirror's ends: the producer of the actions, the consumer of the returns.
+type MirrorEnds = (SpscRing<PairEntry>, SpscConsumer<Returned>);
+
+/// The authority's ends: the consumer of the actions, the producer of the returns.
+type AuthorityEnds = (SpscConsumer<PairEntry>, SpscRing<Returned>);
+
 /// The mirror's side: one producer, the mirror's node 1.
 pub struct PairQueue {
     lanes: Vec<PairLane>,
-    ring: SpscRing<PairEntry>,
-    returns: SpscConsumer<(usize, Box<dyn Reflect>)>,
+    /// The ring of the actions and the returns of their places; none without a place (a
+    /// registry of no game action has no lane).
+    ends: Option<MirrorEnds>,
 }
 
 /// The authority's side: one consumer, the authority's node 1.
 pub struct PairConsumer {
-    entries: SpscConsumer<PairEntry>,
-    returns: SpscRing<(usize, Box<dyn Reflect>)>,
+    /// The other ends of the two rings, none as on the mirror's side.
+    ends: Option<AuthorityEnds>,
     current: Option<PairEntry>,
 }
 
 impl PairQueue {
     /// The queue of a pair, `capacity` places per lane (`command.play.pair_queue_capacity`),
-    /// every place reserved now.
+    /// every place reserved now. `capacity` comes checked, in the range of its setting (the
+    /// registry of settings judges; checked in a debug build). A registry of no game action
+    /// has no lane, and its queue no ring: nothing is made for what it never holds.
     pub fn new(registry: &Registry, capacity: u32) -> (PairQueue, PairConsumer) {
         core::hint::black_box(MARKER);
+        debug_assert!(
+            (crate::play::PLAY_PAIR_QUEUE_CAPACITY_LEAST
+                ..=crate::play::PLAY_PAIR_QUEUE_CAPACITY_MOST)
+                .contains(&capacity),
+            "`command.play.pair_queue_capacity` out of its range: {capacity}"
+        );
         let per_lane = usize::try_from(capacity).unwrap_or(0);
         let lanes: Vec<PairLane> = registry
             .commands
@@ -72,18 +90,21 @@ impl PairQueue {
                 })
             })
             .collect();
-        let total = NonZeroUsize::new(per_lane * lanes.len().max(1)).unwrap_or(NonZeroUsize::MIN);
-        let (ring, entries) = SpscRing::new(total);
-        let (returns_ring, returns) = SpscRing::new(total);
+        let (mirror, authority) = match NonZeroUsize::new(per_lane.saturating_mul(lanes.len())) {
+            Some(total) => {
+                let (ring, entries) = SpscRing::new(total);
+                let (returns_ring, returns) = SpscRing::new(total);
+                (Some((ring, returns)), Some((entries, returns_ring)))
+            }
+            None => (None, None),
+        };
         (
             PairQueue {
                 lanes,
-                ring,
-                returns,
+                ends: mirror,
             },
             PairConsumer {
-                entries,
-                returns: returns_ring,
+                ends: authority,
                 current: None,
             },
         )
@@ -92,9 +113,11 @@ impl PairQueue {
     /// Reserves a place for an action of `command`: `play.not_an_input` without a lane,
     /// `play.pair_queue_full` without a place (the action is then applied nowhere).
     pub fn reserve(&mut self, command: CommandId) -> Result<PairSlot, CommandError> {
-        while let Some((lane, value)) = self.returns.pop() {
-            if let Some(lane) = self.lanes.get_mut(lane) {
-                lane.free.push(value);
+        if let Some((_, returns)) = self.ends.as_mut() {
+            while let Some((lane, value)) = returns.pop() {
+                if let Some(lane) = self.lanes.get_mut(lane) {
+                    lane.free.push(value);
+                }
             }
         }
         let lane = self
@@ -107,10 +130,9 @@ impl PairQueue {
                     t3dd_base::message!("only a game action has a lane in the paired queue"),
                 )
             })?;
-        let value = if self.ring.is_full() {
-            None
-        } else {
-            self.lanes[lane].free.pop()
+        let value = match &self.ends {
+            Some((ring, _)) if !ring.is_full() => self.lanes[lane].free.pop(),
+            _ => None,
         };
         let Some(value) = value else {
             return Err(CommandError::new(
@@ -143,7 +165,11 @@ impl PairQueue {
             stamp: *stamp,
             args: slot.value,
         };
-        if let Err(entry) = self.ring.push(entry)
+        let refused = match self.ends.as_mut() {
+            Some((ring, _)) => ring.push(entry).err(),
+            None => Some(entry),
+        };
+        if let Some(entry) = refused
             && let Some(lane) = self.lanes.get_mut(entry.lane)
         {
             lane.free.push(entry.args);
@@ -170,12 +196,13 @@ impl PairConsumer {
     /// The next action, in order: its command, its stamp, its arguments. The place goes back
     /// to the mirror at the next call.
     pub fn take_next(&mut self) -> Option<(CommandId, PlayStamp, &dyn Reflect)> {
+        let (entries, returns) = self.ends.as_mut()?;
         if let Some(done) = self.current.take()
-            && let Err((lane, value)) = self.returns.push((done.lane, done.args))
+            && let Err((lane, value)) = returns.push((done.lane, done.args))
         {
             drop((lane, value));
         }
-        let entry = self.entries.pop()?;
+        let entry = entries.pop()?;
         let entry = self.current.insert(entry);
         Some((entry.command, entry.stamp, entry.args.as_ref()))
     }

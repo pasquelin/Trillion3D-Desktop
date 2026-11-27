@@ -777,8 +777,13 @@ fn folder_lock_path(token: &str) -> Result<StoragePath, CommandError> {
 }
 
 /// Fixed (format): the hexadecimal digits of the token of a folder of checkpoints, a number
-/// of 128 bits written whole, two digits per byte.
-pub(crate) const FOLDER_TOKEN_DIGITS: usize = 2 * size_of::<u128>();
+/// of 128 bits written whole: the width of every token (`persist::TOKEN_DIGITS`).
+pub(crate) const FOLDER_TOKEN_DIGITS: usize = crate::persist::TOKEN_DIGITS;
+
+/// Fixed (format): the hexadecimal digits of a word of 64 bits written whole (the fingerprint
+/// of the project in the header of a checkpoint, the birth in its name): read by the writing
+/// and by the comparison.
+const WORD_DIGITS: usize = 2 * size_of::<u64>();
 
 /// Fixed (format): what ends the header of a checkpoint, before its state: the end of its
 /// last line, then an empty line.
@@ -1796,8 +1801,10 @@ impl Registry {
             })
             .ok_or_else(unknown_job)?;
         let name = format!(
-            "{}/{}/{born:016x}-{id}{CHECKPOINT_SUFFIX}",
-            self.checkpoint_token, command.name,
+            "{}/{}/{born:0width$x}-{id}{CHECKPOINT_SUFFIX}",
+            self.checkpoint_token,
+            command.name,
+            width = WORD_DIGITS,
         );
         StoragePath::new(StorageRoot::Checkpoint, &name)
             .ok_or_else(|| built(codes::INVALID_ARGUMENTS, name))
@@ -2253,11 +2260,12 @@ impl Registry {
             .get_or_insert_with(|| t3dd_base::UtcClock::now().0.max(0));
         let path = self.checkpoint_path(control.id, born)?;
         let mut bytes = format!(
-            "{CHECKPOINT_FORMAT}\ncommand\t{}\ncatalog\t{}\nproject\t{:016x}\nstage\t{stage}\nargs\t{}{CHECKPOINT_HEADER_END}",
+            "{CHECKPOINT_FORMAT}\ncommand\t{}\ncatalog\t{}\nproject\t{:0width$x}\nstage\t{stage}\nargs\t{}{CHECKPOINT_HEADER_END}",
             command.name,
             self.fingerprint(),
             self.host.project_fingerprint,
             String::from_utf8_lossy(&control.args_json),
+            width = WORD_DIGITS,
         )
         .into_bytes();
         bytes.extend_from_slice(state);
@@ -2471,7 +2479,12 @@ impl Registry {
         };
         // Another catalogue, or another project: the state is not this one's.
         let stale = catalog != self.fingerprint().to_string()
-            || project != format!("{:016x}", self.host.project_fingerprint);
+            || project
+                != format!(
+                    "{:0width$x}",
+                    self.host.project_fingerprint,
+                    width = WORD_DIGITS
+                );
         // What follows the header is the state: kept in place, never copied.
         bytes.drain(..split + CHECKPOINT_HEADER_END.len());
         Some((

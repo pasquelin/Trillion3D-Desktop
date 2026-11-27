@@ -311,21 +311,33 @@ fn values_out_of_their_range_refused_at_the_freeze() -> Outcome {
                 confirmation_max_pending: 0,
                 ..settings()
             },
-            "`confirmation.max_pending` is 0, out of its range: 1 to 1024",
+            format!(
+                "`confirmation.max_pending` is 0, out of its range: {} to {}",
+                crate::settings::bounds::CONFIRMATION_MAX_PENDING_LEAST,
+                crate::settings::bounds::CONFIRMATION_MAX_PENDING_MOST
+            ),
         ),
         (
             CommandSettingsValues {
                 persist_backups_kept: 0,
                 ..settings()
             },
-            "`persist.backups_kept` is 0, out of its range: 1 to 100",
+            format!(
+                "`persist.backups_kept` is 0, out of its range: {} to {}",
+                crate::settings::bounds::PERSIST_BACKUPS_KEPT_LEAST,
+                crate::settings::bounds::PERSIST_BACKUPS_KEPT_MOST
+            ),
         ),
         (
             CommandSettingsValues {
                 job_checkpoint_kept: 0,
                 ..settings()
             },
-            "`job.checkpoint_kept` is 0, out of its range: 1 to 1024",
+            format!(
+                "`job.checkpoint_kept` is 0, out of its range: {} to {}",
+                crate::settings::bounds::JOB_CHECKPOINT_KEPT_LEAST,
+                crate::settings::bounds::JOB_CHECKPOINT_KEPT_MOST
+            ),
         ),
     ] {
         let refused = registry_with(&low, host(true), |_| Ok(())).err();
@@ -334,7 +346,7 @@ fn values_out_of_their_range_refused_at_the_freeze() -> Outcome {
             Some(codes::DECLARATION_INVALID)
         );
         assert!(
-            refused.is_some_and(|error| error.to_string().contains(said)),
+            refused.is_some_and(|error| error.to_string().contains(&said)),
             "{said}"
         );
     }
@@ -2195,6 +2207,59 @@ fn script_read_from_a_path_keeps_the_scopes_of_its_caller() -> Outcome {
     let (done, _) = run_until_answered(&registry, &runner, &mut track, pending.invocation, 16);
     assert_eq!(done.map(|answer| answer.status), Some(Status::Done));
     assert_eq!(track.world.value, 1);
+    Ok(())
+}
+
+#[test]
+fn no_record_of_a_track_at_a_capacity_of_zero() -> Outcome {
+    let mut none = settings();
+    none.session_calls_capacity = crate::settings::bounds::SESSION_CALLS_CAPACITY_LEAST;
+    let registry = registry_with(&none, host(true), |_| Ok(()))?;
+    let mut track = Track::open(&registry, MAIN)?;
+    // No ring: nothing is made for a record that keeps nothing.
+    assert!(track.commands.record.is_none());
+    let mut source = interface();
+    call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json("demo.set", "{\"value\":1}"),
+    )?;
+    track.step(&registry);
+    assert_eq!(track.world.value, 1, "the call applied");
+    assert!(registry.calls(MAIN).is_empty());
+    let listed = registry
+        .call(&mut source, CallRequest::json("session.list_calls", "{}"))
+        .ready()
+        .and_then(|envelope| {
+            envelope
+                .result_as::<crate::commands::CallList>()
+                .map(|list| list.calls.len())
+        })
+        .ok_or("a list")?;
+    assert_eq!(listed, 0);
+    let exported = registry
+        .call(
+            &mut source,
+            CallRequest::json("session.export_script", "{}"),
+        )
+        .ready()
+        .and_then(|envelope| {
+            envelope
+                .result_as::<crate::scripts::ExportResult>()
+                .map(|result| (result.script.clone(), result.lost_calls))
+        })
+        .ok_or("a script")?;
+    let script = crate::record::Script::parse(&exported.0)?;
+    assert!(
+        script
+            .lines
+            .iter()
+            .all(|line| !matches!(line, crate::record::ScriptLine::Call(_))),
+        "{}",
+        exported.0
+    );
+    assert_eq!(exported.1, 0);
     Ok(())
 }
 
