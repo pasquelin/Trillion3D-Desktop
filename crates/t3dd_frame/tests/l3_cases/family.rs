@@ -517,6 +517,12 @@ fn a_member_left_out_leaves_no_empty_place() {
                 "step {step}"
             );
         }
+        // The three steps and their passes, in their order, and no other.
+        let played: Vec<(u64, u32)> = seen("left.in")
+            .iter()
+            .map(|(_, tick, pass, _)| (*tick, *pass))
+            .collect();
+        assert_eq!(played, vec![(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)]);
         assert!(seen("left.out").is_empty());
     });
 }
