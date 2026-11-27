@@ -303,9 +303,13 @@ impl Answers {
         // Handed while the router holds the source: no call starts its way through the gate
         // meanwhile (a call takes the source first), so none is held for a deposit and each
         // answer goes to its call, or is counted. The router holds the source the time of a few
-        // looks at the table, never of a wait.
-        for envelope in answered {
-            self.route(&mut self.table(), envelope);
+        // looks at the table, never of a wait. The table is taken once for them all, and not at
+        // all when none was answered.
+        if !answered.is_empty() {
+            let mut table = self.table();
+            for envelope in answered {
+                self.route(&mut table, envelope);
+            }
         }
         drop(source);
     }
@@ -474,6 +478,7 @@ impl GateHost {
             Box::new(move || {
                 // Made on the thread: a router that never started says nothing.
                 let ended = RouterEnded(routed);
+                // Bound after `ended`: on an unwind too, they go before it.
                 let (registry, served) = (registry, served);
                 ended.0.run_router(&registry, &served);
                 // The registry and the source go before the router says it ended.
