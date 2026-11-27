@@ -195,9 +195,12 @@ pub struct PlayLimits {
 /// plays. The default is the declared default of each setting, both rules `auto`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PlayValues {
-    /// `command.play.max_per_second`: actions per second and per player.
+    /// `command.play.max_per_second`: actions per second and per player. With
+    /// `max_per_tick`, the quota applied is the stricter of the two.
     pub max_per_second: u32,
-    /// `command.play.max_per_tick`; `None` for `auto`.
+    /// `command.play.max_per_tick`; `None` for `auto`, ⌈`max_per_second` ÷ the rate⌉ in the
+    /// range of the setting: past `PLAY_MAX_PER_TICK_MOST`, the quota per step is the stricter
+    /// of the two and cuts under `max_per_second`.
     pub max_per_tick: Option<u32>,
     /// `command.play.max_lead_ms`.
     pub max_lead_ms: u32,
@@ -291,12 +294,13 @@ impl PlayLimits {
 
     /// The bounds of node 1 that the values of the settings `command.play.*` give at the
     /// rate of simulation `rate`, rational (`30000/1001` is counted exactly, never rounded to
-    /// a whole rate). The rules `auto` are written here, and nowhere else: `max_per_tick`
-    /// absent (`auto`) is ⌈`max_per_second` ÷ the rate⌉, at least
-    /// `PLAY_MAX_PER_TICK_LEAST`; `pending_capacity` absent is that many actions per step,
-    /// times `max_players`, times the steps of the lead (⌈`max_lead_ms` × the rate ÷ one
-    /// second⌉, at least one), at most `PLAY_PENDING_CAPACITY_MOST`. A value given is kept
-    /// as it is: out of its range, `out_of_range` says so where the tables are reserved.
+    /// a whole rate). The rules `auto` are written here, and nowhere else, and each gives a
+    /// value of the range of its setting: `max_per_tick` absent (`auto`) is ⌈`max_per_second`
+    /// ÷ the rate⌉, from `PLAY_MAX_PER_TICK_LEAST` to `PLAY_MAX_PER_TICK_MOST`;
+    /// `pending_capacity` absent is that many actions per step, times `max_players`, times the
+    /// steps of the lead (⌈`max_lead_ms` × the rate ÷ one second⌉, at least one), from
+    /// `PLAY_PENDING_CAPACITY_LEAST` to `PLAY_PENDING_CAPACITY_MOST`. A value given is kept as
+    /// it is: out of its range, `out_of_range` says so where the tables are reserved.
     pub fn from_values(values: PlayValues, rate: Rate) -> Self {
         let PlayValues {
             max_per_second,
@@ -310,10 +314,12 @@ impl PlayLimits {
         // A rate is never zero (`Rate::new` refuses it): its numerator divides.
         let (num, den) = (u64::from(rate.num()), u64::from(rate.den()));
         let max_per_tick = max_per_tick.unwrap_or_else(|| {
-            let per_tick = (u64::from(max_per_second) * den)
-                .div_ceil(num)
-                .max(u64::from(PLAY_MAX_PER_TICK_LEAST));
-            u32::try_from(per_tick).unwrap_or(u32::MAX)
+            let per_tick = (u64::from(max_per_second) * den).div_ceil(num);
+            // In the range of the setting: past its upper bound, the quota per step is the
+            // stricter of the two and cuts under `max_per_second`.
+            u32::try_from(per_tick.min(u64::from(PLAY_MAX_PER_TICK_MOST)))
+                .unwrap_or(PLAY_MAX_PER_TICK_MOST)
+                .max(PLAY_MAX_PER_TICK_LEAST)
         });
         let pending_capacity = pending_capacity.unwrap_or_else(|| {
             let lead_steps = (u64::from(max_lead_ms) * num)
@@ -323,8 +329,11 @@ impl PlayLimits {
             let pending = u64::from(max_per_tick.max(PLAY_MAX_PER_TICK_LEAST))
                 .saturating_mul(u64::from(max_players))
                 .saturating_mul(lead_steps);
+            // In the range of the setting: a solo world without lead still has the smallest
+            // table, never one its opening refuses.
             u32::try_from(pending.min(u64::from(PLAY_PENDING_CAPACITY_MOST)))
                 .unwrap_or(PLAY_PENDING_CAPACITY_MOST)
+                .max(PLAY_PENDING_CAPACITY_LEAST)
         });
         Self {
             max_per_tick,
@@ -958,7 +967,8 @@ mod tests {
                 .out_of_range()
                 .is_some_and(|text| text.contains("command.play.max_per_tick"))
         );
-        // `max_per_tick` `auto` is at least one, whatever the actions a second.
+        // `max_per_tick` `auto` is at least one, whatever the actions a second; the table at
+        // least its smallest.
         let quiet = PlayLimits::from_values(
             PlayValues {
                 max_per_second: 0,
@@ -978,7 +988,7 @@ mod tests {
                 max_lead_ms: 0,
                 late_policy: LatePolicy::Drop,
                 max_players: 1,
-                pending_capacity: 1,
+                pending_capacity: PLAY_PENDING_CAPACITY_LEAST,
                 seq_sources_per_player: 1,
             }
         );
@@ -994,6 +1004,33 @@ mod tests {
             Rate::whole(Rate::WHOLE_MAX),
         );
         assert_eq!(crowded.pending_capacity, PLAY_PENDING_CAPACITY_MOST);
+    }
+
+    #[test]
+    fn auto_play_limits_stay_inside_their_ranges() {
+        // A solo game without lead at 120 steps a second: 5 × 1 × 1 places, below the smallest
+        // table; the rule gives the smallest.
+        let solo = PlayLimits::from_values(
+            PlayValues {
+                max_players: PLAY_MAX_PLAYERS_LEAST,
+                max_lead_ms: PLAY_MAX_LEAD_MS_LEAST,
+                ..PlayValues::default()
+            },
+            Rate::whole(120),
+        );
+        assert_eq!(solo.pending_capacity, PLAY_PENDING_CAPACITY_LEAST);
+        assert_eq!(solo.out_of_range(), None);
+        // The most actions a second at 24 steps a second: ⌈100 000 ÷ 24⌉ is 4 167 per step,
+        // above the largest quota per step; the rule gives the largest.
+        let fastest_hand = PlayLimits::from_values(
+            PlayValues {
+                max_per_second: PLAY_MAX_PER_SECOND_MOST,
+                ..PlayValues::default()
+            },
+            Rate::whole(24),
+        );
+        assert_eq!(fastest_hand.max_per_tick, PLAY_MAX_PER_TICK_MOST);
+        assert_eq!(fastest_hand.out_of_range(), None);
     }
 
     #[test]
