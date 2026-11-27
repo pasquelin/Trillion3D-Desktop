@@ -56,7 +56,7 @@ const PAGE_PARTS: usize = 2;
 
 /// A parent widened for its children in the series, with the number of the node it is: the
 /// frame of a depth says whose it is (docs/design/ecs.md amendment 31 point 13 (d)).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct OwnedFrame {
     /// The node whose global placement it is.
     pub(crate) owner: u32,
