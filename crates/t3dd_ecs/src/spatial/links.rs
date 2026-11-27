@@ -123,9 +123,9 @@ impl World {
             .map_or(0, |slot| u32::from(slot.depth));
         // No subtree is higher than the deepest depth of the table, read without a walk: the
         // walk of the run of `child` is paid only when that bound could pass.
-        let fits = |height: u16| {
-            depth.saturating_add(1).saturating_add(u32::from(height)) <= u32::from(u16::MAX)
-        };
+        let deepest = u32::from(table.deepest());
+        let fits =
+            |height: u16| depth.saturating_add(1).saturating_add(u32::from(height)) <= deepest;
         if !fits(table.depth()) && !fits(below.map_or(0, |node| table.height_of(node))) {
             return refused(ParentRefusal::TooDeep);
         }

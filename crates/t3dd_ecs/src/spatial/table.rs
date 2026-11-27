@@ -54,6 +54,9 @@ pub(crate) const UNPLACED: u32 = u32::MAX - 1;
 /// fall.
 const PAGE_PARTS: usize = 2;
 
+/// Fixed (format): the deepest depth a slot holds, the greatest its field of 16 bits says.
+const DEEPEST: u16 = u16::MAX;
+
 /// Fixed (structure): the factor the set of the dirty nodes grows by when the pages pass its
 /// room: by doubling, its making again stays amortised over the pages added.
 const GROWTH: usize = 2;
@@ -286,6 +289,10 @@ pub struct HierarchyTable {
     pub(crate) placing: Option<(EntityHandle, crate::spatial::links::ChildPlace)>,
     /// The links to a parent refused.
     pub(crate) links_refused: u64,
+    /// The deepest depth a slot may hold: `DEEPEST`, lowered by the tests alone, so that a
+    /// refusal for a tree too deep is tried without a chain of that many nodes
+    /// (docs/design/ecs.md amendment 31 point 9).
+    deepest: u16,
     /// The applications that changed the table.
     pub(crate) applications: u64,
     /// The slots the keeper moved in the pages.
@@ -387,6 +394,7 @@ impl HierarchyTable {
             rules: SpatialRules::default(),
             placing: None,
             links_refused: 0,
+            deepest: DEEPEST,
             applications: 0,
             slots_moved: 0,
             keeper_rows_written: 0,
@@ -528,6 +536,17 @@ impl HierarchyTable {
             up = self.nodes.get(index(up)).map_or(NONE, |entry| entry.parent);
         }
         (false, walked)
+    }
+
+    /// The deepest depth a slot may hold.
+    pub(crate) fn deepest(&self) -> u16 {
+        self.deepest
+    }
+
+    /// Lowers the deepest depth a slot may hold, for a test of the refusal of a tree too deep.
+    #[cfg(test)]
+    pub(crate) fn set_deepest(&mut self, deepest: u16) {
+        self.deepest = deepest;
     }
 
     /// Whether the node `number` has a child.

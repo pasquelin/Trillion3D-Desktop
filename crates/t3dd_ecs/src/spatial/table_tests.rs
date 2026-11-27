@@ -851,3 +851,54 @@ fn leaves_destroyed_together_close_each_page_once() -> Outcome {
     assert!(is_exact(&mut world, &left)?);
     checked(&world)
 }
+
+/// The deepest depth lowered to eight: a chain from depth 0 to 7 with a leaf at depth 8, and a
+/// placed tree of two nodes, a root between two other roots. The tree attached under the node
+/// at depth 7 by `insert_now(ParentLink)` would reach depth 9: the keeper refuses it, counts
+/// it, leaves it a root with its child; then `set_parent_now` refuses it before any change. The
+/// roots beside it gain no link, the leaf keeps its own, the table and the placements are exact
+/// (docs/design/ecs.md amendment 31 point 9).
+#[test]
+fn a_subtree_too_deep_is_refused_by_both_ways() -> Outcome {
+    let mut world = world()?;
+    world.resource_mut::<HierarchyTable>()?.set_deepest(8);
+    let mut chain = vec![spawn(&mut world, local(0.0, 0.1), None)?];
+    for at in 1..8_u32 {
+        let above = chain.last().copied();
+        chain.push(spawn(&mut world, local(f64::from(at), 0.1), above)?);
+    }
+    let deep = *chain.last().ok_or(EcsError::NoSuchRow)?;
+    let leaf = spawn(&mut world, local(9.0, 0.1), Some(deep))?;
+    let before = spawn(&mut world, local(11.0, 0.2), None)?;
+    let moved = spawn(&mut world, local(12.0, 0.2), None)?;
+    let below = spawn(&mut world, local(13.0, 0.2), Some(moved))?;
+    let after = spawn(&mut world, local(14.0, 0.2), None)?;
+    spawn(&mut world, local(15.0, 0.2), Some(after))?;
+    propagate(&mut world)?;
+    let refused = world.hierarchy_status()?.links_refused;
+    world.insert_now(moved, crate::spatial::ParentLink { parent: deep })?;
+    assert_eq!(world.hierarchy_status()?.links_refused, refused + 1);
+    assert_eq!(world.parent_of(moved)?, None);
+    assert_eq!(world.parent_of(below)?, Some(moved));
+    assert_eq!(world.parent_of(before)?, None);
+    assert_eq!(world.parent_of(after)?, None);
+    assert_eq!(world.parent_of(leaf)?, Some(deep));
+    checked(&world)?;
+    let refusal = world.set_parent_now(moved, Some(deep), ChildPlace::Last);
+    assert!(matches!(
+        refusal,
+        Err(EcsError::ParentRefused(
+            crate::spatial::ParentRefusal::TooDeep
+        ))
+    ));
+    assert_eq!(world.parent_of(moved)?, None);
+    assert_eq!(world.parent_of(below)?, Some(moved));
+    propagate(&mut world)?;
+    let all: Vec<EntityHandle> = chain
+        .iter()
+        .copied()
+        .chain([leaf, before, moved, below, after])
+        .collect();
+    assert!(is_exact(&mut world, &all)?);
+    checked(&world)
+}

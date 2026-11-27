@@ -783,6 +783,11 @@ impl Edit<'_> {
         if let Some(node) = self.number_of(child) {
             self.cut(node);
         }
+        self.take_link_off(child, parent, counted);
+    }
+
+    /// The link of `child` to `parent` to take off its row, counted as a refusal when `counted`.
+    fn take_link_off(&mut self, child: EntityHandle, parent: EntityHandle, counted: bool) {
         self.work.unlinks.push((child, parent));
         if counted {
             self.work.refused = self.work.refused.saturating_add(1);
@@ -971,12 +976,14 @@ impl Edit<'_> {
     /// goes in in one insertion and moves nothing of its own.
     fn place_group(&mut self, parent: u32) {
         let (start, end) = self.group_range(parent);
+        let deepest = self.table.deepest();
         let base = if parent == NONE {
             Some(0)
         } else {
             self.table
                 .slot_of(parent)
                 .and_then(|slot| slot.depth.checked_add(1))
+                .filter(|&depth| depth <= deepest)
         };
         self.work.pending.clear();
         for at in start..end {
@@ -1034,7 +1041,10 @@ impl Edit<'_> {
             self.queue_group(at);
             // The new children last first, so that they come out first: in the order of their
             // group. One too deep waits for the group of `at`, which refuses it.
-            let Some(child_depth) = depth.checked_add(1) else {
+            let Some(child_depth) = depth
+                .checked_add(1)
+                .filter(|&depth| depth <= self.table.deepest())
+            else {
                 continue;
             };
             let (start, end) = self.group_range(at);
@@ -1067,21 +1077,27 @@ impl Edit<'_> {
             match base {
                 Some(_) => self.work.pending.push(slot),
                 None => {
-                    self.refuse_deep(node, parent);
+                    self.refuse_deep(node, Some(entity), parent);
                     self.table.append_end(&[slot]);
                 }
             }
             return;
         }
         self.flush(parent);
+        // Its entity read while its slot is still in the pages: once its run is out, the slot
+        // at its place is another's.
+        let child = self.entity_of(node);
         let mut run = mem::take(&mut self.work.run);
         run.clear();
         let height = self.table.take_run(node, &mut run);
-        let deepest = base.and_then(|base| base.checked_add(height));
+        let limit = self.table.deepest();
+        let deepest = base
+            .and_then(|base| base.checked_add(height))
+            .filter(|&depth| depth <= limit);
         let base = match deepest {
             Some(_) => base.unwrap_or(0),
             None => {
-                self.refuse_deep(node, parent);
+                self.refuse_deep(node, child, parent);
                 0
             }
         };
@@ -1119,13 +1135,15 @@ impl Edit<'_> {
         self.work.pending.clear();
     }
 
-    /// `node` would pass the deepest depth under `parent`: it is detached, a root, its link
-    /// taken off and counted.
-    fn refuse_deep(&mut self, node: u32, parent: u32) {
-        let (Some(child), Some(above)) = (self.entity_of(node), self.entity_of(parent)) else {
+    /// The node `node` of the entity `child`, read before its run left the pages, would pass the
+    /// deepest depth under `parent`: it is detached, a root, its link taken off and counted.
+    fn refuse_deep(&mut self, node: u32, child: Option<EntityHandle>, parent: u32) {
+        let (Some(child), Some(above)) = (child, self.entity_of(parent)) else {
             return;
         };
-        self.unlink(child, above, true);
+        // Its number known: its slot may be out of the pages already, where no lookup finds it.
+        self.cut(node);
+        self.take_link_off(child, above, true);
     }
 
     /// The slots of the nodes destroyed or alone now leave the pages, and their numbers are
