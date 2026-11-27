@@ -269,8 +269,13 @@ fn the_list_admitted_is_the_one_given() -> Result<()> {
             allowed_literals: vec![-1, 2, 3, 16],
         },
     )?;
-    let literals: Vec<&str> = report
+    // A constant of one literal says what it is, whatever the list admits: its literal is
+    // refused for that reason alone.
+    let (alone, others): (Vec<_>, Vec<_>) = report
         .findings
+        .iter()
+        .partition(|finding| finding.refused.reason == reader::CONSTANT_WITHOUT_PHRASE);
+    let literals: Vec<&str> = others
         .iter()
         .map(|finding| finding.refused.literal.as_str())
         .collect();
@@ -279,6 +284,7 @@ fn the_list_admitted_is_the_one_given() -> Result<()> {
     }
     // 0 is no longer admitted: the `[0; 16]` of the sample is refused.
     assert!(literals.contains(&"0"));
+    assert!(alone.iter().any(|finding| finding.refused.literal == "-1"));
     Ok(())
 }
 

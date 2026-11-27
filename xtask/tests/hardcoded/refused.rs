@@ -142,3 +142,10 @@ thread_local! {
 fn guarded(value: u32) -> bool {
     matches!(value, 3 if value > 6) // refused: literal-in-expression
 }
+
+/// A constant of one literal says what it is, even of a literal the list admits.
+const RETRIES: u32 = 1; // refused: constant-without-phrase
+
+static FIRST: usize = 0; // refused: constant-without-phrase
+
+const BACKWARD: i64 = -1; // refused: fixed-constant-without-kind

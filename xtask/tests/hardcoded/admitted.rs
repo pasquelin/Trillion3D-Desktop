@@ -147,3 +147,10 @@ pub enum ValueKind {
     Signed = 2,
     Text = 7,
 }
+
+/// What is no constant of one literal: a counter at zero, a value built, an expression.
+static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+const ORIGIN: (u32, u32) = (0, 1);
+
+const NEXT_LINE: usize = LINE_BYTES + 1;

@@ -954,7 +954,18 @@ in the position of an expression, but:
   written once, in the constant. A default or a bound of any other setting is written only in
   its declaration, never in a constant;
 - a literal of `dev.hardcoded.allowed_literals` (`0` and `1` by default), whatever its suffix,
-  `0.0` and `1.0` with them; `-1` is the value `-1`;
+  `0.0` and `1.0` with them; `-1` is the value `-1`. Not when it is alone the value of a
+  constant: a `const` or a `static` of a type of number whose initializer is one literal, even
+  one of the list, says what it is by its phrase, `Fixed (<kind>):` or `Setting …`
+  (`constant-without-phrase`). A counter at zero (`AtomicU64::new(0)`), a value built or an
+  expression is not aimed at:
+
+  ```
+  const RETRIES: u32 = 1; // refused: constant-without-phrase
+  /// Fixed (format): trials are numbered from one, as the result writes them.
+  const FIRST_TRIAL: usize = 1; // admitted
+  ```
+
 - what is only structure, even written in decimal: the index between brackets (`b[8]`), the
   field of a tuple (`t.0`); the shift of an
   operation on bits (`x >> 32`, `1 << 8`, `x <<= 4`); the base of a conversion of a number
@@ -987,6 +998,7 @@ by token, and every number in it is refused unless the list admits it.
 | `literal-array-length` | the length of an array written as a literal: in a type (`[u8; 32]`) or in `[value; 32]`; name it with a constant |
 | `fixed-constant-without-kind` | a literal in a `const` or a `static` whose documentation does not start with `Fixed (<kind>):`, one of the four kinds, and a reason, nor with `Setting default (<key>):` or `Setting bound (<key>):` |
 | `setting-constant-not-public` | a literal in a constant of a setting that is not public: the declaration, in another crate, cannot read it |
+| `constant-without-phrase` | a `const` or a `static` of a type of number whose initializer is one literal of the list admitted, without the phrase that says what it is |
 
 The result says, for each literal refused, its `file`, its `line`, its `column`, the `literal`
 as written and its `reason`; the `files` read and the `test_files` left out; and the

@@ -11,7 +11,9 @@
 //! of an enumeration documented so (point 31); the item of a public constant whose
 //! documentation starts with `Setting default (<key>):` or `Setting bound (<key>):` (points 7
 //! and 10), listed; the literals of the list admitted (the setting
-//! `dev.hardcoded.allowed_literals`); what is only structure (point 1): an index between
+//! `dev.hardcoded.allowed_literals`), but in a `const` or a `static` of a type of number whose
+//! initializer is that one literal: such a constant always says what it is, by its phrase
+//! (point 59 (f)); what is only structure (point 1): an index between
 //! brackets, the shift of an operation on bits in any
 //! base, a literal written in binary or in hexadecimal that is an operand of another operation
 //! on bits, the base of a conversion of a number; the code of tests (`#[cfg(test)]`,
@@ -57,6 +59,11 @@ pub const FIXED_CONSTANT_WITHOUT_KIND: &str = "fixed-constant-without-kind";
 /// point 7).
 pub const SETTING_CONSTANT_NOT_PUBLIC: &str = "setting-constant-not-public";
 
+/// A constant or a static of a type of number whose initializer is one literal of the list
+/// admitted, without the phrase that says what it is: a constant always says it (reglages.md,
+/// amendment 19, point 59 (f)).
+pub const CONSTANT_WITHOUT_PHRASE: &str = "constant-without-phrase";
+
 /// Every reason of a refusal, the stable identifiers of the check: each has its case in the
 /// samples.
 #[cfg(test)]
@@ -65,6 +72,14 @@ pub const REASONS: &[&str] = &[
     LITERAL_ARRAY_LENGTH,
     FIXED_CONSTANT_WITHOUT_KIND,
     SETTING_CONSTANT_NOT_PUBLIC,
+    CONSTANT_WITHOUT_PHRASE,
+];
+
+/// The types of number of the language, by their names: a constant of one of them initialized
+/// by one literal says what it is.
+const NUMBER_TYPES: &[&str] = &[
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32",
+    "f64",
 ];
 
 /// The kinds of a constant that rule n°4 keeps a constant (docs/regles/10-tout-reglable.md,
@@ -229,6 +244,35 @@ struct ConstantItem<'a> {
     attrs: &'a [Attribute],
     public: bool,
     name: &'a Ident,
+    /// The one literal that initializes it, its sign with it, when it is of a type of number.
+    single: Option<(&'a Lit, Option<i128>)>,
+}
+
+/// The one literal that initializes a constant of the type `ty` by `init`, and its value, its
+/// sign with it: when the type is a type of number and the initializer is a literal, or a
+/// negated one. A value built, an expression or a call (`AtomicU64::new(0)`) is none.
+fn single_literal<'a>(ty: &Type, init: Option<&'a Expr>) -> Option<(&'a Lit, Option<i128>)> {
+    let Type::Path(path) = ty else {
+        return None;
+    };
+    let number = path.qself.is_none()
+        && path
+            .path
+            .get_ident()
+            .is_some_and(|name| NUMBER_TYPES.contains(&name.to_string().as_str()));
+    if !number {
+        return None;
+    }
+    match init? {
+        Expr::Lit(ExprLit { lit, .. }) if numeric(lit) => Some((lit, whole_value(lit))),
+        Expr::Unary(unary) if matches!(unary.op, UnOp::Neg(_)) => match &*unary.expr {
+            Expr::Lit(ExprLit { lit, .. }) if numeric(lit) => {
+                Some((lit, negated(whole_value(lit))))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The visitor of one file.
@@ -525,11 +569,7 @@ impl Reader<'_> {
     /// Notes the literal `lit`, of value `value` and written `text`, in the position `reason`
     /// says, unless the list admits it or a justified constant holds it.
     fn note(&mut self, lit: &Lit, value: Option<i128>, text: String, reason: &'static str) {
-        let admitted = value.is_some_and(|value| {
-            self.allowed
-                .iter()
-                .any(|allowed| i128::from(*allowed) == value)
-        });
+        let admitted = self.admits(value);
         let reason = match self.constant {
             _ if admitted => return,
             Constant::Fixed => return,
@@ -537,6 +577,20 @@ impl Reader<'_> {
             Constant::NotPublic => SETTING_CONSTANT_NOT_PUBLIC,
             Constant::Outside => reason,
         };
+        self.refuse(lit, text, reason);
+    }
+
+    /// Whether the list admits the value `value`.
+    fn admits(&self, value: Option<i128>) -> bool {
+        value.is_some_and(|value| {
+            self.allowed
+                .iter()
+                .any(|allowed| i128::from(*allowed) == value)
+        })
+    }
+
+    /// Refuses `lit`, written `text`, for `reason`, whatever the list admits.
+    fn refuse(&mut self, lit: &Lit, text: String, reason: &'static str) {
         let start = lit.span().start();
         self.read.refused.push(Refused {
             line: start.line,
@@ -606,6 +660,22 @@ impl Reader<'_> {
                     Constant::NotPublic
                 }
             } else {
+                // One literal the list admits says nothing of what it is: the constant says it.
+                // One the list does not admit is refused as any literal of the constant.
+                if let Some((lit, value)) = item.single
+                    && self.admits(value)
+                {
+                    let sign = if value.is_some_and(i128::is_negative) {
+                        "-"
+                    } else {
+                        ""
+                    };
+                    self.refuse(
+                        lit,
+                        format!("{sign}{}", written(lit)),
+                        CONSTANT_WITHOUT_PHRASE,
+                    );
+                }
                 Constant::Unjustified
             };
         }
@@ -788,6 +858,7 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                     attrs: &constant.attrs,
                     public: public(&constant.vis),
                     name: &constant.ident,
+                    single: single_literal(&constant.ty, Some(&constant.expr)),
                 };
                 self.in_constant(&described, |reader| visit::visit_item(reader, item));
             }
@@ -796,6 +867,7 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                     attrs: &constant.attrs,
                     public: public(&constant.vis),
                     name: &constant.ident,
+                    single: single_literal(&constant.ty, Some(&constant.expr)),
                 };
                 self.in_constant(&described, |reader| visit::visit_item(reader, item));
             }
@@ -829,6 +901,7 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                     attrs: &constant.attrs,
                     public: public(&constant.vis),
                     name: &constant.ident,
+                    single: single_literal(&constant.ty, Some(&constant.expr)),
                 };
                 self.in_constant(&described, |reader| {
                     visit::visit_impl_item(reader, item);
@@ -848,6 +921,10 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                     attrs: &constant.attrs,
                     public: true,
                     name: &constant.ident,
+                    single: single_literal(
+                        &constant.ty,
+                        constant.default.as_ref().map(|(_, init)| init),
+                    ),
                 };
                 self.in_constant(&described, |reader| {
                     visit::visit_trait_item(reader, item);

@@ -84,8 +84,8 @@ pub struct LiteralEntry {
     #[reflect(untrusted)]
     pub literal: String,
     /// Why it is refused: `literal-in-expression`, `literal-array-length`,
-    /// `fixed-constant-without-kind` or `setting-constant-not-public`
-    /// (`docs/manual/workspace-tools.md`).
+    /// `fixed-constant-without-kind`, `setting-constant-not-public` or
+    /// `constant-without-phrase` (`docs/manual/workspace-tools.md`).
     #[reflect(trusted)]
     pub reason: String,
 }
@@ -228,7 +228,9 @@ pub mod commands {
     /// admit: outside the attributes, the constants whose documentation starts with
     /// `Fixed (<kind>):` and a reason (`math`, `format`, `standard`, `structure`), the public
     /// constants `Setting default (<key>):` and `Setting bound (<key>):` (listed in the
-    /// result), the list `dev.hardcoded.allowed_literals`, what is only
+    /// result), the list `dev.hardcoded.allowed_literals` (but in a `const` or a `static` of a
+    /// type of number initialized by that one literal: it says what it is by its phrase,
+    /// `constant-without-phrase`), what is only
     /// structure (an index, the shift of an operation on bits, the base of a conversion), and a
     /// literal in binary or hexadecimal that is an operand of an operation on bits. Fails with
     /// `dev.hardcoded.literals_refused`, each literal in the result with its file, line, column
