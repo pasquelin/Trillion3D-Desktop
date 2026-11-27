@@ -6,7 +6,7 @@
 | **Specs d'entrée** | `rhi.md`, `render-graph.md`, `shaders-et-pipelines.md`, `presentation-et-latence.md` |
 | **Designs à produire** | `gpu.md`, `render-graph.md`, `shaders-et-pipelines.md`, `presentation.md` |
 | **Porte** | **STOP-design** après chaque design. |
-| **Dépend de** | P1 validé |
+| **Dépend de** | P1 validé pour le code ; **les designs s'écrivent dès le 2026-11-27, pendant la fin de P1 (DEC-240)**, sur la neuvième place, dans l'ordre `gpu.md`, `presentation.md`, `render-graph.md`, `shaders-et-pipelines.md` |
 
 ## Études d'entrée obligatoires (DEC-150)
 
