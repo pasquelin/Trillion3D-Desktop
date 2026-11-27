@@ -314,6 +314,20 @@ impl Refusal {
     }
 }
 
+/// What a line the judgment of a change refused says: its file and its place when a file holds
+/// it, then why (`docs/design/reglages.md`, amendment 19, point 47 (c)). The one text of such a
+/// line, in an answer as in a note.
+pub(crate) fn line_refusal_text(path: &str, error: &FileError) -> String {
+    if path.is_empty() {
+        String::from(&*error.message)
+    } else {
+        format!(
+            "{path} (line {}, column {}): {}",
+            error.at.line, error.at.column, error.message
+        )
+    }
+}
+
 /// Whether the effective value changed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WriteStatus {

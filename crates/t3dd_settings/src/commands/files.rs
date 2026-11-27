@@ -540,7 +540,7 @@ pub(crate) fn refused_line(
             .key
             .map_or_else(String::new, |key| String::from(index.name(key))),
         code: error.code.to_string(),
-        message: crate::commands::answer::line_refusal_text(path, error),
+        message: crate::registry::types::line_refusal_text(path, error),
     }
 }
 

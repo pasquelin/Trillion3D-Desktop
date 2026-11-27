@@ -23,7 +23,7 @@ use crate::own::RegistrySettings;
 use crate::registry::SettingsRegistry;
 use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::registry::publish::PublishTarget;
-use crate::registry::types::{Position, Refusal};
+use crate::registry::types::{Position, Refusal, line_refusal_text};
 use crate::source::EntryValue;
 use crate::value::SettingValue;
 
@@ -85,19 +85,6 @@ pub(crate) fn read_service<R>(
 ) -> Result<R, CommandError> {
     ctx.with_module_state::<SettingsService, _>(f)
         .map_err(|_| no_service())?
-}
-
-/// What a line the judgment of a change refused says: its file and its place when a file holds
-/// it, then why (`docs/design/reglages.md`, amendment 19, point 47 (c)).
-pub(crate) fn line_refusal_text(path: &str, error: &crate::source::FileError) -> String {
-    if path.is_empty() {
-        String::from(&*error.message)
-    } else {
-        format!(
-            "{path} (line {}, column {}): {}",
-            error.at.line, error.at.column, error.message
-        )
-    }
 }
 
 /// The error a refusal of the registry gives a command that named `name`.

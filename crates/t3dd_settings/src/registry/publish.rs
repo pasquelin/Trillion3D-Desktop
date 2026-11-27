@@ -267,9 +267,7 @@ impl PublishedCopies {
         refused: &mut Vec<(Box<str>, crate::source::FileError)>,
         from: usize,
     ) {
-        if let Some(own) = refused.get(from..)
-            && !own.is_empty()
-        {
+        if from < refused.len() {
             self.refused.extend(refused.drain(from..));
         }
     }

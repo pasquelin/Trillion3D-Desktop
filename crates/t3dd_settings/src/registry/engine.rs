@@ -610,17 +610,7 @@ impl SettingsRegistry {
             self.note_judged(key, ctx);
             if value_changed {
                 self.settle_reference(key, ctx);
-                let count = self.info(key).map_or(0, |info| info.dependents.len());
-                for at in 0..count {
-                    let Some(dependent) = self
-                        .info(key)
-                        .and_then(|info| info.dependents.get(at))
-                        .copied()
-                    else {
-                        continue;
-                    };
-                    self.mark_reached(dependent, key, ctx);
-                }
+                self.mark_dependents(key, ctx);
             }
             if value_changed || source_changed {
                 self.mark_profile_change(key, ctx, &previous);
@@ -802,7 +792,7 @@ impl SettingsRegistry {
         }
         let at_ctx = self.ctx_for(selector, ctx);
         let position = self.resolved_at(selector, at_ctx)?.position;
-        if !self.arrives_posed(selector, at_ctx, position) {
+        if !self.arrives(selector, at_ctx, position) {
             return None;
         }
         let (line, _) = self.line_of(selector, at_ctx, position)?;
@@ -988,12 +978,6 @@ impl SettingsRegistry {
             _ => return None,
         };
         Some(found)
-    }
-
-    /// Whether the line of `key` at `position` in `ctx` is one of the source that arrives, and
-    /// one the change posed: its own keys, for a source that arrives whole.
-    fn arrives_posed(&self, key: SettingKey, ctx: Ctx, position: Position) -> bool {
-        self.arrives(key, ctx, position) && self.judging.arriving_keys.contains(&key)
     }
 
     /// Whether the line of `key` at `position` in `ctx` is one of the source that arrives.
@@ -1185,18 +1169,11 @@ impl SettingsRegistry {
     /// a note of the batch, with its file and its place.
     fn note_judged_refusals(&mut self, out: &mut VersionOut) {
         for (path, error) in self.judging.errors.drain(..) {
-            let place = if path.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "{path} (line {}, column {}): ",
-                    error.at.line, error.at.column
-                )
-            };
+            let message = crate::registry::types::line_refusal_text(&path, &error);
             out.notes.push(Note {
                 code: error.code,
                 key: error.key,
-                message: format!("{place}{}", error.message).into_boxed_str(),
+                message: message.into_boxed_str(),
             });
         }
     }
@@ -2644,6 +2621,22 @@ impl SettingsRegistry {
         }
     }
 
+    /// Marks each setting whose rule reads `key`, where `key` reads as it does in `ctx`: the
+    /// value of `key` changed there.
+    fn mark_dependents(&mut self, key: SettingKey, ctx: Ctx) {
+        let count = self.info(key).map_or(0, |info| info.dependents.len());
+        for at in 0..count {
+            let Some(dependent) = self
+                .info(key)
+                .and_then(|info| info.dependents.get(at))
+                .copied()
+            else {
+                continue;
+            };
+            self.mark_reached(dependent, key, ctx);
+        }
+    }
+
     /// Resolves again every setting on the work list, in the order of the dependencies, and
     /// marks what each change reaches.
     pub(crate) fn drain(
@@ -2742,17 +2735,7 @@ impl SettingsRegistry {
                         new,
                     });
                 }
-                let count = self.info(key).map_or(0, |info| info.dependents.len());
-                for at in 0..count {
-                    let Some(dependent) = self
-                        .info(key)
-                        .and_then(|info| info.dependents.get(at))
-                        .copied()
-                    else {
-                        continue;
-                    };
-                    self.mark_reached(dependent, key, ctx);
-                }
+                self.mark_dependents(key, ctx);
             }
             if value_changed || source_changed {
                 self.mark_profile_change(key, ctx, &previous);
