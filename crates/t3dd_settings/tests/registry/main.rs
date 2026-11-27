@@ -315,3 +315,13 @@ pub fn value(registry: &SettingsRegistry, name: &str) -> SettingValue {
         .cloned()
         .unwrap_or_else(|| panic!("{name} has a value"))
 }
+
+/// The value of `name` in the world `world`.
+pub fn in_world(registry: &SettingsRegistry, name: &str, world: &str) -> SettingValue {
+    let address =
+        t3dd_settings::Address::Track(t3dd_settings::TrackName::Named(crate::sets::key(world)));
+    registry
+        .effective(key(registry, name), address)
+        .cloned()
+        .unwrap_or_else(|| panic!("{name} has a value in {world}"))
+}

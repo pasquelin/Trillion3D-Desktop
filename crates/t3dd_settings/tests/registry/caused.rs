@@ -14,8 +14,8 @@ use t3dd_settings::{
 
 use crate::sets::{key as name_key, name};
 use crate::{
-    builder, entry, file, freeze, key, noted_refusals, origin, position, prepared, refusals, run,
-    set, swap_held, under, value,
+    builder, entry, file, freeze, in_world, key, noted_refusals, origin, position, prepared,
+    refusals, run, set, swap_held, under, value,
 };
 
 /// The first set: `x` under `y`.
@@ -292,12 +292,7 @@ fn a_birth_judges_again_what_a_line_that_leaves_makes_false() {
             )
         ]
     );
-    let address = t3dd_settings::Address::Track(t3dd_settings::TrackName::Named(name_key("main")));
-    let read = |name: &str| {
-        registry
-            .effective(key(&registry, name), address)
-            .and_then(SettingValue::as_unsigned)
-    };
+    let read = |name: &str| in_world(&registry, name, "main").as_unsigned();
     assert_eq!(read("bw.base"), Some(10));
     assert_eq!(read("bw.top"), Some(u64::from(BwSettings::TOP_DEFAULT)));
     assert!(under(read("aw.x"), read("aw.y"), &[]).is_ok());
@@ -573,15 +568,20 @@ fn twice(count: u32) -> u64 {
     TWICE * u64::from(count)
 }
 
-/// A base its rule takes from the setting written: twice `dx.x`.
-fn twice_x(view: &FactView<'_>) -> SettingValue {
+/// Twice the setting `name`, as a rule reads it.
+fn twice_setting(view: &FactView<'_>, name: &str) -> SettingValue {
     SettingValue::Unsigned(
         TWICE
             * view
-                .setting("dx.x")
+                .setting(name)
                 .and_then(SettingValue::as_unsigned)
                 .unwrap_or_default(),
     )
+}
+
+/// A base its rule takes from the setting written: twice `dx.x`.
+fn twice_x(view: &FactView<'_>) -> SettingValue {
+    twice_setting(view, "dx.x")
 }
 
 /// A count, a base derived from it, and a top over the base.
@@ -830,12 +830,7 @@ fn impose_over_the_cap(registry: &mut SettingsRegistry) {
 
 /// The pace and the cap of the world `main`, read back.
 fn pace_of_main(registry: &SettingsRegistry) -> (Option<u64>, Option<u64>) {
-    let address = t3dd_settings::Address::Track(t3dd_settings::TrackName::Named(name_key("main")));
-    let read = |name: &str| {
-        registry
-            .effective(key(registry, name), address)
-            .and_then(SettingValue::as_unsigned)
-    };
+    let read = |name: &str| in_world(registry, name, "main").as_unsigned();
     (read("pace.rate"), read("pace.cap"))
 }
 
@@ -1061,13 +1056,7 @@ fn a_check_that_names_no_field_lets_every_field_leave() {
 
 /// A base its rule takes from `ex.x`: twice it.
 fn twice_ex(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Unsigned(
-        TWICE
-            * view
-                .setting("ex.x")
-                .and_then(SettingValue::as_unsigned)
-                .unwrap_or_default(),
-    )
+    twice_setting(view, "ex.x")
 }
 
 /// A count, a base derived from it, and a top; the check names the base alone.
@@ -1329,12 +1318,7 @@ fn a_birth_without_a_scene_aimed_at_by_the_command_line_is_judged() {
         refusals(copies.refused()),
         [(String::new(), codes::INVALID_COMBINATION, 0, 0)]
     );
-    let address = t3dd_settings::Address::Track(t3dd_settings::TrackName::Named(name_key("main")));
-    let read = |name: &str| {
-        registry
-            .effective(key(&registry, name), address)
-            .and_then(SettingValue::as_unsigned)
-    };
+    let read = |name: &str| in_world(&registry, name, "main").as_unsigned();
     assert_eq!(read("aw.x"), Some(u64::from(AwSettings::X_DEFAULT)));
     assert!(under(read("bw.base"), read("bw.top"), &[]).is_ok());
 }

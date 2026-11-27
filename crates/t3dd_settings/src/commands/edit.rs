@@ -349,11 +349,10 @@ pub(crate) fn project_path_refusal(text: &str) -> Option<&'static str> {
     if folders.clone().any(str::is_empty) {
         return Some(PATH_EMPTY_FOLDER);
     }
-    if folders.any(|folder| folder == "." || folder == "..") {
-        return Some(PATH_DOTS);
-    }
-    // What is left reads as written: every rule of the path of the engine is said above.
-    None
+    // What is left reads as written: every rule of the path of the engine is said here.
+    folders
+        .any(|folder| folder == "." || folder == "..")
+        .then_some(PATH_DOTS)
 }
 
 /// Why a path is refused: its length.

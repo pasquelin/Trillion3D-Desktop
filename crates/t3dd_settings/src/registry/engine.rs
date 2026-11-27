@@ -1234,7 +1234,7 @@ impl SettingsRegistry {
                 }
             };
         // A line of the session names the file of the import that posed it now, and no other.
-        let imported = line_is_session_common(line)
+        let imported = matches!(line, Line::SessionCommon)
             && self.judging.import_origin.is_some()
             && self.judging.arriving_keys.contains(&key);
         // The line is found before the former entry is taken back (N4).
@@ -4447,11 +4447,6 @@ struct Withdrawn {
     file: usize,
     /// Where its refusal lies in the refusals of the series.
     said: usize,
-}
-
-/// Whether `line` is the common entry of the session.
-fn line_is_session_common(line: Line) -> bool {
-    matches!(line, Line::SessionCommon)
 }
 
 impl JudgeScratch {

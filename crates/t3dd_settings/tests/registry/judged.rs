@@ -12,13 +12,13 @@ use t3dd_settings::{
     Address, CombinationError, DeclIndex, FieldIndex, FileLayer, GroupName, ParsedSettingsFile,
     ProfileDef, ReplyOutcome, Scope, SettingDecl, SettingSetDecl, SettingSetValue, SettingValue,
     Settings, SettingsBuilder, SettingsEntry, SettingsRegistry, Source, SourceSet, SourceSnapshot,
-    TrackName, codes, prepare_source,
+    codes, prepare_source,
 };
 
 use crate::sets::{base, key as name_key, name, settings_set};
 use crate::{
-    builder, entry, file, file_at, freeze, key, noted_refusals, origin, position, prepared,
-    refusals, run, set, swap_errors, swap_held, swap_in, swap_refused, under, value,
+    builder, entry, file, file_at, freeze, in_world, key, noted_refusals, origin, position,
+    prepared, refusals, run, set, swap_errors, swap_held, swap_in, swap_refused, under, value,
 };
 
 /// The two float bounds of a pair, its first two fields, ordered.
@@ -323,15 +323,6 @@ fn a_profile_not_chosen_keeps_its_coherent_values() {
     );
     assert_eq!(value(&registry, "pair.low"), SettingValue::Float(5.0));
     assert_eq!(value(&registry, "pair.high"), SettingValue::Float(6.0));
-}
-
-/// The value of `name` in the world `world`.
-fn in_world(registry: &SettingsRegistry, name: &str, world: &str) -> SettingValue {
-    let address = Address::Track(TrackName::Named(name_key(world)));
-    registry
-        .effective(key(registry, name), address)
-        .cloned()
-        .unwrap_or_else(|| panic!("{name} has a value in {world}"))
 }
 
 /// A file of the scene of `track` with `lines`.
