@@ -194,7 +194,8 @@ platform file or a file of profiles edits only the lines it changes, keeps the c
 order of the file, and keeps the former version (`backup.restore` gives it back). Its value is
 checked by the registry before anything is written, as a dry run checks it: in its place among
 the sources, with the other values in effect, so that a value the session masks is not refused,
-`auto` by the value its rule gives, and each set once however many of its settings the command
+`auto` by the value its rule gives, in each world, output or user profile that keeps its own
+copy of the settings as in common, and each set once however many of its settings the command
 writes. A value for a platform file that does not apply on this machine takes no part in the
 values in effect here: only its kind and its bounds are checked, and its combination is judged
 on the machines where that file applies. If the file was changed by hand and not read again,
