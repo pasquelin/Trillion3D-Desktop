@@ -1108,8 +1108,8 @@ mod declared {
         /// How long to wait for an event, in milliseconds, at most `event.read_wait_max_ms`.
         pub wait_ms: u32,
         /// Read the `limit` newest events `topics` keep, in their order, instead of those
-        /// after `after`; `last` is then the number of the newest. Never waits; refused with
-        /// `subscription`.
+        /// after `after`; `last` is then the number of the newest. `after` and `wait_ms` are
+        /// not read: it never waits. Refused with `subscription`.
         pub newest: bool,
     }
 

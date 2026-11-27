@@ -730,3 +730,23 @@ fn event_read_newest_gives_the_last_events() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn event_read_newest_counts_no_mark_of_losses() -> Outcome {
+    let mut values = settings();
+    values.event_ring_capacity = 16;
+    let registry = registry_past_bounds(&values, host(true), |_| Ok(()))?;
+    let finished = topic(&registry, "job.finished")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    registry
+        .subscribe(SourceId::live(1), &[finished])
+        .ok_or("subscribed")?;
+    // A burst past the queue loses some (a mark of them), then a few more events.
+    emit_sorted(&registry, &mut sorter, finished, 20, 20);
+    emit_sorted(&registry, &mut sorter, finished, 4, 4);
+    let limit = 8;
+    let read = registry.read_newest(&[finished], limit);
+    assert_eq!(read.events.len(), limit, "{:?}", read.events);
+    assert_eq!(read.events.last().map(|event| event.seq), Some(read.last));
+    Ok(())
+}

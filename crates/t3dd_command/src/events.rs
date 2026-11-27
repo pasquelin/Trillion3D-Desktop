@@ -824,21 +824,37 @@ impl Registry {
     }
 
     /// Reads the `limit` newest events of `topics`, up to the level of the sorter, in the order
-    /// of their numbers: each ring entered `limit` records from its head, never read from its
-    /// start. `last` is the number of the newest record of those topics (the level they
-    /// reached), 0 when they hold none; no gap is told, the newest being what is asked.
+    /// of their numbers: each ring entered back from its last record the sorter numbered (a
+    /// record written past the level is not read yet), never read from its start, as many
+    /// records back as make `limit` events, the marks of losses not counted. `last` is the
+    /// number of the newest record of those topics up to the level, 0 when they hold none; no
+    /// gap is told, the newest being what is asked.
     pub fn read_newest(&self, topics: &[TopicId], limit: usize) -> EventsRead {
         let level = self.events_level();
         let mut read = EventsRead::default();
         let found = &mut read.events;
         let mut last = 0;
-        let back = u64::try_from(limit).unwrap_or(u64::MAX);
         for topic in topics {
             let Some(reader) = self.events.reader_of(*topic) else {
                 continue;
             };
-            reader.read_after_while(reader.newest().saturating_sub(back), |_, record| {
-                if record.seq > level {
+            let end = ring_cursor(reader, level);
+            // Back from `end`, the number before the first record of a window of `limit`
+            // events; a record let go, or not written yet, ends the window.
+            let mut start = end;
+            let mut held = 0;
+            while held < limit && start > 0 {
+                match reader.get(start) {
+                    t3dd_collections::RingRead::Record(record) => {
+                        held += usize::from(!is_loss_mark(&record));
+                    }
+                    t3dd_collections::RingRead::Overwritten
+                    | t3dd_collections::RingRead::NotYet => break,
+                }
+                start -= 1;
+            }
+            reader.read_after_while(start, |number, record| {
+                if number > end {
                     return core::ops::ControlFlow::Break(());
                 }
                 last = last.max(record.seq);
