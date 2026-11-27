@@ -3,16 +3,15 @@
 //! the step of an instant, pause, resume, change the speed, drop time, follow beats, play
 //! frame by frame — allocates nothing (`docs/design/frame.md` §6).
 
-use t3dd_base::{Nanos, Rate, TickIndex};
+use t3dd_base::{NS_PER_MS, Nanos, Rate, TickIndex};
 use t3dd_collections::intern;
-use t3dd_frame::clock::{
-    CatchupLimits, ClockMode, ClockSettings, Due, SimSpeed, StepMode, VariableBounds, tick_at,
-    tick_start, ticks_per_job_for_span,
-};
+use t3dd_frame::clock::{ClockMode, ClockSettings, Due, SimSpeed, StepMode, tick_at, tick_start};
+use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec};
 
-/// Nanoseconds in a millisecond.
-const NS_PER_MS: u64 = 1_000_000;
+/// The steps of an image when the track plays frame by frame: two, so that an image holds
+/// more than one step.
+const LOCKSTEP_SUBSTEPS: u32 = 2;
 
 #[test]
 fn lot_cycle_allocates_nothing() {
@@ -25,14 +24,8 @@ fn lot_cycle_allocates_nothing() {
         role: TrackRole::Authority,
     };
     let settings = ClockSettings {
-        mode: ClockMode::Realtime,
-        speed: SimSpeed::NORMAL,
-        limits: CatchupLimits::derived(ticks_per_job_for_span(rate, 67)),
-        variable: VariableBounds {
-            min_step_fraction: 64,
-            max_step_ticks: 8,
-        },
-        lockstep_substeps: 2,
+        lockstep_substeps: LOCKSTEP_SUBSTEPS,
+        ..FrameSettings::default().clock_settings(rate, None)
     };
     let mut track = SimTrack::new(spec, settings, Nanos(0));
     let speeds = [0.5, 2.0].map(|scale| {

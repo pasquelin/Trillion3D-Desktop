@@ -799,7 +799,14 @@ fn a_slow_skipping_stage_never_starves_the_master() {
                 } else {
                     out_for = 0;
                 }
-                slow.hold.store(out_for < 3 * steps_out, Ordering::Release);
+                let held = out_for < 3 * steps_out;
+                slow.hold.store(held, Ordering::Release);
+                if !held {
+                    // Let go: wait for it to end, whatever the load of the machine.
+                    wait_for("the slow stage's image", || {
+                        slow.done.load(Ordering::Acquire) >= made
+                    });
+                }
                 settle_but_held(&mut rig, Nanos(now), wall, &slow);
             }
             slow.hold.store(false, Ordering::Release);

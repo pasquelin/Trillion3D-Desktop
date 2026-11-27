@@ -14,7 +14,7 @@ mod l2_common;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use l2_common::{LIMIT, one_level, quiet_config, until, within};
+use l2_common::{LIMIT, one_level, progressed, quiet_config, until, within};
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Family, FrameHelpsBackground, PinState, Scheduler,
@@ -166,15 +166,17 @@ fn no_wake_is_lost_when_a_task_is_posted_as_the_worker_sleeps() {
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
         let scheduler = Scheduler::start(&config, &one_level(2))?;
-        let started = std::time::Instant::now();
         for cycle in 1..=WAKE_CYCLES {
+            let posted = std::time::Instant::now();
             scheduler.spawn_fixed(&COUNT, TaskPayload([7, 0, 0, 0]), Band::Frame)?;
-            // A lost wake leaves the task in the queue forever: the bound fails the test.
-            // Yielding, not pausing: a million cycles.
+            // A lost wake leaves the task in the queue forever: the bound of the cycle fails
+            // the test. Each cycle has its own bound, never the sum of a million: a loaded
+            // machine slows every wake, and loses none. Yielding, not pausing: a million cycles.
             while COUNTS[7].load(Ordering::Acquire) < cycle {
-                assert!(started.elapsed() < LIMIT, "cycle {cycle}");
+                assert!(posted.elapsed() < LIMIT, "a wake was lost at cycle {cycle}");
                 std::thread::yield_now();
             }
+            progressed();
         }
         Ok::<(), TaskError>(())
     })

@@ -227,7 +227,10 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
 /// of that stage which takes only its newest, point 31) allocates nothing.
 #[test]
 fn ring_passages_allocate_nothing() {
-    let mut ring = FrameRing::new(TrackId::from_raw(0), 4, 16, RingOrder::new(2, 1));
+    let mut ring = match FrameRing::new(TrackId::from_raw(0), 4, 16, RingOrder::new(2, 1)) {
+        Ok(ring) => ring,
+        Err(error) => panic!("a ring of 4 slots: {error}"),
+    };
     let mut taken: Vec<FrameSlot> = Vec::with_capacity(8);
     // The steps of the slots taken back by the lots, and of those freed by the second stage.
     let skipped = Cell::new(0_u32);

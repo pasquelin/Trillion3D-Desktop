@@ -2,6 +2,7 @@
 
 mod allocation;
 mod clock_source;
+mod declared;
 mod hooks;
 mod host;
 mod lots;

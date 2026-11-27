@@ -16,8 +16,8 @@ use crate::identity::{
     StableIdentity,
 };
 
-/// The version of the types of the socle written here: their shape has not changed since it
-/// was first given.
+/// Fixed (format): the version of the shape of the types of the socle written here, which
+/// has not changed since it was first given.
 const SOCLE_TYPE_VERSION: u32 = 1;
 
 /// Implements the reflection of a tuple of one field, read and written as that field (a
@@ -244,8 +244,13 @@ impl Reflect for Predicted {
     }
 }
 
-/// The bits of the word an asset handle is walked as: its index low, its generation high.
-const ASSET_HANDLE_BITS: u8 = 64;
+/// Fixed (format): the bits of the word an asset handle is walked as, a `u64`: its index low,
+/// its generation high; the bits of a `u64` fit a `u8`, checked when the crate compiles.
+const ASSET_HANDLE_BITS: u8 = {
+    let bits = u64::BITS;
+    assert!(bits <= u8::MAX as u32);
+    bits as u8
+};
 
 impl Reflected for AssetHandle {
     const VALUE_KIND: ValueKind = ValueKind::Int {
