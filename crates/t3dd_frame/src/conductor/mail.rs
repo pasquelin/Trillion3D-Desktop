@@ -114,7 +114,13 @@ impl SettingsMailbox {
 /// The buffers a track or a stage applied, on their way back to the settings service: a list
 /// of twice the places of a mailbox, reserved at the birth of its owner. It leaves with each
 /// lot; the conductor exchanges it for an empty one when it launches a service lot of the
-/// main track, whose node S1 gives the buffers back to the service.
+/// main track, whose node S1 gives the buffers back to the service. Only the conductor makes
+/// one, of the places it checked: a list of no place would refuse every buffer, and never
+/// hold the service back.
+///
+/// ```compile_fail,E0624
+/// let returns = t3dd_frame::conductor::SettingsReturns::new(0);
+/// ```
 #[derive(Debug)]
 pub struct SettingsReturns {
     applied: Vec<TrackDelta>,
@@ -124,7 +130,7 @@ pub struct SettingsReturns {
 impl SettingsReturns {
     /// A list of `capacity` places, reserved now: `RETURNS_PER_MAILBOX_SLOT` times the places
     /// of a mailbox, checked with them; nothing is raised here.
-    pub fn new(capacity: usize) -> Self {
+    pub(crate) fn new(capacity: usize) -> Self {
         Self {
             applied: Vec::with_capacity(capacity),
             capacity,

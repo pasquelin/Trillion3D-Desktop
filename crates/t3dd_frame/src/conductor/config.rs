@@ -8,7 +8,7 @@ use core::num::NonZeroU32;
 use core::ops::RangeInclusive;
 
 use t3dd_base::{
-    BuiltDetail, EngineError, ErrorMessage, MessageTemplate, NS_PER_MS, NameKey, Rate,
+    BuiltDetail, EngineError, ErrorCode, ErrorMessage, MessageTemplate, NS_PER_MS, NameKey, Rate,
 };
 use t3dd_settings::SettingRef;
 
@@ -154,7 +154,7 @@ static OUT_OF_BOUNDS: MessageTemplate = MessageTemplate::checked(
 );
 
 /// A value of a setting, as a message carries it.
-trait AsDetail: Copy + PartialOrd {
+pub(crate) trait AsDetail: Copy + PartialOrd {
     /// The detail of the value.
     fn detail(self) -> BuiltDetail;
 }
@@ -178,24 +178,62 @@ impl AsDetail for f64 {
 }
 
 /// The refusal of `value` of `setting`, outside `range`, which it cites.
-fn out_of_range<T: AsDetail>(
+pub(crate) fn out_of_range<T: AsDetail>(
     setting: SettingRef,
     value: T,
     range: &RangeInclusive<T>,
 ) -> FrameError {
-    let name = name_of(setting);
-    let (value, least, most) = (value.detail(), range.start().detail(), range.end().detail());
-    let text = format!("{name} is {value}, outside its bounds {least} to {most}");
     let details = vec![
-        ("setting", BuiltDetail::Text(String::from(name))),
-        ("value", value),
-        ("least", least),
-        ("most", most),
+        ("setting", BuiltDetail::Text(String::from(name_of(setting)))),
+        ("value", value.detail()),
+        ("least", range.start().detail()),
+        ("most", range.end().detail()),
     ];
-    EngineError::new(
-        t3dd_settings::codes::OUT_OF_RANGE,
-        ErrorMessage::built(&OUT_OF_BOUNDS, text, details),
+    built(t3dd_settings::codes::OUT_OF_RANGE, &OUT_OF_BOUNDS, details)
+}
+
+/// The template of a room at start above the most tracks.
+static INITIAL_ABOVE_LIMIT: MessageTemplate = MessageTemplate::checked(
+    "{initial} is {room}, above {limit}, {most}",
+    &["initial", "room", "limit", "most"],
+    Some("give a room at start within the most tracks"),
+    Some("setting.describe"),
+);
+
+/// The refusal of a room at start, `room` tracks, above the most tracks, `most`.
+fn initial_above_limit(room: usize, most: usize) -> FrameError {
+    let count = |value: usize| BuiltDetail::Unsigned(u64::try_from(value).unwrap_or(u64::MAX));
+    let details = vec![
+        (
+            "initial",
+            BuiltDetail::Text(String::from(name_of(FrameTracksSettings::INITIAL))),
+        ),
+        ("room", count(room)),
+        (
+            "limit",
+            BuiltDetail::Text(String::from(name_of(FrameTracksSettings::LIMIT))),
+        ),
+        ("most", count(most)),
+    ];
+    built(
+        t3dd_settings::codes::INVALID_COMBINATION,
+        &INITIAL_ABOVE_LIMIT,
+        details,
     )
+}
+
+/// The error `code`, its text made once from `template` and `details`: each mark `{name}`
+/// of the text replaced by the detail of that name. Off the frame only.
+fn built(
+    code: ErrorCode,
+    template: &'static MessageTemplate,
+    details: Vec<(&'static str, BuiltDetail)>,
+) -> FrameError {
+    let mut text = String::from(template.text);
+    for (name, detail) in &details {
+        text = text.replace(&format!("{{{name}}}"), &detail.to_string());
+    }
+    EngineError::new(code, ErrorMessage::built(template, text, details))
 }
 
 /// `value` of `setting` within `range`, or the refusal that cites the range.
@@ -259,8 +297,10 @@ impl FrameSettings {
                 &fractions,
             )
         })?;
+        // The converted values are checked once, here, as written; `check_converted` is for a
+        // `FrameSettings` made by hand.
         let read = Self::convert(sets, speed, fraction);
-        read.check()?;
+        read.check_plain()?;
         Ok(read)
     }
 
@@ -300,8 +340,37 @@ impl FrameSettings {
     ///
     /// # Errors
     ///
-    /// `setting.out_of_range`, naming the first setting out of its bounds and the bounds.
+    /// `setting.out_of_range`, naming the first setting out of its bounds and the bounds;
+    /// `setting.invalid_combination`, naming both settings, when `frame.tracks.initial` is
+    /// above `frame.tracks.limit`.
     pub fn check(&self) -> Result<(), FrameError> {
+        self.check_converted()?;
+        self.check_plain()
+    }
+
+    /// The values converted from what was written, the time scale and the divisor of a
+    /// variable step, against their bounds: what `read` checks before their conversion.
+    fn check_converted(&self) -> Result<(), FrameError> {
+        // A speed against the speeds of the bounds: exact, as a value of `SimSpeed` is.
+        let (slowest, fastest) = TIME_SCALE_SPEEDS;
+        let scale = self.time_scale.as_f64();
+        if !(slowest.as_f64()..=fastest.as_f64()).contains(&scale) {
+            return Err(out_of_range(
+                FrameTimeSettings::TIME_SCALE,
+                scale,
+                &FrameTimeSettings::TIME_SCALE_RANGE,
+            ));
+        }
+        within(
+            FrameVariableStepSettings::MIN_STEP_FRACTION,
+            self.min_step_fraction.get(),
+            &FrameVariableStepSettings::MIN_STEP_FRACTION_RANGE,
+        )
+    }
+
+    /// Every value taken as written against its bounds, and the room at start against the
+    /// most tracks.
+    fn check_plain(&self) -> Result<(), FrameError> {
         count_within(
             FrameTracksSettings::INITIAL,
             self.tracks_initial,
@@ -317,16 +386,6 @@ impl FrameSettings {
             self.pipeline_slots,
             &FramePipelineSettings::SLOTS_RANGE,
         )?;
-        // A speed against the speeds of the bounds: exact, as a value of `SimSpeed` is.
-        let (slowest, fastest) = TIME_SCALE_SPEEDS;
-        let scale = self.time_scale.as_f64();
-        if !(slowest.as_f64()..=fastest.as_f64()).contains(&scale) {
-            return Err(out_of_range(
-                FrameTimeSettings::TIME_SCALE,
-                scale,
-                &FrameTimeSettings::TIME_SCALE_RANGE,
-            ));
-        }
         within(
             FrameSimSettings::CATCHUP_SPAN_MS,
             self.catchup_span_ms,
@@ -351,11 +410,6 @@ impl FrameSettings {
             FramePipelineSettings::MAX_PENDING_TICKS,
             self.max_pending_ticks,
             &FramePipelineSettings::MAX_PENDING_TICKS_RANGE,
-        )?;
-        within(
-            FrameVariableStepSettings::MIN_STEP_FRACTION,
-            self.min_step_fraction.get(),
-            &FrameVariableStepSettings::MIN_STEP_FRACTION_RANGE,
         )?;
         optional_within(
             FrameVariableStepSettings::MAX_STEP_TICKS,
@@ -386,7 +440,11 @@ impl FrameSettings {
             FrameWaitSettings::HELPER_SLICE_MS,
             self.wait_helper_slice_ms,
             &FrameWaitSettings::HELPER_SLICE_MS_RANGE,
-        )
+        )?;
+        if self.tracks_initial > self.tracks_limit {
+            return Err(initial_above_limit(self.tracks_initial, self.tracks_limit));
+        }
+        Ok(())
     }
 
     /// The longest sleep of a helper of the wait, from `frame.wait.helper_slice_ms`.

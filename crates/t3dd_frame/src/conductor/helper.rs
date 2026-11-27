@@ -17,14 +17,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
-use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos, message};
+use t3dd_base::{EngineError, MonotonicClock, NS_PER_MS, NanoDuration, Nanos, message};
 use t3dd_tasks::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, Scheduler,
 };
 
+use super::config::out_of_range;
 use super::waiter::{
     ConductorWaiter, LatenessWindow, WaitMethod, WaitPrecision, WakeCause, WakeHandle,
 };
+use crate::settings::FrameWaitSettings;
 use crate::track::FrameError;
 
 /// The deadline word when the conductor waits without one.
@@ -187,8 +189,9 @@ impl HelperSleepWaiter {
     ///
     /// # Errors
     ///
-    /// No helper (`setting.out_of_range`): a wait without a helper would never wake. The
-    /// scheduler refused a thread (`task.too_many_threads`, `task.thread_spawn_failed`).
+    /// No helper (`setting.out_of_range`): a wait without a helper would never wake; a slice
+    /// under the lower bound of `frame.wait.helper_slice_ms`. The scheduler refused a thread
+    /// (`task.too_many_threads`, `task.thread_spawn_failed`).
     pub fn new(
         scheduler: &Scheduler,
         helpers: u32,
@@ -203,8 +206,9 @@ impl HelperSleepWaiter {
     ///
     /// # Errors
     ///
-    /// No helper (`setting.out_of_range`), nothing raised; the scheduler refused a thread
-    /// (`task.too_many_threads`, `task.thread_spawn_failed`).
+    /// No helper, or a slice under the lower bound of `frame.wait.helper_slice_ms`
+    /// (`setting.out_of_range`, the key and its bounds cited), nothing raised; the scheduler
+    /// refused a thread (`task.too_many_threads`, `task.thread_spawn_failed`).
     pub fn with_sleep(
         scheduler: &Scheduler,
         helpers: u32,
@@ -214,6 +218,17 @@ impl HelperSleepWaiter {
     ) -> Result<Self, FrameError> {
         if helpers == 0 {
             return Err(no_helper());
+        }
+        // Constructed by the host, before the conductor checks its values: a slice under the
+        // bounds of `frame.wait.helper_slice_ms` would keep a helper awake on a whole core.
+        let slices = FrameWaitSettings::HELPER_SLICE_MS_RANGE;
+        if slice.0 < u64::from(*slices.start()) * NS_PER_MS {
+            let wide = u64::from(*slices.start())..=u64::from(*slices.end());
+            return Err(out_of_range(
+                FrameWaitSettings::HELPER_SLICE_MS,
+                slice.0 / NS_PER_MS,
+                &wide,
+            ));
         }
         // A count of 32 bits fits the index of every target the engine runs on (32 bits or
         // more).
@@ -231,7 +246,7 @@ impl HelperSleepWaiter {
             stopping: AtomicBool::new(false),
             helpers: (0..count).map(|_| Helper::default()).collect(),
             sleep,
-            slice_ns: slice.0.max(1),
+            slice_ns: slice.0,
         });
         let mut threads = Vec::with_capacity(count);
         for rank in 0..count {

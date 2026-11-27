@@ -544,8 +544,8 @@ impl TrackClock {
 
 /// The `auto` rule of `frame.lockstep.substeps`: the whole number nearest to the ratio of
 /// the project's rate to the output's (a half rounded up), within the bounds the setting
-/// declares: at least one, at most 1 024 (amendment 11 point 49 (b)). 120 per second over
-/// an output at 24000/1001 gives 5.
+/// declares (`FrameLockstepSettings::SUBSTEPS_RANGE`, amendment 11 point 49 (b)). 120 per
+/// second over an output at 24000/1001 gives 5.
 pub fn lockstep_substeps(project: Rate, output: Rate) -> u32 {
     let bounds = FrameLockstepSettings::SUBSTEPS_RANGE;
     let above = u128::from(project.num()) * u128::from(output.den());

@@ -41,10 +41,10 @@ impl CatchupLimits {
 }
 
 /// The `auto` rule of `frame.sim.max_ticks_per_job`: the steps that cover `span_ms` at
-/// `rate`, `⌊span_ms × num / (1000 × den)⌋`, within the bounds the setting declares, at
-/// least one and at most 64 — 4 at 60 per second, 8 at 120, 16 at 240 with 67 ms. The same
-/// real time is caught up per lot at any rate (DEC-116), up to the upper bound: 64 at 1 000
-/// per second, where the rule alone would give 67 (amendment 11 point 39).
+/// `rate`, `⌊span_ms × num / (1000 × den)⌋`, within the bounds the setting declares
+/// (`FrameSimSettings::MAX_TICKS_PER_JOB_RANGE`) — 4 at 60 per second, 8 at 120, 16 at 240
+/// with 67 ms. The same real time is caught up per lot at any rate (DEC-116), up to the upper
+/// bound, which a rate of 1 000 per second reaches (amendment 11 point 39).
 pub fn ticks_per_job_for_span(rate: Rate, span_ms: u32) -> u32 {
     let bounds = FrameSimSettings::MAX_TICKS_PER_JOB_RANGE;
     let steps =
