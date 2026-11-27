@@ -378,6 +378,27 @@ fn a_heavy_pattern_with_a_space_is_read_by_git_as_written() -> Outcome {
 }
 
 #[test]
+fn a_heavy_pattern_that_starts_as_a_comment_is_read_by_git_as_a_pattern() -> Outcome {
+    let fixture = Fixture::new("comment")?;
+    let settings = VcsSettings {
+        lfs_patterns: t3dd_settings::SettingList::of(&[String::from("#notes.bin")]),
+        ..VcsSettings::default()
+    };
+    let git = GitProgram::new(&settings);
+    let (game, _) = create_game(&fixture, "commented", Some(true), &settings, &git)?;
+    let asked = std::process::Command::new(&git.program)
+        .args(["check-attr", "filter", "--", "#notes.bin"])
+        .current_dir(&game)
+        .output()?;
+    assert!(asked.status.success(), "{asked:?}");
+    assert_eq!(
+        String::from_utf8(asked.stdout)?,
+        "#notes.bin: filter: lfs\n"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_missing_folder_is_not_said_a_missing_git() -> Outcome {
     let fixture = Fixture::new("no-folder")?;
     let settings = VcsSettings::default();

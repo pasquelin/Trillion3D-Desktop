@@ -92,6 +92,48 @@ fn is_pattern_line(pattern: &str) -> bool {
     !pattern.is_empty() && !pattern.chars().any(char::is_control)
 }
 
+/// What starts a comment of `.gitattributes`: a pattern that starts with it is written in
+/// the quoted form, which git reads as a pattern (`git check-attr`, git 2.54).
+const COMMENT_MARK: char = '#';
+
+/// What starts a negative pattern, which git ignores in its attributes, quoted or not
+/// (`gitattributes(5)`; `git check-attr`, git 2.54).
+const NEGATIVE_MARK: char = '!';
+
+/// What starts the definition of a macro of attributes, which git reads so, quoted or not
+/// (`gitattributes(5)`; `git check-attr`, git 2.54).
+const MACRO_MARK: &str = "[attr]";
+
+/// Why a heavy pattern git would read as something else than a pattern is refused.
+const HEAVY_PATTERN_MARKS: &str = "a heavy pattern never starts with ! (a negative pattern, \
+which git ignores in its attributes) nor with [attr] (the definition of a macro of \
+attributes), even quoted: write \\! or \\[ to mean the character itself";
+
+/// Why a path git ignores that git would read as something else than a pattern is refused:
+/// `.gitignore` has no quoted form.
+const IGNORE_PATTERN_MARKS: &str = "a path git ignores never starts with # (a comment of \
+.gitignore) and is never only spaces (git drops trailing spaces, which leaves a blank line): \
+write \\# to mean the character itself, and \\ before a last space to keep it";
+
+/// What `.gitignore` drops at the end of a line, unless escaped (`gitignore(5)`, git 2.54).
+const TRAILING_SPACE: char = ' ';
+
+/// Whether the path git ignores `pattern`, once written, is read by git as a pattern: a
+/// pattern of a line that does not start with the mark of a comment and is not only spaces.
+fn is_ignore_pattern(pattern: &str) -> bool {
+    is_pattern_line(pattern)
+        && !pattern.starts_with(COMMENT_MARK)
+        && !pattern.trim_end_matches(TRAILING_SPACE).is_empty()
+}
+
+/// Whether the heavy pattern `pattern`, once written, is read by git as a pattern: a pattern
+/// of a line that does not start with the mark of a negative pattern or of a macro.
+fn is_heavy_pattern(pattern: &str) -> bool {
+    is_pattern_line(pattern)
+        && !pattern.starts_with(NEGATIVE_MARK)
+        && !pattern.starts_with(MACRO_MARK)
+}
+
 /// What opens and closes a pattern of `.gitattributes` quoted in the manner of C, as git
 /// reads a pattern that starts with it.
 const PATTERN_QUOTE: char = '"';
@@ -104,11 +146,12 @@ const PATTERN_ESCAPE: char = '\\';
 const QUOTED_PATTERN_CHARACTERS: [char; 3] = [' ', PATTERN_QUOTE, PATTERN_ESCAPE];
 
 /// `pattern` as `.gitattributes` reads it: as it is, or, when it holds a space, a double
-/// quote or a backslash, between double quotes, those two escaped in the manner of C (git
-/// reads a pattern that starts with a double quote so, `gitattributes(5)`, git 2.54). A
-/// pattern holds no control character: none other needs an escape.
+/// quote or a backslash, or starts with the mark of a comment, between double quotes, the
+/// quote and the backslash escaped in the manner of C (git reads a pattern that starts with
+/// a double quote so, `gitattributes(5)`, git 2.54). A pattern holds no control character:
+/// none other needs an escape.
 fn attribute_pattern(pattern: &str) -> Cow<'_, str> {
-    if !pattern.contains(QUOTED_PATTERN_CHARACTERS) {
+    if !pattern.contains(QUOTED_PATTERN_CHARACTERS) && !pattern.starts_with(COMMENT_MARK) {
         return Cow::Borrowed(pattern);
     }
     let mut quoted = String::with_capacity(pattern.len());
@@ -123,8 +166,9 @@ fn attribute_pattern(pattern: &str) -> Cow<'_, str> {
     Cow::Owned(quoted)
 }
 
-/// The check of the set (REG-6, docs/design/core.md, amendment 24, points 34 (e) and
-/// 38 (c)): each pattern of git holds on one line, and is never empty.
+/// The check of the set (REG-6, docs/design/core.md, amendment 24, points 34 (e), 38 (c)
+/// and 39 (b)): each pattern of git holds on one line, and is never empty; each is read by
+/// git as a pattern.
 fn patterns_hold_on_one_line(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     match value_as::<VcsSettings>(set) {
         Some(settings) => settings.pattern_fault().map_or(Ok(()), Err),
@@ -135,7 +179,7 @@ fn patterns_hold_on_one_line(set: &dyn SettingSetValue) -> Result<(), Combinatio
 static PATTERN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     "{settings}: {reason}",
     &["settings", "reason"],
-    Some("write each pattern on its own, without a line end"),
+    Some("write each pattern as git reads a pattern"),
     None,
 );
 
@@ -190,28 +234,32 @@ pub struct VcsSettings {
 }
 
 impl VcsSettings {
-    /// The first list of patterns that holds a pattern empty or of more than one line, as the
-    /// check of the set refuses it.
+    /// The first fault of a list of patterns, as the check of the set refuses it: a pattern
+    /// empty or of more than one line, or a heavy pattern git would not read as a pattern.
     fn pattern_fault(&self) -> Option<CombinationError> {
-        [
-            (&self.lfs_patterns, LFS_PATTERNS_SETTING),
-            (&self.ignore_patterns, IGNORE_PATTERNS_SETTING),
-        ]
-        .into_iter()
-        .find(|(patterns, _)| {
+        let fault = |patterns: &SettingList<String>, well_formed: fn(&str) -> bool| {
             !patterns
                 .values()
                 .iter()
-                .all(|pattern| pattern.as_text().is_some_and(is_pattern_line))
-        })
-        .map(|(_, settings)| CombinationError {
-            settings,
-            reason: PATTERN_FORM,
-        })
+                .all(|pattern| pattern.as_text().is_some_and(well_formed))
+        };
+        let (settings, reason) = if fault(&self.lfs_patterns, is_pattern_line) {
+            (LFS_PATTERNS_SETTING, PATTERN_FORM)
+        } else if fault(&self.lfs_patterns, is_heavy_pattern) {
+            (LFS_PATTERNS_SETTING, HEAVY_PATTERN_MARKS)
+        } else if fault(&self.ignore_patterns, is_pattern_line) {
+            (IGNORE_PATTERNS_SETTING, PATTERN_FORM)
+        } else if fault(&self.ignore_patterns, is_ignore_pattern) {
+            (IGNORE_PATTERNS_SETTING, IGNORE_PATTERN_MARKS)
+        } else {
+            return None;
+        };
+        Some(CombinationError { settings, reason })
     }
 
     /// Refuses, as the check of the set does, a pattern of git empty or of more than one line,
-    /// for code that hands these values in without a registry: nothing is written with it.
+    /// or a heavy pattern git would not read as a pattern, for code that hands these values in
+    /// without a registry: nothing is written with it.
     pub fn check(&self) -> Result<(), EngineError> {
         match self.pattern_fault() {
             None => Ok(()),
@@ -885,6 +933,69 @@ mod tests {
             assert_eq!(
                 settings.check().map_err(|error| error.code),
                 Err(t3dd_settings::codes::INVALID_COMBINATION)
+            );
+        }
+    }
+
+    #[test]
+    fn a_heavy_pattern_git_would_not_read_as_a_pattern_is_quoted_or_refused() {
+        // The mark of a comment: quoted, git reads it as a pattern.
+        let comment = VcsSettings {
+            lfs_patterns: pattern_list(&["#notes.bin"]),
+            ..VcsSettings::default()
+        };
+        assert!(comment.check().is_ok());
+        let [_, (_, _, lines)] = wanted_lines(&comment);
+        assert!(lines.contains(&format!("\"#notes.bin\" {LFS_ATTRIBUTES}")));
+        // A negative pattern and a macro: git reads them so even quoted, they are refused,
+        // saying why and how to mean the character itself.
+        for (pattern, said) in [("!draft.bin", "negative"), ("[attr]heavy", "macro")] {
+            let refused = VcsSettings {
+                lfs_patterns: pattern_list(&["*.png", pattern]),
+                ..VcsSettings::default()
+            }
+            .check()
+            .err();
+            assert_eq!(
+                refused.as_ref().map(|error| error.code),
+                Some(t3dd_settings::codes::INVALID_COMBINATION)
+            );
+            assert!(
+                refused.is_some_and(|error| {
+                    let text = error.to_string();
+                    text.contains(said) && text.contains("project.vcs.lfs_patterns")
+                }),
+                "{pattern}"
+            );
+        }
+        // Escaped, they are patterns of the character itself, written quoted.
+        let escaped = VcsSettings {
+            lfs_patterns: pattern_list(&["\\!draft.bin", "\\[attr]heavy"]),
+            ..VcsSettings::default()
+        };
+        assert!(escaped.check().is_ok());
+        let [_, (_, _, lines)] = wanted_lines(&escaped);
+        assert!(lines.contains(&format!("\"\\\\!draft.bin\" {LFS_ATTRIBUTES}")));
+        // The paths git ignores keep their own rules: a negative pattern means something
+        // there; a comment and a line of spaces only, which .gitignore cannot quote, do not.
+        let ignored = VcsSettings {
+            ignore_patterns: pattern_list(&["!keep.bin", "\\#notes", "a b "]),
+            ..VcsSettings::default()
+        };
+        assert!(ignored.check().is_ok());
+        for pattern in ["#notes", "   "] {
+            let refused = VcsSettings {
+                ignore_patterns: pattern_list(&[pattern]),
+                ..VcsSettings::default()
+            }
+            .check()
+            .err();
+            assert!(
+                refused.is_some_and(|error| {
+                    let text = error.to_string();
+                    text.contains("comment") && text.contains("project.vcs.ignore_patterns")
+                }),
+                "{pattern:?}"
             );
         }
     }

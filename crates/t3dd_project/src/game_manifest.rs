@@ -431,7 +431,10 @@ impl GameManifest {
     /// point 16): `key/descriptions` for a dependency kept in every output,
     /// `key?/descriptions` for an optional one, which the feature then never turns on: a
     /// module keeps the outputs of its mark. The other form, which a change of mark leaves,
-    /// goes.
+    /// goes. A dependency the workspace renames (`workspace = true`) is left to
+    /// `project.module.generate`, which the commands that edit the manifest all call: it reads
+    /// its package from Cargo's description of the game (docs/design/core.md, amendment 24,
+    /// point 39 (a)).
     pub fn turn_on_descriptions(&mut self, catalog: &ModuleCatalog) -> Result<(), EngineError> {
         let entries = descriptions_wanted(&self.declared_dependencies(), catalog);
         self.write_descriptions(&entries)
