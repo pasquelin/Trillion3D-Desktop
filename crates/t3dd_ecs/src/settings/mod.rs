@@ -17,5 +17,6 @@ pub use crate::registry::rules::{RuleField, RuleFields, RulesApplied};
 pub use world::{
     EcsApplySettings, EcsArchetypeSettings, EcsAuthoritySettings, EcsChunkSettings,
     EcsDeferredSettings, EcsEntitySettings, EcsEventsSettings, EcsLogSettings, EcsSettings,
-    REFERENCE_DEPTH, REFERENCE_DEPTH_DEFAULT, REFERENCE_DEPTH_LEAST, REFERENCE_DEPTH_MOST,
+    LOG_BYTES_LEAST, LOG_BYTES_MOST, REFERENCE_DEPTH, REFERENCE_DEPTH_DEFAULT,
+    REFERENCE_DEPTH_LEAST, REFERENCE_DEPTH_MOST,
 };

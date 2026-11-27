@@ -87,8 +87,12 @@ pub struct EcsRules {
     pub world_batch_bytes_per_step: u64,
     /// `ecs.log.max_bytes`.
     pub log_max_bytes: u64,
-    /// `ecs.log.retained_ticks`.
+    /// `ecs.log.retained_ticks`: the steps the log keeps, the value written or the rule
+    /// `auto` applied on the backlog of the facts.
     pub log_retained_ticks: u32,
+    /// `ecs.log.retained_ticks` as written; `None`: the rule `auto`, which the world applies
+    /// again on the facts of its step.
+    pub log_retained_ticks_written: Option<u32>,
     /// `ecs.log.retained_backlog_factor`: the factor of the rule `auto` of the steps kept.
     pub log_retained_backlog_factor: u32,
     /// `ecs.archetype.warn_tail_fraction`.
@@ -100,8 +104,10 @@ pub struct EcsRules {
 }
 
 impl EcsRules {
-    /// The values of `values`, the settings of the world as the registry resolved them (their
-    /// `Default` for a world without a registry), with the facts of the machine.
+    /// The values of `values`, the settings of the world as the registry resolved them, the
+    /// value of a rule of the machine like an author's (docs/design/ecs.md amendment 25 point
+    /// 20). The facts are kept for the world (its page, its step, its memory) and give the
+    /// rule `auto` of the steps the log keeps when `ecs.log.retained_ticks` is empty.
     pub fn from_settings(values: &EcsSettings, facts: EcsFacts) -> Self {
         let EcsSettings {
             chunk,
@@ -125,7 +131,10 @@ impl EcsRules {
             world_batch_rows_per_step: apply.world_batch_rows_per_step,
             world_batch_bytes_per_step: apply.world_batch_bytes_per_step,
             log_max_bytes: log.max_bytes,
-            log_retained_ticks: log.retained_ticks,
+            log_retained_ticks: log.retained_ticks.unwrap_or_else(|| {
+                log_retained_ticks_rule(facts.max_backlog_ticks, log.retained_backlog_factor)
+            }),
+            log_retained_ticks_written: log.retained_ticks,
             log_retained_backlog_factor: log.retained_backlog_factor,
             archetype_warn_tail_fraction: archetype.warn_tail_fraction,
             events_retention_steps: events.retention_steps,
@@ -133,9 +142,12 @@ impl EcsRules {
         }
     }
 
-    /// Every default of the declarations, the three rules of the machine run on `facts`: the
-    /// target size of a chunk left to the rule, the bound of the log and the steps it keeps
-    /// drawn from the facts.
+    /// The values of a world without a registry: every default of the declarations, and the
+    /// two rules of the machine run on `facts` by the functions the declarations name (the
+    /// target size of a chunk, left to `chunk_target_bytes_rule`, and the bound of the log,
+    /// `log_max_bytes_rule`); the steps the log keeps take the rule `auto`, as an empty
+    /// `ecs.log.retained_ticks` does. The `Default` of the settings alone would give the
+    /// values of a machine that tells nothing.
     pub fn with_rules(facts: EcsFacts) -> Self {
         let settings = EcsSettings::default();
         let log = &settings.log;
@@ -146,10 +158,6 @@ impl EcsRules {
                 log.memory_fraction,
                 log.derived_floor_bytes,
                 log.derived_cap_bytes,
-            ),
-            log_retained_ticks: log_retained_ticks_rule(
-                facts.max_backlog_ticks,
-                log.retained_backlog_factor,
             ),
             ..Self::from_settings(&settings, facts)
         }
@@ -350,8 +358,10 @@ pub enum RuleField {
     WorldBatchBytesPerStep,
     /// `ecs.log.max_bytes`.
     LogMaxBytes,
-    /// `ecs.log.retained_ticks`.
+    /// `ecs.log.retained_ticks`, the steps kept.
     LogRetainedTicks,
+    /// `ecs.log.retained_ticks` as written, or the rule `auto`.
+    LogRetainedTicksWritten,
     /// `ecs.log.retained_backlog_factor`.
     LogRetainedBacklogFactor,
     /// `ecs.archetype.warn_tail_fraction`.
@@ -391,6 +401,7 @@ impl RuleField {
         Self::WorldBatchBytesPerStep,
         Self::LogMaxBytes,
         Self::LogRetainedTicks,
+        Self::LogRetainedTicksWritten,
         Self::LogRetainedBacklogFactor,
         Self::ArchetypeWarnTailFraction,
         Self::EventsRetentionSteps,
@@ -409,6 +420,7 @@ impl RuleField {
             | Self::ApplyBatchBudgetFraction
             | Self::LogMaxBytes
             | Self::LogRetainedTicks
+            | Self::LogRetainedTicksWritten
             | Self::LogRetainedBacklogFactor
             | Self::ArchetypeWarnTailFraction
             | Self::Facts => Moment::Now,
@@ -448,6 +460,9 @@ impl RuleField {
             }
             Self::LogMaxBytes => old.log_max_bytes != new.log_max_bytes,
             Self::LogRetainedTicks => old.log_retained_ticks != new.log_retained_ticks,
+            Self::LogRetainedTicksWritten => {
+                old.log_retained_ticks_written != new.log_retained_ticks_written
+            }
             Self::LogRetainedBacklogFactor => {
                 old.log_retained_backlog_factor != new.log_retained_backlog_factor
             }
@@ -760,55 +775,64 @@ mod tests {
         let facts = unread_cache_facts();
         let base = EcsRules::from_settings(&EcsSettings::default(), facts);
         type Change = fn(&mut EcsSettings);
-        let changes: [(Change, RuleField); 16] = [
+        let changes: [(Change, &[RuleField]); 16] = [
             (
                 |s| s.chunk.target_bytes = 8 * KIB,
-                RuleField::ChunkTargetBytes,
+                &[RuleField::ChunkTargetBytes],
             ),
-            (|s| s.chunk.l1_fraction = 1.0, RuleField::ChunkL1Fraction),
-            (|s| s.chunk.min_rows = 128, RuleField::ChunkMinRows),
-            (|s| s.chunk.max_rows = 4096, RuleField::ChunkMaxRows),
+            (|s| s.chunk.l1_fraction = 1.0, &[RuleField::ChunkL1Fraction]),
+            (|s| s.chunk.min_rows = 128, &[RuleField::ChunkMinRows]),
+            (|s| s.chunk.max_rows = 4096, &[RuleField::ChunkMaxRows]),
             (
                 |s| s.chunk.spare_per_column = 4,
-                RuleField::ChunkSparePerColumn,
+                &[RuleField::ChunkSparePerColumn],
             ),
             (
                 |s| s.chunk.unread_l1d_bytes = 48 * KIB,
-                RuleField::ChunkUnreadL1dBytes,
+                &[RuleField::ChunkUnreadL1dBytes],
             ),
-            (|s| s.entity.max = 1 << 20, RuleField::EntityMax),
+            (|s| s.entity.max = 1 << 20, &[RuleField::EntityMax]),
             (
                 |s| s.entity.block_entries = 4096,
-                RuleField::EntityBlockEntries,
+                &[RuleField::EntityBlockEntries],
             ),
             (
                 |s| s.apply.batch_budget_fraction = 0.5,
-                RuleField::ApplyBatchBudgetFraction,
+                &[RuleField::ApplyBatchBudgetFraction],
             ),
             (
                 |s| s.apply.world_batch_rows_per_step = 64,
-                RuleField::WorldBatchRowsPerStep,
+                &[RuleField::WorldBatchRowsPerStep],
             ),
             (
                 |s| s.apply.world_batch_bytes_per_step = 1 << 20,
-                RuleField::WorldBatchBytesPerStep,
+                &[RuleField::WorldBatchBytesPerStep],
             ),
-            (|s| s.log.max_bytes = 1 << 30, RuleField::LogMaxBytes),
-            (|s| s.log.retained_ticks = 100, RuleField::LogRetainedTicks),
+            (|s| s.log.max_bytes = 1 << 30, &[RuleField::LogMaxBytes]),
+            (
+                |s| s.log.retained_ticks = Some(100),
+                &[
+                    RuleField::LogRetainedTicks,
+                    RuleField::LogRetainedTicksWritten,
+                ],
+            ),
             (
                 |s| s.log.retained_backlog_factor = 3,
-                RuleField::LogRetainedBacklogFactor,
+                &[
+                    RuleField::LogRetainedTicks,
+                    RuleField::LogRetainedBacklogFactor,
+                ],
             ),
             (
                 |s| s.archetype.warn_tail_fraction = 0.5,
-                RuleField::ArchetypeWarnTailFraction,
+                &[RuleField::ArchetypeWarnTailFraction],
             ),
             (
                 |s| s.events.retention_steps = 4,
-                RuleField::EventsRetentionSteps,
+                &[RuleField::EventsRetentionSteps],
             ),
         ];
-        for (change, field) in changes {
+        for (change, fields) in changes {
             let mut settings = EcsSettings::default();
             change(&mut settings);
             let rules = EcsRules::from_settings(&settings, facts);
@@ -827,10 +851,41 @@ mod tests {
                 })
                 .copied()
                 .collect::<Vec<_>>();
-            assert_eq!(touched, [field], "{field:?}");
+            assert_eq!(touched, fields, "{fields:?}");
         }
-        // Every field of the rules but the facts has its setting above.
-        assert_eq!(RuleField::ALL.len(), changes.len() + 1);
+        // Every field of the rules but the facts and the window as written has its setting
+        // above.
+        assert_eq!(RuleField::ALL.len(), changes.len() + 2);
+    }
+
+    /// `ecs.log.retained_ticks` empty takes the rule `auto` on the backlog of the facts; a value
+    /// written is taken as it is (amendment 25 point 20).
+    #[test]
+    fn the_window_of_the_log_is_the_rule_unless_written() {
+        let facts = unread_cache_facts();
+        let mut settings = EcsSettings::default();
+        assert_eq!(settings.log.retained_ticks, None);
+        let rule = EcsRules::from_settings(&settings, facts);
+        assert_eq!(rule.log_retained_ticks_written, None);
+        assert_eq!(
+            rule.log_retained_ticks,
+            facts.max_backlog_ticks * settings.log.retained_backlog_factor
+        );
+        settings.log.retained_ticks = Some(100);
+        let written = EcsRules::from_settings(&settings, facts);
+        assert_eq!(written.log_retained_ticks, 100);
+        assert_eq!(written.log_retained_ticks_written, Some(100));
+        // The factor of the rule moves the window only while it is empty.
+        settings.log.retained_backlog_factor = 5;
+        assert_eq!(
+            EcsRules::from_settings(&settings, facts).log_retained_ticks,
+            100
+        );
+        settings.log.retained_ticks = None;
+        assert_eq!(
+            EcsRules::from_settings(&settings, facts).log_retained_ticks,
+            80
+        );
     }
 
     /// Each change lands at the moment the design promises (amendment 25 point 2).

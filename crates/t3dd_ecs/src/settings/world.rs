@@ -19,9 +19,7 @@ use t3dd_settings::{
 };
 
 use crate::deferred::AuthorityCheck;
-use crate::registry::rules::{
-    ENTITY_MAX_MAX, chunk_target_bytes_rule, log_max_bytes_rule, log_retained_ticks_rule,
-};
+use crate::registry::rules::{ENTITY_MAX_MAX, chunk_target_bytes_rule, log_max_bytes_rule};
 
 // ----- the build setting of the walk for references ----------------------------------------
 
@@ -32,8 +30,9 @@ pub const REFERENCE_DEPTH_DEFAULT: u64 = 16;
 /// Setting bound (ecs.deferred.reference_depth): the shallowest walk, one level.
 pub const REFERENCE_DEPTH_LEAST: u64 = 1;
 
-/// Setting bound (ecs.deferred.reference_depth): the deepest walk.
-pub const REFERENCE_DEPTH_MOST: u64 = 256;
+/// Setting bound (ecs.deferred.reference_depth): the deepest walk. The walk keeps no type it
+/// has seen, so its cost is bounded by this depth (docs/design/ecs.md amendment 25 point 23).
+pub const REFERENCE_DEPTH_MOST: u64 = 32;
 
 /// The build setting `ecs.deferred.reference_depth`, read once, at compile time.
 const REFERENCE_DEPTH_SETTING: BuildSetting = build_setting!(
@@ -66,10 +65,6 @@ const MEMORY_FRACTION: &str = "ecs.log.memory_fraction";
 const DERIVED_FLOOR: &str = "ecs.log.derived_floor_bytes";
 /// The cap of the rule of the bound of the log.
 const DERIVED_CAP: &str = "ecs.log.derived_cap_bytes";
-/// The factor of the rule of the steps the log keeps.
-const BACKLOG_FACTOR: &str = "ecs.log.retained_backlog_factor";
-/// The backlog of a batch of steps.
-const BACKLOG: &str = "frame.sim.max_backlog_ticks";
 
 /// The value of the unsigned setting `name` the view reads, if it fits a `u32`.
 fn setting_u32(view: &FactView<'_>, name: &str) -> Option<u32> {
@@ -132,15 +127,16 @@ fn log_max_bytes_setting_rule(view: &FactView<'_>) -> SettingValue {
     ))
 }
 
-/// `ecs.log.retained_ticks` = `auto`: a factor times `frame.sim.max_backlog_ticks`.
-fn log_retained_ticks_setting_rule(view: &FactView<'_>) -> SettingValue {
-    let factor = setting_u32(view, BACKLOG_FACTOR)
-        .unwrap_or(EcsLogSettings::RETAINED_BACKLOG_FACTOR_DEFAULT);
-    SettingValue::Unsigned(u64::from(log_retained_ticks_rule(
-        setting_u32(view, BACKLOG).unwrap_or(0),
-        factor,
-    )))
-}
+// ----- the bounds of the log ------------------------------------------------------------------
+
+/// Setting bound (ecs.log.max_bytes): the least bytes the structure log keeps; the floor and
+/// the cap of its rule (`ecs.log.derived_floor_bytes`, `ecs.log.derived_cap_bytes`) take the
+/// same bounds, so that the rule never leaves those of what it rules.
+pub const LOG_BYTES_LEAST: u64 = 1_048_576;
+
+/// Setting bound (ecs.log.max_bytes): the most bytes the structure log keeps; the bound of
+/// the floor and of the cap of its rule too.
+pub const LOG_BYTES_MOST: u64 = 4_294_967_296;
 
 // ----- the sets ----------------------------------------------------------------------------
 
@@ -265,23 +261,22 @@ pub struct EcsApplySettings {
 pub struct EcsLogSettings {
     /// The most bytes the structure log keeps: a share of the memory allowed to the process,
     /// between a floor and a cap (16 MiB for 16 GiB allowed); the step under way is never cut.
-    #[reflect(range(1_048_576..=4_294_967_296), unit = "bytes")]
+    #[reflect(range(LOG_BYTES_LEAST..=LOG_BYTES_MOST), unit = "bytes")]
     #[setting(default = derived(log_max_bytes_setting_rule,
                                 reads = ["memory.allowed_bytes", "ecs.log.memory_fraction", "ecs.log.derived_floor_bytes", "ecs.log.derived_cap_bytes"]),
               origin = "fact: memory.allowed_bytes",
               sources = "project", writer = author)]
     pub max_bytes: u64,
 
-    /// The steps the structure log keeps: a factor times `frame.sim.max_backlog_ticks`, so
-    /// that a reader out of the step that passes once per batch never misses a step, even
-    /// one batch late. Bounded by `ecs.log.max_bytes`.
+    /// The steps the structure log keeps; empty, the rule `auto`, which the world applies on
+    /// the backlog of its track: `ecs.log.retained_backlog_factor` times
+    /// `frame.sim.max_backlog_ticks`, so that a reader out of the step that passes once per
+    /// batch never misses a step, even one batch late. Bounded by `ecs.log.max_bytes`.
     #[reflect(range(2..=65_536), unit = "count(steps)")]
-    #[setting(default = derived(log_retained_ticks_setting_rule,
-                                reads = ["frame.sim.max_backlog_ticks", "ecs.log.retained_backlog_factor"]),
-              machine = none,
-              origin = "reasoning: a count of steps drawn from a setting of the frame, not from the machine",
+    #[setting(default = None, machine = none,
+              origin = "reasoning: a count of steps drawn from the backlog of the track, not from the machine",
               sources = "project", writer = author)]
-    pub retained_ticks: u32,
+    pub retained_ticks: Option<u32>,
 
     /// The share of the memory allowed to the process the rule of `ecs.log.max_bytes` gives
     /// the log: what a history may take without weighing on the game.
@@ -292,14 +287,14 @@ pub struct EcsLogSettings {
     pub memory_fraction: f64,
 
     /// The least bound the rule of `ecs.log.max_bytes` gives.
-    #[reflect(range(65_536..=268_435_456), unit = "bytes")]
+    #[reflect(range(LOG_BYTES_LEAST..=LOG_BYTES_MOST), unit = "bytes")]
     #[setting(default = 1_048_576, machine = none,
               origin = "reasoning: a small machine still keeps a few steps of changes",
               sources = "project", writer = author)]
     pub derived_floor_bytes: u64,
 
     /// The greatest bound the rule of `ecs.log.max_bytes` gives; refused under the floor.
-    #[reflect(range(1_048_576..=4_294_967_296), unit = "bytes")]
+    #[reflect(range(LOG_BYTES_LEAST..=LOG_BYTES_MOST), unit = "bytes")]
     #[setting(default = 268_435_456, machine = none,
               origin = "reasoning: a large machine does not give the history more than a quarter of a GiB",
               sources = "project", writer = author)]
@@ -336,9 +331,8 @@ fn log_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError>
 #[reflect(name = "ecs.archetype_settings", version = 1, default)]
 #[settings(domain = "ecs.archetype", group = none)]
 pub struct EcsArchetypeSettings {
-    /// The share of the memory of the chunks past which the empty rows of the last chunks of
-    /// the archetypes are said in the journal: the fragmentation then costs as much as that
-    /// much more memory to walk.
+    /// The threshold of the fragmentation of the archetypes: the share of the memory of the
+    /// chunks that the empty rows of their last chunks may take.
     #[reflect(range(0.05..=1.0), unit = "ratio")]
     #[setting(default = 0.25, machine = none,
               origin = "reasoning: a ratio of memories, a quarter more to walk",
@@ -432,9 +426,10 @@ impl EcsSettings {
 mod tests {
     use t3dd_alloc::{TrimReport, TrimScope};
     use t3dd_base::{HostKind, HostProfile, KIB, MIB, ModuleName, NameKey};
+    use t3dd_collections::ContentHash;
     use t3dd_settings::{
-        Address, CpuLevel, FactSet, FactValue, Lookup, SettingsBuilder, SettingsError,
-        SettingsRegistry,
+        Address, CpuLevel, EntryValue, FactSet, FactValue, FileLayer, FileOrigin, FilePosition,
+        Lookup, ParsedSettingsFile, SettingsBuilder, SettingsError, SettingsRegistry,
     };
 
     use super::*;
@@ -463,11 +458,35 @@ mod tests {
 
     /// A registry of the sets of the world, on the facts `facts`.
     fn registry(facts: FactSet) -> Result<SettingsRegistry, SettingsError> {
+        registry_with(facts, &[])
+    }
+
+    /// A registry of the sets of the world, on the facts `facts`, the project file giving
+    /// `values`.
+    fn registry_with(
+        facts: FactSet,
+        values: &[(&str, SettingValue)],
+    ) -> Result<SettingsRegistry, SettingsError> {
         let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
         for set in EcsSettings::SETS {
             builder.add_set(ModuleName("ecs"), set)?;
         }
         builder.add_facts(facts);
+        let path = "settings/project.toml";
+        let mut parsed = ParsedSettingsFile::new(FileOrigin {
+            layer: FileLayer::Project,
+            path: Box::from(path),
+            content: ContentHash::of(path.as_bytes()),
+        });
+        for (line, (name, value)) in (1..).zip(values) {
+            parsed.push_value(
+                builder.decl_index(),
+                name,
+                EntryValue::Value(value.clone()),
+                FilePosition { line, column: 1 },
+            );
+        }
+        builder.add_source_file(parsed);
         builder.freeze().map(|(registry, _)| registry)
     }
 
@@ -529,10 +548,6 @@ mod tests {
             ),
             ("ecs.log.max_bytes", defaults.log.max_bytes),
             (
-                "ecs.log.retained_ticks",
-                u64::from(defaults.log.retained_ticks),
-            ),
-            (
                 "ecs.log.derived_floor_bytes",
                 defaults.log.derived_floor_bytes,
             ),
@@ -574,11 +589,15 @@ mod tests {
             );
         }
         assert!(value(&registry, "ecs.authority.check").is_some());
+        assert!(matches!(
+            value(&registry, "ecs.log.retained_ticks"),
+            Some(SettingValue::Empty)
+        ));
         // On a machine that tells nothing: the least page, the cache unread, the floor of the
         // log, the fewest steps kept.
         assert_eq!(defaults.chunk.target_bytes, 16 * 1024);
         assert_eq!(defaults.log.max_bytes, MIB);
-        assert_eq!(defaults.log.retained_ticks, 2);
+        assert_eq!(defaults.log.retained_ticks, None);
         assert_eq!(defaults.authority.check, AuthorityCheck::Off);
         // The key the build names in its refusal is the name the derivation gives.
         assert_eq!(
@@ -627,6 +646,40 @@ mod tests {
         Ok(())
     }
 
+    /// The machine of `the_rules_of_the_machine_follow_the_facts`, of a cache of 128 KiB.
+    fn machine_facts() -> Result<FactSet, Box<dyn std::error::Error>> {
+        Ok(FactSet::new()
+            .with(
+                "cpu.levels",
+                FactValue::Levels(Box::new([level("performance", 8, 128 * KIB)?])),
+            )
+            .with("memory.page_bytes", FactValue::Unsigned(16 * KIB)))
+    }
+
+    /// A set resolved where an author wrote `ecs.chunk.target_bytes` gives that value to the
+    /// world, as it gives the rule's otherwise: `from_settings` takes what the registry
+    /// resolved (amendment 25 point 20).
+    #[test]
+    fn a_target_size_an_author_wrote_reaches_the_world() -> Outcome {
+        let resolved =
+            |registry: &SettingsRegistry| -> Result<EcsRules, Box<dyn std::error::Error>> {
+                let mut settings = EcsSettings::default();
+                let target = value(registry, "ecs.chunk.target_bytes").ok_or("the target size")?;
+                settings
+                    .chunk
+                    .write(EcsChunkSettings::TARGET_BYTES.field, &target)?;
+                Ok(EcsRules::from_settings(&settings, facts()))
+            };
+        let by_rule = resolved(&registry(machine_facts()?)?)?;
+        assert_eq!(by_rule.chunk_target(), 64 * 1024);
+        let written = registry_with(
+            machine_facts()?,
+            &[("ecs.chunk.target_bytes", SettingValue::Unsigned(8 * KIB))],
+        )?;
+        assert_eq!(resolved(&written)?.chunk_target(), 8 * 1024);
+        Ok(())
+    }
+
     #[test]
     fn the_cap_of_the_log_stays_above_its_floor() {
         let mut log = EcsLogSettings::default();
@@ -637,6 +690,31 @@ mod tests {
             log_settings_valid(&log).map_err(|error| error.settings),
             Err(&[DERIVED_CAP, DERIVED_FLOOR][..])
         );
+    }
+
+    /// The rule of `ecs.log.max_bytes` never leaves the bounds of what it rules, for any floor,
+    /// cap and share the declarations admit that the check of the set lets through.
+    #[test]
+    fn the_rule_of_the_log_stays_within_the_bounds_of_the_log() {
+        let bounds = EcsLogSettings::MAX_BYTES_RANGE;
+        let ends = |range: &core::ops::RangeInclusive<u64>| [*range.start(), *range.end()];
+        let fractions = EcsLogSettings::MEMORY_FRACTION_RANGE;
+        for floor in ends(&EcsLogSettings::DERIVED_FLOOR_BYTES_RANGE) {
+            for cap in ends(&EcsLogSettings::DERIVED_CAP_BYTES_RANGE) {
+                if cap < floor {
+                    continue;
+                }
+                for fraction in [*fractions.start(), *fractions.end()] {
+                    for allowed in [0, MIB, 1 << 40, u64::MAX] {
+                        let bytes = log_max_bytes_rule(allowed, fraction, floor, cap);
+                        assert!(
+                            bounds.contains(&bytes),
+                            "{bytes} for {allowed} at {fraction}, between {floor} and {cap}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

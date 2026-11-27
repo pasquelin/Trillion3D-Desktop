@@ -158,7 +158,7 @@ impl<T: Reflected> ValueQueue for Values<T> {
 /// Whether a value of `desc` may hold a reference to an entity (a field of the kind
 /// `entity_ref`, at any depth): only such values are walked to replace pending entities.
 pub(crate) fn holds_references(desc: &'static TypeDesc) -> bool {
-    holds_at(desc, 0)
+    ReferenceWalk::down_to(REFERENCE_DEPTH).holds_at(desc, 0)
 }
 
 /// Whether `path`, in a value of the type `desc`, leads to a reference to an entity: checked on
@@ -216,25 +216,40 @@ fn writable(field: &FieldDesc) -> bool {
     !field.flags.contains(FieldFlags::READ_ONLY)
 }
 
-/// `holds_references` at `depth`.
-fn holds_at(desc: &'static TypeDesc, depth: u32) -> bool {
-    if matches!(desc.value_kind, ValueKind::EntityHandle) {
-        return true;
+/// The walk of `holds_references`: the shape of a type, down to `deepest` levels, and the
+/// count of the descriptions it met, its cost.
+struct ReferenceWalk {
+    deepest: u32,
+    met: u64,
+}
+
+impl ReferenceWalk {
+    /// A walk down to `deepest` levels.
+    fn down_to(deepest: u32) -> Self {
+        Self { deepest, met: 0 }
     }
-    if depth >= REFERENCE_DEPTH {
-        return true;
-    }
-    let in_fields = desc
-        .fields
-        .iter()
-        .any(|field| holds_at((field.kind)(), depth + 1));
-    let in_variants = desc.variants.iter().any(|variant| {
-        variant
+
+    /// Whether a value of `desc`, met at `depth`, may hold a reference to an entity.
+    fn holds_at(&mut self, desc: &'static TypeDesc, depth: u32) -> bool {
+        self.met = self.met.saturating_add(1);
+        if matches!(desc.value_kind, ValueKind::EntityHandle) {
+            return true;
+        }
+        if depth >= self.deepest {
+            return true;
+        }
+        let in_fields = desc
             .fields
             .iter()
-            .any(|field| holds_at((field.kind)(), depth + 1))
-    });
-    in_fields || in_variants
+            .any(|field| self.holds_at((field.kind)(), depth + 1));
+        let in_variants = desc.variants.iter().any(|variant| {
+            variant
+                .fields
+                .iter()
+                .any(|field| self.holds_at((field.kind)(), depth + 1))
+        });
+        in_fields || in_variants
+    }
 }
 
 /// Replaces each reference to an entity of `value`, at any depth, by `map` of it: the pending
@@ -331,8 +346,31 @@ mod tests {
     fn the_walk_for_references_stops_at_the_depth_of_the_build() {
         let plain = <u32 as Reflected>::TYPE_DESC;
         assert!(!holds_references(plain));
-        assert!(holds_at(plain, REFERENCE_DEPTH));
-        assert!(!holds_at(plain, REFERENCE_DEPTH - 1));
+        let walk = || ReferenceWalk::down_to(REFERENCE_DEPTH);
+        assert!(walk().holds_at(plain, REFERENCE_DEPTH));
+        assert!(!walk().holds_at(plain, REFERENCE_DEPTH - 1));
         assert!(holds_references(<Refs as Reflected>::TYPE_DESC));
+    }
+
+    /// A type that contains itself twice, without any reference.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.tree")]
+    struct Tree {
+        left: Vec<Tree>,
+        right: Vec<Tree>,
+    }
+
+    /// The worst case the design names (amendment 25 point 23), walked at the deepest depth
+    /// the build setting admits, whatever the build: the walk ends. The first branch reaches
+    /// the depth and answers « may hold one », which ends the walk of every level above it:
+    /// one description met per level, from the root to the depth.
+    #[test]
+    fn a_type_that_contains_itself_twice_is_walked_once_per_level()
+    -> Result<(), std::num::TryFromIntError> {
+        let deepest = u32::try_from(crate::settings::REFERENCE_DEPTH_MOST)?;
+        let mut walk = ReferenceWalk::down_to(deepest);
+        assert!(walk.holds_at(<Tree as Reflected>::TYPE_DESC, 0));
+        assert_eq!(walk.met, u64::from(deepest) + 1);
+        Ok(())
     }
 }
