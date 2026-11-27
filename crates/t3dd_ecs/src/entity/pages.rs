@@ -12,7 +12,8 @@ const ENTRY_BYTES: u32 = {
     bytes as u32
 };
 
-/// The value of an empty entry.
+/// Fixed (structure): the value of an empty entry, zero, the value a page made on demand
+/// holds in every entry.
 const EMPTY: u32 = 0;
 
 /// A table of `u32` by entity index, zero meaning empty, in pages made on demand.
