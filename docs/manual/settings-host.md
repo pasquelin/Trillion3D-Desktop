@@ -35,7 +35,7 @@ instance, in a client that takes a command and its arguments:
 |----------|--------|
 | `--project <folder>` | the folder of the project, whose `settings/` holds its files; by default, the working folder |
 | `--set <name>=<value>` | a value of the session, the strongest source; repeated for several settings |
-| `--settings-file <path>` | a file of settings read into the session, TOML or JSON by its extension |
+| `--settings-file <path>` | a file of settings read into the session, TOML or JSON by its extension; a path of the working folder (relative, or absolute inside it), or a logical path such as `project:settings/trial.toml` |
 | `--fact <name>=<value>` | a fact of the machine given instead of the one read (a folder, a count of cores, the low power mode…) |
 | `--grant <scopes>` | the classes of effect granted to the agent's connection without confirmation (`control`, `persist`…, separated by commas), and `admin`; never `approve` |
 
@@ -51,8 +51,17 @@ In this order, the strongest last:
 2. `settings/project.toml` of the project, then `settings/platforms/<name>.toml` and
    `settings/profiles/<name>.toml`, in the order of their names;
 3. the player's file: for a host that is not a shipped game, one file per project under
-   `t3dd/projects/<project folder name>/settings.json` of the user's configuration folder;
-4. the files of `--settings-file`, then the values of `--set`.
+   `t3dd/projects/<project folder name>/settings.json` of the user's configuration folder.
+   The project is known by the name of its folder for now: two projects whose folders bear the
+   same name share this file;
+4. the files of `--settings-file`, then the values of `--set`;
+5. after the registry is frozen, the file of given facts `setting.facts_override` names, when
+   it names one (the same kind of path as `--settings-file`): one fact per line,
+   `name=value`, `#` for a comment.
+
+Every file is read through the storage of the host, by a logical path: `project:` for the
+folder of the project, `user:` for the user's configuration folder, `local:` for the working
+folder of the program. A path outside these folders is refused.
 
 A file that cannot be read, or a value out of its bounds, is said on the standard error and
 left out; with `--set setting.strict_files=true`, the start stops instead, says the file, the
@@ -75,7 +84,7 @@ its name. List the settings, one page:
 
 ```text
 > {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"setting.list","arguments":{"prefix":"name."}}}
-< {"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"format":"t3dd.result.v1","status":"done","result":{"rows":[{"name":"name.intern_shards",…},{"name":"name.max_bytes","kind":"u64",…}],…}}}}
+< {"jsonrpc":"2.0","id":2,"result":{"structuredContent":{"format":"t3dd.result.v1","status":"done","result":{"rows":[{"name":"name.intern_shards","kind":"u32",…},{"name":"name.max_bytes","kind":"u32",…}],…}}}}
 ```
 
 Read one:
@@ -105,11 +114,13 @@ a person, never from the engine itself.
 
 | Settings | In this host |
 |----------|--------------|
-| `memory.*`, `journal.*`, `name.*`, `id.*`, the settings of the commands, `setting.*` | at the next service lot, a few microseconds after the write |
-| `task.*` that take effect at once | at the next lot, by the scheduler |
+| `memory.*`, `journal.*`, `name.*`, `id.*`, the settings of the commands, `setting.*` | at the lot of the loop that applies the write (see « Known limits » for when it comes) |
+| `engine.service_only.lot_budget_us`, `command.boundary_budget_permille`, `command.busy_retry_permille`, `command.play.*` | at the same lot: the budget of a lot, of the boundary and the bounds of the main track of this host |
+| `memory.pressure.*` | at the same lot; turning the reading on (`memory.pressure.poll_interval_ms` from 0) reads the pressure at once |
+| `task.*` that take effect at once | at the same lot, by the scheduler |
 | a setting that takes effect at the next launch (`reload(host)`) | kept, listed by `setting.pending.list`, and in force at the next start |
 | build settings (`math.deterministic`, `memory.allocator`, `reflect.descriptions`, `reflect.pattern.*`, `profiling.*`, `command.envelope.max_warnings`) | read only; a write answers `setting.build_time` |
-| `frame.*`, `ecs.*`, `command.play.*`, `engine.role` | checked, kept and read back with their source; they act once the host has a simulation |
+| `frame.*`, `ecs.*`, `engine.role`, and `command.play.*` for a track of simulation | checked, kept and read back with their source; they act once the host has a simulation |
 
 ## The state of the host
 
@@ -120,17 +131,28 @@ calls waiting for a place).
 
 ## What it costs
 
-- **At rest**, the program sleeps: its service loop runs only when a call comes, when a write
-  of a file ends, or at its next due (a delayed save of the player's file, the reading of the
-  memory pressure, whose interval grows while nothing happens).
-- **A lot where nothing changes** allocates nothing and recomputes nothing.
+- **At rest**, the program sleeps: its service loop runs when the registry wakes it, when the
+  journal receives a record, or at its next due (a delayed save of the player's file, the
+  reading of the memory pressure, whose interval grows while nothing happens).
+- **A lot where nothing changes** allocates nothing and recomputes nothing. On macOS, the
+  reading of the memory pressure of the system, at its due, allocates in the allocator.
 - **A lot that changes a setting** puts in force only the parts of the engine the changed sets
-  feed.
+  feed; the scheduler takes its configuration again only for a set it reads.
+- **No file is written during a lot**: the journal is drained, and the topology read again
+  (`task.topology.reread`), by tasks of the service, off the lots.
 
 ## Known limits
 
 - A `job.wait`, or any call that asks to wait, answers `pending` at once for now; follow the job
   with `job.status`.
 - A call that goes through the queue of the commands (most `setting.*` commands) is answered at
-  the next lot of the loop. Until the registry wakes the loop when such a call arrives, that lot
-  comes at the loop's next due: up to `memory.pressure.idle_poll_max_ms` at rest.
+  the next lot of the loop. The registry does not wake the loop yet when such a call arrives:
+  that lot comes at the loop's next due, the next reading of the memory pressure
+  (`memory.pressure.poll_interval_ms`, longer at rest up to `memory.pressure.idle_poll_max_ms`).
+  With the reading of the pressure off (`memory.pressure.poll_interval_ms = 0`), such a call is
+  answered only when something else wakes the loop.
+- The drain of the journal runs on a worker of the service of the scheduler: where that worker
+  is of a low class, a record can reach the file of the journal seconds after it is written,
+  and the stop of the program waits for a drain on its way.
+- The class of the device is not read yet: every host takes `desktop`, and says so in the
+  journal at its start.
