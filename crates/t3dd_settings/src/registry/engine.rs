@@ -651,10 +651,10 @@ impl SettingsRegistry {
             })
             .collect();
         judged.sort_unstable();
-        // The values tried of a set, each with the rank of its entry, pushed together: a value
-        // and its entry always pair.
+        // The values tried of a set, each with its entry, pushed together: a value and its entry
+        // always pair.
         let mut tried: Vec<(SettingKey, Resolved)> = Vec::new();
-        let mut aside: Vec<(usize, Option<Resolved>)> = Vec::new();
+        let mut aside: Vec<SetAside<'_>> = Vec::new();
         let mut released = core::mem::take(&mut self.leaving);
         let mut judgment = Ok(());
         for run in judged.chunk_by(|(set, _), (other, _)| set == other) {
@@ -673,14 +673,13 @@ impl SettingsRegistry {
                         &mut released,
                     );
                     tried.push((*key, after));
-                    aside.push((at, None));
+                    aside.push((entry, None));
                 }
             }
-            let entry_of = |at: usize| entries.get(at).map(|(_, entry)| entry);
             let judged_run = judge_everywhere(
                 &mut InPlace(self),
                 (set, Ctx::Common, posed),
-                (&entry_of, &mut tried, &mut aside),
+                (&mut tried, &mut aside),
                 &mut released,
             );
             if let (Err(refusal), Some(&(first, _))) = (judged_run, tried.first()) {
@@ -4739,15 +4738,8 @@ fn dry_run_steps(
     }
     // One value, kept on the stack: nothing allocated for a dry run.
     let mut tried = [(key, after)];
-    // Its one entry, whatever the rank it is given.
-    let mut aside = [(usize::MIN, None)];
-    let entry_of = |_: usize| Some(entry);
-    let judged = judge_everywhere(
-        support,
-        (set, ctx, at),
-        (&entry_of, &mut tried, &mut aside),
-        released,
-    );
+    let mut aside = [(entry, None)];
+    let judged = judge_everywhere(support, (set, ctx, at), (&mut tried, &mut aside), released);
     let [(_, after)] = tried;
     match judged {
         Ok(()) => Ok(after),
@@ -4760,12 +4752,8 @@ fn dry_run_steps(
     }
 }
 
-/// The entry of a value tried, by the rank of its entry.
-type EntryOf<'e> = dyn Fn(usize) -> Option<&'e EntryValue> + 'e;
-
-/// The rank of the entry of a value tried, and its common resolution while a context judges
-/// with its own.
-type SetAside = (usize, Option<Resolved>);
+/// The entry of a value tried, and its common resolution while a context judges with its own.
+type SetAside<'e> = (&'e EntryValue, Option<Resolved>);
 
 /// The judgment of `set` on what `tried` gives at `posed`, written once for a dry run (one
 /// setting) and for a command that writes a file of the author (several): in `ctx`, and, for a
@@ -4774,12 +4762,12 @@ type SetAside = (usize, Option<Resolved>);
 /// each value once, in `ctx`; a context resolves again only a setting with a value per
 /// context, put in `tried` for its judgment while its common resolution waits in `aside`, then
 /// given back; a setting without one reads its common resolution there. `aside` pairs each
-/// value of `tried`, by rank, with the rank of its entry, which `entry_of` gives. Stops at the
-/// first refusal; nothing allocated, whatever is resolved again leaves with `released`.
-fn judge_everywhere<'e>(
+/// value of `tried`, by rank, with its entry. Stops at the first refusal; nothing allocated,
+/// whatever is resolved again leaves with `released`.
+fn judge_everywhere(
     support: &mut dyn DrySupport,
     (set, ctx, posed): (usize, Ctx, Position),
-    (entry_of, tried, aside): (&EntryOf<'e>, &mut [(SettingKey, Resolved)], &mut [SetAside]),
+    (tried, aside): (&mut [(SettingKey, Resolved)], &mut [SetAside<'_>]),
     released: &mut Vec<SettingValue>,
 ) -> Result<(), Refusal> {
     let mut judged = support.judge((set, ctx), (posed, tried), released);
@@ -4790,15 +4778,15 @@ fn judge_everywhere<'e>(
         if judged.is_err() {
             break;
         }
-        for ((key, after), (at, slot)) in tried.iter_mut().zip(aside.iter_mut()) {
+        for ((key, after), (entry, slot)) in tried.iter_mut().zip(aside.iter_mut()) {
             let at_ctx = support.registry().ctx_for(*key, context);
-            let Some(entry) = entry_of(*at).filter(|_| at_ctx != Ctx::Common) else {
+            if at_ctx == Ctx::Common {
                 continue;
-            };
+            }
             let in_context = support.registry().resolve_tried(
                 *key,
                 at_ctx,
-                (with_auto(posed, entry), candidate_of(entry)),
+                (with_auto(posed, *entry), candidate_of(*entry)),
                 released,
             );
             *slot = Some(core::mem::replace(after, in_context));
