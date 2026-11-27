@@ -1024,6 +1024,8 @@ impl Edit<'_> {
     /// this run does not lay: a run already placed that moves under it, or a child too deep,
     /// which its group refuses (docs/design/ecs.md amendment 31 point 13 (a)).
     fn place_fresh(&mut self, node: u32, depth: u16) {
+        // Read once: nothing in the walk changes it.
+        let deepest = self.table.deepest();
         let mut below = mem::take(&mut self.work.fresh_below);
         below.clear();
         below.push((node, depth));
@@ -1043,9 +1045,7 @@ impl Edit<'_> {
             let (start, end) = self.group_range(at);
             // The new children last first, so that they come out first: in the order of their
             // group. Those too deep wait for the group of `at`, which refuses them.
-            let child_depth = depth
-                .checked_add(1)
-                .filter(|&depth| depth <= self.table.deepest());
+            let child_depth = depth.checked_add(1).filter(|&depth| depth <= deepest);
             let mut waits = child_depth.is_none() && start < end;
             if let Some(child_depth) = child_depth {
                 for rank in (start..end).rev() {
