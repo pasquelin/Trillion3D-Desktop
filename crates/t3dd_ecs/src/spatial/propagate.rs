@@ -411,7 +411,7 @@ pub(crate) struct Ran {
     pub(crate) alone: u64,
     /// The rows of `GlobalPlacement` written.
     pub(crate) written: u64,
-    /// The parents found in the table of the entities by the form by depths.
+    /// The parents read and widened for children computed, in both forms.
     pub(crate) parents_located: u64,
 }
 
@@ -1134,6 +1134,11 @@ fn walk_dirty_subtrees<'s>(
     let (run, step, stores, trees) = task;
     let table = run.table;
     let mut skip_until = 0_usize;
+    // The parent whose frame is on the stack, and its depth: the next dirty root under it reads
+    // it no more (docs/design/ecs.md amendment 31 point 4). The children of a parent all lie in
+    // its run, before any slot at its depth or above: once the walk is past them the parent
+    // never comes back, so its number alone says the frame is still its own.
+    let mut known: Option<(u32, u16)> = None;
     for bit in step.dirty.iter() {
         if bit < skip_until {
             continue;
@@ -1143,12 +1148,16 @@ fn walk_dirty_subtrees<'s>(
             continue;
         };
         let top = root.depth;
-        if let Some(above) = usize::from(top).checked_sub(1) {
+        if let Some(above) = top.checked_sub(1) {
             let parent = table.parent_slot(root.node).ok_or(EcsError::NoSuchRow)?;
-            let place = place_of(trees, parent)?;
-            let frame = read_global(stores, place, held.get(above))?.as_parent();
-            if let Some(slot) = frames.get_mut(above) {
-                *slot = Some(frame);
+            if known != Some((parent.node, above)) {
+                let place = place_of(trees, parent)?;
+                let frame = read_global(stores, place, held.get(usize::from(above)))?.as_parent();
+                if let Some(slot) = frames.get_mut(usize::from(above)) {
+                    *slot = Some(frame);
+                }
+                ran.parents_located = ran.parents_located.saturating_add(1);
+                known = Some((parent.node, above));
             }
         }
         let mut last = compute_slot(task, root, frames, held, ran)?;

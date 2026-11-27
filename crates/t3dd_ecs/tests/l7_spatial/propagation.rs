@@ -757,3 +757,23 @@ fn a_placement_removed_from_a_node_is_seen() -> Outcome {
     }
     Ok(())
 }
+
+/// In series, a hundred leaves of a root that does not move, all moved: each leaf is the root
+/// of a dirty subtree of its own, and the root, their parent, is read and widened once
+/// (docs/design/ecs.md amendment 31 point 4).
+#[test]
+fn moving_siblings_read_their_parent_once_in_series() -> Outcome {
+    let mut world = world()?;
+    world.set_propagation_costs(DIRTY_TREES)?;
+    let tree = fan(&mut world, 100)?;
+    world.run(&PROPAGATE)?;
+    let before = world.hierarchy_status()?;
+    move_leaves(&mut world, &tree, 100, 6.0)?;
+    world.run(&PROPAGATE)?;
+    let after = world.hierarchy_status()?;
+    assert_eq!(after.dirty_tree_runs - before.dirty_tree_runs, 1);
+    assert_eq!(after.nodes_computed - before.nodes_computed, 100);
+    assert_eq!(after.parents_located - before.parents_located, 1);
+    all_exact(&mut world, &tree)?;
+    Ok(())
+}

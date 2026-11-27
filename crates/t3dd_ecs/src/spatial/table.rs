@@ -181,8 +181,10 @@ pub struct HierarchyStatus {
     /// The passes by depths planned: those the form is written for, which one block plays one
     /// after the other in a system of one pass.
     pub depth_passes: u64,
-    /// The parents the form by depths found in the table of the entities: one per run of
-    /// siblings, never one per sibling.
+    /// The parents read and widened for children computed: by depths, found in the table of
+    /// the entities, one per run of siblings; in series, the parent of the root of a dirty
+    /// subtree, read by the table, one per parent of dirty roots that follow one another
+    /// (docs/design/ecs.md amendment 31 point 4). Never one per sibling.
     pub parents_located: u64,
     /// The slots the keeper moved in the pages: a slot written at another place.
     pub slots_moved: u64,
@@ -215,7 +217,7 @@ pub(crate) struct PropagationCounters {
     pub(crate) rows_marked: AtomicU64,
     /// The passes by depths planned.
     pub(crate) depth_passes: AtomicU64,
-    /// The parents the form by depths found in the table of the entities.
+    /// The parents read and widened for children computed, in both forms.
     pub(crate) parents_located: AtomicU64,
 }
 
