@@ -335,13 +335,13 @@ fn commands_from_systems_run_on_the_world() -> Outcome {
     }
     impl crate::decl::SystemSendable for Move {}
     let registry = registry()?;
-    let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
-    let mut world = TestWorld::new(&limits, 16);
+    let limits = PlayLimits::with_rules(STEPS_NONZERO);
+    let mut world = TestWorld::new(&limits, LEAST_INBOUND_PLACES);
     let mut sink = Sink {
         registry: &registry,
         history: HistoryStore::new(HistoryBounds {
-            max_steps: 1,
-            max_bytes: 1,
+            max_steps: crate::settings::bounds::HISTORY_MAX_STEPS_LEAST,
+            max_bytes: crate::settings::bounds::HISTORY_MAX_BYTES_LEAST,
         }),
         ids: t3dd_base::IdSource::new(t3dd_base::SessionSeed(1), 0)?,
         recorded: Vec::new(),
@@ -388,8 +388,8 @@ fn play_log_replays_the_actions_of_a_step() -> Outcome {
             &ValueArgs { value: 1 }
         )
     );
-    let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
-    let mut world = TestWorld::new(&limits, 16);
+    let limits = PlayLimits::with_rules(STEPS_NONZERO);
+    let mut world = TestWorld::new(&limits, LEAST_INBOUND_PLACES);
     let report =
         crate::play_log::replay_logged_inputs(&registry, &mut log, TickIndex(3), &mut world);
     assert_eq!((report.replayed, world.value), (1, 2));
@@ -424,9 +424,27 @@ fn play_log_replays_the_actions_of_a_step() -> Outcome {
 
 #[cfg(feature = "paired-tracks")]
 #[test]
-fn pair_queue_refuses_non_input_and_full_applies_nowhere() -> Outcome {
+fn pair_queue_of_no_game_action_is_not_made() -> Outcome {
+    // A registry of the foundation only: no game action, so no lane, and no queue (no ring,
+    // nothing reserved), told at its construction.
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    let core = builder.freeze()?;
+    let places = crate::play::PLAY_PAIR_QUEUE_CAPACITY_LEAST;
+    assert!(crate::pair_queue::PairQueue::new(&core, places).is_none());
+    // With a game action, it is made.
+    assert!(crate::pair_queue::PairQueue::new(&registry()?, places).is_some());
+    Ok(())
+}
+
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn pair_queue_input_full_and_slot() -> Outcome {
     let registry = registry()?;
-    let (mut queue, mut consumer) = crate::pair_queue::PairQueue::new(&registry, 1);
+    // The least places a lane holds: each reserved, then the next refused.
+    let places = crate::play::PLAY_PAIR_QUEUE_CAPACITY_LEAST;
+    let (mut queue, mut consumer) =
+        crate::pair_queue::PairQueue::new(&registry, places).ok_or("a queue")?;
     let tool = registry.find("demo.set").ok_or("a tool")?;
     assert_eq!(
         queue.reserve(tool).err().map(|error| error.code()),
@@ -441,13 +459,16 @@ fn pair_queue_refuses_non_input_and_full_applies_nowhere() -> Outcome {
         origin: crate::ids::CallOrigin::Local,
         sub_step: 0,
     };
-    let slot = queue.reserve(input)?;
+    let mut held = Vec::new();
+    for _ in 0..places {
+        held.push(queue.reserve(input)?);
+    }
     assert_eq!(
         queue.reserve(input).err().map(|error| error.code()),
         Some(crate::codes::PAIR_QUEUE_FULL)
     );
     // A place given back after a failure is free again.
-    queue.cancel(slot);
+    queue.cancel(held.pop().ok_or("a place")?);
     assert_eq!(queue.free(input), 1);
     let slot = queue.reserve(input)?;
     queue.commit_erased(slot, &stamp, &MoveArgs { dx: 3 });
@@ -459,6 +480,9 @@ fn pair_queue_refuses_non_input_and_full_applies_nowhere() -> Outcome {
     );
     assert!(consumer.take_next().is_none());
     assert!(queue.reserve(input).is_ok(), "the place came back");
+    for slot in held {
+        queue.cancel(slot);
+    }
     Ok(())
 }
 
@@ -503,8 +527,8 @@ fn play_log_replays_by_declaration_after_a_reload() -> Outcome {
         builder.add_set(&EARLY_SET).map(|_| ())
     })?;
     assert_ne!(after.find("demo.move"), Some(id));
-    let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
-    let mut world = TestWorld::new(&limits, 16);
+    let limits = PlayLimits::with_rules(STEPS_NONZERO);
+    let mut world = TestWorld::new(&limits, LEAST_INBOUND_PLACES);
     let report = crate::play_log::replay_logged_inputs(&after, &mut log, TickIndex(2), &mut world);
     assert_eq!((report.replayed, world.value), (1, 3));
     Ok(())

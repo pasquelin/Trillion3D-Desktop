@@ -210,8 +210,12 @@ impl StorageBackend for Shared {
     ) -> Result<Option<StorageLock>, StorageError> {
         self.0.write_locked(path, bytes, sync)
     }
-    fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError> {
-        self.0.create_locked(path)
+    fn create_locked(
+        &self,
+        path: &StoragePath,
+        attempts: u32,
+    ) -> Result<StorageLock, StorageError> {
+        self.0.create_locked(path, attempts)
     }
     fn pending_names(&self) -> Option<&t3dd_command::persist::PendingNames> {
         self.0.pending_names()
@@ -360,7 +364,7 @@ pub struct Host {
     tick: u64,
     waiting: VecDeque<Box<Envelope>>,
     ids: IdSource,
-    record: SequencedRing<CallRecordEntry>,
+    record: Option<SequencedRing<CallRecordEntry>>,
     /// The envelopes answered so far, not yet read by the test.
     pub answers: Vec<Envelope>,
     pub now: Nanos,
@@ -471,15 +475,15 @@ impl Host {
         let commands = commands.freeze()?;
         let jobs = Arc::new(Jobs::default());
         commands.set_runner(Box::new(SharedJobs(Arc::clone(&jobs))));
-        let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
-        let main = commands
-            .open_track(MAIN_TRACK, &limits)
-            .ok_or("the main track opens")?;
-        let mut players = PlayerTable::new(&limits);
+        let limits = PlayLimits::with_rules(
+            core::num::NonZeroU32::new(STEPS_PER_SECOND).ok_or("a rate of steps")?,
+        );
+        let main = commands.open_track(MAIN_TRACK, &limits)?;
+        let mut players = PlayerTable::new(&limits)?;
         players.add(true);
         let world = MainWorld {
             resources: vec![
-                Box::new(BoundaryReads::new(settings.inbound_capacity)),
+                Box::new(BoundaryReads::new(main.inbound_places())),
                 Box::new(players),
                 Box::new(OpenDocuments::default()),
             ],
@@ -552,7 +556,7 @@ impl Host {
                 commands: &mut self.main,
             },
         );
-        self.tick += 1;
+        // Node S2 runs for the step the boundary played, never the next one.
         t3dd_command::apply_global_writes(
             &self.commands,
             GlobalInput {
@@ -561,10 +565,11 @@ impl Host {
                 tick: TickIndex(self.tick),
                 waiting: &mut self.waiting,
                 ids: &mut self.ids,
-                record: &mut self.record,
+                record: self.record.as_mut(),
                 deadline: Nanos(u64::MAX),
             },
         );
+        self.tick += 1;
         let service = self.lent.service();
         if let Some(version) = service.close_pass(&self.commands) {
             service.give_back_version(version);

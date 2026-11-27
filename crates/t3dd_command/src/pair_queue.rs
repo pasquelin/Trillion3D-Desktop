@@ -55,9 +55,19 @@ pub struct PairConsumer {
 
 impl PairQueue {
     /// The queue of a pair, `capacity` places per lane (`command.play.pair_queue_capacity`),
-    /// every place reserved now.
-    pub fn new(registry: &Registry, capacity: u32) -> (PairQueue, PairConsumer) {
+    /// every place reserved now. `capacity` comes checked, in the range of its setting (the
+    /// registry of settings judges; checked in a debug build). `None` for a registry of no
+    /// game action: no lane, so no queue, nothing made for what it never holds; told once,
+    /// here, never at an action. A `capacity` of 0, out of that contract, gives `None` too:
+    /// no place, no queue.
+    pub fn new(registry: &Registry, capacity: u32) -> Option<(PairQueue, PairConsumer)> {
         core::hint::black_box(MARKER);
+        debug_assert!(
+            (crate::play::PLAY_PAIR_QUEUE_CAPACITY_LEAST
+                ..=crate::play::PLAY_PAIR_QUEUE_CAPACITY_MOST)
+                .contains(&capacity),
+            "`command.play.pair_queue_capacity` out of its range: {capacity}"
+        );
         let per_lane = usize::try_from(capacity).unwrap_or(0);
         let lanes: Vec<PairLane> = registry
             .commands
@@ -72,10 +82,10 @@ impl PairQueue {
                 })
             })
             .collect();
-        let total = NonZeroUsize::new(per_lane * lanes.len().max(1)).unwrap_or(NonZeroUsize::MIN);
+        let total = NonZeroUsize::new(per_lane.saturating_mul(lanes.len()))?;
         let (ring, entries) = SpscRing::new(total);
         let (returns_ring, returns) = SpscRing::new(total);
-        (
+        Some((
             PairQueue {
                 lanes,
                 ring,
@@ -86,7 +96,7 @@ impl PairQueue {
                 returns: returns_ring,
                 current: None,
             },
-        )
+        ))
     }
 
     /// Reserves a place for an action of `command`: `play.not_an_input` without a lane,
