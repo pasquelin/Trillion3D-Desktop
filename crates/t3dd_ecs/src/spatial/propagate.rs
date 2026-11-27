@@ -62,7 +62,7 @@ use crate::query::{AccessMode, SameBits};
 use crate::registry::ArchetypeId;
 use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
-use crate::resource::ResourceRead;
+use crate::resource::{ResourceKey, ResourceRead};
 use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{
     GlobalPlacement, HierarchyLinks, ParentFrame, ParentLink, Placement,
@@ -1563,12 +1563,13 @@ pub struct Propagation<'a> {
     blocks: Range<u32>,
 }
 
-/// What the parameter keeps: the keys of the build it was made for, and its pass among the
-/// passes the system is compiled in. The decision of a step lives in the table of the
-/// hierarchy.
+/// What the parameter keeps: the keys of the build it was made for, the key of the table of the
+/// hierarchy among its resources, found once, and its pass among the passes the system is
+/// compiled in. The decision of a step lives in the table of the hierarchy.
 #[derive(Debug)]
 pub struct PropagationState {
     keys: SpatialKeys,
+    table: ResourceKey,
     pass: u32,
     passes: u32,
 }
@@ -1582,6 +1583,12 @@ impl SystemNeed for Propagation<'_> {
 
     fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
         let keys = SpatialKeys::of(need.types()).ok_or(EcsError::UnknownType)?;
+        // The table read at each plan by its key, never looked for by its type
+        // (docs/design/ecs.md amendment 31 point 14 (e)).
+        let table = need
+            .types()
+            .resources()
+            .key_or_unknown::<HierarchyTable>()?;
         // It computes every entity of a tree it touches, received or predicted: it cannot keep
         // the entities predicted alone, so a system that would be filtered so is refused.
         if need.keeps_predicted_rows() {
@@ -1597,6 +1604,7 @@ impl SystemNeed for Propagation<'_> {
         accesses.push(AccessKey::Component(keys.global), AccessMode::Write);
         Ok(PropagationState {
             keys,
+            table,
             pass: need.pass(),
             passes: PASSES_WITHOUT_THE_ATTRIBUTE,
         })
@@ -1605,7 +1613,7 @@ impl SystemNeed for Propagation<'_> {
     fn plan(state: &mut Self::State, plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
         let blocks = {
             let share = plan.share();
-            let table = share.resource_read::<HierarchyTable>()?;
+            let table = share.resource_read_at::<HierarchyTable>(state.table)?;
             let mut step = table.step.try_borrow_mut().map_err(|_| EcsError::Busy)?;
             let run = Run {
                 cells: &share.cells,
@@ -1633,16 +1641,26 @@ impl SystemNeed for Propagation<'_> {
 }
 
 impl PropagationState {
-    /// The state of the keys `keys`, in one pass.
+    /// The state of the types of `world`, in one pass.
     #[cfg(test)]
-    pub(crate) fn for_keys(keys: SpatialKeys) -> Self {
-        Self::for_pass(keys, 0, PASSES_WITHOUT_THE_ATTRIBUTE)
+    pub(crate) fn for_world(world: &crate::entity::world::World) -> Result<Self, EcsError> {
+        Self::for_pass(world, 0, PASSES_WITHOUT_THE_ATTRIBUTE)
     }
 
-    /// The state of the keys `keys`, for the pass `pass` of `passes`.
+    /// The state of the types of `world`, for the pass `pass` of `passes`.
     #[cfg(test)]
-    pub(crate) fn for_pass(keys: SpatialKeys, pass: u32, passes: u32) -> Self {
-        Self { keys, pass, passes }
+    pub(crate) fn for_pass(
+        world: &crate::entity::world::World,
+        pass: u32,
+        passes: u32,
+    ) -> Result<Self, EcsError> {
+        let types = world.types();
+        Ok(Self {
+            keys: SpatialKeys::of(types).ok_or(EcsError::UnknownType)?,
+            table: types.resources().key_or_unknown::<HierarchyTable>()?,
+            pass,
+            passes,
+        })
     }
 }
 

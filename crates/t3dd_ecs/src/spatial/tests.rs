@@ -70,8 +70,7 @@ pub(super) fn forest(world: &mut World) -> Result<Vec<EntityHandle>, EcsError> {
 fn propagation_allocates_nothing() -> Result<(), EcsError> {
     let mut world = world()?;
     let made = forest(&mut world)?;
-    let keys = keys(&world)?;
-    let mut state = PropagationState::for_keys(keys);
+    let mut state = PropagationState::for_world(&world)?;
     let share = share_of(&world)?;
     let moved: Vec<EntityHandle> = made.iter().step_by(17).copied().collect();
     let mut turn = 0_u16;
@@ -373,9 +372,8 @@ fn an_abandoned_step_loses_no_row() -> Result<(), EcsError> {
         let mut world = world()?;
         world.set_propagation_costs(costs)?;
         let made = forest(&mut world)?;
-        let keys = keys(&world)?;
         let share = share_of(&world)?;
-        let mut passes = [PropagationState::for_keys(keys)];
+        let mut passes = [PropagationState::for_world(&world)?];
         play(&mut world, &share, &mut passes, &[], 0, true)?;
         assert!(is_exact(&mut world, &made)?);
         let moved: Vec<EntityHandle> = made.iter().step_by(7).copied().collect();
@@ -400,13 +398,12 @@ fn the_plans_of_the_passes_share_one_decision() -> Result<(), EcsError> {
     in_series.set_propagation_costs(DIRTY_TREES)?;
     let made = forest(&mut in_passes)?;
     let twins = forest(&mut in_series)?;
-    let keys = keys(&in_passes)?;
     let passes_share = share_of(&in_passes)?;
     let series_share = share_of(&in_series)?;
     let mut four: Vec<PropagationState> = (0..4)
-        .map(|pass| PropagationState::for_pass(keys, pass, 4))
-        .collect();
-    let mut one = [PropagationState::for_keys(keys)];
+        .map(|pass| PropagationState::for_pass(&in_passes, pass, 4))
+        .collect::<Result<_, _>>()?;
+    let mut one = [PropagationState::for_world(&in_series)?];
     let before = in_passes.hierarchy_status()?;
     for turn in 0..6_u16 {
         let step = usize::from(turn).saturating_add(3);
@@ -478,9 +475,8 @@ fn measured_step(
 fn a_growing_world_allocates_nothing_at_the_plan() -> Result<(), EcsError> {
     let mut world = world()?;
     let mut made = forest(&mut world)?;
-    let keys = keys(&world)?;
     let share = share_of(&world)?;
-    let mut state = PropagationState::for_keys(keys);
+    let mut state = PropagationState::for_world(&world)?;
     for costs in [DIRTY_TREES, LEVELS] {
         world.set_propagation_costs(costs)?;
         for turn in 0..3 {
@@ -543,9 +539,8 @@ fn a_block_opened_by_the_keeper_allocates_nothing_at_the_next_plan() -> Result<(
     for at in 0..1000_u32 {
         leaves.push(spawn(&mut world, local(f64::from(at), 0.3), Some(root))?);
     }
-    let keys = keys(&world)?;
     let share = share_of(&world)?;
-    let mut state = PropagationState::for_keys(keys);
+    let mut state = PropagationState::for_world(&world)?;
     let moved: Vec<EntityHandle> = made.iter().chain(&leaves).copied().collect();
     for costs in [DIRTY_TREES, LEVELS] {
         world.set_propagation_costs(costs)?;
@@ -627,9 +622,8 @@ fn a_failed_plan_loses_no_row() -> Result<(), EcsError> {
         let mut world = world()?;
         world.set_propagation_costs(costs)?;
         let made = forest(&mut world)?;
-        let keys = keys(&world)?;
         let share = share_of(&world)?;
-        let mut passes = [PropagationState::for_keys(keys)];
+        let mut passes = [PropagationState::for_world(&world)?];
         world
             .resource::<HierarchyTable>()?
             .step
@@ -657,7 +651,7 @@ fn a_failed_task_raises_the_type_version() -> Result<(), EcsError> {
     let made = forest(&mut world)?;
     let keys = keys(&world)?;
     let share = share_of(&world)?;
-    let mut passes = [PropagationState::for_keys(keys)];
+    let mut passes = [PropagationState::for_world(&world)?];
     play(&mut world, &share, &mut passes, &[], 0, true)?;
     let before = world.hierarchy_status()?;
     world

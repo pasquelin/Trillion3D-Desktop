@@ -28,7 +28,7 @@ use crate::{DeferredWriter, TestWorld};
 /// One step of the propagation of `world`, nothing moved in it.
 fn propagate(world: &mut World) -> Outcome {
     let share = share_of(world)?;
-    let mut passes = [PropagationState::for_keys(keys(world)?)];
+    let mut passes = [PropagationState::for_world(world)?];
     play(world, &share, &mut passes, &[], 0, true)?;
     Ok(())
 }
