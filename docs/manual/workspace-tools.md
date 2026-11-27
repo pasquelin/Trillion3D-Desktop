@@ -1070,7 +1070,9 @@ synthetic machine. The command, in four points, each the event
    that the attribute of a setting cannot say (a range with a hole) lives in a constant
    `Setting bound (<key>):` read by the check of its set: it is joined when the body of that
    check (`#[settings(…, check = function)]`), or of a function it calls by name in its crate,
-   names it, the code of tests left out. The test
+   names it, the code of tests left out. A path that names two constants listed, of one
+   name, setting and kind in two modules of a crate, fails the point: it joins neither. The
+   test
    freezes the declarations of `t3dd_settings` only: today the constants of the other crates
    are joined by nothing, and are said unverified (`unverified_setting_constants`, `<key>
    (<kind>) <- <path> (<file>:<line>)`), without a failure. Once the point of the game reads

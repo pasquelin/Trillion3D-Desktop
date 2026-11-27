@@ -25,6 +25,7 @@
 //!
 //! The coverage is 100 % when the test passed and no point failed.
 
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -247,10 +248,12 @@ fn crate_of(listed: &crate::hardcoded::ListedConstant) -> Option<&str> {
 
 /// The point of the constants of settings `constants`: a constant is joined when the
 /// declaration of the setting it cites names it, for what it holds, by any path that names it
-/// (`named`, the texts of the declarations the test reads, and `game_named`, those of the game
-/// once its declarations are read; reglages.md amendment 19 points 15, 16 and 59 (c)); each
-/// other one as `<key> (<kind>) <- <path> (<file>:<line>)`, unverified while the declarations
-/// of the game are not read, a failure once they are.
+/// (`named`, the texts of the declarations the test reads and the bounds the checks of the sets
+/// name, and `game_named`, those of the game once its declarations are read; reglages.md
+/// amendment 19 points 15, 16, 46 and 59 (c)); each other one as `<key> (<kind>) <- <path>
+/// (<file>:<line>)`, unverified while the declarations of the game are not read, a failure once
+/// they are. A path that names two constants listed, of one name, setting and kind in two
+/// modules, fails the point: it joins neither (point 59 (c)).
 pub fn constants_point(
     constants: &[crate::hardcoded::ListedConstant],
     named: &[NamedConstant],
@@ -259,20 +262,57 @@ pub fn constants_point(
     let mut crates: Vec<&str> = constants.iter().filter_map(crate_of).collect();
     crates.sort_unstable();
     crates.dedup();
-    let joined = |listed: &crate::hardcoded::ListedConstant| {
-        named
-            .iter()
-            .chain(game_named.unwrap_or_default())
-            .any(|named| {
-                named.key == listed.constant.key
-                    && named.kind == listed.constant.kind.word()
-                    && names(&named.written, listed, &crates)
+    // The constants by the setting they cite, each by its place in `constants`.
+    let mut by_key: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (at, listed) in constants.iter().enumerate() {
+        by_key
+            .entry(listed.constant.key.as_str())
+            .or_default()
+            .push(at);
+    }
+    let mut joined: HashSet<usize> = HashSet::new();
+    let mut ambiguous: Vec<String> = Vec::new();
+    for named in named.iter().chain(game_named.unwrap_or_default()) {
+        let hits: Vec<(usize, &crate::hardcoded::ListedConstant)> = by_key
+            .get(named.key.as_str())
+            .into_iter()
+            .flatten()
+            .filter_map(|&at| constants.get(at).map(|listed| (at, listed)))
+            .filter(|(_, listed)| {
+                named.kind == listed.constant.kind.word() && names(&named.written, listed, &crates)
             })
-    };
+            .collect();
+        if hits.len() > 1 {
+            let paths: Vec<&str> = hits
+                .iter()
+                .map(|(_, listed)| listed.path.as_str())
+                .collect();
+            ambiguous.push(format!(
+                "`{}` ({} of {}) names {}",
+                named.written,
+                named.kind,
+                named.key,
+                paths.join(" and ")
+            ));
+        }
+        joined.extend(hits.into_iter().map(|(at, _)| at));
+    }
+    if !ambiguous.is_empty() {
+        ambiguous.sort_unstable();
+        ambiguous.dedup();
+        return Err(Error::Failed {
+            message: format!(
+                "a path a declaration writes names two constants of settings: {}; rename one of \
+                 them",
+                ambiguous.join("; ")
+            ),
+        });
+    }
     let unverified: Vec<String> = constants
         .iter()
-        .filter(|listed| !joined(listed))
-        .map(|listed| {
+        .enumerate()
+        .filter(|(at, _)| !joined.contains(at))
+        .map(|(_, listed)| {
             format!(
                 "{} ({}) <- {} ({}:{})",
                 listed.constant.key,
@@ -614,6 +654,17 @@ mod tests {
         let mut other_kind = named("MOST");
         other_kind.kind = "default".to_owned();
         assert!(unjoined([other_kind, pools()]));
+        // A path that names two constants of one name, setting and kind in two modules joins
+        // neither, even before the declarations of the game are read.
+        let twins = [
+            constant("t3dd_reflect::pattern::MOST", "MOST", None),
+            constant("t3dd_reflect::pattern_syntax::MOST", "MOST", None),
+        ];
+        assert!(matches!(
+            constants_point(&twins, &[named("t3dd_reflect::MOST")], None),
+            Err(Error::Failed { message }) if message.contains("t3dd_reflect::pattern::MOST and t3dd_reflect::pattern_syntax::MOST")
+        ));
+        assert_eq!(constants_point(&twins, &[], None)?.len(), twins.len());
         Ok(())
     }
 
