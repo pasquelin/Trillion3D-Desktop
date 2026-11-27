@@ -206,6 +206,14 @@ fn the_attributes_of_a_component_refuse_what_cannot_hold() {
             "`predicted` takes no value: write `predicted` alone",
         ),
         (
+            quote!(#[component(relation = "one")]),
+            "`relation` takes its rules between parentheses",
+        ),
+        (
+            quote!(#[component(relation)]),
+            "`relation` takes its rules between parentheses",
+        ),
+        (
             quote!(#[component(storage(keyed))]),
             "`storage` takes a text: write `storage = \"…\"`",
         ),
@@ -267,39 +275,51 @@ fn each_attribute_of_a_system_is_written_in_its_declaration() {
 
 #[test]
 fn what_a_cosmetic_or_derived_system_touches_is_of_its_class() {
-    // Each type of `touches`, asserted of the class of the system from its declaration.
+    // Each type of `touches` and of `destroys_with`, asserted by the rule the building of the
+    // system reads too (`SystemClasses::reach_refusal`), with the classes of the system.
+    let reached = |classes: &str, ty: &str| {
+        format!(
+            ":: t3dd_ecs :: __support :: refuse_reach (:: t3dd_ecs :: SystemClasses {{ {classes} }} , < {ty} as :: t3dd_ecs :: Component > :: DECL ,)"
+        )
+    };
+    let cosmetic_classes = "predicted : false , cosmetic : true , derived : false ,";
     let cosmetic = system_text(
-        quote!(module = "anim", cosmetic, touches(Sway, Health)),
+        quote!(
+            module = "anim",
+            cosmetic,
+            touches(Sway, Health),
+            destroys_with(Glow)
+        ),
         quote!(
             fn shed() {}
         ),
     );
-    for asserted in [
-        "< Sway as :: t3dd_ecs :: Component > :: DECL . cosmetic , \"a system `cosmetic` touches only types `cosmetic` (`ecs.cosmetic_write_refused`)",
-        "< Health as :: t3dd_ecs :: Component > :: DECL . cosmetic ,",
-    ] {
-        assert!(cosmetic.contains(asserted), "{asserted}: {cosmetic}");
+    for ty in ["Sway", "Health", "Glow"] {
+        let asserted = reached(cosmetic_classes, ty);
+        assert!(cosmetic.contains(&asserted), "{asserted}: {cosmetic}");
     }
     let derived = system_text(
-        quote!(module = "anim", derived, touches(Reach)),
+        quote!(module = "anim", derived, destroys_with(Reach)),
         quote!(
             fn reach() {}
         ),
     );
-    assert!(
-        derived.contains(
-            ":: core :: matches ! (< Reach as :: t3dd_ecs :: Component > :: DECL . role , :: t3dd_ecs :: Role :: Derived)"
-        ),
-        "{derived}"
+    let asserted = reached(
+        "predicted : false , cosmetic : false , derived : true ,",
+        "Reach",
     );
-    // Of no class, or without `touches`, nothing is asserted.
+    assert!(derived.contains(&asserted), "{asserted}: {derived}");
+    // Of no class, or without `touches` and `destroys_with`, nothing is asserted.
     for (attrs, name) in [
-        (quote!(module = "anim", touches(Health)), "breed"),
+        (
+            quote!(module = "anim", touches(Health), destroys_with(Health)),
+            "breed",
+        ),
         (quote!(module = "anim", cosmetic), "sparkle"),
     ] {
         let ident = quote::format_ident!("{name}");
         let text = system_text(attrs, quote!(fn #ident() {}));
-        assert!(!text.contains("touches only types"), "{text}");
+        assert!(!text.contains("refuse_reach"), "{text}");
     }
 }
 
@@ -464,6 +484,13 @@ fn a_predicted_system_calls_only_the_maths_of_the_engine() {
         .is_ok()
     );
     for body in [
+        // The function of a generic type whose parameter is a float is the generic type's.
+        quote!(
+            fn turn(angle: Angle<f64>, z: Complex<f32>) {
+                let _ = Angle::<f64>::sin(angle);
+                let _ = <Complex<f32>>::exp(z);
+            }
+        ),
         quote!(
             fn turn(angle: f64, wave: Wave) {
                 let _ = t3dd_math::transcendental::sin(angle) + wave.sin;
@@ -655,5 +682,60 @@ fn an_empty_touches_names_no_type() {
         "destroys_with : :: core :: option :: Option :: Some (& [])",
     ] {
         assert!(text.contains(written), "{written}: {text}");
+    }
+}
+
+/// The messages of `refused`, one per place it underlines.
+fn messages(refused: syn::Result<TokenStream>) -> Vec<String> {
+    match refused {
+        Ok(tokens) => panic!("not refused: {tokens}"),
+        Err(error) => error.into_iter().map(|error| error.to_string()).collect(),
+    }
+}
+
+#[test]
+fn a_refusal_that_holds_to_two_keys_underlines_both() {
+    // One message, at each of the two keys: either may be taken off.
+    for (attrs, said) in [
+        (
+            quote!(module = "anim", cosmetic, predicted),
+            "never both `cosmetic` and `predicted`",
+        ),
+        (
+            quote!(module = "anim", exclusive, family = "anim_tidy"),
+            "an exclusive system is never in a family",
+        ),
+    ] {
+        let underlined = messages(crate::system::expand(
+            attrs,
+            quote!(
+                fn settle(world: &mut World) {}
+            ),
+        ));
+        assert_eq!(underlined.len(), 2, "{underlined:?}");
+        assert!(
+            underlined.iter().all(|message| message.contains(said)),
+            "{underlined:?}"
+        );
+    }
+    for (attrs, said) in [
+        (
+            quote!(#[component(derived, role = "derived")]),
+            "`derived` is the role `derived`",
+        ),
+        (
+            quote!(#[component(storage = "dense", relation(targets = "one", on_target_destroyed = "remove"))]),
+            "so no `storage`",
+        ),
+    ] {
+        let underlined = messages(component(quote! {
+            #attrs
+            struct Zone(u32);
+        }));
+        assert_eq!(underlined.len(), 2, "{underlined:?}");
+        assert!(
+            underlined.iter().all(|message| message.contains(said)),
+            "{underlined:?}"
+        );
     }
 }

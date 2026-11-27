@@ -31,12 +31,12 @@ use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
 use crate::event::EventKey;
 use crate::query::AccessMode;
 use crate::registry::ComponentKey;
-use crate::registry::decl::{ComponentDecl, Role};
+use crate::registry::decl::ComponentDecl;
 use crate::registry::error::{EcsError, codes};
 use crate::registry::frozen::FrozenTypes;
 use crate::stage::access::{AccessKey, AccessList};
 use crate::stage::decl::{
-    Activation, BuiltSystem, SharedUse, SystemClasses, SystemDecl, SystemSetup,
+    Activation, BuiltSystem, ReachRule, SharedUse, SystemClasses, SystemDecl, SystemSetup,
 };
 use crate::stage::graph::GraphSlot;
 use crate::stage::need::{KeptReader, NO_DEADLINE, NeedBuild, NeedPlan, RunCtx, deadline_of};
@@ -617,10 +617,12 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
 /// `cosmetic` (a query that writes reads too, and so does a read of the rows added) and
 /// filters on none (`shape`, the types its queries require or exclude); a system `cosmetic`
 /// writes only types `cosmetic`, and no resource `predicted`; a system `derived` only types of
-/// the role `derived`; either one, if it takes the deferred writer, says what it touches
-/// (`touches(…)`, set already), and only types of its class. Once, when it is built: nothing
-/// is checked at a step. The events a system `cosmetic` emits and the resources it writes are
-/// rules of the graph (`GraphSystems::check`).
+/// the role `derived`; either one, if it takes the deferred writer, says what it touches and
+/// what the entities it destroys carry (`touches(…)`, `destroys_with(…)`, set already); what
+/// it says is of its class whether it takes the writer or not (amendment 24 point 39), by the
+/// rule the derivation asserts too (`SystemClasses::reach_refusal`). Once, when it is built:
+/// nothing is checked at a step. The events a system `cosmetic` emits and the resources it
+/// writes are rules of the graph (`GraphSystems::check`).
 fn check_classes(
     system: &'static str,
     classes: SystemClasses,
@@ -642,24 +644,27 @@ fn check_classes(
             }
         }
     }
-    if accesses.writes_structure() && (classes.cosmetic || classes.derived) {
-        let Some(touched) = accesses.touches() else {
-            return Err(if classes.cosmetic {
-                EcsError::CosmeticWriterUnsaid { system }
-            } else {
-                EcsError::DerivedWriterUnsaid { system }
-            });
-        };
-        for &key in touched {
-            let decl = types.decl(key)?;
-            let ty = decl.desc.stable_name;
-            if classes.cosmetic && !decl.cosmetic {
-                return Err(EcsError::CosmeticWrite { system, ty });
-            }
-            if classes.derived && decl.role != Role::Derived {
-                return Err(EcsError::DerivedWrite { system, ty });
-            }
+    // What a type written, touched or destroyed with may be, one rule for each path.
+    let reach = |key: ComponentKey| -> Result<(), EcsError> {
+        let decl = types.decl(key)?;
+        let ty = decl.desc.stable_name;
+        match classes.reach_refusal(decl) {
+            Some(ReachRule::NotCosmetic) => Err(EcsError::CosmeticWrite { system, ty }),
+            Some(ReachRule::NotDerived) => Err(EcsError::DerivedWrite { system, ty }),
+            None => Ok(()),
         }
+    };
+    let said = accesses.touches().into_iter().flatten();
+    for &key in said.chain(accesses.destroys_with().into_iter().flatten()) {
+        reach(key)?;
+    }
+    let unsaid = accesses.touches().is_none() || accesses.destroys_with().is_none();
+    if accesses.writes_structure() && unsaid && (classes.cosmetic || classes.derived) {
+        return Err(if classes.cosmetic {
+            EcsError::CosmeticWriterUnsaid { system }
+        } else {
+            EcsError::DerivedWriterUnsaid { system }
+        });
     }
     for access in accesses.iter() {
         if let AccessKey::Resource(key) = access.key
@@ -668,7 +673,7 @@ fn check_classes(
             && let Some(decl) = types.resources().decl(key)
             && decl.predicted
         {
-            return Err(EcsError::CosmeticWrite {
+            return Err(EcsError::CosmeticWritesPredictedResource {
                 system,
                 ty: decl.desc.stable_name,
             });
@@ -681,12 +686,8 @@ fn check_classes(
         if classes.predicted && decl.cosmetic {
             return Err(EcsError::CosmeticReadByPredicted { system, ty });
         }
-        let written = access.mode == AccessMode::Write && access.key == AccessKey::Component(key);
-        if written && classes.cosmetic && !decl.cosmetic {
-            return Err(EcsError::CosmeticWrite { system, ty });
-        }
-        if written && classes.derived && decl.role != Role::Derived {
-            return Err(EcsError::DerivedWrite { system, ty });
+        if access.mode == AccessMode::Write && access.key == AccessKey::Component(key) {
+            reach(key)?;
         }
     }
     Ok(())

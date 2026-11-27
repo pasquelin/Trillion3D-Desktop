@@ -28,8 +28,8 @@ use crate::query::filter::{RowFilter, TermKind};
 use crate::query::state::{
     DATA_TYPES_MAX, MetaSource, OWN_STORES_MAX, QueryState, Test, TestGroup,
 };
+use crate::registry::ArchetypeId;
 use crate::registry::error::EcsError;
-use crate::registry::{ArchetypeId, ComponentKey};
 use crate::storage::{BlockIndex, LayoutsGuard, MetaShared};
 
 /// What a run of a query is given: the version its writes are marked at (its node's), the
@@ -340,7 +340,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             // only), or with its switch off.
             let refused = match placed {
                 Ok((at, row)) => !self.switched_on(source, at, row)?,
-                Err(EcsError::NoComponent) => self.lacks(entity, switch)?,
+                Err(EcsError::NoComponent) => self.set_aside(entity)?,
                 Err(_) => false,
             };
             if refused {
@@ -370,22 +370,23 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             MetaSource::Own(rank) => self.own.get(rank).and_then(Option::as_ref),
         }
         .ok_or(EcsError::NoComponent)?;
+        let offset = u32::try_from(row).map_err(|_| EcsError::NoSuchRow)?;
         match store.meta(at) {
-            Ok(meta) => Ok(meta.switch_word(row / WORD_ROWS) & (1 << (row % WORD_ROWS)) != 0),
+            Ok(meta) => Ok(meta.switch(offset)),
             Err(EcsError::NoComponent) => Ok(false),
             Err(error) => Err(error),
         }
     }
 
-    /// Whether the archetype of `entity`, living, holds the rows of the query but for the type
-    /// `key` it lacks: an entity the filter of the engine alone sets aside. The table of the
-    /// entities is the one `place_of` kept.
-    fn lacks(&self, entity: EntityHandle, key: ComponentKey) -> Result<bool, EcsError> {
+    /// Whether the archetype of `entity`, living, is set aside by the filter of the engine
+    /// alone (`QueryState::set_aside_by_engine`). The table of the entities is the one
+    /// `place_of` kept.
+    fn set_aside(&self, entity: EntityHandle) -> Result<bool, EcsError> {
         let location = self.entity_table()?.locate(entity)?;
         let archetypes = self.cells.archetypes()?;
         Ok(self
             .state
-            .matches_but(archetypes.get(location.archetype)?, key))
+            .set_aside_by_engine(archetypes.get(location.archetype)?))
     }
 
     /// The groups of the archetypes the query walks that group their rows by a key, each key

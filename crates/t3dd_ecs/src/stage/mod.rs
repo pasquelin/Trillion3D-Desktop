@@ -32,7 +32,8 @@
 //!   the entities `Predicted`, those that only read see every entity; it reads no type
 //!   `cosmetic` and filters on none; its body calls only the maths of `t3dd_math`), `cosmetic`
 //!   (local to each machine: it writes only types `cosmetic`, with the deferred writer it says
-//!   `touches(…)` of types `cosmetic`, and no system `predicted` reads them or its events),
+//!   `touches(…)` and `destroys_with(…)` of types `cosmetic`, and no system `predicted` reads
+//!   them or its events),
 //!   `derived` (it writes only types of the role `derived`, the same with the deferred writer,
 //!   and is never filtered by entity), `family` (a member of a family of a cadence and a
 //!   budget: the gate of a parameter, `SystemNeed::gate`, read by the plan before any version;
@@ -215,6 +216,18 @@
 //! fn shed(_writer: &mut t3dd_ecs::DeferredWriter<'_>) {}
 //! ```
 //!
+//! Nor that the entities it destroys carry one (`destroys_with`, the same rule):
+//!
+//! ```compile_fail,E0080
+//! #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
+//! #[reflect(name = "demo.health")]
+//! #[component(replicated)]
+//! struct Health(u32);
+//!
+//! #[t3dd_ecs::system(module = "demo", cosmetic, touches(), destroys_with(Health))]
+//! fn fade(_writer: &mut t3dd_ecs::DeferredWriter<'_>) {}
+//! ```
+//!
 //! An exclusive system in a family (`ecs.family_on_exclusive`, refused by the macro on
 //! `family`):
 //!
@@ -300,7 +313,8 @@ mod tests;
 pub use access::{Access, AccessKey, AccessList, conflicts};
 pub use alone::{AloneReport, TestWorld};
 pub use decl::{
-    Activation, BuiltSystem, PhaseName, SystemClasses, SystemDecl, SystemOrder, SystemSetup,
+    Activation, BuiltSystem, PhaseName, ReachRule, SystemClasses, SystemDecl, SystemOrder,
+    SystemSetup,
 };
 pub use graph::{GraphSlot, GraphSystems};
 pub(crate) use need::KeptReader;

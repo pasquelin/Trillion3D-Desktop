@@ -109,24 +109,24 @@ impl Attrs {
     }
 
     /// The classes that cannot hold together, an exclusive system in a family, and the name
-    /// of the family: each refused on the key in cause, the second of the two a rule names.
+    /// of the family: each refused on the keys in cause, both underlined.
     fn check(&self) -> syn::Result<()> {
-        let both = |first: &str, (second, at): (&str, Span), why: &str| {
-            Err(syn::Error::new(
-                at,
-                format!("a system is never both `{first}` and `{second}`: {why}"),
-            ))
+        let both = |(first, here): (&str, Span), (second, there): (&str, Span), why: &str| {
+            let message = format!("a system is never both `{first}` and `{second}`: {why}");
+            let mut refused = syn::Error::new(here, &message);
+            refused.combine(syn::Error::new(there, &message));
+            Err(refused)
         };
-        if let (Some(_), Some(predicted)) = (self.cosmetic, self.predicted) {
+        if let (Some(cosmetic), Some(predicted)) = (self.cosmetic, self.predicted) {
             return both(
-                "cosmetic",
+                ("cosmetic", cosmetic),
                 ("predicted", predicted),
                 "what is local to each machine is never replayed; take one of the two off",
             );
         }
-        if let (Some(_), Some(derived)) = (self.cosmetic, self.derived) {
+        if let (Some(cosmetic), Some(derived)) = (self.cosmetic, self.derived) {
             return both(
-                "cosmetic",
+                ("cosmetic", cosmetic),
                 ("derived", derived),
                 "a type `cosmetic` is of the role `runtime`, so it would write no type; take one \
                  of the two off",
@@ -135,19 +135,19 @@ impl Attrs {
         // What an exclusive system writes is not declared: no rule of a class could be checked.
         let undeclared = "what an exclusive system writes is not declared, so no rule of its \
                           class could be checked; make it a parallel system, or take the class off";
-        if let (Some(_), Some(cosmetic)) = (self.exclusive, self.cosmetic) {
-            return both("exclusive", ("cosmetic", cosmetic), undeclared);
+        if let (Some(exclusive), Some(cosmetic)) = (self.exclusive, self.cosmetic) {
+            return both(("exclusive", exclusive), ("cosmetic", cosmetic), undeclared);
         }
-        if let (Some(_), Some(derived)) = (self.exclusive, self.derived) {
-            return both("exclusive", ("derived", derived), undeclared);
+        if let (Some(exclusive), Some(derived)) = (self.exclusive, self.derived) {
+            return both(("exclusive", exclusive), ("derived", derived), undeclared);
         }
-        if let (Some(_), Some(family)) = (self.exclusive, &self.family) {
-            return Err(syn::Error::new(
-                family.span(),
-                "an exclusive system is never in a family (`ecs.family_on_exclusive`): an \
-                 exclusive node is a barrier, never cut by a quota; take it out of the family, \
-                 or make it a parallel system",
-            ));
+        if let (Some(exclusive), Some(family)) = (self.exclusive, &self.family) {
+            let message = "an exclusive system is never in a family (`ecs.family_on_exclusive`): \
+                           an exclusive node is a barrier, never cut by a quota; take it out of \
+                           the family, or make it a parallel system";
+            let mut refused = syn::Error::new(exclusive, message);
+            refused.combine(syn::Error::new(family.span(), message));
+            return Err(refused);
         }
         if let Some(family) = &self.family
             && !is_segment(&family.value())
@@ -315,30 +315,30 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
              engine's grammar, of `NAME_KEY_MAX_BYTES` bytes at most",
         ));
     }
-    // What a system `cosmetic` or `derived` touches is of its class: asserted on each type
-    // where it is written, from its declaration (amendment 24 point 38 (a)).
-    for path in attrs.touches.iter().flatten() {
-        let decl = quote!(<#path as ::t3dd_ecs::Component>::DECL);
-        if attrs.cosmetic.is_some() {
+    let predicted = attrs.predicted.is_some();
+    let cosmetic = attrs.cosmetic.is_some();
+    let derived = attrs.derived.is_some();
+    // What a system `cosmetic` or `derived` touches and destroys with is of its class: each
+    // type where it is written, by the rule its building reads too (amendment 24 point 39 (a),
+    // (b)). Nothing is written for a system of neither class.
+    if cosmetic || derived {
+        let classes = quote! {
+            ::t3dd_ecs::SystemClasses {
+                predicted: #predicted,
+                cosmetic: #cosmetic,
+                derived: #derived,
+            }
+        };
+        let reached = attrs.touches.iter().chain(&attrs.destroys_with).flatten();
+        for path in reached {
             checks.extend(quote_spanned! {path.span()=>
-                const _: () = ::core::assert!(
-                    #decl.cosmetic,
-                    "a system `cosmetic` touches only types `cosmetic` (`ecs.cosmetic_write_refused`): declare the type `cosmetic`, or take it out of `touches`"
-                );
-            });
-        }
-        if attrs.derived.is_some() {
-            checks.extend(quote_spanned! {path.span()=>
-                const _: () = ::core::assert!(
-                    ::core::matches!(#decl.role, ::t3dd_ecs::Role::Derived),
-                    "a system `derived` touches only types of the role `derived` (`ecs.derived_write_refused`): declare the type `derived`, or take it out of `touches`"
+                const _: () = ::t3dd_ecs::__support::refuse_reach(
+                    #classes,
+                    <#path as ::t3dd_ecs::Component>::DECL,
                 );
             });
         }
     }
-    let predicted = attrs.predicted.is_some();
-    let cosmetic = attrs.cosmetic.is_some();
-    let derived = attrs.derived.is_some();
     let family = attrs.family.as_ref().map_or_else(
         || quote!(::core::option::Option::None),
         |family| quote!(::core::option::Option::Some(#family)),

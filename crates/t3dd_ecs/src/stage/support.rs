@@ -12,6 +12,7 @@ use crate::registry::decl::ComponentDecl;
 pub use crate::registry::frozen::ShapeRule;
 use crate::registry::frozen::{UI_MODULE, shape_refusal};
 use crate::resource::RollbackCopy;
+use crate::stage::decl::SystemClasses;
 pub use crate::stage::need::{NeedBuild, NeedPlan, RunCtx};
 pub use crate::stage::node::{SystemBody, build_exclusive, build_system};
 
@@ -120,6 +121,15 @@ pub const fn in_ui_module(name: &str) -> bool {
 /// Whether the reflected type `T` is a type of the interface: its stable name in its module.
 pub const fn declared_by_ui<T: Reflected>() -> bool {
     in_ui_module(T::TYPE_DESC.stable_name)
+}
+
+/// Refuses at compile time a type `decl` that a system of the classes `classes` says it
+/// touches or that the entities it destroys carry, against the rule the building of the
+/// system reads too (`SystemClasses::reach_refusal`): one source, one verdict.
+pub const fn refuse_reach(classes: SystemClasses, decl: &ComponentDecl) {
+    if let Some(rule) = classes.reach_refusal(decl) {
+        panic!("{}", rule.reason());
+    }
 }
 
 /// Refuses at compile time a declaration that breaks one of `rules`, the rules of shape whose

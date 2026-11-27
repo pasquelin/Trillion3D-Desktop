@@ -52,8 +52,9 @@
 //! by the compiler before the macro runs: a function taken away never reaches it, nor makes a
 //! `static`. A system is never both `cosmetic` and `predicted`, nor `cosmetic` and `derived`;
 //! an exclusive system is neither `cosmetic` nor `derived`, and never in a family. A type of
-//! `touches(…)` of a system `cosmetic` is `cosmetic`, of a system `derived` of the role
-//! `derived`: asserted on the type where it is written.
+//! `touches(…)` or `destroys_with(…)` of a system `cosmetic` is `cosmetic`, of a system
+//! `derived` of the role `derived`: asserted on the type where it is written, by the rule the
+//! building of the system reads too (`SystemClasses::reach_refusal`).
 //! The name of a family is a name key (`base.name_key_invalid`). The body of a system
 //! `predicted` calls no function of the closed list of the maths of the platform (`sin`,
 //! `cos`, `exp`, `ln`, `powf`, `mul_add`…): the message names the one of `t3dd_math` to call.

@@ -7,7 +7,7 @@ use t3dd_tasks::{NodeKind, NodeOrigin, NodeRank, NodeSpec};
 use crate::deferred::AuthorityCheck;
 use crate::entity::world::WorldId;
 use crate::query::AccessMode;
-use crate::registry::decl::ComponentDecl;
+use crate::registry::decl::{ComponentDecl, Role};
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 use crate::stage::access::{AccessKey, AccessList};
@@ -56,13 +56,54 @@ pub struct SystemClasses {
     /// `t3dd_math`.
     pub predicted: bool,
     /// Local to each machine (the class B of the animation): it writes only types `cosmetic`,
-    /// and no resource `predicted`; with the deferred writer, it says `touches(…)` of types
-    /// `cosmetic` (`ecs.cosmetic_write_refused`).
+    /// and no resource `predicted`; with the deferred writer, it says `touches(…)` and
+    /// `destroys_with(…)` of types `cosmetic` (`ecs.cosmetic_write_refused`).
     pub cosmetic: bool,
     /// It writes only types of the role `derived`, deduced from others, and gives the same
-    /// result when it runs twice; with the deferred writer, it says `touches(…)` of types
-    /// `derived` (`ecs.derived_write_refused`): never filtered by entity.
+    /// result when it runs twice; with the deferred writer, it says `touches(…)` and
+    /// `destroys_with(…)` of types `derived` (`ecs.derived_write_refused`): never filtered by
+    /// entity.
     pub derived: bool,
+}
+
+/// What a system of a class may not write, create, add, remove or destroy (docs/design/ecs.md
+/// amendment 24 points 35 (a) and 39 (a), (b)): one rule, read when the system is built and by
+/// the code the derivation writes for each type of its `touches(…)` and `destroys_with(…)`, so
+/// that the two give the same verdict.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ReachRule {
+    /// A system `cosmetic` reaches a type that is not `cosmetic`.
+    NotCosmetic,
+    /// A system `derived` reaches a type that is not of the role `derived`.
+    NotDerived,
+}
+
+impl ReachRule {
+    /// What the refusal at compile time says: the rule, and what to write instead.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::NotCosmetic => {
+                "a system `cosmetic` writes, touches and destroys only types `cosmetic` (`ecs.cosmetic_write_refused`): declare the type `cosmetic`, or take it out of `touches` and `destroys_with`"
+            }
+            Self::NotDerived => {
+                "a system `derived` writes, touches and destroys only types of the role `derived` (`ecs.derived_write_refused`): declare the type `derived`, or take it out of `touches` and `destroys_with`"
+            }
+        }
+    }
+}
+
+impl SystemClasses {
+    /// The rule a type of `decl` breaks when a system of these classes writes it, says it
+    /// touches it, or says the entities it destroys carry it; `None` when it may.
+    pub const fn reach_refusal(self, decl: &ComponentDecl) -> Option<ReachRule> {
+        if self.cosmetic && !decl.cosmetic {
+            Some(ReachRule::NotCosmetic)
+        } else if self.derived && !matches!(decl.role, Role::Derived) {
+            Some(ReachRule::NotDerived)
+        } else {
+            None
+        }
+    }
 }
 
 /// The declaration of a system, written by `#[system]`.
@@ -100,9 +141,11 @@ pub struct SystemDecl {
     /// point 36); until then the declaration is trusted.
     pub touches: Option<&'static [&'static ComponentDecl]>,
     /// The types an entity it destroys carries (`destroys_with(C)`; `destroys_with()`: it
-    /// destroys none); `None`: any entity. Read only by the check of the records, in the scope
-    /// `all` and in a world whose authority is elsewhere (`ecs-L10`, amendment 24 point 36):
-    /// nothing reads it before.
+    /// destroys none); `None`: any entity. Read when it is built by the rules of its classes: a
+    /// system `cosmetic` or `derived` that takes the deferred writer declares it, of types of
+    /// its class (amendment 24 point 39 (a)). That an entity it destroys carries only those is
+    /// checked by the check of the records (`ecs-L10`, amendment 24 points 36 and 39 (a)); until
+    /// then the declaration is trusted.
     pub destroys_with: Option<&'static [&'static ComponentDecl]>,
 }
 

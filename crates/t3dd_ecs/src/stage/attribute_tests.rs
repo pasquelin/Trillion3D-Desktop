@@ -344,6 +344,21 @@ fn a_query_of_the_predicted_rows_writes_no_other_by_its_handle() -> Result<(), E
     let bare = world.create_now(&mut ReflectedValues(&[]))?;
     let mut query = world.query(&mut predicted, version)?;
     assert_eq!(query.get_mut(bare, |_| ()), Err(EcsError::NoComponent));
+    // Its `get` gives what the archetype holds, not what the switch says: the entity switched
+    // off is read, the one received is not one of its rows.
+    if let [_, off, ..] = handles[..] {
+        assert!(query.get(off).is_ok());
+    }
+    assert_eq!(query.get(received).err(), Some(EcsError::NoComponent));
+    drop(query);
+    // An author's own `With<Predicted>` is the author's: an entity without it is not one of the
+    // rows of the author's query, and no word of the filter of the engine.
+    let mut with_switch =
+        crate::query::QueryState::<&mut Position, crate::query::With<Predicted>>::predicted_only(
+            &types,
+        )?;
+    let mut query = world.query(&mut with_switch, version)?;
+    assert_eq!(query.get_mut(received, |_| ()), Err(EcsError::NoComponent));
     drop(query);
     // A query of a system `predicted` that only reads sees every entity, by its walk and by
     // its handle alike.

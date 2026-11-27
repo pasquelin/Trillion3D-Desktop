@@ -337,23 +337,31 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         }
     }
 
-    /// Whether `archetype` lacks the type `key` and would hold the rows of the query but for
-    /// it: the tests of `key` set aside. Read on the way of a refusal only (`Query::get_mut`).
-    pub(crate) fn matches_but(&self, archetype: &Archetype, key: ComponentKey) -> bool {
-        !archetype.has(key)
+    /// Whether `archetype` is set aside by the filter the engine added alone
+    /// (`predicted_only`): it lacks `Predicted`, and holds the rows of the query of the author,
+    /// whose requirements and groups come before the engine's last one. A `With<Predicted>`
+    /// the author wrote stays the author's: an entity it does not keep is not set aside by the
+    /// engine (amendment 24 point 39 (c)). Read on the way of a refusal only (`Query::get_mut`).
+    pub(crate) fn set_aside_by_engine(&self, archetype: &Archetype) -> bool {
+        let Some((switch, _)) = self.predicted_switch else {
+            return false;
+        };
+        let author_required = self.required.len().saturating_sub(1);
+        let author_groups = self.groups.len().saturating_sub(1);
+        !archetype.has(switch)
             && self
                 .required
                 .iter()
-                .filter(|&&required| required != key)
+                .take(author_required)
                 .all(|&required| archetype.has(required))
             && !self
                 .excluded
                 .iter()
                 .any(|&excluded| archetype.has(excluded))
-            && self.groups.iter().all(|group| {
+            && self.groups.iter().take(author_groups).all(|group| {
                 self.tests_of(group)
                     .iter()
-                    .any(|test| test.key == key || archetype.has(test.key))
+                    .any(|test| archetype.has(test.key))
             })
     }
 

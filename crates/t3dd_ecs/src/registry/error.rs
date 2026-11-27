@@ -407,8 +407,24 @@ pub enum EcsError {
         /// The stable name of the type, which is not `cosmetic`.
         ty: &'static str,
     },
+    /// `ecs.cosmetic_read_by_predicted`: the system `predicted` and the event or the resource
+    /// it reads, which a system `cosmetic` of its graph emits or writes.
+    CosmeticSourceReadByPredicted {
+        /// The stable name of the system `predicted`.
+        system: &'static str,
+        /// The stable name of the event or of the resource.
+        ty: &'static str,
+    },
+    /// `ecs.cosmetic_write_refused`: the system `cosmetic` and the resource `predicted` it
+    /// writes.
+    CosmeticWritesPredictedResource {
+        /// The stable name of the system.
+        system: &'static str,
+        /// The stable name of the resource.
+        ty: &'static str,
+    },
     /// `ecs.cosmetic_write_refused`: the system `cosmetic` that takes the deferred writer
-    /// without saying what it touches.
+    /// without saying what it touches and what the entities it destroys carry.
     CosmeticWriterUnsaid {
         /// The stable name of the system.
         system: &'static str,
@@ -421,7 +437,7 @@ pub enum EcsError {
         ty: &'static str,
     },
     /// `ecs.derived_write_refused`: the system `derived` that takes the deferred writer without
-    /// saying what it touches.
+    /// saying what it touches and what the entities it destroys carry.
     DerivedWriterUnsaid {
         /// The stable name of the system.
         system: &'static str,
@@ -498,9 +514,10 @@ impl HasErrorCode for EcsError {
             Self::AccessContradiction { .. } => codes::ACCESS_CONTRADICTION,
             Self::FamilyOnExclusive { .. } => codes::FAMILY_ON_EXCLUSIVE,
             Self::CosmeticReadByPredicted { .. } => codes::COSMETIC_READ_BY_PREDICTED,
-            Self::CosmeticWrite { .. } | Self::CosmeticWriterUnsaid { .. } => {
-                codes::COSMETIC_WRITE_REFUSED
-            }
+            Self::CosmeticSourceReadByPredicted { .. } => codes::COSMETIC_READ_BY_PREDICTED,
+            Self::CosmeticWrite { .. }
+            | Self::CosmeticWritesPredictedResource { .. }
+            | Self::CosmeticWriterUnsaid { .. } => codes::COSMETIC_WRITE_REFUSED,
             Self::DerivedWrite { .. } | Self::DerivedWriterUnsaid { .. } => {
                 codes::DERIVED_WRITE_REFUSED
             }
@@ -623,23 +640,31 @@ impl fmt::Display for EcsError {
             ),
             Self::CosmeticReadByPredicted { system, ty } => write!(
                 f,
-                "the system `{system}` is `predicted` and reads or filters on `{ty}`, which is `cosmetic`, or emitted or written by a system `cosmetic`: what is replayed never reads what is local to each machine; read it from a system that is not `predicted`, or do not make `{ty}` `cosmetic`"
+                "the system `{system}` is `predicted` and reads or filters on `{ty}`, which is `cosmetic`: what is replayed never reads what is local to each machine; read it from a system that is not `predicted`, or do not make `{ty}` `cosmetic`"
+            ),
+            Self::CosmeticSourceReadByPredicted { system, ty } => write!(
+                f,
+                "the system `{system}` is `predicted` and reads `{ty}`, which a system `cosmetic` of its graph emits or writes: what is replayed never reads what is local to each machine; read it from a system that is not `predicted`, or emit or write it from a system that is not `cosmetic`"
             ),
             Self::CosmeticWrite { system, ty } => write!(
                 f,
-                "the system `{system}` is `cosmetic` and writes `{ty}`, a type that is not `cosmetic` or a resource `predicted`: a system `cosmetic` writes only what is local to each machine; declare `{ty}` `cosmetic`, or take `cosmetic` off the system"
+                "the system `{system}` is `cosmetic` and writes, touches or destroys with `{ty}`, a type that is not `cosmetic`: a system `cosmetic` writes only what is local to each machine; declare `{ty}` `cosmetic`, or take `cosmetic` off the system"
+            ),
+            Self::CosmeticWritesPredictedResource { system, ty } => write!(
+                f,
+                "the system `{system}` is `cosmetic` and writes the resource `predicted` `{ty}`: a system `cosmetic` writes only what is local to each machine; write it from a system that is not `cosmetic`, or take `predicted` off the resource"
             ),
             Self::CosmeticWriterUnsaid { system } => write!(
                 f,
-                "the system `{system}` is `cosmetic` and takes the deferred writer without saying what it touches: declare `touches(…)` of `cosmetic` types, and send its events by `EventOutbox`"
+                "the system `{system}` is `cosmetic` and takes the deferred writer without saying what it touches and what the entities it destroys carry: declare `touches(…)` and `destroys_with(…)` of `cosmetic` types (`touches()`, `destroys_with()` for none), and send its events by `EventOutbox`"
             ),
             Self::DerivedWrite { system, ty } => write!(
                 f,
-                "the system `{system}` is `derived` and writes `{ty}`, which is not of the role `derived`: a system `derived` writes only types deduced from others; declare `{ty}` `derived`, or take `derived` off the system"
+                "the system `{system}` is `derived` and writes, touches or destroys with `{ty}`, which is not of the role `derived`: a system `derived` writes only types deduced from others; declare `{ty}` `derived`, or take `derived` off the system"
             ),
             Self::DerivedWriterUnsaid { system } => write!(
                 f,
-                "the system `{system}` is `derived` and takes the deferred writer without saying what it touches: declare `touches(…)` of `derived` types"
+                "the system `{system}` is `derived` and takes the deferred writer without saying what it touches and what the entities it destroys carry: declare `touches(…)` and `destroys_with(…)` of `derived` types (`touches()`, `destroys_with()` for none)"
             ),
             Self::UiTypePredicted { ty } => write!(
                 f,
@@ -750,6 +775,29 @@ mod tests {
                 "{code} listed twice"
             );
         }
+        // The refusals of a resource and of an event a system `cosmetic` writes or emits, under
+        // the codes of their classes; each says what can be done.
+        for (error, code, said) in [
+            (
+                EcsError::CosmeticWritesPredictedResource {
+                    system: "a.b",
+                    ty: "a.c",
+                },
+                codes::COSMETIC_WRITE_REFUSED,
+                "take `predicted` off the resource",
+            ),
+            (
+                EcsError::CosmeticSourceReadByPredicted {
+                    system: "a.b",
+                    ty: "a.c",
+                },
+                codes::COSMETIC_READ_BY_PREDICTED,
+                "emit or write it from a system that is not `cosmetic`",
+            ),
+        ] {
+            assert_eq!(error.code(), code);
+            assert!(error.to_string().contains(said), "{error}");
+        }
         // The writers that do not say what they touch, under the codes of the writes of their
         // classes; each message says what to declare.
         for (error, code) in [
@@ -764,6 +812,7 @@ mod tests {
         ] {
             assert_eq!(error.code(), code);
             assert!(error.to_string().contains("touches("), "{error}");
+            assert!(error.to_string().contains("destroys_with("), "{error}");
         }
         // The bounds of a query, refused under the code of a query refused, said from the
         // value they carry.

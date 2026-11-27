@@ -110,8 +110,8 @@ pub use query::{Query, SameBits};
 pub use registry::frozen::UI_MODULE;
 pub use stage::{
     Access, AccessKey, AccessList, Activation, AloneReport, BuiltSystem, GraphSlot, GraphSystems,
-    NeedBuild, NeedPlan, PhaseName, RowsAdded, RunCtx, SystemClasses, SystemDecl, SystemNeed,
-    SystemOrder, SystemSetup, TestWorld, WakeAt, conflicts,
+    NeedBuild, NeedPlan, PhaseName, ReachRule, RowsAdded, RunCtx, SystemClasses, SystemDecl,
+    SystemNeed, SystemOrder, SystemSetup, TestWorld, WakeAt, conflicts,
 };
 /// The derivations and the attribute of the world, beside the traits of the same names
 /// (lot L6a): `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`,

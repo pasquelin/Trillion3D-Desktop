@@ -61,8 +61,10 @@ pub struct GraphSystems {
     world: WorldId,
     stamp: u64,
     entries: Vec<GraphEntry>,
-    /// The systems of the authority left out of the graph (`BuiltSystem::left_out`), by rank.
-    left_out: Vec<(NodeRank, &'static str)>,
+    /// The systems of the authority left out of the graph (`BuiltSystem::left_out`), by their
+    /// stable names: they take no place, so the system the compiler places next may be built at
+    /// the rank one of them was built at.
+    left_out: Vec<&'static str>,
     /// The mode of authority its systems were built for, from the first added: a world of
     /// another mode refuses the graph (amendment 24 point 37 (a)).
     authority: Option<AuthorityCheck>,
@@ -80,27 +82,27 @@ impl GraphSystems {
         }
     }
 
-    /// Puts `entry` at its rank: a second entry for a rank replaces the first, whole, and a
-    /// system left out at that rank is no longer listed.
+    /// Puts `entry` at its rank: a second entry for a rank replaces the first, whole, and the
+    /// system it is, if it was left out, is no longer listed.
     fn put(&mut self, entry: GraphEntry) {
-        self.left_out.retain(|&(rank, _)| rank != entry.rank);
+        self.left_out.retain(|&name| name != entry.name);
         match self.entries.iter_mut().find(|old| old.rank == entry.rank) {
             Some(old) => *old = entry,
             None => self.entries.push(entry),
         }
     }
 
-    /// Takes back what the rank `rank` holds, or the system left out there.
+    /// Takes back what the rank `rank` holds.
     pub(crate) fn remove(&mut self, rank: NodeRank) {
         self.entries.retain(|entry| entry.rank != rank);
-        self.left_out.retain(|&(left, _)| left != rank);
     }
 
     /// Adds the system of `decl`, built as `built`, at the rank of its node: what it writes,
     /// whether it records deferred changes, the readers of events and the deadline it needs,
     /// its classes and its events; what the rank had before is replaced. A system left out of
-    /// the graph (`BuiltSystem::left_out`) takes no place: it is listed (`left_out`), and the
-    /// compiler of the graph places no node for it. `ecs.bind_wrong_value` for a system built
+    /// the graph (`BuiltSystem::left_out`) takes no place: it is listed (`left_out`), the
+    /// compiler of the graph places no node for it, and the next system may be built at its
+    /// rank. `ecs.bind_wrong_value` for a system built
     /// for another world, other types, another rank, from another declaration, or for another
     /// mode of authority than the systems added before it. An exclusive system in a family was
     /// refused when it was built (`build_exclusive`).
@@ -121,8 +123,10 @@ impl GraphSystems {
         }
         self.authority = Some(built.authority);
         if built.left_out {
-            self.remove(rank);
-            self.left_out.push((rank, decl.name));
+            // Placed before, it is left out now.
+            self.entries.retain(|entry| entry.name != decl.name);
+            self.left_out.retain(|&name| name != decl.name);
+            self.left_out.push(decl.name);
             return Ok(());
         }
         let mut components = Vec::new();
@@ -206,7 +210,7 @@ impl GraphSystems {
                 .iter()
                 .find(|used| reads(used) && written_by_cosmetic(used.key))
             {
-                return Err(EcsError::CosmeticReadByPredicted {
+                return Err(EcsError::CosmeticSourceReadByPredicted {
                     system: entry.name,
                     ty: read.name,
                 });
@@ -219,7 +223,7 @@ impl GraphSystems {
     /// they were added: what `system.list` says `authority_only` for a world whose authority is
     /// elsewhere.
     pub fn left_out(&self) -> impl Iterator<Item = &'static str> + '_ {
-        self.left_out.iter().map(|&(_, name)| name)
+        self.left_out.iter().copied()
     }
 
     /// The least step a system of the graph asked to be called back at (`WakeAt`), if one

@@ -65,6 +65,8 @@ struct Attrs {
     tracking: Option<(TrackingKind, Span)>,
     toggle: Option<Span>,
     role: Option<RoleKind>,
+    /// Where `role` is written.
+    role_at: Option<Span>,
     replicated: bool,
     no_same_bits: bool,
     predicted: Option<Span>,
@@ -78,6 +80,13 @@ struct Attrs {
 /// written, never guessed.
 fn relation(meta: &ParseNestedMeta) -> syn::Result<(RelationAttrs, Span)> {
     let span = meta.path.require_ident()?.span();
+    if !meta.input.peek(syn::token::Paren) {
+        return Err(meta.error(
+            "`relation` takes its rules between parentheses: write `relation(targets = \"one\" \
+             | \"many\", on_target_destroyed = \"remove\" | \"destroy_source\" | \
+             \"keep_dangling\")`",
+        ));
+    }
     let mut targets = None;
     let mut on_target_destroyed = None;
     let mut ordered = None;
@@ -167,6 +176,7 @@ impl Attrs {
                     attrs.tracking = Some((kind, span));
                 } else if meta.path.is_ident("role") {
                     refuse_twice(&attrs.role, &meta)?;
+                    attrs.role_at = Some(meta.path.require_ident()?.span());
                     attrs.role = Some(word(
                         &meta,
                         &[
@@ -242,11 +252,10 @@ impl Attrs {
 
     /// The role: `derived` is the role `derived`.
     fn check_classes(&self) -> syn::Result<()> {
-        if let Some(span) = self.derived
-            && self.role.is_some()
-        {
-            return Err(syn::Error::new(
-                span,
+        if let (Some(derived), Some(role)) = (self.derived, self.role_at) {
+            return Err(both(
+                derived,
+                role,
                 "`derived` is the role `derived`: write `derived` or a `role`, not both",
             ));
         }
@@ -254,19 +263,20 @@ impl Attrs {
     }
 
     /// A link lives in its store of pairs, outside the archetypes: no place nor marks of a
-    /// column, refused on the key that says one.
+    /// column, refused on `relation` and on the key that says one.
     fn check_link(&self) -> syn::Result<()> {
-        if self.relation.is_none() {
+        let Some((_, link)) = self.relation else {
             return Ok(());
-        }
+        };
         let said = self
             .storage
             .map(|(_, span)| ("storage", span))
             .or(self.tracking.map(|(_, span)| ("tracking", span)));
         if let Some((key, span)) = said {
-            return Err(syn::Error::new(
+            return Err(both(
+                link,
                 span,
-                format!(
+                &format!(
                     "a link lives in its store of pairs, outside the archetypes: it has no \
                      column, so no `{key}`; take `{key}` off"
                 ),
@@ -274,6 +284,13 @@ impl Attrs {
         }
         Ok(())
     }
+}
+
+/// One refusal that holds to two keys, underlined at both.
+fn both(first: Span, second: Span, message: &str) -> syn::Error {
+    let mut refused = syn::Error::new(first, message);
+    refused.combine(syn::Error::new(second, message));
+    refused
 }
 
 /// The rules of shape the freeze holds too (`ShapeRule`), asserted from the engine's own rule

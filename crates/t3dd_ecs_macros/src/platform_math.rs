@@ -154,7 +154,9 @@ fn is_method_call(before: &[TokenTree], from: &[TokenTree]) -> bool {
 }
 
 /// The type of a float a name after `before` follows, with a path separator: `f64` for
-/// `f64::name` and for `<f64>::name` (the type itself between angle brackets, not a trait).
+/// `f64::name` and for `<f64>::name` (the type itself between angle brackets, not a trait);
+/// never for the parameter of a generic type (`Angle::<f64>::name`, `Angle<f64>::name`), whose
+/// function is the generic type's.
 fn float_path(before: &[TokenTree]) -> Option<&'static str> {
     let [rest @ .., TokenTree::Punct(first), TokenTree::Punct(second)] = before else {
         return None;
@@ -166,11 +168,21 @@ fn float_path(before: &[TokenTree]) -> Option<&'static str> {
     }
     let float = match rest {
         [
-            ..,
+            head @ ..,
             TokenTree::Punct(open),
             TokenTree::Ident(float),
             TokenTree::Punct(close),
-        ] if open.as_char() == '<' && close.as_char() == '>' => float,
+        ] if open.as_char() == '<' && close.as_char() == '>' => {
+            let generic = match head.last() {
+                Some(TokenTree::Ident(_)) => true,
+                Some(TokenTree::Punct(punct)) => punct.as_char() == ':',
+                _ => false,
+            };
+            if generic {
+                return None;
+            }
+            float
+        }
         [.., TokenTree::Ident(float)] => float,
         _ => return None,
     };
