@@ -17,24 +17,31 @@ pub(crate) fn fail(
     EngineError::new(code, ErrorMessage::built(template, text, details))
 }
 
+/// What opens a mark of a template, `{name}`.
+const MARK_OPEN: char = '{';
+
+/// What closes a mark of a template.
+const MARK_CLOSE: char = '}';
+
 /// `text` with each mark `{name}` replaced by the detail of that name; a mark without a
 /// detail stays as it is.
 fn fill(text: &str, details: &[(&'static str, BuiltDetail)]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(open) = rest.find('{') {
+    while let Some(open) = rest.find(MARK_OPEN) {
         out.push_str(&rest[..open]);
-        let after = &rest[open + 1..];
-        let Some(close) = after.find('}') else {
+        let after = &rest[open + MARK_OPEN.len_utf8()..];
+        let Some(close) = after.find(MARK_CLOSE) else {
             out.push_str(&rest[open..]);
             return out;
         };
         let name = &after[..close];
+        let after_mark = close + MARK_CLOSE.len_utf8();
         match details.iter().find(|(key, _)| *key == name) {
             Some((_, detail)) => out.push_str(&detail.to_string()),
-            None => out.push_str(&rest[open..open + close + 2]),
+            None => out.push_str(&rest[open..open + MARK_OPEN.len_utf8() + after_mark]),
         }
-        rest = &after[close + 1..];
+        rest = &after[after_mark..];
     }
     out.push_str(rest);
     out

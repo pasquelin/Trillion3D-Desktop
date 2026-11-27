@@ -303,7 +303,7 @@ fn the_status_inspects_the_repository_once() -> Outcome {
 fn the_status_says_git_lfs_without_heavy_files() -> Outcome {
     let fixture = Fixture::new("lfs-said")?;
     let settings = VcsSettings {
-        lfs_patterns: Vec::new(),
+        lfs_patterns: t3dd_settings::SettingList::new(),
         ..VcsSettings::default()
     };
     let git = GitProgram::new(&settings);
@@ -312,6 +312,114 @@ fn the_status_says_git_lfs_without_heavy_files() -> Outcome {
     assert_eq!(
         report.would_do.status.lfs_available,
         git.status(&game)?.lfs_available
+    );
+    Ok(())
+}
+
+#[test]
+fn a_creation_with_a_pattern_of_two_lines_writes_nothing() -> Outcome {
+    let fixture = Fixture::new("two-lines")?;
+    let settings = VcsSettings {
+        ignore_patterns: t3dd_settings::SettingList::of(&[String::from("target/\n!secret")]),
+        ..VcsSettings::default()
+    };
+    let git = GitProgram::new(&settings);
+    let refused = create_game(&fixture, "split", Some(true), &settings, &git).err();
+    assert_eq!(
+        refused.map(|error| error.code),
+        Some(t3dd_settings::codes::INVALID_COMBINATION)
+    );
+    // Neither the game nor its files of git.
+    assert!(!fixture.game_path("split").exists());
+    Ok(())
+}
+
+#[test]
+fn a_heavy_pattern_with_a_backslash_is_written_as_it_is_and_read_by_git() -> Outcome {
+    let fixture = Fixture::new("unquoted")?;
+    let settings = VcsSettings {
+        lfs_patterns: t3dd_settings::SettingList::of(&[
+            String::from("\\!important.txt"),
+            String::from("x\"y.bin"),
+        ]),
+        ..VcsSettings::default()
+    };
+    let git = GitProgram::new(&settings);
+    let (game, _) = create_game(&fixture, "unquoted", Some(true), &settings, &git)?;
+    // Written as they are: git needs no quote for them.
+    let attributes = lines(&game, ATTRIBUTES_FILE)?;
+    for wanted in [
+        "\\!important.txt filter=lfs diff=lfs merge=lfs -text lockable",
+        "x\"y.bin filter=lfs diff=lfs merge=lfs -text lockable",
+    ] {
+        assert!(attributes.iter().any(|line| line == wanted), "{wanted}");
+    }
+    // And git reads each as the pattern of the file it names.
+    let said = git_says(
+        &game,
+        &["check-attr", "filter", "--", "!important.txt", "x\"y.bin"],
+    )?;
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(
+        lines,
+        ["!important.txt: filter: lfs", "\"x\\\"y.bin\": filter: lfs"]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_heavy_pattern_with_a_space_is_read_by_git_as_written() -> Outcome {
+    let fixture = Fixture::new("quoted")?;
+    let settings = VcsSettings {
+        lfs_patterns: t3dd_settings::SettingList::of(&[
+            String::from("my sketch.psd"),
+            String::from("*.png"),
+        ]),
+        ..VcsSettings::default()
+    };
+    let git = GitProgram::new(&settings);
+    let (game, _) = create_game(&fixture, "quoted", Some(true), &settings, &git)?;
+    // What git itself gives each path: the pattern with a space is one pattern, and its
+    // second word never becomes an attribute of its first.
+    let said = git_says(
+        &game,
+        &[
+            "check-attr",
+            "filter",
+            "sketch.psd",
+            "--",
+            "my sketch.psd",
+            "my",
+            "a.png",
+        ],
+    )?;
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "my sketch.psd: filter: lfs",
+            "my sketch.psd: sketch.psd: unspecified",
+            "my: filter: unspecified",
+            "my: sketch.psd: unspecified",
+            "a.png: filter: lfs",
+            "a.png: sketch.psd: unspecified",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_heavy_pattern_that_starts_as_a_comment_is_read_by_git_as_a_pattern() -> Outcome {
+    let fixture = Fixture::new("comment")?;
+    let settings = VcsSettings {
+        lfs_patterns: t3dd_settings::SettingList::of(&[String::from("#notes.bin")]),
+        ..VcsSettings::default()
+    };
+    let git = GitProgram::new(&settings);
+    let (game, _) = create_game(&fixture, "commented", Some(true), &settings, &git)?;
+    assert_eq!(
+        git_says(&game, &["check-attr", "filter", "--", "#notes.bin"])?,
+        "#notes.bin: filter: lfs\n"
     );
     Ok(())
 }

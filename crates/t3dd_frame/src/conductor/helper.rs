@@ -12,18 +12,21 @@
 //! No `unsafe`, no spin: one wake of a thread more per deadline. Written and tested on every
 //! system; the default under Windows and Xbox until the boundary crate of P2 exists.
 
+use core::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
-use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
+use t3dd_base::{EngineError, MonotonicClock, NS_PER_MS, NanoDuration, Nanos, message};
 use t3dd_tasks::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, Scheduler,
 };
 
+use super::config::within;
 use super::waiter::{
     ConductorWaiter, LatenessWindow, WaitMethod, WaitPrecision, WakeCause, WakeHandle,
 };
+use crate::settings::FrameWaitSettings;
 use crate::track::FrameError;
 
 /// The deadline word when the conductor waits without one.
@@ -186,12 +189,14 @@ impl HelperSleepWaiter {
     ///
     /// # Errors
     ///
-    /// The scheduler refused a thread (`task.too_many_threads`, `task.thread_spawn_failed`).
+    /// No helper (`setting.out_of_range`): a wait without a helper would never wake; a slice
+    /// outside the bounds of `frame.wait.helper_slice_ms`. The scheduler refused a thread
+    /// (`task.too_many_threads`, `task.thread_spawn_failed`).
     pub fn new(
         scheduler: &Scheduler,
         helpers: u32,
         slice: NanoDuration,
-        window: usize,
+        window: NonZeroUsize,
     ) -> Result<Self, FrameError> {
         Self::with_sleep(scheduler, helpers, HelperSleep::PLATFORM, slice, window)
     }
@@ -201,15 +206,30 @@ impl HelperSleepWaiter {
     ///
     /// # Errors
     ///
-    /// The scheduler refused a thread (`task.too_many_threads`, `task.thread_spawn_failed`).
+    /// No helper, or a slice outside the bounds of `frame.wait.helper_slice_ms`
+    /// (`setting.out_of_range`, the key and its bounds cited), nothing raised; the scheduler
+    /// refused a thread (`task.too_many_threads`, `task.thread_spawn_failed`).
     pub fn with_sleep(
         scheduler: &Scheduler,
         helpers: u32,
         sleep: HelperSleep,
         slice: NanoDuration,
-        window: usize,
+        window: NonZeroUsize,
     ) -> Result<Self, FrameError> {
-        let count = usize::try_from(helpers.max(1)).unwrap_or(1);
+        if helpers == 0 {
+            return Err(no_helper());
+        }
+        // Constructed by the host, before the conductor checks its values: a slice under the
+        // bounds of `frame.wait.helper_slice_ms` would keep a helper awake on a whole core, one
+        // above them would make closing the wait take as long. The slice in milliseconds, as
+        // the setting counts it, exact for every slice within the bounds and written as given.
+        let slices = FrameWaitSettings::HELPER_SLICE_MS_RANGE;
+        let bounds = f64::from(*slices.start())..=f64::from(*slices.end());
+        let slice_ms = slice.0 as f64 / NS_PER_MS as f64;
+        within(FrameWaitSettings::HELPER_SLICE_MS, slice_ms, &bounds)?;
+        // A count of 32 bits fits the index of every target the engine runs on (32 bits or
+        // more).
+        let count = usize::try_from(helpers).unwrap_or(usize::MAX);
         let woken = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Shared {
             conductor: std::thread::current(),
@@ -223,7 +243,7 @@ impl HelperSleepWaiter {
             stopping: AtomicBool::new(false),
             helpers: (0..count).map(|_| Helper::default()).collect(),
             sleep,
-            slice_ns: slice.0.max(1),
+            slice_ns: slice.0,
         });
         let mut threads = Vec::with_capacity(count);
         for rank in 0..count {
@@ -304,6 +324,15 @@ impl HelperSleepWaiter {
         }
         false
     }
+}
+
+/// The refusal of a wait with helpers and no helper, which would never wake.
+fn no_helper() -> FrameError {
+    EngineError::new(
+        t3dd_settings::codes::OUT_OF_RANGE,
+        message!("a wait with helpers needs at least one helper: none asked";
+                 hint = "raise frame.wait.helper_threads"; hint_command = "setting.set"),
+    )
 }
 
 /// Asks the helpers to stop, and wakes them so that they see it.

@@ -2,16 +2,21 @@
 //! `docs/design/reglages.md` §3.6). Every setting of every crate resolves on each, within its
 //! bounds; the machine of measure is one example among them, never a target.
 //!
-//! The table is data, not code (amendment 19, points 28 and 36):
-//! `data/synthetic_machines.facts`, included at compile time and read at each call of
-//! `synthetic_machines`, by the one reader of a fact written as text (`--fact`). A design that
-//! adds a fact adds a line there. Read by the tests and by `setting.machine.check`, never in
-//! an image.
+//! The table is data, not code (amendment 19, points 28, 36 and 42):
+//! `data/synthetic_machines.facts`, included at compile time and read once, by the one reader
+//! of a fact written as text (`--fact`). A design that adds a fact adds a line there. Read by
+//! the tests and by `setting.machine.check`, a check of the author: the table and its reading
+//! are built with the option `author-files` only, never into a shipped game (DEC-101).
 
-use crate::fact::{FactSet, FactValue};
-use crate::file::read_fact;
+use crate::fact::FactSet;
+#[cfg(any(test, feature = "author-files"))]
+use crate::fact::known_fact;
+#[cfg(any(test, feature = "author-files"))]
+use crate::file::{ASSIGN, read_fact};
 
-/// A synthetic machine: its name and its facts.
+/// A synthetic machine: its name and its facts. Built in every build, by the preview of
+/// `setting.get {facts}` too; given out of the crate only with the table, under the option
+/// `author-files`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SyntheticMachine {
     /// What it stands for.
@@ -21,18 +26,33 @@ pub struct SyntheticMachine {
 }
 
 /// The table of the machines, as the crate ships it.
+#[cfg(feature = "author-files")]
 const TABLE: &str = include_str!("../data/synthetic_machines.facts");
 
+/// The machines of the table, read once, at the first call; or the line that does not read,
+/// kept to be said (`docs/design/reglages.md`, amendment 19, point 55 (d)).
+#[cfg(feature = "author-files")]
+static MACHINES: std::sync::LazyLock<Result<Vec<SyntheticMachine>, TableError>> =
+    std::sync::LazyLock::new(|| read_machines(TABLE));
+
 /// What opens a comment, to the end of its line.
+#[cfg(any(test, feature = "author-files"))]
 const COMMENT: char = '#';
 /// What opens the name of a block.
+#[cfg(any(test, feature = "author-files"))]
 const BLOCK_OPEN: char = '[';
 /// What closes the name of a block.
+#[cfg(any(test, feature = "author-files"))]
 const BLOCK_CLOSE: char = ']';
 /// The block of the facts every machine starts from.
+#[cfg(any(test, feature = "author-files"))]
 const EVERY_MACHINE: &str = "*";
+/// What joins the segments of the name of a fact.
+#[cfg(any(test, feature = "author-files"))]
+const SEGMENT: char = '.';
 
 /// A line of the table that does not read: its number, from 1, and why.
+#[cfg(any(test, feature = "author-files"))]
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct TableError {
     /// The line.
@@ -44,19 +64,49 @@ pub(crate) struct TableError {
 /// The table of synthetic machines of `docs/design/reglages.md` §3.6, with the sound devices
 /// of §3.18 and the facts of the third pass: each fact present and absent, each choice in
 /// two of its values. The table ships checked: `the_table_covers_each_fact_present_and_absent`
-/// fails at the place of a line that does not read, and this gives no machine for such a
-/// table, never a part of it.
+/// fails at the place of a line that does not read; for such a table this gives no machine,
+/// never a part of it, and `setting.machine.check` says the line and the reason. Read once;
+/// each call gives its own copy.
+#[cfg(feature = "author-files")]
 pub fn synthetic_machines() -> Vec<SyntheticMachine> {
-    read_machines(TABLE).unwrap_or_default()
+    MACHINES.as_ref().map_or_else(|_| Vec::new(), Clone::clone)
+}
+
+/// The machines of the table, or why it does not read: its line and the reason, for
+/// `setting.machine.check`; never no machine in silence.
+#[cfg(feature = "author-files")]
+pub(crate) fn machine_table() -> Result<Vec<SyntheticMachine>, String> {
+    table_or_why(&MACHINES)
+}
+
+/// The machines `read` gives, or why the table does not read.
+#[cfg(any(test, feature = "author-files"))]
+fn table_or_why(
+    read: &Result<Vec<SyntheticMachine>, TableError>,
+) -> Result<Vec<SyntheticMachine>, String> {
+    read.clone().map_err(|error| {
+        format!(
+            "the table of the synthetic machines, line {}: {}",
+            error.line, error.message
+        )
+    })
 }
 
 /// The machines of `text`, in the order of their blocks: each starts from the facts of the
-/// block `[*]`, then sets or replaces its own; `name=null` takes a fact out.
+/// block `[*]`, then sets or replaces its own; `name=null` marks a fact absent, as `--fact`
+/// does, so that a machine posed over other facts takes it away. Strict (amendment 19, point
+/// 42 (b)): a name of a fact the engine does not know, a line of another form, a fact written
+/// twice in a block, a second block `[*]` or one after a machine are refused, with the line
+/// and the reason.
+#[cfg(any(test, feature = "author-files"))]
 pub(crate) fn read_machines(text: &'static str) -> Result<Vec<SyntheticMachine>, TableError> {
     let mut common = FactSet::new();
+    let mut common_seen = false;
     let mut machines: Vec<SyntheticMachine> = Vec::new();
-    // The block being read: none before the first, `None` inside `[*]`.
+    // The block being read: none before the first, `None` inside `[*]`; and the facts it
+    // wrote.
     let mut current: Option<Option<SyntheticMachine>> = None;
+    let mut written_here: Vec<&'static str> = Vec::new();
     for (line, written) in (1..).zip(text.lines()) {
         let refused = |message: String| TableError { line, message };
         let written = written.trim();
@@ -71,12 +121,14 @@ pub(crate) fn read_machines(text: &'static str) -> Result<Vec<SyntheticMachine>,
             if let Some(Some(machine)) = current.take() {
                 machines.push(machine);
             }
+            written_here.clear();
             if name == EVERY_MACHINE {
-                if !machines.is_empty() || !common.is_empty() {
+                if common_seen || !machines.is_empty() {
                     return Err(refused(format!(
                         "the block [{EVERY_MACHINE}] comes once, before the machines"
                     )));
                 }
+                common_seen = true;
                 current = Some(None);
                 continue;
             }
@@ -91,9 +143,29 @@ pub(crate) fn read_machines(text: &'static str) -> Result<Vec<SyntheticMachine>,
             }));
             continue;
         }
+        let Some((fact, _)) = written.split_once(ASSIGN) else {
+            return Err(refused(format!(
+                "a line is a block `[name]`, a comment `{COMMENT}`, or a fact `name{ASSIGN}value`"
+            )));
+        };
+        if !is_fact_name(fact) {
+            return Err(refused(format!(
+                "`{fact}`: the name of a fact is of segments of lowercase letters, digits and \
+                 `_`, joined by `{SEGMENT}`, without a space"
+            )));
+        }
+        if known_fact(fact).is_none() {
+            return Err(refused(format!(
+                "`{fact}`: a fact the engine does not know"
+            )));
+        }
+        if written_here.contains(&fact) {
+            return Err(refused(format!("`{fact}`: written twice in its block")));
+        }
+        written_here.push(fact);
         let argument = u32::try_from(line).unwrap_or(u32::MAX);
         let (name, value) =
-            read_fact(written, argument).map_err(|error| refused(String::from(&*error.message)))?;
+            read_fact(written, argument).map_err(|error| refused(String::from(error.message)))?;
         let facts = match current.as_mut() {
             None => {
                 return Err(refused(format!(
@@ -103,10 +175,9 @@ pub(crate) fn read_machines(text: &'static str) -> Result<Vec<SyntheticMachine>,
             Some(None) => &mut common,
             Some(Some(machine)) => &mut machine.facts,
         };
-        match value {
-            FactValue::Absent => facts.retain(|held, _| **held != *name),
-            value => facts.set(&name, value),
-        }
+        // The name read is kept as it is: a new fact takes it, without a copy. An absent
+        // value stays, marked absent.
+        facts.replace_owned(name, value);
     }
     if let Some(Some(machine)) = current {
         machines.push(machine);
@@ -114,10 +185,28 @@ pub(crate) fn read_machines(text: &'static str) -> Result<Vec<SyntheticMachine>,
     Ok(machines)
 }
 
+/// Whether `name` has the form of the name of a fact: segments of a name, joined by `.`.
+#[cfg(any(test, feature = "author-files"))]
+fn is_fact_name(name: &str) -> bool {
+    name.split(SEGMENT).all(t3dd_base::is_name_segment)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fact::FactValue;
 
+    #[test]
+    fn a_table_that_does_not_read_is_said_with_its_line() {
+        // Never no machine in silence: the line and the reason (point 55 (d)).
+        let read = read_machines("[*]\nos=macos\n[a machine]\nnot a fact\n");
+        match table_or_why(&read) {
+            Err(why) => assert!(why.contains("line 4"), "{why}"),
+            Ok(machines) => panic!("refused: {machines:?}"),
+        }
+    }
+
+    #[cfg(feature = "author-files")]
     #[test]
     fn the_table_covers_each_fact_present_and_absent() {
         // The table reads whole, each line; a line that does not read says where.
@@ -128,7 +217,67 @@ mod tests {
                 error.line, error.message
             ),
         };
-        assert_eq!(machines, synthetic_machines());
+        // The machines and their facts as the table in code gave them before it became data,
+        // written out: one machine, every fact of its own.
+        let Some(low_power) = machines.iter().find(|machine| machine.name == "low power") else {
+            panic!("the machine low power");
+        };
+        let facts = &low_power.facts;
+        for (fact, value) in [
+            ("os", FactValue::Text("macos".into())),
+            ("arch", FactValue::Text("aarch64".into())),
+            ("cpu.cache_line_bytes", FactValue::Unsigned(128)),
+            ("memory.page_bytes", FactValue::Unsigned(16_384)),
+            ("cpu.allowed_units", FactValue::Unsigned(12)),
+            ("cpu.available_total", FactValue::Unsigned(6)),
+            ("memory.total_bytes", FactValue::Unsigned(103_079_215_104)),
+            ("device.class", FactValue::Text("laptop".into())),
+            ("power.low_power_mode", FactValue::Bool(true)),
+            ("cpu.throttled", FactValue::Bool(true)),
+            ("cpu.quota", FactValue::Float(1.0)),
+        ] {
+            assert_eq!(facts.get(fact), &value, "low power: {fact}");
+        }
+        let FactValue::Levels(levels) = facts.get("cpu.levels") else {
+            panic!("low power: its levels");
+        };
+        let levels: Vec<(&str, u32, u32, u64, u64, u32)> = levels
+            .iter()
+            .map(|level| {
+                (
+                    level.name.as_str(),
+                    level.available,
+                    level.max,
+                    level.l1d_bytes,
+                    level.l2_bytes,
+                    level.cores_per_l2,
+                )
+            })
+            .collect();
+        assert_eq!(
+            levels,
+            [
+                ("performance", 2, 8, 131_072, 16_777_216, 4),
+                ("efficiency", 4, 4, 65_536, 4_194_304, 4)
+            ]
+        );
+        // Each machine that says its levels and its units allowed has as many available as
+        // its levels give, never more than it allows: the rule the table in code computed.
+        for machine in &machines {
+            let (FactValue::Levels(levels), FactValue::Unsigned(allowed)) = (
+                machine.facts.get("cpu.levels"),
+                machine.facts.get("cpu.allowed_units"),
+            ) else {
+                continue;
+            };
+            let given: u64 = levels.iter().map(|level| u64::from(level.available)).sum();
+            assert_eq!(
+                machine.facts.get("cpu.available_total"),
+                &FactValue::Unsigned(given.min(*allowed)),
+                "{}",
+                machine.name
+            );
+        }
         let has = |name: &str, value: &dyn Fn(&FactValue) -> bool| {
             machines
                 .iter()
@@ -225,20 +374,29 @@ mod tests {
 
     #[test]
     fn a_wrong_line_of_the_table_says_where() {
-        for (text, line) in [
-            ("[*]\nos=linux\n[a]\ncpu.levels=[{\"name\": \"p\"}]\n", 4),
-            ("os=linux\n", 1),
-            ("[a]\nos=linux\n# a comment\n[a]\n", 4),
-            ("[a]\n[*]\n", 2),
-            ("[a]\nno value\n", 2),
+        for (text, line, said) in [
+            (
+                "[*]\nos=linux\n[a]\ncpu.levels=[{\"name\": \"p\"}]\n",
+                4,
+                "`available`",
+            ),
+            ("os=linux\n", 1, "in a block"),
+            ("[a]\nos=linux\n# a comment\n[a]\n", 4, "named once"),
+            ("[a]\n[*]\n", 2, "comes once"),
+            ("[*]\n[*]\n", 2, "comes once"),
+            ("[a]\nno value\n", 2, "a fact `name=value`"),
+            ("[a]\nos =linux\n", 2, "`os `"),
+            ("[a]\ncpu.alowed_units=4\n", 2, "does not know"),
+            ("[a]\nos=linux\nos=web\n", 3, "written twice"),
         ] {
-            assert_eq!(
-                read_machines(text).map_err(|error| error.line),
-                Err(line),
-                "{text}"
+            let error = read_machines(text).err();
+            assert_eq!(error.as_ref().map(|error| error.line), Some(line), "{text}");
+            assert!(
+                error.is_some_and(|error| error.message.contains(said)),
+                "{text}: {said}"
             );
         }
-        // A machine starts from the facts of `[*]`, and a `null` takes one out.
+        // A machine starts from the facts of `[*]`, and a `null` marks one absent.
         let Ok(machines) =
             read_machines("[*]\nos=linux\ncpu.quota=1.0\n[a]\ncpu.quota=null\n[b]\nos=web\n")
         else {
@@ -250,10 +408,10 @@ mod tests {
             &FactValue::Text("linux".into())
         );
         assert!(
-            !machines[0]
+            machines[0]
                 .facts
                 .iter()
-                .any(|(name, _)| name == "cpu.quota")
+                .any(|(name, value)| name == "cpu.quota" && *value == FactValue::Absent)
         );
         assert_eq!(machines[1].facts.get("os"), &FactValue::Text("web".into()));
         assert_eq!(machines[1].facts.get("cpu.quota"), &FactValue::Float(1.0));

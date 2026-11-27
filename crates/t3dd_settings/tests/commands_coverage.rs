@@ -13,18 +13,22 @@
 //! the `machine = none` that come from a measure and the constants the declarations name; it
 //! computes none of them itself.
 //!
-//! Run by the step `settings-coverage` of `tools/check.sh` (`dev.settings_coverage.check`),
-//! alone, with `--ignored`: `cargo test -p t3dd_settings --test commands_coverage -- --ignored`.
+//! Run alone, with `--ignored`: `cargo test -p t3dd_settings --features author-files --test
+//! commands_coverage -- --ignored`. A step of `tools/check.sh` that runs it
+//! (`settings-coverage`) comes with a later lot; until then, it is run by hand at each lot that
+//! declares settings.
 
-use std::collections::BTreeSet;
+// The table of the synthetic machines is a check of the author, built with its files.
+#![cfg(feature = "author-files")]
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use t3dd_base::{HostKind, HostProfile};
-use t3dd_command::settings::SearchSettings;
-use t3dd_settings::commands::{SettingsCatalog, SettingsSearch, declare_sets};
-use t3dd_settings::{SettingsBuilder, codes, synthetic_machines};
+use t3dd_settings::commands::{SettingsSearch, declare_sets};
+use t3dd_settings::{Lookup, SettingsBuilder, SettingsRegistry, synthetic_machines};
 
 #[test]
-#[ignore = "run by the settings-coverage step"]
+#[ignore = "run alone, by hand, with --ignored: it freezes a registry per host and machine"]
 fn settings_coverage() {
     // The one rule asks a description only where the texts of the reflection are built in:
     // this check is built with them, or C-9 would weaken without a word.
@@ -32,8 +36,11 @@ fn settings_coverage() {
         t3dd_command::texts_present(),
         "the coverage of the settings runs with the texts of the reflection (feature `descriptions`)"
     );
-    let mut incomplete = BTreeSet::new();
-    let mut checked = 0;
+    // Each lack once, with the set of its setting, and where it shows: the same lack of a
+    // declaration shows on every host and every machine.
+    let mut incomplete: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    // Every setting of every registry, by its name: those of a host in development only too.
+    let mut checked = BTreeSet::new();
     let mut to_measure = BTreeSet::new();
     let mut measured_without_machine = BTreeSet::new();
     let mut named = BTreeSet::new();
@@ -46,30 +53,30 @@ fn settings_coverage() {
                 panic!("the sets of the files are taken: {error}");
             }
             builder.add_facts(machine.facts.clone());
-            let (registry, report) = match builder.freeze() {
-                Ok(frozen) => frozen,
+            // A rule out of its bounds is a row of the coverage itself, said once there, not
+            // read again from the notes of the freeze.
+            let registry = match builder.freeze() {
+                Ok((registry, _)) => registry,
                 Err(error) => panic!("{} on {name_of_machine}: {error}", profile.as_str()),
             };
-            for note in &report.notes {
-                if note.code == codes::warnings::DERIVED_OUT_OF_BOUNDS {
-                    incomplete.insert(format!(
-                        "{} on {name_of_machine}, {}: its rule gives a value out of its bounds",
-                        note.message,
-                        profile.as_str()
-                    ));
-                }
-            }
-            let catalog = SettingsCatalog::freeze(&registry);
-            let search = SettingsSearch::freeze(&registry, &catalog, &SearchSettings::default());
-            let result = search.coverage();
-            checked = result.settings;
+            let place = format!("{} on {name_of_machine}", profile.as_str());
+            let index = registry.decl_index();
+            checked.extend(
+                (0..index.len())
+                    .filter_map(|at| u32::try_from(at).ok())
+                    .map(|number| String::from(index.name(t3dd_settings::SettingKey(number)))),
+            );
+            let result = SettingsSearch::coverage_of(&registry);
             for row in &result.incomplete {
-                incomplete.insert(format!(
-                    "{}, {} on {name_of_machine}: lacks {}",
-                    row.name,
-                    profile.as_str(),
-                    row.lacks.join(", ")
-                ));
+                incomplete
+                    .entry(format!(
+                        "{}{}: lacks {}",
+                        row.name,
+                        set_of(&registry, &row.name),
+                        row.lacks.join(", ")
+                    ))
+                    .or_default()
+                    .insert(place.clone());
             }
             to_measure.extend(result.to_measure.iter().cloned());
             measured_without_machine.extend(result.measured_without_machine.iter().cloned());
@@ -78,7 +85,8 @@ fn settings_coverage() {
     }
     // What the report of each lot copies.
     println!(
-        "settings checked: {checked}, each default on {} profiles of host and {} machines",
+        "settings checked: {}, each default on {} profiles of host and {} machines",
+        checked.len(),
         HostProfile::ALL.len(),
         machines.len()
     );
@@ -91,12 +99,30 @@ fn settings_coverage() {
         "constants named by the declarations, for the join of dev.settings_coverage.check:\n  {}",
         joined(&named, "\n  ")
     );
-    assert!(checked > 0);
+    let incomplete: BTreeSet<String> = incomplete
+        .into_iter()
+        .map(|(lack, places)| format!("{lack} (on {})", joined(&places, ", ")))
+        .collect();
     assert!(
         incomplete.is_empty(),
         "settings incomplete:\n{}",
         joined(&incomplete, "\n")
     );
+}
+
+/// ` (set <name>)`, the set that declares `setting` in `registry`, when the name is one: of a
+/// setting, or of the declaration of settings per key (`name.*`).
+fn set_of(registry: &SettingsRegistry, setting: &str) -> String {
+    let index = registry.decl_index();
+    let key = match index.lookup(setting) {
+        Lookup::Found { key, .. } => Some(key),
+        _ => (0..index.len())
+            .filter_map(|at| u32::try_from(at).ok())
+            .map(t3dd_settings::SettingKey)
+            .find(|key| index.decl(*key).is_some_and(|decl| decl.name == setting)),
+    };
+    key.and_then(|key| index.location(key))
+        .map_or_else(String::new, |(set, _)| format!(" (set {})", set.type_name))
 }
 
 /// The lines of `lines`, in order, joined by `separator`.

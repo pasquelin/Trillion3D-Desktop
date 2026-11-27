@@ -719,7 +719,7 @@ fn table_like(node: Node<'_>) -> Option<&dyn TableLike> {
     }
 }
 
-/// The deepest value of a setting, and the tables around it in a file: a limit
+/// Fixed (format): the deepest value of a setting, and the tables around it in a file: a limit
 /// (`{ min = …, max = … }`) holds a value one table deeper.
 const LIMIT_DEPTH: usize = 1;
 

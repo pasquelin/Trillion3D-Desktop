@@ -98,6 +98,11 @@ pub(crate) fn written(
                 texts.value(key, value)
             )
         }),
+        refused: outcome
+            .refused
+            .iter()
+            .map(|line| crate::commands::files::refused_line(registry.decl_index(), line))
+            .collect(),
     }
 }
 
@@ -277,10 +282,22 @@ pub(crate) fn clear(
     let requests = clear_requests(service.registry(), args, source)?;
     try_clears(service.registry(), &requests, |_, _| {})?;
     let mut removed = 0;
+    let mut refused = Vec::new();
     for request in requests {
         let name = String::from(clear_name(&request));
         match service.apply_call(call, SettingsEntry::Clear(request)) {
-            ReplyOutcome::Cleared(Ok(ClearOutcome { removed: count })) => removed += count,
+            ReplyOutcome::Cleared(Ok(ClearOutcome {
+                removed: count,
+                refused: lines,
+            })) => {
+                removed += count;
+                let index = service.registry().decl_index();
+                refused.extend(
+                    lines
+                        .iter()
+                        .map(|line| crate::commands::files::refused_line(index, line)),
+                );
+            }
             ReplyOutcome::Cleared(Err(refusal)) => {
                 return Err(refusal_error(service.registry(), &name, &refusal));
             }
@@ -294,7 +311,11 @@ pub(crate) fn clear(
         let (key, address) = target_of(registry, name)?;
         states_of(registry, &mut texts, key, address, name, &mut states)?;
     }
-    Ok(Cleared { removed, states })
+    Ok(Cleared {
+        removed,
+        states,
+        refused,
+    })
 }
 
 /// The entries each of `requests` would remove, nothing removed, the first refusal answered:
