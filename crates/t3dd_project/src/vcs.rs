@@ -52,9 +52,9 @@ pub const IGNORE_FILE: &str = ".gitignore";
 /// The file of the attributes, at the root of the project.
 pub const ATTRIBUTES_FILE: &str = ".gitattributes";
 
-/// The first line of a file this crate writes from nothing.
+/// The first line of a file this crate writes from nothing, after [`COMMENT_MARK`].
 const WRITTEN_FILE_HEADER: &str =
-    "# Written by `t3dd project.vcs.generate`: the lines it does not know are kept.";
+    " Written by `t3dd project.vcs.generate`: the lines it does not know are kept.";
 
 /// The attributes of every file: text found by git, kept with LF line ends.
 const TEXT_ATTRIBUTES: &str = "* text=auto eol=lf";
@@ -160,6 +160,10 @@ const PATTERN_QUOTE: char = '"';
 
 /// What ends a pattern of `.gitattributes`, unless the pattern is quoted.
 const PATTERN_END: char = ' ';
+
+/// What separates a key from its value in a line of `git config --get-regexp`
+/// (`git-config(1)`, git 2.54): the space that ends a pattern of `.gitattributes`.
+const CONFIG_SEPARATOR: char = PATTERN_END;
 
 /// `pattern` as `.gitattributes` reads it: as it is, or, only where git needs it (a space,
 /// which ends a pattern, or a double quote or the mark of a comment at its head), between
@@ -520,7 +524,7 @@ impl Git<'_> {
             && let Some(listed) = self.ask(&["config", "--local", "--get-regexp", PREPARED_KEYS])?
         {
             configuration.extend(listed.lines().map(|line| {
-                let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+                let (key, value) = line.split_once(CONFIG_SEPARATOR).unwrap_or((line, ""));
                 (key.to_owned(), value.to_owned())
             }));
         }
@@ -729,11 +733,12 @@ fn completed(current: Option<&str>, head: &[String], tail: &[String]) -> Option<
     // The comments the file opens with stay first.
     let opening: usize = own
         .split_inclusive('\n')
-        .take_while(|line| line.trim_start().starts_with('#'))
+        .take_while(|line| line.trim_start().starts_with(COMMENT_MARK))
         .map(str::len)
         .sum();
     let mut text = String::with_capacity(own.len());
     if current.is_none() {
+        text.push(COMMENT_MARK);
         text.push_str(WRITTEN_FILE_HEADER);
         text.push('\n');
     }
