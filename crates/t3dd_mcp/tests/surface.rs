@@ -11,13 +11,15 @@
 mod common;
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+#[cfg(feature = "rmcp")]
+use std::thread::ThreadId;
 use std::time::Duration;
 
 use common::{
     MODULES, Outcome, PLANT_NAME, RegistryHost, Served, Step, answer_of, answer_to,
-    approve_every_waiting, bytes_then_closed, cancel, every_tool, input_of, least_unsigned,
-    lines_of, meta_latest, plan_b_exchange, registry, request, session, session_unwaited, steps,
-    written_bytes, written_then_closed,
+    approve_every_waiting, bytes_then_closed, cancel, catalogue_of, every_tool, input_of,
+    least_unsigned, lines_of, meta_latest, plan_b_exchange, registry, request, session,
+    session_unwaited, steps, written_bytes, written_then_closed,
 };
 use serde_json::{Value, json};
 use t3dd_command::{envelope_schema, grammar::domain_of};
@@ -1089,14 +1091,14 @@ impl McpHost for Jobs {
     }
 
     fn catalog(&self) -> Vec<u8> {
-        let command = |name: &str| {
-            json!({"name": name, "title": name, "effect": "observe", "undo": "none",
-                   "input_schema": {"type": "object"}, "result_schema": {"type": "object"}})
-        };
-        json!({"commands": [command("bake.hold"), command("bake.run"), command("boom.now"),
-                            command("job.cancel"), command("job.wait"), command("release.now")]})
-        .to_string()
-        .into_bytes()
+        catalogue_of(&[
+            "bake.hold",
+            "bake.run",
+            "boom.now",
+            "job.cancel",
+            "job.wait",
+            "release.now",
+        ])
     }
 
     fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
@@ -2183,10 +2185,23 @@ struct CatalogueReadings {
     begun: u32,
     /// Whether a reading waits for the word of the test.
     held: bool,
+    /// The thread of each look at the generation of the catalogue, in order.
+    looks: Vec<ThreadId>,
+    /// The looks on the thread the test marked, when it marked them.
+    marked: usize,
+}
+
+#[cfg(feature = "rmcp")]
+impl CatalogueReadings {
+    /// The looks at the generation on `thread`.
+    fn looks_on(&self, thread: ThreadId) -> usize {
+        self.looks.iter().filter(|look| **look == thread).count()
+    }
 }
 
 /// A host whose catalogue (`session.info` alone) is read, counted, and held while the test holds
-/// it; whose calls are answered at once.
+/// it; which records the thread of each look at its generation; whose calls are answered at
+/// once.
 #[cfg(feature = "rmcp")]
 #[derive(Clone, Default)]
 struct HeldCatalogue(Arc<(Mutex<CatalogueReadings>, Condvar)>);
@@ -2207,19 +2222,33 @@ impl HeldCatalogue {
         }))
     }
 
-    /// A step that waits (bounded) until `begun` readings of the catalogue began.
-    fn step_until_begun(&self, begun: u32) -> Step {
+    /// A step that waits (bounded) until `done` holds of what the host saw; `what` says it.
+    fn step_until(
+        &self,
+        what: &'static str,
+        done: impl Fn(&CatalogueReadings) -> bool + Send + 'static,
+    ) -> Step {
         let host = self.clone();
         Step::Do(Box::new(move || {
             let readings = host.readings();
             let (_readings, waited) = host
                 .0
                 .1
-                .wait_timeout_while(readings, HELD_WAIT, |readings| readings.begun < begun)
+                .wait_timeout_while(readings, HELD_WAIT, |readings| !done(readings))
                 .unwrap_or_else(PoisonError::into_inner);
             if waited.timed_out() {
-                return Err(format!("{begun} readings of the catalogue never began"));
+                return Err(format!("{what}: never seen"));
             }
+            Ok(())
+        }))
+    }
+
+    /// A step that marks the looks at the generation made on `thread` so far.
+    fn step_mark(&self, thread: ThreadId) -> Step {
+        let host = self.clone();
+        Step::Do(Box::new(move || {
+            let mut readings = host.readings();
+            readings.marked = readings.looks_on(thread);
             Ok(())
         }))
     }
@@ -2228,6 +2257,8 @@ impl HeldCatalogue {
 #[cfg(feature = "rmcp")]
 impl McpHost for HeldCatalogue {
     fn generation(&self) -> u64 {
+        self.readings().looks.push(std::thread::current().id());
+        self.0.1.notify_all();
         1
     }
 
@@ -2241,18 +2272,18 @@ impl McpHost for HeldCatalogue {
             .1
             .wait_timeout_while(readings, HELD_WAIT, |readings| readings.held)
             .unwrap_or_else(PoisonError::into_inner);
-        json!({"commands": [{"name": "session.info", "title": "session.info",
-                             "effect": "observe", "undo": "none",
-                             "input_schema": {"type": "object"},
-                             "result_schema": {"type": "object"}}]})
-        .to_string()
-        .into_bytes()
+        catalogue_of(&["session.info"])
     }
 
     fn call(&self, _call: &HostCall<'_>) -> Vec<u8> {
         done(json!({}))
     }
 }
+
+/// The looks at the generation of the catalogue a reading of it makes, on its thread of
+/// blocking: one before it reads, one when it puts what it read in place.
+#[cfg(feature = "rmcp")]
+const LOOKS_PER_READING: usize = 2;
 
 #[cfg(feature = "rmcp")]
 #[test]
@@ -2264,6 +2295,9 @@ fn calls_that_find_the_pages_stale_together_read_the_catalogue_once() -> Outcome
     let copy = settings
         .clone()
         .with_list_ttl_ms(settings.list_ttl_ms() / 2)?;
+    // The server is served on this thread (`current_thread`): each request looks at the
+    // generation of the catalogue here; a reading of it goes on a thread of blocking.
+    let serving = std::thread::current().id();
     let lines = steps(
         Served::Rmcp,
         server,
@@ -2278,10 +2312,15 @@ fn calls_that_find_the_pages_stale_together_read_the_catalogue_once() -> Outcome
             })),
             // A call takes the copy and reads the catalogue again, held.
             Step::Post(call_latest(2, "session.info", json!({}))),
-            host.step_until_begun(2),
-            // Another call finds the pages stale too, while that reading goes on; once `rmcp`
-            // answered the `ping` after it, it came to its look at the catalogue.
+            host.step_until("the second reading begun", |readings| readings.begun >= 2),
+            host.step_mark(serving),
+            // Another call looks at the generation while that reading is held: it finds the
+            // pages stale too.
             Step::Post(call_latest(3, "session.info", json!({}))),
+            host.step_until("the look of the third call", move |readings| {
+                readings.looks_on(serving) > readings.marked
+            }),
+            // Answered on the thread of the server after the third call came to its wait.
             Step::Send(request(4, "ping", json!({}))),
             host.step_hold(false),
         ],
@@ -2295,6 +2334,11 @@ fn calls_that_find_the_pages_stale_together_read_the_catalogue_once() -> Outcome
             .ok_or_else(|| format!("the answer of the call {id}: {answered:?}"))?;
         assert_eq!(answer["result"]["isError"], false, "{answer}");
     }
-    assert_eq!(host.readings().begun, 2);
+    let readings = host.readings();
+    assert_eq!(readings.begun, 2);
+    // The call that waited for its turn found the catalogue fresh on the thread of the server:
+    // no look on a thread of blocking but those of the two readings.
+    let blocking = readings.looks.len() - readings.looks_on(serving);
+    assert_eq!(blocking, 2 * LOOKS_PER_READING, "{:?}", readings.looks);
     Ok(())
 }

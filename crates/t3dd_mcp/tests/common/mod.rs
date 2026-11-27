@@ -21,7 +21,7 @@ pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 mod lines;
 
 use lines::ChannelOutput;
-pub use lines::{cancel, least_unsigned, meta_latest, request};
+pub use lines::{cancel, catalogue_of, least_unsigned, meta_latest, request};
 
 /// The arguments of a move.
 #[command_args]

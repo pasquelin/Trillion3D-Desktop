@@ -1,7 +1,7 @@
 //! What both programs of tests share (`surface`, through `common`, and `gate_host`): the
 //! messages and lines of MCP they write and read (a request, the `_meta` of the revision
-//! `2026-07-28`, a cancellation, an output that hands each line written to the test), and the
-//! least value a setting of `mcp.*` admits.
+//! `2026-07-28`, a cancellation, an output that hands each line written to the test), the
+//! catalogue of a host of the tests, and the least value a setting of `mcp.*` admits.
 
 use std::sync::mpsc::Sender;
 
@@ -9,6 +9,19 @@ use serde_json::{Value, json};
 use t3dd_mcp::McpSettings;
 use t3dd_reflect::{NumericRange, Reflected};
 use t3dd_settings::SettingRef;
+
+/// The catalogue (`t3dd.catalog.v1`) of a host of the tests whose commands are `names`: each an
+/// observation without undo, its arguments and its result objects.
+pub fn catalogue_of(names: &[&str]) -> Vec<u8> {
+    let commands: Vec<Value> = names
+        .iter()
+        .map(|name| {
+            json!({"name": name, "title": name, "effect": "observe", "undo": "none",
+                   "input_schema": {"type": "object"}, "result_schema": {"type": "object"}})
+        })
+        .collect();
+    json!({ "commands": commands }).to_string().into_bytes()
+}
 
 /// The least value `setting`, a setting of `mcp.*` without a sign, admits, as its declaration
 /// gives it.

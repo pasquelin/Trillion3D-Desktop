@@ -30,7 +30,7 @@ type Outcome = Result<(), Box<dyn std::error::Error>>;
 #[path = "common/lines.rs"]
 mod lines;
 
-use lines::{ChannelOutput, cancel, least_unsigned, meta_latest, request};
+use lines::{ChannelOutput, cancel, catalogue_of, least_unsigned, meta_latest, request};
 
 /// A value carried by a call and given back by it.
 #[command_args]
@@ -1051,10 +1051,7 @@ impl McpHost for Recorded {
         1
     }
     fn catalog(&self) -> Vec<u8> {
-        br#"{"commands": [{"name": "session.info", "title": "session.info",
-             "effect": "observe", "undo": "none", "input_schema": {"type": "object"},
-             "result_schema": {"type": "object"}}]}"#
-            .to_vec()
+        catalogue_of(&["session.info"])
     }
     fn call(&self, _call: &HostCall<'_>) -> Vec<u8> {
         self.callers
@@ -1404,14 +1401,7 @@ impl McpHost for HeldThenJob {
     }
 
     fn catalog(&self) -> Vec<u8> {
-        let command = |name: &str| {
-            json!({"name": name, "title": name, "effect": "observe", "undo": "none",
-                   "input_schema": {"type": "object"}, "result_schema": {"type": "object"}})
-        };
-        json!({"commands": [command("bake.hold"), command("bake.run"), command("job.cancel"),
-                            command("session.info")]})
-        .to_string()
-        .into_bytes()
+        catalogue_of(&["bake.hold", "bake.run", "job.cancel", "session.info"])
     }
 
     fn call(&self, call: &HostCall<'_>) -> Vec<u8> {

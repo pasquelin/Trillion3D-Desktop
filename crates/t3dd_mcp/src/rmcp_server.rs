@@ -140,15 +140,19 @@ fn refresh_out_of_lock(server: &Mutex<McpServer>) -> Result<bool, RpcError> {
 /// [`refresh_out_of_lock`], off the threads of `rmcp`, since reading a catalogue may take a
 /// while: for a request that found the catalogue stale, in the one look it takes under the
 /// lock. One reading at a time, in its turn (`reading`): a request that finds one going on
-/// waits for its end, asleep, holding no thread, then looks again under the lock, and finds
-/// the catalogue fresh, put in place by that reading, without reading it again; the pages it
-/// serves are those of the catalogue of now, as for the request that read it.
+/// waits for its end, asleep, holding no thread, then looks again under the lock, here, and
+/// finds the catalogue fresh, put in place by that reading: it goes on with no thread of
+/// blocking and no reading; the pages it serves are those of the catalogue of now, as for the
+/// request that read it.
 async fn refreshed(
     server: &Arc<Mutex<McpServer>>,
     reading: &Arc<Reading>,
 ) -> Result<bool, RpcError> {
     // The turn goes with the reading itself, whatever becomes of the request that waits for it.
     let turn = Arc::clone(reading).lock_owned().await;
+    if lock(server).fresh() {
+        return Ok(false);
+    }
     let server = Arc::clone(server);
     tokio::task::spawn_blocking(move || {
         let refreshed = refresh_out_of_lock(&server);
