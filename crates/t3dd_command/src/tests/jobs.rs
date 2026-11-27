@@ -1187,6 +1187,11 @@ fn cancelled_job_waiting_on_its_storage_waits_for_its_answer() -> Outcome {
     // Nothing to run before the storage answers: the job is woken by it, never taken up at
     // each keeping.
     assert_eq!(runner.run_once(&registry), 0);
+    assert!(
+        !registry
+            .job_info(job)
+            .is_some_and(|info| info.state.is_over())
+    );
     let _ = settle(&registry, &runner, &storage);
     assert_eq!(
         registry.job_info(job).map(|info| info.state),

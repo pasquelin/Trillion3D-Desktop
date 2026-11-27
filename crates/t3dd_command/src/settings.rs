@@ -1421,14 +1421,13 @@ mod tests {
             use std::os::unix::ffi::OsStrExt;
             let mut bytes = values;
             bytes.persist_backup_dir = Some(PathBuf::from(std::ffi::OsStr::from_bytes(&[0xff])));
-            assert!(
-                bytes
-                    .out_of_range()
-                    .is_some_and(|text| text.starts_with("`persist.backup_dir`: the path")
-                        && text.ends_with(
-                        "is not text: the settings, the files and the messages of the engine are UTF-8"
+            assert!(bytes.out_of_range().is_some_and(|text| {
+                text.starts_with("`persist.backup_dir`: the path")
+                    && text.ends_with(concat!(
+                        "is not text: the settings, the files and the messages of the ",
+                        "engine are UTF-8"
                     ))
-            );
+            }));
         }
     }
 }

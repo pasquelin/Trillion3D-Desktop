@@ -106,8 +106,9 @@ struct JobSlot {
 
 impl JobSlot {
     /// Forgets a wake of the storage that came before this step: written only when it is
-    /// up. Who raises it: `wake_job`, the service of storage, before it looks for the task;
-    /// who lowers it: only the holder of the task, here. Read up, it is lowered as before (a
+    /// up. Who raises it: `wake_job` (the service of storage, the boundary of a track that
+    /// wakes its sleepers, the answers of a script), before it looks for the task; who
+    /// lowers it: only the holder of the task, here. Read up, it is lowered as before (a
     /// wake raised between the read and the write was forgotten as much by the write
     /// alone); read down, writing nothing is writing down at the read, and a wake raised
     /// after stays up, as it did after the write alone.
