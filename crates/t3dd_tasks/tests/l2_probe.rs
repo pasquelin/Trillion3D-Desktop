@@ -7,6 +7,7 @@
 //! within a bound of time, or fails.
 
 mod l2_common;
+mod probe_nudge;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
@@ -22,21 +23,9 @@ use t3dd_tasks::{
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
-/// Posts a task of a frame and waits until it ran, then leaves a millisecond: the worker that
-/// ran it goes to rest with nothing in flight, where the probe and the measure take their
-/// turn. A task posted while the one before still waits would keep a frame in flight at every
-/// rest of a loaded machine, and the probe would never run. At rest with nothing to do, no
-/// worker wakes for them (D16).
+/// The shared nudge (`probe_nudge`), waiting under the bound of this file.
 fn nudge(scheduler: &Scheduler) -> bool {
-    if let Ok(posted) = scheduler.spawn_boxed(Band::Frame, TaskTraits::default(), Box::new(|_| {}))
-    {
-        assert!(
-            until(|| scheduler.is_finished(posted)),
-            "a task posted never ran"
-        );
-    }
-    std::thread::sleep(Duration::from_millis(1));
-    true
+    probe_nudge::nudge(scheduler, |done| until(done))
 }
 
 fn probes(status: &SchedulerStatus) -> u64 {
@@ -112,20 +101,20 @@ fn throttle_probe_never_runs_in_flight() {
 fn stale_probe_makes_fact_absent() {
     within(|| {
         let mut config = probing();
-        // The youngest age past which the fact is absent its setting admits.
-        let oldest = NanoDuration(
+        // The least age past which the fact is absent its setting admits.
+        let max_age = NanoDuration(
             u64::from(*TaskThrottleSettings::MAX_PROBE_AGE_MS_RANGE.start()) * NS_PER_MS,
         );
-        config.throttle.max_probe_age = Some(oldest);
+        config.throttle.max_probe_age = Some(max_age);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         assert!(until(
             || nudge(&scheduler) && scheduler.throttle_reading().throttled.is_some()
         ));
         scheduler.open_frame_run();
-        std::thread::sleep(Duration::from_nanos(oldest.0) + Duration::from_millis(50));
+        std::thread::sleep(Duration::from_nanos(max_age.0) + Duration::from_millis(50));
         let reading = scheduler.throttle_reading();
         assert_eq!(reading.throttled, None, "{reading:?}");
-        assert!(reading.age.is_some_and(|age| age > oldest));
+        assert!(reading.age.is_some_and(|age| age > max_age));
         scheduler.close_frame_run();
         assert!(until(
             || nudge(&scheduler) && scheduler.throttle_reading().throttled.is_some()
@@ -465,7 +454,9 @@ fn a_rule_past_the_bounds_of_its_setting_is_brought_to_them() {
             "{reading:?}"
         );
         assert!(reading.slowdown_factor_capped);
-        // Within the bounds, at the default margin, neither is brought back.
+        // Within the bounds, at the default margin, neither is brought back: the first
+        // scheduler stopped before the second starts.
+        drop(scheduler);
         config.throttle.factor_margin = margin;
         if let [fast, slow] = &mut description.levels[..] {
             fast.capacity = Some(1_000.0);

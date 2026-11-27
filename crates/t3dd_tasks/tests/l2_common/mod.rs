@@ -31,8 +31,9 @@ pub fn progressed() {
 
 /// Runs `body` on a thread of its own, and fails if it makes no step (`progressed`, each
 /// wait of `until` that came) within `LIMIT`; failed on that thread, it fails with the same
-/// message. A hang never makes a step, and fails within `LIMIT`; a test that moves forward
-/// on a loaded machine, slower than alone, is never failed by the sum of its waits.
+/// message. The watch looks once per `LIMIT`: a hang right after a step fails between `LIMIT`
+/// and twice `LIMIT`; a test that moves forward on a loaded machine, slower than alone, is
+/// never failed by the sum of its waits.
 pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
     let (sender, receiver) = mpsc::channel();
     let steps = Arc::new(AtomicU64::new(0));

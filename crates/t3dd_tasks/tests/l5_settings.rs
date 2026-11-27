@@ -612,12 +612,16 @@ fn the_new_settings_reach_the_scheduler() {
 /// The combinations of the new settings that cannot run are refused.
 #[test]
 fn the_combinations_of_the_new_settings_are_checked() {
+    // The fewest places of the queue its setting admits: a part of it under one place is
+    // refused, one place exactly is taken.
+    let places = *TaskPerfHintSettings::QUEUE_SLOTS_RANGE.start();
+    let one_place = 1.0 / f64::from(places);
     let mut hint = TaskPerfHintSettings {
-        queue_slots: 4,
-        wake_fill_fraction: 0.1,
+        queue_slots: places,
+        wake_fill_fraction: one_place / 2.0,
     };
     assert!(check(TaskPerfHintSettings::DECL, &hint).is_err());
-    hint.wake_fill_fraction = 0.25;
+    hint.wake_fill_fraction = one_place;
     assert!(check(TaskPerfHintSettings::DECL, &hint).is_ok());
     let mut throttle = TaskThrottleSettings {
         calibration_runs: 4,
@@ -626,4 +630,181 @@ fn the_combinations_of_the_new_settings_are_checked() {
     assert!(check(TaskThrottleSettings::DECL, &throttle).is_err());
     throttle.calibration_runs = 3;
     assert!(check(TaskThrottleSettings::DECL, &throttle).is_ok());
+}
+
+/// The facts of a machine of one level of `units` units.
+fn machine_of(units: u32) -> FactSet {
+    let name = match NameKey::new("performance") {
+        Ok(name) => name,
+        Err(error) => panic!("a name of level: {error:?}"),
+    };
+    FactSet::new().with(
+        "cpu.levels",
+        FactValue::Levels(Box::new([t3dd_settings::CpuLevel {
+            name,
+            available: units,
+            max: units,
+            l1d_bytes: 0,
+            l2_bytes: 0,
+            cores_per_l2: 0,
+        }])),
+    )
+}
+
+/// The effective common value of `name`, a count.
+fn count_of(registry: &SettingsRegistry, name: &str) -> u64 {
+    match value(registry, name) {
+        SettingValue::Unsigned(count) => count,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+/// `task.max_participants` reads `task.frame_workers` (amendment 26 point 19 (d)): frame
+/// workers written past the units of the machine are taken, the participants rising to them
+/// and the place of the conductor; only two values written in disagreement are refused.
+#[test]
+fn written_frame_workers_raise_the_participants() {
+    for (facts, units) in [(machine_of(4), 4), (FactSet::new(), 0)] {
+        let written = units + 4;
+        let registry = registry_with(
+            HostProfile::Development,
+            facts,
+            &[("task.frame_workers", SettingValue::Unsigned(written))],
+        );
+        assert_eq!(
+            count_of(&registry, "task.frame_workers"),
+            written,
+            "{units}"
+        );
+        assert_eq!(
+            count_of(&registry, "task.max_participants"),
+            written + 1,
+            "{units}"
+        );
+    }
+    // Both written, in disagreement: never more frame workers than the participants leave.
+    let registry = registry_with(
+        HostProfile::Development,
+        machine_of(4),
+        &[
+            ("task.frame_workers", SettingValue::Unsigned(8)),
+            ("task.max_participants", SettingValue::Unsigned(8)),
+        ],
+    );
+    assert!(
+        count_of(&registry, "task.frame_workers") < count_of(&registry, "task.max_participants")
+    );
+}
+
+/// Without a registry, a combination one side of which is left to its rule is judged once
+/// the rules are resolved, by the functions of the registry (amendment 26 point 19 (d)): the
+/// start refuses what the registry would refuse.
+#[test]
+fn a_combination_left_to_a_rule_is_judged_at_start() {
+    let refused_naming = |config: &SchedulerConfig, name: &str| match t3dd_tasks::Scheduler::start(
+        config,
+        &eight_and_four(),
+    ) {
+        Err(t3dd_tasks::TaskError::SettingsRefused { settings, .. }) => {
+            assert!(settings.contains(&name), "{settings:?}");
+        }
+        Err(error) => panic!("{name}: {error}"),
+        Ok(_) => panic!("{name}: started"),
+    };
+    // The frame workers of the rule against the fewest participants written.
+    let config = SchedulerConfig {
+        max_participants: Count::Set(*TaskSettings::MAX_PARTICIPANTS_RANGE.start()),
+        ..SchedulerConfig::default()
+    };
+    refused_naming(&config, "task.max_participants");
+    // The factor of the rule against a threshold of return written above it.
+    let mut config = SchedulerConfig::default();
+    config.throttle.level_ratio = ProbeValue::Set(2.0);
+    config.throttle.release_factor = ProbeValue::Set(3.0);
+    refused_naming(&config, "task.throttle.release_factor");
+}
+
+/// On a machine that tells nothing of its cores, the registry at its defaults passes the
+/// checks of its sets (amendment 26 point 18 (b)): the least machine, one frame worker and
+/// two participants.
+#[test]
+fn the_defaults_on_a_mute_machine_pass_the_checks() {
+    let registry = registry(HostProfile::Development, FactSet::new());
+    let (frame, participants) = (
+        count_of(&registry, "task.frame_workers"),
+        count_of(&registry, "task.max_participants"),
+    );
+    assert_eq!((frame, participants), (1, 2));
+    let task = TaskSettings {
+        frame_workers: u32::try_from(frame).unwrap_or(u32::MAX),
+        max_participants: u32::try_from(participants).unwrap_or(u32::MAX),
+        ..TaskSettings::default()
+    };
+    assert!(check(TaskSettings::DECL, &task).is_ok());
+}
+
+/// A derived reserve stays within the range of its setting (amendment 26 point 19 (c)): at
+/// the top, the most places the setting admits; the least of the global queues starts at the
+/// floor of the queues; and the places per participant move the places derived.
+#[test]
+fn a_derived_reserve_stays_within_its_range() {
+    // Five hundred and twelve units: the most places per participant pass every top.
+    let most =
+        |range: core::ops::RangeInclusive<u32>| SettingValue::Unsigned(u64::from(*range.end()));
+    let wide = registry_with(
+        HostProfile::Development,
+        machine_of(512),
+        &[
+            (
+                "task.global_queue_slots.per_participant",
+                most(t3dd_tasks::TaskGlobalQueueSlotsSettings::PER_PARTICIPANT_RANGE),
+            ),
+            (
+                "task.job_slots.per_participant",
+                most(t3dd_tasks::TaskJobSlotsSettings::PER_PARTICIPANT_RANGE),
+            ),
+        ],
+    );
+    for (name, range) in [
+        (
+            "task.global_queue_slots",
+            TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE,
+        ),
+        (
+            "task.boxed_task_slots",
+            TaskSettings::BOXED_TASK_SLOTS_RANGE,
+        ),
+        ("task.job_slots", TaskSettings::JOB_SLOTS_RANGE),
+    ] {
+        assert_eq!(value(&wide, name), most(range), "{name}");
+    }
+    // The least of the global queues: its range starts at the floor of the queues.
+    let least = t3dd_tasks::TaskGlobalQueueSlotsSettings::TYPE_DESC
+        .fields
+        .iter()
+        .find(|field| field.name == "least")
+        .and_then(|field| field.range);
+    assert_eq!(
+        least,
+        Some(NumericRange::Unsigned {
+            min: u64::from(*TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start()),
+            max: u64::from(*TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.end()),
+        })
+    );
+    // Per participant, past the least: twelve participants possible on the machine of
+    // measure, a thousand places each.
+    for (rule, reserve) in [
+        (
+            "task.global_queue_slots.per_participant",
+            "task.global_queue_slots",
+        ),
+        ("task.job_slots.per_participant", "task.job_slots"),
+    ] {
+        let per = registry_with(
+            HostProfile::Development,
+            reference_facts(),
+            &[(rule, SettingValue::Unsigned(1_000))],
+        );
+        assert_eq!(count_of(&per, reserve), 12_000, "{rule}");
+    }
 }

@@ -5,6 +5,7 @@
 //! participants, graphs installed again under load, nodes bound to a thread, zero worker
 //! threads, and a panic caught at the frontier of a batch.
 
+mod image_period;
 mod l3_common;
 
 use core::any::Any;
@@ -1112,6 +1113,9 @@ fn bound_batch_never_lost_and_a_small_inbox_refused() {
             match harness.scheduler.install_graph(other, bound) {
                 Err(refused) => {
                     assert_eq!(refused.error, GraphError::InboxTooSmall);
+                    // Refused at the exact place: the first graph keeps one place, each
+                    // graph since one more, and the inbox fills then, not sooner.
+                    assert_eq!(installed, room - 1, "refused before the room was full");
                     break;
                 }
                 Ok(()) => {
@@ -2077,7 +2081,7 @@ fn overruns_are_counted_per_run() {
         config.graph.node_timing = true;
         // The budget of a batch is a fraction of the period of the image: without one, no
         // batch overruns (amendment 26 point 9). The period the conductor gives at 120 Hz.
-        config.initial_frame_period = Some(NanoDuration(8_333_333));
+        config.initial_frame_period = Some(image_period::IMAGE_PERIOD);
         let mut harness = Harness::new(&config, &one_level(4));
         // `SLOW` nodes of one batch each, slow in the first run only. A loaded machine may make
         // a fast batch overrun too: the second run counts fewer than `SLOW`, never `SLOW` again.
@@ -2430,9 +2434,29 @@ static HOLD: TaskKind = TaskKind {
 fn tail_config() -> t3dd_tasks::SchedulerConfig {
     let mut config = config(1);
     config.service_helps_frame = t3dd_tasks::Choice::On;
-    config.tail_fast_only = t3dd_tasks::Choice::On;
+    // The service of the standard class: the stop waits for every worker, which the lowest
+    // class may keep off the cores of a loaded machine.
+    config.service_class = Some(t3dd_topology::ThreadClass::Standard);
     config.graph.min_blocks_per_batch = 1;
     config
+}
+
+/// The machine of a test of the tail: two levels, where the rule of the last batch is on by
+/// itself — a configuration may not force it, `task.tail_fast_only` offers `auto` and `off`
+/// only.
+fn tail_machine() -> t3dd_topology::CpuTopology {
+    let description = t3dd_topology::TopologyDescription::of_levels(
+        vec![
+            t3dd_topology::LevelDescription::cores("Performance", 2),
+            t3dd_topology::LevelDescription::cores("Efficiency", 2),
+        ],
+        0,
+        0,
+    );
+    match t3dd_topology::CpuTopology::from_description(&description) {
+        Ok(topology) => topology,
+        Err(error) => panic!("a test topology: {error}"),
+    }
 }
 
 /// The blocks of the node of a test of the tail.
@@ -2466,7 +2490,7 @@ fn the_last_batch_of_a_node_goes_to_the_fast_family() {
         let mut config = tail_config();
         // The node is one batch: the first is the last.
         config.graph.min_blocks_per_batch = TAIL_BLOCKS as u32;
-        let mut harness = Harness::new(&config, &one_level(4));
+        let mut harness = Harness::new(&config, &tail_machine());
         let on_slow = Arc::new(AtomicBool::new(false));
         let ran_on_slow = Arc::clone(&on_slow);
         let fell_asleep = Gate::new();
@@ -2508,7 +2532,7 @@ fn the_last_batch_of_a_node_goes_to_the_fast_family() {
 #[test]
 fn a_slow_helper_runs_the_last_batch_when_the_fast_ones_are_busy() {
     within(|| {
-        let mut harness = Harness::new(&tail_config(), &one_level(4));
+        let mut harness = Harness::new(&tail_config(), &tail_machine());
         let work = GraphSpec::new(
             "test",
             vec![par("work", TAIL_BLOCKS as u32, |_, _| {

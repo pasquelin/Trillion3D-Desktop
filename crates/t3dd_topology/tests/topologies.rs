@@ -5,6 +5,9 @@
 //! past one; each worker in a domain, no domain with permitted units without a worker; the
 //! cores of the sound kept free of frame workers.
 
+mod common;
+
+use common::RULES;
 use t3dd_topology::{
     AbsentFact, CpuQuota, CpuTopology, DomainDescription, LevelDescription, Placement, SystemKind,
     TopologyDescription, TopologyFact, UnitSet, WorkerPlan, WorkerRules, placement_rule,
@@ -14,15 +17,6 @@ use t3dd_topology::{
 /// The cache line and the page of every described machine: the rule reads neither.
 const LINE: u32 = 64;
 const PAGE: u32 = 4096;
-
-/// The values of the rule the design declares (`task.rule.*`).
-const RULES: WorkerRules = WorkerRules {
-    frame_min_share: 0.5,
-    service_min_share: 1.0 / 16.0,
-    fast_level_min_capacity: 0.6,
-    blocking_share: 0.5,
-    count_hardware_threads: false,
-};
 
 /// One level: label, cores, threads per core, capacity.
 type Level = (&'static str, u16, u8, Option<f32>);

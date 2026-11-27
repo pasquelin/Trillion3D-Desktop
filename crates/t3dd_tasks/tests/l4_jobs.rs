@@ -5,6 +5,7 @@
 //! `Background` give way to energy; a blocking task never runs on a frame worker; a token a
 //! full shelf refused comes back.
 
+mod image_period;
 mod l4_common;
 mod l4_holds;
 
@@ -924,7 +925,7 @@ fn a_job_is_demoted_after_its_count_of_overruns() {
     within(|| {
         let mut config = workers(1, 1);
         // A period known: the budget of a step is a part of it.
-        config.initial_frame_period = Some(NanoDuration(8_333_333));
+        config.initial_frame_period = Some(image_period::IMAGE_PERIOD);
         let row = TaskSettings::STEP_OVERRUNS_BEFORE_DEMOTION_DEFAULT + 2;
         config.jobs.step_overruns_before_demotion = row;
         let scheduler = Scheduler::start(&config, &one_level(4))?;

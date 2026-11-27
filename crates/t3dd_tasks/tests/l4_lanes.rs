@@ -4,6 +4,7 @@
 //! element overtakes, and the close of that run starts it again without a wake meanwhile; a
 //! full lane refuses; a closed lane drops what waits.
 
+mod image_period;
 mod l4_common;
 mod l4_runs;
 
@@ -381,7 +382,7 @@ fn a_drain_gives_the_hand_back_and_keeps_its_place() {
         // never gives the hand back (amendment 26 point 9). The period the conductor gives at
         // 120 Hz.
         let mut config = workers(1, 1);
-        config.initial_frame_period = Some(t3dd_base::NanoDuration(8_333_333));
+        config.initial_frame_period = Some(image_period::IMAGE_PERIOD);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         const LONG: u64 = 20;
         let lane = scheduler.open_lane(spec("test.yields", 1, 64, Band::Service))?;

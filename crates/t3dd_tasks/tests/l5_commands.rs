@@ -7,6 +7,7 @@ mod l5_calls;
 mod l5_common;
 mod l5_graphs;
 mod l5_topics;
+mod probe_nudge;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -63,11 +64,9 @@ static NOTHING: TaskKind = TaskKind {
     run: nothing,
 };
 
-/// Posts a task of a frame, a millisecond apart: a worker runs it, then rests.
+/// The shared nudge (`probe_nudge`), waiting under the bound of this file.
 fn nudge(scheduler: &Scheduler) -> bool {
-    std::thread::sleep(Duration::from_millis(1));
-    let _ = scheduler.spawn_fixed(&NOTHING, TaskPayload::default(), Band::Frame);
-    true
+    probe_nudge::nudge(scheduler, |done| until(done))
 }
 
 #[test]
@@ -206,11 +205,26 @@ fn absent_facts_are_reported() {
         // under macOS), which a loaded machine keeps off the cores for tens of seconds, and
         // the stop waits for every worker: the class of a machine at rest, which this test of
         // the report does not judge.
-        let config = SchedulerConfig {
+        let mut config = SchedulerConfig {
             service_class: Some(ThreadClass::Standard),
             ..quiet()
         };
-        let scheduler = start(&config, &given(description));
+        // A rule other than the declared one: the report gives the rule in force.
+        config.worker_rules.frame_min_share =
+            *t3dd_tasks::TaskRuleSettings::FRAME_MIN_SHARE_RANGE.end();
+        let rules = config.worker_rules;
+        let machine = given(description);
+        let plan = t3dd_topology::plan_workers(&machine, 0, &rules);
+        let declared = t3dd_topology::plan_workers(
+            &machine,
+            0,
+            &t3dd_tasks::TaskRuleSettings::default().rules(),
+        );
+        assert_ne!(
+            plan.frame, declared.frame,
+            "the rule written moves the plan"
+        );
+        let scheduler = start(&config, &machine);
         let registry = registry(Some(&scheduler));
         let topology: TopologyReport = result(&registry, "task.topology.get", "{}");
         assert_eq!(topology.source, "given");
@@ -235,12 +249,28 @@ fn absent_facts_are_reported() {
             topology.level_measure.participants,
             "level_ratio_hardware_threads_not_told"
         );
-        // The rule of the workers, its constants and what it gives.
-        assert_eq!(
-            topology.rule.frame_min_share,
+        // The rule of the workers in force, and what it gives.
+        assert_ne!(
+            rules.frame_min_share,
             t3dd_tasks::TaskRuleSettings::FRAME_MIN_SHARE_DEFAULT
         );
+        assert_eq!(topology.rule.frame_min_share, rules.frame_min_share);
+        assert_eq!(
+            (topology.rule.frame, topology.rule.service),
+            (plan.frame, plan.service)
+        );
         assert!(topology.rule.units >= 1);
+        // The simulation plays the rule of the scheduler published.
+        let simulated: WorkerRuleEntry = result(
+            &registry,
+            "task.topology.simulate",
+            r#"{"levels":[{"label":"performance","cores":4},{"label":"efficiency","cores":4}]}"#,
+        );
+        assert_eq!(simulated.frame_min_share, rules.frame_min_share);
+        assert_eq!(
+            (simulated.frame, simulated.service),
+            (plan.frame, plan.service)
+        );
     });
 }
 

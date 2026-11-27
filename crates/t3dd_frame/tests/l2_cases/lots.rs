@@ -243,20 +243,34 @@ fn conductor_never_runs_the_probe() {
         let interval = t3dd_tasks::ThrottleConfig::SHORTEST_INTERVAL.0;
         let frames =
             usize::try_from(2 * 120 * interval / t3dd_base::NS_PER_SECOND).unwrap_or(usize::MAX);
-        let counting = Arc::clone(&probe);
-        rig.run_until(Duration::from_secs(10), move || {
-            counting.count_of(track) > frames
-        });
-        assert!(
-            probe.count_of(track) > frames,
-            "the track played in real time"
-        );
-        let status = rig.scheduler.status();
-        let probes = Counter::ALL
-            .iter()
-            .position(|counter| *counter == Counter::ProbesRun)
-            .map_or(0, |at| status.counters[at]);
-        assert!(probes > 0, "the probe ran, on the workers");
+        // Played by windows of two intervals until the probe ran: a loaded machine may leave
+        // no rest to the workers within one window, so the fact is waited for, under a bound.
+        let started = Instant::now();
+        let mut played = 0;
+        loop {
+            played += frames;
+            let counting = Arc::clone(&probe);
+            let target = played;
+            rig.run_until(crate::l2_common::INNER_LIMIT, move || {
+                counting.count_of(track) > target
+            });
+            assert!(
+                probe.count_of(track) > played,
+                "the track played in real time"
+            );
+            let status = rig.scheduler.status();
+            let probes = Counter::ALL
+                .iter()
+                .position(|counter| *counter == Counter::ProbesRun)
+                .map_or(0, |at| status.counters[at]);
+            if probes > 0 {
+                break;
+            }
+            assert!(
+                started.elapsed() < crate::l2_common::INNER_LIMIT,
+                "the probe ran, on the workers"
+            );
+        }
         // The conductor has no place of participant: it runs no task, the probe neither.
         let threads = rig.scheduler.thread_list();
         let conductor = threads

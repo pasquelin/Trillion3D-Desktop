@@ -6,9 +6,12 @@
 
 use std::process::Command;
 
+mod common;
+
+use common::RULES;
 use t3dd_topology::{
     AbsentFact, CpuTopology, LevelDescription, TopologyDescription, TopologyFact, TopologyReader,
-    TopologySource, WorkerRules, plan_workers, read_energy_state, read_topology,
+    TopologySource, plan_workers, read_energy_state, read_topology,
 };
 
 /// A line and a page as the memory of the engine would give them; the rule reads neither.
@@ -17,15 +20,6 @@ const PAGE: u32 = 16_384;
 
 /// The ratio of one level the design declares (`task.topology.same_level_ratio`).
 const SAME_LEVEL: f64 = 0.9;
-
-/// The values of the rule the design declares (`task.rule.*`).
-const RULES: WorkerRules = WorkerRules {
-    frame_min_share: 0.5,
-    service_min_share: 1.0 / 16.0,
-    fast_level_min_capacity: 0.6,
-    blocking_share: 0.5,
-    count_hardware_threads: false,
-};
 
 /// The topology of this machine.
 fn this_machine() -> CpuTopology {
