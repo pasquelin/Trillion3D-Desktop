@@ -37,8 +37,6 @@ impl ExclusiveTask for SettingsIntake {
         let Some(load) = lot.service.main.as_deref_mut() else {
             return Ok(ExclusiveOutcome::Continue);
         };
-        // The instant the lot began, for the settings service.
-        let now = self.clock.now();
         let MainServiceLoad {
             settings,
             route,
@@ -48,7 +46,9 @@ impl ExclusiveTask for SettingsIntake {
         let Some(service) = settings.as_deref_mut() else {
             return Ok(ExclusiveOutcome::Continue);
         };
-        service.begin_lot(now, &self.commands);
+        // The instant the lot began, read only for the settings service: a lot without it reads
+        // no clock.
+        service.begin_lot(self.clock.now(), &self.commands);
         while let Some(delta) = returns.pop() {
             service.give_back(delta);
         }
