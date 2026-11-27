@@ -25,9 +25,10 @@
   jusqu'à un tour propre, conformité finale, contrôles, fusion dans `develop`.
 - Une dépendance externe qui n'est pas déjà sur la machine ne se télécharge qu'avec l'accord
   du mainteneur : l'auteur travaille hors ligne et s'arrête s'il en manque une.
+- **À écrire par l'agent qui conduit, avant le premier lot de `t3dd_gpu` qui encode** (`gpu.md` §13.6, amendement 1 ligne 28) : l'amendement d'`ordonnanceur.md` « une tâche d'amorçage par worker » (lancer une fois, hors image, une tâche donnée sur chaque worker de frame et de service, et sur tout worker ajouté en marche avant qu'il reçoive du travail). La crate-frontière Metal n'en dépend pas : elle offre la fonction d'amorçage, que son appelant lance.
 
 ## Lots lancés
 
 | Lot | Design | Fichiers accordés en plus de la ligne du design | État |
 |-----|--------|--------------------------------------------------|------|
-| `metal-pont-L1` | `gpu.md` §14 | sa ligne de `tools/crates.tsv` et la carte régénérée, dans le commit qui crée la crate (DEC-226) ; dans le `Cargo.toml` racine, les seules clés `objc2-metal` (ses options) et `objc2-quartz-core` ; `Cargo.lock` | lancé le 2026-11-27, en deux temps : le squelette de la crate, puis, la crate inscrite au fichier des frontières par l'agent qui conduit, le code |
+| `metal-pont-L1` | `gpu.md` §14 | sa ligne de `tools/crates.tsv` et la carte régénérée, dans le commit qui crée la crate (DEC-226) ; dans le `Cargo.toml` racine, les seules clés `objc2-metal` (ses options), `objc2-quartz-core`, `block2`, `raw-window-handle` (`gpu.md` amendement 1 point 20) et `arc-swap` (point 25 ; déjà dans le cache de cargo de la machine) ; `Cargo.lock` | lancé le 2026-11-27, en deux temps : le squelette de la crate (fait, `1387d537`) ; la crate inscrite au fichier des frontières par l'agent qui conduit (fait, sur la branche du lot) ; le code : d'abord ce qui n'a aucun `unsafe` de structure, puis, l'amendement 1 de `gpu.md` relu en quatre passes et committé le 2026-11-27, la table des objets en cases `arc-swap` et les marques des lignes P171 à P177 et P179 |
