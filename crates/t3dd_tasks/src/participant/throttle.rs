@@ -283,6 +283,18 @@ pub(crate) struct LevelMeasure {
     last_cut: AtomicBool,
     /// A measure is asked (a reread changed a fact).
     pending: AtomicBool,
+    /// Tests only: a launch is held once its number is taken, before it writes the fields
+    /// of its measure, while this is set; `held_launch` says it is.
+    #[cfg(test)]
+    hold_launch: AtomicBool,
+    #[cfg(test)]
+    held_launch: AtomicBool,
+    /// Tests only: a closer is held once it found a measure due, before it closes it, while
+    /// this is set; `held_close` says it is.
+    #[cfg(test)]
+    hold_close: AtomicBool,
+    #[cfg(test)]
+    held_close: AtomicBool,
     /// Not before this instant, in `Nanos`.
     next_try: AtomicU64,
     /// The ratio measured, as bits; with `measured_present`.
@@ -356,6 +368,14 @@ impl Throttle {
                 cut_ended: AtomicU64::new(0),
                 last_cut: AtomicBool::new(false),
                 pending: AtomicBool::new(false),
+                #[cfg(test)]
+                hold_launch: AtomicBool::new(false),
+                #[cfg(test)]
+                held_launch: AtomicBool::new(false),
+                #[cfg(test)]
+                hold_close: AtomicBool::new(false),
+                #[cfg(test)]
+                held_close: AtomicBool::new(false),
                 next_try: AtomicU64::new(0),
                 measured: AtomicU64::new(0),
                 measured_present: AtomicBool::new(false),
@@ -718,6 +738,8 @@ impl Throttle {
         }
         let wanted = wanted.min(u32::try_from(level.places.len()).unwrap_or(u32::MAX));
         let epoch = level.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        #[cfg(test)]
+        crate::participant::worker::tests::hold_at_point(&level.hold_launch, &level.held_launch);
         level.wanted.store(wanted, Ordering::Release);
         level.joined.store(tagged(epoch, 0), Ordering::Release);
         level.finished.store(tagged(epoch, 0), Ordering::Release);
@@ -773,6 +795,8 @@ impl Throttle {
             && shared.clock.now().0 >= level.deadline.load(Ordering::Acquire)
             && self.all_finished(epoch)
         {
+            #[cfg(test)]
+            crate::participant::worker::tests::hold_at_point(&level.hold_close, &level.held_close);
             self.close(shared, epoch);
         }
     }
@@ -1071,13 +1095,13 @@ mod tests {
 
 #[cfg(test)]
 mod measure_tests {
-    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::sync::atomic::Ordering;
     use core::time::Duration;
 
     use t3dd_base::NanoDuration;
 
     use super::lock;
-    use crate::participant::worker::tests::until_yielding;
+    use crate::participant::worker::tests::until;
     use crate::participant::{Scheduler, SchedulerConfig, TaskError, given_machine};
     use crate::threads::NoThreads;
 
@@ -1165,50 +1189,59 @@ mod measure_tests {
         Ok(())
     }
 
-    /// Launches.
-    const LAUNCHES: u32 = 2_000;
-
-    /// A closer that sees a measure past its deadline, on another thread, never closes the
-    /// measure launched after it: a launch publishes the measure once its new deadline and
-    /// counts are written.
+    /// A closer that looks at the measures, on another thread, never closes a measure
+    /// launched after the one it found due — each of the two moments of the race held by a
+    /// point of the tests, so that the race is played, not hoped for. (a) A launch held after
+    /// it took its number, before it wrote its fields: the closer finds nothing to close, the
+    /// measure being published last. (b) A closer held after it found the old measure due,
+    /// while the old one is closed and the new one launched: let go, it closes nothing, the
+    /// close taking only the number it found.
     #[test]
     fn a_new_measure_is_never_closed_as_the_old_one() -> Result<(), TaskError> {
         let scheduler = two_levels(NanoDuration(60_000_000_000))?;
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
-        let stop = AtomicBool::new(false);
-        // Nothing fails inside the scope: the closer is always told to stop, and a test that
-        // fails says so instead of hanging.
-        let (closed_early, launched) = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                while !stop.load(Ordering::Acquire) {
-                    throttle.close_if_due(shared);
-                }
-            });
-            let mut closed_early = 0_u32;
-            let mut launched = true;
-            for _ in 0..LAUNCHES {
-                // The closer may still be reading the last one: the launch tries again at once,
-                // so that each try still races the closer.
-                if !until_yielding(|| throttle.launch_measure(shared, 2)) {
-                    launched = false;
-                    break;
-                }
-                // Every launch is checked: closed already would be a new measure closed as
-                // the old one.
-                let Some(epoch) = throttle.measure_epoch() else {
-                    closed_early += 1;
-                    continue;
-                };
-                // The measure ends past its deadline, which stays behind for the closer.
-                throttle.level.deadline.store(0, Ordering::Release);
-                throttle.close(shared, epoch);
-            }
-            stop.store(true, Ordering::Release);
-            (closed_early, launched)
+        let level = &throttle.level;
+        // (a) Every wait is bounded and nothing fails inside the scope: it always ends.
+        level.hold_launch.store(true, Ordering::Release);
+        let (launched, held, read_half) = std::thread::scope(|scope| {
+            let launcher = scope.spawn(|| throttle.launch_measure(shared, 2));
+            let held = until(|| level.held_launch.load(Ordering::Acquire));
+            throttle.close_if_due(shared);
+            // No measure was read yet: a reading now is the half-launched one, closed.
+            let read_half = lock(&level.report).last.is_some();
+            level.hold_launch.store(false, Ordering::Release);
+            (launcher.join().unwrap_or(false), held, read_half)
         });
+        assert!(held, "the launch never came to its point");
         assert!(launched, "never launched");
-        assert_eq!(closed_early, 0);
+        assert!(
+            !read_half,
+            "a measure half launched was closed as an old one"
+        );
+        let old = throttle.measure_epoch();
+        assert!(old.is_some(), "the measure launched does not run");
+        // (b) The old measure is due; a closer finds it so, and is held before it closes.
+        level.deadline.store(0, Ordering::Release);
+        level.hold_close.store(true, Ordering::Release);
+        let (relaunched, held) = std::thread::scope(|scope| {
+            let closer = scope.spawn(|| throttle.close_if_due(shared));
+            let held = until(|| level.held_close.load(Ordering::Acquire));
+            if let Some(old) = old {
+                throttle.close(shared, old);
+            }
+            let relaunched = throttle.launch_measure(shared, 2);
+            level.hold_close.store(false, Ordering::Release);
+            let _ = closer.join();
+            (relaunched, held)
+        });
+        assert!(held, "the closer never came to its point");
+        assert!(relaunched, "the new measure was not launched");
+        let new = throttle.measure_epoch();
+        assert!(
+            new.is_some() && new != old,
+            "the new measure was closed as the old one"
+        );
         Ok(())
     }
 

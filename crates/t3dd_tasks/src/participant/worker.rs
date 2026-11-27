@@ -831,7 +831,7 @@ pub(super) mod tests {
 
     /// Tests only: holds the calling worker at a point of the tests while `ask` is set, and
     /// says so by `held` — at most `LIMIT`, so that a test that fails never leaves it hanging.
-    pub(super) fn hold_at_point(ask: &AtomicBool, held: &AtomicBool) {
+    pub(in crate::participant) fn hold_at_point(ask: &AtomicBool, held: &AtomicBool) {
         let _ = until(|| {
             let asked = ask.load(Ordering::Acquire);
             held.store(asked, Ordering::Release);
@@ -840,29 +840,18 @@ pub(super) mod tests {
         held.store(false, Ordering::Release);
     }
 
-    /// The one wait of the tests of the participants: until `done`, `pause` between two
-    /// looks, at most `LIMIT`: whether it came.
-    fn wait(mut pause: impl FnMut(), mut done: impl FnMut() -> bool) -> bool {
+    /// The one wait of the tests of the participants: until `done`, `POLL` between two
+    /// looks — the test leaves the cores to what it waits for — at most `LIMIT`: whether it
+    /// came.
+    pub(in crate::participant) fn until(mut done: impl FnMut() -> bool) -> bool {
         let started = Instant::now();
         while !done() {
             if started.elapsed() > LIMIT {
                 return false;
             }
-            pause();
+            std::thread::sleep(POLL);
         }
         true
-    }
-
-    /// Waits until `done`, `POLL` between two looks: the test leaves the cores to what it
-    /// waits for.
-    pub(in crate::participant) fn until(done: impl FnMut() -> bool) -> bool {
-        wait(|| std::thread::sleep(POLL), done)
-    }
-
-    /// Waits until `done`, the hand given back between two looks: each look follows the one
-    /// before at once, for a test that races another thread.
-    pub(in crate::participant) fn until_yielding(done: impl FnMut() -> bool) -> bool {
-        wait(std::thread::yield_now, done)
     }
 
     /// A frame worker that leaves with work in its own queue hands it over: the work runs,
