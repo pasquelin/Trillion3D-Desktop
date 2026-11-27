@@ -24,10 +24,12 @@ use crate::deferred::values::replace_references;
 use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, BatchOrigin, StructureKind, StructureRecord};
 use crate::entity::table::Location;
-use crate::entity::world::{World, WorldCells, link_records, step_archetype};
+use crate::entity::world::{
+    World, WorldCells, link_records, stage_companion, step_archetype, step_companions,
+};
 use crate::identity::StableIdentity;
 use crate::registry::archetype::EMPTY_ARCHETYPE;
-use crate::registry::decl::{BundleValue, Storage};
+use crate::registry::decl::{BundleValue, ComponentDecl, Storage};
 use crate::registry::detached::DetachedColumn;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
@@ -74,9 +76,16 @@ struct Section {
     archetype: Option<ArchetypeId>,
     /// The bytes of one row: the sizes of its types.
     row_bytes: u64,
+    /// The bytes the companions its rows receive add to one row: found with them, at the
+    /// first application, so that the bytes of a step count them (amendment 27 point 22 (g)).
+    companion_bytes: u64,
     /// Where the values of each column go in the world it is applied to, in the order of
     /// `keys`: read once, at the first application, for every row.
     placing: Vec<Placing>,
+    /// The companions its rows receive, each with the declaration of the type that asks for
+    /// it, whose starting value is pushed in its store (docs/design/ecs.md amendment 27 point
+    /// 22 (d)): found once, at the first application; empty for a section without one.
+    companions: Vec<(&'static ComponentDecl, ComponentKey)>,
 }
 
 /// Where the values of one column of a section go, and whether they may hold a reference to
@@ -226,11 +235,13 @@ impl CreationBatch {
         sorted.dedup();
         let mut columns = Vec::with_capacity(sorted.len());
         let mut row_bytes = 0_u64;
+        let mut asking = 0;
         for &key in &sorted {
             let decl = self.types.decl(key)?;
             if decl.relation.is_some() {
                 return Err(EcsError::WrongType);
             }
+            asking += usize::from(decl.companion.is_some());
             row_bytes =
                 row_bytes.saturating_add(u64::try_from(decl.value_bytes()).unwrap_or(u64::MAX));
             columns.push(decl.detached());
@@ -246,7 +257,11 @@ impl CreationBatch {
             origin: Vec::new(),
             archetype: None,
             row_bytes,
+            companion_bytes: 0,
             placing: Vec::new(),
+            // Room for the companions its types may ask for, made while the batch is filled:
+            // its application makes none.
+            companions: Vec::with_capacity(asking),
         });
         Ok(SectionId(id))
     }
@@ -619,8 +634,11 @@ impl World {
             let mut graph = cells.archetypes_mut()?;
             let mut archetype = EMPTY_ARCHETYPE;
             section.placing.clear();
+            section.companions.clear();
+            let mut asks_companion = false;
             for &key in &section.keys {
                 let decl = cells.types.decl(key)?;
+                asks_companion |= decl.companion.is_some();
                 if decl.in_archetype() {
                     archetype = step_archetype(
                         cells,
@@ -642,6 +660,34 @@ impl World {
                     to,
                     references: cells.deferred.may_hold_references(key),
                 });
+            }
+            // The companion of each type that has one, when the section lacks it: in the
+            // archetype of its rows, its starting value given to each (amendment 27 point 22
+            // (d)). Chosen once per section; nothing walked for a section without such a type.
+            section.companion_bytes = 0;
+            if asks_companion {
+                let companions = &mut section.companions;
+                let companion_bytes = &mut section.companion_bytes;
+                archetype = step_companions(
+                    cells,
+                    &self.rules,
+                    &mut change,
+                    &mut graph,
+                    archetype,
+                    section
+                        .keys
+                        .iter()
+                        .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
+                    |change, companion, decl| {
+                        if change.has_store(companion) {
+                            companions.push((decl, companion));
+                        }
+                        let bytes = decl.companion.map_or(0, ComponentDecl::value_bytes);
+                        *companion_bytes = companion_bytes
+                            .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+                        Ok(())
+                    },
+                )?;
             }
             section.archetype = Some(archetype);
             section.at.clear();
@@ -731,24 +777,20 @@ impl World {
                 .and_then(|key| section.keys.binary_search(&key).ok()),
             grouping,
         };
-        let mut placed = 0_u32;
-        let mut refused = 0_u32;
-        let mut handles_refused = 0_u32;
-        let mut outcome = Ok(());
-        for row in first..first.saturating_add(rows) {
-            match apply_row(cells, &span, &mut change, sections, row, records) {
-                Ok(RowDone::Placed) => placed = placed.saturating_add(1),
-                Ok(RowDone::Refused) => refused = refused.saturating_add(1),
-                Ok(RowDone::HandleRefused) => {
-                    handles_refused = handles_refused.saturating_add(1);
-                }
-                Ok(RowDone::Before) => {}
-                Err(error) => {
-                    outcome = Err(error);
-                    break;
-                }
-            }
-        }
+        // The rows, with the companions of the section or without: chosen once for the span,
+        // never by row.
+        let rows = first..first.saturating_add(rows);
+        let done = if section.companions.is_empty() {
+            apply_rows::<false>(cells, &span, &mut change, sections, rows, records)
+        } else {
+            apply_rows::<true>(cells, &span, &mut change, sections, rows, records)
+        };
+        let Done {
+            placed,
+            refused,
+            handles_refused,
+            outcome,
+        } = done;
         // The versions of the types, raised once for the rows placed.
         if placed > 0 {
             change.touch(described.by_name());
@@ -890,9 +932,51 @@ enum RowDone {
     Placed,
 }
 
+/// What the rows of a span became.
+struct Done {
+    placed: u32,
+    refused: u32,
+    handles_refused: u32,
+    outcome: Result<(), EcsError>,
+}
+
+/// Applies the rows `rows` of the section of `span`, with the companions of the section when
+/// `COMPANIONS`; stops on the first error.
+fn apply_rows<const COMPANIONS: bool>(
+    cells: &WorldCells,
+    span: &Span<'_>,
+    change: &mut Change<'_>,
+    sections: &mut [Section],
+    rows: core::ops::Range<u32>,
+    records: &mut Vec<StructureRecord>,
+) -> Done {
+    let mut done = Done {
+        placed: 0,
+        refused: 0,
+        handles_refused: 0,
+        outcome: Ok(()),
+    };
+    for row in rows {
+        match apply_row::<COMPANIONS>(cells, span, change, sections, row, records) {
+            Ok(RowDone::Placed) => done.placed = done.placed.saturating_add(1),
+            Ok(RowDone::Refused) => done.refused = done.refused.saturating_add(1),
+            Ok(RowDone::HandleRefused) => {
+                done.handles_refused = done.handles_refused.saturating_add(1);
+            }
+            Ok(RowDone::Before) => {}
+            Err(error) => {
+                done.outcome = Err(error);
+                break;
+            }
+        }
+    }
+    done
+}
+
 /// Applies the row `row` of the section of `span`: its entity created, its values moved out
-/// of the detached columns (the last row of the section taking its place there).
-fn apply_row(
+/// of the detached columns (the last row of the section taking its place there), and, when
+/// `COMPANIONS`, the starting value of each companion of the section pushed.
+fn apply_row<const COMPANIONS: bool>(
     cells: &WorldCells,
     span: &Span<'_>,
     change: &mut Change<'_>,
@@ -982,6 +1066,7 @@ fn apply_row(
         columns,
         handles,
         placing,
+        companions,
         ..
     } = section;
     for (column, way) in columns.iter_mut().zip(placing.iter()) {
@@ -1008,6 +1093,12 @@ fn apply_row(
                     .map_err(|_| EcsError::Busy)?
                     .insert_detached(handle, &mut **column, position)?;
             }
+        }
+    }
+    if COMPANIONS {
+        for &(asking, companion) in companions.iter() {
+            stage_companion(change, companion, asking)?;
+            change.push_staged(companion, span.archetype, new_row)?;
         }
     }
     cells.entities_mut()?.place_reserved(
@@ -1107,10 +1198,9 @@ fn group_size(batch: &CreationBatch, start: u32, count: u32) -> (u64, u64) {
     batch.spans.get(start..end).unwrap_or(&[]).iter().fold(
         (0_u64, 0_u64),
         |(rows, bytes), &(section, _, count)| {
-            let row_bytes = batch
-                .sections
-                .get(section.index())
-                .map_or(0, |section| section.row_bytes);
+            let row_bytes = batch.sections.get(section.index()).map_or(0, |section| {
+                section.row_bytes.saturating_add(section.companion_bytes)
+            });
             (
                 rows.saturating_add(u64::from(count)),
                 bytes.saturating_add(u64::from(count).saturating_mul(row_bytes)),

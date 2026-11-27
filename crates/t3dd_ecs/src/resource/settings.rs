@@ -20,6 +20,16 @@ use crate::registry::error::EcsError;
 use crate::registry::rules::{EcsRules, RulesApplied};
 use crate::settings::EcsSettings;
 
+/// What a module of the socle takes from its set of settings when a version changes it: its
+/// rules, copied out of the published copy, at the boundary (step 1c, no node running).
+type SocleRules = fn(&mut World) -> Result<(), EcsError>;
+
+/// The sets of settings of the modules of the socle a world reads besides its own (`ecs.*`),
+/// each with what takes its rules (docs/design/ecs.md amendment 27 point 8). Compared by the
+/// address of the declaration, once per set applied: nothing when the list is empty, as in
+/// this build.
+const SOCLE_SETTINGS: [(&SettingSetDecl, SocleRules); 0] = [];
+
 /// The copies of the settings of a world, by the rank of their set in the registry, with the
 /// fields the last version applied changed and the version of each copy: changing one set
 /// wakes only the systems that read it (amendment 23 point 7).
@@ -76,15 +86,27 @@ impl World {
         &mut self,
         delta: &mut TrackDelta,
     ) -> Result<Option<RulesApplied>, EcsError> {
-        let Some(rules) = self.write_delta(delta)? else {
-            return Ok(None);
-        };
-        self.apply_rules(&rules).map(Some)
+        let mut socle_changed = [false; SOCLE_SETTINGS.len()];
+        let rules = self.write_delta(delta, &mut socle_changed)?;
+        let applied = rules.map(|rules| self.apply_rules(&rules)).transpose();
+        // The rules of a module of the socle whose set changed, taken once its copy is
+        // written, whatever the world's own rules gave (amendment 27 point 8).
+        for (&(_, apply), changed) in SOCLE_SETTINGS.iter().zip(socle_changed) {
+            if changed {
+                apply(self)?;
+            }
+        }
+        applied
     }
 
     /// Writes the changed fields of `delta` into the copies; the rules of the copies of the
-    /// world's own sets when one of them changed.
-    fn write_delta(&mut self, delta: &mut TrackDelta) -> Result<Option<EcsRules>, EcsError> {
+    /// world's own sets when one of them changed. Each set of `SOCLE_SETTINGS` that changed is
+    /// said in `socle_changed`, at its rank.
+    fn write_delta(
+        &mut self,
+        delta: &mut TrackDelta,
+        socle_changed: &mut [bool],
+    ) -> Result<Option<EcsRules>, EcsError> {
         let Ok(mut copies) = self.cells.settings.try_borrow_mut() else {
             // Read elsewhere: never inside the node of the boundary, an exclusive node; the
             // buffer stays, unapplied, and is applied at the next step.
@@ -114,6 +136,9 @@ impl World {
                     own_changed |= EcsSettings::SETS
                         .iter()
                         .any(|own| core::ptr::eq(*own, copy.decl()));
+                    for (&(socle, _), changed) in SOCLE_SETTINGS.iter().zip(&mut *socle_changed) {
+                        *changed |= core::ptr::eq(socle, copy.decl());
+                    }
                     if let Some(version) = versions.get_mut(at) {
                         *version = self.version;
                     }

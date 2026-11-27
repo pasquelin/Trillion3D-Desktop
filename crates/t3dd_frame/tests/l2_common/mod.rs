@@ -3,6 +3,7 @@
 //! stages made of one exclusive node each, a test stage at a cadence of its own, and the
 //! settings of the tests. The one test program of the lot uses all of it.
 
+pub mod facts;
 pub mod scenarios;
 pub mod settings;
 
@@ -15,13 +16,14 @@ use std::time::Instant;
 
 use t3dd_base::{ModuleName, NameKey, Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::intern;
-use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
+use t3dd_ecs::{EcsRules, TypeRegistry, World};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorWaiter, CycleReport, FrameConductor, FrameSettings, ImageInput,
     ImageReport, ImageRequest, LotChoice, NoServices, OutputId, OutputStage, ParkWaiter,
     TrackGraphs, TrackHook, TrackLot,
 };
+use t3dd_frame::service::ServiceGraph;
 use t3dd_frame::track::{TrackRole, TrackSpec};
 use t3dd_settings::PublishedCopies;
 use t3dd_tasks::{
@@ -161,20 +163,16 @@ pub fn config(frame: u32, probe_ms: Option<u64>) -> SchedulerConfig {
 
 /// An empty world.
 pub fn world() -> World {
-    let types = match TypeRegistry::new().freeze() {
+    world_of(&TypeRegistry::new(), &facts::test_rules())
+}
+
+/// A world of the types `types`, made under `rules`.
+pub fn world_of(types: &TypeRegistry, rules: &EcsRules) -> World {
+    let types = match types.freeze() {
         Ok(types) => types,
         Err(error) => panic!("the types freeze: {error}"),
     };
-    let rules = EcsRules::with_rules(EcsFacts {
-        l1d_bytes: Some(128 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
-    });
-    match World::new(&types, &rules) {
+    match World::new(&types, rules) {
         Ok(world) => world,
         Err(error) => panic!("a world: {error}"),
     }
@@ -280,7 +278,7 @@ pub struct Probe {
     pub hold: AtomicBool,
     /// Nanoseconds each step turns for.
     pub spin_ns: AtomicU64,
-    /// When set, each lot ends with the track asleep, as a balance that found nothing written.
+    /// When set, each lot ends with the track asleep, as a closing node that found nothing written.
     pub sleep_after: AtomicBool,
 }
 
@@ -487,9 +485,9 @@ pub fn main_service(scheduler: &Scheduler, script: &Arc<ServiceScript>) -> Bound
                 let at = match target {
                     t3dd_settings::PublishTarget::Track(track) => load
                         .first_unplanned
-                        .iter()
-                        .find(|(of, _)| *of == track)
-                        .map_or(TickIndex(0), |(_, at)| *at),
+                        .get(usize::from(track.to_raw()))
+                        .copied()
+                        .unwrap_or(TickIndex(0)),
                     _ => TickIndex(0),
                 };
                 if let Some(back) = load.route.push(target, delta, at) {
@@ -514,6 +512,12 @@ pub fn idle_service(scheduler: &Scheduler) -> BoundGraph {
     graph_of(scheduler, "test.service", |_, _| {
         Ok(ExclusiveOutcome::Finish)
     })
+}
+
+/// `graph`, a graph of service of the tests, standing for the main graph of service: any track
+/// of the tests may be main.
+pub fn main_graph(graph: BoundGraph) -> ServiceGraph {
+    ServiceGraph { graph, main: true }
 }
 
 /// What an image of a test stage saw.
@@ -775,7 +779,7 @@ impl Rig {
     ) -> TrackId {
         let graphs = TrackGraphs {
             step: step_graph(&self.scheduler, probe),
-            service,
+            service: main_graph(service),
             more,
         };
         match self
@@ -855,6 +859,14 @@ impl Rig {
         assert!(stopper.join().is_ok());
         if let Err(error) = ran {
             panic!("the loop failed: {error}");
+        }
+    }
+
+    /// The lot of `track`, at home: the test fails here when it is out.
+    pub fn home_lot(&mut self, track: TrackId) -> &mut TrackLot {
+        match self.conductor.track_lot(track) {
+            Some(lot) => lot,
+            None => panic!("the track {} is not home", track.to_raw()),
         }
     }
 

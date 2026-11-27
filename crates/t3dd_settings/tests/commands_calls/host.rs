@@ -652,6 +652,7 @@ impl Host {
                 budget: self.budget,
                 play_limits: self.limits,
                 commands: &mut self.main,
+                hook: None,
             },
         );
         // Node S2 runs for the step the boundary played, never the next one.

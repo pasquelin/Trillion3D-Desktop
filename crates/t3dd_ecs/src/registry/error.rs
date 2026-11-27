@@ -71,7 +71,8 @@ pub mod codes {
         pub BUSY = "ecs.busy"
     );
     t3dd_base::error_code!(
-        /// Two modules declare a type of the same stable name.
+        /// A type is declared twice: one stable name by two modules, or one type under two
+        /// stable names.
         pub DUPLICATE_TYPE = "ecs.duplicate_type"
     );
     t3dd_base::error_code!(
@@ -175,6 +176,7 @@ pub mod codes {
         &DERIVED_WRITE_REFUSED,
         &UI_TYPE_PREDICTED,
         &RULES_OUT_OF_RANGE,
+        &PASSES_REFUSED,
         &ARCHETYPE_TAIL_FRAGMENTED,
     ];
 
@@ -254,6 +256,13 @@ pub mod codes {
         /// `ecs.log.retained_ticks`: refused with the setting, the value received and the
         /// range, never brought back within it; the world is left as it was.
         pub RULES_OUT_OF_RANGE = "ecs.rules_out_of_range"
+    );
+    t3dd_base::error_code!(
+        /// A system compiled in passes (`#[system(passes = "…")]`) that cannot be: exclusive,
+        /// a member of a family, a key of setting that breaks the grammar, refused when it is
+        /// built; or a setting the index does not hold, or that is not an integer with bounds,
+        /// refused when its graph is compiled (docs/design/ecs.md amendment 27 point 22 (b)).
+        pub PASSES_REFUSED = "ecs.passes_refused"
     );
     t3dd_base::error_code!(
         /// A warning, never a refusal: the rows left empty in the last chunks of the
@@ -353,6 +362,18 @@ pub enum EcsError {
         first: &'static str,
         /// The module that declared it again.
         second: &'static str,
+    },
+    /// `ecs.duplicate_type`: one type declared under two stable names, each with the module
+    /// that declares it.
+    TypeUnderTwoNames {
+        /// The stable name of the first declaration.
+        first: &'static str,
+        /// The module of the first declaration.
+        first_module: &'static str,
+        /// The stable name of the second declaration.
+        second: &'static str,
+        /// The module of the second declaration.
+        second_module: &'static str,
     },
     /// `ecs.declaration_refused`: the type and why.
     DeclarationRefused {
@@ -533,6 +554,15 @@ pub enum EcsError {
     /// `ecs.binding_open`: the mode of authority set at once while a graph is bound to the
     /// world; given to `World::apply_rules`, it waits instead.
     AuthorityWhileBound,
+    /// `ecs.passes_refused`: the system declared in passes that cannot be, and why.
+    PassesRefused {
+        /// The stable name of the system.
+        system: &'static str,
+        /// The key of the setting of its passes.
+        setting: &'static str,
+        /// What the declaration breaks, and what to write instead.
+        reason: &'static str,
+    },
 }
 
 impl From<ReflectError> for EcsError {
@@ -576,7 +606,7 @@ impl HasErrorCode for EcsError {
             Self::NotCopyable => codes::NOT_COPYABLE,
             Self::Full => codes::FULL,
             Self::Busy => codes::BUSY,
-            Self::DuplicateType { .. } => codes::DUPLICATE_TYPE,
+            Self::DuplicateType { .. } | Self::TypeUnderTwoNames { .. } => codes::DUPLICATE_TYPE,
             Self::DeclarationRefused { .. } => codes::DECLARATION_REFUSED,
             Self::TooManyTypes { .. } => codes::TOO_MANY_TYPES,
             Self::CellKeyOutOfRange { .. } => codes::CELL_KEY_OUT_OF_RANGE,
@@ -613,6 +643,7 @@ impl HasErrorCode for EcsError {
                 codes::RULES_OUT_OF_RANGE
             }
             Self::AuthorityWhileBound => codes::BINDING_OPEN,
+            Self::PassesRefused { .. } => codes::PASSES_REFUSED,
         }
     }
 }
@@ -656,6 +687,15 @@ impl fmt::Display for EcsError {
             } => write!(
                 f,
                 "the type `{name}` is declared by the module `{first}` and again by `{second}`"
+            ),
+            Self::TypeUnderTwoNames {
+                first,
+                first_module,
+                second,
+                second_module,
+            } => write!(
+                f,
+                "the type of `{second}`, declared by the module `{second_module}`, is already declared as `{first}` by the module `{first_module}`: one type, one declaration; keep one of the two"
             ),
             Self::DeclarationRefused { ty, reason } => {
                 write!(f, "the declaration of `{ty}` is refused: {reason}")
@@ -788,6 +828,14 @@ impl fmt::Display for EcsError {
             Self::AuthorityWhileBound => f.write_str(
                 "the mode of authority does not change while a graph is bound to the world: release the graph, set the mode, then prepare the world for a graph built again",
             ),
+            Self::PassesRefused {
+                system,
+                setting,
+                reason,
+            } => write!(
+                f,
+                "the system `{system}` cannot be compiled in the passes of `{setting}`: {reason}"
+            ),
         }
     }
 }
@@ -887,6 +935,11 @@ mod tests {
                 min: BoundValue(1.0),
                 max: BoundValue(64.0),
             },
+            EcsError::PassesRefused {
+                system: "a.b",
+                setting: "a.passes",
+                reason: "a reason",
+            },
         ];
         // The codes of the errors, then those the world only says.
         assert_eq!(all.len() + codes::WARNED.len(), codes::ALL.len());
@@ -919,6 +972,16 @@ mod tests {
                 },
                 codes::COSMETIC_READ_BY_PREDICTED,
                 "emit or write it from a system that is not `cosmetic`",
+            ),
+            (
+                EcsError::TypeUnderTwoNames {
+                    first: "a.b",
+                    first_module: "a",
+                    second: "c.d",
+                    second_module: "c",
+                },
+                codes::DUPLICATE_TYPE,
+                "already declared as `a.b` by the module `a`",
             ),
         ] {
             assert_eq!(error.code(), code);
