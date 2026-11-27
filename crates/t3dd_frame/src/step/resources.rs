@@ -7,6 +7,7 @@
 use t3dd_ecs::{Resource, ResourceDecl, ResourceSet};
 use t3dd_reflect::{TypeDesc, ValueKind};
 
+use super::FRAME_MODULE;
 use crate::clock::SimClock;
 use crate::family::FamilySteps;
 
@@ -32,7 +33,7 @@ impl Resource for FamilySteps {
 
 /// The resources of the graph of a step, declared by the host for each world a track plays.
 pub static STEP_RESOURCES: ResourceSet = ResourceSet {
-    module: "frame",
+    module: FRAME_MODULE.0,
     resources: &[
         <SimClock as Resource>::DECL,
         <FamilySteps as Resource>::DECL,
