@@ -357,6 +357,8 @@ fn a_changed_list_is_told_even_when_the_call_fails() -> Outcome {
                 // At 2026-07-28, a changed list is told on a stream that asked it, alone.
                 Step::Post(listen(json!(5), &[], json!({"toolsListChanged": true}))),
                 Step::Await(1),
+                // The stream settled: nothing waits to be told.
+                Step::Send(request(7, "ping", json!({}))),
                 reload(&host, &["weather"]),
                 // A `requestState` this server never gave: refused by the server itself.
                 Step::Send(request(
@@ -368,9 +370,9 @@ fn a_changed_list_is_told_even_when_the_call_fails() -> Outcome {
                 Step::Send(request(6, "ping", json!({}))),
             ],
         )?;
-        assert_eq!(answer_of(&lines[4])?["error"]["code"], -32602, "{served:?}");
+        assert_eq!(answer_of(&lines[5])?["error"]["code"], -32602, "{served:?}");
         // Told as the call that fails is served: before the answer of the request after it.
-        let told = notices(&lines[..=5], "notifications/tools/list_changed");
+        let told = notices(&lines[..=6], "notifications/tools/list_changed");
         assert_eq!(told.len(), 1, "{served:?}: {lines:?}");
         assert_eq!(
             stream_of(told[0]),
@@ -3248,6 +3250,12 @@ fn a_gap_of_a_read_topic_notifies_nothing() -> Outcome {
                 Step::Await(1),
                 host.step_publish(FINISHED, ring_capacity() + 1),
                 Step::Await(1),
+                // Told, it is no longer read; the other is read on, its number held where the
+                // first read left it; the first publishes again, twice its ring, which lets go
+                // past there.
+                host.step_reads_after(PROGRESS, 2),
+                host.step_publish(FINISHED, ring_capacity()),
+                host.step_publish(FINISHED, ring_capacity()),
                 Step::Send(read_resource(2, &uri(FINISHED), true)),
                 // What the ring let go of the first, the client read: the next told is the other.
                 host.step_publish(PROGRESS, 1),
@@ -3257,7 +3265,7 @@ fn a_gap_of_a_read_topic_notifies_nothing() -> Outcome {
             ],
         )?;
         assert_eq!(
-            lines[6][0]["params"]["uri"],
+            lines[9][0]["params"]["uri"],
             uri(PROGRESS),
             "{served:?}: {lines:?}"
         );
@@ -3996,9 +4004,18 @@ fn a_new_list_is_told_on_the_stream_that_asked_it() -> Outcome {
         )?;
         let refused = answer_of(&lines[5])?;
         assert_eq!(refused["error"]["code"], -32602, "{served:?}: {refused}");
-        let told = notices(&lines, "notifications/tools/list_changed");
+        // Told while the connection is served, never only at its end.
+        let told = notices(
+            &lines[..lines.len() - 1],
+            "notifications/tools/list_changed",
+        );
         assert_eq!(told.len(), 1, "{served:?}: {lines:?}");
         assert_eq!(stream_of(told[0]), 9, "{served:?}: never out of a stream");
+        assert_eq!(
+            notices(&lines, "notifications/tools/list_changed").len(),
+            1,
+            "{served:?}"
+        );
     }
     Ok(())
 }
