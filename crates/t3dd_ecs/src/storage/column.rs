@@ -205,7 +205,7 @@ impl<T: Reflected> DenseStore<T> {
 
     /// Pushes `value` at `row`, the next row of its chunk, changed at `version`; its switch
     /// on when the type is born so, off otherwise (the bit of a row that left is cleared): one
-    /// test, as before the option.
+    /// test per birth.
     fn push_at(
         &mut self,
         archetype: ArchetypeId,
