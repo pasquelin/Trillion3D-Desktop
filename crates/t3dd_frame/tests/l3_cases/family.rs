@@ -488,7 +488,7 @@ fn a_member_left_out_leaves_no_empty_place() {
     within(|| {
         // A world whose authority is elsewhere leaves out the first member of the family.
         let mut world = trial_world();
-        world.set_authority_check(AuthorityCheck::Remote);
+        assert!(world.set_authority_check(AuthorityCheck::Remote).is_ok());
         let declared = family("trial_left", FamilyCadence::SubSteps(count(2)), None);
         let (mut rig, track) = track_in(2, &[core(&LEFT_OUT), core(&LEFT_IN)], declared, world);
         let start = rig.conductor.time();

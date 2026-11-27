@@ -121,10 +121,11 @@ fn two_tracks_of(
             panic!("the service takes the entry");
         }
     }
-    assert!(
-        rig.conductor
-            .set_settings_service(settings, registry.open_global_record())
-    );
+    // The registry of the tests keeps a record of the calls: its ring opens.
+    let Some(record) = registry.open_global_record() else {
+        panic!("the ring of the record of the global commands opens");
+    };
+    assert!(rig.conductor.set_settings_service(settings, record));
     (rig, main, other)
 }
 

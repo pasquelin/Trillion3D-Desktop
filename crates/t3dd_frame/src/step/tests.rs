@@ -92,7 +92,8 @@ pub(crate) fn scheduler() -> Outcome<TestScheduler> {
     config.throttle.probe = false;
     config.frame_workers = Count::Set(0);
     config.service_workers = Count::Set(0);
-    config.max_participants = Count::Set(1);
+    // The fewest places a scheduler takes: no worker starts, the test thread does the work.
+    config.max_participants = Count::Set(*t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.start());
     config.stack_bytes_frame = 256 << 10;
     config.stack_bytes_service = 256 << 10;
     config.arena_initial_bytes = Some(64 << 10);
