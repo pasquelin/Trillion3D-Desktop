@@ -2,7 +2,7 @@
 //! lot, hooks that cost nothing when none is placed, and the hook of end of a run, called on
 //! the worker before the lot is deposited.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use t3dd_base::{FrameIndex, Nanos, Rate, TrackId};
@@ -155,8 +155,8 @@ static HOOK_CALLS: AtomicU64 = AtomicU64::new(0);
 static CONDUCTOR_THREAD: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
 static HOOK_ON_CONDUCTOR: AtomicU64 = AtomicU64::new(0);
 
-/// The hook of end of the lots of steps of the test: it counts, checks its thread, and marks
-/// the lot it closes, so that the conductor finds the mark when the lot comes back.
+/// The hook of end of the test, placed on the lots of service: it counts, checks its thread,
+/// and marks the lot it closes, so that the conductor finds the mark when the lot comes back.
 fn mark_failed_lot(input: &mut dyn RunInput, outcome: &RunOutcome) {
     HOOK_CALLS.fetch_add(1, Ordering::AcqRel);
     if *locked(&CONDUCTOR_THREAD) == Some(std::thread::current().id()) {
@@ -200,7 +200,7 @@ fn run_end_hook_called_on_worker_before_deposit() {
         );
         let probe = Arc::new(Probe::default());
         // A lot of service that fails once, then ends.
-        let failed_once = Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let failed_once = Arc::new(AtomicBool::new(false));
         let once = Arc::clone(&failed_once);
         let service = graph_of(&rig.scheduler, "test.failing_service", move |_, input| {
             let _ = lot(input);
@@ -223,9 +223,7 @@ fn run_end_hook_called_on_worker_before_deposit() {
         // A lot of service that fails calls the hook of its kind on the worker, before it is
         // deposited: its mark comes back with the lot, and the track asks for its lot of
         // service again, which only the mark asks for here.
-        if let Some(lot) = rig.conductor.track_lot(track) {
-            lot.wants_service = true;
-        }
+        rig.ask_service(track);
         rig.settle(start);
         wait_for("the failed lot of service is asked again", || {
             rig.settle(start);
@@ -301,8 +299,8 @@ fn run_end_hook_empty_costs_nothing() {
         let start = rig.conductor.time();
         rig.settle(start);
         assert_eq!(rig.conductor.status().stage_failed[0], 1);
-        // Without a hook, a failed lot comes back as it left; resumed, it fails again, and
-        // the passage allocates nothing.
+        // With the conductor's hook alone, which finds no step open here, a failed lot comes
+        // back unmarked; resumed, it fails again, and the passage allocates nothing.
         assert!(
             rig.conductor
                 .track_lots(track)

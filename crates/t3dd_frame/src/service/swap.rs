@@ -15,7 +15,6 @@ use t3dd_ecs::World;
 use t3dd_settings::SettingValue;
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
-use crate::conductor::FrameConductor;
 use crate::settings::FrameReloadSettings;
 use crate::step::lot_of;
 use crate::track::FrameError;
@@ -51,15 +50,6 @@ pub trait CodeSwap: Send {
 pub enum ServiceHook {
     /// The swap of the game code.
     CodeSwap(Box<dyn CodeSwap>),
-}
-
-impl FrameConductor {
-    /// Places the hook of the service lot of the main track; none removes it. Placed at once
-    /// when the state of the main service is at home, otherwise kept and placed when it comes
-    /// back: it follows the main track, never a world.
-    pub fn set_service_hook(&mut self, hook: Option<ServiceHook>) {
-        self.place_service_hook(hook);
-    }
 }
 
 /// The node of the hook of the service lot of the main track.

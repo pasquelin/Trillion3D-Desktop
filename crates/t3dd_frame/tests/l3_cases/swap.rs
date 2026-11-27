@@ -15,7 +15,7 @@ use t3dd_frame::track::FrameError;
 use t3dd_settings::SettingValue;
 
 use super::service::commands;
-use super::trial::{SECOND, TestSettings, add_served_track, core, ran};
+use super::trial::{SECOND, TestSettings, add_served_track, core, ran, service_graph};
 use crate::l2_common::{Rig, STEP_120, locked, wait_for, within};
 
 /// A double of the reloader: says, at each swap, whether the world was out of a step and how
@@ -60,12 +60,8 @@ impl CodeSwap for Reloader {
 /// registry of `frame.reload.*`.
 fn main_rig() -> (Rig, TrackId, t3dd_ecs::WorldId, TestSettings) {
     let mut rig = Rig::new(2, &FrameSettings::default());
-    let service = match ServiceTemplate::main(Arc::new(commands()), rig.scheduler.clock())
-        .bound(&rig.scheduler)
-    {
-        Ok(graph) => graph,
-        Err(error) => panic!("the graph of service: {error}"),
-    };
+    let main_service = ServiceTemplate::main(Arc::new(commands()), rig.scheduler.clock());
+    let service = service_graph(&rig, main_service);
     let (main, world) = add_served_track(&mut rig, "l3.swap", &[core(&SECOND)], false, service);
     let mut settings = TestSettings::new(&[("frame", FrameReloadSettings::DECL)]);
     settings.born(&mut rig, main, "main");

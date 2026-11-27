@@ -38,7 +38,7 @@ fn host() -> HostFacts {
 }
 
 /// A registry of commands with nothing declared.
-pub(crate) fn commands() -> Outcome<Registry> {
+fn commands() -> Outcome<Registry> {
     let settings = CommandSettingsValues::with_rules(None, 1 << 30);
     Ok(RegistryBuilder::new(&[], &settings, host()).freeze()?)
 }

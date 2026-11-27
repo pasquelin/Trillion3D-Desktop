@@ -2,27 +2,25 @@
 //! at most per lot, published at the end of S2 through the route, dated at the first step not
 //! planned of each track, applied by node 1 of the track, and given back to the service.
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, Nanos, SessionSeed, TickIndex, TrackId};
+use t3dd_base::{HostKind, HostProfile, Nanos, SessionSeed, TickIndex, TrackId};
 use t3dd_command::{
     CallSource, Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder,
     ShippedOutput,
 };
+use t3dd_ecs::{EcsError, World, system};
 use t3dd_frame::conductor::{FrameSettings, SettingsMailbox};
 use t3dd_frame::service::ServiceTemplate;
-use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{
-    EntryValue, FieldIndex, SettingTarget, SettingValue, SettingsBuilder, SettingsEntry, Source,
-    WriteRequest,
-};
-
-use core::sync::atomic::{AtomicBool, Ordering};
-
-use t3dd_ecs::{EcsError, World, system};
 use t3dd_frame::step::StepSystem;
+use t3dd_settings::commands::SettingsService;
+use t3dd_settings::{FieldIndex, SettingValue, SettingsEntry};
 
-use super::trial::{SECOND, add_served_track, core};
+use super::trial::{
+    SECOND, add_served_track, core, install_copies, service_graph, session_write,
+    settings_registry,
+};
 use crate::l2_common::settings::{TRIAL_OUTPUT_SET, TRIAL_TRACK_SET, key};
 use crate::l2_common::{Rig, STEP_120, wait_for, within};
 
@@ -51,28 +49,14 @@ pub fn commands() -> Registry {
 
 /// A settings service of the sets of the tests.
 fn settings() -> SettingsService {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    for set in [&TRIAL_TRACK_SET, &TRIAL_OUTPUT_SET] {
-        if let Err(error) = builder.add_set(ModuleName("trial"), set) {
-            panic!("a set of the tests: {error}");
-        }
-    }
-    let registry = match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry of settings freezes: {error}"),
-    };
+    let registry = settings_registry(&[("trial", &TRIAL_TRACK_SET), ("trial", &TRIAL_OUTPUT_SET)]);
     let compiler = registry.profile_compiler();
     SettingsService::new(registry, compiler, CallSource::interface(9).id())
 }
 
 /// The entry that writes `value` to `name`, in the session.
 fn write(name: &str, value: u64) -> SettingsEntry {
-    SettingsEntry::Write(WriteRequest {
-        target: SettingTarget::Name(Box::from(name)),
-        value: EntryValue::Value(SettingValue::Unsigned(value)),
-        source: Source::Session,
-        dry_run: false,
-    })
+    session_write(name, SettingValue::Unsigned(value))
 }
 
 /// The versions and steps of the buffers in `mailbox`, put back in their order.
@@ -136,27 +120,17 @@ fn two_tracks(entries: Vec<SettingsEntry>) -> (Rig, TrackId, TrackId) {
 fn two_tracks_of(entries: Vec<SettingsEntry>, systems: &[StepSystem]) -> (Rig, TrackId, TrackId) {
     let mut rig = Rig::new(2, &FrameSettings::default());
     let registry = Arc::new(commands());
-    let service = match ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock())
-        .bound(&rig.scheduler)
-    {
-        Ok(graph) => graph,
-        Err(error) => panic!("the graph of service: {error}"),
-    };
+    let main_service = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
+    let service = service_graph(&rig, main_service);
     let (main, _) = add_served_track(&mut rig, "l3.main", &[core(&SECOND)], false, service);
-    let service = match ServiceTemplate::track().bound(&rig.scheduler) {
-        Ok(graph) => graph,
-        Err(error) => panic!("the graph of service: {error}"),
-    };
+    let service = service_graph(&rig, ServiceTemplate::track());
     let (other, _) = add_served_track(&mut rig, "l3.other", systems, false, service);
     let mut settings = Box::new(settings());
     for (track, name) in [(main, "main"), (other, "other")] {
         let copies = settings
             .registry_mut()
             .track_born(track, Some(key(name)), None);
-        let Some(lot) = rig.conductor.track_lot(track) else {
-            panic!("the track is home");
-        };
-        assert!(lot.world.install_settings(copies).is_ok());
+        install_copies(&mut rig, track, copies);
     }
     for entry in entries {
         if settings.push(entry).is_err() {

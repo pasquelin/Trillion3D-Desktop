@@ -347,6 +347,19 @@ fn entry_in(entries: &mut [Option<TrackEntry>], track: TrackId) -> Option<&mut T
     entries.get_mut(usize::from(track.to_raw()))?.as_mut()
 }
 
+/// The main service state `load` comes home, from a lot back or refused: a hook placed while
+/// it was out (`kept`) is placed in it. A borrow of these two fields alone, beside the entries.
+fn home_main_load(
+    home: &mut Option<Box<MainServiceLoad>>,
+    kept: &mut Option<Option<ServiceHook>>,
+    mut load: Box<MainServiceLoad>,
+) {
+    if let Some(hook) = kept.take() {
+        load.hook = hook;
+    }
+    *home = Some(load);
+}
+
 /// The steps a run played, from how it ended.
 #[inline]
 fn steps_played(plan: &LotPlan, report: &RunReport, outcome: RunOutcome) -> u32 {
@@ -530,9 +543,10 @@ impl FrameConductor {
         Ok(conductor)
     }
 
-    /// Places the hook of the service lot of the main track: at once when the main service
-    /// state is at home, otherwise kept and placed when it comes back (frame-L3).
-    pub(crate) fn place_service_hook(&mut self, hook: Option<ServiceHook>) {
+    /// Places the hook of the service lot of the main track; none removes it (frame-L3).
+    /// Placed at once when the main service state is at home, otherwise kept and placed when
+    /// it comes back: it follows the main track, never a world.
+    pub fn set_service_hook(&mut self, hook: Option<ServiceHook>) {
         match self.main_load.as_deref_mut() {
             Some(load) => {
                 load.hook = hook;
@@ -540,14 +554,6 @@ impl FrameConductor {
             }
             None => self.kept_service_hook = Some(hook),
         }
-    }
-
-    /// The main service state comes home: a hook placed while it was out is placed in it.
-    fn home_main_load(&mut self, mut load: Box<MainServiceLoad>) {
-        if let Some(hook) = self.kept_service_hook.take() {
-            load.hook = hook;
-        }
-        self.main_load = Some(load);
     }
 
     /// The time of the last cycle, or of the start: what a track added now is anchored at.
@@ -1815,7 +1821,7 @@ impl FrameConductor {
             // Tracks or stages added while it was in flight: the lists reserved then, in
             // exchange for its own (amendment 9, point 30).
             load.exchange_room(&mut self.spare_owner_lists);
-            self.home_main_load(load);
+            home_main_load(&mut self.main_load, &mut self.kept_service_hook, load);
         }
     }
 
@@ -2218,12 +2224,8 @@ impl FrameConductor {
                     if let Some(bundle) = lot.service.bundle.take() {
                         services.give_back(bundle);
                     }
-                    if let Some(mut load) = lot.service.main.take() {
-                        // A hook placed meanwhile is placed in it, as at the return of a lot.
-                        if let Some(hook) = self.kept_service_hook.take() {
-                            load.hook = hook;
-                        }
-                        self.main_load = Some(load);
+                    if let Some(load) = lot.service.main.take() {
+                        home_main_load(&mut self.main_load, &mut self.kept_service_hook, load);
                     }
                 }
                 entry.carrier = Some(input);

@@ -6,7 +6,7 @@ use t3dd_ecs::{Component, ReflectedValues};
 use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, ServiceSource};
 use t3dd_frame::service::ServiceTemplate;
 
-use super::trial::{Mark, SECOND, add_served_track, core};
+use super::trial::{Mark, SECOND, add_served_track, core, service_graph};
 use crate::l2_common::{Rig, wait_for, within};
 
 /// Fixed (structure): the entities made then destroyed, so that the world keeps emptied
@@ -91,10 +91,7 @@ fn journal_mark() -> u64 {
 fn world_trimmed_only_when_the_demand_asks_it() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
-        let service = match ServiceTemplate::track().bound(&rig.scheduler) {
-            Ok(graph) => graph,
-            Err(error) => panic!("the graph of service: {error}"),
-        };
+        let service = service_graph(&rig, ServiceTemplate::track());
         let (track, _) = add_served_track(&mut rig, "l3.trim", &[core(&SECOND)], false, service);
         // Chunks emptied, which the world keeps until it is trimmed.
         let Some(lot) = rig.conductor.track_lot(track) else {

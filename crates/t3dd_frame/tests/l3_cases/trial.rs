@@ -4,7 +4,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, Rate, TickIndex, TrackId};
+use t3dd_base::{HostKind, HostProfile, ModuleName, Rate, TickIndex, TrackId};
 use t3dd_collections::ContentHash;
 use t3dd_ecs::{
     Component, ComponentSet, EcsError, EcsFacts, EcsRules, TypeRegistry, World, WorldId,
@@ -12,17 +12,20 @@ use t3dd_ecs::{
 };
 use t3dd_frame::clock::{SimClock, StepMode};
 use t3dd_frame::conductor::TrackGraphs;
+use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::step::{
     STEP_RESOURCES, StepGraph, StepSystem, StepTarget, StepTemplate, StepVariant,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
     EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, PublishTarget,
-    SettingSetDecl, SettingTarget, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry,
-    SettingsRegistry, Source, SourceSnapshot, VersionOut, WriteRequest, prepare_source,
+    PublishedCopies, SettingSetDecl, SettingTarget, SettingValue, SettingsBatch, SettingsBuilder,
+    SettingsEntry, SettingsRegistry, Source, SourceSnapshot, VersionOut, WriteRequest,
+    prepare_source,
 };
 use t3dd_tasks::BoundGraph;
 
+use crate::l2_common::settings::key;
 use crate::l2_common::{Rig, idle_service, locked, spec};
 
 /// A value the systems of the tests write.
@@ -37,7 +40,7 @@ pub struct Mark {
 pub static TRIAL: ComponentSet = component_set!(trial: Mark);
 
 /// What the exclusive systems of the tests saw: their world, their name, the step.
-pub static TRACE: Mutex<Vec<(WorldId, &'static str, u64)>> = Mutex::new(Vec::new());
+static TRACE: Mutex<Vec<(WorldId, &'static str, u64)>> = Mutex::new(Vec::new());
 
 /// The worlds whose `trial.breaker` fails at its next run.
 pub static BREAK: Mutex<Vec<WorldId>> = Mutex::new(Vec::new());
@@ -152,7 +155,7 @@ pub fn assemble(world: &World, systems: &[StepSystem], variant: StepVariant) -> 
 }
 
 /// The graph of the steps of `world` with `systems`, from `template`, compiled and bound.
-pub fn bound_step(
+fn bound_step(
     rig: &Rig,
     world: &mut World,
     template: StepTemplate,
@@ -226,6 +229,46 @@ pub fn add_track_of(
     }
 }
 
+/// The graph of service of `template`, compiled and bound.
+pub fn service_graph(rig: &Rig, template: ServiceTemplate) -> BoundGraph {
+    match template.bound(&rig.scheduler) {
+        Ok(graph) => graph,
+        Err(error) => panic!("the graph of service: {error}"),
+    }
+}
+
+/// Installs `copies` in the world of `track`, at home.
+pub fn install_copies(rig: &mut Rig, track: TrackId, copies: PublishedCopies) {
+    let Some(lot) = rig.conductor.track_lot(track) else {
+        panic!("the track is home");
+    };
+    assert!(lot.world.install_settings(copies).is_ok());
+}
+
+/// The entry that writes `value` to `name` (with its address), in the session.
+pub fn session_write(name: &str, value: SettingValue) -> SettingsEntry {
+    SettingsEntry::Write(WriteRequest {
+        target: SettingTarget::Name(Box::from(name)),
+        value: EntryValue::Value(value),
+        source: Source::Session,
+        dry_run: false,
+    })
+}
+
+/// A registry of settings of `sets`, each with the module that declares it.
+pub fn settings_registry(sets: &[(&'static str, &'static SettingSetDecl)]) -> SettingsRegistry {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    for (module, set) in sets {
+        if let Err(error) = builder.add_set(ModuleName(module), set) {
+            panic!("a set of the tests: {error}");
+        }
+    }
+    match builder.freeze() {
+        Ok((registry, _)) => registry,
+        Err(error) => panic!("the registry of settings freezes: {error}"),
+    }
+}
+
 /// A registry of settings of the sets a test gives, which makes versions and puts their
 /// buffers in the mailbox of a track at home, as the route of a lot of service would.
 pub struct TestSettings {
@@ -238,46 +281,24 @@ pub struct TestSettings {
 impl TestSettings {
     /// A registry of `sets`, each with the module that declares it.
     pub fn new(sets: &[(&'static str, &'static SettingSetDecl)]) -> Self {
-        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        for (module, set) in sets {
-            if let Err(error) = builder.add_set(ModuleName(module), set) {
-                panic!("a set of the tests: {error}");
-            }
-        }
-        match builder.freeze() {
-            Ok((registry, _)) => Self {
-                registry,
-                batch: SettingsBatch::new(),
-                out: VersionOut::new(),
-                invocation: 0,
-            },
-            Err(error) => panic!("the registry of settings freezes: {error}"),
+        Self {
+            registry: settings_registry(sets),
+            batch: SettingsBatch::new(),
+            out: VersionOut::new(),
+            invocation: 0,
         }
     }
 
     /// The world of `track`, at home, is born `name`: its copies installed.
     pub fn born(&mut self, rig: &mut Rig, track: TrackId, name: &str) {
-        let key = match NameKey::new(name) {
-            Ok(key) => key,
-            Err(error) => panic!("{name}: {error:?}"),
-        };
-        let copies = self.registry.track_born(track, Some(key), None);
-        let Some(lot) = rig.conductor.track_lot(track) else {
-            panic!("the track is home");
-        };
-        assert!(lot.world.install_settings(copies).is_ok());
+        let copies = self.registry.track_born(track, Some(key(name)), None);
+        install_copies(rig, track, copies);
     }
 
     /// Writes `value` to `name` (with its address) in the session, and puts the buffer of
     /// `track` in its mailbox, dated at its next step.
     pub fn write(&mut self, rig: &mut Rig, track: TrackId, name: &str, value: SettingValue) {
-        let entry = SettingsEntry::Write(WriteRequest {
-            target: SettingTarget::Name(Box::from(name)),
-            value: EntryValue::Value(value),
-            source: Source::Session,
-            dry_run: false,
-        });
-        self.publish(rig, track, name, entry);
+        self.publish(rig, track, name, session_write(name, value));
     }
 
     /// Writes `value` to `name` in the file of the project, swapped in, as `write` does.
