@@ -36,9 +36,9 @@ pub struct WriterId(pub(crate) u32, pub(crate) u32);
 /// gives, its place free for the next writer.
 const RETIRED: SystemId = SystemId(t3dd_tasks::NodeRank(u32::MAX));
 
-/// The generation a pending entity is written with in a field of a value, past that of
-/// `EntityHandle::DANGLING` (index `u32::MAX`, generation 1): a pending entity of rank `r`
-/// reads `(u32::MAX, r + PENDING_GENERATION_BASE)`, which the table never hands out.
+/// Fixed (format): the generation a pending entity is written with in a field of a value, past
+/// that of `EntityHandle::DANGLING` (index `u32::MAX`, generation 1): a pending entity of rank
+/// `r` reads `(u32::MAX, r + PENDING_GENERATION_BASE)`, which the table never hands out.
 const PENDING_GENERATION_BASE: u32 = 2;
 
 /// The handle that stands for the pending entity of rank `rank` of a lane, in a record or in
@@ -66,9 +66,10 @@ pub(crate) fn pending_rank(handle: EntityHandle) -> Option<u32> {
     raw.generation().get().checked_sub(PENDING_GENERATION_BASE)
 }
 
-/// The most sections of a creation batch: the local references of a batch take the indexes
-/// just under `u32::MAX` (which the pending entities of the lanes take), one per section, so
-/// that neither kind is ever taken for the other (amendment 23 point 4).
+/// Fixed (format): the most sections of a creation batch: the local references of a batch take
+/// the indexes just under `u32::MAX` (which the pending entities of the lanes take), one per
+/// section, so that neither kind is ever taken for the other (amendment 23 point 4); the upper
+/// bound of `ecs.entity.max` reads it.
 pub(crate) const MOST_SECTIONS: u32 = 1 << 16;
 
 /// The index of the local references of the section 0 of a creation batch.
@@ -353,7 +354,8 @@ pub(crate) mod round {
     pub(crate) const IDLE: u32 = 0;
     /// Its records wait for the next point of application.
     pub(crate) const WRITTEN: u32 = 1;
-    /// Its records are applied; the commands it sent wait for the boundary.
+    /// Fixed (structure): its records are applied; the commands it sent wait for the boundary.
+    /// The third of the three states of a round, after `IDLE` and `WRITTEN`.
     pub(crate) const APPLIED: u32 = 2;
 }
 

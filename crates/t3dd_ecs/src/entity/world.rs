@@ -1478,13 +1478,16 @@ fn index_of(entity: EntityHandle) -> usize {
     usize::try_from(entity.raw().index()).unwrap_or(usize::MAX)
 }
 
+/// Fixed (structure): the ends of a link, its source and its target: a record for each.
+pub(crate) const LINK_ENDS: usize = 2;
+
 /// The two records of a link made or undone: the source and the type, then the target.
 pub(crate) fn link_records(
     source: EntityHandle,
     target: EntityHandle,
     relation: ComponentKey,
     kind: StructureKind,
-) -> [StructureRecord; 2] {
+) -> [StructureRecord; LINK_ENDS] {
     [
         StructureRecord::new(source, Some(relation), kind, 0),
         StructureRecord::new(target, Some(relation), StructureKind::LinkTarget, 0),

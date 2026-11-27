@@ -40,6 +40,9 @@ use crate::registry::error::EcsError;
 use crate::registry::{ArchetypeId, ComponentKey};
 use crate::storage::{Change, ReplaySource, SinkParts, StoreOp, ValueAt};
 
+/// Fixed (math): the bits of a byte, by which the room of a set of bits is counted in bytes.
+const BYTE_BITS: usize = u8::BITS as usize;
+
 /// One insertion, as the plan reads it.
 #[derive(Clone, Copy)]
 struct Insertion {
@@ -183,8 +186,8 @@ impl ApplyState {
             bytes(&self.to_columns),
             bytes(&self.applied),
             // One bit per entry of each set of bits.
-            self.doomed.capacity() / 8,
-            self.touched_set.capacity() / 8,
+            self.doomed.capacity() / BYTE_BITS,
+            self.touched_set.capacity() / BYTE_BITS,
         ];
         let total = lists
             .iter()

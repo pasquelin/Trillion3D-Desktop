@@ -466,13 +466,15 @@ macro_rules! split_stores {
 }
 
 /// The end of a walk of a tuple of accesses: `$end` of each element in turn, its bits of
-/// change after those of the elements before it.
+/// change after those of the elements before it. The tuple is taken apart into one name per
+/// element (`$part`), never read by the place of an element.
 macro_rules! finish_each {
     ($end:ident, $chunks:ident, $version:ident, $first:ident, $changed:ident,
-        $(($element:ident, $at:tt)),+) => {{
+        $(($element:ident, $part:ident)),+) => {{
+        let ($($part,)+) = $chunks;
         let mut at = $first;
         $(
-            $element::$end(&$chunks.$at, $version, at, $changed);
+            $element::$end($part, $version, at, $changed);
             at += $element::TYPES;
         )+
         debug_assert_eq!(at - $first, Self::TYPES);
@@ -480,9 +482,10 @@ macro_rules! finish_each {
 }
 
 /// The tuples of accesses, up to eight: each element in turn, its types after those of the
-/// elements before it.
+/// elements before it. Each element has a name (`$part`) its part of a tuple is taken apart
+/// into.
 macro_rules! row_access_tuple {
-    ($(($element:ident, $at:tt)),+) => {
+    ($(($element:ident, $part:ident)),+) => {
         impl<$($element: RowAccess),+> RowAccess for ($($element,)+) {
             type Run<'r> = ($($element::Run<'r>,)+);
             type Item<'r> = ($($element::Item<'r>,)+);
@@ -504,10 +507,11 @@ macro_rules! row_access_tuple {
             }
 
             fn meta<'g>(chunks: &'g Self::Chunks<'_>, index: usize) -> Option<MetaView<'g>> {
+                let ($($part,)+) = chunks;
                 let mut first = 0_usize;
                 $(
                     if index < first + $element::TYPES {
-                        return $element::meta(&chunks.$at, index - first);
+                        return $element::meta($part, index - first);
                     }
                     first += $element::TYPES;
                 )+
@@ -521,7 +525,8 @@ macro_rules! row_access_tuple {
                 whole: bool,
                 version: u64,
             ) -> Self::Run<'r> {
-                ($($element::run(&mut chunks.$at, rows.clone(), whole, version),)+)
+                let ($($part,)+) = chunks;
+                ($($element::run($part, rows.clone(), whole, version),)+)
             }
 
             fn item<'r>(
@@ -530,11 +535,12 @@ macro_rules! row_access_tuple {
                 entity: EntityHandle,
                 version: u64,
             ) -> Self::Item<'r> {
-                ($($element::item(&mut chunks.$at, row, entity, version),)+)
+                let ($($part,)+) = chunks;
+                ($($element::item($part, row, entity, version),)+)
             }
 
             fn finish(chunks: &Self::Chunks<'_>, version: u64, first: usize, changed: &mut u64) {
-                finish_each!(finish, chunks, version, first, changed, $(($element, $at)),+);
+                finish_each!(finish, chunks, version, first, changed, $(($element, $part)),+);
             }
 
             fn row_chunks<'s>(
@@ -555,7 +561,8 @@ macro_rules! row_access_tuple {
                 entity: EntityHandle,
                 version: u64,
             ) -> Self::Item<'r> {
-                ($($element::row_item(&mut chunks.$at, row, entity, version),)+)
+                let ($($part,)+) = chunks;
+                ($($element::row_item($part, row, entity, version),)+)
             }
 
             fn row_finish(
@@ -564,7 +571,7 @@ macro_rules! row_access_tuple {
                 first: usize,
                 changed: &mut u64,
             ) {
-                finish_each!(row_finish, chunks, version, first, changed, $(($element, $at)),+);
+                finish_each!(row_finish, chunks, version, first, changed, $(($element, $part)),+);
             }
 
             fn read<'q>(
@@ -583,20 +590,35 @@ macro_rules! row_access_tuple {
     };
 }
 
-row_access_tuple!((A, 0));
-row_access_tuple!((A, 0), (B, 1));
-row_access_tuple!((A, 0), (B, 1), (C, 2));
-row_access_tuple!((A, 0), (B, 1), (C, 2), (D, 3));
-row_access_tuple!((A, 0), (B, 1), (C, 2), (D, 3), (E, 4));
-row_access_tuple!((A, 0), (B, 1), (C, 2), (D, 3), (E, 4), (F, 5));
-row_access_tuple!((A, 0), (B, 1), (C, 2), (D, 3), (E, 4), (F, 5), (G, 6));
+row_access_tuple!((A, part_a));
+row_access_tuple!((A, part_a), (B, part_b));
+row_access_tuple!((A, part_a), (B, part_b), (C, part_c));
+row_access_tuple!((A, part_a), (B, part_b), (C, part_c), (D, part_d));
+row_access_tuple!((A, part_a), (B, part_b), (C, part_c), (D, part_d), (E, part_e));
 row_access_tuple!(
-    (A, 0),
-    (B, 1),
-    (C, 2),
-    (D, 3),
-    (E, 4),
-    (F, 5),
-    (G, 6),
-    (H, 7)
+    (A, part_a),
+    (B, part_b),
+    (C, part_c),
+    (D, part_d),
+    (E, part_e),
+    (F, part_f)
+);
+row_access_tuple!(
+    (A, part_a),
+    (B, part_b),
+    (C, part_c),
+    (D, part_d),
+    (E, part_e),
+    (F, part_f),
+    (G, part_g)
+);
+row_access_tuple!(
+    (A, part_a),
+    (B, part_b),
+    (C, part_c),
+    (D, part_d),
+    (E, part_e),
+    (F, part_f),
+    (G, part_g),
+    (H, part_h)
 );
