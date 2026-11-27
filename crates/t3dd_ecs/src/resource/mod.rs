@@ -495,12 +495,6 @@ impl StorageShare {
         })
     }
 
-    /// Calls `f` with the resource found by `id`, borrowed in shared mode; `false` when the
-    /// world has none.
-    pub fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        self.cells.with_resource_any(id, f)
-    }
-
     /// The generator of the world: no state, the key of the world.
     pub fn random(&self) -> Random<'_> {
         Random::of(&self.cells)

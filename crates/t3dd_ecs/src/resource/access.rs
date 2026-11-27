@@ -7,7 +7,8 @@
 //! The share of the storage implements `WorldRead` too (amendment 26 point 1): the reads of
 //! the boundary run in the tasks of a node that holds a share, several at once. Each access
 //! borrows the cell of the resource in shared mode, without waiting, and gives it back at the
-//! end of the closure; nothing writes while those reads run.
+//! end of the closure. The boundary reads run while nothing writes; a read that meets a write
+//! answers `false`, never waits.
 
 use core::any::{Any, TypeId};
 

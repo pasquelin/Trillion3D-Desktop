@@ -1,44 +1,37 @@
 //! The tests of the lot L8a of `docs/design/ecs.md` (amendment 26 point 1): the share of the
 //! storage read by the commands, through `t3dd_command::WorldRead`, like the world; from
-//! several tasks at once, each borrow shared, none waited for, none refused.
+//! several tasks at once, each borrow shared, none waited for, none refused; a read that meets
+//! a write answers no, without waiting.
 
 #[path = "common/machine.rs"]
 mod machine;
 
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Barrier;
 use std::thread;
 
 use t3dd_command::{CommandError, WorldRead, with_resource};
-use t3dd_ecs::{EcsError, Resource, ResourceDecl, ResourceSet, StorageShare, TypeRegistry, World};
+use t3dd_ecs::{EcsError, Resource, ResourceSet, StorageShare, TypeRegistry, World};
 use t3dd_reflect::Reflect;
 
 /// The result of a test that may fail on an error.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 /// A score: a resource of the game, placed in the world.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
 #[reflect(name = "game.score")]
 struct Score {
     points: u64,
 }
 
-impl Resource for Score {
-    const DECL: &'static ResourceDecl = &ResourceDecl::of::<Score>();
-}
-
 /// A resource declared and never placed: the world has none.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
 #[reflect(name = "game.bonus")]
 struct Bonus {
     points: u64,
 }
 
-impl Resource for Bonus {
-    const DECL: &'static ResourceDecl = &ResourceDecl::of::<Bonus>();
-}
-
 /// A type no module declared as a resource.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 struct Undeclared;
 
 /// The resources of the module `game`.
@@ -123,26 +116,48 @@ fn share_reads_a_resource_like_the_world() -> Outcome {
 }
 
 #[test]
+fn share_read_during_a_write_answers_no() -> Outcome {
+    let (mut world, share) = world_and_share()?;
+    // While the world writes the score, a read through the share answers no at once, without
+    // calling its closure.
+    let written = world.resource_mut::<Score>()?;
+    let mut called = false;
+    let held = (&share as &dyn WorldRead)
+        .with_resource(core::any::TypeId::of::<Score>(), &mut |_| called = true);
+    assert!(!held, "a read went through a write");
+    assert!(!called);
+    // The write given back, the same read goes through.
+    drop(written);
+    assert_eq!(score(&share)?, POINTS);
+    Ok(())
+}
+
+#[test]
 fn share_reads_from_several_tasks_at_once() -> Outcome {
     let (_world, share) = world_and_share()?;
     let reader: &dyn WorldRead = &share;
     // Every task meets the others while it holds the resource: they all hold it at once. A
-    // task refused meets them after its call, so that none waits forever.
+    // task whose closure did not run (refused, panicked, or skipped) meets them after its
+    // call, so that each meets them once and none waits forever.
     let inside = Barrier::new(READERS);
     let outcomes = thread::scope(|scope| {
         let tasks: Vec<_> = (0..READERS)
             .map(|_| {
                 scope.spawn(|| {
                     let mut seen = None;
-                    let held =
+                    let mut entered = false;
+                    let held = catch_unwind(AssertUnwindSafe(|| {
                         reader.with_resource(core::any::TypeId::of::<Score>(), &mut |value| {
                             inside.wait();
+                            entered = true;
                             seen = value.downcast_ref::<Score>().map(|score| score.points);
-                        });
-                    if !held {
+                        })
+                    }));
+                    if !entered {
                         inside.wait();
                     }
-                    (held, seen)
+                    let held = held.unwrap_or_else(|panic| resume_unwind(panic));
+                    (held, entered, seen)
                 })
             })
             .collect();
@@ -151,8 +166,9 @@ fn share_reads_from_several_tasks_at_once() -> Outcome {
             .map(|task| task.join().map_err(|_| "a reading task failed"))
             .collect::<Result<Vec<_>, _>>()
     })?;
-    for (held, seen) in outcomes {
+    for (held, entered, seen) in outcomes {
         assert!(held, "a read was refused");
+        assert!(entered, "a read answered yes without reading");
         assert_eq!(seen, Some(POINTS));
     }
     Ok(())
