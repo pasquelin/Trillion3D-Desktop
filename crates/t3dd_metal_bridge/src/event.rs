@@ -15,7 +15,9 @@
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+
+use arc_swap::ArcSwapOption;
 use std::thread::Thread;
 
 use block2::RcBlock;
@@ -82,7 +84,9 @@ unsafe impl Send for NotifyBlock {}
 #[derive(Debug)]
 struct WakeShared {
     woken: Box<[AtomicBool]>,
-    sleeper: OnceLock<Thread>,
+    /// Set once, by the watch thread; read by the blocks on the listener's thread, without a
+    /// lock.
+    sleeper: ArcSwapOption<Thread>,
 }
 
 /// The watcher of a device: it arms the notifications of the queues and sleeps until one comes.
@@ -121,7 +125,7 @@ impl Watcher {
             woken: (0..events.events.len())
                 .map(|_| AtomicBool::new(false))
                 .collect(),
-            sleeper: OnceLock::new(),
+            sleeper: ArcSwapOption::empty(),
         });
         let blocks = (0..events.events.len())
             .map(|queue| {
@@ -132,7 +136,7 @@ impl Watcher {
                     if let Some(flag) = shared.woken.get(queue) {
                         flag.store(true, Ordering::Release);
                     }
-                    if let Some(sleeper) = shared.sleeper.get() {
+                    if let Some(sleeper) = &*shared.sleeper.load() {
                         sleeper.unpark();
                     }
                 };
@@ -157,12 +161,23 @@ impl Watcher {
     /// Makes the calling thread the one the notifications wake: the watch thread, before its
     /// first wait. Refused if another thread is already the one.
     pub fn bind_to_this_thread(&self) -> Result<(), BridgeError> {
-        let this = std::thread::current();
-        let bound = self.shared.sleeper.get_or_init(|| this.clone());
-        if bound.id() == this.id() {
-            Ok(())
-        } else {
-            Err(BridgeError::WrongThread)
+        let this = std::thread::current().id();
+        if let Some(bound) = &*self.shared.sleeper.load() {
+            return if bound.id() == this {
+                Ok(())
+            } else {
+                Err(BridgeError::WrongThread)
+            };
+        }
+        // The first binding: one allocation, off the image. Another thread that bound meanwhile
+        // wins, and this one is refused.
+        let previous = self
+            .shared
+            .sleeper
+            .compare_and_swap(&None::<Arc<Thread>>, Some(Arc::new(std::thread::current())));
+        match &*previous {
+            Some(bound) if bound.id() != this => Err(BridgeError::WrongThread),
+            _ => Ok(()),
         }
     }
 

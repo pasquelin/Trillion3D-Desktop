@@ -76,10 +76,14 @@ enum Parts {
     Metal4 {
         buffer: Retained<ProtocolObject<dyn MTL4CommandBuffer>>,
         pass: Retained<MTL4RenderPassDescriptor>,
+        /// The pass's cleared attachment, its actions set once.
+        attachment: Retained<MTLRenderPassColorAttachmentDescriptor>,
     },
     Metal3 {
         buffer: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
         pass: Retained<MTLRenderPassDescriptor>,
+        /// The pass's cleared attachment, its actions set once.
+        attachment: Retained<MTLRenderPassColorAttachmentDescriptor>,
     },
 }
 
@@ -465,48 +469,29 @@ impl BatchNative {
     fn clear(&mut self, texture: &TextureObject, color: ClearColour) -> Result<(), BridgeError> {
         self.end_encoder();
         let [red, green, blue, alpha] = color;
-        let clear = MTLClearColor {
+        let target: &ProtocolObject<dyn MTLTexture> = &texture.native.0;
+        let attachment = match &self.parts {
+            Parts::Metal4 { attachment, .. } | Parts::Metal3 { attachment, .. } => attachment,
+        };
+        attachment.setTexture(Some(target));
+        attachment.setClearColor(MTLClearColor {
             red,
             green,
             blue,
             alpha,
+        });
+        let encoder = match &self.parts {
+            Parts::Metal4 { buffer, pass, .. } => buffer
+                .renderCommandEncoderWithDescriptor(pass)
+                .map(|encoder| encoder.endEncoding()),
+            Parts::Metal3 { buffer, pass, .. } => buffer
+                .as_ref()
+                .and_then(|buffer| buffer.renderCommandEncoderWithDescriptor(pass))
+                .map(|encoder| encoder.endEncoding()),
         };
-        let target: &ProtocolObject<dyn MTLTexture> = &texture.native.0;
-        let configure = |attachment: &MTLRenderPassColorAttachmentDescriptor, set: bool| {
-            attachment.setTexture(set.then_some(target));
-            attachment.setLoadAction(MTLLoadAction::Clear);
-            attachment.setStoreAction(MTLStoreAction::Store);
-            attachment.setClearColor(clear);
-        };
-        match &self.parts {
-            Parts::Metal4 { buffer, pass } => {
-                // SAFETY: P40 — the first colour attachment exists on every device: the index is
-                // inside the array.
-                let attachment = unsafe {
-                    pass.colorAttachments()
-                        .objectAtIndexedSubscript(CLEARED_ATTACHMENT)
-                };
-                configure(&attachment, true);
-                let encoder = buffer.renderCommandEncoderWithDescriptor(pass);
-                // The descriptor keeps no texture past the pass.
-                configure(&attachment, false);
-                encoder.ok_or(BridgeError::NativeRefused)?.endEncoding();
-            }
-            Parts::Metal3 { buffer, pass } => {
-                // SAFETY: P40 — the first colour attachment exists on every device.
-                let attachment = unsafe {
-                    pass.colorAttachments()
-                        .objectAtIndexedSubscript(CLEARED_ATTACHMENT)
-                };
-                configure(&attachment, true);
-                let encoder = buffer
-                    .as_ref()
-                    .and_then(|buffer| buffer.renderCommandEncoderWithDescriptor(pass));
-                configure(&attachment, false);
-                encoder.ok_or(BridgeError::NativeRefused)?.endEncoding();
-            }
-        }
-        Ok(())
+        // The descriptor keeps no texture past the pass.
+        attachment.setTexture(None);
+        encoder.ok_or(BridgeError::NativeRefused)
     }
 }
 
@@ -854,17 +839,36 @@ impl BridgeDevice {
     /// The native parts of a batch, made once per pool (or again after a batch was thrown away).
     fn new_batch_parts(&self, queue: NativeQueue) -> Result<BatchNative, BridgeError> {
         let parts = match self.queue_object(queue)? {
-            QueueObject::Metal4(_) => Parts::Metal4 {
-                buffer: self
-                    .native()
-                    .newCommandBuffer()
-                    .ok_or(BridgeError::NativeRefused)?,
-                pass: MTL4RenderPassDescriptor::new(),
-            },
-            QueueObject::Metal3(_) => Parts::Metal3 {
-                buffer: None,
-                pass: MTLRenderPassDescriptor::new(),
-            },
+            QueueObject::Metal4(_) => {
+                let pass = MTL4RenderPassDescriptor::new();
+                // SAFETY: P40 — the first colour attachment exists on every device: the index is
+                // inside the array.
+                let attachment = unsafe {
+                    pass.colorAttachments()
+                        .objectAtIndexedSubscript(CLEARED_ATTACHMENT)
+                };
+                Parts::Metal4 {
+                    buffer: self
+                        .native()
+                        .newCommandBuffer()
+                        .ok_or(BridgeError::NativeRefused)?,
+                    attachment: clearing(attachment),
+                    pass,
+                }
+            }
+            QueueObject::Metal3(_) => {
+                let pass = MTLRenderPassDescriptor::new();
+                // SAFETY: P40 — the first colour attachment exists on every device.
+                let attachment = unsafe {
+                    pass.colorAttachments()
+                        .objectAtIndexedSubscript(CLEARED_ATTACHMENT)
+                };
+                Parts::Metal3 {
+                    buffer: None,
+                    attachment: clearing(attachment),
+                    pass,
+                }
+            }
         };
         Ok(BatchNative {
             parts,
@@ -970,6 +974,15 @@ impl BridgeDevice {
             },
         })
     }
+}
+
+/// The attachment of a clearing pass: cleared at its load, stored at its end, set once.
+fn clearing(
+    attachment: Retained<MTLRenderPassColorAttachmentDescriptor>,
+) -> Retained<MTLRenderPassColorAttachmentDescriptor> {
+    attachment.setLoadAction(MTLLoadAction::Clear);
+    attachment.setStoreAction(MTLStoreAction::Store);
+    attachment
 }
 
 /// Commits one command buffer of Metal 4 on its queue.
