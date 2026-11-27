@@ -95,9 +95,9 @@ impl ExclusiveTask for SettingsPublication {
             let target = delta.target();
             let at = match target {
                 PublishTarget::Track(track) => first_unplanned
-                    .iter()
-                    .find(|(of, _)| *of == track)
-                    .map_or(TickIndex(0), |(_, at)| *at),
+                    .get(usize::from(track.to_raw()))
+                    .copied()
+                    .unwrap_or(TickIndex(0)),
                 // A stage applies its buffers at the start of its next image.
                 PublishTarget::Output(_) => TickIndex(0),
                 PublishTarget::User(_) => {

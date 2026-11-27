@@ -487,9 +487,9 @@ pub fn main_service(scheduler: &Scheduler, script: &Arc<ServiceScript>) -> Bound
                 let at = match target {
                     t3dd_settings::PublishTarget::Track(track) => load
                         .first_unplanned
-                        .iter()
-                        .find(|(of, _)| *of == track)
-                        .map_or(TickIndex(0), |(_, at)| *at),
+                        .get(usize::from(track.to_raw()))
+                        .copied()
+                        .unwrap_or(TickIndex(0)),
                     _ => TickIndex(0),
                 };
                 if let Some(back) = load.route.push(target, delta, at) {

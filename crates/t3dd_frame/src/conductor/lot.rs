@@ -169,9 +169,10 @@ pub struct MainServiceLoad {
     /// The lists of returns of the tracks and stages at home, exchanged for empty ones at
     /// launch: node S1 gives their buffers back to the service.
     pub returned: Vec<SettingsReturns>,
-    /// For each track, the first step not planned when the lot left: its next step at home,
-    /// the step after its lot in flight, step 0 for a track born in the lot.
-    pub first_unplanned: Vec<(TrackId, TickIndex)>,
+    /// For each place of the table of the tracks (a track's identity is its place), the first
+    /// step not planned when the lot left: its next step at home, the step after its lot in
+    /// flight, step 0 for a track born in the lot (amendment 13 point 83).
+    pub first_unplanned: Vec<TickIndex>,
     /// The deadline of the settings service, written at node S6.
     pub due: ServiceDue,
     /// The hook of the service lot (frame-L3): the swap of the game code, between two steps.
@@ -221,7 +222,7 @@ impl MainServiceLoad {
 pub(crate) struct SpareOwnerLists {
     route: Vec<RouteEntry>,
     returned: Vec<SettingsReturns>,
-    first_unplanned: Vec<(TrackId, TickIndex)>,
+    first_unplanned: Vec<TickIndex>,
 }
 
 impl SpareOwnerLists {

@@ -2242,7 +2242,11 @@ impl FrameConductor {
     /// planned of each track.
     fn prepare_main_load(&mut self, main: TrackId) -> Option<Box<MainServiceLoad>> {
         let mut load = self.main_load.take()?;
+        // One case per place of the table, step 0 for a place without a track; within the
+        // room reserved, never grown.
         load.first_unplanned.clear();
+        let places = load.first_unplanned.capacity();
+        load.first_unplanned.resize(places, TickIndex(0));
         for (id, sim) in self.tracks.iter() {
             let Some(entry) = entry_in(&mut self.entries, id) else {
                 continue;
@@ -2251,8 +2255,8 @@ impl FrameConductor {
                 Some(flight) if flight.kind == LotKind::Step => flight.plan.end(),
                 _ => sim.clock.next_tick(),
             };
-            if load.first_unplanned.len() < load.first_unplanned.capacity() {
-                load.first_unplanned.push((id, first));
+            if let Some(case) = load.first_unplanned.get_mut(usize::from(id.to_raw())) {
+                *case = first;
             }
             if id == main {
                 // The main track's own list travels in its own lot: S1 reads it there.
