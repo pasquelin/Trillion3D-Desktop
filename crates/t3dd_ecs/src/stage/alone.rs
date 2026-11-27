@@ -6,20 +6,19 @@
 //! the next, as a graph keeps its nodes.
 
 use core::ops::{Deref, DerefMut};
-use std::sync::Arc;
 
 use t3dd_tasks::NodeRank;
 
 use crate::change::step::one_version;
 use crate::change::{NodeSet, WorldVersion};
-use crate::deferred::ApplyReport;
+use crate::deferred::{ApplyReport, AuthorityCheck};
 use crate::entity::world::World;
 use crate::registry::decl::ComponentSet;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::TypeRegistry;
 use crate::registry::rules::EcsRules;
 use crate::resource::ResourceSet;
-use crate::stage::decl::{SystemDecl, SystemSetup};
+use crate::stage::decl::{BuiltSystem, SystemDecl, SystemSetup};
 use crate::stage::graph::{GraphSlot, GraphSystems, Preparation};
 use crate::stage::node::StageNode;
 
@@ -30,6 +29,16 @@ pub struct AloneReport {
     pub blocks: u32,
     /// The version it ran at: the one node of its step.
     pub version: WorldVersion,
+}
+
+impl AloneReport {
+    /// The report of a system left out: no block, no step, the world at `version`.
+    const fn left_out(version: u64) -> Self {
+        Self {
+            blocks: 0,
+            version: WorldVersion(version),
+        }
+    }
 }
 
 impl World {
@@ -43,10 +52,13 @@ impl World {
     ///
     /// The system is built afresh at each call: each run is its first, compared with version
     /// 0; an inbox takes the reader of its rank in the graph of the systems run alone, and goes
-    /// on from it. Two systems that record changes at one rank share its writer: the second is
-    /// refused (`Busy`) until the changes of the first are applied, so give them two ranks
-    /// (`run_system_alone_at`). `TestWorld` keeps its systems from one run to the next, as a
-    /// graph does.
+    /// on from it. It is built for the mode of authority of the world: in a world whose
+    /// authority is elsewhere, a system of the authority (`BuiltSystem::authority_only`) is
+    /// left out and does not run (no block, no step), and the queries of a system `predicted`
+    /// keep the entities predicted. Two systems that record changes at one rank share its
+    /// writer: the second is refused (`Busy`) until the changes of the first are applied, so
+    /// give them two ranks (`run_system_alone_at`). `TestWorld` keeps its systems from one run
+    /// to the next, as a graph does.
     pub fn run_system_alone(
         &mut self,
         system: &'static SystemDecl,
@@ -65,13 +77,26 @@ impl World {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
-        let cells = Arc::clone(&self.cells);
-        let built = system.build_for(&SystemSetup::new(self.id(), &cells.types, rank))?;
-        let mut systems = GraphSystems::new(self.id(), &cells.types);
+        let built = self.build_alone(system, rank)?;
+        if built.left_out() {
+            return Ok(AloneReport::left_out(self.version));
+        }
+        let mut systems = GraphSystems::new(self.id(), &self.cells.types);
         systems.add(rank, system, &built)?;
         self.prepare_graph(GraphSlot::ALONE, &systems, Preparation::Add)?;
         let mut node = built.node;
         self.run_node_alone(&mut node, GraphSlot::ALONE, rank)
+    }
+
+    /// The system of `system`, built for this world at `rank`, for its mode of authority now.
+    fn build_alone(
+        &self,
+        system: &'static SystemDecl,
+        rank: NodeRank,
+    ) -> Result<BuiltSystem, EcsError> {
+        let setup = SystemSetup::new(self.id(), &self.cells.types, rank)
+            .with_authority(self.authority_check());
+        system.build_for(&setup)
     }
 
     /// Binds `node`, prepared at `rank` of the graph `graph`, then plays it in a step of one
@@ -121,21 +146,25 @@ impl World {
 }
 
 /// A system a test world keeps from one run to the next: its node, with the version its last
-/// run compared with, the cursors of its inboxes and its deadline.
+/// run compared with, the cursors of its inboxes and its deadline; none for a system left out
+/// (of the authority, in a world whose authority is elsewhere), which keeps its rank.
 struct KeptSystem {
     decl: &'static SystemDecl,
     rank: NodeRank,
-    node: StageNode,
+    node: Option<StageNode>,
 }
 
 /// A world of the types a test declares, and those of the socle: what a system is tested on
 /// alone. It is a `World` (`Deref`), with `run` to play a system and apply its changes. It
-/// keeps each system it ran, so that a run compares with the one before, as in a graph.
+/// keeps each system it ran, so that a run compares with the one before, as in a graph; when
+/// the mode of authority of the world changes, it builds them again for the new mode.
 pub struct TestWorld {
     world: World,
     /// The systems kept, gathered for the preparation of the world.
     systems: GraphSystems,
     kept: Vec<KeptSystem>,
+    /// The mode of authority the systems kept were built for.
+    mode: AuthorityCheck,
 }
 
 impl TestWorld {
@@ -157,6 +186,7 @@ impl TestWorld {
         let world = World::new(&types, rules)?;
         Ok(Self {
             systems: GraphSystems::new(world.id(), &types),
+            mode: world.authority_check(),
             world,
             kept: Vec::new(),
         })
@@ -180,9 +210,12 @@ impl TestWorld {
 
     /// Plays `system` alone at the rank `rank` of the graph of the test world
     /// (`GraphSlot::TESTS`), as `World::run_system_alone_at` does, its node kept: built at its
-    /// first run, the world prepared again for every system kept and the node bound at each.
-    /// Its deferred changes wait for `write_queued_now`. `ecs.bind_wrong_value` when another
-    /// system holds the rank.
+    /// first run for the mode of authority of the world (every system kept built again when
+    /// that mode changed since: each then runs as at its first run), the systems kept checked
+    /// as one graph (`GraphSystems::check`), the world prepared again for every system kept and
+    /// the node bound at each. Its deferred changes wait for `write_queued_now`. A system of the
+    /// authority in a world whose authority is elsewhere is left out: it does not run, and
+    /// `left_out` lists it. `ecs.bind_wrong_value` when another system holds the rank.
     pub fn run_alone_at(
         &mut self,
         system: &'static SystemDecl,
@@ -191,28 +224,63 @@ impl TestWorld {
         if self.world.step.is_some() {
             return Err(EcsError::StepOpen);
         }
+        if self.world.authority_check() != self.mode {
+            self.rebuild()?;
+        }
         let at = match self.kept.iter().position(|kept| kept.rank == rank) {
             Some(at) if core::ptr::eq(self.kept[at].decl, system) => at,
             Some(_) => return Err(EcsError::BindWrongValue),
             None => {
-                let cells = Arc::clone(&self.world.cells);
-                let setup = SystemSetup::new(self.world.id(), &cells.types, rank);
-                let built = system.build_for(&setup)?;
+                let built = self.world.build_alone(system, rank)?;
                 self.systems.add(rank, system, &built)?;
+                // The systems kept are one graph: a refusal leaves it as it was.
+                if let Err(refused) = self.systems.check() {
+                    self.systems.remove(rank);
+                    return Err(refused);
+                }
+                let node = (!built.left_out()).then_some(built.node);
                 self.kept.push(KeptSystem {
                     decl: system,
                     rank,
-                    node: built.node,
+                    node,
                 });
                 self.kept.len() - 1
             }
         };
+        if self.kept.get(at).is_some_and(|kept| kept.node.is_none()) {
+            // Left out: it does not run.
+            return Ok(AloneReport::left_out(self.world.version));
+        }
         // Every system kept named: none of their writers is retired.
         self.world
             .prepare_systems(GraphSlot::TESTS, &self.systems)?;
-        let kept = self.kept.get_mut(at).ok_or(EcsError::NodeNotBound)?;
-        self.world
-            .run_node_alone(&mut kept.node, GraphSlot::TESTS, rank)
+        let node = self
+            .kept
+            .get_mut(at)
+            .and_then(|kept| kept.node.as_mut())
+            .ok_or(EcsError::NodeNotBound)?;
+        self.world.run_node_alone(node, GraphSlot::TESTS, rank)
+    }
+
+    /// Builds every system kept again, at its rank, for the mode of authority of the world now:
+    /// the graph they make is replaced whole, or nothing changes.
+    fn rebuild(&mut self) -> Result<(), EcsError> {
+        let mut systems = GraphSystems::new(self.world.id(), self.world.types());
+        let mut kept = Vec::with_capacity(self.kept.len());
+        for old in &self.kept {
+            let built = self.world.build_alone(old.decl, old.rank)?;
+            systems.add(old.rank, old.decl, &built)?;
+            kept.push(KeptSystem {
+                decl: old.decl,
+                rank: old.rank,
+                node: (!built.left_out()).then_some(built.node),
+            });
+        }
+        systems.check()?;
+        self.systems = systems;
+        self.kept = kept;
+        self.mode = self.world.authority_check();
+        Ok(())
     }
 
     /// The rank after those of the systems kept.
@@ -227,6 +295,12 @@ impl TestWorld {
             return Err(EcsError::Full);
         }
         Ok(NodeRank(next))
+    }
+
+    /// The systems of the authority left out, by their stable names: those a world whose
+    /// authority is elsewhere does not run.
+    pub fn left_out(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.systems.left_out()
     }
 
     /// The world, the systems kept given back.

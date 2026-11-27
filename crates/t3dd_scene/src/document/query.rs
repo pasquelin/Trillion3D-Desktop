@@ -6,16 +6,21 @@
 
 use core::fmt::Write as _;
 
-use t3dd_base::{BaseError, STABLE_ID_TEXT_BYTES};
+use t3dd_base::{BaseError, DECIMAL_64_BYTES, STABLE_ID_TEXT_BYTES};
 
 use crate::document::store::{Document, NONE, ObjectSlot, flag, id_text};
 use crate::identity::{
     LookupError, ObjectRef, PathSegments, path_segments, segment_is, write_segment,
 };
+use crate::settings::QUERY_ANCESTOR_WINDOW;
 
 /// The ancestors a path is written from at a time, held on the stack: a deeper object takes
-/// a walk up per window.
-const PATH_WINDOW: usize = 64;
+/// a walk up per window (`scene.query.ancestor_window`, a build setting).
+const PATH_WINDOW: usize = QUERY_ANCESTOR_WINDOW;
+
+/// Fixed (format): the first number a free name takes after its base (`Crate 2`): the base
+/// alone is the first of its siblings, the form of the names written in the document (§3.8).
+const FIRST_FREE_NUMBER: usize = 2;
 
 impl Document {
     /// Writes the readable path of `slot` into `out`: `/<name>/<name>…` from its root; an
@@ -97,7 +102,7 @@ impl Document {
             _ => base,
         };
         let siblings = self.children(parent).count();
-        let highest = siblings.saturating_add(2);
+        let highest = siblings.saturating_add(FIRST_FREE_NUMBER);
         let mut taken = core::mem::take(&mut self.work.taken);
         taken.clear();
         taken.resize(highest.saturating_add(1), false);
@@ -123,7 +128,7 @@ impl Document {
             }
         }
         if base_taken {
-            let number = (2..=highest)
+            let number = (FIRST_FREE_NUMBER..=highest)
                 .find(|&number| !taken.get(number).copied().unwrap_or(false))
                 .unwrap_or(highest);
             // Writing to a `String` never fails.
@@ -186,20 +191,54 @@ impl Document {
         out: &mut String,
         segment: impl Fn(&Self, u32, &mut String),
     ) {
+        self.write_chain_in::<PATH_WINDOW>(slot, out, segment);
+    }
+
+    /// `write_chain` with a window of `WINDOW` ancestors.
+    fn write_chain_in<const WINDOW: usize>(
+        &self,
+        slot: ObjectSlot,
+        out: &mut String,
+        segment: impl Fn(&Self, u32, &mut String),
+    ) {
+        const { assert!(WINDOW > 0, "a window holds an ancestor at least") };
         let Some(leaf) = self.at(slot) else {
             return;
         };
         let parent = |at: u32| self.records.get(at as usize).map_or(NONE, |r| r.parent);
+        // One walk up per window: what the tests count.
+        self.step();
+        // The walk that counts the depth keeps the ancestors in the window as it goes, round
+        // and round: the last kept are the nearest to the root, those written first. A path
+        // that fits the window takes this walk alone.
+        let mut window = [NONE; WINDOW];
         let mut depth = 0_usize;
+        let mut place = 0_usize;
         let mut up = leaf;
         while up != NONE {
+            if let Some(kept) = window.get_mut(place) {
+                *kept = up;
+            }
+            place += 1;
+            if place == WINDOW {
+                place = 0;
+            }
             depth += 1;
             up = parent(up);
         }
-        let mut window = [NONE; PATH_WINDOW];
-        let mut written = 0_usize;
+        // The root lies just before `place`, the farthest kept from it just after.
+        let first = WINDOW.min(depth);
+        for back in 0..first {
+            if let Some(&at) = window.get((place + WINDOW - 1 - back) % WINDOW) {
+                out.push('/');
+                segment(self, at, out);
+            }
+        }
+        // Past the window, each slice nearer the leaf walks up from the leaf again.
+        let mut written = first;
         while written < depth {
-            let take = PATH_WINDOW.min(depth - written);
+            self.step();
+            let take = WINDOW.min(depth - written);
             // The nearest of this window lies `near` steps above the leaf.
             let near = depth - written - take;
             let mut at = leaf;
@@ -246,6 +285,75 @@ impl Document {
     }
 }
 
-/// The most digits of a number of a name that is read: past them, it cannot be the lowest
-/// free number of any list of siblings the document can hold.
-const MAX_NUMBER_DIGITS: usize = 20;
+/// The most digits of a number of a name that is read, those of a decimal number of 64 bits:
+/// past them, it cannot be the lowest free number of any list of siblings the document can
+/// hold.
+const MAX_NUMBER_DIGITS: usize = DECIMAL_64_BYTES;
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::StableId;
+
+    use super::PATH_WINDOW;
+    use crate::document::{Document, DocumentError, DocumentKey, ObjectSlot};
+
+    /// A chain of `depth` objects named `n0` from the root down, its leaf, and its path.
+    fn chain(depth: usize) -> Result<(Document, ObjectSlot, String), DocumentError> {
+        let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
+        let mut parent = None;
+        let mut expected = String::new();
+        for rank in 0..depth {
+            let name = format!("n{rank}");
+            expected.push('/');
+            expected.push_str(&name);
+            let id = StableId::from_parts(1, u64::try_from(rank).unwrap_or(u64::MAX) + 2);
+            parent = Some(document.insert_object(id, parent, None, Some(&name), "a0")?);
+        }
+        let leaf = parent.ok_or(DocumentError::Stale)?;
+        Ok((document, leaf, expected))
+    }
+
+    /// Writes the path of the leaf of a chain of `depth` with a window of `WINDOW`: the same
+    /// path whatever the window, in one walk up per window, the walk that counts the depth
+    /// included.
+    fn walks_per_window<const WINDOW: usize>(depth: usize) -> Result<(), DocumentError> {
+        let (document, leaf, expected) = chain(depth)?;
+        let mut out = String::new();
+        document.steps.set(0);
+        document.write_chain_in::<WINDOW>(leaf, &mut out, |document, at, out| {
+            document.write_name_segment(at, out);
+        });
+        assert_eq!(out, expected, "window {WINDOW}, depth {depth}");
+        let walks = u64::try_from(depth.div_ceil(WINDOW)).unwrap_or(u64::MAX);
+        assert_eq!(
+            document.steps.get(),
+            walks,
+            "window {WINDOW}, depth {depth}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_path_takes_one_walk_up_per_window_its_count_included() -> Result<(), DocumentError> {
+        for depth in [
+            1,
+            2,
+            3,
+            4,
+            7,
+            PATH_WINDOW,
+            PATH_WINDOW + 1,
+            2 * PATH_WINDOW + 1,
+        ] {
+            walks_per_window::<1>(depth)?;
+            walks_per_window::<3>(depth)?;
+            walks_per_window::<PATH_WINDOW>(depth)?;
+        }
+        // The path the real window writes.
+        let (document, leaf, expected) = chain(2 * PATH_WINDOW + 1)?;
+        let mut out = String::new();
+        document.write_path(leaf, &mut out);
+        assert_eq!(out, expected);
+        Ok(())
+    }
+}

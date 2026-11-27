@@ -33,7 +33,7 @@ use crate::format::remarks::Remarks;
 use crate::format::syntax::events::{DriveMode, KeyPath, Piece, PieceSink};
 use crate::format::syntax::position::spot_at;
 use crate::format::syntax::read::{
-    Flush, Part, SyntaxReader, component_key, copy_comment_list, parse_failure,
+    COMPONENT_PATH_KEYS, Flush, Part, SyntaxReader, component_key, copy_comment_list, parse_failure,
 };
 use crate::format::syntax::scalars::write_key;
 use crate::format::syntax::value::{NONE, NodeKind, ROOT, ValueTree, WalkFrame, flag, to_u32};
@@ -1325,11 +1325,11 @@ impl RecordReader {
                     return Ok(Pass::Again);
                 }
             }
-            let component = (first == "object" && keys.len() >= 2)
+            let component = (first == "object" && keys.len() >= COMPONENT_PATH_KEYS)
                 .then(|| component_key(keys.get(1)))
                 .flatten();
             match component {
-                Some((name, version)) if keys.len() == 2 && !array => {
+                Some((name, version)) if keys.len() == COMPONENT_PATH_KEYS && !array => {
                     let route = self.route(name, version, format, context, start, text)?;
                     if let Route::Direct(_, desc) | Route::Migrate(_, desc) = route
                         && desc.stable_name != name
@@ -2430,11 +2430,15 @@ const INLINE_COMMENTS_LOST: &str = "the comments of an object written inline in 
 const TRAILER_TABLES_LOST: &str = "the tables that end the file, `[[merge_conflict]]`, are not \
     tables: they are not kept";
 
-/// The length of the delimiter of a long string, `"""` or `'''`.
+/// Fixed (standard): the length of the delimiter of a long string of TOML, `"""` or `'''`.
 const LONG_DELIMITER_BYTES: usize = 3;
 
-/// The quotes a long string may end with before its delimiter (TOML).
+/// Fixed (standard): the quotes a long string of TOML may end with before its delimiter.
 const LONG_STRING_EXTRA_QUOTES: usize = 2;
+
+/// Fixed (standard): the bytes of an escape of a basic string of TOML: the backslash and the
+/// letter after it.
+const ESCAPE_BYTES: usize = 2;
 
 /// Whether the TOML text `text` holds a comment: a `#` outside any string.
 fn holds_comment(text: &str) -> bool {
@@ -2458,7 +2462,7 @@ fn holds_comment(text: &str) -> bool {
             };
             let from = inside.get(next..).unwrap_or_default();
             if escapes && from.starts_with('\\') {
-                inside = from.get(2..).unwrap_or_default();
+                inside = from.get(ESCAPE_BYTES..).unwrap_or_default();
             } else if from.starts_with(delimiter) {
                 inside = from.get(delimiter.len()..).unwrap_or_default();
                 if delimiter.len() == LONG_DELIMITER_BYTES {

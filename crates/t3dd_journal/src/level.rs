@@ -2,7 +2,9 @@
 
 use core::fmt;
 
-/// How much a record matters. A channel keeps the records of its level and above.
+/// Fixed (format): how much a record matters, each level numbered from 1 for `Trace` to 5
+/// for `Error`: the number the marks of a record of the history keep in their low bits, and
+/// the one a channel keeps its level as. A channel keeps the records of its level and above.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum JournalLevel {
@@ -18,7 +20,7 @@ pub enum JournalLevel {
     Error = 5,
 }
 
-/// The number of levels.
+/// Fixed (structure): the number of levels, the variants of `JournalLevel`.
 pub const LEVEL_COUNT: usize = 5;
 
 /// The short word of `Warning`, as `journal!` takes it.
@@ -123,5 +125,12 @@ mod tests {
         assert_eq!(JournalLevel::from_text("warnings"), None);
         assert_eq!(JournalLevel::from_number(0), None);
         assert_eq!(JournalLevel::from_number(6), None);
+    }
+
+    /// The numbers of the levels are a format: the marks of the records of the history keep
+    /// them. They are written out here, so that a level moved or added is seen.
+    #[test]
+    fn the_numbers_of_the_levels_are_fixed() {
+        assert_eq!(JournalLevel::ALL.map(JournalLevel::number), [1, 2, 3, 4, 5]);
     }
 }

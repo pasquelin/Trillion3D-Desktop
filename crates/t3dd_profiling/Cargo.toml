@@ -16,7 +16,7 @@ design = "docs/design/workspace.md"
 [features]
 # Build-time setting, off by default. Off: every call of this crate compiles to nothing
 # and no third-party code is built. On: the Tracy client is compiled in and records.
-instrumentation = ["dep:tracy-client"]
+instrumentation = ["dep:tracy-client", "dep:t3dd_base"]
 # Build-time setting, off by default (docs/design/workspace.md, §15.9): the client records
 # only while a profiler is connected, so that a long session without one does not grow in
 # memory; a capture then lacks what came before the connection. Features add up in Cargo:
@@ -28,6 +28,9 @@ instrumentation-on-demand = ["instrumentation", "tracy-client/ondemand"]
 sink-platform = []
 
 [dependencies]
+# Only built with `instrumentation`: the one reading of a numeric build setting
+# (`build_setting!`), for `profiling.zone_text_max_bytes`, which only cuts a text there.
+t3dd_base = { path = "../t3dd_base", optional = true }
 # Only built with `instrumentation`. Options kept to the minimum:
 #   - `enable` compiles the Tracy client in;
 #   - `only-localhost` keeps its listening socket on the loopback interface: the capture

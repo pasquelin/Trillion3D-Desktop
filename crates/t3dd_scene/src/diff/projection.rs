@@ -27,7 +27,9 @@ use t3dd_ecs::{ComponentKey, EntityHandle, Name, Role, StableIdentity, World};
 use t3dd_reflect::{Reflect, value_as};
 
 use crate::compose::{ComposeError, CompositionSources, Resolution, ValueScratch};
-use crate::diff::tree::{EntrySides, ObjectSides, TableSides, TreeVisitor, TreeWalk};
+use crate::diff::tree::{
+    COMPARED_SIDES, EntrySides, ObjectSides, TableSides, TreeVisitor, TreeWalk,
+};
 use crate::document::walk::each_handle_at;
 use crate::format::syntax::tree::{SourceTree, TableKind};
 use crate::format::{ComponentWriter, EntityIds};
@@ -407,7 +409,11 @@ impl<'t> TreeVisitor<'t> for Fields<'_, '_> {
     fn table(&mut self, _trees: &[&'t SourceTree], table: &TableSides<'t>) -> bool {
         // A component one side could not give is already said.
         table.address.kind == TableKind::Component
-            && table.tables.iter().take(2).all(Option::is_some)
+            && table
+                .tables
+                .iter()
+                .take(COMPARED_SIDES)
+                .all(Option::is_some)
     }
 
     fn entry(&mut self, trees: &[&'t SourceTree], table: &TableSides<'t>, entry: &EntrySides<'t>) {

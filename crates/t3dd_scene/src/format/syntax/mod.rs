@@ -29,4 +29,5 @@ pub use read::{
 };
 pub use scan::{TypesUsed, scan_types};
 pub use tree::{Entry, LoadMode, ObjectNode, SourceTree, Table, TableKind, ValueShape};
+pub(crate) use write::SHARD_COUNT_REASON;
 pub use write::{TreeWriter, shard_of, write_source_tree};
