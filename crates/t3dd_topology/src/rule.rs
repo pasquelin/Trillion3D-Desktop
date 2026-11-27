@@ -31,7 +31,9 @@ pub struct WorkerRules {
 }
 
 /// `count` times `share`, rounded up after the tolerance of the rounding down
-/// (`t3dd_base::noise::whole_rounded_up`); none for a share of none or less.
+/// (`t3dd_base::noise::whole_rounded_up`); none for a share of none or less, or under its
+/// tolerance: the floor of the service is raised to one worker after it, and the frame
+/// workers are held to one at least.
 fn share_rounded_up(count: u32, share: f64) -> u32 {
     u32::try_from(whole_rounded_up(real(u64::from(count)) * share)).unwrap_or(u32::MAX)
 }

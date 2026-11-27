@@ -6,8 +6,6 @@ pub mod bound;
 
 use std::sync::Arc;
 
-pub use bound::within;
-
 use t3dd_base::{HostKind, HostProfile, SessionSeed};
 use t3dd_command::{
     Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, ShippedOutput,

@@ -245,33 +245,30 @@ fn conductor_never_runs_the_probe() {
             usize::try_from(2 * 120 * interval / t3dd_base::NS_PER_SECOND).unwrap_or(usize::MAX);
         // Played by windows of two intervals until the probe ran: a loaded machine may leave
         // no rest to the workers within one window, so the fact is waited for, under a bound.
-        let started = Instant::now();
+        let (started, limit) = (Instant::now(), crate::l2_common::INNER_LIMIT);
         let mut played = 0;
         loop {
-            assert!(
-                started.elapsed() < crate::l2_common::INNER_LIMIT,
-                "the probe ran, on the workers"
-            );
             played += frames;
             let counting = Arc::clone(&probe);
             let target = played;
             // One bound for the whole wait: each window has what the loop has left.
-            let left = crate::l2_common::INNER_LIMIT.saturating_sub(started.elapsed());
-            rig.run_until(left, move || counting.count_of(track) > target);
-            // A window cut by the bound is said at the head of the loop, by what it waited for.
-            assert!(
-                probe.count_of(track) > played
-                    || started.elapsed() >= crate::l2_common::INNER_LIMIT,
-                "the track played in real time"
-            );
+            rig.run_until(limit.saturating_sub(started.elapsed()), move || {
+                counting.count_of(track) > target
+            });
+            // Both facts read, then judged: the bound fails the test, it never excuses one.
+            let reached = probe.count_of(track) > played;
             let status = rig.scheduler.status();
             let probes = Counter::ALL
                 .iter()
                 .position(|counter| *counter == Counter::ProbesRun)
                 .map_or(0, |at| status.counters[at]);
+            assert!(reached || probes == 0, "the track played in real time");
             if probes > 0 {
                 break;
             }
+            // At the bound, what is missing: the probe, or else the track.
+            assert!(started.elapsed() < limit, "the probe ran, on the workers");
+            assert!(reached, "the track played in real time");
         }
         // The conductor has no place of participant: it runs no task, the probe neither.
         let threads = rig.scheduler.thread_list();

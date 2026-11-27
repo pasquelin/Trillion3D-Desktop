@@ -19,7 +19,8 @@ use t3dd_tasks::{
 };
 
 use l5_calls::result;
-use l5_common::{one_level, quiet, registry, start, within};
+use l5_common::bound::within;
+use l5_common::{one_level, quiet, registry, start};
 use l5_graphs::{install, participant, run_once, slot};
 
 t3dd_alloc::install_counting_allocator!();

@@ -11,7 +11,8 @@ use t3dd_base::NanoDuration;
 use t3dd_command::SourceId;
 use t3dd_tasks::{Count, TaskEvents, ThrottleEvents, ThrottleReading};
 
-use l5_common::{one_level, quiet, registry, start, within};
+use l5_common::bound::within;
+use l5_common::{one_level, quiet, registry, start};
 use l5_topics::topics;
 
 /// A reading of the probe that says `throttled`.

@@ -388,7 +388,8 @@ fn perf_hint_queue_slots(config: &SchedulerConfig) -> NonZeroUsize {
 
 /// The reports in a queue of `slots` places that wake the owner of the session:
 /// `task.perf_hint.wake_fill_fraction` of them, rounded up after the tolerance of the
-/// rounding down (`t3dd_base::noise::whole_rounded_up`).
+/// rounding down (`t3dd_base::noise::whole_rounded_up`): one at least, since a fill under
+/// one place is refused before (`wake_fill_valid`).
 fn perf_hint_wake_at(slots: NonZeroUsize, fraction: f64) -> usize {
     let places = u64::try_from(slots.get()).unwrap_or(u64::MAX);
     let fill = t3dd_base::noise::whole_rounded_up(t3dd_base::noise::real(places) * fraction);

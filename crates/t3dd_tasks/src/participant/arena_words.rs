@@ -122,8 +122,8 @@ mod tests {
         let (reading, done) = (AtomicBool::new(false), AtomicBool::new(false));
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                // The writes begin once the reader reads: on a loaded machine, or on one
-                // core, the writer could otherwise end before the reader starts.
+                // The writes begin once the reader is about to read: more reads fall among
+                // them; the flag promises no overlap, and `read > 0` holds by the last read.
                 while !reading.load(Ordering::Acquire) {
                     std::thread::yield_now();
                 }

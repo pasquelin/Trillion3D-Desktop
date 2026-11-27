@@ -35,8 +35,8 @@ use t3dd_topology::{
 };
 
 use l5_calls::{call, call_from, result, source};
-use l5_common::bound::LIMIT;
-use l5_common::{given, one_level, quiet, registry, start, within};
+use l5_common::bound::{LIMIT, within};
+use l5_common::{given, one_level, quiet, registry, start};
 use l5_graphs::{install, participant, run_once, run_to_end, slot};
 use l5_topics::topics;
 
