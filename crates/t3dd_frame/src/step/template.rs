@@ -333,6 +333,12 @@ fn in_module_of_phase(module: &str, declaring: &StepSystem, other: &StepSystem) 
         && PhaseName::of_system(other.decl.phase) == PhaseName::of_system(declaring.decl.phase)
 }
 
+/// Whether the constraint of `declaring` that names `name` aims at `other`: the system of that
+/// name, or a system of that module in the phase of `declaring`.
+fn aims(name: &str, declaring: &StepSystem, other: &StepSystem) -> bool {
+    other.decl.name == name || in_module_of_phase(name, declaring, other)
+}
+
 /// Appends the nodes of the point of application `point`: its two exclusive nodes run on the
 /// world of the lot.
 fn append_point(spec: &mut GraphSpec, target: &StepTarget<'_>, point: ApplyPoint) {
@@ -443,8 +449,7 @@ impl Placing<'_, '_> {
         }
         for other in self.systems {
             let precedes = other.decl.order.iter().any(|constraint| {
-                matches!(*constraint, SystemOrder::Before(name)
-                    if name == system.decl.name || in_module_of_phase(name, other, system))
+                matches!(*constraint, SystemOrder::Before(name) if aims(name, other, system))
             });
             if precedes && let Some(at) = placed_at(other.decl.name) {
                 node.order.push(OrderConstraint::After(at));
@@ -535,14 +540,15 @@ fn order_of<'s>(
                 SystemOrder::Before(other) => (other, true),
             };
             // The system of that name, or every system of that module in the phase.
-            let aimed = members.iter().enumerate().filter(|(_, aimed)| {
-                aimed.decl.name == other || in_module_of_phase(other, member, aimed)
-            });
-            for (other, _) in aimed {
+            let aimed = members
+                .iter()
+                .enumerate()
+                .filter(|(_, aimed)| aims(other, member, aimed));
+            for (aimed, _) in aimed {
                 let (first, then) = if member_first {
-                    (place, other)
+                    (place, aimed)
                 } else {
-                    (other, place)
+                    (aimed, place)
                 };
                 // A system after or before itself, or its own module: a cycle of one.
                 if first == then {

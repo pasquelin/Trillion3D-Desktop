@@ -496,28 +496,19 @@ fn a_member_left_out_leaves_no_empty_place() {
             play(&mut rig, start, step, step + 1);
             let quota =
                 steps_of(&mut rig, track, |steps| steps.quota("trial_left")).unwrap_or_default();
-            // The member placed plays both passes of the step, each with a share, and the two
-            // shares hold the whole quota: no place is kept for the member left out.
-            let given: Vec<(u32, u32)> = seen("left.in")
+            // The member placed plays each pass of the step with a share, and the shares hold
+            // the whole quota: no place is kept for the member left out.
+            let given: u32 = seen("left.in")
                 .iter()
                 .filter(|(_, tick, _, _)| *tick == step)
                 .map(|(_, _, pass, share)| {
                     assert!(*share > 0, "step {step} pass {pass}");
-                    (*pass, *share)
+                    *share
                 })
-                .collect();
-            assert_eq!(
-                given.iter().map(|(pass, _)| *pass).collect::<Vec<_>>(),
-                vec![0, 1],
-                "step {step}"
-            );
-            assert_eq!(
-                given.iter().map(|(_, share)| share).sum::<u32>(),
-                quota,
-                "step {step}"
-            );
+                .sum();
+            assert_eq!(given, quota, "step {step}");
         }
-        // The three steps and their passes, in their order, and no other.
+        // The three steps and both their passes, in their order, and no other.
         let played: Vec<(u64, u32)> = seen("left.in")
             .iter()
             .map(|(_, tick, pass, _)| (*tick, *pass))
