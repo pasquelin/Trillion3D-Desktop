@@ -10,7 +10,8 @@ use crate::level::{JournalLevel, LEVEL_COUNT};
 use crate::record::HistoryRecord;
 use crate::site::JournalSite;
 
-/// The values a subject takes at the front of a record: the handle, then the step.
+/// Fixed (format): the values a subject takes at the front of a record: the handle, then the
+/// step.
 const SUBJECT_VALUES: usize = 2;
 
 /// What stands for the text of a record whose site the reader cannot find. Never expected:
