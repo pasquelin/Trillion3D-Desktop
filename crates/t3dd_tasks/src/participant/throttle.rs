@@ -67,7 +67,6 @@ impl Hysteresis {
         confirmations: u32,
         confined_probes: u32,
     ) -> bool {
-        let confirmations = confirmations.max(1);
         let above_return = ratio > release_factor;
         if slower_than_factor {
             self.slow_in_a_row = self.slow_in_a_row.saturating_add(1);
@@ -1063,12 +1062,55 @@ mod measure_tests {
     use crate::participant::{Scheduler, SchedulerConfig, TaskError, given_machine};
     use crate::threads::NoThreads;
 
-    /// A scheduler without threads on two levels, whose measures last `window`.
+    /// A scheduler without threads on two levels, whose measures last `window`. The window is
+    /// given to the measure itself, after the start: a window of no length, or longer than
+    /// its setting admits, is no configuration the scheduler takes, and these tests judge
+    /// the measure alone.
     fn two_levels(window: NanoDuration) -> Result<Scheduler, TaskError> {
         let topology = given_machine(&[("Performance", 2), ("Efficiency", 2)])?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.level_calibration = window;
-        Scheduler::start_with(&config, &topology, Box::new(NoThreads))
+        let scheduler =
+            Scheduler::start_with(&SchedulerConfig::default(), &topology, Box::new(NoThreads))?;
+        lock(&scheduler.shared.throttle.settings).level_calibration = window;
+        Ok(scheduler)
+    }
+
+    /// The looks at the count of the empty searches, a fifth of a second each: a minute.
+    const LOOKS: u32 = 300;
+
+    /// A measure of no length, asked of real workers, ends at once and leaves none of them
+    /// turning without work: once they settle, none searches in vain for a whole window. No
+    /// setting admits a window of no length; it is given to the measure itself.
+    #[test]
+    fn a_measure_of_no_length_leaves_no_worker_idle() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 2), ("Efficiency", 2)])?;
+        // The class of a machine at rest for the service: the stop still waits for every
+        // worker, which a loaded machine may keep off the cores in the lowest class, until
+        // the stop no longer waits for the workers of service asleep.
+        let config = SchedulerConfig {
+            service_class: Some(t3dd_topology::ThreadClass::Standard),
+            ..SchedulerConfig::default()
+        };
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        lock(&throttle.settings).level_calibration = NanoDuration(0);
+        let before = lock(&throttle.level.report).launched;
+        throttle.ask_measure(shared);
+        assert!(throttle.launch_measure(shared, 2));
+        let report = lock(&throttle.level.report).clone();
+        assert_eq!(report.launched, before + 1);
+        assert!(report.ended.is_some(), "{report:?}");
+        // A worker that turned without work would never let the count rest; at most a minute
+        // of looks, each
+        // of a fifth of a second.
+        let empty = || scheduler.status().counter(crate::Counter::EmptySearches);
+        let settled = (0..LOOKS).any(|_| {
+            let seen = empty();
+            std::thread::sleep(Duration::from_millis(200));
+            empty() == seen
+        });
+        assert!(settled, "a worker turns without work");
+        Ok(())
     }
 
     /// A measure with no place to take, or of no length, is closed as it is launched.
@@ -1261,10 +1303,12 @@ mod measure_tests {
         let topology = given_machine(&[("Performance", 1)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = true;
-        config.throttle.interval = NanoDuration(1);
         let scheduler = Scheduler::start_with(&config, &topology, Box::new(NoThreads))?;
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
+        // A probe due at once, given to the probe itself: no interval its setting admits is
+        // this short.
+        lock(&throttle.settings).interval = NanoDuration(1);
         assert_eq!(
             crate::diagnostics::topology_of(&scheduler)
                 .probe

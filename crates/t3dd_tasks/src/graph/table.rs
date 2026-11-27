@@ -23,7 +23,6 @@ use super::error::GraphError;
 use super::run::{CompletionPort, RunOutcome};
 use super::spec::RunInput;
 use crate::atomics::{AtomicWord, Atomics, Hardware};
-use crate::commands::GraphTableSettings;
 use crate::participant::{Occupant, Shared, lock, put_cell};
 use crate::queue::Band;
 
@@ -410,15 +409,12 @@ fn segment_size(segment: usize, initial: u32) -> usize {
 
 impl GraphRuntime {
     /// The table of `config`, for `places` places of participant; its first segment made now.
+    /// Its values are within the bounds of their declarations, which `Scheduler::start`
+    /// checked first.
     pub(crate) fn new(config: &GraphConfig, places: usize) -> Self {
-        let initials = GraphTableSettings::INITIAL_RANGE;
-        let limits = GraphTableSettings::LIMIT_RANGE;
-        let initial = config
-            .graphs_initial
-            .clamp(*initials.start(), *initials.end());
-        let retired =
-            NonZeroUsize::new(config.graphs_limit.clamp(*limits.start(), *limits.end()) as usize)
-                .unwrap_or(NonZeroUsize::MIN);
+        let initial = config.graphs_initial;
+        let retired = NonZeroUsize::new(usize::try_from(config.graphs_limit).unwrap_or(usize::MAX))
+            .unwrap_or(NonZeroUsize::MIN);
         let runtime = Self {
             segments: core::array::from_fn(|_| OnceLock::new()),
             initial,
@@ -427,7 +423,7 @@ impl GraphRuntime {
                 living: 0,
                 free: Vec::new(),
             }),
-            ports: (0..config.ports_max.max(1))
+            ports: (0..config.ports_max)
                 .map(|_| AtomicRefCell::new(None))
                 .collect(),
             install_epoch: CacheAligned(AtomicU64::new(0)),

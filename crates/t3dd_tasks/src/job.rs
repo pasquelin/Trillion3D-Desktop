@@ -22,7 +22,7 @@ use t3dd_command::{
 use t3dd_topology::{EnergyState, ThermalLevel};
 
 use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware, generation_of, phase_of, word};
-use crate::commands::{JOB_SLOTS_LEAST, JOB_SLOTS_MOST, TaskSettings};
+use crate::commands::JOB_SLOTS_MOST;
 use crate::participant::{
     Count, Family, NodeRank, Occupant, ReserveRule, Shared, TaskContext, TaskError, copy_cell,
     notify_shelf, put_cell,
@@ -32,58 +32,12 @@ use crate::queue::{Band, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token};
 /// The lowest `task.background.pause_at_thermal` (§9: `warm`, `hot`, `overheat`).
 pub const PAUSE_AT_THERMAL_LEAST: ThermalLevel = ThermalLevel::Warm;
 
-/// The settings of the jobs held to the bounds of their declarations, a value outside written
-/// to the journal (amendment 24 point 13).
-fn bounded(config: &JobConfig) -> JobConfig {
-    let mut held = bounded_live(config);
-    if let Count::Set(slots) = config.job_slots {
-        let kept = slots.clamp(JOB_SLOTS_LEAST, JOB_SLOTS_MOST);
-        if kept != slots {
-            t3dd_journal::journal!(
-                warn,
-                "task",
-                "task.job_slots = {} is out of {} to {}: {} kept",
-                slots,
-                JOB_SLOTS_LEAST,
-                JOB_SLOTS_MOST,
-                kept
-            );
-        }
-        held.job_slots = Count::Set(kept);
-    }
-    held
-}
-
-/// The settings of the jobs that move while it runs held to the bounds of their declarations,
-/// a value outside written to the journal (amendment 24 point 14): `task.job_slots`, read at
-/// start only, is left as given.
-fn bounded_live(config: &JobConfig) -> JobConfig {
-    let mut held = *config;
-    let overruns = config.step_overruns_before_demotion;
-    let bounds = TaskSettings::STEP_OVERRUNS_BEFORE_DEMOTION_RANGE;
-    held.step_overruns_before_demotion = overruns.clamp(*bounds.start(), *bounds.end());
-    if held.step_overruns_before_demotion != overruns {
-        t3dd_journal::journal!(
-            warn,
-            "task",
-            "task.step_overruns_before_demotion = {} is out of {} to {}: {} kept",
-            overruns,
-            bounds.start(),
-            bounds.end(),
-            held.step_overruns_before_demotion
-        );
-    }
-    if config.pause_at_thermal < PAUSE_AT_THERMAL_LEAST {
-        t3dd_journal::journal!(
-            warn,
-            "task",
-            "task.background.pause_at_thermal = {} is below its least level: {} kept",
-            config.pause_at_thermal.name(),
-            PAUSE_AT_THERMAL_LEAST.name()
-        );
-        held.pause_at_thermal = PAUSE_AT_THERMAL_LEAST;
-    }
-    held
+/// The places of the jobs in steps the rule of `task.job_slots` gives for `participants`
+/// possible participants: its places per participant, at least its least, at most the most
+/// places of the setting it stands for. The ceiling is part of the rule; the derived default
+/// of `task.job_slots` is this same function.
+pub(crate) fn job_slots_by_rule(rule: ReserveRule, participants: u32) -> u32 {
+    rule.places(participants).min(JOB_SLOTS_MOST)
 }
 
 /// The settings of the jobs (§9, amendment 21 point 15).
@@ -640,24 +594,20 @@ fn free_places(range: core::ops::Range<u32>) -> BoundedQueue<u32> {
 }
 
 impl JobTable {
-    /// The reserves of `config`, for `participants` possible participants and `lanes` lanes.
-    /// Off the frame: at start.
+    /// The reserves of `config`, for `participants` possible participants and `lanes` lanes:
+    /// its values within the bounds of their declarations, which `Scheduler::start` checked
+    /// first. Off the frame: at start.
     pub(crate) fn new(config: &JobConfig, participants: usize, lanes: u32) -> Self {
-        let config = &bounded(config);
         let participants = u32::try_from(participants).unwrap_or(u32::MAX);
         let stepped = match config.job_slots {
-            Count::Auto => config.job_slots_rule.places(participants),
-            // Held to its bounds by `bounded`.
+            Count::Auto => job_slots_by_rule(config.job_slots_rule, participants),
             Count::Set(slots) => slots,
-        }
-        .min(JOB_SLOTS_MOST);
+        };
         // A job of a command that ends, or is parked, gives its place back to the registry
         // before the place of this reserve: each participant that may play a step at once
-        // holds one more (amendment 23 point 1). At most the places of a reserve of jobs.
-        let command = config
-            .command_places
-            .clamp(1, JOB_SLOTS_MOST)
-            .saturating_add(participants);
+        // holds one more (amendment 23 point 1). `job.max_running`, which `t3dd_command`
+        // declares and checks, is taken as it is.
+        let command = config.command_places.saturating_add(participants);
         let total = command.saturating_add(stepped);
         Self {
             places: (0..total).map(|_| CacheAligned(JobPlace::new())).collect(),
@@ -683,9 +633,8 @@ impl JobTable {
         }
     }
 
-    /// The settings that move while it runs (`Scheduler::apply`).
+    /// The settings that move while it runs (`Scheduler::apply`, which checked them first).
     pub(crate) fn apply(shared: &Shared, config: &JobConfig) {
-        let config = &bounded_live(config);
         let table = &shared.jobs;
         table
             .respect_energy
@@ -1528,51 +1477,8 @@ mod tests {
 
 #[cfg(test)]
 mod bound_tests {
-    use t3dd_topology::ThermalLevel;
-
-    use super::{
-        JOB_SLOTS_LEAST, JOB_SLOTS_MOST, JobConfig, PAUSE_AT_THERMAL_LEAST, TaskSettings, bounded,
-        refusal,
-    };
-    use crate::participant::{Count, SchedulerConfig, TaskError};
-
-    #[test]
-    fn the_settings_of_the_jobs_are_held_to_their_bounds() {
-        let held = |config: JobConfig| bounded(&config);
-        let base = SchedulerConfig::default().jobs;
-        let slots = |slots| JobConfig {
-            job_slots: Count::Set(slots),
-            ..base
-        };
-        assert_eq!(held(slots(1)).job_slots, Count::Set(JOB_SLOTS_LEAST));
-        assert_eq!(held(slots(u32::MAX)).job_slots, Count::Set(JOB_SLOTS_MOST));
-        assert_eq!(held(slots(64)).job_slots, Count::Set(64));
-        let overruns = |row| JobConfig {
-            step_overruns_before_demotion: row,
-            ..base
-        };
-        let bounds = TaskSettings::STEP_OVERRUNS_BEFORE_DEMOTION_RANGE;
-        assert_eq!(
-            held(overruns(0)).step_overruns_before_demotion,
-            *bounds.start()
-        );
-        assert_eq!(
-            held(overruns(5_000)).step_overruns_before_demotion,
-            *bounds.end()
-        );
-        let thermal = |level| JobConfig {
-            pause_at_thermal: level,
-            ..base
-        };
-        assert_eq!(
-            held(thermal(ThermalLevel::Cool)).pause_at_thermal,
-            PAUSE_AT_THERMAL_LEAST
-        );
-        assert_eq!(
-            held(thermal(ThermalLevel::Overheat)).pause_at_thermal,
-            ThermalLevel::Overheat
-        );
-    }
+    use super::refusal;
+    use crate::participant::TaskError;
 
     #[test]
     fn a_refused_job_says_its_cause() {

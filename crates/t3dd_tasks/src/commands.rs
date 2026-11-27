@@ -13,17 +13,20 @@ pub use declared::{
 };
 pub use settings::{
     AudioFallback, AutoOff, AutoOnOff, DedicatedClass, EditorClass, FrameClass, FrameHelps,
-    GraphTableSettings, JOB_SLOTS_LEAST, JOB_SLOTS_MOST, OnPanic, PauseAtThermal, PinWorkers,
-    REREAD_INTERVAL_LEAST_MS, ServiceClass, ServiceHelps, TASK_MODULE, TaskBackgroundSettings,
-    TaskDedicatedClassSettings, TaskDedicatedStackSettings, TaskEditorSettings,
-    TaskFixedTaskSlotsSettings, TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings,
-    TaskNoiseSettings, TaskPanicSettings, TaskPerfHintSettings, TaskPortsSettings,
-    TaskRuleSettings, TaskServiceSettings, TaskSettingSets, TaskSettings,
+    GraphTableSettings, OnPanic, PauseAtThermal, PinWorkers, ServiceClass, ServiceHelps,
+    TASK_MODULE, TaskBackgroundSettings, TaskDedicatedClassSettings, TaskDedicatedStackSettings,
+    TaskEditorSettings, TaskFixedTaskSlotsSettings, TaskGlobalQueueSlotsSettings,
+    TaskJobSlotsSettings, TaskNoiseSettings, TaskPanicSettings, TaskPerfHintSettings,
+    TaskPortsSettings, TaskRuleSettings, TaskServiceSettings, TaskSettingSets, TaskSettings,
     TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskSpinSettings, TaskStackSettings,
     TaskStealSettings, TaskTestSettings, TaskThrottleSettings, TaskTimerSettings,
     TaskTopologySettings, WakeChoice, declare_sets, service_class_rule,
 };
-pub(crate) use settings::{service_helps_on, service_spin_ratio};
+pub(crate) use settings::{
+    JOB_SLOTS_MOST, REREAD_INTERVAL_LEAST_MS, calibration_runs_valid, factors_valid,
+    frame_workers_valid, interrupt_valid, local_queue_valid, reread_interval_valid,
+    service_helps_on, service_spin_ratio, wake_fill_valid,
+};
 pub use topics::{TaskEventWords, TaskEvents, ThrottleEvents};
 
 use t3dd_base::{ErrorCode, NS_PER_SECOND, NS_PER_US, NanoDuration};

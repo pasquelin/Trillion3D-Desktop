@@ -228,19 +228,29 @@ fn lockstep_alternates_steps_and_images() {
 fn conductor_never_runs_the_probe() {
     within(|| {
         let mut rig = Rig::with(
-            &config(2, Some(1)),
+            &config(
+                2,
+                Some(t3dd_tasks::ThrottleConfig::SHORTEST_INTERVAL.0 / t3dd_base::NS_PER_MS),
+            ),
             &FrameSettings::default(),
             ConductorDrive::Owned,
         );
         let probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.probe", Rate::whole(120), false, &probe, service);
-        // Stopped once the track played in real time: a state, not a pause.
+        // Stopped once the track played in real time for two intervals of the probe, the
+        // shortest its setting admits: a state, not a pause.
+        let interval = t3dd_tasks::ThrottleConfig::SHORTEST_INTERVAL.0;
+        let frames =
+            usize::try_from(2 * 120 * interval / t3dd_base::NS_PER_SECOND).unwrap_or(usize::MAX);
         let counting = Arc::clone(&probe);
         rig.run_until(Duration::from_secs(10), move || {
-            counting.count_of(track) > 10
+            counting.count_of(track) > frames
         });
-        assert!(probe.count_of(track) > 10, "the track played in real time");
+        assert!(
+            probe.count_of(track) > frames,
+            "the track played in real time"
+        );
         let status = rig.scheduler.status();
         let probes = Counter::ALL
             .iter()
@@ -374,11 +384,13 @@ fn lockstep_raise_of_pending_ticks_is_journaled() {
     });
 }
 
-/// A scheduler of one worker of frame whose queues hold four tasks: what `jam` fills.
+/// A scheduler of one worker of frame whose queues hold the fewest tasks their settings admit:
+/// what `jam` fills.
 fn short_queues() -> t3dd_tasks::SchedulerConfig {
     let mut config = config(1, None);
-    config.global_queue_slots = Count::Set(4);
-    config.local_queue_slots = 4;
+    config.global_queue_slots =
+        Count::Set(*t3dd_tasks::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start());
+    config.local_queue_slots = *t3dd_tasks::TaskSettings::LOCAL_QUEUE_SLOTS_RANGE.start();
     config
 }
 

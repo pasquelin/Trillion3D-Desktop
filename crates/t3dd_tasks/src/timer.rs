@@ -15,7 +15,6 @@ use t3dd_base::{ModuleName, NanoDuration, Nanos};
 use crate::atomics::{
     AtomicWord, Atomics, Backoff, CountingWord, Hardware, generation_of, phase_of, word,
 };
-use crate::commands::{TaskServiceSettings, TaskSettings, TaskTimerSettings};
 use crate::fixed::{TaskKind, TaskPayload};
 use crate::participant::{
     Shared, TaskContext, TaskError, copy_cell, fraction_of, put_cell, real_of,
@@ -476,22 +475,9 @@ static FIRE: TaskKind = TaskKind {
 
 impl TimerTable {
     /// The table of `config`, with a case more for `wake_service_at`. At start. The settings
-    /// are held to the bounds of §9, a value outside written to the journal (amendment 24
-    /// point 6).
+    /// are within the bounds of their declarations, which `Scheduler::start` checked first.
     pub(crate) fn new(config: &TimerConfig) -> Self {
-        let bounds = TaskSettings::MAX_TIMERS_RANGE;
-        let max_timers = config.max_timers.clamp(*bounds.start(), *bounds.end());
-        if max_timers != config.max_timers {
-            t3dd_journal::journal!(
-                warn,
-                "task",
-                "task.max_timers = {} is out of {} to {}: {} kept",
-                config.max_timers,
-                bounds.start(),
-                bounds.end(),
-                max_timers
-            );
-        }
+        let max_timers = config.max_timers;
         Self {
             cases: (0..=max_timers)
                 .map(|_| TimerCase {
@@ -503,7 +489,7 @@ impl TimerTable {
                 .collect(),
             version: CacheAligned(AtomicU64::new(0)),
             order: AtomicU64::new(0),
-            fraction: AtomicU64::new(bounded_fraction(config.tolerance_fraction).to_bits()),
+            fraction: AtomicU64::new(config.tolerance_fraction.to_bits()),
             rounds: AtomicU64::new(0),
             fired: AtomicU64::new(0),
             skipped: AtomicU64::new(0),
@@ -513,10 +499,8 @@ impl TimerTable {
     /// The settings that move while it runs: the tolerance of the armings and departures
     /// that follow.
     pub(crate) fn apply(&self, config: &TimerConfig) {
-        self.fraction.store(
-            bounded_fraction(config.tolerance_fraction).to_bits(),
-            Ordering::Relaxed,
-        );
+        self.fraction
+            .store(config.tolerance_fraction.to_bits(), Ordering::Relaxed);
     }
 
     /// The case of `wake_service_at`.
@@ -549,47 +533,6 @@ impl TimerTable {
             skipped_periods: self.skipped.load(Ordering::Relaxed),
         }
     }
-}
-
-/// `task.service.timer_slack_us` held to its bounds of §9, written to the journal outside
-/// (amendment 24 point 13).
-pub(crate) fn bounded_timer_slack(micros: u32) -> u32 {
-    let bounds = TaskServiceSettings::TIMER_SLACK_US_RANGE;
-    let kept = micros.clamp(*bounds.start(), *bounds.end());
-    if kept != micros {
-        t3dd_journal::journal!(
-            warn,
-            "task",
-            "task.service.timer_slack_us = {} is out of {} to {}: {} kept",
-            micros,
-            bounds.start(),
-            bounds.end(),
-            kept
-        );
-    }
-    kept
-}
-
-/// `task.timer.tolerance_fraction` held to its bounds (§9), written to the journal outside.
-fn bounded_fraction(fraction: f64) -> f64 {
-    let bounds = TaskTimerSettings::TOLERANCE_FRACTION_RANGE;
-    let bounded = if fraction.is_nan() {
-        *bounds.start()
-    } else {
-        fraction.clamp(*bounds.start(), *bounds.end())
-    };
-    if bounded.to_bits() != fraction.to_bits() {
-        t3dd_journal::journal!(
-            warn,
-            "task",
-            "task.timer.tolerance_fraction = {} is out of {} to {}: {} kept",
-            fraction,
-            bounds.start(),
-            bounds.end(),
-            bounded
-        );
-    }
-    bounded
 }
 
 /// The deadline of the keeper set again from the table: only when it differs from the one
@@ -1051,15 +994,6 @@ mod tests {
                 assert_eq!(case.tolerance.load(Ordering::SeqCst), 2);
             }
         });
-    }
-
-    #[test]
-    fn the_timer_slack_is_held_to_its_bound() {
-        assert_eq!(
-            super::bounded_timer_slack(u32::MAX),
-            *crate::commands::TaskServiceSettings::TIMER_SLACK_US_RANGE.end()
-        );
-        assert_eq!(super::bounded_timer_slack(50), 50);
     }
 
     #[test]

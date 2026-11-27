@@ -207,22 +207,10 @@ pub(crate) struct LaneTable {
 }
 
 impl LaneTable {
-    /// The table of `config`, made at start, `task.max_lanes` held to the bounds of §9 (a
-    /// value outside written to the journal).
+    /// The table of `config`, made at start: `task.max_lanes` within the bounds of its
+    /// declaration, which `Scheduler::start` checked first.
     pub(crate) fn new(config: &LaneConfig) -> Self {
-        let bounds = crate::commands::TaskSettings::MAX_LANES_RANGE;
-        let max_lanes = config.max_lanes.clamp(*bounds.start(), *bounds.end());
-        if max_lanes != config.max_lanes {
-            t3dd_journal::journal!(
-                warn,
-                "task",
-                "task.max_lanes = {} is out of {} to {}: {} kept",
-                config.max_lanes,
-                bounds.start(),
-                bounds.end(),
-                max_lanes
-            );
-        }
+        let max_lanes = config.max_lanes;
         Self {
             cases: (0..max_lanes).map(|_| LaneCase::new()).collect(),
             waiting: CacheAligned(AtomicU32::new(0)),

@@ -194,12 +194,18 @@ mod tests {
     use t3dd_base::NanoDuration;
 
     use super::TaskContext;
+    use crate::commands::TaskSettings;
     use crate::fixed::{TaskKind, TaskPayload};
     use crate::participant::{
         AttachedRole, Count, Scheduler, SchedulerConfig, TaskError, given_machine,
     };
     use crate::queue::Band;
     use crate::threads::{CoreOccupancy, NoThreads};
+
+    /// The fewest places of a global queue and of the queue of a participant the settings
+    /// admit, so that they fill soon.
+    const GLOBAL: u32 = *TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start();
+    const LOCAL: u32 = *TaskSettings::LOCAL_QUEUE_SLOTS_RANGE.start();
 
     /// Runs that did not see themselves marked as running, and runs.
     static UNMARKED: AtomicU64 = AtomicU64::new(0);
@@ -252,7 +258,7 @@ mod tests {
     /// posts one more task, which finds every queue full and runs on the spot.
     fn fill_own(ctx: &TaskContext<'_>, _: TaskPayload) {
         for band in [Band::Urgent, Band::Frame] {
-            for _ in 0..4 {
+            for _ in 0..LOCAL {
                 if ctx
                     .spawn_fixed(&NOTE_RUNNING, TaskPayload::default(), band)
                     .is_err()
@@ -283,8 +289,8 @@ mod tests {
     fn a_task_run_on_the_spot_is_in_flight() -> Result<(), TaskError> {
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
-        config.global_queue_slots = Count::Set(4);
-        config.local_queue_slots = 4;
+        config.global_queue_slots = Count::Set(GLOBAL);
+        config.local_queue_slots = LOCAL;
         let scheduler = Scheduler::start_with(
             &config,
             &given_machine(&[("Performance", 2)])?,
@@ -293,16 +299,16 @@ mod tests {
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let place = me.id().map_or(usize::MAX, |id| id.0);
-        // Four in the global queue of each band of a frame: what the thread posts outside a
+        // The global queue of each band of a frame filled: what the thread posts outside a
         // task goes there (amendment 25 point 16).
         for band in [Band::Urgent, Band::Frame] {
-            for _ in 0..4 {
+            for _ in 0..GLOBAL {
                 me.spawn_fixed(&NOTE_RUNNING, TaskPayload::default(), band)?;
             }
         }
         assert_eq!(RUNS.load(Ordering::Acquire), 0);
         // The global queue full: run here, at once, marked; from inside it, four in its own
-        // queue of each band, then every queue full: run on the spot, marked.
+        // queue of each band filled, then every queue full: run on the spot, marked.
         me.spawn_fixed(&FILL_OWN, TaskPayload::default(), Band::Frame)?;
         assert_eq!(RUNS.load(Ordering::Acquire), 1);
         // From inside a task run on the spot, the same, and the outer task marked again.
@@ -316,7 +322,11 @@ mod tests {
             0
         );
         assert!(me.pump(NanoDuration(u64::MAX)).idle);
-        assert_eq!(RUNS.load(Ordering::Acquire), 20);
+        // Each global and each own queue of the two bands, and the four run on the spot.
+        assert_eq!(
+            RUNS.load(Ordering::Acquire),
+            u64::from(2 * (GLOBAL + LOCAL) + 4)
+        );
         assert_eq!(UNMARKED.load(Ordering::Acquire), 0);
         Ok(())
     }

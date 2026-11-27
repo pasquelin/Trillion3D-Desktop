@@ -3,6 +3,7 @@
 //! which they take work, how they run a task, and the scheduler that owns them.
 
 mod attached;
+mod check;
 mod config;
 mod context;
 mod error;
@@ -33,7 +34,7 @@ pub use config::{
     WakePolicy, probe_age_rule_ms,
 };
 pub use context::{NodeRank, TaskContext};
-pub use error::{TaskError, codes};
+pub use error::{SettingNumber, TaskError, codes};
 pub use perf_hint::{NoPerfHint, OsThreadId, PerfHintSink, PerfHintState};
 pub use scheduler::{
     ApplyReport, CalibrationReport, LevelMeasureReport, Scheduler, SchedulerStatus,
@@ -449,7 +450,7 @@ pub(crate) fn real_of(word: &AtomicU64) -> f64 {
 
 /// `fraction` of `period`, in nanoseconds, rounded down.
 pub(crate) fn fraction_of(period: NanoDuration, fraction: f64) -> u64 {
-    whole_of(t3dd_base::noise::real(period.0) * fraction.max(0.0))
+    whole_of(t3dd_base::noise::real(period.0) * fraction)
 }
 
 /// A real as a whole count, rounded down: none at or below zero, `u64::MAX` past it.

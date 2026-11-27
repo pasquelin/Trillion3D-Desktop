@@ -1061,7 +1061,7 @@ fn graph_reinstall_under_load() {
 fn bound_batch_never_lost_and_a_small_inbox_refused() {
     within(|| {
         let mut config = config(3);
-        config.attached_inbox_slots = 1;
+        config.attached_inbox_slots = INBOX;
         let mut harness = Harness::new(&config, &one_level(4));
         let Some(me) = harness.me.id() else {
             panic!("the test thread runs tasks");
@@ -1089,28 +1089,42 @@ fn bound_batch_never_lost_and_a_small_inbox_refused() {
         // One task per run of the node, never cut, never stolen, never lost.
         assert_eq!(bound_runs.load(Ordering::Acquire), LOTS * 5 * 6);
         assert_eq!(wrong_thread.load(Ordering::Acquire), 0);
-        // Its one place of inbox is kept: a second graph that binds a node there is refused.
-        let mut again = par("bound_again", 1, |_, _| {});
-        again.affinity = Some(me);
-        let compiled = match harness
-            .scheduler
-            .compile_graph(GraphSpec::new("test", vec![again]))
-        {
-            Ok(compiled) => compiled,
-            Err(error) => panic!("{error}"),
-        };
-        let Ok(bound) = compiled.bind(&mut ()) else {
-            panic!("not bound");
-        };
-        let Ok(other) = harness.scheduler.reserve_graph_slot() else {
-            panic!("no slot");
-        };
-        match harness.scheduler.install_graph(other, bound) {
-            Err(refused) => assert_eq!(refused.error, GraphError::InboxTooSmall),
-            Ok(()) => panic!("installed past the room of the inbox"),
+        // Each place of inbox is kept: past its room, a graph that binds a node there is
+        // refused.
+        let room = u64::from(INBOX);
+        let mut installed = 0_u64;
+        loop {
+            let mut again = par("bound_again", 1, |_, _| {});
+            again.affinity = Some(me);
+            let compiled = match harness
+                .scheduler
+                .compile_graph(GraphSpec::new("test", vec![again]))
+            {
+                Ok(compiled) => compiled,
+                Err(error) => panic!("{error}"),
+            };
+            let Ok(bound) = compiled.bind(&mut ()) else {
+                panic!("not bound");
+            };
+            let Ok(other) = harness.scheduler.reserve_graph_slot() else {
+                panic!("no slot");
+            };
+            match harness.scheduler.install_graph(other, bound) {
+                Err(refused) => {
+                    assert_eq!(refused.error, GraphError::InboxTooSmall);
+                    break;
+                }
+                Ok(()) => {
+                    installed += 1;
+                    assert!(installed < room, "installed past the room of the inbox");
+                }
+            }
         }
     });
 }
+
+/// The fewest places of the inbox of an attached thread its setting admits.
+const INBOX: u32 = *t3dd_tasks::TaskSettings::ATTACHED_INBOX_SLOTS_RANGE.start();
 
 #[test]
 fn zero_worker_threads_run_a_graph_on_the_caller() {
@@ -2530,8 +2544,9 @@ fn light_nodes_stay_on_one_worker() {
         // The hundred released at once, planned by the one that releases them.
         config.graph.inline_plans_max = 128;
         // Their sum stays below a wake whatever the load of the machine running the test,
-        // which slows the stores it times as much as the wake it calibrated.
-        config.graph.wake_worth_ratio = 1_000.0;
+        // which slows the stores it times as much as the wake it calibrated: the most worth
+        // of a wake its setting admits.
+        config.graph.wake_worth_ratio = *t3dd_tasks::TaskSettings::WAKE_WORTH_RATIO_RANGE.end();
         let mut harness = Harness::new(&config, &one_level(4));
         let seen = counter();
         // A gate first: whoever woke for the start is asleep again when the stores are

@@ -30,7 +30,6 @@ use super::{
     ParticipantSlot, ReserveRule, SchedulerConfig, Shared, StartRules, TaskError, Tunables,
     WakePolicy, class_index, fraction_of, lock, placement_code, real_of,
 };
-use crate::commands::TaskPerfHintSettings;
 use crate::counters::Counter;
 use crate::fixed::{BoxedBody, PooledTask, Posted, TaskKind, TaskPayload, TaskPool, TaskTraits};
 use crate::job::{JobRunner, JobSpawner, JobStatus};
@@ -243,7 +242,7 @@ fn resolve_all(
             resolve(config.service_workers, plan.service),
         )
     };
-    let blocking = resolve(config.max_blocking, plan.blocking).max(1);
+    let blocking = resolve(config.max_blocking, plan.blocking);
     let service_helps = choose(
         config.service_helps_frame,
         crate::commands::service_helps_on(topology, rules.fast_level_min_capacity),
@@ -364,13 +363,10 @@ fn set_wanted(tunables: &Tunables, family: Family, size: u32, config: &Scheduler
 }
 
 /// The places of the queue of the performance hint (`task.perf_hint.queue_slots`), within
-/// the bounds of its setting, read from its declaration.
+/// the bounds of its declaration, which `Scheduler::start` checked first.
 fn perf_hint_queue_slots(config: &SchedulerConfig) -> NonZeroUsize {
-    let bounds = TaskPerfHintSettings::QUEUE_SLOTS_RANGE;
-    let slots = config
-        .perf_hint_queue_slots
-        .clamp(*bounds.start(), *bounds.end());
-    NonZeroUsize::new(usize::try_from(slots).unwrap_or(usize::MAX)).unwrap_or(NonZeroUsize::MIN)
+    NonZeroUsize::new(usize::try_from(config.perf_hint_queue_slots).unwrap_or(usize::MAX))
+        .unwrap_or(NonZeroUsize::MIN)
 }
 
 /// The reports in a queue of `slots` places that wake the owner of the session:
@@ -396,9 +392,7 @@ fn creation_rules(config: &SchedulerConfig) -> CreationRules {
         dedicated_stacks: DedicatedRole::ALL.map(|_| config.stack_bytes_dedicated),
         stack_bytes: [config.stack_bytes_frame, config.stack_bytes_service],
         inbox_slots: config.attached_inbox_slots,
-        service_timer_slack_us: crate::timer::bounded_timer_slack(
-            config.timers.service_timer_slack_us,
-        ),
+        service_timer_slack_us: config.timers.service_timer_slack_us,
     }
 }
 
@@ -518,7 +512,9 @@ impl Scheduler {
     ///
     /// # Errors
     ///
-    /// `task.thread_spawn_failed` when a worker cannot be started; `task.too_many_threads`.
+    /// `task.setting_out_of_range` for a value outside its declared range or a combination
+    /// refused, the configuration left whole; `task.thread_spawn_failed` when a worker cannot
+    /// be started; `task.too_many_threads`.
     pub fn start(config: &SchedulerConfig, topology: &CpuTopology) -> Result<Scheduler, TaskError> {
         Self::start_with(config, topology, Box::new(NativeThreads))
     }
@@ -529,12 +525,15 @@ impl Scheduler {
     ///
     /// # Errors
     ///
-    /// `task.thread_spawn_failed` when a worker cannot be started; `task.too_many_threads`.
+    /// `task.setting_out_of_range` for a value outside its declared range or a combination
+    /// refused, the configuration left whole; `task.thread_spawn_failed` when a worker cannot
+    /// be started; `task.too_many_threads`.
     pub fn start_with(
         config: &SchedulerConfig,
         topology: &CpuTopology,
         provider: Box<dyn ThreadProvider>,
     ) -> Result<Scheduler, TaskError> {
+        super::check::check_config(config)?;
         let resolved = resolve_all(
             config,
             &config.worker_rules,
@@ -840,12 +839,15 @@ impl Scheduler {
     ///
     /// # Errors
     ///
-    /// `task.thread_spawn_failed`, `task.too_many_threads` when workers cannot come.
+    /// `task.setting_out_of_range` for a value outside its declared range or a combination
+    /// refused, nothing applied; `task.thread_spawn_failed`, `task.too_many_threads` when
+    /// workers cannot come.
     pub fn apply(
         &self,
         config: &SchedulerConfig,
         topology: &CpuTopology,
     ) -> Result<ApplyReport, TaskError> {
+        super::check::check_config(config)?;
         let shared = &self.shared;
         let before = self.worker_counts();
         let resolved = resolve_all(

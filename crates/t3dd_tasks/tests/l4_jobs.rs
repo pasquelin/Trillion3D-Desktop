@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use l4_common::{one_level, until, within, workers};
 use l4_holds::{Released, family_of_thread, hold};
 use t3dd_base::{
-    HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration, SessionSeed,
+    HasErrorCode, HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration,
+    SessionSeed,
 };
 use t3dd_command::{
     AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandSettingsValues, Grants,
@@ -23,7 +24,7 @@ use t3dd_command::{
 };
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Counter, FrameHelpsBackground, JobTraits, Scheduler,
-    SteppedJob, SteppedJobState, TaskContext, TaskError, TaskTraits,
+    SettingNumber, SteppedJob, SteppedJobState, TaskContext, TaskError, TaskSettings, TaskTraits,
 };
 use t3dd_topology::{EnergyState, ThermalLevel};
 
@@ -515,23 +516,27 @@ fn blocking_write_never_runs_on_a_frame_worker() {
 
 #[test]
 fn overflowed_token_comes_back() {
+    /// The jobs past the room of the shelf.
+    const OVERFLOWED: u32 = 8;
     within(|| {
         let mut config = workers(0, 1);
-        config.global_queue_slots = Count::Set(4);
+        // The fewest places the setting admits for the shelf, and eight jobs more.
+        let shelf = *TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start();
+        config.global_queue_slots = Count::Set(shelf);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
         let _released = Released(Arc::clone(&release));
-        // The one worker of service busy: the steps wait on a shelf of four places.
+        // The one worker of service busy: the steps wait on the shelf.
         let busy = hold(&scheduler, Band::Service, &release)?;
         let mut counts = Vec::new();
-        for _ in 0..12 {
+        for _ in 0..shelf + OVERFLOWED {
             let (job, ran, _) = steps(3);
             spawner.spawn_job(job, traits(JobPriority::Normal))?;
             counts.push(ran);
         }
         assert!(
-            scheduler.status().jobs.overflowed >= 8,
+            scheduler.status().jobs.overflowed >= u64::from(OVERFLOWED),
             "no token was refused"
         );
         release.store(true, Ordering::Release);
@@ -550,18 +555,15 @@ fn overflowed_token_comes_back() {
 fn the_reserve_of_the_jobs_refuses_when_full() {
     within(|| {
         let mut config = workers(0, 1);
-        // Below its bound of §9: held to it (amendment 24 point 13).
-        config.jobs.job_slots = Count::Set(2);
+        let least = *TaskSettings::JOB_SLOTS_RANGE.start();
+        config.jobs.job_slots = Count::Set(least);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
-        assert_eq!(
-            scheduler.status().jobs.stepped_places,
-            t3dd_tasks::JOB_SLOTS_LEAST
-        );
+        assert_eq!(scheduler.status().jobs.stepped_places, least);
         let spawner = scheduler.job_spawner();
         let release = Arc::new(AtomicBool::new(false));
         let _released = Released(Arc::clone(&release));
         let busy = hold(&scheduler, Band::Service, &release)?;
-        for _ in 0..t3dd_tasks::JOB_SLOTS_LEAST {
+        for _ in 0..least {
             spawner.spawn_job(steps(1).0, traits(JobPriority::Normal))?;
         }
         assert_eq!(
@@ -782,7 +784,7 @@ fn a_job_in_steps_ends_on_one_core() {
 fn cancels_during_a_long_pause_never_fill_the_list_of_the_pauses() {
     within(|| {
         let mut config = workers(1, 1);
-        config.jobs.job_slots = Count::Set(t3dd_tasks::JOB_SLOTS_LEAST);
+        config.jobs.job_slots = Count::Set(*TaskSettings::JOB_SLOTS_RANGE.start());
         config.jobs.command_places = 1;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let spawner = scheduler.job_spawner();
@@ -876,15 +878,13 @@ fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// The table of the lanes asked past its bound is held to it, and so are the lists of the
-/// jobs sized on it (amendment 24 point 11): the scheduler starts. The size of the lists is not
-/// read by the state of the scheduler: on the code before, this test would not fail cleanly —
-/// the lists would ask for tens of gigabytes at start — so it is not played there.
+/// The table of the lanes at the most its setting admits, and the lists of the jobs sized on
+/// it (amendment 24 point 11): the scheduler starts.
 #[test]
 fn the_largest_number_of_lanes_starts() {
     within(|| {
         let mut config = workers(1, 1);
-        config.lanes.max_lanes = u32::MAX;
+        config.lanes.max_lanes = *TaskSettings::MAX_LANES_RANGE.end();
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         assert!(scheduler.status().jobs.stepped_places > 0);
         Ok::<(), TaskError>(())
@@ -892,56 +892,26 @@ fn the_largest_number_of_lanes_starts() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// The messages of the channel `task` of the journal that hold a text.
-struct Holding<'a> {
-    text: &'a str,
-    found: bool,
-}
-
-impl t3dd_journal::JournalSink for Holding<'_> {
-    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-        let mut message = String::new();
-        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
-            self.found = true;
-        }
-    }
-
-    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
-}
-
-/// A setting brought back within its bounds says so in the journal (amendment 24 point 13).
+/// A setting outside its range is refused whole, by its name, its value and its range
+/// (amendment 26 point 15): never brought back within it.
 #[test]
-fn a_setting_brought_back_to_its_bounds_is_written_to_the_journal() {
-    within(|| {
-        // A value no other test asks for, below the least: the line is this test's own.
-        let asked = t3dd_tasks::JOB_SLOTS_LEAST - 1;
-        let expected = format!(
-            "task.job_slots = {asked} is out of {} to {}: {} kept",
-            t3dd_tasks::JOB_SLOTS_LEAST,
-            t3dd_tasks::JOB_SLOTS_MOST,
-            t3dd_tasks::JOB_SLOTS_LEAST
-        );
-        // Only the records written from now on are read.
-        let _ = t3dd_journal::drain();
-        let before = t3dd_journal::newest_sequence();
-        let mut config = workers(1, 1);
-        config.jobs.job_slots = Count::Set(asked);
-        let _scheduler = Scheduler::start(&config, &one_level(4))?;
-        let filter = t3dd_journal::JournalFilter {
-            channel: Some("task"),
-            ..t3dd_journal::JournalFilter::ALL
-        };
-        let written = until(|| {
-            let _ = t3dd_journal::drain();
-            let mut holding = Holding {
-                text: &expected,
-                found: false,
-            };
-            let _ = t3dd_journal::read_after(before, &filter, &mut holding);
-            holding.found
-        });
-        assert!(written, "the bound was kept without a word in the journal");
-        Ok::<(), TaskError>(())
-    })
-    .unwrap_or_else(|error| panic!("{error}"));
+fn a_setting_outside_its_range_is_refused_with_it() {
+    let range = TaskSettings::JOB_SLOTS_RANGE;
+    let below = *range.start() - 1;
+    let mut config = workers(1, 1);
+    config.jobs.job_slots = Count::Set(below);
+    let refused = Scheduler::start(&config, &one_level(4)).map(drop);
+    assert_eq!(
+        refused,
+        Err(TaskError::SettingOutOfRange {
+            setting: "task.job_slots",
+            value: SettingNumber::Whole(u64::from(below)),
+            lowest: SettingNumber::Whole(u64::from(*range.start())),
+            highest: SettingNumber::Whole(u64::from(*range.end())),
+        })
+    );
+    assert_eq!(
+        refused.map_err(|error| error.code()),
+        Err(t3dd_tasks::codes::SETTING_OUT_OF_RANGE)
+    );
 }

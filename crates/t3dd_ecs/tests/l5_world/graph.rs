@@ -60,7 +60,7 @@ fn config(workers: u32, seed: Option<u64>) -> SchedulerConfig {
     config.frame_workers = t3dd_tasks::Count::Set(workers);
     // Zero workers: no worker of service either, the calling thread does everything.
     config.service_workers = t3dd_tasks::Count::Set(u32::from(workers > 0));
-    config.max_participants = t3dd_tasks::Count::Set(workers + 1);
+    config.max_participants = t3dd_tasks::Count::Set(workers + 2);
     config.stack_bytes_frame = 256 << 10;
     config.stack_bytes_service = 256 << 10;
     config.arena_initial_bytes = Some(64 << 10);

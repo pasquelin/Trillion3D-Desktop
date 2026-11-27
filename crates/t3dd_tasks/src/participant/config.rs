@@ -157,6 +157,11 @@ pub fn probe_age_rule_ms(interval_ms: u64, intervals: u32) -> u64 {
 }
 
 impl ThrottleConfig {
+    /// The shortest interval of the probe its setting admits (`task.topology.reread_interval_ms`),
+    /// besides 0, which runs nothing: the bound its check holds, read from there.
+    pub const SHORTEST_INTERVAL: NanoDuration =
+        NanoDuration(crate::commands::REREAD_INTERVAL_LEAST_MS * NS_PER_MS);
+
     /// The age past which the fact `cpu.throttled` is absent: the author's, or
     /// `max_probe_age_intervals` intervals within the bounds of the setting, as `setting.get`
     /// shows it.

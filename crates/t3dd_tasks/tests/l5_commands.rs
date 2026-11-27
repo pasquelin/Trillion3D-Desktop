@@ -297,11 +297,13 @@ fn topology_get_gives_the_energy_and_the_mask() {
 fn a_clock_too_coarse_stays_the_reason() {
     within(|| {
         // A loop that cannot last long enough for the clock: the calibration blocks the probe.
+        // The shortest loop the setting admits, on a clock of a second.
         let mut config = quiet();
         config.throttle.probe = true;
-        config.throttle.least_iterations = 1;
-        config.throttle.most_iterations = 1;
-        config.throttle.min_resolution_multiple = u32::MAX;
+        let shortest = *t3dd_tasks::TaskThrottleSettings::PROBE_ITERATIONS_RANGE.start();
+        config.throttle.least_iterations = shortest;
+        config.throttle.most_iterations = shortest;
+        config.clock_resolution = NanoDuration(t3dd_base::NS_PER_SECOND);
         let scheduler = start(&config, &one_level(2));
         let registry = registry(Some(&scheduler));
         let blocked = || {
@@ -358,7 +360,7 @@ fn topology_get_reports_probe_age() {
     within(|| {
         let mut config = quiet();
         config.throttle.probe = true;
-        config.throttle.interval = NanoDuration(1_000_000);
+        config.throttle.interval = t3dd_tasks::ThrottleConfig::SHORTEST_INTERVAL;
         let scheduler = start(&config, &one_level(4));
         let registry = registry(Some(&scheduler));
         assert!(until(|| nudge(&scheduler)

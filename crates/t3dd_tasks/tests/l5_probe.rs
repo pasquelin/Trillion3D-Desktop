@@ -14,8 +14,8 @@ use std::sync::Arc;
 use t3dd_base::ModuleName;
 use t3dd_tasks::{
     Band, Count, FrameTask, GraphSpec, NodeKind, NodeSpec, OrderConstraint, PlanInput, ProbeStatus,
-    Scheduler, SchedulerConfig, TaskContext, TaskFault, TaskKind, TaskPayload, WorkPlan,
-    install_allocation_probe,
+    Scheduler, SchedulerConfig, TaskContext, TaskFault, TaskKind, TaskPayload, TaskSettings,
+    WorkPlan, install_allocation_probe,
 };
 
 use l5_calls::result;
@@ -62,8 +62,13 @@ static ALLOCATES: TaskKind = TaskKind {
 };
 
 /// The tasks a parent posts: more than its queue and the global one hold, so that the last
-/// ones run on the spot, inside the parent.
-const POSTED: usize = 64;
+/// ones run on the spot, inside the parent: the two queues at the fewest places their settings
+/// admit, and as many again.
+const POSTED: u32 = 2 * (LOCAL + GLOBAL);
+
+/// The fewest places of the queue of a participant, and of a global queue, the settings admit.
+const LOCAL: u32 = *TaskSettings::LOCAL_QUEUE_SLOTS_RANGE.start();
+const GLOBAL: u32 = *TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start();
 
 /// A system that allocates nothing itself, and posts tasks that do.
 struct Parent;
@@ -164,10 +169,11 @@ fn a_task_that_allocates_is_named() {
 }
 
 fn a_task_run_inside_another_is_counted_for_itself() {
-    // The smallest queues: the tasks the parent posts past them run inside it.
+    // The smallest queues the settings admit: the tasks the parent posts past them run
+    // inside it.
     let mut config = quiet();
-    config.local_queue_slots = 1;
-    config.global_queue_slots = Count::Set(1);
+    config.local_queue_slots = LOCAL;
+    config.global_queue_slots = Count::Set(GLOBAL);
     let scheduler = alone(config);
     play(
         &scheduler,

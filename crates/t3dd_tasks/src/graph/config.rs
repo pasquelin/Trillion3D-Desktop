@@ -5,8 +5,6 @@
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use crate::commands::GraphTableSettings;
-
 /// What a panic in a system does (`task.panic.on_system`, §3.24 point 1).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum PanicPolicy {
@@ -104,29 +102,24 @@ impl GraphTunables {
         tunables
     }
 
-    /// Applies the values that change at once, within the bounds of their declarations.
+    /// Applies the values that change at once: within the bounds of their declarations,
+    /// which `Scheduler::start` and `Scheduler::apply` checked first.
     pub(crate) fn apply(&self, config: &GraphConfig) {
         let relaxed = Ordering::Relaxed;
-        let limits = GraphTableSettings::LIMIT_RANGE;
-        self.graphs_limit.store(
-            config.graphs_limit.clamp(*limits.start(), *limits.end()),
-            relaxed,
-        );
+        self.graphs_limit.store(config.graphs_limit, relaxed);
         self.inline_plans_max
-            .store(config.inline_plans_max.max(1), relaxed);
+            .store(config.inline_plans_max, relaxed);
         self.batches_per_participant
-            .store(config.batches_per_participant.max(1), relaxed);
+            .store(config.batches_per_participant, relaxed);
         self.min_blocks_per_batch
-            .store(config.min_blocks_per_batch.max(1), relaxed);
+            .store(config.min_blocks_per_batch, relaxed);
         self.chain_exclusive.store(config.chain_exclusive, relaxed);
         self.wake_worth_ratio
-            .store(config.wake_worth_ratio.max(0.0).to_bits(), relaxed);
-        self.cost_learning_weight.store(
-            config.cost_learning_weight.clamp(0.0, 1.0).to_bits(),
-            relaxed,
-        );
+            .store(config.wake_worth_ratio.to_bits(), relaxed);
+        self.cost_learning_weight
+            .store(config.cost_learning_weight.to_bits(), relaxed);
         self.cost_sample_period
-            .store(config.cost_sample_period.max(1), relaxed);
+            .store(config.cost_sample_period, relaxed);
         self.node_timing.store(config.node_timing, relaxed);
         self.panic_stop
             .store(config.panic_on_system == PanicPolicy::Stop, relaxed);

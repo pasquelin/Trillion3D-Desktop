@@ -242,9 +242,12 @@ fn blocking_rule(view: &FactView<'_>) -> SettingValue {
     SettingValue::Unsigned(u64::from(plan_of_facts(view).blocking.max(1)))
 }
 
-/// `task.max_participants`: the sum of the most units of the levels.
+/// `task.max_participants`: the sum of the most units of the levels, and at least the frame
+/// workers of the rule and a place for the conductor (`task.frame_workers` ≤
+/// `task.max_participants` − 1): on a machine that tells nothing, the least machine's.
 fn participants_max_rule(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Unsigned(u64::from(participants_possible(view)))
+    let with_conductor = plan_of_facts(view).frame.saturating_add(1);
+    SettingValue::Unsigned(u64::from(participants_possible(view).max(with_conductor)))
 }
 
 /// The rule of a reserve the view gives, its settings named `per_participant` and `least`,
@@ -297,7 +300,10 @@ fn job_slots_rule(view: &FactView<'_>) -> SettingValue {
         "task.job_slots.least",
         TaskJobSlotsSettings::default().rule(),
     );
-    per_participant(view, rule)
+    SettingValue::Unsigned(u64::from(crate::job::job_slots_by_rule(
+        rule,
+        participants_possible(view),
+    )))
 }
 
 /// The class of the service family on `system` with `levels` levels in use (`service_class_rule`,
@@ -1004,13 +1010,40 @@ pub struct TaskSettings {
 
 /// The queue of a participant holds a power of two of places.
 fn task_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let slots = set
-        .read(TaskSettings::LOCAL_QUEUE_SLOTS.field)
-        .as_unsigned();
+    let whole = |field| set.read(field).as_unsigned();
+    local_queue_valid(whole(TaskSettings::LOCAL_QUEUE_SLOTS.field))?;
+    frame_workers_valid(
+        whole(TaskSettings::FRAME_WORKERS.field),
+        whole(TaskSettings::MAX_PARTICIPANTS.field),
+    )
+}
+
+/// The combinations of the settings `task.*` (REG-6), written once: the check of the set in
+/// the registry and the check of a configuration written by hand (`Scheduler::start`,
+/// `Scheduler::apply`) both call them. A value absent is not judged here.
+///
+/// `task.local_queue_slots`: a power of two.
+pub(crate) fn local_queue_valid(slots: Option<u64>) -> Result<(), CombinationError> {
     if slots.is_some_and(|slots| !slots.is_power_of_two()) {
         return Err(CombinationError {
             settings: &["task.local_queue_slots"],
             reason: "the queue of a participant holds a power of two of places",
+        });
+    }
+    Ok(())
+}
+
+/// `task.frame_workers` ≤ `task.max_participants` − 1: a place stays for the conductor.
+pub(crate) fn frame_workers_valid(
+    frame: Option<u64>,
+    participants: Option<u64>,
+) -> Result<(), CombinationError> {
+    if let (Some(frame), Some(participants)) = (frame, participants)
+        && frame >= participants
+    {
+        return Err(CombinationError {
+            settings: &["task.frame_workers", "task.max_participants"],
+            reason: "the frame workers leave one place of participant at least, for the conductor",
         });
     }
     Ok(())
@@ -1085,11 +1118,13 @@ impl TaskRuleSettings {
 }
 
 /// Setting bound (task.job_slots): the fewest places of the jobs in steps, the least of
-/// `task.job_slots.least` too.
+/// `task.job_slots.least` too. Seen in the crate only: its module is private, and the crate
+/// does not export it.
 pub const JOB_SLOTS_LEAST: u32 = 16;
 
 /// Setting bound (task.job_slots): the most places of the jobs in steps, the most of
-/// `task.job_slots.least` too.
+/// `task.job_slots.least` too. Seen in the crate only: its module is private, and the crate
+/// does not export it.
 pub const JOB_SLOTS_MOST: u32 = 65_536;
 
 /// The settings of the domain `task.job_slots`: the rule of the places of the jobs in steps
@@ -1485,10 +1520,19 @@ pub struct TaskPerfHintSettings {
 /// The fill that wakes the owner of the session holds at least one place of its queue
 /// (REG-6): a fraction under one place would wake it at every lot.
 fn perf_hint_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let slots = set.read(TaskPerfHintSettings::QUEUE_SLOTS.field).as_float();
-    let fraction = set
-        .read(TaskPerfHintSettings::WAKE_FILL_FRACTION.field)
-        .as_float();
+    wake_fill_valid(
+        set.read(TaskPerfHintSettings::QUEUE_SLOTS.field).as_float(),
+        set.read(TaskPerfHintSettings::WAKE_FILL_FRACTION.field)
+            .as_float(),
+    )
+}
+
+/// The fill that wakes the owner of the session of the performance hint: one place of its
+/// queue at least.
+pub(crate) fn wake_fill_valid(
+    slots: Option<f64>,
+    fraction: Option<f64>,
+) -> Result<(), CombinationError> {
     if let (Some(slots), Some(fraction)) = (slots, fraction)
         && fraction * slots < 1.0
     {
@@ -1639,12 +1683,23 @@ pub struct TaskThrottleSettings {
 /// The threshold of return stays under the factor, and an interrupted loop lasts more than
 /// the duration expected (§3.25 point 3, REG-6).
 fn throttle_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let slowdown = set
-        .read(TaskThrottleSettings::SLOWDOWN_FACTOR.field)
-        .as_float();
-    let release = set
-        .read(TaskThrottleSettings::RELEASE_FACTOR.field)
-        .as_float();
+    let real = |field| set.read(field).as_float();
+    factors_valid(
+        real(TaskThrottleSettings::SLOWDOWN_FACTOR.field),
+        real(TaskThrottleSettings::RELEASE_FACTOR.field),
+    )?;
+    interrupt_valid(real(TaskThrottleSettings::LEVEL_INTERRUPT_FACTOR.field))?;
+    calibration_runs_valid(
+        set.read(TaskThrottleSettings::CALIBRATION_RUNS.field)
+            .as_unsigned(),
+    )
+}
+
+/// The threshold of return under the factor of the probe.
+pub(crate) fn factors_valid(
+    slowdown: Option<f64>,
+    release: Option<f64>,
+) -> Result<(), CombinationError> {
     if let (Some(slowdown), Some(release)) = (slowdown, release)
         && release >= slowdown
     {
@@ -1653,18 +1708,23 @@ fn throttle_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
             reason: "the threshold of return must stay under the factor of the probe",
         });
     }
-    let interrupt = set
-        .read(TaskThrottleSettings::LEVEL_INTERRUPT_FACTOR.field)
-        .as_float();
-    if interrupt.is_some_and(|factor| factor <= 1.0) {
+    Ok(())
+}
+
+/// An interrupted loop lasts strictly more than the duration expected.
+pub(crate) fn interrupt_valid(factor: Option<f64>) -> Result<(), CombinationError> {
+    if factor.is_some_and(|factor| factor <= 1.0) {
         return Err(CombinationError {
             settings: &["task.throttle.level_interrupt_factor"],
             reason: "an interrupted loop lasts strictly more than the duration expected",
         });
     }
-    let runs = set
-        .read(TaskThrottleSettings::CALIBRATION_RUNS.field)
-        .as_unsigned();
+    Ok(())
+}
+
+/// The runs of a length of the probe: an odd count, which has a middle (an even one, a
+/// multiple of the two halves of a median, has none).
+pub(crate) fn calibration_runs_valid(runs: Option<u64>) -> Result<(), CombinationError> {
     if runs.is_some_and(|runs| runs.is_multiple_of(MEDIAN_HALVES)) {
         return Err(CombinationError {
             settings: &["task.throttle.calibration_runs"],
@@ -1720,14 +1780,20 @@ pub struct TaskTopologySettings {
 }
 
 /// Setting bound (task.topology.reread_interval_ms): the least interval of rereading but 0
-/// (§9: 0, or 500 to 600 000), held by the check of the set (REG-6).
+/// (§9: 0, or 500 to 600 000), held by the check of the set (REG-6). Seen in the crate only:
+/// its module is private, and the crate gives it as `ThrottleConfig::SHORTEST_INTERVAL`.
 pub const REREAD_INTERVAL_LEAST_MS: u64 = 500;
 
 /// An interval of rereading is 0 or at least `REREAD_INTERVAL_LEAST_MS`.
 fn topology_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let interval = set
-        .read(TaskTopologySettings::REREAD_INTERVAL_MS.field)
-        .as_unsigned();
+    reread_interval_valid(
+        set.read(TaskTopologySettings::REREAD_INTERVAL_MS.field)
+            .as_unsigned(),
+    )
+}
+
+/// The interval of rereading, in milliseconds: 0, or at least `REREAD_INTERVAL_LEAST_MS`.
+pub(crate) fn reread_interval_valid(interval: Option<u64>) -> Result<(), CombinationError> {
     if interval.is_some_and(|ms| ms != 0 && ms < REREAD_INTERVAL_LEAST_MS) {
         return Err(CombinationError {
             settings: &[REREAD_INTERVAL],
