@@ -178,7 +178,7 @@ impl AsDetail for f64 {
 }
 
 /// The refusal of `value` of `setting`, outside `range`, which it cites.
-pub(crate) fn out_of_range<T: AsDetail>(
+fn out_of_range<T: AsDetail>(
     setting: SettingRef,
     value: T,
     range: &RangeInclusive<T>,
@@ -236,8 +236,9 @@ fn built(
     EngineError::new(code, ErrorMessage::built(template, text, details))
 }
 
-/// `value` of `setting` within `range`, or the refusal that cites the range.
-fn within<T: AsDetail>(
+/// `value` of `setting` within `range`, or the refusal that cites the range: the one check of
+/// a bound of the crate, the conductor's and that of the wait it is given.
+pub(crate) fn within<T: AsDetail>(
     setting: SettingRef,
     value: T,
     range: &RangeInclusive<T>,
@@ -274,7 +275,8 @@ impl FrameSettings {
     /// # Errors
     ///
     /// `setting.out_of_range`, naming the setting and its bounds: a value its registry would
-    /// have refused.
+    /// have refused; `setting.invalid_combination`, naming both settings, when
+    /// `frame.tracks.initial` is above `frame.tracks.limit`.
     pub fn read(sets: &FrameConductorSettings) -> Result<Self, FrameError> {
         // The values converted are checked as written, before their conversion (amendment 11
         // point 51 (g)): every value within the bounds converts.

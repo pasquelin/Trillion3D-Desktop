@@ -22,7 +22,7 @@ use t3dd_tasks::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, Scheduler,
 };
 
-use super::config::out_of_range;
+use super::config::within;
 use super::waiter::{
     ConductorWaiter, LatenessWindow, WaitMethod, WaitPrecision, WakeCause, WakeHandle,
 };
@@ -190,7 +190,7 @@ impl HelperSleepWaiter {
     /// # Errors
     ///
     /// No helper (`setting.out_of_range`): a wait without a helper would never wake; a slice
-    /// under the lower bound of `frame.wait.helper_slice_ms`. The scheduler refused a thread
+    /// outside the bounds of `frame.wait.helper_slice_ms`. The scheduler refused a thread
     /// (`task.too_many_threads`, `task.thread_spawn_failed`).
     pub fn new(
         scheduler: &Scheduler,
@@ -206,7 +206,7 @@ impl HelperSleepWaiter {
     ///
     /// # Errors
     ///
-    /// No helper, or a slice under the lower bound of `frame.wait.helper_slice_ms`
+    /// No helper, or a slice outside the bounds of `frame.wait.helper_slice_ms`
     /// (`setting.out_of_range`, the key and its bounds cited), nothing raised; the scheduler
     /// refused a thread (`task.too_many_threads`, `task.thread_spawn_failed`).
     pub fn with_sleep(
@@ -220,16 +220,13 @@ impl HelperSleepWaiter {
             return Err(no_helper());
         }
         // Constructed by the host, before the conductor checks its values: a slice under the
-        // bounds of `frame.wait.helper_slice_ms` would keep a helper awake on a whole core.
+        // bounds of `frame.wait.helper_slice_ms` would keep a helper awake on a whole core, one
+        // above them would make closing the wait take as long. The slice in milliseconds, as
+        // the setting counts it, exact for every slice within the bounds and written as given.
         let slices = FrameWaitSettings::HELPER_SLICE_MS_RANGE;
-        if slice.0 < u64::from(*slices.start()) * NS_PER_MS {
-            let wide = u64::from(*slices.start())..=u64::from(*slices.end());
-            return Err(out_of_range(
-                FrameWaitSettings::HELPER_SLICE_MS,
-                slice.0 / NS_PER_MS,
-                &wide,
-            ));
-        }
+        let bounds = f64::from(*slices.start())..=f64::from(*slices.end());
+        let slice_ms = slice.0 as f64 / NS_PER_MS as f64;
+        within(FrameWaitSettings::HELPER_SLICE_MS, slice_ms, &bounds)?;
         // A count of 32 bits fits the index of every target the engine runs on (32 bits or
         // more).
         let count = usize::try_from(helpers).unwrap_or(usize::MAX);

@@ -456,8 +456,9 @@ impl FrameConductor {
     /// # Errors
     ///
     /// A value of `settings` outside the bounds of its setting (`setting.out_of_range`, the
-    /// bounds cited: `FrameSettings::check`); the table of ports is full
-    /// (`task.port_table_full`).
+    /// bounds cited: `FrameSettings::check`); `frame.tracks.initial` above
+    /// `frame.tracks.limit` (`setting.invalid_combination`, both named); the table of ports is
+    /// full (`task.port_table_full`).
     pub fn new(
         settings: &FrameSettings,
         waiter: Box<dyn ConductorWaiter>,
