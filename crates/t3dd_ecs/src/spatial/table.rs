@@ -733,9 +733,10 @@ impl HierarchyTable {
     }
 
     /// Inserts `run`, its depths set, right after the slot of the node `after`: in its page
-    /// when it has the room; else the page split in two halves, the run in the half of its
-    /// place; a run longer than half a page goes to pages of its own, the end of the page after
-    /// it. `spill` is room of the keeper's.
+    /// when it has the room; past the last slot of a full page, in its free room then in the
+    /// pages after it, nothing moved (docs/design/ecs.md amendment 31 point 2); else the page
+    /// split in two halves, the run in the half of its place; a run longer than half a page
+    /// goes to pages of its own, the end of the page after it. `spill` is room of the keeper's.
     pub(crate) fn insert_after(&mut self, after: u32, run: &[Slot], spill: &mut Vec<Slot>) {
         let Some(entry) = self.nodes.get(index(after)).copied() else {
             return;
@@ -765,6 +766,11 @@ impl HierarchyTable {
                 }
             }
             self.reseat(page, at);
+            return;
+        }
+        if at >= len {
+            // Nothing follows in the page: the split would only leave it half empty.
+            self.fill(page, run);
             return;
         }
         let half = room / PAGE_PARTS;

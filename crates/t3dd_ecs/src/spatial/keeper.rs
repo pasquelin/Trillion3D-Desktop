@@ -89,6 +89,8 @@ const LEFT: u8 = 1 << 4;
 /// Fixed (format): a mark: its `Placement` was taken off; its row is made an input that
 /// changed, so that it and its subtree are computed again.
 const DIRTY: u8 = 1 << 5;
+/// Fixed (format): a mark: its slot is placed in this application.
+const PLACED: u8 = 1 << 6;
 
 /// One record that touches the hierarchy, with what the keeper read of the world for it.
 #[derive(Clone, Copy, Debug)]
@@ -184,6 +186,8 @@ pub(crate) struct KeeperWork {
     groups: Vec<(u32, u32, u32)>,
     /// The parents whose runs can be placed.
     queue: Vec<u32>,
+    /// The new nodes of a subtree waiting to be laid in the order of the walk, with their depths.
+    fresh_below: Vec<(u32, u16)>,
     run: Vec<Slot>,
     pending: Vec<Slot>,
     spill: Vec<Slot>,
@@ -218,6 +222,7 @@ impl KeeperWork {
                     .saturating_add(self.queue.capacity()),
                 size_of::<u32>(),
             ))
+            .saturating_add(bytes(self.fresh_below.capacity(), size_of::<(u32, u16)>()))
             .saturating_add(bytes(self.leaving.capacity(), size_of::<EntityHandle>()))
             .saturating_add(bytes(
                 self.unlinks.capacity(),
@@ -253,6 +258,7 @@ impl KeeperWork {
         self.unlinks = Vec::new();
         self.groups = Vec::new();
         self.queue = Vec::new();
+        self.fresh_below = Vec::new();
         self.run = Vec::new();
         self.pending = Vec::new();
         self.spill = Vec::new();
@@ -911,11 +917,20 @@ impl Edit<'_> {
         }
     }
 
-    /// The runs of the children of `parent` (`NONE`: of the roots) that move, placed.
-    fn place_group(&mut self, parent: u32) {
+    /// The members of the group of `parent`: the runs to place under it, from `start` to `end`.
+    fn group_range(&self, parent: u32) -> (usize, usize) {
         let groups = &self.work.groups;
-        let start = groups.partition_point(|&(group, _, _)| group < parent);
-        let end = groups.partition_point(|&(group, _, _)| group <= parent);
+        (
+            groups.partition_point(|&(group, _, _)| group < parent),
+            groups.partition_point(|&(group, _, _)| group <= parent),
+        )
+    }
+
+    /// The runs of the children of `parent` (`NONE`: of the roots) that move, placed; the new
+    /// ones with their new descendants in one run, in the order of the walk, so that a new tree
+    /// goes in in one insertion and moves nothing of its own.
+    fn place_group(&mut self, parent: u32) {
+        let (start, end) = self.group_range(parent);
         let base = if parent == NONE {
             Some(0)
         } else {
@@ -928,19 +943,71 @@ impl Edit<'_> {
             let Some(&(_, _, node)) = self.work.groups.get(at) else {
                 break;
             };
-            self.place_one(parent, node, base);
-            let has_children = {
-                let groups = &self.work.groups;
-                let first = groups.partition_point(|&(group, _, _)| group < node);
-                groups
-                    .get(first)
-                    .is_some_and(|&(group, _, _)| group == node)
-            };
-            if has_children {
-                self.work.queue.push(node);
+            if self.flags(node) & PLACED != 0 {
+                continue;
+            }
+            if self.entry(node).is_placed() {
+                self.place_one(parent, node, base);
+                self.mark(node, PLACED);
+                self.queue_group(node);
+            } else {
+                self.place_fresh(parent, node, base);
             }
         }
         self.flush(parent);
+    }
+
+    /// Puts the group of `node` in the queue, when it has one.
+    fn queue_group(&mut self, node: u32) {
+        let (start, end) = self.group_range(node);
+        if start < end {
+            self.work.queue.push(node);
+        }
+    }
+
+    /// The new node `node` under `parent` at the depth `base` (none: too deep), and the new
+    /// nodes below it, depth first, into the run waiting to go after `parent`; their groups
+    /// queued for the runs already placed that move under them.
+    fn place_fresh(&mut self, parent: u32, node: u32, base: Option<u16>) {
+        let Some(depth) = base else {
+            self.place_one(parent, node, None);
+            self.mark(node, PLACED);
+            self.queue_group(node);
+            return;
+        };
+        let mut below = mem::take(&mut self.work.fresh_below);
+        below.clear();
+        below.push((node, depth));
+        while let Some((at, depth)) = below.pop() {
+            let entry = self.entry(at);
+            let Some(&(entity, location)) = self.work.fresh.get(index(entry.position)) else {
+                continue;
+            };
+            self.work.pending.push(Slot {
+                entity,
+                node: at,
+                archetype: location.archetype,
+                row: location.row,
+                depth,
+            });
+            self.mark(at, PLACED);
+            self.queue_group(at);
+            // The new children last first, so that they come out first: in the order of their
+            // group. One too deep waits for the group of `at`, which refuses it.
+            let Some(child_depth) = depth.checked_add(1) else {
+                continue;
+            };
+            let (start, end) = self.group_range(at);
+            for rank in (start..end).rev() {
+                let Some(&(_, _, child)) = self.work.groups.get(rank) else {
+                    continue;
+                };
+                if !self.entry(child).is_placed() && self.flags(child) & PLACED == 0 {
+                    below.push((child, child_depth));
+                }
+            }
+        }
+        self.work.fresh_below = below;
     }
 
     /// Places the run of `node` under `parent`, its depth `base` (none: too deep).

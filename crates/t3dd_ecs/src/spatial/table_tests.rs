@@ -391,6 +391,40 @@ fn a_new_tree_looks_at_one_page() -> Outcome {
     checked(&world)
 }
 
+/// Fans of seven nodes (a number that does not divide the room of a page), one by one, each in
+/// one application, then a chain grown by one node per application under the last node of the
+/// order: each goes past the last slot of the order, through a full page, which moves no slot,
+/// and the pages stay full: no more than one past the pages their slots need.
+#[test]
+fn appending_past_a_full_page_moves_no_slot() -> Outcome {
+    let mut world = world()?;
+    let room = room(&world)?;
+    for _ in 0..3 * room / 7 {
+        let before = world.hierarchy_status()?.slots_moved;
+        tree(&mut world, 7, 6)?;
+        assert_eq!(world.hierarchy_status()?.slots_moved, before);
+    }
+    let root = spawn(&mut world, local(0.0, 0.1), None)?;
+    let mut last = spawn(&mut world, local(1.0, 0.1), Some(root))?;
+    for at in 0..2 * room {
+        let before = world.hierarchy_status()?.slots_moved;
+        last = spawn(
+            &mut world,
+            local(f64::from(u32::try_from(at)?), 0.1),
+            Some(last),
+        )?;
+        assert_eq!(world.hierarchy_status()?.slots_moved, before);
+    }
+    let status = world.hierarchy_status()?;
+    let needed = u64::from(status.nodes).div_ceil(room);
+    assert!(
+        u64::from(status.pages) <= needed + 1,
+        "{} pages",
+        status.pages
+    );
+    checked(&world)
+}
+
 /// A root of five pages of children destroyed: every child alone, every page in the reserve;
 /// `World::trim` gives back those past `ecs.spatial.spare_pages`, and the account of the
 /// hierarchy goes down with them.
