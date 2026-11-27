@@ -180,8 +180,28 @@ impl AsDetail for f64 {
     }
 }
 
+/// A count of the conductor, in `usize`, as a bound or a refusal counts it.
+pub(crate) fn wide(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}
+
+/// `range`, declared in a narrower width, as a count of the conductor is judged against it.
+fn widened<T: Copy + Into<u64>>(range: &RangeInclusive<T>) -> RangeInclusive<u64> {
+    (*range.start()).into()..=(*range.end()).into()
+}
+
+/// The refusal of the count `value` of `setting`, outside `range`, declared in a narrower
+/// width, which it cites.
+pub(crate) fn count_out_of_range<T: Copy + Into<u64>>(
+    setting: SettingRef,
+    value: usize,
+    range: &RangeInclusive<T>,
+) -> FrameError {
+    out_of_range(setting, wide(value), &widened(range))
+}
+
 /// The refusal of `value` of `setting`, outside `range`, which it cites.
-pub(crate) fn out_of_range<T: AsDetail>(
+fn out_of_range<T: AsDetail>(
     setting: SettingRef,
     value: T,
     range: &RangeInclusive<T>,
@@ -212,7 +232,7 @@ static INITIAL_ABOVE_LIMIT: MessageTemplate = MessageTemplate::checked(
 
 /// The refusal of a room at start, `room` tracks, above the most tracks, `most`.
 fn initial_above_limit(room: usize, most: usize) -> FrameError {
-    let tracks = |value: usize| BuiltDetail::Unsigned(u64::try_from(value).unwrap_or(u64::MAX));
+    let tracks = |value: usize| BuiltDetail::Unsigned(wide(value));
     let details = vec![
         (
             "initial",
@@ -266,8 +286,7 @@ fn count_within<T: Copy + Into<u64>>(
     value: usize,
     range: &RangeInclusive<T>,
 ) -> Result<(), FrameError> {
-    let wide = (*range.start()).into()..=(*range.end()).into();
-    within(setting, u64::try_from(value).unwrap_or(u64::MAX), &wide)
+    within(setting, wide(value), &widened(range))
 }
 
 /// An optional value of `setting`, empty or within `range`.
@@ -448,8 +467,7 @@ impl FrameSettings {
             self.wait_helper_slice_ms,
             &FrameWaitSettings::HELPER_SLICE_MS_RANGE,
         )?;
-        let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
-        if !room_within_limit(count(self.tracks_initial), count(self.tracks_limit)) {
+        if !room_within_limit(wide(self.tracks_initial), wide(self.tracks_limit)) {
             return Err(initial_above_limit(self.tracks_initial, self.tracks_limit));
         }
         Ok(())

@@ -31,7 +31,7 @@ use std::collections::VecDeque;
 
 use t3dd_base::{TickIndex, TrackId};
 
-use crate::conductor::out_of_range;
+use crate::conductor::{count_out_of_range, wide};
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
 
@@ -553,29 +553,24 @@ impl FrameRing {
     }
 }
 
-/// `value` as the refusals count it.
-fn wide(value: usize) -> u64 {
-    u64::try_from(value).unwrap_or(u64::MAX)
-}
-
 /// The refusal of a ring of `slots` slots, fewer than `MIN_RING_SLOTS`, the lower bound of
 /// `frame.pipeline.slots`: the refusal of the conductor's check, the key named from its
 /// declaration.
 fn too_few_slots(slots: usize) -> FrameError {
-    let bounds = FramePipelineSettings::SLOTS_RANGE;
-    let bounds = u64::from(*bounds.start())..=u64::from(*bounds.end());
-    out_of_range(FramePipelineSettings::SLOTS, wide(slots), &bounds)
+    count_out_of_range(
+        FramePipelineSettings::SLOTS,
+        slots,
+        &FramePipelineSettings::SLOTS_RANGE,
+    )
 }
 
 /// The refusal of slots of `capacity` steps, fewer than `frame.pipeline.max_pending_ticks`
 /// admits: the refusal of the conductor's check, the key named from its declaration.
 fn too_few_steps(capacity: usize) -> FrameError {
-    let steps = FramePipelineSettings::MAX_PENDING_TICKS_RANGE;
-    let steps = u64::from(*steps.start())..=u64::from(*steps.end());
-    out_of_range(
+    count_out_of_range(
         FramePipelineSettings::MAX_PENDING_TICKS,
-        wide(capacity),
-        &steps,
+        capacity,
+        &FramePipelineSettings::MAX_PENDING_TICKS_RANGE,
     )
 }
 
