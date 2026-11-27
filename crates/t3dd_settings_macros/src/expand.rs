@@ -286,6 +286,7 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             "a set of settings says its domain: `#[settings(domain = \"module\")]`",
         ));
     };
+    let domain_text = domain.value();
     let mut refusals = Refusals::default();
     let mut fields = Vec::new();
     for (position, field) in named.named.iter().enumerate() {
@@ -319,7 +320,7 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
         };
         let (holder, item) = holder_of(&field.ty);
         let name = setting_name(
-            (&domain.value(), &owner),
+            (&domain_text, &owner),
             &field_name,
             holder,
             attrs.name.as_ref(),
@@ -781,10 +782,7 @@ fn keyed_name_refusal(
             ));
         }
     }
-    let Some(rest) = text
-        .strip_prefix(domain)
-        .and_then(|rest| rest.strip_prefix('.'))
-    else {
+    let Some(rest) = after_domain(text, domain) else {
         return Some(format!(
             "{what} does not start with the domain `{domain}` of the set, then a dot: write the \
              full name, e.g. `{example}`"
@@ -801,14 +799,16 @@ fn keyed_name_refusal(
     None
 }
 
+/// What `text` writes after the domain `domain` and its dot, when it starts with them.
+fn after_domain<'a>(text: &'a str, domain: &str) -> Option<&'a str> {
+    text.strip_prefix(domain)?.strip_prefix('.')
+}
+
 /// The segments a `name = "…"` writes between the domain and the field, its `*` aside
 /// (`family` in `frame.family.*.budget_permille`): those the checks of the domain and of the
 /// field do not read.
 fn middle_segments<'a>(name: &'a str, domain: &str) -> Vec<&'a str> {
-    let rest = name
-        .strip_prefix(domain)
-        .and_then(|rest| rest.strip_prefix('.'))
-        .unwrap_or_default();
+    let rest = after_domain(name, domain).unwrap_or_default();
     let mut segments: Vec<&str> = rest
         .split('.')
         .filter(|segment| *segment != KEY_SEGMENT)
@@ -1736,13 +1736,13 @@ fn compile_checks(
     fields: &[SettingField],
 ) -> TokenStream {
     let (s, r) = (settings_crate(), reflect_crate());
+    let domain_text = domain.value();
     let mut checks = name_checks(
         domain,
         NameForm::Plain,
         &format!(
-            "the domain `{}` of `{ident}` is outside the grammar of names: segments \
-             `[a-z][a-z0-9_]*` joined by dots",
-            domain.value()
+            "the domain `{domain_text}` of `{ident}` is outside the grammar of names: segments \
+             `[a-z][a-z0-9_]*` joined by dots"
         ),
     );
     if let Some(GroupAttr::Named(group)) = group {
@@ -1808,7 +1808,7 @@ fn compile_checks(
                 field.field_name
             ),
         ));
-        checks.extend(text_checks(field, &domain.value()));
+        checks.extend(text_checks(field, &domain_text));
     }
     checks
 }
