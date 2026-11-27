@@ -175,6 +175,7 @@ pub mod codes {
         &DERIVED_WRITE_REFUSED,
         &UI_TYPE_PREDICTED,
         &RULES_OUT_OF_RANGE,
+        &PASSES_REFUSED,
         &ARCHETYPE_TAIL_FRAGMENTED,
     ];
 
@@ -254,6 +255,13 @@ pub mod codes {
         /// `ecs.log.retained_ticks`: refused with the setting, the value received and the
         /// range, never brought back within it; the world is left as it was.
         pub RULES_OUT_OF_RANGE = "ecs.rules_out_of_range"
+    );
+    t3dd_base::error_code!(
+        /// A system compiled in passes (`#[system(passes = "…")]`) that cannot be: exclusive,
+        /// a member of a family, a key of setting that breaks the grammar, refused when it is
+        /// built; or a setting the index does not hold, or that is not an integer with bounds,
+        /// refused when its graph is compiled (docs/design/ecs.md amendment 27 point 22 (b)).
+        pub PASSES_REFUSED = "ecs.passes_refused"
     );
     t3dd_base::error_code!(
         /// A warning, never a refusal: the rows left empty in the last chunks of the
@@ -533,6 +541,15 @@ pub enum EcsError {
     /// `ecs.binding_open`: the mode of authority set at once while a graph is bound to the
     /// world; given to `World::apply_rules`, it waits instead.
     AuthorityWhileBound,
+    /// `ecs.passes_refused`: the system declared in passes that cannot be, and why.
+    PassesRefused {
+        /// The stable name of the system.
+        system: &'static str,
+        /// The key of the setting of its passes.
+        setting: &'static str,
+        /// What the declaration breaks, and what to write instead.
+        reason: &'static str,
+    },
 }
 
 impl From<ReflectError> for EcsError {
@@ -613,6 +630,7 @@ impl HasErrorCode for EcsError {
                 codes::RULES_OUT_OF_RANGE
             }
             Self::AuthorityWhileBound => codes::BINDING_OPEN,
+            Self::PassesRefused { .. } => codes::PASSES_REFUSED,
         }
     }
 }
@@ -788,6 +806,14 @@ impl fmt::Display for EcsError {
             Self::AuthorityWhileBound => f.write_str(
                 "the mode of authority does not change while a graph is bound to the world: release the graph, set the mode, then prepare the world for a graph built again",
             ),
+            Self::PassesRefused {
+                system,
+                setting,
+                reason,
+            } => write!(
+                f,
+                "the system `{system}` cannot be compiled in the passes of `{setting}`: {reason}"
+            ),
         }
     }
 }
@@ -886,6 +912,11 @@ mod tests {
                 value: BoundValue(0.0),
                 min: BoundValue(1.0),
                 max: BoundValue(64.0),
+            },
+            EcsError::PassesRefused {
+                system: "a.b",
+                setting: "a.passes",
+                reason: "a reason",
             },
         ];
         // The codes of the errors, then those the world only says.

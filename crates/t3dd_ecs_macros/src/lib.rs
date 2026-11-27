@@ -51,7 +51,8 @@
 //!
 //! `#[system(module = "physics", name = "physics.integrate", after = "physics.collide",
 //! before = "…", phase = "simulate", exclusive, always, predicted, cosmetic, derived,
-//! family = "physics_solve", touches(A, B), destroys_with(C))]` on a function: `module` is
+//! family = "physics_solve", touches(A, B), destroys_with(C), passes = "physics.passes")]` on a
+//! function: `module` is
 //! required; the stable name is `module.function` when `name` is not given, and must start
 //! with the module and a dot. The function stays as it is; beside it, a `static` of the
 //! function's name in capitals holds its `SystemDecl`. An exclusive system takes `&mut World`
@@ -63,7 +64,10 @@
 //! `touches(…)` or `destroys_with(…)` of a system `cosmetic` is `cosmetic`, of a system
 //! `derived` of the role `derived`: asserted on the type where it is written, by the rule the
 //! building of the system reads too (`SystemClasses::reach_refusal`).
-//! The name of a family is a name key (`base.name_key_invalid`). The body of a system
+//! The name of a family is a name key (`base.name_key_invalid`). `passes` names the key of the
+//! setting that gives the count of nodes the system is compiled in: never on an exclusive
+//! system nor a member of a family (`ecs.passes_refused`), the setting judged when the graph
+//! is compiled. The body of a system
 //! `predicted` calls no function of the closed list of the maths of the platform (`sin`,
 //! `cos`, `exp`, `ln`, `powf`, `mul_add`…): the message names the one of `t3dd_math` to call.
 //! What the functions it calls do is not read.

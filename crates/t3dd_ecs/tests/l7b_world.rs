@@ -844,3 +844,115 @@ fn a_toggle_declared_off_is_off_at_birth() -> Outcome {
     assert!(!world.is_enabled(again, flag)?);
     Ok(())
 }
+
+/// A system compiled in the passes of a setting of the world (a count with bounds).
+#[t3dd_ecs::system(module = "hold", passes = "ecs.chunk.spare_per_column")]
+fn spread(_query: t3dd_ecs::Query<'_, &Plain>) {}
+
+/// A system without passes.
+#[t3dd_ecs::system(module = "hold")]
+fn gather(_query: t3dd_ecs::Query<'_, &Plain>) {}
+
+/// The build of a declaration written by hand that is refused before it is built.
+fn never_built(_setup: &t3dd_ecs::SystemSetup<'_>) -> Result<t3dd_ecs::BuiltSystem, EcsError> {
+    Err(EcsError::Busy)
+}
+
+/// A declaration written by hand, in the passes of `passes`, exclusive or in a family.
+const fn by_hand(
+    passes: &'static str,
+    exclusive: bool,
+    family: Option<&'static str>,
+) -> t3dd_ecs::SystemDecl {
+    t3dd_ecs::SystemDecl {
+        name: "hold.by_hand",
+        module: "hold",
+        build: never_built,
+        exclusive,
+        always: false,
+        order: &[],
+        phase: None,
+        classes: t3dd_ecs::SystemClasses {
+            predicted: false,
+            cosmetic: false,
+            derived: false,
+        },
+        family,
+        touches: None,
+        destroys_with: None,
+        passes: Some(passes),
+    }
+}
+
+static EXCLUSIVE_IN_PASSES: t3dd_ecs::SystemDecl = by_hand("hold.passes", true, None);
+static MEMBER_IN_PASSES: t3dd_ecs::SystemDecl = by_hand("hold.passes", false, Some("hold_team"));
+static KEY_REFUSED: t3dd_ecs::SystemDecl = by_hand("Hold Passes", false, None);
+static UNKNOWN_SETTING: t3dd_ecs::SystemDecl = by_hand("hold.no_such_setting", false, None);
+static FLOAT_SETTING: t3dd_ecs::SystemDecl =
+    by_hand("ecs.archetype.warn_tail_fraction", false, None);
+
+#[test]
+fn a_system_in_passes_is_refused_where_it_cannot_be() -> Outcome {
+    let (world, _, _) = world()?;
+    let types = world.types().clone();
+    let setup = t3dd_ecs::SystemSetup::new(world.id(), &types, NodeRank(0));
+    // Declared by the attribute: built, its setting said.
+    assert_eq!(SPREAD.passes, Some("ecs.chunk.spare_per_column"));
+    assert_eq!(GATHER.passes, None);
+    SPREAD.build_for(&setup)?;
+    // Written by hand: what the attribute refuses when it compiles is refused when it is
+    // built, with its reason.
+    for (decl, said) in [
+        (&EXCLUSIVE_IN_PASSES, "an exclusive system is a barrier"),
+        (
+            &MEMBER_IN_PASSES,
+            "a member of a family is cut by the passes of its family",
+        ),
+        (&KEY_REFUSED, "the key of a setting is segments"),
+    ] {
+        let refused = decl.build_for(&setup).err().ok_or("refused")?;
+        assert_eq!(
+            t3dd_base::HasErrorCode::code(&refused),
+            t3dd_ecs::codes::PASSES_REFUSED
+        );
+        assert!(refused.to_string().contains(said), "{said}: {refused}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_setting_of_passes_is_judged_in_the_index() -> Outcome {
+    let mut builder = t3dd_settings::SettingsBuilder::new(
+        &[],
+        t3dd_base::HostKind::Tool,
+        t3dd_base::HostProfile::Development,
+    );
+    for set in t3dd_ecs::settings::EcsSettings::SETS {
+        builder.add_set(t3dd_base::ModuleName("ecs"), set)?;
+    }
+    let index = builder.decl_index();
+    // An integer with bounds: its key, for the compiler of the graph to read the count.
+    let key = SPREAD.passes_setting(index)?.ok_or("a key")?;
+    assert!(matches!(
+        index.lookup("ecs.chunk.spare_per_column"),
+        t3dd_settings::Lookup::Found { key: found, .. } if found == key
+    ));
+    // No passes: nothing to judge.
+    assert_eq!(GATHER.passes_setting(index)?, None);
+    // A setting the index does not hold, and one that is no integer: refused, said why.
+    for (decl, said) in [
+        (&UNKNOWN_SETTING, "no setting of the build has this key"),
+        (
+            &FLOAT_SETTING,
+            "the count of passes is an integer with bounds",
+        ),
+    ] {
+        let refused = decl.passes_setting(index).err().ok_or("refused")?;
+        assert_eq!(
+            t3dd_base::HasErrorCode::code(&refused),
+            t3dd_ecs::codes::PASSES_REFUSED
+        );
+        assert!(refused.to_string().contains(said), "{said}: {refused}");
+    }
+    Ok(())
+}

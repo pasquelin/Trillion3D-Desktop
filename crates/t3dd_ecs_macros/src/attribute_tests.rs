@@ -411,6 +411,22 @@ fn the_classes_of_a_system_refuse_what_cannot_hold() {
             quote!(module = "anim", derived, derived),
             "this key is given twice",
         ),
+        (
+            quote!(module = "anim", family = "npc", passes = "anim.passes"),
+            "a member of a family is cut by the passes of its family",
+        ),
+        (
+            quote!(module = "anim", passes = "passes"),
+            "`passes` names the key of a setting (`ecs.passes_refused`)",
+        ),
+        (
+            quote!(module = "anim", passes = "Anim.Passes"),
+            "`passes` names the key of a setting (`ecs.passes_refused`)",
+        ),
+        (
+            quote!(module = "anim", passes(anim)),
+            "`passes` takes a text: write `passes = \"…\"`",
+        ),
     ] {
         let message = system_refused(
             attrs,
@@ -420,6 +436,40 @@ fn the_classes_of_a_system_refuse_what_cannot_hold() {
         );
         assert!(message.contains(said), "{said}: {message}");
     }
+}
+
+#[test]
+fn a_system_in_passes_writes_its_setting() {
+    let text = system_text(
+        quote!(module = "anim", passes = "anim.depth_passes"),
+        quote!(
+            fn pose() {}
+        ),
+    );
+    assert!(
+        text.contains("passes : :: core :: option :: Option :: Some (\"anim.depth_passes\")"),
+        "{text}"
+    );
+    let text = system_text(
+        quote!(module = "anim"),
+        quote!(
+            fn pose() {}
+        ),
+    );
+    assert!(
+        text.contains("passes : :: core :: option :: Option :: None"),
+        "{text}"
+    );
+    let message = system_refused(
+        quote!(module = "anim", exclusive, passes = "anim.passes"),
+        quote!(
+            fn settle(world: &mut World) {}
+        ),
+    );
+    assert!(
+        message.contains("an exclusive system is a barrier, one node: never in passes"),
+        "{message}"
+    );
 }
 
 #[test]

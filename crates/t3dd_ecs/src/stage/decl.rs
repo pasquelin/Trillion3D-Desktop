@@ -1,7 +1,9 @@
 //! The declaration of a system (docs/design/ecs.md §3.9): static, written by `#[system]`, and
 //! what building it gives — its accesses, its activation, and its node for the scheduler.
 
-use t3dd_base::ModuleName;
+use t3dd_base::{ModuleName, is_dotted_name};
+use t3dd_reflect::ValueKind;
+use t3dd_settings::{DeclIndex, Lookup, SettingKey};
 use t3dd_tasks::{NodeKind, NodeOrigin, NodeRank, NodeSpec};
 
 use crate::deferred::AuthorityCheck;
@@ -147,12 +149,93 @@ pub struct SystemDecl {
     /// checked by the check of the records (`ecs-L10`, amendment 24 points 36 and 39 (a)); until
     /// then the declaration is trusted.
     pub destroys_with: Option<&'static [&'static ComponentDecl]>,
+    /// The key of the setting that gives the count of passes the system is compiled in
+    /// (`#[system(passes = "ecs.spatial.depth_passes")]`, docs/design/ecs.md amendment 27
+    /// points 2 and 22 (b)): one node per pass, built with `SystemSetup::pass` from 0, in the
+    /// order of the passes, without a part of the step, a budget nor a quota; the count read
+    /// when the graph is compiled, a change of it compiling the graph again. `None`: one node.
+    /// Never on an exclusive system nor a member of a family (`ecs.passes_refused`).
+    pub passes: Option<&'static str>,
 }
 
+/// What `ecs.passes_refused` says of an exclusive system.
+const PASSES_ON_EXCLUSIVE: &str = "an exclusive system is a barrier, one node: never in passes; make it a parallel system, or take `passes` off";
+
+/// What `ecs.passes_refused` says of a member of a family.
+const PASSES_IN_FAMILY: &str = "a member of a family is cut by the passes of its family, with their budget: never in passes of its own; take it out of the family, or take `passes` off";
+
+/// What `ecs.passes_refused` says of a key that breaks the grammar.
+const PASSES_KEY_INVALID: &str = "the key of a setting is segments `[a-z][a-z0-9_]*` joined by dots, two at least (`ecs.spatial.depth_passes`)";
+
+/// What `ecs.passes_refused` says of a setting the index does not hold.
+const PASSES_UNKNOWN: &str =
+    "no setting of the build has this key: declare it, or name one that is";
+
+/// What `ecs.passes_refused` says of a setting that is not an integer with bounds.
+const PASSES_NOT_BOUNDED: &str = "the count of passes is an integer with bounds (`range(a..=b)`): a count without bounds would make a graph of any size";
+
 impl SystemDecl {
-    /// Builds the system (`build`).
+    /// Builds the system (`build`). `ecs.passes_refused` for a system in passes that is
+    /// exclusive, a member of a family, or whose key breaks the grammar: what a declaration
+    /// written by hand may say, which the derivation refuses when it compiles.
     pub fn build_for(&self, setup: &SystemSetup<'_>) -> Result<BuiltSystem, EcsError> {
+        if let Some(setting) = self.passes {
+            let refused = |reason| {
+                Err(EcsError::PassesRefused {
+                    system: self.name,
+                    setting,
+                    reason,
+                })
+            };
+            if self.exclusive {
+                return refused(PASSES_ON_EXCLUSIVE);
+            }
+            if self.family.is_some() {
+                return refused(PASSES_IN_FAMILY);
+            }
+            if !is_dotted_name(setting) {
+                return refused(PASSES_KEY_INVALID);
+            }
+        }
         (self.build)(setup)
+    }
+
+    /// The setting of the passes of the system, judged in the index of the settings of the
+    /// build: what the compiler of the graph of the step calls before it reads the count
+    /// there (docs/design/ecs.md amendment 27 point 22 (b); `frame.md` point 71). `Ok(None)`
+    /// for a system without passes; the key of the setting otherwise, found by its name or a
+    /// former one. `ecs.passes_refused` when the index holds no such setting, or one that is
+    /// not an integer with bounds. Out of a frame: it makes the starting value of the set to
+    /// read the reflection of its field.
+    pub fn passes_setting(&self, index: &DeclIndex) -> Result<Option<SettingKey>, EcsError> {
+        let Some(setting) = self.passes else {
+            return Ok(None);
+        };
+        let refused = |reason| EcsError::PassesRefused {
+            system: self.name,
+            setting,
+            reason,
+        };
+        let Lookup::Found { key, .. } = index.lookup(setting) else {
+            return Err(refused(PASSES_UNKNOWN));
+        };
+        let (set, field) = index.location(key).ok_or(refused(PASSES_UNKNOWN))?;
+        let rank = set
+            .settings
+            .get(field.index())
+            .and_then(|decl| decl.path.first())
+            .and_then(|&rank| usize::try_from(rank).ok())
+            .ok_or(refused(PASSES_UNKNOWN))?;
+        let host = index.host().ok_or(refused(PASSES_UNKNOWN))?;
+        let made = (set.new_default)(&host);
+        let bounded = made.type_desc().fields.get(rank).is_some_and(|field| {
+            matches!(field.value_kind, ValueKind::Int { .. }) && field.range.is_some()
+        });
+        if bounded {
+            Ok(Some(key))
+        } else {
+            Err(refused(PASSES_NOT_BOUNDED))
+        }
     }
 }
 
