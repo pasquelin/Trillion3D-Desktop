@@ -230,14 +230,16 @@ mod tests {
         let confirms = "applied once a person confirms it";
         // One class to confirm: that one, and no other.
         let one = McpSettings::default()
-            .with_grants(&[], false, &[Effect::Destroy])
+            .with_grants(&[Effect::Observe], false, &[Effect::Destroy])
             .grants();
         assert!(one.confirms(Effect::Destroy));
         assert!(!one.confirms(Effect::Control));
         assert!(tool(Effect::Destroy, one).contains(confirms));
         assert!(!tool(Effect::Control, one).contains(confirms));
         // No class to confirm: nothing waits for a person.
-        let none = McpSettings::default().with_grants(&[], false, &[]).grants();
+        let none = McpSettings::default()
+            .with_grants(&[Effect::Observe], false, &[])
+            .grants();
         for effect in Effect::ALL {
             assert!(!none.confirms(effect), "{effect:?}");
             assert!(!tool(effect, none).contains(confirms), "{effect:?}");
