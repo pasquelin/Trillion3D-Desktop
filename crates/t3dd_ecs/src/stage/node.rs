@@ -25,28 +25,31 @@ use t3dd_tasks::{
 
 use crate::change::WorldVersion;
 use crate::change::step::{NodeRewind, one_version};
+use crate::deferred::AuthorityCheck;
 use crate::deferred::{SystemId, WriterId};
 use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
 use crate::event::EventKey;
 use crate::query::AccessMode;
 use crate::registry::ComponentKey;
+use crate::registry::decl::ComponentDecl;
 use crate::registry::error::{EcsError, codes};
+use crate::registry::frozen::FrozenTypes;
 use crate::stage::access::{AccessKey, AccessList};
-use crate::stage::decl::{Activation, BuiltSystem, SystemSetup};
+use crate::stage::decl::{
+    Activation, BuiltSystem, ReachRule, SharedUse, SystemClasses, SystemDecl, SystemSetup,
+};
 use crate::stage::graph::GraphSlot;
 use crate::stage::need::{KeptReader, NO_DEADLINE, NeedBuild, NeedPlan, RunCtx, deadline_of};
 
 /// The body of a system, written by `#[system]`: the states of its parameters, built, planned,
 /// and taken by a task to call the function.
 pub trait SystemBody: Send + Sync + 'static {
-    /// The stable name of the system.
-    const NAME: &'static str;
-    /// The module that owns it.
-    const MODULE: &'static str;
-    /// Whether it is declared `always`.
-    const ALWAYS: bool;
     /// The states of its parameters.
     type States: Send + Sync + 'static;
+
+    /// Its declaration, the one source of its name, its module, `always`, its classes, its
+    /// family and what it touches.
+    fn decl() -> &'static SystemDecl;
 
     /// Builds the states, the accesses written in `need`.
     ///
@@ -61,6 +64,9 @@ pub trait SystemBody: Send + Sync + 'static {
     ///
     /// A parameter cannot be planned.
     fn plan(states: &mut Self::States, plan: &mut NeedPlan<'_>) -> Result<(), EcsError>;
+
+    /// Whether every parameter lets the system run at this plan (`SystemNeed::gate`).
+    fn gate(states: &Self::States, plan: &NeedPlan<'_>) -> bool;
 
     /// Takes the parameters and calls the function, for one task.
     ///
@@ -139,6 +145,31 @@ fn fault(error: EcsError) -> TaskFault {
     TaskFault { code: error.code() }
 }
 
+/// Refuses systems built for the mode of authority `graph` in a world of the mode `world`, at
+/// the preparation and at the binding alike (docs/design/ecs.md amendment 24 point 41 (a)).
+pub(crate) fn same_authority(graph: AuthorityCheck, world: AuthorityCheck) -> Result<(), EcsError> {
+    if graph == world {
+        Ok(())
+    } else {
+        Err(EcsError::AuthorityMismatch { graph, world })
+    }
+}
+
+/// Refuses the binding of another world than `world` (`ecs.bind_wrong_value`), then of another
+/// mode of authority than `authority`, the one the system was built for: the two comparisons of
+/// each node that runs a system, at its binding, never at a step (docs/design/ecs.md amendment
+/// 24 points 41 (a), 42 (b)).
+fn refuse_other_binding(
+    world: WorldId,
+    authority: AuthorityCheck,
+    binding: &StorageBinding,
+) -> Result<(), EcsError> {
+    if binding.world() != world {
+        return Err(EcsError::BindWrongValue);
+    }
+    same_authority(authority, binding.authority())
+}
+
 /// A parallel node of a system, for the scheduler.
 struct ParallelHost(Box<dyn StageTask>);
 
@@ -177,6 +208,10 @@ struct NodeState<S> {
     before: Option<Seen>,
     /// What the plan failed with: the run gives it as its fault.
     failure: Option<EcsError>,
+    /// A deadline passed while the gate was shut, taken out of the cell the end of the step
+    /// reads (so that it does not wake the graph at each step) and kept for the next plan
+    /// whose gate is open; `NO_DEADLINE` for none (amendment 24 point 37 (b)).
+    held: u64,
 }
 
 /// What a plan that runs a node sets: what a failure takes back.
@@ -192,6 +227,8 @@ struct Seen {
 /// The node of a parallel system of body `B`.
 pub(crate) struct SystemNode<B: SystemBody> {
     world: WorldId,
+    /// The mode of authority it was built for: a binding of a world of another mode is refused.
+    authority: AuthorityCheck,
     rank: NodeRank,
     activation: Activation,
     /// The types of components its queries read or write: what a borrow refused is looked
@@ -224,15 +261,15 @@ impl<B: SystemBody> SystemNode<B> {
     }
 
     /// Whether the system has something to do at `version`: its activation, then one read per
-    /// type, resource or event it reads.
-    fn due(&self, share: &StorageShare, last: Option<u64>) -> bool {
+    /// type, resource or event it reads. `held`: a deadline its shut gate kept.
+    fn due(&self, share: &StorageShare, last: Option<u64>, held: u64) -> bool {
         let Some(last) = last else {
             return true;
         };
         match self.activation {
             Activation::Always | Activation::EveryStep => return true,
             Activation::AtDeadline => {
-                if self.deadline_now() <= share.cells.run_versions.steps() {
+                if self.deadline_now().min(held) <= share.cells.run_versions.steps() {
                     return true;
                 }
             }
@@ -258,7 +295,7 @@ impl<B: SystemBody> SystemNode<B> {
         for &(key, mode) in &*self.components {
             if share.cells.stores.borrow_store(key).is_err() {
                 return EcsError::AccessConflict {
-                    system: B::NAME,
+                    system: B::decl().name,
                     other: types.name_of(key),
                 };
             }
@@ -267,7 +304,7 @@ impl<B: SystemBody> SystemNode<B> {
             }
         }
         EcsError::AccessConflict {
-            system: B::NAME,
+            system: B::decl().name,
             other: written.map_or("", |key| types.name_of(key)),
         }
     }
@@ -319,14 +356,28 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         // What is kept is that of this plan, or nothing: a plan refused or not due never takes
         // back a run before it, which succeeded.
         state.before = None;
-        if !self.due(share, state.seen.last) {
-            return WorkPlan::default();
-        }
         let mut plan = NeedPlan {
             share,
             version,
             work: None,
         };
+        // The gate first, before any version is read: a family off its cadence, or of a quota
+        // of zero, costs this one read.
+        if !B::gate(&state.states, &plan) {
+            // A deadline passed leaves the cell the end of the step reads, kept by the node:
+            // the graph is not woken at each step while the gate is shut.
+            if let Some(cell) = &self.deadline {
+                let asked = cell.load(Ordering::Acquire);
+                if asked <= share.cells.run_versions.steps() {
+                    state.held = state.held.min(asked);
+                    cell.store(NO_DEADLINE, Ordering::Release);
+                }
+            }
+            return WorkPlan::default();
+        }
+        if !self.due(share, state.seen.last, state.held) {
+            return WorkPlan::default();
+        }
         if let Err(error) = B::plan(&mut state.states, &mut plan) {
             state.failure = Some(error);
             return unbound;
@@ -356,9 +407,11 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         if let Some(cell) = &self.deadline {
             // Only a node that asks to be called back writes at its plan: the world takes its
             // deadline back at once when the step is abandoned. A run that does not ask again
-            // has no deadline.
-            self.rewind
-                .planned_with_deadline(version.0, cell.load(Ordering::Acquire));
+            // has no deadline. One its shut gate kept is given back with it at an abandon.
+            let asked = cell
+                .load(Ordering::Acquire)
+                .min(core::mem::replace(&mut state.held, NO_DEADLINE));
+            self.rewind.planned_with_deadline(version.0, asked);
             cell.store(NO_DEADLINE, Ordering::Release);
         }
         state.seen = Seen {
@@ -424,9 +477,8 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
     }
 
     fn bind_to(&mut self, binding: &mut StorageBinding) -> Result<(), EcsError> {
-        if binding.world() != self.world {
-            return Err(EcsError::BindWrongValue);
-        }
+        // The mode of the world may have changed since the graph was prepared.
+        refuse_other_binding(self.world, self.authority, binding)?;
         let share = binding.share();
         // Told when a step is abandoned; registered before any field changes.
         share.cells.run_versions.register(&self.rewind)?;
@@ -475,19 +527,33 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
 ///
 /// # Errors
 ///
-/// A parameter cannot be built, or two contradict each other (`ecs.access_contradiction`).
+/// A parameter cannot be built, two contradict each other (`ecs.access_contradiction`), or
+/// its accesses, the shape of its queries or what it touches break the rules of its classes
+/// (`ecs.cosmetic_read_by_predicted`, `ecs.cosmetic_write_refused`,
+/// `ecs.derived_write_refused`). Its name, its module and `always` are read from its
+/// declaration (`SystemBody::decl`).
 pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSystem, EcsError> {
-    let mut need = NeedBuild::new(*setup, B::NAME);
+    let decl = B::decl();
+    let mut need = NeedBuild::new(*setup, decl);
     let states = B::build(&mut need)?;
     let NeedBuild {
-        accesses,
+        mut accesses,
+        shape,
         readers,
         deadline,
         single_task,
         ..
     } = need;
-    accesses.check(B::NAME, setup.types)?;
-    let activation = if B::ALWAYS {
+    accesses.check(decl.name, setup.types)?;
+    // What it touches is set before its classes are checked: they read it.
+    accesses.set_reach(
+        keys_of(decl.touches, setup.types)?,
+        keys_of(decl.destroys_with, setup.types)?,
+    );
+    check_classes(decl.name, decl.classes, &accesses, &shape, setup.types)?;
+    let authority_only = writes_for_authority(decl.classes, &accesses, setup.types)?;
+    let shared = shared_of(&accesses, setup.types);
+    let activation = if decl.always {
         Activation::Always
     } else if accesses.reads_every_step() {
         Activation::EveryStep
@@ -526,6 +592,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
     let rewind = Arc::new(NodeRewind::new(deadline.clone(), kept));
     let node = SystemNode::<B> {
         world: setup.world,
+        authority: setup.authority,
         rank: setup.rank,
         activation,
         components,
@@ -550,14 +617,20 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
             began: false,
             before: None,
             failure: None,
+            held: NO_DEADLINE,
         }),
     };
     Ok(BuiltSystem {
-        name: B::NAME,
-        module: B::MODULE,
+        name: decl.name,
+        module: decl.module,
         rank: setup.rank,
         accesses,
         activation,
+        classes: decl.classes,
+        authority_only,
+        left_out: authority_only && setup.authority == AuthorityCheck::Remote,
+        authority: setup.authority,
+        shared,
         node: StageNode::Parallel(Box::new(node)),
         readers,
         world: setup.world,
@@ -566,12 +639,158 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
     })
 }
 
+/// Refuses the accesses of the system `system` that its classes forbid (docs/design/ecs.md
+/// §3.17.1, §3.20, amendment 24 points 27 and 35): a system `predicted` reads no type
+/// `cosmetic` (a query that writes reads too, and so does a read of the rows added) and
+/// filters on none (`shape`, the types its queries require or exclude); a system `cosmetic`
+/// writes only types `cosmetic`, and no resource `predicted`; a system `derived` only types of
+/// the role `derived`; either one, if it takes the deferred writer, says what it touches and
+/// what the entities it destroys carry (`touches(…)`, `destroys_with(…)`, set already); what
+/// it says is of its class whether it takes the writer or not (amendment 24 point 39), by the
+/// rule the derivation asserts too (`SystemClasses::reach_refusal`). Once, when it is built:
+/// nothing is checked at a step. The events a system `cosmetic` emits and the resources it
+/// writes are rules of the graph (`GraphSystems::check`).
+fn check_classes(
+    system: &'static str,
+    classes: SystemClasses,
+    accesses: &AccessList,
+    shape: &[ComponentKey],
+    types: &FrozenTypes,
+) -> Result<(), EcsError> {
+    if classes == SystemClasses::default() {
+        return Ok(());
+    }
+    if classes.predicted {
+        for &key in shape {
+            let decl = types.decl(key)?;
+            if decl.cosmetic {
+                return Err(EcsError::CosmeticReadByPredicted {
+                    system,
+                    ty: decl.desc.stable_name,
+                });
+            }
+        }
+    }
+    // What a type written, touched or destroyed with may be, one rule for each path.
+    let reach = |key: ComponentKey| -> Result<(), EcsError> {
+        let decl = types.decl(key)?;
+        let ty = decl.desc.stable_name;
+        match classes.reach_refusal(decl) {
+            Some(ReachRule::NotCosmetic) => Err(EcsError::CosmeticWrite { system, ty }),
+            Some(ReachRule::NotDerived) => Err(EcsError::DerivedWrite { system, ty }),
+            None => Ok(()),
+        }
+    };
+    let said = accesses.touches().into_iter().flatten();
+    for &key in said.chain(accesses.destroys_with().into_iter().flatten()) {
+        reach(key)?;
+    }
+    let unsaid = accesses.touches().is_none() || accesses.destroys_with().is_none();
+    if accesses.writes_structure() && unsaid && (classes.cosmetic || classes.derived) {
+        return Err(if classes.cosmetic {
+            EcsError::CosmeticWriterUnsaid { system }
+        } else {
+            EcsError::DerivedWriterUnsaid { system }
+        });
+    }
+    for access in accesses.iter() {
+        if let AccessKey::Resource(key) = access.key
+            && classes.cosmetic
+            && access.mode == AccessMode::Write
+            && let Some(decl) = types.resources().decl(key)
+            && decl.predicted
+        {
+            return Err(EcsError::CosmeticWritesPredictedResource {
+                system,
+                ty: decl.desc.stable_name,
+            });
+        }
+        let (AccessKey::Component(key) | AccessKey::Added(key)) = access.key else {
+            continue;
+        };
+        let decl = types.decl(key)?;
+        let ty = decl.desc.stable_name;
+        if classes.predicted && decl.cosmetic {
+            return Err(EcsError::CosmeticReadByPredicted { system, ty });
+        }
+        if access.mode == AccessMode::Write && access.key == AccessKey::Component(key) {
+            reach(key)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether a system of the classes `classes` is one of the authority (docs/design/ecs.md
+/// amendment 24 point 26): not `predicted`, it writes a type `replicated` by a query, or it may
+/// change the structure without saying what it touches, or saying a type `replicated` (who does
+/// not say what it touches counts as touching every type). Its touches are set already.
+fn writes_for_authority(
+    classes: SystemClasses,
+    accesses: &AccessList,
+    types: &FrozenTypes,
+) -> Result<bool, EcsError> {
+    if classes.predicted {
+        return Ok(false);
+    }
+    for access in accesses.iter() {
+        if let AccessKey::Component(key) = access.key
+            && access.mode == AccessMode::Write
+            && types.decl(key)?.replicated
+        {
+            return Ok(true);
+        }
+    }
+    if !accesses.writes_structure() {
+        return Ok(false);
+    }
+    let Some(touched) = accesses.touches() else {
+        return Ok(true);
+    };
+    for &key in touched {
+        if types.decl(key)?.replicated {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The keys of the types of `decls` in the build of `types`; `None` stays `None`.
+fn keys_of(
+    decls: Option<&'static [&'static ComponentDecl]>,
+    types: &FrozenTypes,
+) -> Result<Option<Vec<ComponentKey>>, EcsError> {
+    decls
+        .map(|decls| {
+            decls
+                .iter()
+                .map(|decl| types.key_of_decl(decl).ok_or(EcsError::UnknownType))
+                .collect()
+        })
+        .transpose()
+}
+
+/// The types of events of `accesses`, read or emitted, and its resources, read or written, by
+/// their stable names.
+fn shared_of(accesses: &AccessList, types: &FrozenTypes) -> Vec<SharedUse> {
+    accesses
+        .iter()
+        .filter(|access| matches!(access.key, AccessKey::Event(_) | AccessKey::Resource(_)))
+        .map(|access| SharedUse {
+            key: access.key,
+            mode: access.mode,
+            name: crate::stage::access::name_of(access.key, types),
+        })
+        .collect()
+}
+
 /// What an exclusive system runs: the world in `&mut`.
 pub type ExclusiveRun = fn(&mut World) -> Result<(), EcsError>;
 
 /// The node of an exclusive system: a barrier that receives the world.
 pub(crate) struct ExclusiveSystem {
     world: WorldId,
+    /// The mode of authority it was built for: a binding of a world of another mode is refused.
+    authority: AuthorityCheck,
     run: ExclusiveRun,
 }
 
@@ -605,28 +824,55 @@ impl ExclusiveTask for ExclusiveSystem {
             .map_err(fault)?;
         Ok(ExclusiveOutcome::Continue)
     }
+
+    fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
+        let binding = binding.downcast_mut::<StorageBinding>().ok_or(BindError {
+            code: codes::BIND_WRONG_VALUE,
+        })?;
+        // Another world, then another mode, as the other nodes refuse them: an exclusive system
+        // of the authority built for a world that was its own would run on a client.
+        refuse_other_binding(self.world, self.authority, binding)
+            .map_err(|error| BindError { code: error.code() })
+    }
 }
 
-/// Builds an exclusive system: what `#[system(exclusive)]` writes as its `build`. It declares
-/// no access: it is a barrier, alone in the graph while it runs.
+/// Builds the exclusive system of `decl`: what `#[system(exclusive)]` writes as its `build`.
+/// It declares no access: it is a barrier, alone in the graph while it runs; what it touches
+/// is said by its declaration. Not `predicted`, it is of the authority (none of its writes is
+/// declared, so none can be checked): a world whose authority is elsewhere leaves it out.
 ///
 /// # Errors
 ///
-/// None in this build; the signature is the one of every `build`.
+/// It is declared in a family (`ecs.family_on_exclusive`: a barrier is never cut by a
+/// quota), or a type it touches is not of this build.
 pub fn build_exclusive(
     setup: &SystemSetup<'_>,
-    name: &'static str,
-    module: &'static str,
+    decl: &'static SystemDecl,
     run: ExclusiveRun,
 ) -> Result<BuiltSystem, EcsError> {
+    if decl.family.is_some() {
+        return Err(EcsError::FamilyOnExclusive { system: decl.name });
+    }
+    let mut accesses = AccessList::new();
+    accesses.set_reach(
+        keys_of(decl.touches, setup.types)?,
+        keys_of(decl.destroys_with, setup.types)?,
+    );
+    let authority_only = !decl.classes.predicted;
     Ok(BuiltSystem {
-        name,
-        module,
+        name: decl.name,
+        module: decl.module,
         rank: setup.rank,
-        accesses: AccessList::new(),
+        accesses,
         activation: Activation::Always,
+        classes: decl.classes,
+        authority_only,
+        left_out: authority_only && setup.authority == AuthorityCheck::Remote,
+        authority: setup.authority,
+        shared: Vec::new(),
         node: StageNode::Exclusive(ExclusiveSystem {
             world: setup.world,
+            authority: setup.authority,
             run,
         }),
         readers: EventReaders::default(),

@@ -40,7 +40,12 @@ fn declared<D: RowAccess, F: RowFilter>(
 
 /// Whether `outcome` is the refusal of a query.
 fn refused<T>(outcome: Result<T, EcsError>) -> bool {
-    matches!(outcome, Err(EcsError::QueryRefused { .. }))
+    matches!(
+        outcome,
+        Err(EcsError::QueryRefused { .. }
+            | EcsError::QueryTooManyData { .. }
+            | EcsError::QueryTooManyFiltered { .. })
+    )
 }
 
 #[test]
