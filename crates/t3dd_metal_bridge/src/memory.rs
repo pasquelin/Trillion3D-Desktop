@@ -299,21 +299,27 @@ pub struct ViewDesc {
 #[derive(Debug)]
 pub(crate) struct SharedBuffer(pub(crate) Retained<ProtocolObject<dyn MTLBuffer>>);
 
-// SAFETY: P171 — the buffer moves to another thread only as an object that is used there
-// without being changed (the rule above); `objc2-metal` leaves the mark to the caller.
+// SAFETY: P171 — not verified (Apple's rule on a resource used from several threads is not read):
+// the mark covers every buffer the boundary holds: those of the table of the native objects, the
+// buffer of the readback slots, the buffer of the cases of the table of resources. Each moves to
+// another thread only as an object used there without being changed (the rule above);
+// `objc2-metal` leaves the mark to the caller.
 unsafe impl Send for SharedBuffer {}
-// SAFETY: P171 — several threads hold it at once only to pass it to native calls and to read its
-// length and its addresses, none of which changes the object.
+// SAFETY: P171 — the same buffers: several threads hold one at once only to pass it to native
+// calls and to read its length and its addresses, none of which changes the object.
 unsafe impl Sync for SharedBuffer {}
 
 /// A texture of Metal held by the table, or by the device. P171, as [`SharedBuffer`].
 #[derive(Debug)]
 pub(crate) struct SharedTexture(pub(crate) Retained<ProtocolObject<dyn MTLTexture>>);
 
-// SAFETY: P171 — the texture moves to another thread only as an object used there without being
+// SAFETY: P171 — not verified, as for `SharedBuffer`: the mark covers every texture the boundary
+// holds: those of the table of the native objects, the views of textures, the neutral texture of
+// the table of resources. Each moves to another thread only as an object used there without being
 // changed (its identifier, its size read; passed as an argument).
 unsafe impl Send for SharedTexture {}
-// SAFETY: P171 — several threads hold it at once only for messages that change nothing.
+// SAFETY: P171 — the same textures: several threads hold one at once only for messages that
+// change nothing.
 unsafe impl Sync for SharedTexture {}
 
 /// A heap of Metal, held by one thread at a time (P172).

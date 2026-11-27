@@ -136,10 +136,12 @@ struct BatchNative {
 }
 
 // SAFETY: P173 — "only one thread of the processor may access a command buffer at a time" (Metal
-// programming guide, read): the command buffer, its pass descriptor and its open encoder are owned
+// programming guide, read). The mark covers every part of one batch: its command buffer, the
+// command buffer of the waits of Metal 3, the pass descriptor and its color attachment, the open
+// copy encoder, and the queue (which `objc2-metal` marks `Send` and `Sync` itself). They are owned
 // by one batch, which one worker encodes, then moves whole to the submission, or by one pool, which
 // one worker owns. P174 — not verified (Apple's rule on an allocator used from several threads is
-// not read, `metal-pont-L1`): the allocator moves with them, and only their owner calls it, at the
+// not read): the allocator of Metal 4 moves with them, and only their owner calls it, at the
 // opening of a batch. They move between threads; nothing shares them by reference, so no `Sync`.
 unsafe impl Send for BatchNative {}
 
