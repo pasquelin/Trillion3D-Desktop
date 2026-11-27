@@ -2112,10 +2112,28 @@ impl<'w> ServicePass<'w> {
         self.left[list].counted = self.left[list].counted.saturating_sub(1);
     }
 
+    /// Each start still held at the end of the pass waits for a place, whether a call left it
+    /// or it was held after the last call (prepared by the retry that ends the pass, or held
+    /// again when its `pending` found no place): the list is left whole, for want of a place
+    /// unless a call left it by the budget, after which no start is held. An empty list
+    /// costs one look.
+    fn leave_held_whole(&mut self) {
+        let held = self.registry.held_starts.len();
+        if held == 0 {
+            return;
+        }
+        let left = &mut self.left[LEFT_HELD];
+        if left.left.is_none() {
+            left.by_room = true;
+        }
+        left.left = Some(held);
+    }
+
     /// Counts what the pass leaves at the head of each list at its end, each element once
     /// however many passes it waits: in `deferred_by_room` when no place was left for its
     /// answer, in `deferred_by_budget` otherwise; and keeps how many are counted there.
     pub(crate) fn count_left(&mut self) {
+        self.leave_held_whole();
         let (mut newly_budget, mut newly_room) = (0_u64, 0_u64);
         let (mut budget_now, mut room_now) = (0_usize, 0_usize);
         for list in 0..LEFT_LISTS {
@@ -2321,7 +2339,8 @@ impl<'w> ServicePass<'w> {
     /// queue, while it has room: a read of the room before each, nothing made again. The
     /// outbound queue full, or past the deadline, those still held wait for the next pass and
     /// are counted, each once; a start whose `pending` finds no room after all is held again
-    /// behind the others, still counted. A call that tried each start leaves none at the head.
+    /// behind the others, still counted. A call that tried each start leaves none at the head
+    /// itself: what is still held at the end of the pass is counted then (`count_left`).
     pub(crate) fn restart_held(&mut self) {
         let registry = self.registry;
         for _ in 0..registry.held_starts.len() {
