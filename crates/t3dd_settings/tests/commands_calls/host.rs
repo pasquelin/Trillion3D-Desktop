@@ -219,7 +219,7 @@ fn rise_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 /// The module of the step and its base.
 pub const RISE_MODULE: ModuleName = ModuleName("rise");
 
-/// Two bounds per world that hold together.
+/// Two bounds per world that hold together, under a cap common to every world.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "ridge.settings", version = 1, default)]
 #[settings(domain = "ridge", group = none, check = ridge_valid)]
@@ -234,17 +234,27 @@ pub struct RidgeSettings {
     #[setting(default = 8, machine = none, origin = "reasoning: a test", scope = track,
               sources = "project, scene, session", writer = player)]
     pub high: u32,
+    /// The cap, one value for every world.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 16, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub cap: u32,
 }
 
-/// The low bound under the high one, in each world.
+/// The low bound under the high one, and the high one at most the cap, in each world.
 fn ridge_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     match (
         set.read(RidgeSettings::LOW.field).as_unsigned(),
         set.read(RidgeSettings::HIGH.field).as_unsigned(),
+        set.read(RidgeSettings::CAP.field).as_unsigned(),
     ) {
-        (Some(low), Some(high)) if low >= high => Err(CombinationError {
+        (Some(low), Some(high), _) if low >= high => Err(CombinationError {
             settings: &["ridge.low", "ridge.high"],
             reason: "the low bound must stay under the high bound",
+        }),
+        (_, Some(high), Some(cap)) if high > cap => Err(CombinationError {
+            settings: &["ridge.high", "ridge.cap"],
+            reason: "the high bound must stay at most the cap",
         }),
         _ => Ok(()),
     }

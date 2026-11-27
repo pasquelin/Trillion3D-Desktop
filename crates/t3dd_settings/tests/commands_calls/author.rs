@@ -935,6 +935,40 @@ fn a_project_value_wrong_in_a_world_is_refused_before_the_file() -> Outcome {
 }
 
 #[test]
+fn a_project_value_common_to_every_world_is_judged_in_each_world() -> Outcome {
+    // The main world holds a high bound of 12 of its own. A cap of 10 for the project, a field
+    // common to every world, is right in common (over the high bound of 8) but not in that
+    // world: judged there with its own high bound, it is refused before the file is written,
+    // the cap named. A cap of 12 is right in both, and written (`docs/design/reglages.md`,
+    // amendment 19, points 57 (a) and 58 (b)).
+    let mut host = Host::new(Start::default());
+    host.main_world_born();
+    let set = host.run("setting.set", r#"{"name":"ridge.high@0","value":"12"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let refused = host.run(
+        "setting.project.set",
+        r#"{"name":"ridge.cap","value":"10"}"#,
+    );
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_COMBINATION),
+        "{refused:?}"
+    );
+    assert!(format!("{refused:?}").contains("ridge.cap"), "{refused:?}");
+    assert_eq!(host.file(&project_path(PROJECT_FILE)), None);
+    let written = host.run(
+        "setting.project.set",
+        r#"{"name":"ridge.cap","value":"12"}"#,
+    );
+    assert_eq!(written.status, Status::Done, "{written:?}");
+    let text = host
+        .file(&project_path(PROJECT_FILE))
+        .ok_or("the file of the project")?;
+    assert!(text.contains("\"ridge.cap\" = 12"), "{text}");
+    Ok(())
+}
+
+#[test]
 fn a_save_to_a_platform_of_a_wrong_name_says_the_name() -> Outcome {
     // A platform name that is no name, and a value of the session that a platform file takes:
     // the name is refused before any value is judged (`docs/design/reglages.md`, amendment
