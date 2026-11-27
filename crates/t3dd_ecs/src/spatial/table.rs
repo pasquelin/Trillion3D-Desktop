@@ -328,6 +328,7 @@ impl HierarchyTable {
             blocks,
             slots,
             depths,
+            depth_counts,
             ..
         } = self;
         let start = index(found.start);
@@ -341,15 +342,13 @@ impl HierarchyTable {
                 _ => 0,
             };
             depths.push(depth);
+            if let Some(count) = depth_counts.get_mut(usize::from(depth)) {
+                *count = count.saturating_sub(1);
+            }
             let index_of_entity = node.entity.raw().index();
             let at = u32::try_from(rank).unwrap_or(u32::MAX);
             if slots.get(&index_of_entity) == Some(&(tree, at)) {
                 slots.remove(&index_of_entity);
-            }
-        }
-        for &depth in &self.depths {
-            if let Some(count) = self.depth_counts.get_mut(usize::from(depth)) {
-                *count = count.saturating_sub(1);
             }
         }
         if let Some(slot) = self.trees.get_mut(index(tree)) {
@@ -589,11 +588,11 @@ impl HierarchyTable {
 
     /// The live trees, by number.
     pub(crate) fn live_trees(&self) -> impl Iterator<Item = (u32, &Tree)> {
-        self.trees.iter().enumerate().filter_map(|(number, tree)| {
-            (tree.len > 0)
-                .then(|| u32::try_from(number).ok().map(|number| (number, tree)))
-                .flatten()
-        })
+        self.trees
+            .iter()
+            .enumerate()
+            .filter(|(_, tree)| tree.len > 0)
+            .filter_map(|(number, tree)| Some((u32::try_from(number).ok()?, tree)))
     }
 
     /// What the table and the propagation counted.

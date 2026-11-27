@@ -40,7 +40,7 @@ use crate::spatial::placement::{
     GlobalPlacement, HierarchyDepth, HierarchyLinks, ParentLink, Placement,
 };
 use crate::spatial::rows::{read_row, write_row};
-use crate::spatial::table::{HierarchyTable, NO_PARENT, TreeNode};
+use crate::spatial::table::{HierarchyTable, NO_PARENT, TreeNode, index};
 
 /// Fixed (structure): no node of the work forest.
 const NONE: u32 = u32::MAX;
@@ -123,7 +123,7 @@ impl Forest {
     /// The node of `entity`, if loaded.
     fn find(&self, entity: EntityHandle) -> Option<u32> {
         let node = *self.by_index.get(&entity.raw().index())?;
-        (self.entity.get(at(node))? == &entity).then_some(node)
+        (self.entity.get(index(node))? == &entity).then_some(node)
     }
 
     /// A node for `entity`, alone.
@@ -141,14 +141,15 @@ impl Forest {
         node
     }
 
-    /// The node of `entity`: found, or loaded with its whole tree, or made alone. The trees
-    /// loaded are added to `loaded`.
-    fn load(&mut self, entity: EntityHandle, table: &HierarchyTable, loaded: &mut Vec<u32>) -> u32 {
-        if let Some(node) = self.find(entity) {
-            return node;
+    /// Gives `entity` a node, unless it has one: loaded with its whole tree, or made alone.
+    /// The trees loaded are added to `loaded`.
+    fn load(&mut self, entity: EntityHandle, table: &HierarchyTable, loaded: &mut Vec<u32>) {
+        if self.find(entity).is_some() {
+            return;
         }
         let Some((tree, _)) = table.slot_of(entity) else {
-            return self.push(entity);
+            self.push(entity);
+            return;
         };
         loaded.push(tree);
         let base = u32::try_from(self.entity.len()).unwrap_or(NONE);
@@ -158,7 +159,6 @@ impl Forest {
                 self.tie_at(made, base.saturating_add(node.parent), Place::Last);
             }
         }
-        self.find(entity).unwrap_or(NONE)
     }
 
     /// Ties `node` under `parent` at `place`: first, last, or beside a child of `parent`;
@@ -264,26 +264,21 @@ impl Forest {
     }
 }
 
-/// The rank of a node of the forest as an index.
-fn at(node: u32) -> usize {
-    usize::try_from(node).unwrap_or(usize::MAX)
-}
-
 /// The link `node` of `links`; `NONE` past them.
 fn get(links: &[u32], node: u32) -> u32 {
-    links.get(at(node)).copied().unwrap_or(NONE)
+    links.get(index(node)).copied().unwrap_or(NONE)
 }
 
 /// Sets the link `node` of `links`.
 fn set(links: &mut [u32], node: u32, value: u32) {
-    if let Some(slot) = links.get_mut(at(node)) {
+    if let Some(slot) = links.get_mut(index(node)) {
         *slot = value;
     }
 }
 
 /// The flag `node` of `flags`.
 fn get_bool(flags: &[bool], node: u32) -> bool {
-    flags.get(at(node)).copied().unwrap_or(false)
+    flags.get(index(node)).copied().unwrap_or(false)
 }
 
 /// One node of a tree built again: its place in the walk, and its links to write.
@@ -426,7 +421,7 @@ impl HierarchyKeeper {
             let live = self
                 .forest
                 .entity
-                .get(at(node))
+                .get(index(node))
                 .is_some_and(|&entity| world.contains(entity));
             if !live {
                 self.forget(node);
@@ -561,7 +556,7 @@ impl HierarchyKeeper {
             self.mark_unlink(child);
             child = next;
         }
-        if let Some(gone) = self.forest.gone.get_mut(at(node)) {
+        if let Some(gone) = self.forest.gone.get_mut(index(node)) {
             *gone = true;
         }
     }
@@ -620,7 +615,7 @@ impl HierarchyKeeper {
         self.forest.tie_at(node, parent, place);
         // A child of a parent destroyed earlier in the application, attached again: its new
         // link stays.
-        if let Some(flag) = self.forest.unlink.get_mut(at(node)) {
+        if let Some(flag) = self.forest.unlink.get_mut(index(node)) {
             *flag = false;
         }
         true
@@ -628,7 +623,7 @@ impl HierarchyKeeper {
 
     /// Marks that the link of `node` is to be taken off, once.
     fn mark_unlink(&mut self, node: u32) {
-        if let Some(flag) = self.forest.unlink.get_mut(at(node))
+        if let Some(flag) = self.forest.unlink.get_mut(index(node))
             && !*flag
         {
             *flag = true;
@@ -646,7 +641,7 @@ impl HierarchyKeeper {
         let forest = &self.forest;
         self.rank.clear();
         self.rank.resize(forest.entity.len(), NONE);
-        let entity_of = |node: u32| forest.entity.get(at(node)).copied();
+        let entity_of = |node: u32| forest.entity.get(index(node)).copied();
         for root in 0..forest.entity.len() {
             let Ok(root) = u32::try_from(root) else {
                 break;
@@ -696,7 +691,7 @@ impl HierarchyKeeper {
                     // The subtree of `node` is done: its end is the rank of the next node.
                     let done =
                         u32::try_from(self.built.len().saturating_sub(start)).unwrap_or(NONE);
-                    let node_at = start.saturating_add(at(get(&self.rank, node)));
+                    let node_at = start.saturating_add(index(get(&self.rank, node)));
                     if let Some(built) = self.built.get_mut(node_at) {
                         built.end = done;
                     }
@@ -728,7 +723,7 @@ impl HierarchyKeeper {
             if !get_bool(&self.forest.unlink, node) {
                 continue;
             }
-            let Some(&entity) = self.forest.entity.get(at(node)) else {
+            let Some(&entity) = self.forest.entity.get(index(node)) else {
                 continue;
             };
             if world.contains(entity) && world.has(entity, keys.parent)? {
