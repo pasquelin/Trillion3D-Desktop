@@ -4,6 +4,8 @@
 //! the rows a store drops (and the index it may hold), and the check of the records. Without
 //! anything plugged, the node of plan reads one boolean and two options per application.
 
+use t3dd_reflect::Reflect;
+use t3dd_settings::SettingChoice;
 use t3dd_tasks::NodeRank;
 
 use crate::entity::EntityHandle;
@@ -15,7 +17,8 @@ use crate::registry::error::EcsError;
 use crate::storage::SinkSlot;
 
 /// The mode of authority of a world (`ecs.authority.check`, per world).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
+#[reflect(name = "ecs.authority_check", version = 1, default)]
 pub enum AuthorityCheck {
     /// The world is the authority (a solo game, a server, the mirror track): nothing refused.
     #[default]
