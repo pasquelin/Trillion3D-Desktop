@@ -78,7 +78,7 @@ pub struct MeasureArgs {
     /// The measure: `cold`, `incremental`, `no_change` or `fresh_tree`; required.
     pub mode: Option<MeasureMode>,
     /// The number of timed builds, at least 1 (the setting `dev.build_time.trials`): the value
-    /// of the project, or 5, when absent.
+    /// of the project, or the default of the setting, when absent.
     #[reflect(unit = "count(trials)")]
     pub trials: Option<u32>,
     /// The Cargo profile of the measured build.
@@ -95,10 +95,11 @@ pub struct MeasureArgs {
     /// Keep the directory of the measure when it ends.
     pub keep_build_dir: bool,
     /// The color of the timed builds (the setting `dev.build_time.cargo_color`): the value of
-    /// the project, or `never`, when absent.
+    /// the project, or the default of the setting, when absent.
     pub cargo_color: Option<ColorChoice>,
     /// The longest time of a timed build, 0 for none (the setting
-    /// `dev.build_time.trial_timeout_seconds`): the value of the project, or none, when absent.
+    /// `dev.build_time.trial_timeout_seconds`): the value of the project, or the default of the
+    /// setting, when absent.
     #[reflect(unit = "s")]
     pub trial_timeout_seconds: Option<u32>,
     /// What prepares each tree of `fresh_tree`, untimed: `none`, `clone:<dir>` or `wrapper`;
@@ -289,7 +290,7 @@ pub struct SeriesArgs {
     /// The measure: `cold`, `incremental`, `no_change` or `fresh_tree`; required.
     pub mode: Option<MeasureMode>,
     /// The number of timed builds, at least 1 (the setting `dev.build_time.trials`): the value
-    /// of the project, or 5, when absent.
+    /// of the project, or the default of the setting, when absent.
     #[reflect(unit = "count(trials)")]
     pub trials: Option<u32>,
     /// The Cargo profile of the measured build.
@@ -315,7 +316,7 @@ pub struct SeriesArgs {
     pub cargo_args: Vec<String>,
     /// The folder of the files of the series, outside what git sees, `<date>` standing for the
     /// date of the series (the setting `dev.build_time.results_dir`): the value of the project,
-    /// or `bench/resultats/brut/temps-de-build/<date>/` under the root, when absent.
+    /// or the default of the setting, under the root, when absent.
     #[reflect(path)]
     pub results_dir: Option<String>,
     /// A trial: no wait, a tree with changes and a compiler accepted; it proves the series

@@ -16,8 +16,8 @@ pub struct CoverageArgs {
     pub game: String,
     /// The folder of the dated report, relative to the root of the repository, outside what
     /// git sees, `<date>` standing for the date of the call (the setting
-    /// `dev.settings_coverage.report_dir`): the value of the project, or
-    /// `bench/resultats/brut/settings-coverage/<date>/`, when absent.
+    /// `dev.settings_coverage.report_dir`): the value of the project, or the default of the
+    /// setting, when absent.
     #[reflect(path)]
     pub report_dir: Option<String>,
 }
@@ -101,8 +101,7 @@ pub mod commands {
     /// declaration complete, every default within its bounds on every profile of host and every
     /// synthetic machine); then `setting.coverage.check` on `game`, without a window, through
     /// the tool `t3dd`, said not run until the game and the tool exist; then writes the report
-    /// in `dev.settings_coverage.report_dir` (by default
-    /// `bench/resultats/brut/settings-coverage/<date>/`, ignored by git), never over one that
+    /// in `dev.settings_coverage.report_dir` (a folder ignored by git), never over one that
     /// exists (`unavailable`, reason `result_exists`). Each point is the event
     /// `dev.settings_coverage.step_done`. Fails with `dev.settings_coverage.incomplete` when the
     /// coverage is not whole.

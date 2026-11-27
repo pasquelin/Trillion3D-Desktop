@@ -106,7 +106,7 @@ pub struct CheckStepPayload {
 #[reflect(name = "dev.coverage_step_payload", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CoverageStepPayload {
-    /// The point: 1 the test, 2 the game, 3 the report.
+    /// The point: 1 the test, 2 the game, 3 the constants of settings, 4 the report.
     pub point: u64,
     /// 1 passed, 0 failed.
     pub passed: u64,

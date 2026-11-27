@@ -22,7 +22,7 @@ pub struct ConformityArgs {
     pub sections: Vec<String>,
     /// How many threads read the files (the setting `dev.conformity.threads`): one per core
     /// the machine has when 0; 1 while a bench holds the machine. The value of the project, or
-    /// 0, when absent.
+    /// the default of the setting, when absent.
     pub threads: Option<u32>,
 }
 

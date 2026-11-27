@@ -72,13 +72,13 @@ pub struct CheckRunArgs {
     /// The steps, in their order; the default steps of `tools/check.sh` when empty.
     pub steps: Vec<String>,
     /// The last lines of each step kept in its entry (the setting `dev.check.tail_lines`): the
-    /// value of the project, or 20, when absent.
+    /// value of the project, or the default of the setting, when absent.
     #[reflect(unit = "count(lines)")]
     pub tail_lines: Option<u32>,
     /// The bash that runs the script (the setting `dev.check.shell`): `auto`, the first `bash`
     /// of the `PATH`, found by the tool and run by its whole path; a name without a folder,
-    /// looked for the same way; or the path of a program. The value of the project, or `auto`,
-    /// when absent.
+    /// looked for the same way; or the path of a program. The value of the project, or the
+    /// default of the setting, when absent.
     pub shell: Option<String>,
 }
 

@@ -928,7 +928,9 @@ paths of `dev.hardcoded.paths` (by default `crates/*/src`, where `*` stands for 
 one part of a path), in parallel on the cores of the machine, and refuses every numeric literal
 in the position of an expression, but:
 
-- in an attribute: `#[setting(default = 4)]`, `#[reflect(range(1..=8))]` are declarations;
+- in an attribute: `#[setting(default = 4)]`, `#[reflect(range(1..=8))]` are declarations.
+  Every attribute is left out, not only those of a declaration: `#[repr(align(64))]` or
+  `#[cfg_attr(…)]` holds a number the check does not read, which the review keeps watching;
 - in a `const` or a `static` whose documentation starts with `Fixed (<kind>):` and a reason,
   `<kind>` being `math` (a mathematical or physical constant), `format` (the identifier or the
   version of a format or a protocol), `standard` (a value a standard, an interface or the

@@ -14,12 +14,13 @@ use crate::settings::{self, HardcodedSettings, Resolved, Session};
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HardcodedArgs {
     /// The literals admitted (the setting `dev.hardcoded.allowed_literals`): the value of the
-    /// project, or `[0, 1]`, when absent. Each one a whole number a JSON number holds exactly.
+    /// project, or the default of the setting, when absent. Each one a whole number a JSON
+    /// number holds exactly.
     #[reflect(range(crate::settings::JSON_EXACT_LEAST..=crate::settings::JSON_EXACT_MOST), unit = "none")]
     pub allowed_literals: Option<Vec<i64>>,
     /// The paths read, relative to the root of the repository, `*` standing for any text within
-    /// one part (the setting `dev.hardcoded.paths`): the value of the project, or
-    /// `crates/*/src`, when absent.
+    /// one part (the setting `dev.hardcoded.paths`): the value of the project, or the default
+    /// of the setting, the code of the engine, when absent.
     #[reflect(path)]
     pub paths: Option<Vec<String>>,
     /// The root of the repository to read, an absolute path: another working tree, checked by
@@ -82,8 +83,9 @@ pub struct LiteralEntry {
     /// The literal as written, its sign with it.
     #[reflect(untrusted)]
     pub literal: String,
-    /// Why it is refused: `literal-in-expression`, `literal-array-length` or
-    /// `fixed-constant-without-kind` (`docs/manual/workspace-tools.md`).
+    /// Why it is refused: `literal-in-expression`, `literal-array-length`,
+    /// `fixed-constant-without-kind` or `setting-constant-not-public`
+    /// (`docs/manual/workspace-tools.md`).
     #[reflect(trusted)]
     pub reason: String,
 }
@@ -220,13 +222,13 @@ pub mod commands {
 
     /// Check that the code of the engine holds no value of behaviour written as a literal.
     ///
-    /// Reads, with `syn`, every file of Rust under `dev.hardcoded.paths` (by default
-    /// `crates/*/src`), the code of tests left out and the bodies of `macro_rules!` read, and
+    /// Reads, with `syn`, every file of Rust under `dev.hardcoded.paths` (by default the code
+    /// of the engine), the code of tests left out and the bodies of `macro_rules!` read, and
     /// refuses every numeric literal in the position of an expression that the rule does not
     /// admit: outside the attributes, the constants whose documentation starts with
     /// `Fixed (<kind>):` and a reason (`math`, `format`, `standard`, `structure`), the public
     /// constants `Setting default (<key>):` and `Setting bound (<key>):` (listed in the
-    /// result), the list `dev.hardcoded.allowed_literals` (by default 0 and 1), what is only
+    /// result), the list `dev.hardcoded.allowed_literals`, what is only
     /// structure (an index, the shift of an operation on bits, the base of a conversion), and a
     /// literal in binary or hexadecimal that is an operand of an operation on bits. Fails with
     /// `dev.hardcoded.literals_refused`, each literal in the result with its file, line, column

@@ -2,7 +2,7 @@
 //! §3.15, §12; docs/design/workspace.md §15.4). The step `settings-coverage` of
 //! `tools/check.sh` is its call, without logic.
 //!
-//! Three points, each said by the event `dev.settings_coverage.step_done` once done:
+//! Four points, each said by the event `dev.settings_coverage.step_done` once done:
 //!
 //! 1. the test `settings_coverage` of `t3dd_settings` (`tests/commands_coverage.rs`), marked
 //!    ignored so that the step `test` does not run it a second time, run alone on its one

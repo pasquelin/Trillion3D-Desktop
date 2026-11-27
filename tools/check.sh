@@ -298,7 +298,7 @@ step() {
         hardcoded)
             # Blocking from its entry (DEC-108, DEC-224): no argument, so the values of the
             # project, versioned and reviewed (docs/design/workspace.md §15.4).
-            description="no value of behaviour written as a literal in the code of the engine (crates/*/src, the tests left out)"
+            description="no value of behaviour written as a literal under the paths of dev.hardcoded.paths, the tests left out"
             set -- cargo xtask call dev.hardcoded.check ;;
         settings-coverage)
             description="coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone, the game checked by the tool t3dd once both exist, a dated report written"
