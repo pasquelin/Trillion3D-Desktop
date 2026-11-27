@@ -2704,3 +2704,70 @@ fn exported_session_with_global_calls_replays_alike() -> Outcome {
     assert!(first.0.iter().all(|(_, status, _)| *status == Status::Done));
     Ok(())
 }
+
+#[test]
+fn prepared_command_keeps_the_bound_of_the_waiting_table() -> Outcome {
+    let settings = settings_with(|values| {
+        values.inbound_capacity = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+        values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+    });
+    let mut host = Prepared3::with(&settings, true, &WITNESSES_DROPPED)?;
+    let room = host.registry.global_queue.capacity();
+    host.waiting = VecDeque::with_capacity(room);
+    // The end of a job that gives the tool back, at the head of the global queue.
+    let holder = host.save(1, false)?;
+    host.lot();
+    drain(&host.registry);
+    host.runner.run_once(&host.registry);
+    // Behind it, a prepared command that answers at once.
+    let newer = host.save(0, false)?;
+    host.main.step(&host.registry);
+    // A command waiting for a retry, which answers as soon as it is retried.
+    host.registry
+        .later
+        .push(Box::new(Envelope::new(
+            crate::ids::InvocationId {
+                source: crate::ids::SourceId::live(90),
+                seq: 1,
+            },
+            MAIN,
+            crate::ids::CallOrigin::Local,
+            crate::ids::Author::FIRST_PERSON,
+        )))
+        .map_err(|_| "a place")?;
+    // The outbound queue full, the table two places from its reserve; what the end
+    // applied writes, reserved.
+    while host.registry.outbound.push(filler()).is_ok() {}
+    while host.waiting.len() + 2 < room {
+        host.waiting.push_back(filler());
+    }
+    host.lent
+        .resource::<ToolSlot>()
+        .ok_or("the slot")?
+        .poses
+        .reserve(room);
+    // The end takes a place and makes the retry due; the newer one finds a place, then the
+    // retry takes the last: the newer one waits at the head of the queue.
+    let counted = allocation_counter::measure(|| {
+        host.lot();
+    })
+    .count_total;
+    assert_eq!(counted, 0, "the table never grows past its reserve");
+    assert!(host.waiting.len() <= room);
+    assert_eq!(host.registry.global_front.len(), 1, "the newer one waits");
+    // Room made: everything answers, the newer one last.
+    let mut answers = Vec::new();
+    for _ in 0..3 {
+        answers.extend(drain(&host.registry));
+        host.lot();
+    }
+    answers.extend(drain(&host.registry));
+    let seen: Vec<crate::ids::InvocationId> = answers
+        .iter()
+        .map(|envelope| envelope.invocation)
+        .filter(|invocation| [holder, newer].contains(invocation))
+        .collect();
+    assert_eq!(seen.last(), Some(&newer));
+    assert!(seen.contains(&holder));
+    Ok(())
+}

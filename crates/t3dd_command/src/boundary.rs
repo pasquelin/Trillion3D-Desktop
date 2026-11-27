@@ -1787,8 +1787,10 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             // What an end applied gave back goes first to the commands that waited for it,
             // oldest first, before a newer one; so do the starts held for room.
             pass.restart_held();
-            if pass.retry_due_ones() {
-                // The deadline cut the retry: the newer one waits at the head, after it.
+            // The retry cut (by the deadline or for want of a place), or the starts and the
+            // retries just played left no place for its answer: the newer one waits at the
+            // head, after them.
+            if pass.retry_due_ones() || !pass.has_room() {
                 pass.left[LEFT_GLOBAL].taken -= 1;
                 pass.leave(LEFT_GLOBAL, left + 1);
                 pass.hold_at_head(envelope);
@@ -1902,15 +1904,29 @@ struct ServicePass<'w> {
 }
 
 impl ServicePass<'_> {
-    /// Whether one more element may begin: never while the waiting table holds as many
-    /// envelopes as the global queue holds calls (`command.inbound_capacity`, what
-    /// `Registry::open_global` reserves). A full table is first given to the outbound
-    /// queue; only its size decides then, never a look at the outbound queue, which other
-    /// tracks share: an element leaves one envelope at most, so the table never grows past
-    /// its reserve, and what is left stays in its list, in its order. Otherwise the first of
-    /// the pass always, as at the boundary of a track, so that each pass moves on, and the
-    /// others while the budget of the lot lasts.
+    /// Whether one more element may begin: never while its answer would find no place
+    /// (`has_room`); otherwise the first of the pass always, as at the boundary of a track,
+    /// so that each pass moves on, and the others while the budget of the lot lasts.
     fn may_begin(&mut self) -> bool {
+        if !self.has_room() {
+            return false;
+        }
+        if self.begun && self.registry.clock.now() >= self.deadline {
+            self.refused_by_room = false;
+            return false;
+        }
+        self.begun = true;
+        true
+    }
+
+    /// Whether the waiting table has a place for one more answer: never while it holds as
+    /// many envelopes as the global queue holds calls (`command.inbound_capacity`, what
+    /// `Registry::open_global` reserves). A full table is first given to the outbound queue;
+    /// only its size decides then, never a look at the outbound queue, which other tracks
+    /// share. The look comes right before the element deposits its answer, no other element
+    /// played between the two, and an element leaves one envelope at most: so the table
+    /// never grows past its reserve, and what is left stays in its list, in its order.
+    fn has_room(&mut self) -> bool {
         let room = self.registry.global_queue.capacity();
         if self.waiting.len() >= room {
             flush_waiting(self.registry, self.waiting, &mut self.woke);
@@ -1919,11 +1935,6 @@ impl ServicePass<'_> {
                 return false;
             }
         }
-        if self.begun && self.registry.clock.now() >= self.deadline {
-            self.refused_by_room = false;
-            return false;
-        }
-        self.begun = true;
         true
     }
 
