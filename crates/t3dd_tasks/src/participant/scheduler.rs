@@ -1569,6 +1569,7 @@ mod tests {
     use t3dd_topology::ThreadClass;
 
     use super::{Scheduler, look_at_workers, perf_hint_wake_at, searchers_of};
+    use crate::participant::worker::tests::until;
     use crate::participant::{Count, Family, Occupant, SchedulerConfig, given_machine, lock};
     use crate::threads::{DedicatedRole, NoThreads};
 
@@ -1926,21 +1927,19 @@ mod tests {
                     == sequence
             })
         };
-        let started = std::time::Instant::now();
-        while !taken() {
-            for band in [crate::queue::Band::Frame, crate::queue::Band::Service] {
-                let _ = scheduler.spawn_boxed(
-                    band,
-                    crate::fixed::TaskTraits::default(),
-                    Box::new(|_| {}),
-                );
-            }
-            assert!(
-                started.elapsed() < core::time::Duration::from_secs(60),
-                "a worker never took the new policy at its rest"
-            );
-            std::thread::sleep(core::time::Duration::from_millis(1));
-        }
+        assert!(
+            until(|| {
+                for band in [crate::queue::Band::Frame, crate::queue::Band::Service] {
+                    let _ = scheduler.spawn_boxed(
+                        band,
+                        crate::fixed::TaskTraits::default(),
+                        Box::new(|_| {}),
+                    );
+                }
+                taken()
+            }),
+            "a worker never took the new policy at its rest"
+        );
     }
 
     /// Amendment 26 point 17: the stop does not wait for a worker of service asleep, and
@@ -1970,22 +1969,16 @@ mod tests {
             panic!("a worker of each family");
         };
         // Both asleep: the one of service only is left to leave on its own.
-        let started = std::time::Instant::now();
-        loop {
-            let status = scheduler.status();
-            if status.asleep.iter().sum::<u32>() == 2 {
+        assert!(
+            until(|| {
                 let mut left = vec![false; shared.worker_places];
-                look_at_workers(shared, &mut left);
-                if left.get(service) == Some(&true) && left.get(frame) == Some(&false) {
-                    break;
-                }
-            }
-            assert!(
-                started.elapsed() < core::time::Duration::from_secs(60),
-                "the worker of service asleep is waited for, or the one of frame is not"
-            );
-            std::thread::sleep(core::time::Duration::from_millis(1));
-        }
+                scheduler.status().asleep.iter().sum::<u32>() == 2
+                    && !look_at_workers(shared, &mut left)
+                    && left.get(service) == Some(&true)
+                    && left.get(frame) == Some(&false)
+            }),
+            "the worker of service asleep is waited for, or the one of frame is not"
+        );
     }
 
     /// Amendment 26 point 17 (b): the stop looks at the marks again at each wake: a worker of

@@ -783,7 +783,7 @@ fn os_thread_id(place: usize) -> u64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use core::time::Duration;
     use std::time::Instant;
@@ -794,8 +794,10 @@ mod tests {
     };
     use crate::queue::{Band, Shelf, TaskRef};
 
-    /// The bound of time of the test.
+    /// The bound of time of a test of the scheduler: past it, a wait fails instead of hanging.
     const LIMIT: Duration = Duration::from_secs(60);
+    /// The pause between two looks of a wait: the test leaves the cores to what it waits for.
+    const POLL: Duration = Duration::from_millis(1);
 
     static RELEASE: AtomicBool = AtomicBool::new(false);
     static HOLDING: AtomicU64 = AtomicU64::new(0);
@@ -827,14 +829,15 @@ mod tests {
         run: hold,
     };
 
-    /// Waits until `done`, at most `LIMIT`.
-    fn until(mut done: impl FnMut() -> bool) -> bool {
+    /// Waits until `done`, a pause between two looks, at most `LIMIT`: whether it came. The
+    /// one wait of the tests of the participants.
+    pub(in crate::participant) fn until(mut done: impl FnMut() -> bool) -> bool {
         let started = Instant::now();
         while !done() {
             if started.elapsed() > LIMIT {
                 return false;
             }
-            std::thread::yield_now();
+            std::thread::sleep(POLL);
         }
         true
     }
