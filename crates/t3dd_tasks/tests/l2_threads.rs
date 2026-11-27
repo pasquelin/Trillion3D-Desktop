@@ -4,7 +4,8 @@
 //! listed, the performance hint receives the period and the durations and costs
 //! nothing empty, a value per participant reduces exactly; with zero worker, an attached
 //! participant that waits sees the work another posts; two threads that wait for one task
-//! never hang. Every test ends within a bound of time, or fails.
+//! never hang; the stop never waits for a worker of service woken and kept off the cores
+//! before its work. Every test ends within a bound of time, or fails.
 
 mod image_period;
 mod l2_common;
@@ -355,6 +356,96 @@ fn perf_hint_empty_costs_nothing() {
             scheduler.set_target_frame_period(image_period::IMAGE_PERIOD);
         });
         assert_eq!(info.count_total, 0);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// What the test of the stop and its sink share.
+#[derive(Default)]
+struct Holding {
+    /// The worker of service is in the opening of the session.
+    opened: AtomicBool,
+    /// It may go on.
+    released: AtomicBool,
+    /// The sink is dropped: the last holder of the state of the scheduler left.
+    dropped: AtomicBool,
+}
+
+/// A sink whose opening holds the worker of service that serves it, at its rest, until the
+/// test lets it go — at most the bound of a step of a test (`LIMIT`): a worker woken that a
+/// loaded machine keeps off the cores before its work (amendment 26 point 17).
+struct HoldingSink(Arc<Holding>);
+
+impl PerfHintSink for HoldingSink {
+    fn open(&mut self, _threads: &[OsThreadId], _target_ns: u64) -> PerfHintState {
+        self.0.opened.store(true, Ordering::Release);
+        let _ = until(|| self.0.released.load(Ordering::Acquire));
+        PerfHintState::Active
+    }
+
+    fn report_actual(&mut self, _work_ns: u64) {}
+
+    fn set_target(&mut self, _target_ns: u64) {}
+
+    fn close(&mut self) {}
+}
+
+impl Drop for HoldingSink {
+    fn drop(&mut self) {
+        self.0.dropped.store(true, Ordering::Release);
+    }
+}
+
+/// The tasks a worker of service ran after a stop that did not wait for it: never one.
+static RAN_AFTER_THE_STOP: AtomicU64 = AtomicU64::new(0);
+
+fn count_after_the_stop(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    RAN_AFTER_THE_STOP.fetch_add(1, Ordering::AcqRel);
+}
+
+static COUNT_AFTER_THE_STOP: TaskKind = TaskKind {
+    name: "test.count_after_the_stop",
+    run: count_after_the_stop,
+};
+
+/// Amendment 26 point 17, made precise: a worker of service woken, then kept off the cores
+/// before its work, is at rest: the stop does not wait for it and counts it; let go, it
+/// leaves without running the task that waits for it.
+#[test]
+fn stop_never_waits_for_a_worker_of_service_woken_and_kept_off_the_cores() {
+    within(|| {
+        // The worker of service alone: nobody else takes the task of its band.
+        let mut config = quiet_config();
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(1);
+        config.initial_frame_period = Some(INITIAL_PERIOD);
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let holding = Arc::new(Holding::default());
+        // The call wakes the worker of service, which opens the session at its rest: held.
+        scheduler.set_perf_hint(Box::new(HoldingSink(Arc::clone(&holding))));
+        assert!(
+            until(|| holding.opened.load(Ordering::Acquire)),
+            "the worker of service never opened the session"
+        );
+        scheduler.spawn_fixed(&COUNT_AFTER_THE_STOP, TaskPayload::default(), Band::Service)?;
+        // Let go only once the stop returned: a stop that waited for it would never return.
+        let report = scheduler.stop();
+        holding.released.store(true, Ordering::Release);
+        assert_eq!(
+            report.workers_left, 1,
+            "the worker of service at rest is counted"
+        );
+        // Let go, it leaves, the last holder of the state of the scheduler, sink and all.
+        assert!(
+            until(|| holding.dropped.load(Ordering::Acquire)),
+            "the worker of service let go after the stop never left"
+        );
+        assert_eq!(
+            RAN_AFTER_THE_STOP.load(Ordering::Acquire),
+            0,
+            "a worker of service the stop did not wait for ran a task"
+        );
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

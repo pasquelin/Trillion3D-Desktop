@@ -264,7 +264,10 @@ pub(crate) fn spawn_worker(
     slot.state
         .departure
         .store(super::STAYING, Ordering::Release);
-    slot.state.entered.store(false, Ordering::Release);
+    // Born at rest, a worker of service; the mark is never read for one of frame.
+    slot.state
+        .resting
+        .store(family == Family::Service, Ordering::Release);
     slot.state.occupant.store(occupant as u8, Ordering::Release);
     slot.state.thread_place.store(
         u64::try_from(enlisted.at).unwrap_or(0) + 1,
@@ -340,13 +343,10 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     } else if let Some(ponger) = super::scheduler::pinger_role(shared, place) {
         super::scheduler::calibrate(shared, ponger);
     }
-    // It enters its loop, where it may run a task, then its first look at the stop, both in
-    // the total order of the stop, which writes the stop before it reads this mark
-    // (`Scheduler::stop`): a worker the stop saw outside its loop — kept off the cores since
-    // it began, its class lowered on itself — sees the stop here and leaves, having run
-    // nothing (amendment 26 point 17).
-    slot.state.entered.store(true, Ordering::SeqCst);
-    if shared.stopping.load(Ordering::SeqCst) {
+    // Born at rest, it goes to work: a worker of service the stop saw outside its loop — kept
+    // off the cores since it began, its class lowered on itself — leaves here, having run
+    // nothing.
+    if family == Family::Service && leaves_rest_into_stop(shared, slot) {
         leave(shared, place, start.thread_place);
         return;
     }
@@ -381,6 +381,10 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             run_found(shared, place, &mut arena, &mut stage, found);
             continue;
         }
+        // Nothing found: it goes to rest. Once per rest, never per task.
+        if family == Family::Service {
+            slot.state.resting.store(true, Ordering::Release);
+        }
         if shared.counting() {
             slot.counters.add(Counter::EmptySearches, 1);
         }
@@ -394,6 +398,11 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
                 }
                 family = now_family;
                 seeker = super::Seeker::new(place, slot.occupant());
+                // At rest in its family now: the mark of a worker of service, the one of frame
+                // without one.
+                slot.state
+                    .resting
+                    .store(family == Family::Service, Ordering::Release);
             }
             take_class(shared, start.thread_place, shared.tunables.class_of(family));
         }
@@ -432,6 +441,9 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             }
             joined_epoch = epoch;
             shared.throttle.join_measure(shared, epoch);
+            if family == Family::Service && leaves_rest_into_stop(shared, slot) {
+                break;
+            }
             continue;
         }
         shared.throttle.close_if_due(shared);
@@ -456,6 +468,9 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
                 slot.counters.add(Counter::SpinNanos, spent.0);
             }
             if found {
+                if family == Family::Service && leaves_rest_into_stop(shared, slot) {
+                    break;
+                }
                 continue;
             }
         }
@@ -488,11 +503,9 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         }
         // It left the role of keeper; whether it hands it over is decided when it finds work.
         left_keeper = rest.kept_time;
-        // Out of the set of sleepers, then a look at the stop, both in the total order of the
-        // stop: a worker the stop saw asleep sees the stop here, and leaves without running
-        // what was due nor anything else — the stop did not wait for it (amendment 26 point
-        // 17). One read per sleep, never per task.
-        if shared.stopping.load(Ordering::SeqCst) {
+        // Woken, it goes back to work: a worker of service the stop did not wait for leaves
+        // here, without running what was due nor anything else.
+        if family == Family::Service && leaves_rest_into_stop(shared, slot) {
             break;
         }
         if let Some((kind, payload)) = rest.due {
@@ -527,6 +540,17 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         .graphs
         .at_rest(shared, place, &mut stage.graphs, true);
     leave(shared, place, start.thread_place);
+}
+
+/// A worker of service leaves its rest for work: its mark of rest taken off, then the stop
+/// read, both in the total order of the stop, which writes the stop, then reads the marks
+/// (`Scheduler::stop`, amendment 26 point 17). Whether it must leave instead: the stop may
+/// not have waited for it, and it runs nothing more. One write and one read per return from
+/// rest, never per task.
+#[inline]
+fn leaves_rest_into_stop(shared: &Shared, slot: &super::ParticipantSlot) -> bool {
+    slot.state.resting.store(false, Ordering::SeqCst);
+    shared.stopping.load(Ordering::SeqCst)
 }
 
 /// What a rest ended with.
