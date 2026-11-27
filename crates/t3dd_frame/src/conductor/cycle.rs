@@ -480,7 +480,7 @@ impl FrameConductor {
             .map_err(|error| errors::graph(&error))?;
         let clock = scheduler.clock();
         let owners = settings.tracks_initial.saturating_add(1);
-        Ok(Self {
+        let mut conductor = Self {
             settings: *settings,
             drive,
             waiter,
@@ -522,7 +522,12 @@ impl FrameConductor {
             last_now: clock.now(),
             stop: Arc::new(AtomicBool::new(false)),
             status: ConductorStatus::default(),
-        })
+        };
+        // The hook of end of the lots of steps (frame-L3): a step a failed run leaves is closed
+        // on the worker, before its world comes back. Placed here, so that no host forgets it;
+        // the port is new, so the placing holds.
+        let _ = crate::step::place_step_hooks(&mut conductor);
+        Ok(conductor)
     }
 
     /// Places the hook of the service lot of the main track: at once when the main service

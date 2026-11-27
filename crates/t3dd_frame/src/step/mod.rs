@@ -36,7 +36,7 @@ mod template;
 pub(crate) mod tests;
 mod variant;
 
-pub use balance::place_step_hooks;
+pub(crate) use balance::place_step_hooks;
 pub use balance::step_run_end;
 pub use hooks::SettingsFanout;
 pub use on_world::OnWorld;

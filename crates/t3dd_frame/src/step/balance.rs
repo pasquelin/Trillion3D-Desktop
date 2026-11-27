@@ -73,8 +73,8 @@ pub fn step_run_end(input: &mut dyn RunInput, outcome: &RunOutcome) {
     }
 }
 
-/// Places the hooks of the lots of steps on `conductor`, which the host calls once, before `run`:
+/// Places the hooks of the lots of steps on `conductor`, which does it when it is made: once,
 /// `false` when one is placed.
-pub fn place_step_hooks(conductor: &mut FrameConductor) -> bool {
+pub(crate) fn place_step_hooks(conductor: &mut FrameConductor) -> bool {
     conductor.set_run_end_hook(LotKind::Step, step_run_end)
 }

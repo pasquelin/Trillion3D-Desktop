@@ -13,7 +13,7 @@ use t3dd_ecs::{
 use t3dd_frame::clock::{SimClock, StepMode};
 use t3dd_frame::conductor::TrackGraphs;
 use t3dd_frame::step::{
-    STEP_RESOURCES, StepGraph, StepSystem, StepTarget, StepTemplate, StepVariant, place_step_hooks,
+    STEP_RESOURCES, StepGraph, StepSystem, StepTarget, StepTemplate, StepVariant,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
@@ -211,9 +211,6 @@ pub fn add_track_of(
     paused: bool,
     service: BoundGraph,
 ) -> (TrackId, WorldId) {
-    // The hook of end of the lots of steps, as the host places it once (a second placing is
-    // refused, and changes nothing).
-    let _ = place_step_hooks(&mut rig.conductor);
     let mut world = trial_world();
     let id = world.id();
     let step = bound_step(rig, &mut world, template, systems);
