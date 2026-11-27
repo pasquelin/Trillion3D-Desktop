@@ -257,6 +257,13 @@ fn a_replacement_now_records_replace_when_its_bits_change() -> Outcome {
     assert_eq!(read::<Anchor>(&world, entity)?, Anchor(3));
     assert_eq!(read::<KeyedAnchor>(&world, entity)?, KeyedAnchor(2));
     assert_eq!(read::<Plain>(&world, entity)?, Plain(2));
+    // By the reflection: the same bits record nothing; a keyed type records its replacement.
+    world.insert_reflected(entity, anchor, &Anchor(3))?;
+    world.insert_reflected(entity, key::<KeyedAnchor>(&world)?, &KeyedAnchor(8))?;
+    assert_eq!(
+        taken(&seen),
+        vec![(StructureKind::Replace, Some("hold.keyed_anchor"), entity)]
+    );
     // The first value of a type is an addition, never a replacement.
     let bare = world.create_now(&mut ReflectedValues(&[(Plain::DECL, &Plain(0))]))?;
     world.insert_now(bare, Anchor(4))?;
@@ -816,6 +823,7 @@ fn several_types_refused_change_nothing() -> Outcome {
         entity,
         &mut ReflectedValues(&[
             (Plain::DECL, &Plain(1)),
+            (KeyedAnchor::DECL, &KeyedAnchor(1)),
             (Anchor::DECL, &Anchor(2)),
             (Plain::DECL, &Plain(2)),
         ]),
@@ -833,6 +841,7 @@ fn several_types_refused_change_nothing() -> Outcome {
     assert_eq!(world.place(entity)?, place);
     assert_eq!(read::<Anchor>(&world, entity)?, Anchor(1));
     assert!(!has::<Plain>(&world, entity)?);
+    assert!(!has::<KeyedAnchor>(&world, entity)?);
     assert_eq!(taken(&seen), vec![]);
     assert_eq!(moves_of(&moved, entity), 0);
     // A value staged and dropped is not given by the next insertion.
@@ -1429,7 +1438,7 @@ static SPOT_BY_HAND: t3dd_ecs::ComponentDecl = t3dd_ecs::ComponentDecl::of_clone
 
 #[test]
 fn a_bundle_by_hand_is_born_by_the_registry() -> Outcome {
-    let (mut world, _, _) = world()?;
+    let (mut world, seen, writer) = world()?;
     // A creation at once that names the spot by its declaration written by hand: the
     // registry's declaration rules, and the mark comes with it.
     let made = world.create_now(&mut ReflectedValues(&[(&SPOT_BY_HAND, &Spot(1))]))?;
@@ -1438,6 +1447,18 @@ fn a_bundle_by_hand_is_born_by_the_registry() -> Outcome {
     let plain = world.create_now(&mut ReflectedValues(&[(Plain::DECL, &Plain(1))]))?;
     world.insert_all_now(plain, &mut ReflectedValues(&[(&SPOT_BY_HAND, &Spot(2))]))?;
     assert_eq!(read::<Mark>(&world, plain)?, Mark(MARK_AT_START));
+    // So does a creation by the writer.
+    taken(&seen);
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.create(&mut ReflectedValues(&[(&SPOT_BY_HAND, &Spot(3))]));
+    })?;
+    world.write_queued_now()?;
+    let later = created(&seen);
+    assert_eq!(later.len(), 1);
+    for entity in later {
+        assert_eq!(read::<Mark>(&world, entity)?, Mark(MARK_AT_START));
+    }
     Ok(())
 }
 
