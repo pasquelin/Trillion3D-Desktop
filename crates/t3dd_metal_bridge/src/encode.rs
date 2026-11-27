@@ -10,7 +10,7 @@
 //!   is allocated, and no shared count is touched, per batch.
 //! - Under Metal 4, the allocator is reset only while its parts are in hand, so while no batch of
 //!   them is open, and once the GPU reached the value their last submission signals, noted at that
-//!   submission (P38). Parts given back to another pool are refused (`gpu.wrong_pool`).
+//!   submission (P38). Parts given back to another pool are refused (`gpu.pool_mismatch`).
 //! - A [`NativeBatch`] holds its parts and its epoch guard. It is `Send` and not `Sync`: one
 //!   worker encodes it, then the submission takes it (P69, P173).
 //! - Each command checks its slots (alive, of this device, of their generation, in the batch's
@@ -300,10 +300,10 @@ impl CommandPool {
 
     /// Gives back the parts of a batch once submitted: the pool opens its next batch with them,
     /// once the GPU reached the value they signal. Refused for the parts of another pool
-    /// (`gpu.wrong_pool`), which are then let go as a batch submitted is (P38).
+    /// (`gpu.pool_mismatch`), which are then let go as a batch submitted is (P38).
     pub fn recycle(&mut self, spent: SpentBatch) -> Result<(), BridgeError> {
         if !self.owns(&spent.parts) {
-            return Err(BridgeError::WrongPool);
+            return Err(BridgeError::PoolMismatch);
         }
         self.spare = Some(spent.parts);
         Ok(())
@@ -311,12 +311,12 @@ impl CommandPool {
 
     /// Throws away a batch of this pool, never submitted, and keeps its parts for the next
     /// batch: its encoder and its command buffer are ended, its marks free their slots, its guard
-    /// closes. Refused for a batch of another pool (`gpu.wrong_pool`), which is then thrown away
+    /// closes. Refused for a batch of another pool (`gpu.pool_mismatch`), which is then thrown away
     /// as a batch that dies is. No allocation.
     pub fn discard(&mut self, batch: NativeBatch) -> Result<(), BridgeError> {
         let NativeBatch { guard, mut parts } = batch;
         if !self.owns(&parts) {
-            return Err(BridgeError::WrongPool);
+            return Err(BridgeError::PoolMismatch);
         }
         parts.discard();
         parts.epochs = guard.close();

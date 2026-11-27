@@ -1112,11 +1112,11 @@ mod tests {
                 .device
                 .place_buffer(&mut creator, &desc, 1 << 20)
                 .err(),
-            Some(BridgeError::InvalidDescription)
+            Some(BridgeError::OutOfBounds)
         );
         assert_eq!(
             opened.device.place_buffer(&mut creator, &desc, 1).err(),
-            Some(BridgeError::InvalidDescription)
+            Some(BridgeError::OutOfBounds)
         );
         let placed = opened.device.place_buffer(&mut creator, &desc, 0).must();
         // The first try retires the heap's anchor; once its epoch is reached, the placed buffer
@@ -1207,13 +1207,16 @@ mod tests {
             let a1 = device.open_batch(&mut pool_a, BatchKind::Frame, &[]).must();
             let submitted = device.submit(a1).must();
             let value = submitted.value;
-            assert_eq!(pool_b.recycle(submitted.spent), Err(BridgeError::WrongPool));
+            assert_eq!(
+                pool_b.recycle(submitted.spent),
+                Err(BridgeError::PoolMismatch)
+            );
             // B's batch is still its own, open: B opens nothing more, and takes it back.
             assert_eq!(
                 device.open_batch(&mut pool_b, BatchKind::Frame, &[]).err(),
                 Some(BridgeError::PoolBusy)
             );
-            assert_eq!(pool_a.discard(b1).err(), Some(BridgeError::WrongPool));
+            assert_eq!(pool_a.discard(b1).err(), Some(BridgeError::PoolMismatch));
             let b2 = device.open_batch(&mut pool_b, BatchKind::Frame, &[]).must();
             pool_b.discard(b2).must();
             // A's parts were let go with the refused batch: A makes others. Their value is the
@@ -1628,7 +1631,7 @@ mod tests {
         watcher.bind_to_this_thread().must();
         assert_eq!(watcher.wait_slice(queue, 0, Duration::ZERO), Ok(true));
         let elsewhere = std::thread::spawn(move || watcher.wait_slice(queue, 0, Duration::ZERO));
-        assert_eq!(elsewhere.join().must(), Err(BridgeError::WrongThread));
+        assert_eq!(elsewhere.join().must(), Err(BridgeError::NotWatchThread));
     }
 
     /// Invariant 2: a texture the processor writes for upload is never the destination of a copy;

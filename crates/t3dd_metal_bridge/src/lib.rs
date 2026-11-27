@@ -208,13 +208,20 @@ pub enum BridgeError {
     TableFull,
     /// The process opened as many devices as a device tag can tell apart (§10 invariant 7).
     DeviceOpensExhausted,
-    /// A size the caller gave is not one the boundary takes (`gpu.invalid_description`).
+    /// A description refused for another reason than its bounds: a format, a kind, a size of
+    /// zero (`gpu.invalid_description`).
     InvalidDescription,
     /// The readback slot is borrowed, or written by a batch not yet done
     /// (`gpu.readback_in_use`, §3.13 transition 1).
     ReadbackInUse,
-    /// The readback slot is in no state the call can act on (`gpu.readback_not_requested`).
+    /// The readback slot is free: nothing was requested of it, to borrow or to give up
+    /// (`gpu.readback_not_requested`).
     ReadbackNotRequested,
+    /// The readback slots have no memory: of another device, or given back
+    /// (`gpu.readback_unavailable`).
+    ReadbackUnavailable,
+    /// The readback slot was given up, before or while it was borrowed (`gpu.readback_abandoned`).
+    ReadbackAbandoned,
     /// The submission token of the queue is held by another submitter (`gpu.queue_busy`).
     QueueBusy,
     /// A queue index past the queues of the device (`gpu.unknown_queue`).
@@ -229,7 +236,8 @@ pub enum BridgeError {
     PathBlocked,
     /// Metal refused to make the object: it gave none (`gpu.native_refused`).
     NativeRefused,
-    /// A range is past its resource or not aligned as the API asks (`gpu.out_of_bounds`).
+    /// A range, an index of a case or of a readback slot, or a placement, past its resource, its
+    /// table or its heap, or not aligned as the API asks (`gpu.out_of_bounds`).
     OutOfBounds,
     /// A resource is used for a use it was not created with, or is of the wrong sort
     /// (`gpu.usage_mismatch`).
@@ -245,13 +253,14 @@ pub enum BridgeError {
     WaitsFull,
     /// More readback copies in one batch than its pool reserved (`gpu.readback_marks_full`).
     ReadbackMarksFull,
-    /// The watcher is bound to another thread (`gpu.watch_thread`).
-    WrongThread,
+    /// The watcher is called from another thread than the one bound to it
+    /// (`gpu.not_watch_thread`).
+    NotWatchThread,
     /// A resource of its own allocation not yet in the committed residency set: it may be named
     /// after the next service point (`gpu.not_resident_yet`).
     NotResidentYet,
-    /// The parts of a batch given back to a pool that did not make them (`gpu.wrong_pool`).
-    WrongPool,
+    /// A batch given back to another pool than its own (`gpu.pool_mismatch`).
+    PoolMismatch,
 }
 
 impl BridgeError {
@@ -267,6 +276,8 @@ impl BridgeError {
             Self::InvalidDescription => "gpu.invalid_description",
             Self::ReadbackInUse => "gpu.readback_in_use",
             Self::ReadbackNotRequested => "gpu.readback_not_requested",
+            Self::ReadbackUnavailable => "gpu.readback_unavailable",
+            Self::ReadbackAbandoned => "gpu.readback_abandoned",
             Self::QueueBusy => "gpu.queue_busy",
             Self::UnknownQueue => "gpu.unknown_queue",
             Self::WaitNotSubmitted => "gpu.wait_not_submitted",
@@ -281,9 +292,9 @@ impl BridgeError {
             Self::PoolBusy => "gpu.pool_busy",
             Self::WaitsFull => "gpu.waits_full",
             Self::ReadbackMarksFull => "gpu.readback_marks_full",
-            Self::WrongThread => "gpu.watch_thread",
+            Self::NotWatchThread => "gpu.not_watch_thread",
             Self::NotResidentYet => "gpu.not_resident_yet",
-            Self::WrongPool => "gpu.wrong_pool",
+            Self::PoolMismatch => "gpu.pool_mismatch",
         }
     }
 }

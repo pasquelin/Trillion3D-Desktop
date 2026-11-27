@@ -194,7 +194,7 @@ impl Watcher {
             return if bound.id() == this {
                 Ok(())
             } else {
-                Err(BridgeError::WrongThread)
+                Err(BridgeError::NotWatchThread)
             };
         }
         // The first binding: one allocation, off the image. Another thread that bound meanwhile
@@ -204,7 +204,7 @@ impl Watcher {
             .sleeper
             .compare_and_swap(&None::<Arc<Thread>>, Some(Arc::new(std::thread::current())));
         match &*previous {
-            Some(bound) if bound.id() != this => Err(BridgeError::WrongThread),
+            Some(bound) if bound.id() != this => Err(BridgeError::NotWatchThread),
             _ => Ok(()),
         }
     }

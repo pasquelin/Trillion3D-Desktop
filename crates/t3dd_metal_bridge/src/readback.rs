@@ -161,7 +161,7 @@ impl ReadbackSlots {
         let memory = self
             .memory
             .as_ref()
-            .ok_or(BridgeError::ReadbackNotRequested)?;
+            .ok_or(BridgeError::ReadbackUnavailable)?;
         let index = u64::try_from(slot.index).map_err(|_| BridgeError::OutOfBounds)?;
         let offset = index
             .checked_mul(memory.slot_bytes)
@@ -174,7 +174,7 @@ impl ReadbackSlots {
         self.memory
             .as_ref()
             .map(|memory| &*memory.buffer.0)
-            .ok_or(BridgeError::ReadbackNotRequested)
+            .ok_or(BridgeError::ReadbackUnavailable)
     }
 
     /// The bytes the writer of the slot of index `index` copied, for a borrow just granted: read
@@ -218,7 +218,7 @@ impl ReadbackSlots {
         unsafe { core::slice::from_raw_parts(first, length) }
     }
 
-    /// The slot of index `index`, refused past the slots (`gpu.readback_not_requested`).
+    /// The slot of index `index`, refused past the slots (`gpu.out_of_bounds`).
     pub(crate) fn slot(&self, index: usize) -> Result<ReadSlot, BridgeError> {
         if index < self.slots.len() {
             Ok(ReadSlot {
@@ -226,7 +226,7 @@ impl ReadbackSlots {
                 index,
             })
         } else {
-            Err(BridgeError::ReadbackNotRequested)
+            Err(BridgeError::OutOfBounds)
         }
     }
 
@@ -235,9 +235,7 @@ impl ReadbackSlots {
         if slot.device != self.device {
             return Err(BridgeError::WrongDevice);
         }
-        self.slots
-            .get(slot.index)
-            .ok_or(BridgeError::ReadbackNotRequested)
+        self.slots.get(slot.index).ok_or(BridgeError::OutOfBounds)
     }
 
     /// Marks `slot` as written by a batch being encoded, which copies `bytes` bytes into it
@@ -323,8 +321,8 @@ impl ReadbackSlots {
 
     /// Tries to read `slot` (transition 3), without ever waiting: [`ReadOutcome::Ready`] once its
     /// batch is submitted and done on the GPU, [`ReadOutcome::NotYet`] before. Refused if the
-    /// slot is borrowed already (`gpu.readback_in_use`) or was not requested
-    /// (`gpu.readback_not_requested`). The loss of the device, which no slot survives, comes with
+    /// slot is borrowed already (`gpu.readback_in_use`), free (`gpu.readback_not_requested`) or
+    /// given up (`gpu.readback_abandoned`). The loss of the device, which no slot survives, comes with
     /// its reading (F4, `metal-pont-L2`).
     pub(crate) fn try_take(
         &self,
@@ -345,12 +343,13 @@ impl ReadbackSlots {
                         bytes: self.bytes_of(slot.index),
                     })),
                     // Given up meanwhile.
-                    Err(_) => Err(BridgeError::ReadbackNotRequested),
+                    Err(_) => Err(BridgeError::ReadbackAbandoned),
                 }
             }
             state if state == ReadState::Writing as u32 => Ok(ReadOutcome::NotYet),
             state if state == ReadState::Borrowed as u32 => Err(BridgeError::ReadbackInUse),
-            _ => Err(BridgeError::ReadbackNotRequested),
+            state if state == ReadState::Free as u32 => Err(BridgeError::ReadbackNotRequested),
+            _ => Err(BridgeError::ReadbackAbandoned),
         }
     }
 
@@ -369,8 +368,10 @@ impl ReadbackSlots {
                 ReadState::Dropped
             } else if state == ReadState::Borrowed as u32 {
                 return Err(BridgeError::ReadbackInUse);
-            } else {
+            } else if state == ReadState::Free as u32 {
                 return Err(BridgeError::ReadbackNotRequested);
+            } else {
+                return Err(BridgeError::ReadbackAbandoned);
             };
             if target
                 .state
@@ -669,7 +670,30 @@ mod tests {
             slots.try_take(foreign, &values),
             Err(BridgeError::WrongDevice)
         ));
-        assert_eq!(other.slot(1), Err(BridgeError::ReadbackNotRequested));
+        assert_eq!(other.slot(1), Err(BridgeError::OutOfBounds));
+    }
+
+    /// Each refusal of a readback slot has its one code: past the ring, `gpu.out_of_bounds`; no
+    /// memory, `gpu.readback_unavailable`; a free slot, `gpu.readback_not_requested`; a slot
+    /// given up, `gpu.readback_abandoned`.
+    #[test]
+    fn readback_refusals_say_what_they_are() {
+        let (slots, slot, values, timelines) = setup(1);
+        assert_eq!(slots.slot(1), Err(BridgeError::OutOfBounds));
+        assert_eq!(slots.range_of(slot), Err(BridgeError::ReadbackUnavailable));
+        assert!(matches!(
+            slots.try_take(slot, &values),
+            Err(BridgeError::ReadbackNotRequested)
+        ));
+        assert_eq!(slots.abandon(slot), Err(BridgeError::ReadbackNotRequested));
+        let queue = timelines.queue(0).must();
+        slots.submitted(write(&slots, slot, &values).must(), queue, 1);
+        slots.abandon(slot).must();
+        assert_eq!(slots.abandon(slot), Err(BridgeError::ReadbackAbandoned));
+        assert!(matches!(
+            slots.try_take(slot, &values),
+            Err(BridgeError::ReadbackAbandoned)
+        ));
     }
 
     /// Every interleaving of a writer (mark, submit), a reader (two tries, then the death of

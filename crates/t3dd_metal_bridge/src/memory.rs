@@ -559,14 +559,14 @@ fn check_placement(
     align: usize,
     heap_bytes: u64,
 ) -> Result<usize, BridgeError> {
-    let offset = usize::try_from(offset).map_err(|_| BridgeError::InvalidDescription)?;
-    let heap_bytes = usize::try_from(heap_bytes).map_err(|_| BridgeError::InvalidDescription)?;
+    let offset = usize::try_from(offset).map_err(|_| BridgeError::OutOfBounds)?;
+    let heap_bytes = usize::try_from(heap_bytes).map_err(|_| BridgeError::OutOfBounds)?;
     let aligned = align != 0 && offset % align == 0;
     let inside = offset
         .checked_add(size)
         .is_some_and(|end| end <= heap_bytes);
     if !aligned || !inside {
-        return Err(BridgeError::InvalidDescription);
+        return Err(BridgeError::OutOfBounds);
     }
     Ok(offset)
 }
