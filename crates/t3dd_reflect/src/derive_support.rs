@@ -10,12 +10,11 @@
 use core::marker::PhantomData;
 
 pub use t3dd_base::is_name_segment;
-use t3dd_base::{ColorSpace, Rate, TimecodeFormat};
+use t3dd_base::{ColorSpace, Rate, TimecodeFormat, is_dotted_name};
 
 use crate::desc::{FieldDesc, NumericRange, TypeDesc, TypeKind, ValueKind};
 use crate::error::ReflectError;
 use crate::reflect::{Reflect, Reflected, boxed_default};
-use crate::text_form::dotted_segments;
 use crate::unit::Unit;
 
 /// Tells at compile time whether `T` implements `Default`: its associated constants, given
@@ -313,14 +312,12 @@ pub const fn edited_together(kind: ValueKind) -> bool {
     )
 }
 
-/// Whether `text` is a stable name: segments `[a-z][a-z0-9_]*` joined by dots, two at
-/// least (`module.name`, `domain.setting`).
+/// Whether `text` is a stable name: a name of the engine, segments `[a-z][a-z0-9_]*` joined by
+/// dots, at least `t3dd_base::DOTTED_NAME_MIN_SEGMENTS` of them (`module.name`,
+/// `domain.setting`), the one grammar of the foundation.
 pub const fn is_stable_name(text: &str) -> bool {
-    dotted_segments(text) >= MODULE_AND_NAME
+    is_dotted_name(text)
 }
-
-/// The segments a stable name has at least: its module, then its name.
-const MODULE_AND_NAME: usize = 2;
 
 #[cfg(test)]
 mod tests {

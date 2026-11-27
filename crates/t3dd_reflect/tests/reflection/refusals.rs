@@ -9,9 +9,9 @@ use t3dd_base::{RawHandle, Timecode};
 use t3dd_collections::{find_name, intern};
 use t3dd_math::{Vec3, WorldPosition};
 use t3dd_reflect::{
-    Admitted, FieldDesc, NameRule, NumericRange, ReflectError, ReflectReader, TextSpan,
-    UnknownFields, ValueEvent as E, check_bounds, check_bounds_keeping_infinities,
-    pattern_is_supported,
+    Admitted, FieldDesc, NameRule, NumericRange, PATTERN_PROGRAM_CAPACITY, ReflectError,
+    ReflectReader, TextSpan, UnknownFields, ValueEvent as E, check_bounds,
+    check_bounds_keeping_infinities, pattern_is_supported,
 };
 
 use crate::Outcome;
@@ -600,7 +600,10 @@ fn a_pattern_outside_the_subset_says_so() -> Outcome {
 
 #[test]
 fn a_pattern_too_big_says_so() -> Outcome {
-    let huge = "a{300}";
+    // One repetition more than the room of the build: each an instruction, and one to end.
+    static HUGE: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| format!("a{{{PATTERN_PROGRAM_CAPACITY}}}"));
+    let huge: &'static str = &HUGE;
     assert!(pattern_is_supported(huge).is_err());
     let field = TRACK_FIELDS[14].with_pattern(huge);
     assert_eq!(

@@ -20,7 +20,7 @@ use crate::document::syntax_copy::{
 };
 use crate::document::walk::map_handles;
 use crate::format::syntax::scalars::write_text;
-use crate::format::syntax::tree::Span32;
+use crate::format::syntax::tree::{ADD, COMPONENT, FIELD, REMOVE, Span32, TARGET, VALUE};
 use crate::format::syntax::value::to_u32;
 use crate::format::syntax::{LoadMode, ObjectNode, SourceTree, Table, TableKind, ValueShape};
 
@@ -268,17 +268,17 @@ impl Document {
         };
         copy_tables(&replaced.syntax, held.as_ref(), Some(selector), to);
         to.begin_table(TableKind::ObjectOverride, "", 0);
-        to.push_text("target", target);
+        to.push_text(TARGET, target);
         if let Some(component) = component {
-            to.push_text("component", component);
+            to.push_text(COMPONENT, component);
         }
         if let Some(field) = field {
-            to.push_text("field", field);
+            to.push_text(FIELD, field);
         }
         match change {
-            OverrideEdit::Value(value) => to.push_entry("value", value, shape_of(value)),
-            OverrideEdit::Add(table) => to.push_entry("add", table, ValueShape::Table),
-            OverrideEdit::Remove => to.push_entry("remove", "true", ValueShape::Boolean),
+            OverrideEdit::Value(value) => to.push_entry(VALUE, value, shape_of(value)),
+            OverrideEdit::Add(table) => to.push_entry(ADD, table, ValueShape::Table),
+            OverrideEdit::Remove => to.push_entry(REMOVE, "true", ValueShape::Boolean),
         }
         self.end_keys(at);
         Ok(())
@@ -468,11 +468,10 @@ fn selects(tree: &SourceTree, table: &Table, selector: OverrideAddress<'_>) -> b
             field,
         } => {
             let table = OverrideTable { tree, table };
-            table.text("target") == Some(target)
-                && component.is_none_or(|component| {
-                    table.text("component").unwrap_or_default() == component
-                })
-                && field.is_none_or(|field| table.text("field").unwrap_or_default() == field)
+            table.text(TARGET) == Some(target)
+                && component
+                    .is_none_or(|component| table.text(COMPONENT).unwrap_or_default() == component)
+                && field.is_none_or(|field| table.text(FIELD).unwrap_or_default() == field)
         }
     }
 }
@@ -518,11 +517,11 @@ impl Document {
                 match change(rank) {
                     Some(OverrideEdit::Value(value)) => {
                         let value = Replacement::Value(value, shape_of(value));
-                        copy_table_replacing(old, table, ("value", value), to);
+                        copy_table_replacing(old, table, (VALUE, value), to);
                     }
                     Some(OverrideEdit::Add(value)) => {
                         let value = Replacement::Value(value, ValueShape::Table);
-                        copy_table_replacing(old, table, ("add", value), to);
+                        copy_table_replacing(old, table, (ADD, value), to);
                     }
                     Some(OverrideEdit::Remove) | None => copy_table(old, table, to),
                 }
@@ -542,10 +541,7 @@ impl Document {
         let tree = &self.syntax;
         for table in tree.tables(node).iter().skip(1) {
             if table.kind() == TableKind::Track {
-                each(
-                    tree.entry(table, "target")
-                        .and_then(|entry| tree.text(entry)),
-                );
+                each(tree.entry(table, TARGET).and_then(|entry| tree.text(entry)));
             }
         }
     }
@@ -573,14 +569,14 @@ impl Document {
             let to = &mut self.syntax;
             for table in old.tables(&held).iter().skip(1) {
                 let target = (table.kind() == TableKind::Track)
-                    .then(|| old.entry(table, "target").and_then(|entry| old.text(entry)))
+                    .then(|| old.entry(table, TARGET).and_then(|entry| old.text(entry)))
                     .flatten();
                 match target.and_then(&mut *retarget) {
                     Some(id) => {
                         // The text of the identity, written in place: no allocation.
                         let mut text = [0_u8; STABLE_ID_TEXT_BYTES];
                         let target = Replacement::Text(id_text(id, &mut text));
-                        copy_table_replacing(old, table, ("target", target), to);
+                        copy_table_replacing(old, table, (TARGET, target), to);
                     }
                     None => copy_table(old, table, to),
                 }

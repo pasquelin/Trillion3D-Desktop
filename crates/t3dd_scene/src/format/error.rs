@@ -5,6 +5,7 @@ use core::fmt;
 use t3dd_base::{ErrorCode, HasErrorCode, StableId};
 
 use crate::format::codes;
+use crate::format::syntax::SHARD_COUNT_REASON;
 
 /// Where something lies in a scene file: its line and its column, both from 1 (the column
 /// in characters), and the object whose block holds it when it is known. The file itself is
@@ -56,7 +57,7 @@ pub enum Unwritable {
     EntityOutsideDocument,
     /// A component whose type is not a structure: a block of a file is a table of fields.
     NotAStructure,
-    /// A count of shards that is not a power of two from 2 to 65 536.
+    /// A count of shards that is not a power of two within the bounds of the format.
     ShardCount,
 }
 
@@ -69,7 +70,7 @@ impl Unwritable {
                 "a reference to an entity that no object of the document holds"
             }
             Self::NotAStructure => "a component written to a file must be a structure",
-            Self::ShardCount => "a count of shards is a power of two from 2 to 65 536",
+            Self::ShardCount => SHARD_COUNT_REASON,
         }
     }
 }
