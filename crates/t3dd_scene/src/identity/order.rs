@@ -14,13 +14,22 @@
 //! between two (`a` before `a0`): the placement says so (`Tied`), the identities of the
 //! siblings order them, and the edition that inserts gives the tied siblings new keys.
 
-/// The digits of an order key, in increasing order. The order of their bytes is the order of
-/// the digits, so that a key compares as its text: a format constant, the same in every
-/// version of the engine.
+/// Fixed (format): the digits of an order key, in increasing order. The order of their bytes is
+/// the order of the digits, so that a key compares as its text: the same in every version of
+/// the engine.
 const DIGITS: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
 /// The count of digits: the base of the keys.
-const BASE: usize = 62;
+const BASE: usize = DIGITS.len();
+
+/// The value of the digit `A`, after the decimal digits.
+const UPPER_START: usize = (b'9' - b'0') as usize + 1;
+
+/// The value of the digit `a`, after the decimal digits and the capital letters.
+const LOWER_START: usize = UPPER_START + (b'Z' - b'A') as usize + 1;
+
+/// Fixed (format): the length of the shortest integer, its head and one digit (`a0`).
+const SHORTEST_INTEGER: usize = 2;
 
 /// The lowest digit: a fraction never ends with it, so that a key always fits before.
 const ZERO: u8 = b'0';
@@ -34,8 +43,8 @@ const INTEGER_ZERO: &str = "a0";
 /// The head of the lowest integer: `A`, then twenty-six lowest digits. No key is below it.
 const LOWEST_HEAD: u8 = b'A';
 
-/// The length of the lowest integer, its head included.
-const LOWEST_LENGTH: usize = 27;
+/// The length of the lowest integer, its head included: the longest of the heads `A` to `Z`.
+const LOWEST_LENGTH: usize = (b'Z' - LOWEST_HEAD) as usize + SHORTEST_INTEGER;
 
 /// Where a new key lies.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -61,8 +70,8 @@ pub fn is_order_key(text: &str) -> bool {
 fn digit(byte: u8) -> Option<usize> {
     match byte {
         b'0'..=b'9' => Some(usize::from(byte - b'0')),
-        b'A'..=b'Z' => Some(usize::from(byte - b'A') + 10),
-        b'a'..=b'z' => Some(usize::from(byte - b'a') + 36),
+        b'A'..=b'Z' => Some(usize::from(byte - b'A') + UPPER_START),
+        b'a'..=b'z' => Some(usize::from(byte - b'a') + LOWER_START),
         _ => None,
     }
 }
@@ -98,8 +107,8 @@ pub fn order_key_between(before: &str, after: Option<&str>, out: &mut String) ->
 /// The length of the integer whose head is `head`.
 fn integer_length(head: u8) -> Option<usize> {
     match head {
-        b'a'..=b'z' => Some(usize::from(head - b'a') + 2),
-        b'A'..=b'Z' => Some(usize::from(b'Z' - head) + 2),
+        b'a'..=b'z' => Some(usize::from(head - b'a') + SHORTEST_INTEGER),
+        b'A'..=b'Z' => Some(usize::from(b'Z' - head) + SHORTEST_INTEGER),
         _ => None,
     }
 }
@@ -272,7 +281,7 @@ fn fraction_between(low: &str, high: Option<&str>, out: &mut String) -> bool {
             .and_then(digit)
             .unwrap_or(BASE);
         if high_digit.saturating_sub(low_digit) > 1 {
-            out.push(char::from(digit_byte((low_digit + high_digit) / 2)));
+            out.push(char::from(digit_byte(low_digit.midpoint(high_digit))));
             return true;
         }
         // Adjacent digits: the bound above, cut after this digit, when what follows it there
@@ -331,8 +340,8 @@ fn bytes_between(low: &str, high: Option<&str>, out: &mut String) -> OrderPlacem
     out.push_str(low);
     for &byte in rest.as_bytes() {
         let under = DIGITS.iter().filter(|&&digit| digit < byte).count();
-        if under >= 2 {
-            out.push(char::from(digit_byte(under / 2)));
+        if under > 1 {
+            out.push(char::from(digit_byte(0_usize.midpoint(under))));
             return OrderPlacement::Between;
         }
         if byte > ZERO {
@@ -349,7 +358,7 @@ fn bytes_between(low: &str, high: Option<&str>, out: &mut String) -> OrderPlacem
     out.clear();
     // Only lowest digits under the rest: the key after without its last character, when it
     // is longer by two or more, still lies above the key before (`a`, `a00`: `a0`).
-    if high.chars().count() >= low.chars().count() + 2
+    if high.chars().count() > low.chars().count() + 1
         && let Some((last, _)) = high.char_indices().next_back()
         && let Some(cut) = high.get(..last)
         && cut > low

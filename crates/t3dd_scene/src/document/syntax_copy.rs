@@ -4,6 +4,7 @@
 
 use t3dd_base::StableId;
 
+use crate::format::syntax::scalars::starts_as_time;
 use crate::format::syntax::tree::{Entry, Span32, Table};
 use crate::format::syntax::value::{NONE, to_u32};
 use crate::format::syntax::{ObjectNode, SourceTree, TableKind, ValueShape};
@@ -203,10 +204,7 @@ pub(crate) fn shape_of(text: &str) -> ValueShape {
 
 /// Whether a text is a TOML date or time: `1979-05-27…` or `07:32…`.
 fn is_date_time(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    bytes.get(4) == Some(&b'-')
-        && bytes
-            .get(..4)
-            .is_some_and(|year| year.iter().all(u8::is_ascii_digit))
-        || bytes.get(2) == Some(&b':')
+    matches!(text.as_bytes(), [y0, y1, y2, y3, b'-', ..]
+        if [y0, y1, y2, y3].iter().all(|digit| digit.is_ascii_digit()))
+        || starts_as_time(text)
 }

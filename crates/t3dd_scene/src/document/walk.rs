@@ -7,6 +7,8 @@ use t3dd_reflect::{
     VariantDesc,
 };
 
+use crate::format::WORLD_AXES;
+
 /// Whether a value of `root` can hold a reference to an entity, at any depth; `seen` is a
 /// buffer of the walk, kept by the caller.
 pub(crate) fn holds_entities(root: &'static TypeDesc, seen: &mut Vec<&'static TypeDesc>) -> bool {
@@ -122,7 +124,7 @@ impl ValueVisitor for PathHandles<'_> {
     fn entity(&mut self, value: RawHandle) {
         (self.each)(value, self.path);
     }
-    fn world_position(&mut self, _value: [f64; 3]) {}
+    fn world_position(&mut self, _value: [f64; WORLD_AXES]) {}
     fn asset_ref(&mut self, _value: AssetId) {}
     fn rate(&mut self, _value: Rate) {}
     fn timecode(&mut self, _value: Timecode, _format: Option<TimecodeFormat>) {}

@@ -112,6 +112,7 @@ impl LineCursor {
 /// Where a conflict marker of a text merge (`<<<<<<<`, `=======`, `>>>>>>>`, `|||||||`)
 /// starts a line of `text`, if one does.
 pub(crate) fn conflict_marker(text: &str) -> Option<usize> {
+    /// Fixed (standard): the four markers of conflict git writes in a text merge.
     const MARKERS: [&[u8]; 4] = [b"<<<<<<<", b"=======", b">>>>>>>", b"|||||||"];
     let bytes = text.as_bytes();
     let mut line = 0;

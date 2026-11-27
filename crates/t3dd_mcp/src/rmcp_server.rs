@@ -33,27 +33,20 @@ use crate::host::McpHost;
 use crate::places::{Place, Places};
 use crate::plan_b::{Line, Read, read_outcome, refusal, take_line, too_long, tools_list};
 use crate::server::{
-    Completion, INSTRUCTIONS, INTERNAL_ERROR, McpServer, RpcError, SERVER_NAME, ToolOutcome,
-    answer_error, call_failed, cancel_job, fetch, served, zero_waits,
+    Completion, INSTRUCTIONS, INTERNAL_ERROR, McpServer, PROTOCOL_VERSIONS, RpcError, SERVER_NAME,
+    ToolOutcome, answer_error, call_failed, cancel_job, fetch, served, zero_waits,
 };
-
-/// The bytes the pipe between the adapter and `rmcp` holds before a writer waits. Not a choice
-/// of behaviour: messages are whole lines either way, and the pipe only paces the copy of one
-/// line from a side to the other; 64 KiB is the size of a pipe of the system.
-const PIPE_BYTES: usize = 64 * 1024;
-
-/// The messages waiting for the one writer of the output. Not a choice of behaviour either: a
-/// bound that only paces the reader of `rmcp`'s answers, which never loses one (the protocol
-/// answers each request once, in any order).
-const OUTPUT_LINES: usize = 64;
+use crate::settings::McpSettings;
 
 /// The identifier of the `ping` the adapter sends `rmcp` once the input ended: answered after
 /// every message before it was taken by `rmcp`. Its answer goes to no client. A client that
 /// used it already makes it take a number after it (`t3dd.end_of_input.1`…).
 const END_OF_INPUT: &str = "t3dd.end_of_input";
 
-/// The revisions `rmcp` is told this server implements.
-const VERSIONS: [ProtocolVersion; 2] =
+/// Fixed (standard): the revisions of MCP `rmcp` is told this server implements, `2026-07-28`
+/// and `2025-11-25`, those of [`PROTOCOL_VERSIONS`](crate::PROTOCOL_VERSIONS), as `rmcp` names
+/// them.
+const VERSIONS: [ProtocolVersion; PROTOCOL_VERSIONS.len()] =
     [ProtocolVersion::V_2026_07_28, ProtocolVersion::V_2025_11_25];
 
 /// The handler `rmcp` calls: our server, shared with the router of `tools/list`, and the places
@@ -612,6 +605,20 @@ impl EndOfInput {
     }
 }
 
+/// The pipe between the adapter and `rmcp`: `mcp.pipe_bytes` held each way before a writer
+/// waits. It only paces the copy of a line from one side to the other; messages are whole lines
+/// either way.
+fn pipe(settings: &McpSettings) -> (tokio::io::DuplexStream, tokio::io::DuplexStream) {
+    tokio::io::duplex(usize::try_from(settings.pipe_bytes()).unwrap_or(usize::MAX))
+}
+
+/// The messages waiting for the one writer of the output: `mcp.pending_lines` of them before
+/// the reader of `rmcp`'s answers waits, which never loses one (the protocol answers each
+/// request once, in any order).
+fn output_queue(settings: &McpSettings) -> (mpsc::Sender<Line>, mpsc::Receiver<Line>) {
+    mpsc::channel::<Line>(usize::try_from(settings.pending_lines()).unwrap_or(usize::MAX))
+}
+
 /// Serves MCP on `rmcp` over a stream of lines (`t3dd mcp`: the standard input and output of
 /// the tool), one message per line, at most `mcp.max_message_bytes`, until `input` ends.
 /// `tools/list` is answered from the pages; every other message goes to `rmcp`.
@@ -638,10 +645,11 @@ pub async fn serve_rmcp(
 ) -> io::Result<()> {
     let max = usize::try_from(server.settings().max_message_bytes()).unwrap_or(usize::MAX);
     let places = server.places();
+    let (ours, theirs) = pipe(server.settings());
+    let (lines, mut writes) = output_queue(server.settings());
     let server = Arc::new(Mutex::new(server));
     let serving = Arc::new(Serving::default());
     let end_of_input = Arc::new(EndOfInput::default());
-    let (ours, theirs) = tokio::io::duplex(PIPE_BYTES);
     let (their_read, their_write) = tokio::io::split(theirs);
     let (our_read, mut our_write) = tokio::io::split(ours);
     // `rmcp` waits for the first request of the client that opens a session before it serves:
@@ -663,7 +671,6 @@ pub async fn serve_rmcp(
         service.waiting().await.map_err(io::Error::other)?;
         Ok::<(), io::Error>(())
     });
-    let (lines, mut writes) = mpsc::channel::<Line>(OUTPUT_LINES);
     // The one writer of the output: answers of `rmcp` and pages, each message whole.
     let writer = tokio::spawn(async move {
         // Small pieces gathered, a large page or envelope written as it is, never copied.
@@ -889,6 +896,43 @@ mod tests {
             br#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#,
         );
         assert!(before.unanswered().is_empty());
+    }
+
+    /// A value of a setting the declaration admits.
+    fn admitted(settings: Result<McpSettings, crate::OutOfBounds>) -> McpSettings {
+        settings.unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    #[test]
+    fn the_pipe_holds_mcp_pipe_bytes() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap_or_else(|error| panic!("an executor: {error}"));
+        let default = McpSettings::default().pipe_bytes();
+        for bytes in [default / 4, default, default * 4] {
+            let settings = admitted(McpSettings::default().with_pipe_bytes(bytes));
+            let (mut ours, _theirs) = pipe(&settings);
+            let size = usize::try_from(bytes).unwrap_or(usize::MAX);
+            // A write into a pipe nobody reads takes what the pipe holds, no more.
+            let written = runtime.block_on(ours.write(&vec![0_u8; size * 2]));
+            assert_eq!(written.ok(), Some(size), "{bytes}");
+        }
+    }
+
+    #[test]
+    fn the_output_queue_holds_mcp_pending_lines() {
+        let default = McpSettings::default().pending_lines();
+        for lines in [1, default, default * 4] {
+            let settings = admitted(McpSettings::default().with_pending_lines(lines));
+            let (queue, _writes) = output_queue(&settings);
+            for line in 0..lines {
+                assert!(
+                    queue.try_send(Line::Bytes(Vec::new())).is_ok(),
+                    "{line} of {lines}"
+                );
+            }
+            assert!(queue.try_send(Line::Bytes(Vec::new())).is_err(), "{lines}");
+        }
     }
 
     #[test]

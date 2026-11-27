@@ -26,6 +26,7 @@ use crate::format::{
 };
 use crate::identity::is_order_key;
 use crate::migrate::MigrationRegistry;
+use crate::settings::{SceneDocumentSettings, SceneSourceKeySettings};
 
 /// The keys an object record holds whole: an object with these keys only, uncommented, keeps
 /// nothing by syntax.
@@ -37,12 +38,34 @@ pub(crate) const RECORD_KEYS: &[&str] = &["name", "parent", "order"];
 /// The value of the header key `purpose` of a screen of the interface (§3.22.2).
 const UI_SCREEN: &str = "ui_screen";
 
-/// The bounds of a reading, from the settings of the scene.
+/// The bounds of a reading, from the settings of the scene: made by `from_settings` from the
+/// values the registry resolved and checked, or by `Default` from their declared defaults.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DocumentLimits {
     /// The longest key of source an object holds, in bytes (`scene.source_key.max_bytes`): a
     /// longer one is kept and said.
     pub source_key_max_bytes: u32,
+}
+
+impl DocumentLimits {
+    /// The bounds `settings` give.
+    pub fn from_settings(settings: &SceneDocumentSettings) -> Self {
+        Self::of(&settings.source_key)
+    }
+
+    /// The bounds `source_key` gives.
+    fn of(source_key: &SceneSourceKeySettings) -> Self {
+        Self {
+            source_key_max_bytes: source_key.max_bytes,
+        }
+    }
+}
+
+impl Default for DocumentLimits {
+    /// The bounds of the declared defaults.
+    fn default() -> Self {
+        Self::of(&SceneSourceKeySettings::default())
+    }
 }
 
 /// What a reading of a document needs from its host.
@@ -801,9 +824,7 @@ mod tests {
         let context = DocumentRead {
             types: &types,
             migrations: &migrations,
-            limits: DocumentLimits {
-                source_key_max_bytes: 256,
-            },
+            limits: DocumentLimits::default(),
         };
         let mut document = Document::new();
         let mut report = ReadReport::new();
@@ -830,6 +851,40 @@ mod tests {
         DocumentWriter::new().write_text(&document, &mut kept)?;
         assert_eq!(kept, written);
         assert_eq!(document.kept.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn the_longest_key_of_source_follows_its_setting() -> Result<(), Box<dyn std::error::Error>> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&THINGS);
+        let types = registry.freeze()?;
+        let migrations = MigrationRegistry::new();
+        let key = "k".repeat(20);
+        let text = format!(
+            "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nsource_key = \"{key}\"\n"
+        );
+        let said = |limits: DocumentLimits| -> Result<usize, Box<dyn std::error::Error>> {
+            let context = DocumentRead {
+                types: &types,
+                migrations: &migrations,
+                limits,
+            };
+            let mut document = Document::new();
+            let mut report = ReadReport::new();
+            document.read(&text, &context, &mut RecordReader::new(), &mut report)?;
+            assert_eq!(document.find_source_key(&key).count(), 1, "kept");
+            Ok(report
+                .remarks
+                .list()
+                .iter()
+                .filter(|remark| remark.code == format_codes::VALUE_INVALID)
+                .count())
+        };
+        assert_eq!(said(DocumentLimits::default())?, 0);
+        let mut settings = SceneDocumentSettings::default();
+        settings.source_key.max_bytes = 16;
+        assert_eq!(said(DocumentLimits::from_settings(&settings))?, 1);
         Ok(())
     }
 
