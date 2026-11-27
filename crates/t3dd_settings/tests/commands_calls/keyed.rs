@@ -377,8 +377,9 @@ fn keyed_default_out_of_bounds_is_refused_at_freeze() {
         assert_eq!(error.to_string(), said);
     }
     // A value of the command line past its bounds, or beyond the limit a platform file gives
-    // the device.
-    let device = u64::from(FAST_LANE_WEIGHT);
+    // the device: the greatest value the device allows, one under the end of the bounds, and
+    // the end of the bounds past it.
+    let device_most = u64::from(*LaneSettings::WEIGHT_RANGE.end()) - 1;
     let refusals = [
         (
             launch_lanes(
@@ -398,13 +399,13 @@ fn keyed_default_out_of_bounds_is_refused_at_freeze() {
                 &[&lane_keys()],
                 &[&LANE_SET],
                 &Launch {
-                    command_line: &[(SLOW, SettingValue::Unsigned(device + 1))],
-                    device_max: &[(SLOW, SettingValue::Unsigned(device))],
+                    command_line: &[(SLOW, SettingValue::Unsigned(device_most + 1))],
+                    device_max: &[(SLOW, SettingValue::Unsigned(device_most))],
                 },
             ),
-            String::from(
+            format!(
                 "argument 1 refused: setting.beyond_device_limit: beyond the limit of this \
-                 device (- to 9); setting.platform.list says which file sets it",
+                 device (- to {device_most}); setting.platform.list says which file sets it",
             ),
         ),
     ];
