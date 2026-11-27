@@ -296,13 +296,16 @@ impl World {
         if self.cells.bindings.load(Ordering::Acquire) > 0 {
             return Err(EcsError::BindingOpen);
         }
-        if systems.world != self.id()
-            || systems.stamp != self.cells.types.stamp()
-            || systems
-                .authority
-                .is_some_and(|mode| mode != self.authority_check())
-        {
+        if systems.world != self.id() || systems.stamp != self.cells.types.stamp() {
             return Err(EcsError::BindWrongValue);
+        }
+        if let Some(graph) = systems.authority
+            && graph != self.authority_check()
+        {
+            return Err(EcsError::AuthorityMismatch {
+                graph,
+                world: self.authority_check(),
+            });
         }
         // A graph that breaks the rules of the classes is never prepared.
         systems.check()?;

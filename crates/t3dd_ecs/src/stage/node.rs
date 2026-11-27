@@ -202,6 +202,8 @@ struct Seen {
 /// The node of a parallel system of body `B`.
 pub(crate) struct SystemNode<B: SystemBody> {
     world: WorldId,
+    /// The mode of authority it was built for: a binding of a world of another mode is refused.
+    authority: AuthorityCheck,
     rank: NodeRank,
     activation: Activation,
     /// The types of components its queries read or write: what a borrow refused is looked
@@ -453,6 +455,13 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         if binding.world() != self.world {
             return Err(EcsError::BindWrongValue);
         }
+        // The mode of the world may have changed since the graph was prepared: one comparison.
+        if binding.authority() != self.authority {
+            return Err(EcsError::AuthorityMismatch {
+                graph: self.authority,
+                world: binding.authority(),
+            });
+        }
         let share = binding.share();
         // Told when a step is abandoned; registered before any field changes.
         share.cells.run_versions.register(&self.rewind)?;
@@ -566,6 +575,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
     let rewind = Arc::new(NodeRewind::new(deadline.clone(), kept));
     let node = SystemNode::<B> {
         world: setup.world,
+        authority: setup.authority,
         rank: setup.rank,
         activation,
         components,
@@ -762,6 +772,8 @@ pub type ExclusiveRun = fn(&mut World) -> Result<(), EcsError>;
 /// The node of an exclusive system: a barrier that receives the world.
 pub(crate) struct ExclusiveSystem {
     world: WorldId,
+    /// The mode of authority it was built for: a binding of a world of another mode is refused.
+    authority: AuthorityCheck,
     run: ExclusiveRun,
 }
 
@@ -794,6 +806,24 @@ impl ExclusiveTask for ExclusiveSystem {
         self.run_on(world, WorldVersion(ctx.version()))
             .map_err(fault)?;
         Ok(ExclusiveOutcome::Continue)
+    }
+
+    fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
+        let binding = binding.downcast_mut::<StorageBinding>().ok_or(BindError {
+            code: codes::BIND_WRONG_VALUE,
+        })?;
+        // An exclusive system of the authority built for a world that was its own would run on
+        // a client: the mode is compared at its binding too, one comparison.
+        if binding.authority() != self.authority {
+            let refused = EcsError::AuthorityMismatch {
+                graph: self.authority,
+                world: binding.authority(),
+            };
+            return Err(BindError {
+                code: refused.code(),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -833,6 +863,7 @@ pub fn build_exclusive(
         shared: Vec::new(),
         node: StageNode::Exclusive(ExclusiveSystem {
             world: setup.world,
+            authority: setup.authority,
             run,
         }),
         readers: EventReaders::default(),

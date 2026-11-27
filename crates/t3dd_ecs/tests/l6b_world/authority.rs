@@ -165,7 +165,13 @@ fn the_mode_of_authority_is_kept_by_the_graph() -> Outcome {
         };
         world.set_authority_check(world_in);
         let refused = world.prepare_systems(GraphSlot(0), &compiled.systems).err();
-        assert_eq!(refused, Some(EcsError::BindWrongValue));
+        assert_eq!(
+            refused,
+            Some(EcsError::AuthorityMismatch {
+                graph: built_for,
+                world: world_in,
+            })
+        );
         assert_eq!(
             refused.map(|error| t3dd_base::HasErrorCode::code(&error)),
             Some(t3dd_ecs::codes::BIND_WRONG_VALUE)
@@ -235,5 +241,39 @@ fn a_client_step_leaves_out_the_systems_of_the_authority() -> Outcome {
     glows.sort_by(f32::total_cmp);
     assert_eq!(glows, [0.0, 1.0, 2.0, 2.0]);
     machine.release()?;
+    Ok(())
+}
+
+#[test]
+fn a_graph_bound_in_one_mode_is_refused_in_the_other() -> Outcome {
+    // A graph prepared in one mode, the mode of the world changed before its binding: refused
+    // at the binding, in both ways, for a parallel system and for an exclusive one; prepared
+    // again for the new mode, it binds and runs.
+    let ordinary = [&GLOW];
+    let exclusive = [&PACE];
+    for (built_for, then) in [
+        (AuthorityCheck::Off, AuthorityCheck::Remote),
+        (AuthorityCheck::Remote, AuthorityCheck::Off),
+    ] {
+        for systems in [&ordinary[..], &exclusive[..]] {
+            let mut world = duel()?;
+            world.set_authority_check(built_for);
+            let types = world.types().clone();
+            let compiled = compile_shape(world.id(), &types, built_for, Shape::of(systems))?;
+            world.prepare_systems(GraphSlot(0), &compiled.systems)?;
+            world.set_authority_check(then);
+            let runner = Runner::start(0)?;
+            let graph = runner.scheduler.compile_graph(compiled.spec)?;
+            let refused = refused_by(&world, graph, "bound in another mode")?;
+            assert_eq!(refused.error.code, t3dd_ecs::codes::BIND_WRONG_VALUE);
+            drop(runner);
+            // Built and prepared again for the mode of the world: it binds, and runs.
+            let mut runner = Runner::start(0)?;
+            let mut machine =
+                Machine::with_shape(&mut runner, world.into_world(), Shape::of(systems))?;
+            machine.play(1)?;
+            machine.release()?;
+        }
+    }
     Ok(())
 }

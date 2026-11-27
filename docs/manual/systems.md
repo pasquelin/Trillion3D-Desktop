@@ -250,12 +250,12 @@ touches no type, so one that takes the deferred writer without changing anything
 runs everywhere. Until the records are checked against `touches` (with the option
 `rollback`), a world whose authority is elsewhere trusts what it says.
 
-A system is built for the mode of authority of its world, and its graph keeps that mode:
-preparing a world of another mode for the graph is refused (`ecs.bind_wrong_value`). A graph
-already prepared and bound is not checked again when the mode changes: it goes on in the mode
-it was built for, so after changing the mode build the graph again and prepare the world for
-it. A `TestWorld` does it for you: when the mode of its world changes, it builds its systems
-again, each then running as at its first run.
+A system is built for the mode of authority of its world, and its graph keeps that mode: a
+world of another mode refuses the graph when it is prepared for it and when the graph is bound
+to it (`ecs.bind_wrong_value`; the refusal of the preparation names both modes), each node
+comparing the mode it was built for, an exclusive one too. After changing the mode, build the
+graph again and prepare the world for it. A `TestWorld` does it for you: when the mode of its
+world changes, it builds its systems again, each then running as at its first run.
 
 ### Classes of state: `cosmetic` and `derived`
 
@@ -378,7 +378,7 @@ alone, one after the other, in the order of the graph.
 |------|------|
 | `ecs.access_contradiction` | a system names the same data twice with a write among them (a query that writes `Position` and one that reads it), or takes two deferred writers (two `EventOutbox`, or an `EventOutbox` and a `&mut DeferredWriter`), or two `EventInbox` of one type of event (they would share one reader). Refused when the system is built, with the system and the type named |
 | `task.access_conflict` | at run time, a system finds the data it declared held by another one: a mistake in a declaration, never a wait. The message names the system and the type |
-| `ecs.bind_wrong_value` | a graph of systems bound to another world than the one it was made for, or to a world not prepared for it; a system built for another world added to a graph; a built system already prepared for one graph, prepared again for another; a graph whose systems were built for another mode of authority than the world's, or systems built for two modes gathered in one graph; a rank of a `TestWorld` that another system holds |
+| `ecs.bind_wrong_value` | a graph of systems bound to another world than the one it was made for, or to a world not prepared for it; a system built for another world added to a graph; a built system already prepared for one graph, prepared again for another; a graph whose systems were built for another mode of authority than the world's, prepared for it or bound to it, or systems built for two modes gathered in one graph; a rank of a `TestWorld` that another system holds |
 | `ecs.stale` | a node of a graph whose world was prepared again without it: its reader of events, or its writer of deferred changes, was removed or given to another |
 | `ecs.family_on_exclusive` | an exclusive system declared in a family; refused when your code compiles, and when a declaration written by hand is built |
 | `ecs.cosmetic_read_by_predicted` | a `predicted` system that reads a `cosmetic` type or filters on one (when it is built), or an event a `cosmetic` system of its graph sends or a resource it writes (when the graph is checked, and when a world is prepared for it): the advice is to read it elsewhere, or to send or write it from a system that is not `cosmetic` |

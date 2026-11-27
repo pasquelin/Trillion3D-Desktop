@@ -8,6 +8,7 @@ use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_base::{ErrorCode, HasErrorCode, NameKey};
 use t3dd_reflect::ReflectError;
 
+use crate::deferred::AuthorityCheck;
 use crate::entity::EntityHandle;
 
 /// The codes of the world: a closed list, and `ALL` holds it.
@@ -407,6 +408,14 @@ pub enum EcsError {
         /// The stable name of the type, which is not `cosmetic`.
         ty: &'static str,
     },
+    /// `ecs.bind_wrong_value`: a graph built for one mode of authority, prepared for or bound
+    /// to a world of another (docs/design/ecs.md amendment 24 point 41 (a)).
+    AuthorityMismatch {
+        /// The mode the systems of the graph were built for.
+        graph: AuthorityCheck,
+        /// The mode of the world.
+        world: AuthorityCheck,
+    },
     /// `ecs.cosmetic_read_by_predicted`: the system `predicted` and the event or the resource
     /// it reads, which a system `cosmetic` of its graph emits or writes.
     CosmeticSourceReadByPredicted {
@@ -506,7 +515,7 @@ impl HasErrorCode for EcsError {
             Self::QueryRefused { .. }
             | Self::QueryTooManyData { .. }
             | Self::QueryTooManyFiltered { .. } => codes::QUERY_REFUSED,
-            Self::BindWrongValue => codes::BIND_WRONG_VALUE,
+            Self::BindWrongValue | Self::AuthorityMismatch { .. } => codes::BIND_WRONG_VALUE,
             Self::NodeInputNotWorld => codes::NODE_INPUT_NOT_WORLD,
             Self::RunWrongWorld => codes::RUN_WRONG_WORLD,
             Self::NodeNotBound => codes::NODE_NOT_BOUND,
@@ -616,6 +625,10 @@ impl fmt::Display for EcsError {
             ),
             Self::BindWrongValue => f.write_str(
                 "a node of the world was bound with something other than the binding of its world",
+            ),
+            Self::AuthorityMismatch { graph, world } => write!(
+                f,
+                "the graph was built for the mode of authority {graph:?} and the world is in the mode {world:?}: build the graph again for the mode of the world, and prepare the world for it again"
             ),
             Self::RunWrongWorld => {
                 f.write_str("a node of the world was run on another world than its graph's")
@@ -797,6 +810,17 @@ mod tests {
         ] {
             assert_eq!(error.code(), code);
             assert!(error.to_string().contains(said), "{error}");
+        }
+        // A graph of another mode of authority, under the code of a wrong binding, says both
+        // modes and to prepare again.
+        let mismatch = EcsError::AuthorityMismatch {
+            graph: AuthorityCheck::Off,
+            world: AuthorityCheck::Remote,
+        };
+        assert_eq!(mismatch.code(), codes::BIND_WRONG_VALUE);
+        let said = mismatch.to_string();
+        for part in ["Off", "Remote", "prepare the world for it again"] {
+            assert!(said.contains(part), "{said}");
         }
         // The writers that do not say what they touch, under the codes of the writes of their
         // classes; each message says what to declare.
