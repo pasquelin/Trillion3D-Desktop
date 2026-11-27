@@ -64,6 +64,17 @@ pub const STORAGE_ACCOUNT: &str = "ecs.storage";
 /// The memory account of the blocks of the table of the entities.
 pub const ENTITIES_ACCOUNT: &str = "ecs.entities";
 
+/// What a module of the socle places in a world being made, before its first entity: a
+/// resource it keeps and the observer of the structure that keeps it. Each returns at once
+/// for a world whose types do not hold its module (types built by hand without it).
+type SocleKeeper = fn(&mut World) -> Result<(), EcsError>;
+
+/// The keepers of the modules of the socle, run in this order by the creation of every world
+/// (docs/design/ecs.md amendment 27 point 6): the hierarchy joins them once its module is in
+/// the crate (`World::keep_hierarchy`, which places the table of the hierarchy and its keeper
+/// and applies `ecs.spatial.*` once), after the observers the world has none of yet.
+const SOCLE_KEEPERS: [SocleKeeper; 0] = [];
+
 /// The counter of the identities of the worlds of the process: the only counter of the
 /// process in this crate, an identifier, not a state of the game. It starts at 1, without code
 /// before `main`, and never comes back to a value (2⁶⁴ reservations).
@@ -559,6 +570,10 @@ impl World {
         // The seed of the world, a resource of the foundation, made with it; the conductor
         // sets it from the seed of the session (`set_world_seed`).
         world.insert_resource(WorldSeed([0, 0]))?;
+        // What each module of the socle keeps in a world, placed before its first entity.
+        for keep in SOCLE_KEEPERS {
+            keep(&mut world)?;
+        }
         Ok(world)
     }
 
