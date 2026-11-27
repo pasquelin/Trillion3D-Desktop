@@ -33,7 +33,7 @@ pub enum ConductorDrive {
     Host,
 }
 
-/// The name of the main output stage: `frame.output.phase_master` names it when empty.
+/// The name of the main output stage: the default of `frame.output.phase_master`.
 pub const MAIN_OUTPUT: NameKey = match NameKey::new("main") {
     Ok(key) => key,
     Err(_) => panic!("`main` is a name key"),
@@ -101,8 +101,8 @@ pub struct FrameSettings {
     pub settings_mailbox_slots: usize,
     /// `frame.clock.external_timeout_periods`.
     pub external_timeout_periods: u32,
-    /// `frame.output.phase_master`: the main stage when the setting is empty, or names no
-    /// stage a key can name.
+    /// `frame.output.phase_master`: the name key of the master stage; one that no living
+    /// stage has gives the main stage, said by the status.
     pub phase_master: NameKey,
     /// `frame.pacing.markers`.
     pub pacing_markers: bool,
@@ -309,11 +309,6 @@ impl FrameSettings {
     /// The values of `sets`, the time scale at `speed` and the divisor of a variable step
     /// `fraction`, converted already.
     fn convert(sets: &FrameConductorSettings, speed: SimSpeed, fraction: NonZeroU32) -> Self {
-        let phase_master = sets
-            .output
-            .phase_master
-            .and_then(|name| NameKey::new(name.text()).ok())
-            .unwrap_or(MAIN_OUTPUT);
         Self {
             tracks_initial: count(sets.tracks.initial),
             tracks_limit: count(sets.tracks.limit),
@@ -330,7 +325,7 @@ impl FrameSettings {
             lockstep_substeps: sets.lockstep.substeps,
             settings_mailbox_slots: count(sets.mailbox.mailbox_slots),
             external_timeout_periods: sets.clock_source.external_timeout_periods,
-            phase_master,
+            phase_master: sets.output.phase_master,
             pacing_markers: sets.pacing.markers,
             wait_precision_window: wide_count(sets.wait.precision_window),
             wait_helper_slice_ms: sets.wait.helper_slice_ms,
@@ -575,22 +570,23 @@ mod tests {
         );
     }
 
-    /// The master stage: `main` when the setting is empty, the stage named otherwise.
+    /// The master stage: the key the setting holds, the main stage by default.
     #[test]
-    fn phase_master_is_main_unless_named() {
-        let Ok(side) = t3dd_collections::intern("side") else {
-            panic!("a name interns");
+    fn phase_master_is_the_key_read() {
+        // The default is the main stage, read from its constant.
+        assert_eq!(FrameOutputSettings::PHASE_MASTER_DEFAULT, MAIN_OUTPUT);
+        assert_eq!(FrameSettings::default().phase_master, MAIN_OUTPUT);
+        let Ok(side) = NameKey::new("side") else {
+            panic!("side is a name key");
         };
         let sets = FrameConductorSettings {
-            output: FrameOutputSettings {
-                phase_master: Some(side),
-            },
+            output: FrameOutputSettings { phase_master: side },
             ..FrameConductorSettings::default()
         };
         let Ok(read) = FrameSettings::read(&sets) else {
             panic!("a named master is read");
         };
-        assert_eq!(read.phase_master.as_str(), "side");
+        assert_eq!(read.phase_master, side);
     }
 
     /// The slice of the helpers is the value set, no longer brought back within its bounds:

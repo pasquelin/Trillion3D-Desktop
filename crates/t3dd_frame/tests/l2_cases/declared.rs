@@ -6,18 +6,22 @@ use core::num::NonZeroU32;
 use core::ops::RangeInclusive;
 use std::collections::BTreeSet;
 
-use t3dd_base::NanoDuration;
+use std::sync::Arc;
+use t3dd_base::{HostKind, HostProfile, ModuleName, NanoDuration};
 use t3dd_frame::clock::SimSpeed;
-use t3dd_frame::conductor::{ConductorDrive, FrameConductor, FrameSettings, ParkWaiter};
-use t3dd_frame::settings::{
-    FrameClockSourceSettings, FrameLockstepSettings, FrameMailboxSettings, FrameOutputSettings,
-    FramePacingSettings, FramePipelineSettings, FrameSimSettings, FrameTimeSettings,
-    FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
+
+use t3dd_frame::conductor::{
+    ConductorDrive, FrameConductor, FrameSettings, MAIN_OUTPUT, ParkWaiter,
 };
-use t3dd_settings::{SettingRef, SettingSetDecl, SettingTexts};
+use t3dd_frame::settings::{
+    FrameClockSourceSettings, FrameConductorSettings, FrameLockstepSettings, FrameMailboxSettings,
+    FrameOutputSettings, FramePacingSettings, FramePipelineSettings, FrameSimSettings,
+    FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
+};
+use t3dd_settings::{SettingRef, SettingSetDecl, SettingTexts, SettingsBuilder, SettingsRegistry};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
-use crate::l2_common::{config, one_level, wakes, within};
+use crate::l2_common::{ImageProbe, Rig, TestStage, config, image_graph, one_level, wakes, within};
 
 /// What making a conductor of `settings` gives: its error, if it is refused.
 fn made(settings: &FrameSettings) -> Option<t3dd_frame::track::FrameError> {
@@ -382,4 +386,68 @@ fn initial_above_limit_is_refused() {
         ..FrameSettings::default()
     };
     assert!(equal.check().is_ok());
+}
+
+/// A registry that holds the set `frame.output`.
+fn output_registry() -> SettingsRegistry {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    if let Err(error) = builder.add_set(ModuleName("frame"), FrameOutputSettings::DECL) {
+        panic!("the set frame.output is taken: {error}");
+    }
+    match builder.freeze() {
+        Ok((registry, _)) => registry,
+        Err(error) => panic!("the registry freezes: {error}"),
+    }
+}
+
+/// `frame.output.phase_master` is a name key (`frame.md` amendment 11 point 51 (c)): a text
+/// that is no key is refused when it is written, as of a wrong type, instead of falling back
+/// to the main stage in silence; a key is taken.
+#[test]
+fn phase_master_refuses_a_text_that_is_no_key() {
+    let registry = output_registry();
+    let read = |argument: &str| {
+        t3dd_settings::file::read_command_line(
+            &[argument],
+            registry.decl_index(),
+            registry.registry_settings(),
+        )
+    };
+    let refused = read("--set=frame.output.phase_master=Side");
+    let [error] = refused.errors.as_slice() else {
+        panic!("a text that is no key is refused: {:?}", refused.errors);
+    };
+    assert_eq!(error.code, t3dd_settings::codes::WRONG_TYPE);
+    let taken = read("--set=frame.output.phase_master=side");
+    assert!(taken.errors.is_empty(), "{:?}", taken.errors);
+}
+
+/// The value of `frame.output.phase_master` chooses the stage that locks the phase: the main
+/// stage at its default, the stage it names otherwise, read from the declarations.
+#[test]
+fn phase_master_chooses_the_master_stage() {
+    within(|| {
+        let side = crate::l2_common::settings::key("side");
+        for (named, side_leads) in [(MAIN_OUTPUT, false), (side, true)] {
+            let sets = FrameConductorSettings {
+                output: FrameOutputSettings {
+                    phase_master: named,
+                },
+                ..FrameConductorSettings::default()
+            };
+            let settings = match FrameSettings::read(&sets) {
+                Ok(settings) => settings,
+                Err(error) => panic!("the settings are read: {error}"),
+            };
+            let mut rig = Rig::new(2, &settings);
+            let start = rig.conductor.time();
+            let images = Arc::new(ImageProbe::default());
+            let graph = rig.install(image_graph(&rig.scheduler, &images));
+            let main = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+            let graph = rig.install(image_graph(&rig.scheduler, &images));
+            let other = rig.add_stage(side, TestStage::new(graph, 30, start));
+            let leader = if side_leads { other } else { main };
+            assert_eq!(rig.conductor.phase_master(), Some((leader, false)));
+        }
+    });
 }

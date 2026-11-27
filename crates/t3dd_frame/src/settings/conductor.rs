@@ -7,11 +7,12 @@
 //! declares `frame.sim.rate_hz` and makes them derived defaults, the word `auto` is refused
 //! for them: their empty value is written `{}` in a file and `null` in JSON.
 
-use t3dd_collections::NameId;
+use t3dd_base::NameKey;
 use t3dd_reflect::Reflect;
 use t3dd_settings::Settings;
 
 use crate::clock::ClockMode;
+use crate::conductor::MAIN_OUTPUT;
 use crate::ring::MIN_RING_SLOTS;
 
 /// The settings `frame.*` of the clock of every track.
@@ -242,15 +243,16 @@ pub struct FrameClockSourceSettings {
 #[reflect(name = "frame.output_settings", version = 1, default)]
 #[settings(domain = "frame.output", group = none)]
 pub struct FrameOutputSettings {
-    /// The output stage that locks the phase of the simulation. Empty: the main stage,
-    /// `main`; a name that no living stage has also gives `main`, and the status says so.
+    /// The output stage that locks the phase of the simulation, by the name key of the stage:
+    /// the main stage by default. A text that is no name key is refused when it is written; a
+    /// key that no living stage has gives the main stage, and the status says so.
     ///
     /// Once the conductor reads it while it runs, it takes effect at the next boundary (§9).
-    #[setting(default = None, machine = none,
+    #[setting(default = MAIN_OUTPUT, machine = none,
               origin = "reasoning: one stage locks the phase of the simulation, the main one unless named",
               sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
-    pub phase_master: Option<NameId>,
+    pub phase_master: NameKey,
 }
 
 /// The settings `frame.pacing.*` that the conductor reads.
