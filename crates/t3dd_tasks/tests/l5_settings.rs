@@ -1046,7 +1046,6 @@ fn the_registry_and_the_scheduler_reserve_the_same_places() {
         frame_workers: Count::Set(1),
         service_workers: Count::Set(1),
         max_participants: Count::Set(participants),
-        service_class: Some(t3dd_topology::ThreadClass::Standard),
         ..SchedulerConfig::default()
     };
     config.throttle.probe = false;
