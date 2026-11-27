@@ -178,6 +178,8 @@ pub(crate) struct ApplyState {
     /// The columns of the archetypes of a move, copied out of the graph.
     from_columns: Vec<ComponentKey>,
     to_columns: Vec<ComponentKey>,
+    /// The companions a creation adds (amendment 27 point 15), with the type that asks.
+    companions: Vec<(ComponentKey, ComponentKey)>,
     /// The writers the plan applied: their queues are emptied by the node "entities and log".
     pub(crate) applied: Vec<u32>,
     /// Whether a plan waits for its node "entities and log".
@@ -236,6 +238,7 @@ impl ApplyState {
             bytes(&self.sources),
             bytes(&self.from_columns),
             bytes(&self.to_columns),
+            bytes(&self.companions),
             bytes(&self.applied),
             // One bit per entry of each set of bits.
             self.doomed.capacity() / BYTE_BITS,
@@ -268,9 +271,50 @@ impl ApplyState {
         self.doomed = BitSet::default();
         self.from_columns = Vec::new();
         self.to_columns = Vec::new();
+        self.companions = Vec::new();
         self.applied = Vec::new();
         held
     }
+}
+
+/// What a move of the plan pushes in its new row: the value recorded of a type (copied when
+/// asked), in place of the one the row had, and the starting value of the companion added
+/// with it.
+#[derive(Clone, Copy, Default)]
+struct Staged {
+    value: Option<(ComponentKey, ValueAt, bool)>,
+    companion: Option<(ComponentKey, ValueAt)>,
+}
+
+/// Queues, in the lane of `cx`, the starting value of the companion `companion` of the type
+/// `asking`, for its store to push: the queue made at its first use in the lane, its room
+/// kept from one application to the next. Returns where the value is.
+fn queue_companion(
+    cx: &LaneCx<'_>,
+    cells: &WorldCells,
+    asking: ComponentKey,
+    companion: ComponentKey,
+) -> Result<ValueAt, EcsError> {
+    let value = cells
+        .types
+        .decl(asking)?
+        .ops()
+        .companion_value
+        .ok_or(EcsError::WrongType)?;
+    let made = cells.types.decl(companion)?.ops().queue;
+    let cell = cx
+        .lane
+        .values
+        .get(companion.index())
+        .ok_or(EcsError::UnknownType)?;
+    let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+    let queue = queue.get_or_insert_with(made);
+    let index = value(&mut |given| queue.push_source(given))?;
+    Ok(ValueAt {
+        writer: cx.writer,
+        lane: cx.lane_rank,
+        index,
+    })
 }
 
 /// The keys the plan reads and so replays at once: the stable identities, the types
@@ -1407,6 +1451,28 @@ impl Planner<'_> {
                 }
             }
         }
+        // The companion of each type given that has one, when the creation gives none: in the
+        // same row, by the edge kept (amendment 27 point 15).
+        self.st.companions.clear();
+        for item in items {
+            let decl = cells.types.decl(item.key)?;
+            let Some((companion, _)) = cells.companion_of(item.key, decl) else {
+                continue;
+            };
+            if self.graph.get(archetype)?.has(companion) {
+                continue;
+            }
+            archetype = step_archetype(
+                cells,
+                self.rules,
+                &mut self.change,
+                &mut self.graph,
+                archetype,
+                companion,
+                true,
+            )?;
+            self.st.companions.push((item.key, companion));
+        }
         let (row, slot) = self.change.place_row(archetype, group, handle)?;
         self.copy_columns(archetype, true)?;
         if let Some(slot) = slot {
@@ -1446,6 +1512,23 @@ impl Planner<'_> {
                 Storage::Keyed => {
                     self.keyed_insert(cx, handle, item.key, item.index, copy)?;
                 }
+            }
+        }
+        for at in 0..self.st.companions.len() {
+            let Some(&(asking, companion)) = self.st.companions.get(at) else {
+                break;
+            };
+            if cells.stores.has_store(companion) {
+                let value = queue_companion(cx, cells, asking, companion)?;
+                self.op(
+                    cx,
+                    companion,
+                    StoreOp::Push {
+                        archetype,
+                        row,
+                        value,
+                    },
+                )?;
             }
         }
         self.entities
@@ -1621,7 +1704,10 @@ impl Planner<'_> {
                         location,
                         location.archetype,
                         group,
-                        Some((key, value, copy)),
+                        Staged {
+                            value: Some((key, value, copy)),
+                            companion: None,
+                        },
                     )?;
                     return Ok(());
                 }
@@ -1643,7 +1729,7 @@ impl Planner<'_> {
             self.change.touch(&[key]);
             return Ok(());
         }
-        let to = step_archetype(
+        let mut to = step_archetype(
             cells,
             self.rules,
             &mut self.change,
@@ -1652,6 +1738,27 @@ impl Planner<'_> {
             key,
             true,
         )?;
+        // The companion, when the entity has none: in the same move, by the edge kept
+        // (amendment 27 point 15). One test of a field for a type without one.
+        let companion = match cells.companion_of(key, decl) {
+            Some((companion, _)) if !self.graph.get(to)?.has(companion) => Some(companion),
+            _ => None,
+        };
+        let mut companion_value = None;
+        if let Some(companion) = companion {
+            to = step_archetype(
+                cells,
+                self.rules,
+                &mut self.change,
+                &mut self.graph,
+                to,
+                companion,
+                true,
+            )?;
+            if cells.stores.has_store(companion) {
+                companion_value = Some((companion, queue_companion(cx, cells, key, companion)?));
+            }
+        }
         let group = if self.graph.get(to)?.group_key() == Some(key) {
             self.group_value(cx, key, index)?
         } else if self.graph.get(to)?.group_key().is_some() {
@@ -1659,12 +1766,18 @@ impl Planner<'_> {
         } else {
             0
         };
-        let staged = has_store.then_some((key, value, copy));
+        let staged = Staged {
+            value: has_store.then_some((key, value, copy)),
+            companion: companion_value,
+        };
         self.move_row(cx, target, location, to, group, staged)?;
         if let Some(id) = identity {
             self.index.insert(id, target)?;
         }
         self.record(target, Some(key), StructureKind::Add);
+        if let Some(companion) = companion {
+            self.record(target, Some(companion), StructureKind::Add);
+        }
         Ok(())
     }
 
@@ -1716,15 +1829,15 @@ impl Planner<'_> {
         } else {
             0
         };
-        self.move_row(cx, entity, location, to, group, None)?;
+        self.move_row(cx, entity, location, to, group, Staged::default())?;
         self.record(entity, Some(key), StructureKind::Remove);
         Ok(())
     }
 
     /// Moves `entity` from `location` to a row of the group `group` of `to` (the same
-    /// archetype when only its group changes); `staged` is the type whose value recorded is
-    /// pushed there in place of the one the row had. The entity that takes its old row is
-    /// placed again.
+    /// archetype when only its group changes); `staged` says the type whose value recorded is
+    /// pushed there in place of the one the row had, and the companion added with it. The
+    /// entity that takes its old row is placed again.
     fn move_row(
         &mut self,
         cx: &LaneCx<'_>,
@@ -1732,8 +1845,12 @@ impl Planner<'_> {
         location: Location,
         to: ArchetypeId,
         group: u128,
-        staged: Option<(ComponentKey, ValueAt, bool)>,
+        staged: Staged,
     ) -> Result<(), EcsError> {
+        let Staged {
+            value: staged,
+            companion,
+        } = staged;
         let from = location.archetype;
         self.copy_columns(from, false)?;
         self.copy_columns(to, true)?;
@@ -1783,6 +1900,17 @@ impl Planner<'_> {
                 }
             };
             self.op(cx, key, op)?;
+        }
+        if let Some((key, value)) = companion {
+            self.op(
+                cx,
+                key,
+                StoreOp::Push {
+                    archetype: to,
+                    row,
+                    value,
+                },
+            )?;
         }
         let moved = self.change.free_row(from, location.row, last)?;
         self.moved_one();
@@ -2337,7 +2465,9 @@ impl Planner<'_> {
         self.matching(filter)?;
         let cells = self.cells;
         let decl = cells.types.decl(key)?;
-        let marker = decl.in_archetype() && !cells.stores.has_store(key);
+        // A marker whose companion the entities may lack moves them one by one, with it.
+        let marker =
+            decl.in_archetype() && !cells.stores.has_store(key) && decl.companion.is_none();
         let fast = marker && matches!(self.rules.authority_check, AuthorityCheck::Off);
         let list = core::mem::take(&mut self.st.list);
         let spans = core::mem::take(&mut self.st.spans);

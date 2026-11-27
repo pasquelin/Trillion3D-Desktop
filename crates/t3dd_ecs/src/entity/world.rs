@@ -146,6 +146,9 @@ pub(crate) struct WorldCells {
     /// an application at once, so that it compares a value given with the value held
     /// (docs/design/ecs.md amendment 27 point 11). Most worlds hold one or none.
     pub(crate) replace_recorded: Box<[ComponentKey]>,
+    /// The key of the companion of each type, by key (docs/design/ecs.md amendment 27 point
+    /// 15): `None` for a type without one, read only for a type whose declaration has one.
+    pub(crate) companions: Box<[Option<ComponentKey>]>,
     /// The keyed types and the types of links, in the order of their stable names: what a
     /// fingerprint merges with the types of an archetype.
     pub(crate) outside_by_name: Box<[ComponentKey]>,
@@ -233,6 +236,18 @@ impl WorldCells {
         self.stable_index.shared()
     }
 
+    /// The companion `decl` (the declaration of `key`) asks for, and its declaration; `None`
+    /// for a type without one: one test of a field for it.
+    pub(crate) fn companion_of(
+        &self,
+        key: ComponentKey,
+        decl: &ComponentDecl,
+    ) -> Option<(ComponentKey, &'static ComponentDecl)> {
+        let companion = decl.companion?;
+        let key = self.companions.get(key.index()).copied().flatten()?;
+        Some((key, companion))
+    }
+
     /// The keyed store of `key`.
     pub(crate) fn keyed(&self, key: ComponentKey) -> Result<&KeyedCell, EcsError> {
         self.keyed
@@ -281,6 +296,8 @@ pub struct World {
     seen: BitSet,
     /// The types whose value a creation staged, to push them or to drop them.
     staged: Vec<ComponentKey>,
+    /// The types a creation gives that have a companion (amendment 27 point 15).
+    wanting: Vec<ComponentKey>,
     /// The entities a destruction destroys in cascade, taken out of the world while it runs:
     /// an observer that destroys works on its own list. One destroyed is no longer live, so
     /// that a second mention of it is skipped.
@@ -480,11 +497,23 @@ impl World {
         let mut relations = Vec::new();
         let mut keyed_keys = Vec::new();
         let mut replace_recorded = Vec::new();
+        let mut companions = Vec::with_capacity(types.len());
         for key in types.keys() {
             let decl = types.decl(key)?;
             if decl.replace_recorded && decl.has_column() {
                 replace_recorded.push(key);
             }
+            // A companion outside this build would never be given: refused with its type.
+            let companion = match decl.companion {
+                Some(companion) => Some(types.key_of_decl(companion).ok_or(
+                    EcsError::DeclarationRefused {
+                        ty: decl.desc.stable_name,
+                        reason: "its companion is not declared in this build: declare the module of the companion too",
+                    },
+                )?),
+                None => None,
+            };
+            companions.push(companion);
             let is_relation = decl.relation.is_some();
             keyed.push(
                 (matches!(decl.storage, Storage::Keyed) && !is_relation)
@@ -532,6 +561,7 @@ impl World {
             relations_by_name: relations.into_boxed_slice(),
             keyed_keys: keyed_keys.into_boxed_slice(),
             replace_recorded: replace_recorded.into_boxed_slice(),
+            companions: companions.into_boxed_slice(),
             outside_by_name: outside.into_boxed_slice(),
             identity_order: AtomicRefCell::new(Vec::new()),
             link_order: AtomicRefCell::new(Vec::new()),
@@ -572,6 +602,7 @@ impl World {
             seen: BitSet::with_capacity(types.len()),
             // A bundle stages each type once at most: room for all of them, made once.
             staged: Vec::with_capacity(types.len()),
+            wanting: Vec::with_capacity(types.len()),
             cascade: Vec::new(),
             sources: Vec::new(),
             records: Vec::new(),
@@ -734,6 +765,7 @@ impl World {
                 cells,
                 seen,
                 staged,
+                wanting,
                 version,
                 ..
             } = self;
@@ -742,6 +774,7 @@ impl World {
             let mut archetypes = cells.archetypes_mut()?;
             seen.clear();
             staged.clear();
+            wanting.clear();
             let mut stage = StageValues {
                 rules: &self.rules,
                 cells,
@@ -749,6 +782,7 @@ impl World {
                 graph: &mut archetypes,
                 seen,
                 staged,
+                wanting,
                 walked: Walked {
                     archetype: EMPTY_ARCHETYPE,
                     group: 0,
@@ -757,6 +791,7 @@ impl World {
                 },
             };
             values.visit(&mut stage);
+            stage.add_companions();
             let walked = stage.walked;
             let placed = place_staged(cells, &mut change, &archetypes, reserved, walked, staged);
             if placed.is_err() {
@@ -916,12 +951,16 @@ impl World {
                             .is_some_and(|held| changes_bits(decl, held, &source));
                     let replaced = store.insert(entity, source)?;
                     change.touch(&[key]);
-                    if !replaced {
+                    let kind = if !replaced {
                         Some(StructureKind::Add)
                     } else if changes {
                         Some(StructureKind::Replace)
                     } else {
                         None
+                    };
+                    Inserted {
+                        kind,
+                        companion: None,
                     }
                 }
                 Storage::Dense => insert_dense(
@@ -947,12 +986,26 @@ impl World {
             done
         };
         match done {
-            Some(kind) => self.notify(
+            Inserted {
+                kind: Some(kind),
+                companion: None,
+            } => self.notify(
                 &[StructureRecord::new(entity, Some(key), kind, 0)],
                 AppliedFrom::Immediate,
             ),
+            // The type and its companion, added in one move: two records, in this order.
+            Inserted {
+                kind: Some(kind),
+                companion: Some(companion),
+            } => self.notify(
+                &[
+                    StructureRecord::new(entity, Some(key), kind, 0),
+                    StructureRecord::new(entity, Some(companion), StructureKind::Add, 0),
+                ],
+                AppliedFrom::Immediate,
+            ),
             // A change of group alone, which writes no record.
-            None => self.notify_moves(),
+            Inserted { kind: None, .. } => self.notify_moves(),
         }
         Ok(())
     }
@@ -1970,7 +2023,7 @@ fn insert_dense(
     given: Given<'_>,
     source: BundleValue<'_>,
     moved: &mut MovedEntities,
-) -> Result<Option<StructureKind>, EcsError> {
+) -> Result<Inserted, EcsError> {
     let Given {
         location,
         key,
@@ -1981,7 +2034,7 @@ fn insert_dense(
     let has_store = change.has_store(key);
     let had = graph.get(location.archetype)?.has(key);
     if had && !has_store {
-        return Ok(None);
+        return Ok(Inserted::default());
     }
     // The value held, compared before it is replaced: only for a type that records its
     // replacements, one test of its flag for any other.
@@ -2005,10 +2058,43 @@ fn insert_dense(
         change.unstage(key)?;
     }
     Ok(match placed? {
-        true => Some(StructureKind::Add),
-        false if replaced => Some(StructureKind::Replace),
-        false => None,
+        Placed::Added { companion } => Inserted {
+            kind: Some(StructureKind::Add),
+            companion,
+        },
+        Placed::Kept => Inserted {
+            kind: replaced.then_some(StructureKind::Replace),
+            companion: None,
+        },
     })
+}
+
+/// What an insertion did: the record of the type given (`Add`, `Replace`, or none), and the
+/// companion it added with it.
+#[derive(Clone, Copy, Default)]
+struct Inserted {
+    kind: Option<StructureKind>,
+    companion: Option<ComponentKey>,
+}
+
+/// What `place_dense` did with the type.
+#[derive(Clone, Copy)]
+enum Placed {
+    /// It was there: replaced in place, or moved to the group of its new value.
+    Kept,
+    /// It was added, its companion with it when the entity had none.
+    Added { companion: Option<ComponentKey> },
+}
+
+/// Stages the starting value of the companion `companion` of the type `decl` declares, in its
+/// store held by `change`.
+fn stage_companion(
+    change: &mut Change<'_>,
+    companion: ComponentKey,
+    decl: &ComponentDecl,
+) -> Result<(), EcsError> {
+    let value = decl.ops().companion_value.ok_or(EcsError::WrongType)?;
+    value(&mut |given| change.stage(companion, given).map(|()| 0)).map(|_| ())
 }
 
 /// What `insert` already read of the component it gives: the entity, where it lives, the type
@@ -2038,7 +2124,7 @@ fn place_dense(
     graph: &mut ArchetypeGraph,
     insertion: &Insertion<'_>,
     moved: &mut MovedEntities,
-) -> Result<bool, EcsError> {
+) -> Result<Placed, EcsError> {
     let Insertion {
         given:
             Given {
@@ -2063,27 +2149,58 @@ fn place_dense(
                     to: location.archetype,
                     group,
                     staged,
+                    companion: None,
                 };
                 move_entity(cells, change, graph, entity, location, target, moved)?;
-                return Ok(false);
+                return Ok(Placed::Kept);
             }
         }
         change.assign_staged(key, location.archetype, location.row)?;
-        return Ok(false);
+        return Ok(Placed::Kept);
     }
     let to = step_archetype(cells, rules, change, graph, location.archetype, key, true)?;
-    let group = group_for(
-        cells,
-        change,
-        graph,
-        to,
-        Some(location),
-        staged,
-        Some((key, decl)),
-    )?;
-    let target = Target { to, group, staged };
-    move_entity(cells, change, graph, entity, location, target, moved)?;
-    Ok(true)
+    // The companion, when the entity has none: in the same move, by the edge kept. One test
+    // of a field for a type without one.
+    let companion = match cells.companion_of(key, decl) {
+        Some((companion, _)) if !graph.get(to)?.has(companion) => Some(companion),
+        _ => None,
+    };
+    let mut companion_staged = None;
+    if let Some(companion) = companion
+        && change.has_store(companion)
+    {
+        stage_companion(change, companion, decl)?;
+        companion_staged = Some(companion);
+    }
+    let mut add = || -> Result<(), EcsError> {
+        let to = match companion {
+            Some(companion) => step_archetype(cells, rules, change, graph, to, companion, true)?,
+            None => to,
+        };
+        let group = group_for(
+            cells,
+            change,
+            graph,
+            to,
+            Some(location),
+            staged,
+            Some((key, decl)),
+        )?;
+        let target = Target {
+            to,
+            group,
+            staged,
+            companion: companion_staged,
+        };
+        move_entity(cells, change, graph, entity, location, target, moved)
+    };
+    let added = add();
+    if added.is_err()
+        && let Some(companion) = companion_staged
+    {
+        change.unstage(companion)?;
+    }
+    added.map(|()| Placed::Added { companion })
 }
 
 /// What reads the group value of a value of a group key behind `Any`.
@@ -2099,12 +2216,14 @@ fn group_of_decl(decl: &ComponentDecl) -> Result<GroupOf, EcsError> {
     decl.ops().group_of.ok_or(EcsError::WrongType)
 }
 
-/// Where a row goes: its archetype, its group, and the type whose value is staged.
+/// Where a row goes: its archetype, its group, the type whose value is staged, and the
+/// companion added with it whose starting value is staged.
 #[derive(Clone, Copy)]
 struct Target {
     to: ArchetypeId,
     group: u128,
     staged: Option<ComponentKey>,
+    companion: Option<ComponentKey>,
 }
 
 /// What `remove_now` read of the component it takes off: the entity, where it lives, the type.
@@ -2147,6 +2266,7 @@ fn remove_dense(
         to,
         group,
         staged: None,
+        companion: None,
     };
     move_entity(cells, change, &graph, entity, location, target, moved)
 }
@@ -2180,7 +2300,12 @@ fn move_entity(
     target: Target,
     moved_list: &mut MovedEntities,
 ) -> Result<(), EcsError> {
-    let Target { to, group, staged } = target;
+    let Target {
+        to,
+        group,
+        staged,
+        companion,
+    } = target;
     let from_archetype = graph.get(location.archetype)?;
     let to_archetype = graph.get(to)?;
     let from_columns = from_archetype.columns();
@@ -2205,6 +2330,9 @@ fn move_entity(
     change.touch(from_archetype.by_name());
     change.touch(to_archetype.by_name());
     if let Some(key) = staged {
+        change.push_staged(key, to, to_row)?;
+    }
+    if let Some(key) = companion {
         change.push_staged(key, to, to_row)?;
     }
     entities.relocate(
@@ -2245,6 +2373,8 @@ struct StageValues<'a, 's> {
     graph: &'a mut ArchetypeGraph,
     seen: &'a mut BitSet,
     staged: &'a mut Vec<ComponentKey>,
+    /// The types given that have a companion, to add it when the bundle has none.
+    wanting: &'a mut Vec<ComponentKey>,
     walked: Walked,
 }
 
@@ -2278,6 +2408,9 @@ impl StageValues<'_, '_> {
         if Some(key) == cells.stable_key {
             self.walked.identity = Some(identity_of(&value)?);
         }
+        if decl.companion.is_some() {
+            self.wanting.push(key);
+        }
         match decl.storage {
             Storage::Dense => {
                 if self.change.has_store(key) {
@@ -2302,6 +2435,53 @@ impl StageValues<'_, '_> {
                 self.staged.push(key);
             }
         }
+        Ok(())
+    }
+}
+
+impl StageValues<'_, '_> {
+    /// Adds the companion of each type given that has one, when the bundle gives none: its
+    /// starting value staged, the archetype stepped by the edge kept (docs/design/ecs.md
+    /// amendment 27 point 15). Nothing to walk for a bundle without such a type.
+    fn add_companions(&mut self) {
+        if self.walked.error.is_some() {
+            return;
+        }
+        for at in 0..self.wanting.len() {
+            let Some(&key) = self.wanting.get(at) else {
+                break;
+            };
+            if let Err(error) = self.add_companion(key) {
+                self.walked.error = Some(error);
+                return;
+            }
+        }
+    }
+
+    /// Adds the companion of `key`, when the bundle gives none.
+    fn add_companion(&mut self, key: ComponentKey) -> Result<(), EcsError> {
+        let cells = self.cells;
+        let decl = cells.types.decl(key)?;
+        let Some((companion, _)) = cells.companion_of(key, decl) else {
+            return Ok(());
+        };
+        if self.seen.contains(companion.index()) {
+            return Ok(());
+        }
+        self.seen.insert(companion.index());
+        if self.change.has_store(companion) {
+            stage_companion(self.change, companion, decl)?;
+            self.staged.push(companion);
+        }
+        self.walked.archetype = step_archetype(
+            cells,
+            self.rules,
+            self.change,
+            self.graph,
+            self.walked.archetype,
+            companion,
+            true,
+        )?;
         Ok(())
     }
 }

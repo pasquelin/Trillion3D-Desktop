@@ -69,6 +69,14 @@ fn each_attribute_of_a_component_is_written_in_its_declaration() {
             quote!(#[component(replace_recorded)]),
             ". replace_recorded :: < Zone > ()",
         ),
+        (
+            quote!(#[component(companion = Mark)]),
+            ". with_companion :: < Mark > ()",
+        ),
+        (
+            quote!(#[component(companion = crate::zone::Mark)]),
+            ". with_companion :: < crate :: zone :: Mark > ()",
+        ),
     ] {
         let text = component_text(quote! {
             #attrs
@@ -228,6 +236,22 @@ fn the_attributes_of_a_component_refuse_what_cannot_hold() {
         (
             quote!(#[component(replace_recorded = "yes")]),
             "`replace_recorded` takes no value: write `replace_recorded` alone",
+        ),
+        (
+            quote!(#[component(companion)]),
+            "`companion` names a type: write `companion = Type`",
+        ),
+        (
+            quote!(#[component(companion = Mark, companion = Mark)]),
+            "this key is given twice",
+        ),
+        (
+            quote!(#[component(companion = Mark, storage = "keyed")]),
+            "a keyed type moves no row, so it has none",
+        ),
+        (
+            quote!(#[component(companion = Mark, relation(targets = "one", on_target_destroyed = "remove"))]),
+            "a link lives outside the archetypes and moves no row: it has no companion",
         ),
     ] {
         let message = refused(component(quote! {

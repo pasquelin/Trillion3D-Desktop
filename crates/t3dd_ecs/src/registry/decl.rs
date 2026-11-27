@@ -12,6 +12,7 @@ use crate::entity::keyed::{KeyedColumn, keyed_column_for};
 use crate::entity::pairs::{PairColumn, pair_column_for};
 use crate::query::SameBits;
 use crate::registry::detached::{DetachedColumn, detached_cloned_for, detached_moved_for};
+use crate::registry::error::EcsError;
 use crate::settings::DEFAULT_TRACKING;
 use crate::storage::{ColumnBox, column_for};
 
@@ -177,7 +178,14 @@ pub(crate) struct ComponentOps {
     /// Whether a value given has the bits of the value held, for a type `replace_recorded`:
     /// `None` when either is not a value of the type.
     pub(crate) same_value: Option<SameValue>,
+    /// The value an entity receives of the companion of the type, made where it is given.
+    pub(crate) companion_value: Option<CompanionValue>,
 }
+
+/// Gives the starting value of the companion of a type (`Default`), moved, to a function that
+/// takes it into a store; what that function returns.
+pub(crate) type CompanionValue =
+    fn(&mut dyn FnMut(BundleValue<'_>) -> Result<u32, EcsError>) -> Result<u32, EcsError>;
 
 /// Whether the value given (moved or read through the reflection) has the bits of the value
 /// held, compared field by field (`SameBits`); `None` when either is not of the type.
@@ -216,6 +224,10 @@ pub struct ComponentDecl {
     /// amendment 27 point 11): a replacement of its value that changes its bits writes the
     /// record `Replace`, so that an observer of the structure sees it; never written in place.
     pub replace_recorded: bool,
+    /// The companion of the type (docs/design/ecs.md amendment 27 point 15): an entity that
+    /// receives the type without it receives it too, its starting value, in the same move of
+    /// archetype. Dense, never a link, never a group key, without a companion of its own.
+    pub companion: Option<&'static ComponentDecl>,
     ops: ComponentOps,
 }
 
@@ -256,6 +268,7 @@ impl ComponentDecl {
             group_key: false,
             relation: None,
             replace_recorded: false,
+            companion: None,
             ops,
         }
     }
@@ -327,6 +340,36 @@ impl ComponentDecl {
         ops.same_value = Some(same_value_of::<T>);
         Self {
             replace_recorded: true,
+            ops,
+            ..self
+        }
+    }
+
+    /// The companion `U`: an entity that receives this type without `U` receives `U` too, its
+    /// starting value (`Default`), in the same move (amendment 27 point 15). Both live in the
+    /// archetype; `U` is no group key and has no companion of its own: refused when the
+    /// declaration is made, a constant.
+    pub const fn with_companion<U: Component + Default>(self) -> Self {
+        assert!(
+            matches!(self.storage, Storage::Dense) && self.relation.is_none(),
+            "a type with a companion lives in the archetype: dense, not a link"
+        );
+        assert!(
+            U::DECL.in_archetype(),
+            "a companion lives in the archetype: dense, not a link"
+        );
+        assert!(
+            !U::DECL.group_key,
+            "a companion is never a group key: the group of a row comes from a value given"
+        );
+        assert!(
+            U::DECL.companion.is_none(),
+            "a companion has no companion of its own"
+        );
+        let mut ops = self.ops;
+        ops.companion_value = Some(companion_value_of::<U>);
+        Self {
+            companion: Some(U::DECL),
             ops,
             ..self
         }
@@ -410,6 +453,10 @@ impl core::fmt::Debug for ComponentDecl {
             .field("group_key", &self.group_key)
             .field("relation", &self.relation)
             .field("replace_recorded", &self.replace_recorded)
+            .field(
+                "companion",
+                &self.companion.map(|companion| companion.desc.stable_name),
+            )
             .finish()
     }
 }
@@ -432,12 +479,21 @@ const fn ops_of<T: Reflected>(
         order_of: None,
         order_type: None,
         same_value: None,
+        companion_value: None,
     }
 }
 
 /// The group value of a `T` behind `Any`.
 fn group_value_of<T: GroupKey>(value: &dyn Any) -> Option<u128> {
     value.downcast_ref::<T>().map(GroupKey::group_value)
+}
+
+/// Gives the starting value of `U`, moved, to `take`.
+fn companion_value_of<U: Default + 'static>(
+    take: &mut dyn FnMut(BundleValue<'_>) -> Result<u32, EcsError>,
+) -> Result<u32, EcsError> {
+    let mut value = Some(U::default());
+    take(BundleValue::Moved(&mut value))
 }
 
 /// Whether `given` has the bits of `held`, both values of `T`; `None` when one is not.

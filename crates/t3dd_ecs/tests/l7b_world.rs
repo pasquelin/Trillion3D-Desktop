@@ -51,7 +51,27 @@ impl GroupKey for Band {
     }
 }
 
-static HOLD: ComponentSet = component_set!(hold: Anchor, KeyedAnchor, Plain, Band);
+/// A spot: what an entity is given with its companion, `Mark`, when it has none.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "hold.spot")]
+#[component(companion = Mark)]
+struct Spot(u32);
+
+/// The companion of a spot: its starting value is not its zero, so that a test sees it given.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect, Component)]
+#[reflect(name = "hold.mark", default)]
+struct Mark(u32);
+
+impl Default for Mark {
+    fn default() -> Self {
+        Self(MARK_AT_START)
+    }
+}
+
+/// Fixed (format): the starting value of a `Mark`, a number of trial no test gives.
+const MARK_AT_START: u32 = 4_242;
+
+static HOLD: ComponentSet = component_set!(hold: Anchor, KeyedAnchor, Plain, Band, Spot, Mark);
 
 /// The types of the trial.
 fn types() -> Result<FrozenTypes, EcsError> {
@@ -351,5 +371,120 @@ fn the_moves_an_observer_makes_are_given_with_the_application() -> Outcome {
     world.destroy_now(last)?;
     let changed = every_move_given(&world, &made, &before, &moved, "nudged");
     assert_eq!(changed, 2);
+    Ok(())
+}
+
+/// A world of the types of the trial whose observer of moves counts them, with one lane and
+/// one writer.
+fn moving_world() -> Result<(World, SeenLog, MovedLog, WriterId), EcsError> {
+    let (mut world, seen, writer) = world()?;
+    let moved: MovedLog = Arc::new(Mutex::new(Vec::new()));
+    world.add_structure_observer(Box::new(Moves {
+        moved: Arc::clone(&moved),
+        nudge: None,
+    }));
+    Ok((world, seen, moved, writer))
+}
+
+/// The times `entity` was given as moved since the last call; the list emptied.
+fn moves_of(moved: &MovedLog, entity: EntityHandle) -> usize {
+    let given = core::mem::take(&mut *moved.lock().unwrap_or_else(PoisonError::into_inner));
+    given.iter().filter(|&&other| other == entity).count()
+}
+
+#[test]
+fn a_birth_gets_its_companion() -> Outcome {
+    let (mut world, seen, writer) = world()?;
+    // At once: the creation gives the spot alone; the mark comes with it, in its row.
+    let now = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(1))]))?;
+    assert_eq!(read::<Mark>(&world, now)?, Mark(MARK_AT_START));
+    // A creation that gives the companion keeps the value given.
+    let given = world.create_now(&mut ReflectedValues(&[
+        (Mark::DECL, &Mark(9)),
+        (Spot::DECL, &Spot(2)),
+    ]))?;
+    assert_eq!(read::<Mark>(&world, given)?, Mark(9));
+    assert_eq!(world.place(now)?.archetype, world.place(given)?.archetype);
+    assert_eq!(
+        taken(&seen),
+        vec![
+            (StructureKind::Create, None, now),
+            (StructureKind::Create, None, given),
+        ]
+    );
+    // By the writer: one creation, and many from one model.
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.create(&mut ReflectedValues(&[(Spot::DECL, &Spot(3))]));
+        deferred.create_n(&mut ReflectedValues(&[(Spot::DECL, &Spot(4))]), 3);
+    })?;
+    let report = world.write_queued_now()?;
+    assert_eq!(report.created, 4);
+    let born: Vec<EntityHandle> = taken(&seen).iter().map(|&(_, _, entity)| entity).collect();
+    assert_eq!(born.len(), 4);
+    for entity in born {
+        assert_eq!(read::<Mark>(&world, entity)?, Mark(MARK_AT_START));
+        assert_eq!(world.place(entity)?.archetype, world.place(now)?.archetype);
+    }
+    Ok(())
+}
+
+#[test]
+fn companion_costs_no_second_move() -> Outcome {
+    let (mut world, seen, moved, writer) = moving_world()?;
+    let spot = world.types().key_of::<Spot>().ok_or("spot")?;
+    let mark = world.types().key_of::<Mark>().ok_or("mark")?;
+    let mut bare = Vec::new();
+    for at in 0..4 {
+        bare.push(world.create_now(&mut ReflectedValues(&[(Plain::DECL, &Plain(at))]))?);
+    }
+    let [first, second, third, fourth] = bare[..] else {
+        return Err("four entities".into());
+    };
+    taken(&seen);
+    // At once: the type and its companion in one move, two records.
+    world.insert_now(first, Spot(1))?;
+    assert_eq!(moves_of(&moved, first), 1);
+    assert_eq!(read::<Mark>(&world, first)?, Mark(MARK_AT_START));
+    assert_eq!(
+        taken(&seen),
+        vec![
+            (StructureKind::Add, Some("hold.spot"), first),
+            (StructureKind::Add, Some("hold.mark"), first),
+        ]
+    );
+    // An entity that has its companion keeps it: one move, one record.
+    world.insert_now(second, Mark(5))?;
+    taken(&seen);
+    moves_of(&moved, second);
+    world.insert_now(second, Spot(2))?;
+    assert_eq!(moves_of(&moved, second), 1);
+    assert_eq!(read::<Mark>(&world, second)?, Mark(5));
+    assert_eq!(
+        taken(&seen),
+        vec![(StructureKind::Add, Some("hold.spot"), second)]
+    );
+    // By the writer: one move each, the companion given at the application.
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.insert(third, Spot(3));
+        deferred.insert(fourth, Spot(4));
+    })?;
+    let report = world.write_queued_now()?;
+    assert_eq!(report.row_moves, 2);
+    for entity in [third, fourth] {
+        assert!(world.has(entity, spot)? && world.has(entity, mark)?);
+        assert_eq!(read::<Mark>(&world, entity)?, Mark(MARK_AT_START));
+    }
+    assert_eq!(
+        taken(&seen),
+        vec![
+            (StructureKind::Add, Some("hold.spot"), third),
+            (StructureKind::Add, Some("hold.mark"), third),
+            (StructureKind::Add, Some("hold.spot"), fourth),
+            (StructureKind::Add, Some("hold.mark"), fourth),
+        ]
+    );
+    assert_eq!(moves_of(&moved, third), 1);
     Ok(())
 }
