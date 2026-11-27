@@ -7,6 +7,7 @@ use t3dd_ecs::World;
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::{GlobalPlacement, PROPAGATE};
 use t3dd_math::{Mat3, Vec3, WorldPosition};
+use t3dd_settings::commands::SettingsSearch;
 use t3dd_settings::{
     EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, SettingValue,
     SettingsBuilder,
@@ -131,6 +132,35 @@ fn the_passes_by_depths_follow_their_setting() -> Outcome {
         assert_eq!(after.depth_passes - before.depth_passes, u64::from(passes));
         assert_eq!(after.nodes_computed - before.nodes_computed, 6);
         all_exact(&mut world, &chain)?;
+    }
+    Ok(())
+}
+
+/// The coverage of the settings lists, among the defaults still to measure, every setting of
+/// `ecs.spatial` the design says to measure, each with its bench or its measure: an origin has
+/// the kind of its first prefix only (docs/design/ecs.md amendment 31 point 14 (d)).
+#[test]
+fn the_coverage_lists_the_spatial_settings_to_measure() -> Outcome {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    builder.add_set(ModuleName("ecs"), EcsSpatialSettings::DECL)?;
+    let (registry, _) = builder.freeze()?;
+    let coverage = SettingsSearch::coverage_of(&registry);
+    for name in [
+        "ecs.spatial.shear_tolerance",
+        "ecs.spatial.calibration_nodes",
+        "ecs.spatial.depth_passes",
+        "ecs.spatial.calibration_min_ticks",
+        "ecs.spatial.page_merge_fill",
+    ] {
+        let prefix = format!("{name}: ");
+        assert!(
+            coverage
+                .to_measure
+                .iter()
+                .any(|line| line.starts_with(&prefix)),
+            "{name} is not listed to measure: {:?}",
+            coverage.to_measure
+        );
     }
     Ok(())
 }

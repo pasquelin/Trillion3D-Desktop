@@ -112,7 +112,7 @@ pub struct EcsSpatialSettings {
     /// `calibration_rounds` × this many ticks.
     #[reflect(range(1..=100_000), unit = "count(ticks)")]
     #[setting(default = 100, machine = none,
-              origin = "reasoning: a round started on a change of the clock that covers 100 ticks reads its time within one tick, 1 %; in all 2 forms × calibration_rounds × 100 ticks (at the defaults 600 ticks: nothing felt on a fine clock, about 0.6 s on a tick of 1 ms, 10 s on a tick of 16.7 ms), on a worker, out of any frame; to_measure: bench/ecs-hierarchie (the fewest ticks that give the same choice of form)",
+              origin = "to_measure: bench/ecs-hierarchie (the fewest ticks that give the same choice of form); a round started on a change of the clock that covers 100 ticks reads its time within one tick, 1 %; in all 2 forms × calibration_rounds × 100 ticks (at the defaults 600 ticks: nothing felt on a fine clock, about 0.6 s on a tick of 1 ms, 10 s on a tick of 16.7 ms), on a worker, out of any frame",
               sources = "project", writer = author,
               takes_effect = reload(resource("propagation_costs"), reason = "the calibration reads it when it runs: at start and when the topology of the machine changes"))]
     pub calibration_min_ticks: u32,
@@ -131,7 +131,7 @@ pub struct EcsSpatialSettings {
     /// back at a trim only.
     #[reflect(range(0.0..=0.45), unit = "ratio")]
     #[setting(default = 0.25, machine = none,
-              origin = "reasoning: a page cut in two halves (1/2) merges again only once it lost a quarter of its room, so that cuts and merges never follow each other closely and the cases moved stay amortised constant; to_measure: bench/ecs-hierarchie (a load of edits)",
+              origin = "to_measure: bench/ecs-hierarchie (a load of edits); a page cut in two halves (1/2) merges again only once it lost a quarter of its room, so that cuts and merges never follow each other closely and the slots moved stay amortised constant",
               sources = "project", writer = author)]
     pub page_merge_fill: f64,
 }
