@@ -101,9 +101,22 @@ pub fn run_probe_loop(
     clock: &dyn ProbeClock,
     cut: Option<NanoDuration>,
 ) -> ProbeRun {
+    run_in_pieces(iterations, PROBE_PIECES, clock, cut)
+}
+
+/// `run_probe_loop`, cut in `pieces` pieces: the loop shipped passes `PROBE_PIECES`, the value
+/// of the build; a test passes others, to show what the setting changes (amendment 26 point
+/// 22 (e)).
+#[inline]
+fn run_in_pieces(
+    iterations: u32,
+    pieces: u32,
+    clock: &dyn ProbeClock,
+    cut: Option<NanoDuration>,
+) -> ProbeRun {
     let total = u64::from(iterations);
-    // Rounded up: at most `PROBE_PIECES` pieces, so the clock is read at most once more.
-    let piece = total.div_ceil(u64::from(PROBE_PIECES)).max(1);
+    // Rounded up: at most `pieces` pieces, so the clock is read at most once more.
+    let piece = total.div_ceil(u64::from(pieces)).max(1);
     let started = clock.read(0);
     let mut value = black_box(LOOP_INCREMENT);
     let mut done: u64 = 0;
@@ -372,6 +385,34 @@ mod tests {
         assert_eq!(run.iterations_done, 1_000);
         let tiny = run_probe_loop(3, &clock, None);
         assert_eq!(tiny.iterations_done, 3);
+    }
+
+    /// A clock that counts its reads.
+    struct CountingClock(core::cell::Cell<u64>);
+
+    impl ProbeClock for CountingClock {
+        fn read(&self, iterations_done: u64) -> Nanos {
+            self.0.set(self.0.get() + 1);
+            Nanos(iterations_done)
+        }
+    }
+
+    /// `task.throttle.probe_pieces` (amendment 26 point 22 (e)): a run reads the clock at its
+    /// start and once per piece, so the pieces of the build change how often it may be cut.
+    #[test]
+    fn the_pieces_set_the_reads_of_the_clock() {
+        let iterations = u32::try_from(PROBE_PIECES_MOST).unwrap_or(u32::MAX);
+        for pieces in [PROBE_PIECES_LEAST, PROBE_PIECES_DEFAULT] {
+            let clock = CountingClock(core::cell::Cell::new(0));
+            let pieces = u32::try_from(pieces).unwrap_or(u32::MAX);
+            let run = run_in_pieces(iterations, pieces, &clock, None);
+            assert!(run.is_whole());
+            assert_eq!(clock.0.get(), u64::from(pieces) + 1, "{pieces}");
+        }
+        // The loop shipped is cut in the pieces of the build.
+        let clock = CountingClock(core::cell::Cell::new(0));
+        let _ = run_probe_loop(iterations, &clock, None);
+        assert_eq!(clock.0.get(), u64::from(PROBE_PIECES) + 1);
     }
 
     #[test]
