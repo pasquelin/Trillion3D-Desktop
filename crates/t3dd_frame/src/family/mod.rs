@@ -9,7 +9,8 @@
 //!   refused (`frame.family_duplicate`), and so is a budget out of its bounds.
 //! - **The cadence.** At each step; one step in n, spread **entity by entity**
 //!   (`StepQuota::is_due`: each entity at its own step of the n, a comparison per row, the
-//!   divisor prepared once per step); at a rate of its own (the gate shut off its cadence); or
+//!   divisor prepared once, the target moved at each step); at a rate of its own (the gate
+//!   shut off its cadence, node 1 keeping the instant it opens next); or
 //!   up to n passes per step (`SubSteps`): the template compiles the bound of n, one node per
 //!   pass for each system of the family, ranked pass by pass, each pass after the one before;
 //!   the n of the step is the module's setting, read again by node 1 when its copy changes,
@@ -17,7 +18,8 @@
 //! - **The quota is the family's.** Node 1 turns the budget of the family into a count of
 //!   units for the step, by the mean duration of one unit over the steps before
 //!   (`frame.family.quota_weight`), and shares it, at the opening of the step, among the nodes
-//!   of the family in the step (systems × passes), in the order of their ranks: never by an
+//!   of the family in the step (systems × passes), pass by pass, in the order of the members
+//!   in a pass (amendment 13 point 74), one task each (point 73): never by an
 //!   atomic take of the parallel nodes, whose order of arrival would change the world. What
 //!   does not fit waits for the next step: the step never slows down. The quota of a step is
 //!   what the history records (frame-L6).
@@ -33,7 +35,6 @@ use core::ops::RangeInclusive;
 use t3dd_base::{EngineError, NameKey, Rate, message};
 use t3dd_settings::{SettingSetDecl, SettingSetValue};
 
-use crate::clock::SimClock;
 use crate::track::FrameError;
 
 /// Setting bound (frame.family.*.budget_permille): the budget of a family, in thousandths of
@@ -82,15 +83,6 @@ impl FamilyCadence {
         match self {
             Self::SubSteps(passes) => passes,
             Self::EveryStep | Self::OneIn(_) | Self::Rate(_) => NonZeroU32::MIN,
-        }
-    }
-
-    /// Whether the family runs at the step of `clock`: always, except a family at a rate of
-    /// its own off its cadence.
-    pub fn runs_at(self, clock: SimClock) -> bool {
-        match self {
-            Self::EveryStep | Self::OneIn(_) | Self::SubSteps(_) => true,
-            Self::Rate(rate) => rate.index_at_ns(clock.end.0) > rate.index_at_ns(clock.start.0),
         }
     }
 }

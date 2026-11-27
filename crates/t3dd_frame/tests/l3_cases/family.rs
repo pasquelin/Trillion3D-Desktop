@@ -5,10 +5,11 @@
 //! twice refused.
 
 use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use t3dd_base::{Nanos, TrackId};
-use t3dd_ecs::{Component, EcsError, Query, ReflectedValues, system};
+use t3dd_ecs::{Component, EcsError, Query, ReflectedValues, World, system};
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::family::{
     FAMILY_BUDGET_PERMILLE, Families, FamilyCadence, FamilyPasses, FamilySteps, StepQuota,
@@ -18,9 +19,7 @@ use t3dd_frame::settings::FrameFamilySettings;
 use t3dd_frame::step::{StepSystem, StepTemplate};
 use t3dd_settings::{FieldIndex, SettingSetValue, SettingValue};
 
-use core::sync::atomic::{AtomicU32, Ordering};
-
-use super::trial::{Mark, TestSettings, add_track_in, add_track_of, core, trial_world_with_l1d};
+use super::trial::{Mark, TestSettings, add_track_in, core, trial_world, trial_world_with_l1d};
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{Rig, STEP_120, locked, within};
 
@@ -113,11 +112,43 @@ fn family(text: &str, cadence: FamilyCadence, passes: Option<FamilyPasses>) -> F
 
 /// A rig with a track whose systems are `systems`, of the families `declared`.
 fn track(systems: &[StepSystem], declared: Families) -> (Rig, TrackId) {
-    let mut rig = Rig::new(2, &FrameSettings::default());
+    track_in(2, systems, declared, trial_world())
+}
+
+/// A rig of `workers` workers with a track of the world `world`, whose systems are `systems`,
+/// of the families `declared`.
+fn track_in(
+    workers: u32,
+    systems: &[StepSystem],
+    declared: Families,
+    world: World,
+) -> (Rig, TrackId) {
+    let mut rig = Rig::new(workers, &FrameSettings::default());
     let template = StepTemplate::ordinary().with_families(declared);
     let service = super::trial::idle(&rig);
-    let (track, _) = add_track_of(&mut rig, "l3.family", template, systems, false, service);
+    let (track, _) = add_track_in(
+        &mut rig,
+        "l3.family",
+        template,
+        systems,
+        false,
+        service,
+        world,
+    );
     (rig, track)
+}
+
+/// Creates `count` marks in the world of `track`, at home, of the values 0 to `count`.
+fn add_marks(rig: &mut Rig, track: TrackId, count: u64) {
+    let Some(lot) = rig.conductor.track_lot(track) else {
+        panic!("the track is home");
+    };
+    for value in 0..count {
+        let made = lot
+            .world
+            .create_now(&mut ReflectedValues(&[(Mark::DECL, &Mark { value })]));
+        assert!(made.is_ok());
+    }
 }
 
 /// Plays the steps `from` to `to` (excluded) of the track of `rig`.
@@ -143,15 +174,7 @@ fn family_cadence_spreads_by_phase() {
     within(|| {
         let declared = family("trial_spread", FamilyCadence::OneIn(count(4)), None);
         let (mut rig, track) = track(&[core(&SPREAD)], declared);
-        let Some(lot) = rig.conductor.track_lot(track) else {
-            panic!("the track is home");
-        };
-        for value in 0..400 {
-            let made = lot
-                .world
-                .create_now(&mut ReflectedValues(&[(Mark::DECL, &Mark { value })]));
-            assert!(made.is_ok());
-        }
+        add_marks(&mut rig, track, 400);
         let start = rig.conductor.time();
         play(&mut rig, start, 0, 8);
         let served = locked(&SERVED).clone();
@@ -355,7 +378,7 @@ fn family_duplicate_refused() {
         }
     }
     // A system of a family no module declared is refused when the step is assembled.
-    let world = super::trial::trial_world();
+    let world = trial_world();
     let refused = StepTemplate::ordinary()
         .assemble(&t3dd_frame::step::StepTarget::of(&world), &[core(&SPREAD)]);
     assert!(matches!(refused, Err(error) if error.code == codes::FAMILY_UNKNOWN));
@@ -404,32 +427,13 @@ fn family_share_served_once_whatever_the_cut() {
         ] {
             locked(&CUT_SERVED).clear();
             CUT_CURSOR.store(0, Ordering::Release);
-            let mut rig = Rig::new(workers, &FrameSettings::default());
-            let template = StepTemplate::ordinary().with_families(family(
-                "trial_cut",
-                FamilyCadence::EveryStep,
-                None,
-            ));
-            let service = super::trial::idle(&rig);
-            let world = trial_world_with_l1d(l1d);
-            let (track, _) = add_track_in(
-                &mut rig,
-                "l3.cut",
-                template,
+            let (mut rig, track) = track_in(
+                workers,
                 &[core(&CUT)],
-                false,
-                service,
-                world,
+                family("trial_cut", FamilyCadence::EveryStep, None),
+                trial_world_with_l1d(l1d),
             );
-            let Some(lot) = rig.conductor.track_lot(track) else {
-                panic!("the track is home");
-            };
-            for value in 0..CUT_MARKS {
-                let made = lot
-                    .world
-                    .create_now(&mut ReflectedValues(&[(Mark::DECL, &Mark { value })]));
-                assert!(made.is_ok());
-            }
+            add_marks(&mut rig, track, CUT_MARKS);
             let start = rig.conductor.time();
             play(&mut rig, start, 0, 6);
             let served = locked(&CUT_SERVED).clone();

@@ -26,7 +26,7 @@ use crate::settings::FrameFamilySettings;
 /// Fixed (structure): the least quota of a step for each node of the family that plays in it,
 /// one unit: every pass of a family moves on, and the duration of its units is measured again,
 /// even when one unit alone costs more than its budget; past the budget by at most the nodes of
-/// the family (amendment 13 point 70 (f)).
+/// the family (amendment 12 point 70 (f)).
 const LEAST_QUOTA: u32 = 1;
 
 /// Fixed (structure): the version a reading of the settings of the families has never seen:
@@ -260,7 +260,8 @@ impl FamilyState {
 pub struct FamilySteps {
     clock: MonotonicClock,
     tick: TickIndex,
-    last_tick: Option<TickIndex>,
+    /// Whether a step was opened: `tick` is then the step before the next.
+    opened: bool,
     step_ns: Option<u64>,
     weight: f64,
     families: Vec<FamilyState>,
@@ -303,7 +304,7 @@ impl FamilySteps {
         let mut steps = Self {
             clock,
             tick: TickIndex::default(),
-            last_tick: None,
+            opened: false,
             step_ns: None,
             weight: FrameFamilySettings::default().quota_weight,
             families: families
@@ -397,9 +398,7 @@ impl FamilySteps {
     /// cadence and its entities due follow, each computed again only when what it depends on
     /// changed.
     fn begin_step(&mut self, clock: SimClock, step_ns: u64) {
-        let consecutive = self
-            .last_tick
-            .is_some_and(|last| last.0.checked_add(1) == Some(clock.tick.0));
+        let consecutive = self.opened && self.tick.0.checked_add(1) == Some(clock.tick.0);
         if self.step_ns != Some(step_ns) {
             self.step_ns = Some(step_ns);
             for state in &mut self.families {
@@ -407,7 +406,7 @@ impl FamilySteps {
             }
         }
         self.tick = clock.tick;
-        self.last_tick = Some(clock.tick);
+        self.opened = true;
         let weight = self.weight;
         for state in &mut self.families {
             state.begin(clock, step_ns, consecutive, weight);
@@ -526,12 +525,17 @@ impl FamilyReads {
     }
 }
 
-/// Whether the copy of `set` in `world` moved since `seen`, which then follows it.
+/// Whether the copy of `set` in `world` moved since `seen`, which then follows it. Node 1 alone
+/// writes `seen`: a step where nothing moved costs a load, never a read-modify-write.
 fn moved(seen: &AtomicU64, world: &World, set: &'static SettingSetDecl) -> bool {
     let Some(version) = world.settings_version(set).ok().flatten() else {
         return false;
     };
-    seen.swap(version.0, Ordering::Relaxed) != version.0
+    if seen.load(Ordering::Relaxed) == version.0 {
+        return false;
+    }
+    seen.store(version.0, Ordering::Relaxed);
+    true
 }
 
 /// `frame.family.quota_weight` in the copy of `world`.
