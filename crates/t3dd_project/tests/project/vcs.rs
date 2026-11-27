@@ -335,6 +335,39 @@ fn a_creation_with_a_pattern_of_two_lines_writes_nothing() -> Outcome {
 }
 
 #[test]
+fn a_heavy_pattern_with_a_backslash_is_written_as_it_is_and_read_by_git() -> Outcome {
+    let fixture = Fixture::new("unquoted")?;
+    let settings = VcsSettings {
+        lfs_patterns: t3dd_settings::SettingList::of(&[
+            String::from("\\!important.txt"),
+            String::from("x\"y.bin"),
+        ]),
+        ..VcsSettings::default()
+    };
+    let git = GitProgram::new(&settings);
+    let (game, _) = create_game(&fixture, "unquoted", Some(true), &settings, &git)?;
+    // Written as they are: git needs no quote for them.
+    let attributes = lines(&game, ATTRIBUTES_FILE)?;
+    for wanted in [
+        "\\!important.txt filter=lfs diff=lfs merge=lfs -text lockable",
+        "x\"y.bin filter=lfs diff=lfs merge=lfs -text lockable",
+    ] {
+        assert!(attributes.iter().any(|line| line == wanted), "{wanted}");
+    }
+    // And git reads each as the pattern of the file it names.
+    let said = git_says(
+        &game,
+        &["check-attr", "filter", "--", "!important.txt", "x\"y.bin"],
+    )?;
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(
+        lines,
+        ["!important.txt: filter: lfs", "\"x\\\"y.bin\": filter: lfs"]
+    );
+    Ok(())
+}
+
+#[test]
 fn a_heavy_pattern_with_a_space_is_read_by_git_as_written() -> Outcome {
     let fixture = Fixture::new("quoted")?;
     let settings = VcsSettings {

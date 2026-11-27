@@ -112,18 +112,22 @@ attributes), even quoted: write \\! or \\[ to mean the character itself";
 /// Why a path git ignores that git would read as something else than a pattern is refused:
 /// `.gitignore` has no quoted form.
 const IGNORE_PATTERN_MARKS: &str = "a path git ignores never starts with # (a comment of \
-.gitignore) and is never only spaces (git drops trailing spaces, which leaves a blank line): \
-write \\# to mean the character itself, and \\ before a last space to keep it";
+.gitignore) and never ends with a space (git drops it, and a path of spaces only becomes a \
+blank line): write \\# to mean the character itself, and \\ before a last space to keep it";
 
 /// What `.gitignore` drops at the end of a line, unless escaped (`gitignore(5)`, git 2.54).
 const TRAILING_SPACE: char = ' ';
 
-/// Whether the path git ignores `pattern`, once written, is read by git as a pattern: a
-/// pattern of a line that does not start with the mark of a comment and is not only spaces.
+/// A last space `.gitignore` keeps: escaped by a backslash (`gitignore(5)`, git 2.54).
+const ESCAPED_TRAILING_SPACE: &str = "\\ ";
+
+/// Whether the path git ignores `pattern`, once written, is read by git as written: a
+/// pattern of a line that does not start with the mark of a comment and does not end with a
+/// space git drops.
 fn is_ignore_pattern(pattern: &str) -> bool {
     is_pattern_line(pattern)
         && !pattern.starts_with(COMMENT_MARK)
-        && !pattern.trim_end_matches(TRAILING_SPACE).is_empty()
+        && (!pattern.ends_with(TRAILING_SPACE) || pattern.ends_with(ESCAPED_TRAILING_SPACE))
 }
 
 /// Whether the heavy pattern `pattern`, once written, is read by git as a pattern: a pattern
@@ -141,17 +145,21 @@ const PATTERN_QUOTE: char = '"';
 /// What escapes a character in a quoted pattern.
 const PATTERN_ESCAPE: char = '\\';
 
-/// Fixed (standard): the characters that make a pattern of `.gitattributes` quoted, as git
-/// reads the file: the space, which ends a pattern, and the two that the quoted form escapes.
-const QUOTED_PATTERN_CHARACTERS: [char; 3] = [' ', PATTERN_QUOTE, PATTERN_ESCAPE];
+/// What ends a pattern of `.gitattributes`, unless the pattern is quoted.
+const PATTERN_END: char = ' ';
 
-/// `pattern` as `.gitattributes` reads it: as it is, or, when it holds a space, a double
-/// quote or a backslash, or starts with the mark of a comment, between double quotes, the
-/// quote and the backslash escaped in the manner of C (git reads a pattern that starts with
-/// a double quote so, `gitattributes(5)`, git 2.54). A pattern holds no control character:
+/// `pattern` as `.gitattributes` reads it: as it is, or, only where git needs it (a space,
+/// which ends a pattern, or a double quote or the mark of a comment at its head), between
+/// double quotes, the quote and the backslash escaped in the manner of C (git reads a
+/// pattern that starts with a double quote so, `gitattributes(5)`, git 2.54;
+/// docs/design/core.md, amendment 24, point 40). A backslash or a double quote elsewhere is
+/// read as it is: such a pattern is written as before. A pattern holds no control character:
 /// none other needs an escape.
 fn attribute_pattern(pattern: &str) -> Cow<'_, str> {
-    if !pattern.contains(QUOTED_PATTERN_CHARACTERS) && !pattern.starts_with(COMMENT_MARK) {
+    if !pattern.contains(PATTERN_END)
+        && !pattern.starts_with(PATTERN_QUOTE)
+        && !pattern.starts_with(COMMENT_MARK)
+    {
         return Cow::Borrowed(pattern);
     }
     let mut quoted = String::with_capacity(pattern.len());
@@ -896,24 +904,43 @@ mod tests {
     #[test]
     fn a_heavy_pattern_is_written_in_the_form_git_reads() {
         let settings = VcsSettings {
-            lfs_patterns: pattern_list(&["*.png", "my sketch.psd", "say \"hi\".wav", "a\\b.bin"]),
+            lfs_patterns: pattern_list(&[
+                "*.png",
+                "my sketch.psd",
+                "say \"hi\".wav",
+                "\"quoted\".bin",
+                "a\\b.bin",
+                "\\!important.txt",
+                "x\"y.bin",
+            ]),
             ..VcsSettings::default()
         };
-        let [_, (_, _, lines)] = wanted_lines(&settings);
+        let [_, (_, head, lines)] = wanted_lines(&settings);
         let heavy: Vec<&str> = lines
             .iter()
             .filter_map(|line| line.strip_suffix(LFS_ATTRIBUTES))
             .collect();
-        // As it is when nothing needs a quote, between double quotes and escaped otherwise.
+        // Between double quotes and escaped only where git needs it: a space, or a double
+        // quote at the head; a backslash or a double quote elsewhere is written as it is.
         assert_eq!(
             heavy,
             [
                 "*.png ",
                 "\"my sketch.psd\" ",
                 "\"say \\\"hi\\\".wav\" ",
-                "\"a\\\\b.bin\" "
+                "\"\\\"quoted\\\".bin\" ",
+                "a\\b.bin ",
+                "\\!important.txt ",
+                "x\"y.bin "
             ]
         );
+        // A line written so before is in the file already: it is not added a second time.
+        let before = format!(
+            "{head}\n\\!important.txt {LFS_ATTRIBUTES}\n",
+            head = head.join("\n")
+        );
+        let added = completed(Some(&before), &head, &lines).unwrap_or_default();
+        assert_eq!(added.matches("important.txt").count(), 1, "{added}");
         // The patterns of today are written as before.
         let [_, (_, _, today)] = wanted_lines(&VcsSettings::default());
         assert!(today.contains(&String::from(
@@ -968,22 +995,23 @@ mod tests {
                 "{pattern}"
             );
         }
-        // Escaped, they are patterns of the character itself, written quoted.
+        // Escaped, they are patterns of the character itself, written as they are.
         let escaped = VcsSettings {
             lfs_patterns: pattern_list(&["\\!draft.bin", "\\[attr]heavy"]),
             ..VcsSettings::default()
         };
         assert!(escaped.check().is_ok());
         let [_, (_, _, lines)] = wanted_lines(&escaped);
-        assert!(lines.contains(&format!("\"\\\\!draft.bin\" {LFS_ATTRIBUTES}")));
+        assert!(lines.contains(&format!("\\!draft.bin {LFS_ATTRIBUTES}")));
         // The paths git ignores keep their own rules: a negative pattern means something
-        // there; a comment and a line of spaces only, which .gitignore cannot quote, do not.
+        // there, and an escaped last space is kept; a comment, a last space git drops and a
+        // line of spaces only, which .gitignore cannot quote, are refused.
         let ignored = VcsSettings {
-            ignore_patterns: pattern_list(&["!keep.bin", "\\#notes", "a b "]),
+            ignore_patterns: pattern_list(&["!keep.bin", "\\#notes", "a b\\ "]),
             ..VcsSettings::default()
         };
         assert!(ignored.check().is_ok());
-        for pattern in ["#notes", "   "] {
+        for pattern in ["#notes", "   ", "a b "] {
             let refused = VcsSettings {
                 ignore_patterns: pattern_list(&[pattern]),
                 ..VcsSettings::default()
