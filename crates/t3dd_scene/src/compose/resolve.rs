@@ -31,16 +31,40 @@ use crate::format::syntax::{DocumentClass, DocumentFormat, LoadMode};
 use crate::format::{ReadContext, ReadReport, RecordReader, SourceSpot};
 use crate::index::codes as index_codes;
 use crate::migrate::MigrationRegistry;
+use crate::settings::{SceneCompositionSettings, SceneDocumentSettings};
 
-/// The bounds of a resolution, from the settings of the scene.
+/// The bounds of a resolution, from the settings of the scene: made by `from_settings` from
+/// the values the registry resolved and checked, or by `Default` from their declared defaults.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ResolveLimits {
     /// The deepest nesting of instances (`scene.composition.max_depth`).
     pub max_depth: u32,
     /// How many texts of overrides no resolution uses any more the decoded values keep per
-    /// text used before they are compacted (`scene.composition.decoded_keep_ratio`, default
-    /// 1, from 1 to 16; amendment 16 point 2).
+    /// text used before they are compacted (`scene.composition.decoded_keep_ratio`;
+    /// amendment 16 point 2).
     pub decoded_keep_ratio: u32,
+}
+
+impl ResolveLimits {
+    /// The bounds `settings` give.
+    pub fn from_settings(settings: &SceneDocumentSettings) -> Self {
+        Self::of(&settings.composition)
+    }
+
+    /// The bounds `composition` gives.
+    fn of(composition: &SceneCompositionSettings) -> Self {
+        Self {
+            max_depth: composition.max_depth,
+            decoded_keep_ratio: composition.decoded_keep_ratio,
+        }
+    }
+}
+
+impl Default for ResolveLimits {
+    /// The bounds of the declared defaults.
+    fn default() -> Self {
+        Self::of(&SceneCompositionSettings::default())
+    }
 }
 
 /// What a resolution reads.
@@ -580,7 +604,7 @@ impl Resolver {
             }
         }
         let unused = out.decoded.entries.len().saturating_sub(used);
-        let ratio = usize::try_from(ratio.max(1)).unwrap_or(usize::MAX);
+        let ratio = usize::try_from(ratio).unwrap_or(usize::MAX);
         !self.misses.is_empty() && unused > used.saturating_mul(ratio)
     }
 
@@ -1761,9 +1785,7 @@ mod tests {
         let context = DocumentRead {
             types,
             migrations,
-            limits: DocumentLimits {
-                source_key_max_bytes: 256,
-            },
+            limits: DocumentLimits::default(),
         };
         let mut document = Document::new();
         document.read(
@@ -1773,6 +1795,43 @@ mod tests {
             &mut ReadReport::new(),
         )?;
         Ok(document)
+    }
+
+    /// The deepest nesting a resolution admits is the one of its setting.
+    #[test]
+    fn the_depth_of_a_resolution_follows_its_setting() -> Result<(), Box<dyn std::error::Error>> {
+        let types = TypeRegistry::new().freeze()?;
+        let migrations = MigrationRegistry::new();
+        let source = "format = \"t3dd.scene.v1\"\nid = \"00000000000000aa-0000000000000001\"\n\n[[object]]\nid = \"00000000000000aa-0000000000000010\"\norder = \"a0\"\n";
+        let middle = "format = \"t3dd.scene.v1\"\nid = \"00000000000000cc-0000000000000001\"\n\n[[object]]\nid = \"00000000000000cc-0000000000000010\"\norder = \"a0\"\ninstance_of = { document = \"00000000000000aa-0000000000000001\" }\n";
+        let level = "format = \"t3dd.scene.v1\"\nid = \"00000000000000bb-0000000000000001\"\n\n[[object]]\nid = \"00000000000000bb-0000000000000010\"\norder = \"a0\"\ninstance_of = { document = \"00000000000000cc-0000000000000001\" }\n";
+        let shelf = Shelf(vec![
+            open(source, &types, &migrations)?,
+            open(middle, &types, &migrations)?,
+            open(level, &types, &migrations)?,
+        ]);
+        let level_key = DocumentKey(StableId::from_parts(0xbb, 1));
+        let resolved = |settings: &SceneDocumentSettings| {
+            let context = ResolveContext {
+                sources: &shelf,
+                types: &types,
+                migrations: &migrations,
+                limits: ResolveLimits::from_settings(settings),
+                expanded: &[],
+            };
+            let mut out = Resolution::new();
+            Resolver::new()
+                .resolve(level_key, &context, &mut out)
+                .map(|()| out.len())
+        };
+        assert_eq!(resolved(&SceneDocumentSettings::default()), Ok(3));
+        let mut settings = SceneDocumentSettings::default();
+        settings.composition.max_depth = 1;
+        assert!(matches!(
+            resolved(&settings),
+            Err(ComposeError::DepthExceeded { max_depth: 1, .. })
+        ));
+        Ok(())
     }
 
     /// A change of a source reaches the objects that see the object changed, one per
@@ -1819,10 +1878,7 @@ mod tests {
             sources: &shelf,
             types: &types,
             migrations: &migrations,
-            limits: ResolveLimits {
-                max_depth: 32,
-                decoded_keep_ratio: 1,
-            },
+            limits: ResolveLimits::default(),
             expanded: &[],
         };
         let mut out = Resolution::new();

@@ -321,8 +321,8 @@ impl<'t> BlockValue<'t> {
 /// The integer `value` times `factor`, when the product is an integer of 64 bits: exact for an
 /// integer factor, through the floats otherwise (a product with a fractional part is none).
 fn scale_integer(value: i64, factor: f64) -> Option<i64> {
-    /// Past this magnitude a float no longer holds every integer.
-    const EXACT_FLOAT_INTEGERS: f64 = 9_007_199_254_740_992.0;
+    /// Past this magnitude, 2^53, a float no longer holds every integer.
+    const EXACT_FLOAT_INTEGERS: f64 = (1_u64 << f64::MANTISSA_DIGITS) as f64;
     if factor.fract() == 0.0 && factor.abs() < EXACT_FLOAT_INTEGERS {
         // An integer factor below 2^53 converts exactly.
         return value.checked_mul(factor as i64);

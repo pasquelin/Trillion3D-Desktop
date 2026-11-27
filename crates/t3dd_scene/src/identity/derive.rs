@@ -11,7 +11,7 @@ use t3dd_collections::ContentHasher;
 const DERIVATION_DOMAIN: &[u8] = b"t3dd.scene.derived_id.v1";
 
 /// The bytes of a stable identity in a derivation: its 128 bits, high byte first.
-const IDENTITY_BYTES: usize = 16;
+const IDENTITY_BYTES: usize = size_of::<u128>();
 
 /// The identity of the object `origin` of a composition, seen through `instances`, the chain
 /// of instance identities from the outermost to the innermost: the first 128 bits of the

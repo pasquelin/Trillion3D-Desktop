@@ -22,6 +22,12 @@ use crate::format::syntax::tree::{SourceTree, Span32, TableKind, ValueShape};
 use crate::format::syntax::value::to_u32;
 use crate::format::translate::EntityIds;
 
+/// The axes of a position in the world, as the walk of the reflection gives one.
+pub(crate) const WORLD_AXES: usize = t3dd_math::AXES;
+
+/// The width in bits of a float of 32 bits, as the walk of the reflection says it.
+const F32_BITS: u32 = u8::BITS * size_of::<f32>() as u32;
+
 /// What a writing reports.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct WriteReport {
@@ -435,7 +441,7 @@ impl ValueVisitor for Visitor<'_, '_, '_> {
         let mut written = FloatWritten::Exact;
         self.scalar(ValueShape::Float, |out| {
             // A float of 32 bits is walked widened exactly: narrowing it back is exact.
-            written = if bits == 32 {
+            written = if u32::from(bits) == F32_BITS {
                 write_f32(value as f32, out)
             } else {
                 write_f64(value, out)
@@ -478,7 +484,7 @@ impl ValueVisitor for Visitor<'_, '_, '_> {
         }
     }
 
-    fn world_position(&mut self, value: [f64; 3]) {
+    fn world_position(&mut self, value: [f64; WORLD_AXES]) {
         // A list, as the tree of values sees it: a list of positions one per line.
         self.written(ValueShape::List, true, |out| {
             out.push('[');

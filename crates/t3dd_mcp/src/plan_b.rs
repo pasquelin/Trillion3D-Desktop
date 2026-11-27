@@ -31,10 +31,14 @@ pub(crate) enum Line {
     },
 }
 
+/// Fixed (structure): the pieces a message is written in: the head, the page and the tail of the
+/// answer of `tools/list`; a message whole is the first, the other two empty.
+const MESSAGE_PARTS: usize = 3;
+
 impl Line {
     /// The pieces of the message, in order, without its line break: the page as it was
     /// serialized, never copied into another buffer.
-    pub(crate) fn parts(&self) -> [&[u8]; 3] {
+    pub(crate) fn parts(&self) -> [&[u8]; MESSAGE_PARTS] {
         match self {
             Self::Bytes(bytes) => [bytes, &[], &[]],
             Self::List { head, page, latest } => [head, list_body(page, *latest), LIST_TAIL],
@@ -622,14 +626,17 @@ impl HttpCall {
     }
 }
 
-/// The status of HTTP of an answer.
+/// Fixed (standard): the status of HTTP of an answer, `200 OK` (RFC 9110, §15.3.1).
 const HTTP_OK: u16 = 200;
-/// The status of HTTP of a notification taken, or of a call its client cancelled.
+/// Fixed (standard): the status of HTTP of a notification taken, or of a call its client
+/// cancelled, `202 Accepted` (RFC 9110, §15.3.3).
 const HTTP_ACCEPTED: u16 = 202;
-/// The status of HTTP of a request refused before it is read: headers that say otherwise than
-/// the body, a body longer than `mcp.max_message_bytes`.
+/// Fixed (standard): the status of HTTP of a request refused before it is read, `400 Bad
+/// Request` (RFC 9110, §15.5.1): headers that say otherwise than the body, a body longer than
+/// `mcp.max_message_bytes`.
 const HTTP_BAD_REQUEST: u16 = 400;
-/// The status of HTTP of a method other than `POST`: this server opens no stream of its own.
+/// Fixed (standard): the status of HTTP of a method other than `POST`, `405 Method Not
+/// Allowed` (RFC 9110, §15.5.6): this server opens no stream of its own.
 const HTTP_METHOD_NOT_ALLOWED: u16 = 405;
 
 /// A reply of HTTP carrying a message of JSON-RPC.

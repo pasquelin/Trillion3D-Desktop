@@ -29,7 +29,11 @@ struct Referrer {
     key: ComponentKey,
 }
 
-const _: () = assert!(core::mem::size_of::<Referrer>() <= 24);
+/// Fixed (structure): the most bytes a link of the index of the references takes (amendment
+/// 13 point 19), proven at compile time.
+const REFERRER_MOST_BYTES: usize = 24;
+
+const _: () = assert!(core::mem::size_of::<Referrer>() <= REFERRER_MOST_BYTES);
 
 /// An identity some value names, and the first link of its list; on a free case, `first` is
 /// the next free one.

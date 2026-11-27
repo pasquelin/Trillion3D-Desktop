@@ -29,7 +29,7 @@ pub enum DocumentClass {
 }
 
 impl DocumentClass {
-    /// Every class.
+    /// Fixed (structure): every class, the three kinds of document of the format.
     pub const ALL: [Self; 3] = [Self::Scene, Self::CellDelta, Self::Save];
 
     /// The name of the format, without its version: `scene`, `cell_delta`, `save`.

@@ -350,3 +350,27 @@ fn the_descriptors_say_each_kind() {
     }
     assert!(ValueKind::CellKey.is_scalar() && !ValueKind::Relation.is_scalar());
 }
+
+#[test]
+fn a_format_without_its_rate_reads_24_images_per_second() -> Outcome {
+    // An item of a list starts from the starting format, and an absent field keeps it: the
+    // meaning of a document already written.
+    let mut formats: Vec<TimecodeFormat> = Vec::new();
+    let events = [
+        E::ListStart,
+        E::TableStart,
+        E::Key("drop_frame"),
+        E::Bool(false),
+        E::TableEnd,
+        E::ListEnd,
+    ];
+    assert_eq!(read_into(&mut formats, &events), []);
+    assert_eq!(
+        formats,
+        [TimecodeFormat {
+            rate: Rate::whole(24),
+            drop_frame: false,
+        }]
+    );
+    Ok(())
+}

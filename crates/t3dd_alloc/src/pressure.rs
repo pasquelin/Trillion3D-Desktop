@@ -7,10 +7,20 @@
 //! memory the process is allowed to use: a container limit may change while the engine
 //! runs.
 
+use core::fmt;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use t3dd_base::{ErrorCode, HasErrorCode};
+
+use crate::codes;
 use crate::machine::{FactOrigin, PressureProbe, ProbeReading};
-use crate::settings::MemorySettingsValues;
+use crate::settings::{
+    MemorySettingsValues, PRESSURE_IDLE_BACKOFF_FACTOR_HIGHEST,
+    PRESSURE_IDLE_BACKOFF_FACTOR_LOWEST, PRESSURE_IDLE_POLL_MAX_MS_HIGHEST,
+    PRESSURE_POLL_INTERVAL_MS_HIGHEST, PRESSURE_POLL_INTERVAL_MS_LOWEST,
+    PSI_CRITICAL_PERCENT_HIGHEST, PSI_CRITICAL_PERCENT_LOWEST, PSI_WARNING_PERCENT_HIGHEST,
+    PSI_WARNING_PERCENT_LOWEST,
+};
 
 /// The pressure of the system on memory.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -33,29 +43,46 @@ impl MemoryPressure {
         }
     }
 
+    /// Its code in the published byte.
     const fn bits(self) -> u8 {
         match self {
-            Self::Normal => 0,
-            Self::Warning => 1,
-            Self::Critical => 2,
+            Self::Normal => LevelCode::Normal as u8,
+            Self::Warning => LevelCode::Warning as u8,
+            Self::Critical => LevelCode::Critical as u8,
         }
     }
 
+    /// The level of a code of the published byte; any code past `warning` is `critical`.
     const fn from_bits(bits: u8) -> Self {
-        match bits {
-            0 => Self::Normal,
-            1 => Self::Warning,
-            _ => Self::Critical,
+        if bits == LevelCode::Normal as u8 {
+            Self::Normal
+        } else if bits == LevelCode::Warning as u8 {
+            Self::Warning
+        } else {
+            Self::Critical
         }
     }
+}
+
+/// Fixed (structure): the code of a level in the two bits the published byte gives it.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LevelCode {
+    /// `normal`.
+    Normal = 0,
+    /// `warning`.
+    Warning = 1,
+    /// `critical`.
+    Critical = 2,
 }
 
 /// The published pressure, in one byte: the two low bits hold the level read, the next
 /// two the simulated one plus one (zero: no simulation). One relaxed load reads both.
 static PUBLISHED: AtomicU8 = AtomicU8::new(0);
-/// The bits of the level read.
+/// Fixed (structure): the two bits of the level read, low in the published byte.
 const READ_MASK: u8 = 0b0011;
-/// Where the simulated level starts.
+/// Fixed (structure): where the simulated level starts, after the two bits of the level
+/// read.
 const SIMULATED_SHIFT: u32 = 2;
 
 /// The pressure in force: the simulated level if one is set, else the level read. One
@@ -203,7 +230,12 @@ pub struct PressureWatcher {
     idle_poll_max_ms: u32,
     idle_backoff_factor: f64,
     interval_ms: u32,
-    total_bytes: u64,
+    /// The physical memory the allowed memory is read against: the fact, `None` when it is
+    /// absent.
+    total_bytes: Option<u64>,
+    /// `memory.unread_total_bytes`, read against in its place when it is absent; fixed at
+    /// creation (the setting takes effect at the next start of the host).
+    unread_total_bytes: u64,
     /// The allowed memory last known: at start, the one read with the facts.
     allowed_bytes: u64,
     /// The pressure in force last seen: at start, the one published.
@@ -212,33 +244,45 @@ pub struct PressureWatcher {
 
 impl PressureWatcher {
     /// A watcher with the settings `values`, for a machine of `total_bytes` of physical
-    /// memory whose process was allowed `allowed_bytes` at start (the facts read then). The
-    /// first poll already tells a change from these, and from the pressure published.
-    pub fn new(values: &MemorySettingsValues, total_bytes: u64, allowed_bytes: u64) -> Self {
-        let mut watcher = Self {
+    /// memory (`None`: the fact is absent, and `values.unread_total_bytes` stands for it)
+    /// whose process was allowed `allowed_bytes` at start (the facts read then). The first
+    /// poll already tells a change from these, and from the pressure published. A value
+    /// of `memory.pressure.*` out of its range is refused with the range
+    /// (`check_pressure_settings`), never brought back within it.
+    pub fn new(
+        values: &MemorySettingsValues,
+        total_bytes: Option<u64>,
+        allowed_bytes: u64,
+    ) -> Result<Self, PressureSettingRefused> {
+        check_pressure_settings(values)?;
+        Ok(Self {
             probe: PressureProbe::new(),
             thresholds: PressureThresholds::from_values(values),
-            poll_interval_ms: 0,
-            idle_poll_max_ms: 0,
-            idle_backoff_factor: 1.0,
-            interval_ms: 0,
+            poll_interval_ms: values.pressure_poll_interval_ms,
+            idle_poll_max_ms: values.pressure_idle_poll_max_ms,
+            idle_backoff_factor: values.pressure_idle_backoff_factor,
+            interval_ms: values.pressure_poll_interval_ms,
             total_bytes,
+            unread_total_bytes: values.unread_total_bytes,
             allowed_bytes,
             in_force: pressure(),
-        };
-        watcher.apply_settings(values);
-        watcher
+        })
     }
 
-    /// Takes new values of the settings; the next interval starts from the base again.
-    pub fn apply_settings(&mut self, values: &MemorySettingsValues) {
+    /// Takes new values of the settings; the next interval starts from the base again. A
+    /// value out of its range is refused with the range, and the watcher keeps the values
+    /// it had.
+    pub fn apply_settings(
+        &mut self,
+        values: &MemorySettingsValues,
+    ) -> Result<(), PressureSettingRefused> {
+        check_pressure_settings(values)?;
         self.thresholds = PressureThresholds::from_values(values);
         self.poll_interval_ms = values.pressure_poll_interval_ms;
-        self.idle_poll_max_ms = values
-            .pressure_idle_poll_max_ms
-            .max(values.pressure_poll_interval_ms);
-        self.idle_backoff_factor = values.pressure_idle_backoff_factor.max(1.0);
+        self.idle_poll_max_ms = values.pressure_idle_poll_max_ms;
+        self.idle_backoff_factor = values.pressure_idle_backoff_factor;
         self.interval_ms = self.poll_interval_ms;
+        Ok(())
     }
 
     /// Reads the pressure and the allowed memory, publishes the level read, and says when
@@ -250,7 +294,9 @@ impl PressureWatcher {
             pressure: reading,
             allowed_bytes,
             allowed_origin,
-        } = self.probe.read(&self.thresholds, self.total_bytes);
+        } = self
+            .probe
+            .read(&self.thresholds, self.total_bytes, self.unread_total_bytes);
         publish_read(reading.level);
         let in_force = pressure();
         let changed = self.in_force != in_force;
@@ -287,6 +333,120 @@ impl PressureWatcher {
     }
 }
 
+/// `memory.pressure.*` given out of its range to the watcher, by code that does not go
+/// through the registry (which refuses the same values first): `memory.setting_out_of_range`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PressureSettingRefused {
+    /// The setting.
+    pub setting: &'static str,
+    /// The value given.
+    pub value: f64,
+    /// The lowest value of its range.
+    pub lowest: f64,
+    /// The highest.
+    pub highest: f64,
+    /// Whether 0, which turns the reading off, is also in its range.
+    pub zero_turns_off: bool,
+}
+
+impl HasErrorCode for PressureSettingRefused {
+    fn code(&self) -> ErrorCode {
+        codes::SETTING_OUT_OF_RANGE
+    }
+}
+
+impl fmt::Display for PressureSettingRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "`{}` is {}, out of its range: {} to {}",
+            self.setting, self.value, self.lowest, self.highest
+        )?;
+        if self.zero_turns_off {
+            f.write_str(", or 0, which turns the reading off")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for PressureSettingRefused {}
+
+/// `value` of `setting`, within `lowest` to `highest`; a value that is not a number is out
+/// of any range.
+fn within(
+    setting: &'static str,
+    value: f64,
+    lowest: f64,
+    highest: f64,
+) -> Result<(), PressureSettingRefused> {
+    if (lowest..=highest).contains(&value) {
+        Ok(())
+    } else {
+        Err(PressureSettingRefused {
+            setting,
+            value,
+            lowest,
+            highest,
+            zero_turns_off: false,
+        })
+    }
+}
+
+/// Whether the values of `memory.pressure.*` that the watcher reads are within their ranges,
+/// the bounds read from their constants `Setting bound`: the base interval (or 0, the
+/// reading off), the ceiling at rest from the base interval, the backoff factor, the two
+/// stall shares, and the critical threshold on available memory up to the warning one.
+fn check_pressure_settings(values: &MemorySettingsValues) -> Result<(), PressureSettingRefused> {
+    let poll_interval_ms = values.pressure_poll_interval_ms;
+    if poll_interval_ms != 0 {
+        within(
+            "memory.pressure.poll_interval_ms",
+            f64::from(poll_interval_ms),
+            f64::from(PRESSURE_POLL_INTERVAL_MS_LOWEST),
+            f64::from(PRESSURE_POLL_INTERVAL_MS_HIGHEST),
+        )
+        .map_err(|refused| PressureSettingRefused {
+            zero_turns_off: true,
+            ..refused
+        })?;
+    }
+    within(
+        "memory.pressure.idle_poll_max_ms",
+        f64::from(values.pressure_idle_poll_max_ms),
+        f64::from(poll_interval_ms),
+        f64::from(PRESSURE_IDLE_POLL_MAX_MS_HIGHEST),
+    )?;
+    within(
+        "memory.pressure.idle_backoff_factor",
+        values.pressure_idle_backoff_factor,
+        PRESSURE_IDLE_BACKOFF_FACTOR_LOWEST,
+        PRESSURE_IDLE_BACKOFF_FACTOR_HIGHEST,
+    )?;
+    within(
+        "memory.pressure.psi_warning_percent",
+        values.pressure_psi_warning_percent,
+        PSI_WARNING_PERCENT_LOWEST,
+        PSI_WARNING_PERCENT_HIGHEST,
+    )?;
+    within(
+        "memory.pressure.psi_critical_percent",
+        values.pressure_psi_critical_percent,
+        PSI_CRITICAL_PERCENT_LOWEST,
+        PSI_CRITICAL_PERCENT_HIGHEST,
+    )?;
+    // The bytes are compared as integers; only the refusal holds them as reals.
+    if values.pressure_available_critical_bytes > values.pressure_available_warning_bytes {
+        return Err(PressureSettingRefused {
+            setting: "memory.pressure.available_critical_bytes",
+            value: values.pressure_available_critical_bytes as f64,
+            lowest: 0.0,
+            highest: values.pressure_available_warning_bytes as f64,
+            zero_turns_off: false,
+        });
+    }
+    Ok(())
+}
+
 /// `interval × factor`, at most `ceiling`.
 fn grow_interval(interval_ms: u32, factor: f64, ceiling_ms: u32) -> u32 {
     let grown = f64::from(interval_ms) * factor;
@@ -303,8 +463,9 @@ fn grow_interval(interval_ms: u32, factor: f64, ceiling_ms: u32) -> u32 {
 mod tests {
     use super::*;
     use crate::budget::DeviceClass;
-    use crate::rules::GIB;
-    use crate::settings::MemoryRuleFacts;
+    use crate::machine::{UNREAD_TOTAL_TAKEN, read_machine_memory_facts};
+    use crate::settings::{DEFAULT_UNREAD_TOTAL_BYTES, MemoryRuleFacts};
+    use t3dd_base::{GIB, MIB};
 
     /// The published value is shared by the whole process: the tests that write it take
     /// turns.
@@ -346,28 +507,44 @@ mod tests {
     #[test]
     fn available_memory_gives_its_levels() {
         let thresholds = PressureThresholds::from_values(&values());
-        assert_eq!(thresholds.available_warning_bytes, 1000 * crate::rules::MIB);
+        assert_eq!(thresholds.available_warning_bytes, 1000 * MIB);
         assert_eq!(
             thresholds.level_of_available(4 * GIB),
             MemoryPressure::Normal
         );
         assert_eq!(
-            thresholds.level_of_available(900 * crate::rules::MIB),
+            thresholds.level_of_available(900 * MIB),
             MemoryPressure::Warning
         );
         assert_eq!(
-            thresholds.level_of_available(100 * crate::rules::MIB),
+            thresholds.level_of_available(100 * MIB),
             MemoryPressure::Critical
         );
     }
 
     #[test]
-    fn the_interval_grows_at_rest_and_comes_back() {
+    fn the_codes_of_the_levels_hold_in_their_two_bits() {
+        for level in [
+            MemoryPressure::Normal,
+            MemoryPressure::Warning,
+            MemoryPressure::Critical,
+        ] {
+            assert_eq!(MemoryPressure::from_bits(level.bits()), level);
+            assert_eq!(level.bits() & READ_MASK, level.bits(), "{level:?}");
+        }
+        // The numbers written, as the published byte holds them.
+        assert_eq!(LevelCode::Normal as u8, 0);
+        assert_eq!(LevelCode::Warning as u8, 1);
+        assert_eq!(LevelCode::Critical as u8, 2);
+    }
+
+    #[test]
+    fn the_interval_grows_at_rest_and_comes_back() -> Result<(), PressureSettingRefused> {
         assert_eq!(grow_interval(1000, 2.0, 10_000), 2000);
         assert_eq!(grow_interval(8000, 2.0, 10_000), 10_000);
         assert_eq!(grow_interval(1000, 1.0, 10_000), 1000);
         assert_eq!(grow_interval(1000, 1.5, 10_000), 1500);
-        let mut watcher = PressureWatcher::new(&values(), 16 * GIB, 16 * GIB);
+        let mut watcher = PressureWatcher::new(&values(), Some(16 * GIB), 16 * GIB)?;
         let mut intervals = Vec::new();
         for _ in 0..6 {
             intervals.push(watcher.next_interval(true));
@@ -386,21 +563,237 @@ mod tests {
         assert_eq!(watcher.next_interval(false), Some(1000));
         let mut off = values();
         off.pressure_poll_interval_ms = 0;
-        watcher.apply_settings(&off);
+        watcher.apply_settings(&off)?;
         assert_eq!(watcher.next_interval(true), None);
+        Ok(())
     }
 
     #[test]
-    fn a_poll_reads_the_machine() {
+    fn the_watcher_takes_its_values_in_range_as_given() -> Result<(), PressureSettingRefused> {
+        // A ceiling set at 1.5 s and a factor of 3 give exactly those.
+        let mut given = values();
+        given.pressure_idle_poll_max_ms = 1500;
+        given.pressure_idle_backoff_factor = 3.0;
+        let mut watcher = PressureWatcher::new(&given, Some(16 * GIB), 16 * GIB)?;
+        assert_eq!(watcher.next_interval(true), Some(1500));
+        given.pressure_idle_poll_max_ms = 600_000;
+        watcher.apply_settings(&given)?;
+        assert_eq!(watcher.next_interval(true), Some(3000));
+        assert_eq!(watcher.next_interval(true), Some(9000));
+        Ok(())
+    }
+
+    /// One setting the watcher checks: its name, its range, read from its constants (or, for
+    /// the ceiling at rest, from the base interval of the values), and how to write it.
+    struct Checked {
+        setting: &'static str,
+        lowest: f64,
+        highest: f64,
+        zero_turns_off: bool,
+        whole: bool,
+        write: fn(&mut MemorySettingsValues, f64),
+    }
+
+    #[test]
+    fn each_setting_is_taken_at_its_bounds_and_refused_past_them() {
+        // The base interval at its default, the ceiling at rest at its highest: the range of
+        // one never hangs on the value given to the other.
+        let mut base = values();
+        base.pressure_idle_poll_max_ms = PRESSURE_IDLE_POLL_MAX_MS_HIGHEST;
+        let checked = [
+            Checked {
+                setting: "memory.pressure.poll_interval_ms",
+                lowest: f64::from(PRESSURE_POLL_INTERVAL_MS_LOWEST),
+                highest: f64::from(PRESSURE_POLL_INTERVAL_MS_HIGHEST),
+                zero_turns_off: true,
+                whole: true,
+                write: |values, value| values.pressure_poll_interval_ms = value as u32,
+            },
+            Checked {
+                setting: "memory.pressure.idle_poll_max_ms",
+                lowest: f64::from(base.pressure_poll_interval_ms),
+                highest: f64::from(PRESSURE_IDLE_POLL_MAX_MS_HIGHEST),
+                zero_turns_off: false,
+                whole: true,
+                write: |values, value| values.pressure_idle_poll_max_ms = value as u32,
+            },
+            Checked {
+                setting: "memory.pressure.idle_backoff_factor",
+                lowest: PRESSURE_IDLE_BACKOFF_FACTOR_LOWEST,
+                highest: PRESSURE_IDLE_BACKOFF_FACTOR_HIGHEST,
+                zero_turns_off: false,
+                whole: false,
+                write: |values, value| values.pressure_idle_backoff_factor = value,
+            },
+            Checked {
+                setting: "memory.pressure.psi_warning_percent",
+                lowest: PSI_WARNING_PERCENT_LOWEST,
+                highest: PSI_WARNING_PERCENT_HIGHEST,
+                zero_turns_off: false,
+                whole: false,
+                write: |values, value| values.pressure_psi_warning_percent = value,
+            },
+            Checked {
+                setting: "memory.pressure.psi_critical_percent",
+                lowest: PSI_CRITICAL_PERCENT_LOWEST,
+                highest: PSI_CRITICAL_PERCENT_HIGHEST,
+                zero_turns_off: false,
+                whole: false,
+                write: |values, value| values.pressure_psi_critical_percent = value,
+            },
+        ];
+        assert_eq!(check_pressure_settings(&base), Ok(()));
+        for case in checked {
+            // The value next to a bound, outside: one unit for a whole number, the next real
+            // for a real.
+            let (under, over) = if case.whole {
+                (case.lowest - 1.0, case.highest + 1.0)
+            } else {
+                (case.lowest.next_down(), case.highest.next_up())
+            };
+            for admitted in [case.lowest, case.highest] {
+                let mut given = base;
+                (case.write)(&mut given, admitted);
+                assert_eq!(
+                    check_pressure_settings(&given),
+                    Ok(()),
+                    "{} {admitted}",
+                    case.setting
+                );
+            }
+            for refused in [under, over] {
+                let mut given = base;
+                (case.write)(&mut given, refused);
+                assert_eq!(
+                    check_pressure_settings(&given),
+                    Err(PressureSettingRefused {
+                        setting: case.setting,
+                        value: refused,
+                        lowest: case.lowest,
+                        highest: case.highest,
+                        zero_turns_off: case.zero_turns_off,
+                    }),
+                    "{} {refused}",
+                    case.setting
+                );
+            }
+        }
+        // 0 turns the reading off: in the range of the base interval.
+        let mut off = base;
+        off.pressure_poll_interval_ms = 0;
+        assert_eq!(check_pressure_settings(&off), Ok(()));
+    }
+
+    #[test]
+    fn a_value_out_of_its_range_is_refused_with_the_range() -> Result<(), PressureSettingRefused> {
+        // The defaults are in their ranges.
+        let mut watcher = PressureWatcher::new(&values(), Some(16 * GIB), 16 * GIB)?;
+        // A backoff factor under its bound: refused with the range, never raised to it.
+        let mut slow = values();
+        slow.pressure_idle_backoff_factor = 0.5;
+        let refused = PressureWatcher::new(&slow, Some(16 * GIB), 16 * GIB).err();
+        let expected = PressureSettingRefused {
+            setting: "memory.pressure.idle_backoff_factor",
+            value: 0.5,
+            lowest: PRESSURE_IDLE_BACKOFF_FACTOR_LOWEST,
+            highest: PRESSURE_IDLE_BACKOFF_FACTOR_HIGHEST,
+            zero_turns_off: false,
+        };
+        assert_eq!(refused, Some(expected));
+        assert_eq!(expected.code(), codes::SETTING_OUT_OF_RANGE);
+        assert_eq!(
+            expected.to_string(),
+            "`memory.pressure.idle_backoff_factor` is 0.5, out of its range: 1 to 16"
+        );
+        // Refused by `apply_settings` too, the watcher keeping what it had.
+        assert_eq!(watcher.apply_settings(&slow), Err(expected));
+        assert_eq!(watcher.next_interval(true), Some(2000));
+        // A ceiling at rest under the base interval: its range starts at the base.
+        let mut short = values();
+        short.pressure_idle_poll_max_ms = 500;
+        assert_eq!(
+            watcher.apply_settings(&short),
+            Err(PressureSettingRefused {
+                setting: "memory.pressure.idle_poll_max_ms",
+                value: 500.0,
+                lowest: 1000.0,
+                highest: f64::from(PRESSURE_IDLE_POLL_MAX_MS_HIGHEST),
+                zero_turns_off: false,
+            })
+        );
+        // A base interval under its bound, which is not 0: the range says 0 turns it off.
+        let mut quick = values();
+        quick.pressure_poll_interval_ms = 10;
+        let refused = watcher.apply_settings(&quick).err();
+        assert!(refused.is_some_and(|refused| refused.zero_turns_off));
+        assert!(refused.is_some_and(|refused| {
+            refused
+                .to_string()
+                .ends_with(", or 0, which turns the reading off")
+        }));
+        // A stall share past the whole time, and a share that is not a number.
+        for percent in [100.5, f64::NAN] {
+            let mut stalled = values();
+            stalled.pressure_psi_critical_percent = percent;
+            assert!(
+                watcher.apply_settings(&stalled).is_err_and(
+                    |refused| refused.setting == "memory.pressure.psi_critical_percent"
+                ),
+                "{percent}"
+            );
+        }
+        // A critical threshold on available memory above the warning one.
+        let mut crossed = values();
+        crossed.pressure_available_critical_bytes = crossed.pressure_available_warning_bytes + 1;
+        assert!(watcher.apply_settings(&crossed).is_err_and(
+            |refused| refused.setting == "memory.pressure.available_critical_bytes"
+        ));
+        assert_eq!(watcher.next_interval(true), Some(4000));
+        Ok(())
+    }
+
+    #[test]
+    fn an_absent_physical_memory_reads_its_setting() -> Result<(), PressureSettingRefused> {
         let _alone = published_alone();
-        let facts = crate::machine::read_machine_memory_facts();
+        // The fact absent, the allowed memory is re-read against `memory.unread_total_bytes`.
+        for unread in [3 * GIB, 5 * GIB] {
+            let mut given = values();
+            given.unread_total_bytes = unread;
+            let mut watcher = PressureWatcher::new(&given, None, unread)?;
+            let poll = watcher.poll(false);
+            assert!(
+                poll.allowed_bytes > 0 && poll.allowed_bytes <= unread,
+                "{unread} {poll:?}"
+            );
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            assert_eq!(poll.allowed_bytes, unread, "{poll:?}");
+            // The setting's value is said not read, never read on the machine, with the
+            // reason that says the setting is taken.
+            if poll.allowed_bytes >= unread {
+                assert_eq!(
+                    poll.allowed_origin,
+                    FactOrigin::Fallback {
+                        reason: UNREAD_TOTAL_TAKEN
+                    },
+                    "{poll:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_poll_reads_the_machine() -> Result<(), PressureSettingRefused> {
+        let _alone = published_alone();
+        let facts = read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES);
         let before = pressure();
-        let mut watcher = PressureWatcher::new(&values(), facts.total_bytes, facts.allowed_bytes);
+        let mut watcher = PressureWatcher::new(&values(), facts.total_bytes, facts.allowed_bytes)?;
         let first = watcher.poll(false);
         assert_eq!(first.changed, first.in_force != before);
         assert!(!first.allowed_changed);
         assert_eq!(first.next_poll_ms, Some(1000));
-        assert!(first.allowed_bytes > 0 && first.allowed_bytes <= facts.total_bytes);
+        let total = facts.total_bytes.unwrap_or(DEFAULT_UNREAD_TOTAL_BYTES);
+        assert!(first.allowed_bytes > 0 && first.allowed_bytes <= total);
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         assert_eq!(first.reading.source, PressureSource::KernelLevel);
         #[cfg(target_os = "windows")]
@@ -412,16 +805,17 @@ mod tests {
                 | PressureSource::GroupFreeMemory
                 | PressureSource::AvailableMemory
         ));
+        Ok(())
     }
 
     #[test]
-    fn the_first_poll_tells_a_change_from_the_start() {
+    fn the_first_poll_tells_a_change_from_the_start() -> Result<(), PressureSettingRefused> {
         let _alone = published_alone();
         publish_read(MemoryPressure::Normal);
         simulate_pressure(None);
-        let facts = crate::machine::read_machine_memory_facts();
+        let facts = read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES);
         // Started at what the facts said, then the system's limit seen as different.
-        let mut watcher = PressureWatcher::new(&values(), facts.total_bytes, 1);
+        let mut watcher = PressureWatcher::new(&values(), facts.total_bytes, 1)?;
         // A critical pressure before the first poll is a change, not a starting point.
         simulate_pressure(Some(MemoryPressure::Critical));
         let first = watcher.poll(false);
@@ -430,5 +824,6 @@ mod tests {
         assert!(first.changed);
         assert!(first.allowed_changed);
         publish_read(MemoryPressure::Normal);
+        Ok(())
     }
 }
