@@ -11,24 +11,29 @@
 mod common;
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+#[cfg(feature = "rmcp")]
+use std::thread::ThreadId;
 use std::time::Duration;
 
 use common::{
     MODULES, Outcome, PLANT_NAME, RegistryHost, Served, Step, answer_of, answer_to,
-    approve_every_waiting, bytes_then_closed, every_tool, input_of, lines_of, meta_latest,
-    plan_b_exchange, registry, request, session, session_unwaited, steps, written_bytes,
-    written_then_closed,
+    approve_every_waiting, bytes_then_closed, cancel, catalogue_of, done, every_tool, input_of,
+    least_unsigned, lines_of, meta_latest, plan_b_exchange, registry, request, session,
+    session_unwaited, steps, written_bytes, written_then_closed,
 };
 use serde_json::{Value, json};
 use t3dd_command::{envelope_schema, grammar::domain_of};
 use t3dd_mcp::{
     Exposure, HostCall, HttpCall, HttpCalled, HttpExchange, HttpReply, HttpStep, McpHost,
-    McpServer, McpSettings, TraceContext, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, answer_http,
+    McpServer, McpSettings, TextMirror, TraceContext, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, answer_http,
     finish_http, serve_lines,
 };
-use t3dd_reflect::{NumericRange, Reflected};
 
+// The servers a test drives: both, with the option `rmcp`; the plan B alone without it.
+#[cfg(feature = "rmcp")]
 const BOTH: [Served; 2] = [Served::PlanB, Served::Rmcp];
+#[cfg(not(feature = "rmcp"))]
+const BOTH: [Served; 1] = [Served::PlanB];
 
 /// A server over a registry of the foundation and of `present`, under `settings`; and the
 /// handle on its host.
@@ -38,20 +43,6 @@ fn mcp_over(
 ) -> Result<(McpServer, RegistryHost), Box<dyn std::error::Error>> {
     let host = RegistryHost::new(registry(present, None)?, &settings);
     Ok((McpServer::new(Box::new(host.clone()), settings), host))
-}
-
-/// The least bound of a message `mcp.max_message_bytes` admits, as its declaration gives it.
-fn least_message_bytes() -> Result<u64, Box<dyn std::error::Error>> {
-    let range = McpSettings::MAX_MESSAGE_BYTES
-        .decl()
-        .and_then(|decl| decl.path.first())
-        .and_then(|rank| usize::try_from(*rank).ok())
-        .and_then(|rank| McpSettings::TYPE_DESC.fields.get(rank))
-        .and_then(|field| field.range);
-    match range {
-        Some(NumericRange::Unsigned { min, .. }) => Ok(min),
-        other => Err(format!("mcp.max_message_bytes has unsigned bounds: {other:?}").into()),
-    }
 }
 
 /// Settings that list every tool, `size` a page.
@@ -91,11 +82,6 @@ fn meta_with(more: Value) -> Value {
         meta.extend(more);
     }
     meta
-}
-
-/// The cancellation of the request `id`.
-fn cancel(id: u64) -> Value {
-    json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}})
 }
 
 /// The code of the error of the envelope of a result.
@@ -167,6 +153,8 @@ fn stdio_session_on_both_servers() -> Outcome {
         );
         seen.push((listed.clone(), info["structuredContent"]["result"].clone()));
     }
+    // Both servers, with the option `rmcp`.
+    #[cfg(feature = "rmcp")]
     assert_eq!(
         seen[0], seen[1],
         "both servers give the same list and results"
@@ -177,13 +165,13 @@ fn stdio_session_on_both_servers() -> Outcome {
 #[test]
 fn plan_b_refuses_what_is_not_a_request() -> Outcome {
     let (mut server, _host) = mcp_over(&[], McpSettings::default())?;
-    let mut input: &[u8] = b"{not json\n{\"jsonrpc\":\"2.0\",\"id\":1}\n\
+    let input: &[u8] = b"{not json\n{\"jsonrpc\":\"2.0\",\"id\":1}\n\
         {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"prompts/list\"}\n\
         {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\",\"params\":{\"cursor\":\"0-9\"}}\n\
         {\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/list\",\"params\":{\"_meta\":\
         {\"io.modelcontextprotocol/protocolVersion\":\"2099-01-01\"}}}\n";
     let mut output = Vec::new();
-    serve_lines(&mut server, &mut input, &mut output)?;
+    serve_lines(&mut server, Box::new(input), &mut output)?;
     let codes: Vec<Value> = lines_of(&output)?
         .iter()
         .map(|line| line["error"]["code"].clone())
@@ -194,7 +182,7 @@ fn plan_b_refuses_what_is_not_a_request() -> Outcome {
 
 #[test]
 fn a_message_too_long_is_refused_and_the_server_goes_on() -> Outcome {
-    let least = least_message_bytes()?;
+    let least = least_unsigned(McpSettings::MAX_MESSAGE_BYTES)?;
     let settings = McpSettings::default().with_max_message_bytes(least)?;
     let padding = "x".repeat(usize::try_from(least)?);
     for served in BOTH {
@@ -746,7 +734,7 @@ fn http_of_the_plan_b() -> Outcome {
     let step = answer_http(&mut server, &exchange("POST", None, notification));
     assert_eq!(answered_http(step, &mut server).status, 202);
     // A body longer than `mcp.max_message_bytes` is refused unread.
-    let least = least_message_bytes()?;
+    let least = least_unsigned(McpSettings::MAX_MESSAGE_BYTES)?;
     let mut small = McpServer::new(
         Box::new(Jobs::default()),
         McpSettings::default().with_max_message_bytes(least)?,
@@ -867,6 +855,8 @@ fn parity_mcp_schemas() -> Outcome {
             }
             lists.push(tools);
         }
+        // Both servers, with the option `rmcp`.
+        #[cfg(feature = "rmcp")]
         assert_eq!(lists[0], lists[1], "both servers list the same tools");
     }
     Ok(())
@@ -1088,27 +1078,20 @@ fn fail_the_call() -> Vec<u8> {
     panic!("the host of the test fails this call")
 }
 
-/// An envelope `done` with `result`.
-fn done(result: Value) -> Vec<u8> {
-    json!({"format": "t3dd.result.v1", "status": "done", "result": result})
-        .to_string()
-        .into_bytes()
-}
-
 impl McpHost for Jobs {
     fn generation(&self) -> u64 {
         1
     }
 
     fn catalog(&self) -> Vec<u8> {
-        let command = |name: &str| {
-            json!({"name": name, "title": name, "effect": "observe", "undo": "none",
-                   "input_schema": {"type": "object"}, "result_schema": {"type": "object"}})
-        };
-        json!({"commands": [command("bake.hold"), command("bake.run"), command("boom.now"),
-                            command("job.cancel"), command("job.wait"), command("release.now")]})
-        .to_string()
-        .into_bytes()
+        catalogue_of(&[
+            "bake.hold",
+            "bake.run",
+            "boom.now",
+            "job.cancel",
+            "job.wait",
+            "release.now",
+        ])
     }
 
     fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
@@ -1216,7 +1199,11 @@ fn followed_jobs_are_bounded() -> Outcome {
     }
     let input = input_of(&[cancel(1), cancel(3)]);
     let mut output = Vec::new();
-    serve_lines(&mut server, &mut input.as_slice(), &mut output)?;
+    serve_lines(
+        &mut server,
+        Box::new(std::io::Cursor::new(input)),
+        &mut output,
+    )?;
     assert_eq!(server.forgotten_jobs(), 1);
     // The first job was forgotten for the third, never cancelled: only the third is.
     assert_eq!(host.seen().cancels, [r#"{"id":"3v1"}"#]);
@@ -1455,6 +1442,7 @@ fn a_wait_written_just_before_the_end_is_answered() -> Outcome {
         // Under `rmcp`, longer than its drain after the end of its input (5 s in `rmcp`
         // 3.11.0); the plan B has no drain, any wait shows it.
         let wait_ms: u64 = match served {
+            #[cfg(feature = "rmcp")]
             Served::Rmcp => 6_000,
             Served::PlanB => 300,
         };
@@ -1666,7 +1654,7 @@ fn a_call_cancelled_before_its_place_never_reaches_the_host() -> Outcome {
 
 #[test]
 fn a_message_of_exactly_the_bound_is_read() -> Outcome {
-    let least = least_message_bytes()?;
+    let least = least_unsigned(McpSettings::MAX_MESSAGE_BYTES)?;
     let max = usize::try_from(least)?;
     let settings = McpSettings::default().with_max_message_bytes(least)?;
     let mut list = request(1, "tools/list", json!({"_meta": meta_latest(), "pad": ""}));
@@ -1931,6 +1919,8 @@ fn what_is_not_a_request_is_refused_alike_before_the_session() -> Outcome {
         );
         seen.push(codes);
     }
+    // Both servers, with the option `rmcp`.
+    #[cfg(feature = "rmcp")]
     assert_eq!(seen[0], seen[1]);
     Ok(())
 }
@@ -2008,5 +1998,379 @@ fn the_ping_of_the_end_past_the_greatest_rank() -> Outcome {
             "{served:?}: {answer}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn mcp_list_ttl_ms_taken_while_the_session_stays_open() -> Outcome {
+    // Pages of one tool: the list has several, each but the last with its cursor.
+    let settings = all_by(1)?;
+    let (mut server, _host) = mcp_over(&["garden"], settings.clone())?;
+    let list = request(1, "tools/list", json!({"_meta": meta_latest()}));
+    let before = plan_b_exchange(&mut server, &list)?;
+    let before = &answer_of(&before)?["result"];
+    assert_eq!(before["ttlMs"], settings.list_ttl_ms());
+    assert!(before["nextCursor"].is_string(), "{before}");
+    let builds = server.page_builds();
+    // The same copy but for its value: its value alone changes what the server says.
+    let ttl = settings.list_ttl_ms() / 2;
+    let newer = settings.clone().with_list_ttl_ms(ttl)?;
+    server.apply_settings(&newer);
+    // Applied, the pages are only marked stale: none is made under the settings applied (under
+    // the lock of a server held under one); the next request makes them again, once.
+    assert_eq!(server.page_builds(), builds);
+    let after = plan_b_exchange(&mut server, &list)?;
+    assert_eq!(server.page_builds(), builds + 1);
+    // The same tools: no list changed to tell, only the answer, of the new freshness; its
+    // cursors those of the one generation of the catalogue.
+    assert_eq!(after.len(), 1, "{after:?}");
+    let after = &answer_of(&after)?["result"];
+    assert_eq!(after["ttlMs"], ttl);
+    assert_eq!(after["tools"], before["tools"]);
+    assert_eq!(after["nextCursor"], before["nextCursor"]);
+    let next = request(
+        3,
+        "tools/list",
+        json!({"_meta": meta_latest(), "cursor": after["nextCursor"]}),
+    );
+    let page = plan_b_exchange(&mut server, &next)?;
+    assert_eq!(answer_of(&page)?["result"]["ttlMs"], ttl, "{page:?}");
+    let discover = request(2, "server/discover", json!({"_meta": meta_latest()}));
+    let discovered = plan_b_exchange(&mut server, &discover)?;
+    assert_eq!(answer_of(&discovered)?["result"]["ttlMs"], ttl);
+    assert_eq!(server.page_builds(), builds + 1);
+    // The same copy again: nothing is made again.
+    server.apply_settings(&newer);
+    assert_eq!(server.page_builds(), builds + 1);
+    Ok(())
+}
+
+/// The text block of the result an answer of HTTP carries.
+fn text_block(reply: &HttpReply) -> Result<String, Box<dyn std::error::Error>> {
+    let answer: Value = serde_json::from_slice(&reply.body)?;
+    Ok(answer["result"]["content"][0]["text"]
+        .as_str()
+        .ok_or_else(|| format!("a text block: {answer}"))?
+        .to_owned())
+}
+
+#[test]
+fn mcp_text_mirror_taken_while_the_session_stays_open() -> Outcome {
+    let settings = McpSettings::default();
+    assert_eq!(settings.text_mirror(), TextMirror::Json);
+    let (mut server, _host) = mcp_over(&["garden"], settings.clone())?;
+    let body = call_latest(1, "session.info", json!({})).to_string();
+    // A call in flight when the settings change ends with those it started with.
+    let in_flight = answer_http(&mut server, &post(body.as_bytes()));
+    assert!(matches!(in_flight, HttpStep::Call(_)));
+    // The same copy but for its value: its value alone changes what the server writes.
+    server.apply_settings(&settings.clone().with_text_mirror(TextMirror::Summary));
+    let started = answered_http(in_flight, &mut server);
+    let copied: Value = serde_json::from_str(&text_block(&started)?)?;
+    assert_eq!(copied["status"], "done");
+    // A call after: one line, the command and its status.
+    let next = answered_http(
+        answer_http(&mut server, &post(body.as_bytes())),
+        &mut server,
+    );
+    assert_eq!(text_block(&next)?, "session.info done");
+    Ok(())
+}
+
+#[test]
+fn a_copy_posted_while_the_server_serves_takes_effect_at_the_next_request() -> Outcome {
+    for served in BOTH {
+        let settings = McpSettings::default();
+        let (server, _host) = mcp_over(&["garden"], settings.clone())?;
+        let inbox = server.settings_inbox();
+        let ttl = settings.list_ttl_ms() / 2;
+        let fresher = settings.clone().with_list_ttl_ms(ttl)?;
+        let listed_ttl = ttl / 2;
+        let listed = settings.clone().with_list_ttl_ms(listed_ttl)?;
+        let summed = listed.clone().with_text_mirror(TextMirror::Summary);
+        let list = |id| request(id, "tools/list", json!({"_meta": meta_latest()}));
+        // Posted by the host while the server serves, between two requests.
+        let post = |copy: McpSettings| -> Step {
+            let inbox = inbox.clone();
+            Step::Do(Box::new(move || {
+                inbox.post(&copy);
+                Ok(())
+            }))
+        };
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Send(list(1)),
+                post(fresher),
+                // Taken at a discovery.
+                Step::Send(request(
+                    2,
+                    "server/discover",
+                    json!({"_meta": meta_latest()}),
+                )),
+                Step::Send(list(3)),
+                post(listed),
+                // Taken at a list.
+                Step::Send(list(4)),
+                post(summed),
+                // Taken at a call.
+                Step::Send(call_latest(5, "session.info", json!({}))),
+            ],
+        )?;
+        assert_eq!(
+            answer_of(&lines[0])?["result"]["ttlMs"],
+            settings.list_ttl_ms(),
+            "{served:?}"
+        );
+        assert_eq!(answer_of(&lines[2])?["result"]["ttlMs"], ttl, "{served:?}");
+        assert_eq!(answer_of(&lines[3])?["result"]["ttlMs"], ttl, "{served:?}");
+        assert_eq!(
+            answer_of(&lines[5])?["result"]["ttlMs"],
+            listed_ttl,
+            "{served:?}"
+        );
+        assert_eq!(
+            answer_of(&lines[7])?["result"]["content"][0]["text"],
+            "session.info done",
+            "{served:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn nothing_posted_nothing_taken_and_the_last_copy_wins() -> Outcome {
+    let settings = McpSettings::default();
+    let (mut server, _host) = mcp_over(&["garden"], settings.clone())?;
+    let inbox = server.settings_inbox();
+    let list = request(1, "tools/list", json!({"_meta": meta_latest()}));
+    plan_b_exchange(&mut server, &list)?;
+    let builds = server.page_builds();
+    // Nothing posted: nothing taken, nothing made again.
+    plan_b_exchange(&mut server, &list)?;
+    assert_eq!(server.page_builds(), builds);
+    assert_eq!(server.settings(), &settings);
+    // Two copies between two requests: the last one, whole.
+    let first = settings
+        .clone()
+        .with_list_ttl_ms(settings.list_ttl_ms() / 2)?
+        .with_text_mirror(TextMirror::Summary);
+    let last_ttl = settings.list_ttl_ms() / 4;
+    let last = settings.clone().with_list_ttl_ms(last_ttl)?;
+    inbox.post(&first);
+    inbox.post(&last);
+    let lines = plan_b_exchange(&mut server, &list)?;
+    assert_eq!(answer_of(&lines)?["result"]["ttlMs"], last_ttl);
+    assert_eq!(server.settings(), &last);
+    assert_eq!(server.page_builds(), builds + 1);
+    // Taken once: the next request takes nothing.
+    plan_b_exchange(&mut server, &list)?;
+    assert_eq!(server.page_builds(), builds + 1);
+    Ok(())
+}
+
+/// What a host whose readings of the catalogue the test holds saw.
+#[cfg(feature = "rmcp")]
+#[derive(Default)]
+struct CatalogueReadings {
+    /// The readings of the catalogue begun.
+    begun: u32,
+    /// Whether a reading waits for the word of the test.
+    held: bool,
+    /// What the host saw, in order, each on its thread: a look at the generation of the
+    /// catalogue, or a reading of the catalogue.
+    seen: Vec<(ThreadId, Seen)>,
+    /// The looks on the thread the test marked, when it marked them.
+    marked: usize,
+}
+
+/// What a host whose readings of the catalogue the test holds saw, once.
+#[cfg(feature = "rmcp")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seen {
+    /// A look at the generation of the catalogue.
+    Look,
+    /// A reading of the catalogue.
+    Reading,
+}
+
+#[cfg(feature = "rmcp")]
+impl CatalogueReadings {
+    /// The looks at the generation on `thread`.
+    fn looks_on(&self, thread: ThreadId) -> usize {
+        self.seen
+            .iter()
+            .filter(|seen| **seen == (thread, Seen::Look))
+            .count()
+    }
+
+    /// The looks at the generation made on another thread than `serving` with no reading of
+    /// the catalogue next to them, on their own thread: looks off the thread of the server that
+    /// are part of no reading.
+    fn looks_out_of_a_reading(&self, serving: ThreadId) -> Vec<ThreadId> {
+        let seen = &self.seen;
+        seen.iter()
+            .enumerate()
+            .filter(|(_, (thread, what))| *thread != serving && *what == Seen::Look)
+            .filter(|(rank, (thread, _))| {
+                let on_it = |(seen_on, _): &&(ThreadId, Seen)| seen_on == thread;
+                let before = seen.iter().take(*rank).rev().find(on_it);
+                let after = seen.iter().skip(rank + 1).find(on_it);
+                !before
+                    .into_iter()
+                    .chain(after)
+                    .any(|(_, beside)| *beside == Seen::Reading)
+            })
+            .map(|(_, (thread, _))| *thread)
+            .collect()
+    }
+}
+
+/// A host whose catalogue (`session.info` alone) is read, counted, and held while the test holds
+/// it; which records the thread of each look at its generation and of each reading; whose calls
+/// are answered at once.
+#[cfg(feature = "rmcp")]
+#[derive(Clone, Default)]
+struct HeldCatalogue(Arc<(Mutex<CatalogueReadings>, Condvar)>);
+
+#[cfg(feature = "rmcp")]
+impl HeldCatalogue {
+    fn readings(&self) -> MutexGuard<'_, CatalogueReadings> {
+        self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A step that holds the readings of the catalogue, or lets them go.
+    fn step_hold(&self, held: bool) -> Step {
+        let host = self.clone();
+        Step::Do(Box::new(move || {
+            host.readings().held = held;
+            host.0.1.notify_all();
+            Ok(())
+        }))
+    }
+
+    /// A step that waits (bounded) until `done` holds of what the host saw; `what` says it.
+    fn step_until(
+        &self,
+        what: &'static str,
+        done: impl Fn(&CatalogueReadings) -> bool + Send + 'static,
+    ) -> Step {
+        let host = self.clone();
+        Step::Do(Box::new(move || {
+            let readings = host.readings();
+            let (_readings, waited) = host
+                .0
+                .1
+                .wait_timeout_while(readings, HELD_WAIT, |readings| !done(readings))
+                .unwrap_or_else(PoisonError::into_inner);
+            if waited.timed_out() {
+                return Err(format!("{what}: never seen"));
+            }
+            Ok(())
+        }))
+    }
+
+    /// A step that marks the looks at the generation made on `thread` so far.
+    fn step_mark(&self, thread: ThreadId) -> Step {
+        let host = self.clone();
+        Step::Do(Box::new(move || {
+            let mut readings = host.readings();
+            readings.marked = readings.looks_on(thread);
+            Ok(())
+        }))
+    }
+}
+
+#[cfg(feature = "rmcp")]
+impl McpHost for HeldCatalogue {
+    fn generation(&self) -> u64 {
+        self.readings()
+            .seen
+            .push((std::thread::current().id(), Seen::Look));
+        self.0.1.notify_all();
+        1
+    }
+
+    fn catalog(&self) -> Vec<u8> {
+        let mut readings = self.readings();
+        readings.begun += 1;
+        readings
+            .seen
+            .push((std::thread::current().id(), Seen::Reading));
+        self.0.1.notify_all();
+        // Bounded: it only counts when a test fails.
+        let _let_go = self
+            .0
+            .1
+            .wait_timeout_while(readings, HELD_WAIT, |readings| readings.held)
+            .unwrap_or_else(PoisonError::into_inner);
+        catalogue_of(&["session.info"])
+    }
+
+    fn call(&self, _call: &HostCall<'_>) -> Vec<u8> {
+        done(json!({}))
+    }
+}
+
+#[cfg(feature = "rmcp")]
+#[test]
+fn calls_that_find_the_pages_stale_together_read_the_catalogue_once() -> Outcome {
+    let host = HeldCatalogue::default();
+    let settings = McpSettings::default();
+    let server = McpServer::new(Box::new(host.clone()), settings.clone());
+    let inbox = server.settings_inbox();
+    let copy = settings
+        .clone()
+        .with_list_ttl_ms(settings.list_ttl_ms() / 2)?;
+    // The server is served on this thread (`current_thread`): each request looks at the
+    // generation of the catalogue here; a reading of it goes on a thread of blocking.
+    let serving = std::thread::current().id();
+    let lines = steps(
+        Served::Rmcp,
+        server,
+        vec![
+            // The first list reads the catalogue.
+            Step::Send(request(1, "tools/list", json!({"_meta": meta_latest()}))),
+            // A copy that changes the pages, posted; the next reading held.
+            host.step_hold(true),
+            Step::Do(Box::new(move || {
+                inbox.post(&copy);
+                Ok(())
+            })),
+            // A call takes the copy and reads the catalogue again, held.
+            Step::Post(call_latest(2, "session.info", json!({}))),
+            host.step_until("the second reading begun", |readings| readings.begun >= 2),
+            host.step_mark(serving),
+            // Another call looks at the generation while that reading is held: it finds the
+            // pages stale too.
+            Step::Post(call_latest(3, "session.info", json!({}))),
+            host.step_until("the look of the third call", move |readings| {
+                readings.looks_on(serving) > readings.marked
+            }),
+            // Answered on the thread of the server after the third call came to its wait.
+            Step::Send(request(4, "ping", json!({}))),
+            host.step_hold(false),
+        ],
+    )?;
+    // Both calls answered, the catalogue read once for both.
+    let answered: Vec<&Value> = lines.iter().flatten().collect();
+    for id in [2, 3] {
+        let answer = answered
+            .iter()
+            .find(|line| line["id"] == id)
+            .ok_or_else(|| format!("the answer of the call {id}: {answered:?}"))?;
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+    }
+    let readings = host.readings();
+    assert_eq!(readings.begun, 2);
+    // The call that waited for its turn found the catalogue fresh on the thread of the server:
+    // no look at the generation on another thread but within a reading of the catalogue.
+    assert_eq!(
+        readings.looks_out_of_a_reading(serving),
+        Vec::<ThreadId>::new(),
+        "{:?}",
+        readings.seen
+    );
     Ok(())
 }
