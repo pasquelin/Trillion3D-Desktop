@@ -774,6 +774,12 @@ pub fn serve_lines(
 /// call cancelled before its place never reaches the host. Only answers and notifications are
 /// written, never a request of the server (a confirmation is asked by a result).
 ///
+/// The resources and their subscriptions are served alike (amendment 32 point 18): a read of
+/// the host (a resource, the topics listed, the first read of a subscription) goes to the group,
+/// and one thread more, started at the first subscription, makes the read that watches the
+/// events of every open subscription; the end of the input answers each open stream, its end
+/// (`complete`), once its acknowledgment is written, and waits for that read to end.
+///
 /// It returns once every thread it started has ended, each counted by the last event it sends:
 /// none is left running. A thread that does not start is an error of input and output, returned
 /// at the end of the input (the reading thread is not interrupted without `unsafe`). Meanwhile
@@ -1088,7 +1094,9 @@ fn empty_reply(status: u16) -> HttpReply {
 /// before the answer (progress, a changed list) is not sent, and the new list is taken as seen:
 /// a client of HTTP has no session to be told in, and reads the freshness of its list
 /// (`ttlMs`). A call takes one of the places of `mcp.concurrent_calls`, or waits for one in
-/// [`HttpCall::call_host`]; past them, a call that waits goes with no wait.
+/// [`HttpCall::call_host`]; past them, a call that waits goes with no wait. The resources are
+/// listed and read as calls are; a subscription, which needs a stream, is refused (`-32601`),
+/// and the capabilities of the server over HTTP say none.
 pub fn answer_http(server: &mut McpServer, exchange: &HttpExchange<'_>) -> HttpStep {
     if exchange.method != "POST" {
         return HttpStep::Answered(empty_reply(HTTP_METHOD_NOT_ALLOWED));

@@ -295,12 +295,13 @@ pub(crate) struct PreparedCall {
 }
 
 impl PreparedCall {
-    /// The call of the host that reads events for `reply`, with the arguments `args`, of the
-    /// request `id` of the revision `latest`: it waits for nothing.
-    fn reading(id: &Value, args: String, latest: bool, reply: Reply) -> Self {
+    /// The call of the host of the resources for `reply`, the command `name` with the arguments
+    /// `args` (an opening makes its own reads), of the request `id` of the revision `latest`: it
+    /// waits for nothing.
+    fn of_resources(id: &Value, name: &str, args: String, latest: bool, reply: Reply) -> Self {
         Self {
             id: id.clone(),
-            name: EVENT_READ.to_owned(),
+            name: name.to_owned(),
             inner: None,
             args,
             trace: None,
@@ -795,7 +796,9 @@ impl McpServer {
             uri: uri.to_owned(),
             topic: Box::from(topic),
         };
-        Ok(PreparedCall::reading(id, args, latest, reply))
+        Ok(PreparedCall::of_resources(
+            id, EVENT_READ, args, latest, reply,
+        ))
     }
 
     /// `resources/list` of the request `id`: its page now, once the topics of the catalogue
@@ -811,8 +814,9 @@ impl McpServer {
         if let Some(page) = served.resources_page(cursor).map_err(unknown_cursor)? {
             return Ok(Listed::Now(page, latest));
         }
-        let mut call = PreparedCall::reading(
+        let call = PreparedCall::of_resources(
             id,
+            LIST_TOPICS,
             String::from("{}"),
             latest,
             Reply::Topics {
@@ -820,7 +824,6 @@ impl McpServer {
                 generation: served.generation,
             },
         );
-        call.name = LIST_TOPICS.to_owned();
         Ok(Listed::Read(Box::new(call)))
     }
 
@@ -914,8 +917,9 @@ impl McpServer {
                 notice.map_or_else(|| Outcome::Result(json!({})), Outcome::Notice),
             ));
         }
-        Ok(Opened::Read(Box::new(PreparedCall::reading(
+        Ok(Opened::Read(Box::new(PreparedCall::of_resources(
             id,
+            EVENT_READ,
             String::new(),
             latest,
             Reply::Opening(Box::new(opening)),
