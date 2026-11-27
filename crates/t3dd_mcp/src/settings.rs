@@ -407,7 +407,7 @@ pub struct McpSettings {
     #[reflect(range(10..=60000), unit = "ms")]
     #[setting(default = 1000, machine = none,
               origin = "reasoning: one read of the host a second while nothing comes, and a subscription watched within a second of its opening when another one is watched already",
-              sources = "project, user, session", writer = author,
+              sources = "user", writer = author,
               takes_effect = next_boundary)]
     event_watch_ms: u32,
 
@@ -417,7 +417,7 @@ pub struct McpSettings {
     #[reflect(range(1..=256), unit = "count(subscriptions)")]
     #[setting(default = 16, machine = none,
               origin = "reasoning: an agent follows a few streams at once, one per task; each is an entry of the server and one read watches them all, bounded so that a client never grows the table without end",
-              sources = "project, user, session", writer = author,
+              sources = "user", writer = author,
               takes_effect = next_boundary)]
     open_subscriptions: u32,
 
@@ -426,7 +426,7 @@ pub struct McpSettings {
     #[reflect(range(1..=4096), unit = "count(resources)")]
     #[setting(default = 64, machine = none,
               origin = "reasoning: every topic of a project in one subscription, the fifteen of the foundation and those its modules add; each costs one flag and one number, bounded so that a request never grows the table without end",
-              sources = "project, user, session", writer = author,
+              sources = "user", writer = author,
               takes_effect = next_boundary)]
     subscription_uris: u32,
 
