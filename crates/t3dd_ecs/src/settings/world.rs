@@ -1975,8 +1975,9 @@ mod tests {
     }
 
     /// A change of a set `ecs.*` from the registry to the world, whole, through `apply_delta`:
-    /// the copies written, the rules drawn from them and applied. Past the first, a delta that
-    /// does not grow the window of the log allocates nothing (amendment 25 points 2 and 34).
+    /// the copies written, the rules drawn from them and applied. A delta that does not grow
+    /// the window of the log allocates nothing, the first as the others (amendment 25 points 2
+    /// and 34).
     #[test]
     fn a_delta_of_the_settings_of_the_world_allocates_nothing() -> Outcome {
         let mut registry = registry(FactSet::new())?;
@@ -2005,8 +2006,10 @@ mod tests {
             // The delta reached the rules: nothing allocated is not nothing done.
             assert_eq!(world.rules().chunk_spare_per_column, count);
         }
+        // Every delta, the first included: none grows the window of the log, the registry
+        // giving the world the window it runs with.
         assert!(
-            allocations.iter().skip(1).all(|count| *count == 0),
+            allocations.iter().all(|count| *count == 0),
             "{allocations:?}"
         );
         Ok(())

@@ -269,7 +269,7 @@ it, as does `world.status` (`authority_check_waiting`, `rules_waiting`). The wor
 the next application of its rules made with no graph bound (`World::apply_rules`). A direct
 call to `World::set_authority_check`, with no graph bound, sets the mode at once and replaces
 the one that waits: the last call wins, until the next change of a set `ecs.*`, which brings
-back the mode of the settings. A `TestWorld` lets go of the nodes it keeps bound before it
+back the mode of the settings (waiting, while a graph is bound). A `TestWorld` lets go of the nodes it keeps bound before it
 changes its mode, then builds its systems again, each then running as at its first run.
 
 ### Classes of state: `cosmetic` and `derived`

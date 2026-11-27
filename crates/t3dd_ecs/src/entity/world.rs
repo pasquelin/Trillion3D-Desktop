@@ -1378,7 +1378,8 @@ impl World {
     /// A new version of the world's own settings, at the boundary (step 1c, no node running):
     /// refused inside a step (`StepOpen`); judged first by the function that judges those of
     /// `World::new` (`EcsRules::check`, `ecs.rules_out_of_range`), the world left whole on a
-    /// refusal, a room of the log the memory refuses included (`Full`); then each field taken at
+    /// refusal, a room of the log the memory refuses (`Full`) and a cell of the world borrowed
+    /// elsewhere (`Busy`) included; then each field taken at
     /// the moment its declaration says (docs/design/ecs.md amendment 25 points 2 and 31):
     /// at once (the reserve of the columns, the budget of a batch of a service, the log and
     /// its window, the threshold of the fragmentation, the facts); at the next step (the bounds
