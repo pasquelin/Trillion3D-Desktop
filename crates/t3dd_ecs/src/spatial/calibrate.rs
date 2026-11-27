@@ -166,19 +166,15 @@ fn time(
 ) -> Result<(u64, Ran), EcsError> {
     let mut best = u64::MAX;
     let mut last = Ran::default();
-    let root = world
-        .resource::<HierarchyTable>()?
-        .live_trees()
-        .next()
-        .and_then(|(number, _)| {
-            world
-                .resource::<HierarchyTable>()
-                .ok()?
-                .node(number, 0)
-                .copied()
-        })
-        .map(|node| node.entity)
-        .ok_or(EcsError::NoSuchRow)?;
+    let root = {
+        let table = world.resource::<HierarchyTable>()?;
+        table
+            .live_trees()
+            .next()
+            .and_then(|(number, _)| table.node(number, 0))
+            .map(|node| node.entity)
+    }
+    .ok_or(EcsError::NoSuchRow)?;
     for round in 0..=spatial.calibration_rounds {
         *moves = moves.wrapping_add(1);
         let step = one_version(world.version().0.saturating_add(1));

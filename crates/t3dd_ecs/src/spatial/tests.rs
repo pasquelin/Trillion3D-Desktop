@@ -5,8 +5,8 @@
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_tasks::NodeRank;
 
-use crate::change::NodeSet;
 use crate::change::step::one_version;
+use crate::change::{NodeSet, VersionRange, WorldVersion};
 use crate::entity::world::{StorageShare, World};
 use crate::entity::{EntityHandle, ReflectedValues};
 use crate::registry::decl::Component;
@@ -16,7 +16,9 @@ use crate::registry::rules::{EcsFacts, EcsRules};
 use crate::settings::SpatialRules;
 use crate::spatial::calibrate::calibrate;
 use crate::spatial::keeper::SpatialKeys;
-use crate::spatial::placement::{GlobalPlacement, HierarchyLinks, ParentLink, Placement};
+use crate::spatial::placement::{
+    GlobalPlacement, HierarchyDepth, HierarchyLinks, ParentLink, Placement,
+};
 use crate::spatial::propagate::{Propagation, PropagationState};
 use crate::spatial::rows::{read_row, write_row};
 use crate::spatial::table::{HierarchyTable, PropagationCosts, TreeNode};
@@ -36,21 +38,21 @@ fn facts() -> EcsFacts {
     }
 }
 
-/// The rules of a world of chunks of `chunk_bytes` bytes.
-fn rules(chunk_bytes: u32) -> EcsRules {
+/// The rules of the worlds of the tests: chunks of 1 KiB, so that a forest fills several.
+fn rules() -> EcsRules {
     let mut rules = EcsRules::with_rules(facts());
-    rules.chunk_target_bytes = Some(chunk_bytes);
+    rules.chunk_target_bytes = Some(1024);
     rules.chunk_min_rows = 1;
     rules
 }
 
-/// A world of the module `spatial` keeping its hierarchy, of chunks of `chunk_bytes` bytes.
-fn world(chunk_bytes: u32) -> Result<World, EcsError> {
+/// A world of the module `spatial` keeping its hierarchy, of the rules `rules()`.
+fn world() -> Result<World, EcsError> {
     let mut registry = TypeRegistry::new();
     registry.declare(&SPATIAL_TYPES);
     registry.declare_resources(&SPATIAL_RESOURCES);
     let types = registry.freeze()?;
-    let mut world = World::new(&types, &rules(chunk_bytes))?;
+    let mut world = World::new(&types, &rules())?;
     world.keep_hierarchy()?;
     Ok(world)
 }
@@ -122,52 +124,17 @@ const BY_DEPTHS: PropagationCosts = PropagationCosts {
 /// is the one of every system, measured by `system_node_allocates_nothing`.
 #[test]
 fn propagation_allocates_nothing() -> Result<(), EcsError> {
-    let mut world = world(1024)?;
+    let mut world = world()?;
     let made = forest(&mut world)?;
     let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
     let mut state = PropagationState::for_keys(keys);
-    let mut binding = world.storage_binding()?;
-    let share = binding.share();
-    drop(binding);
+    let share = share_of(&world)?;
+    let moved: Vec<EntityHandle> = made.iter().step_by(17).copied().collect();
     let mut turn = 0_u16;
     let mut frame = |world: &mut World, costs| -> Result<(u64, u32), EcsError> {
         world.set_propagation_costs(costs)?;
-        let step = one_version(world.version().0.saturating_add(1));
-        world.open_step(step)?;
-        for entity in made.iter().step_by(17) {
-            turn = turn.wrapping_add(1);
-            let moved = local(f64::from(turn), f32::from(turn % 200) / 100.0);
-            write_row(&world.cells, keys.placement, *entity, moved, step.start.0)?;
-        }
-        world
-            .cells
-            .stores
-            .raise_type_version(keys.placement, step.start.0);
-        let table = share.resource_read::<HierarchyTable>()?;
-        let mut outcome: Result<u32, EcsError> = Ok(0);
-        let allocations = allocation_counter::measure(|| {
-            outcome = (|| {
-                let mut plan = NeedPlan {
-                    share: &share,
-                    version: step.start,
-                    work: None,
-                };
-                Propagation::plan(&mut state, &mut plan)?;
-                let blocks = plan.work.map_or(0, |work| work.blocks);
-                for block in 0..blocks {
-                    Propagation::for_blocks(&state, &share, step.start, block..block + 1)
-                        .run(&table)?;
-                }
-                Ok(blocks)
-            })();
-        })
-        .count_total;
-        let blocks = outcome?;
-        drop(table);
-        let mut ran = NodeSet::with_capacity(1);
-        ran.insert(NodeRank(0));
-        world.written_in(step, &ran);
-        Ok((allocations, blocks))
+        turn = turn.wrapping_add(1);
+        measured_step(world, &share, &mut state, &moved, turn)
     };
     for _ in 0..3 {
         frame(&mut world, IN_SERIES)?;
@@ -196,7 +163,7 @@ fn propagation_allocates_nothing() -> Result<(), EcsError> {
 /// nodes holds one depth only.
 #[test]
 fn depth_rows_share_no_chunk() -> Result<(), EcsError> {
-    let mut world = world(1024)?;
+    let mut world = world()?;
     forest(&mut world)?;
     let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
     let stores = &world.cells.stores;
@@ -213,7 +180,7 @@ fn depth_rows_share_no_chunk() -> Result<(), EcsError> {
             if rows == 0 || failure.is_err() {
                 return;
             }
-            match depths.chunk::<crate::spatial::placement::HierarchyDepth>(id, block) {
+            match depths.chunk::<HierarchyDepth>(id, block) {
                 Ok(chunk) => {
                     chunks += 1;
                     let first = chunk.rows().first().copied();
@@ -234,7 +201,7 @@ fn depth_rows_share_no_chunk() -> Result<(), EcsError> {
 #[test]
 fn the_table_grows_by_blocks() -> Result<(), EcsError> {
     // Blocks of the target size of a chunk (a page at least) over the bytes of a node.
-    let mut world = world(1024)?;
+    let mut world = world()?;
     let block_bytes = usize::try_from(world.rules().chunk_target()).unwrap_or(0);
     let per_block = block_bytes / size_of::<TreeNode>();
     let root = spawn(&mut world, local(0.0, 0.0), None)?;
@@ -337,9 +304,9 @@ fn shape(nodes: u32, children: u32, rounds: u32) -> SpatialRules {
 /// size: a cost linear in its nodes.
 #[test]
 fn the_calibration_is_linear_in_its_nodes() -> Result<(), EcsError> {
-    let world = world(1024)?;
+    let world = world()?;
     for nodes in [64_u32, 1024] {
-        let found = calibrate(world.types(), &rules(1024), &shape(nodes, 4, 1), 1, 0.0)?;
+        let found = calibrate(world.types(), world.rules(), &shape(nodes, 4, 1), 1, 0.0)?;
         assert_eq!(found.applications, 1);
         assert_eq!(found.nodes, nodes);
     }
@@ -350,8 +317,8 @@ fn the_calibration_is_linear_in_its_nodes() -> Result<(), EcsError> {
 /// form: the root moved before it.
 #[test]
 fn the_calibration_times_rows_written() -> Result<(), EcsError> {
-    let world = world(1024)?;
-    let found = calibrate(world.types(), &rules(1024), &shape(256, 4, 2), 4, 100.0)?;
+    let world = world()?;
+    let found = calibrate(world.types(), world.rules(), &shape(256, 4, 2), 4, 100.0)?;
     for ran in [found.in_series, found.by_depths] {
         assert_eq!(ran.nodes, 256);
         assert_eq!(ran.written, 256);
@@ -363,13 +330,13 @@ fn the_calibration_times_rows_written() -> Result<(), EcsError> {
 /// parent (a depth of 2 for 21 nodes of 4 children, of 20 for a chain), and its rounds.
 #[test]
 fn calibration_settings_shape_the_tree() -> Result<(), EcsError> {
-    let world = world(1024)?;
-    let bushy = calibrate(world.types(), &rules(1024), &shape(21, 4, 1), 1, 0.0)?;
+    let world = world()?;
+    let bushy = calibrate(world.types(), world.rules(), &shape(21, 4, 1), 1, 0.0)?;
     assert_eq!((bushy.nodes, bushy.depth), (21, 2));
-    let chain = calibrate(world.types(), &rules(1024), &shape(21, 1, 1), 1, 0.0)?;
+    let chain = calibrate(world.types(), world.rules(), &shape(21, 1, 1), 1, 0.0)?;
     assert_eq!((chain.nodes, chain.depth), (21, 20));
-    let one = calibrate(world.types(), &rules(1024), &shape(21, 4, 1), 1, 0.0)?;
-    let three = calibrate(world.types(), &rules(1024), &shape(21, 4, 3), 1, 0.0)?;
+    let one = calibrate(world.types(), world.rules(), &shape(21, 4, 1), 1, 0.0)?;
+    let three = calibrate(world.types(), world.rules(), &shape(21, 4, 3), 1, 0.0)?;
     // One untimed run, then the rounds: the runs of each form.
     assert_eq!(one.runs, 2 * 2);
     assert_eq!(three.runs, 2 * 4);
@@ -407,17 +374,13 @@ fn all_exact(
     Ok(true)
 }
 
-/// One step: `moved` placed anew, then the plans of the passes `passes` one after the other,
-/// each followed by its tasks, one block each, when `tasks`; the step closed when its tasks
-/// ran, abandoned otherwise. The blocks of each pass.
-fn play(
+/// Opens the step after the version of `world`, and places `moved` anew in it at `turn`, each
+/// turned by its rank among them too. The step.
+fn open_moved_step(
     world: &mut World,
-    share: &StorageShare,
-    passes: &mut [PropagationState],
     moved: &[EntityHandle],
     turn: u16,
-    tasks: bool,
-) -> Result<Vec<u32>, EcsError> {
+) -> Result<VersionRange, EcsError> {
     let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
     let step = one_version(world.version().0.saturating_add(1));
     world.open_step(step)?;
@@ -439,27 +402,63 @@ fn play(
         .cells
         .stores
         .raise_type_version(keys.placement, step.start.0);
-    let mut blocks_of_passes = Vec::new();
-    for state in passes.iter_mut() {
-        let mut plan = NeedPlan {
-            share,
-            version: step.start,
-            work: None,
-        };
-        Propagation::plan(state, &mut plan)?;
-        let blocks = plan.work.map_or(0, |work| work.blocks);
-        blocks_of_passes.push(blocks);
-        if tasks {
-            let table = share.resource_read::<HierarchyTable>()?;
-            for block in 0..blocks {
-                Propagation::for_blocks(state, share, step.start, block..block + 1).run(&table)?;
-            }
+    Ok(step)
+}
+
+/// The plan of the pass `state` at `version`, then, over `table` when given, its tasks, one
+/// block each, as the node calls them. The blocks of the pass.
+fn plan_and_run(
+    state: &mut PropagationState,
+    share: &StorageShare,
+    version: WorldVersion,
+    table: Option<&HierarchyTable>,
+) -> Result<u32, EcsError> {
+    let mut plan = NeedPlan {
+        share,
+        version,
+        work: None,
+    };
+    Propagation::plan(state, &mut plan)?;
+    let blocks = plan.work.map_or(0, |work| work.blocks);
+    if let Some(table) = table {
+        for block in 0..blocks {
+            Propagation::for_blocks(state, share, version, block..block + 1).run(table)?;
         }
     }
+    Ok(blocks)
+}
+
+/// Closes `step`, its one node run.
+fn close_step(world: &mut World, step: VersionRange) {
+    let mut ran = NodeSet::with_capacity(1);
+    ran.insert(NodeRank(0));
+    world.written_in(step, &ran);
+}
+
+/// One step: `moved` placed anew, then the plans of the passes `passes` one after the other,
+/// each followed by its tasks, one block each, when `tasks`; the step closed when its tasks
+/// ran, abandoned otherwise. The blocks of each pass.
+fn play(
+    world: &mut World,
+    share: &StorageShare,
+    passes: &mut [PropagationState],
+    moved: &[EntityHandle],
+    turn: u16,
+    tasks: bool,
+) -> Result<Vec<u32>, EcsError> {
+    let step = open_moved_step(world, moved, turn)?;
+    let table = if tasks {
+        Some(share.resource_read::<HierarchyTable>()?)
+    } else {
+        None
+    };
+    let mut blocks_of_passes = Vec::new();
+    for state in passes.iter_mut() {
+        blocks_of_passes.push(plan_and_run(state, share, step.start, table.as_deref())?);
+    }
+    drop(table);
     if tasks {
-        let mut ran = NodeSet::with_capacity(1);
-        ran.insert(NodeRank(0));
-        world.written_in(step, &ran);
+        close_step(world, step);
     } else {
         world.abandon_step();
     }
@@ -478,7 +477,7 @@ fn share_of(world: &World) -> Result<StorageShare, EcsError> {
 #[test]
 fn an_abandoned_step_loses_no_row() -> Result<(), EcsError> {
     for costs in [IN_SERIES, BY_DEPTHS] {
-        let mut world = world(1024)?;
+        let mut world = world()?;
         world.set_propagation_costs(costs)?;
         let made = forest(&mut world)?;
         let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
@@ -502,9 +501,9 @@ fn an_abandoned_step_loses_no_row() -> Result<(), EcsError> {
 /// placement has the bits of a world propagated in series in one pass.
 #[test]
 fn the_plans_of_the_passes_share_one_decision() -> Result<(), EcsError> {
-    let mut in_passes = world(1024)?;
+    let mut in_passes = world()?;
     in_passes.set_propagation_costs(BY_DEPTHS)?;
-    let mut in_series = world(1024)?;
+    let mut in_series = world()?;
     in_series.set_propagation_costs(IN_SERIES)?;
     let made = forest(&mut in_passes)?;
     let twins = forest(&mut in_series)?;
@@ -565,46 +564,16 @@ fn measured_step(
     moved: &[EntityHandle],
     turn: u16,
 ) -> Result<(u64, u32), EcsError> {
-    let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
-    let step = one_version(world.version().0.saturating_add(1));
-    world.open_step(step)?;
-    for entity in moved {
-        let placement = local(f64::from(turn), f32::from(turn % 200) / 100.0);
-        write_row(
-            &world.cells,
-            keys.placement,
-            *entity,
-            placement,
-            step.start.0,
-        )?;
-    }
-    world
-        .cells
-        .stores
-        .raise_type_version(keys.placement, step.start.0);
+    let step = open_moved_step(world, moved, turn)?;
     let table = share.resource_read::<HierarchyTable>()?;
     let mut outcome: Result<u32, EcsError> = Ok(0);
     let allocations = allocation_counter::measure(|| {
-        outcome = (|| {
-            let mut plan = NeedPlan {
-                share,
-                version: step.start,
-                work: None,
-            };
-            Propagation::plan(state, &mut plan)?;
-            let blocks = plan.work.map_or(0, |work| work.blocks);
-            for block in 0..blocks {
-                Propagation::for_blocks(state, share, step.start, block..block + 1).run(&table)?;
-            }
-            Ok(blocks)
-        })();
+        outcome = plan_and_run(state, share, step.start, Some(&*table));
     })
     .count_total;
     let blocks = outcome?;
     drop(table);
-    let mut ran = NodeSet::with_capacity(1);
-    ran.insert(NodeRank(0));
-    world.written_in(step, &ran);
+    close_step(world, step);
     Ok((allocations, blocks))
 }
 
@@ -613,7 +582,7 @@ fn measured_step(
 /// plan at the application that made them: the plan and the tasks allocate nothing.
 #[test]
 fn a_growing_world_allocates_nothing_at_the_plan() -> Result<(), EcsError> {
-    let mut world = world(1024)?;
+    let mut world = world()?;
     world.set_propagation_costs(IN_SERIES)?;
     let mut made = forest(&mut world)?;
     let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
@@ -629,11 +598,11 @@ fn a_growing_world_allocates_nothing_at_the_plan() -> Result<(), EcsError> {
         }
         // Entities alone of an archetype not seen yet: a depth without links.
         for at in 0..50_u32 {
-            let depth = crate::spatial::placement::HierarchyDepth::new(round);
+            let depth = HierarchyDepth::new(round);
             made.push(world.create_now(&mut ReflectedValues(&[
                 (Placement::DECL, &local(f64::from(at), 0.7)),
                 (GlobalPlacement::DECL, &GlobalPlacement::default()),
-                (crate::spatial::placement::HierarchyDepth::DECL, &depth),
+                (HierarchyDepth::DECL, &depth),
             ]))?);
         }
         let (allocations, blocks) = measured_step(
@@ -681,7 +650,7 @@ fn the_dirty_set_touches_only_its_words() {
 /// Costs for no worker are refused: the form by depths runs on one at least.
 #[test]
 fn costs_for_no_worker_are_refused() -> Result<(), EcsError> {
-    let mut world = world(1024)?;
+    let mut world = world()?;
     let none = PropagationCosts {
         workers: 0,
         ..IN_SERIES
