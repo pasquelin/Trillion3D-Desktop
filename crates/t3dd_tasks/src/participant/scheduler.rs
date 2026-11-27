@@ -1749,6 +1749,18 @@ mod tests {
                 drop(to_one);
                 assert_eq!(crate::atomics::spins_taken(), second);
                 drop(to_two);
+                assert_eq!(crate::atomics::spins_taken(), own);
+                // The second leaves before the first: the first gets its turns back. Each
+                // attachment is told apart by its name, unique in the thread.
+                let Ok(to_one) = one.attach_current_thread(role, sleeping) else {
+                    panic!("not attached");
+                };
+                let Ok(to_two) = two.attach_current_thread(role, sleeping) else {
+                    panic!("not attached");
+                };
+                drop(to_two);
+                assert_eq!(crate::atomics::spins_taken(), first);
+                drop(to_one);
                 crate::atomics::spins_taken()
             });
             assert_eq!(attached.join().ok(), Some(own));

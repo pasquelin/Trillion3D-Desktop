@@ -55,15 +55,17 @@ thread_local! {
     /// (amendment 26 point 22). Touched at an attach and a detach only, never in a wait.
     static ATTACHED_TURNS: core::cell::RefCell<Vec<(u64, u32)>> =
         const { core::cell::RefCell::new(Vec::new()) };
+    /// The attachments this thread made so far: the name of its next one. A name needs only
+    /// be unique in its thread, whose list alone holds it (an attachment never leaves its
+    /// thread); a plain cell, without a destructor.
+    static ATTACHMENTS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
-
-/// The attachments made so far, in every thread: the name of the next one.
-static ATTACHMENTS: AtomicU64 = AtomicU64::new(0);
 
 /// An attachment of this thread takes `spins` turns; the turns the thread had are kept, to
 /// be given back by `give_back_spins` with the name this returns.
 pub(crate) fn attach_spins(spins: u32) -> u64 {
-    let name = ATTACHMENTS.fetch_add(1, Ordering::Relaxed);
+    let name = ATTACHMENTS.get();
+    ATTACHMENTS.set(name.wrapping_add(1));
     ATTACHED_TURNS.with_borrow_mut(|attached| attached.push((name, SPINS_BEFORE_YIELD.get())));
     SPINS_BEFORE_YIELD.set(spins);
     name
