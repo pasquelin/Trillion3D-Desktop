@@ -44,7 +44,7 @@ use crate::crate_graph::read::ENGINE_DIRECTORY;
 use crate::error::{Error, Result};
 
 /// The folder of the source of a crate, in its folder.
-const SOURCE_FOLDER: &str = "src";
+pub const SOURCE_FOLDER: &str = "src";
 
 /// The source of the maths crate, under the root of the workspace `root`: the crate the
 /// maintainer's rules name as the one that wraps the libraries ([`MATH_CRATE`]), in the folder
@@ -56,7 +56,7 @@ pub fn math_source(root: &Path) -> PathBuf {
 }
 
 /// The extension of a file of Rust source.
-const RUST_EXTENSION: &str = "rs";
+pub const RUST_EXTENSION: &str = "rs";
 
 /// The condition of the attribute `cfg` that keeps an item for the tests only.
 const TEST_CONFIGURATION: &str = "test";
@@ -222,15 +222,32 @@ fn private_traits_of(items: &[Item], names: &mut Vec<String>) {
 
 /// Every file of Rust source under `folder`, sorted.
 pub fn rust_files(folder: &Path) -> Result<Vec<PathBuf>> {
+    rust_files_except(folder, &|_, _| false)
+}
+
+/// The files of Rust under `folder`, sorted, without the folders `left_out` names (given the
+/// folder that holds one, and the folder). A link is refused, named: followed, it could lead out
+/// of the repository, or around in a loop.
+pub fn rust_files_except(
+    folder: &Path,
+    left_out: &dyn Fn(&Path, &Path) -> bool,
+) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut pending = vec![folder.to_path_buf()];
     while let Some(directory) = pending.pop() {
         for entry in fs::read_dir(&directory).map_err(Error::io("read directory", &directory))? {
-            let path = entry
-                .map_err(Error::io("read directory", &directory))?
-                .path();
-            if path.is_dir() {
-                pending.push(path);
+            let entry = entry.map_err(Error::io("read directory", &directory))?;
+            let path = entry.path();
+            let kind = entry
+                .file_type()
+                .map_err(Error::io("read the kind of", &path))?;
+            if kind.is_symlink() {
+                return Err(linked(&path));
+            }
+            if kind.is_dir() {
+                if !left_out(&directory, &path) {
+                    pending.push(path);
+                }
             } else if path
                 .extension()
                 .is_some_and(|extension| extension == RUST_EXTENSION)
@@ -241,6 +258,15 @@ pub fn rust_files(folder: &Path) -> Result<Vec<PathBuf>> {
     }
     files.sort();
     Ok(files)
+}
+
+/// The refusal of the link `path`, which a walk of the files does not follow.
+pub fn linked(path: &Path) -> Error {
+    Error::Usage(format!(
+        "`{}` is a link: the files read are never reached through a link, which could lead out \
+         of the repository or around in a loop",
+        path.display()
+    ))
 }
 
 /// The file of Rust source `file`, parsed.

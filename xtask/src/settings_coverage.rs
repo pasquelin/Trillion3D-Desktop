@@ -33,6 +33,7 @@ use bench_runner::serde_json::{self, Value, json};
 use bench_runner::{Reason, refused};
 
 use crate::error::{Error, Result};
+use crate::hardcoded::PATH_SEPARATOR;
 use crate::process;
 
 /// The package of the test of the coverage.
@@ -121,9 +122,6 @@ pub fn game_point(root: &Path, game: &str) -> Result<GamePoint> {
         ),
     })
 }
-
-/// What separates the parts of a path of Rust.
-const PATH_SEPARATOR: &str = "::";
 
 /// The line after which the test `settings_coverage` prints the constants its declarations
 /// name, one per line, indented: `<setting> (<kind>) <- <path written>`.

@@ -238,7 +238,9 @@ pub mod commands {
     /// on bits, the base of a conversion), and a literal in binary or hexadecimal that is an
     /// operand of an operation on bits. Fails with
     /// `dev.hardcoded.literals_refused`, each literal in the result with its file, line, column
-    /// and reason; with `dev.hardcoded.read_failed` when a file does not read as Rust. `root`
+    /// and reason, one of those its field `reason` names; with `dev.hardcoded.read_failed` when
+    /// a file does not read as Rust, and with an error of the arguments when a path names a
+    /// link, which is never followed. `root`
     /// reads another working tree, its root given absolute.
     #[command(name = "dev.hardcoded.check", effect = observe, phase = immediate,
               scope = global, idempotent, errors(LITERALS_REFUSED, READ_FAILED, PROJECT_FILE_INVALID),
@@ -274,8 +276,8 @@ pub mod commands {
             .map_err(|error| command_error(&error, READ_FAILED))?;
         Ok(Plan {
             summary: format!(
-                "reads {} files of Rust under {} and refuses the literals outside {:?}; changes \
-                 nothing",
+                "reads the {} files of Rust under {}, the modules of tests among them left out, \
+                 and refuses the literals outside {:?}; changes nothing",
                 files.len(),
                 options.paths.join(", "),
                 options.allowed_literals

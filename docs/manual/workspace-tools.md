@@ -1015,7 +1015,10 @@ variable are written as texts, with its `file`, its `line`, its `key` and its `v
 blocking: one literal refused fails the command (`dev.hardcoded.literals_refused`, status `1`),
 and with it the step `hardcoded` and the CI. A file that does not read as Rust fails it too
 (`dev.hardcoded.read_failed`): it is never read as « nothing found ». So is a path that names no
-file of Rust (status `2`), so that a misspelt path never checks nothing.
+file of Rust (status `2`), so that a misspelt path never checks nothing, and so is a link, in a
+folder read or named by a path (status `2`, the link named): it is never followed, since it
+could lead out of the repository or around in a loop. The same walk of the files serves
+`dev.math_api.check` and `dev.math_usage.measure`.
 
 A path given by hand reads what the default path reads: a folder that holds a package
 (`crates/t3dd_math`) is read without its `tests/`, `benches/`, `examples/` and `target/`; a

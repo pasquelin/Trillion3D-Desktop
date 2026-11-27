@@ -25,11 +25,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::error::{Error, Result};
+use crate::math_api::{RUST_EXTENSION, SOURCE_FOLDER};
 
 pub use reader::{BuildSettingRead, Refused, SettingConstant, TestModule};
-
-/// The extension of a file of Rust.
-const RUST_EXTENSION: &str = "rs";
 
 /// What stands for any text within one part of a path of `dev.hardcoded.paths`.
 const WILDCARD: char = '*';
@@ -44,18 +42,15 @@ const CRATE_ROOT_FILES: &[&str] = &["lib.rs", "main.rs"];
 /// library and of a program.
 const MODULE_FOLDER_FILES: &[&str] = &[MODULE_FILE, "lib.rs", "main.rs"];
 
-/// The folder of the source of a package, under which the path of a module starts.
-const SOURCE_FOLDER: &str = "src";
-
 /// What separates the parts of the path of an item of Rust.
-const PATH_SEPARATOR: &str = "::";
+pub const PATH_SEPARATOR: &str = "::";
 
 /// The manifest that makes a folder a package.
 const PACKAGE_MANIFEST: &str = "Cargo.toml";
 
-/// Fixed (standard): the folders of a package that Cargo gives to its tests, its benches, its
-/// examples and its builds: none is the code of the engine (reglages.md §3.15), so a package
-/// named by a path is read without them.
+/// Fixed (standard): the folders of a package that Cargo gives to its tests, its benches and its
+/// examples, and the folder of builds that Cargo makes by default: none is the code of the
+/// engine (reglages.md §3.15), so a package named by a path is read without them.
 const PACKAGE_FOLDERS_LEFT_OUT: &[&str] = &["tests", "benches", "examples", "target"];
 
 /// The folder of the programs of a package, whose every file is the root of one.
@@ -524,33 +519,13 @@ pub fn listed_files(root: &Path, patterns: &[String]) -> Result<Vec<PathBuf>> {
 /// builds of every package below it left out ([`PACKAGE_FOLDERS_LEFT_OUT`]): a path given by
 /// hand reads what the default path reads.
 fn engine_files(folder: &Path) -> Result<Vec<PathBuf>> {
-    let mut files = Vec::new();
-    let mut pending = vec![folder.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        let package = directory.join(PACKAGE_MANIFEST).is_file();
-        for entry in fs::read_dir(&directory).map_err(Error::io("read directory", &directory))? {
-            let path = entry
-                .map_err(Error::io("read directory", &directory))?
-                .path();
-            if path.is_dir() {
-                let left_out = package
-                    && path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| PACKAGE_FOLDERS_LEFT_OUT.contains(&name));
-                if !left_out {
-                    pending.push(path);
-                }
-            } else if path
-                .extension()
-                .is_some_and(|extension| extension == RUST_EXTENSION)
-            {
-                files.push(path);
-            }
-        }
-    }
-    files.sort();
-    Ok(files)
+    crate::math_api::rust_files_except(folder, &|directory, path| {
+        directory.join(PACKAGE_MANIFEST).is_file()
+            && path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| PACKAGE_FOLDERS_LEFT_OUT.contains(&name))
+    })
 }
 
 /// The parts of the path `pattern`, relative to the root: never absolute, never above it.
@@ -581,6 +556,9 @@ fn matching_places(root: &Path, parts: &[&str]) -> Result<Vec<PathBuf>> {
         for place in &places {
             if !part.contains(WILDCARD) {
                 let named = place.join(part);
+                if fs::symlink_metadata(&named).is_ok_and(|found| found.file_type().is_symlink()) {
+                    return Err(crate::math_api::linked(&named));
+                }
                 if named.exists() {
                     next.push(named);
                 }
@@ -597,7 +575,15 @@ fn matching_places(root: &Path, parts: &[&str]) -> Result<Vec<PathBuf>> {
                     .to_str()
                     .is_some_and(|name| matches_part(part, name))
                 {
-                    next.push(entry.path());
+                    let path = entry.path();
+                    if entry
+                        .file_type()
+                        .map_err(Error::io("read the kind of", &path))?
+                        .is_symlink()
+                    {
+                        return Err(crate::math_api::linked(&path));
+                    }
+                    next.push(path);
                 }
             }
         }

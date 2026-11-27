@@ -398,6 +398,36 @@ fn a_folder_declared_tests_by_the_mod_file_above_is_left_out() -> Result<()> {
     Ok(())
 }
 
+/// A link is never followed: in a folder read, or named by a path, it is refused by its name,
+/// so that no walk leaves the repository or goes round in a loop.
+#[cfg(unix)]
+#[test]
+fn a_link_is_refused_by_its_name() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-links")?;
+    directory.write("crates/t3dd_a/src/lib.rs", "fn a() {}\n")?;
+    let link = |target: &str, at: &str| {
+        std::os::unix::fs::symlink(directory.path().join(target), directory.path().join(at))
+            .map_err(Error::io("link", at))
+    };
+    link("crates/t3dd_a", "crates/t3dd_a/src/back")?;
+    let outcome = checked(directory.path(), &["crates/*/src"]);
+    assert!(
+        matches!(&outcome, Err(Error::Usage(message)) if message.contains("back")),
+        "{outcome:?}"
+    );
+    std::fs::remove_file(directory.path().join("crates/t3dd_a/src/back"))
+        .map_err(Error::io("remove", "back"))?;
+    link("crates/t3dd_a", "crates/linked")?;
+    for paths in [["crates/linked"], ["crates/link*"]] {
+        let outcome = checked(directory.path(), &paths);
+        assert!(
+            matches!(&outcome, Err(Error::Usage(message)) if message.contains("linked")),
+            "{outcome:?}"
+        );
+    }
+    Ok(())
+}
+
 /// A path given by hand that names a package leaves out its tests, benches and examples, as
 /// the default path does (reglages.md §3.15; workspace.md, amendment 16, point 6 (b)); a
 /// folder of tests named itself is read.
