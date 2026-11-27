@@ -122,9 +122,11 @@ pub fn constant_path(root: &Path, file: &Path, constant: &SettingConstant) -> St
     // The root of a library or a program, and a `mod.rs`, are their folder's module.
     if parts.len() > 1
         && parts.last().is_some_and(|last| {
-            MODULE_FOLDER_FILES
-                .iter()
-                .any(|name| name.strip_suffix(".rs") == Some(last.as_str()))
+            MODULE_FOLDER_FILES.iter().any(|name| {
+                Path::new(name)
+                    .file_stem()
+                    .is_some_and(|stem| stem == std::ffi::OsStr::new(last))
+            })
         })
     {
         parts.pop();
@@ -152,8 +154,8 @@ pub fn given_root(given: &Path) -> Result<PathBuf> {
             given.display()
         ))
     })?;
-    let same = |path: &Path| fs::canonicalize(path).ok();
-    if same(&top).is_none() || same(&top) != same(given) {
+    let real_top = fs::canonicalize(&top).ok();
+    if real_top.is_none() || real_top != fs::canonicalize(given).ok() {
         return Err(Error::Usage(format!(
             "`root` takes the root of a repository: `{}` is inside `{}`, its root",
             given.display(),
@@ -207,14 +209,10 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
             left_out.extend(module_places(file, module));
         }
     }
-    let excluded = |file: &Path| {
-        left_out
-            .iter()
-            .any(|place| file == place || file.starts_with(place))
-    };
+    let excluded = |file: &Path| left_out.iter().any(|place| file.starts_with(place));
     let mut report = Report::default();
     let mut crates: Vec<(String, checks::Read)> = Vec::new();
-    for (file, mut outcome) in files.iter().zip(read) {
+    for (file, outcome) in files.iter().zip(read) {
         if excluded(file) {
             report.test_files += 1;
             continue;
@@ -224,7 +222,7 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
             .into_iter()
             .next()
             .unwrap_or_default();
-        crates.push((crate_name, std::mem::take(&mut outcome.checks)));
+        crates.push((crate_name, outcome.checks));
         let shown = shown(root, file);
         report
             .setting_constants
@@ -487,9 +485,8 @@ fn matching_places(root: &Path, parts: &[&str]) -> Result<Vec<PathBuf>> {
 /// Whether `name` matches `part`, where `*` stands for any text, empty included.
 fn matches_part(part: &str, name: &str) -> bool {
     let mut pieces = part.split(WILDCARD);
-    let Some(first) = pieces.next() else {
-        return part == name;
-    };
+    // A split always gives a first piece, the whole part when it holds no wildcard.
+    let first = pieces.next().unwrap_or_default();
     let Some(mut rest) = name.strip_prefix(first) else {
         return false;
     };
@@ -514,36 +511,27 @@ fn module_places(file: &Path, module: &TestModule) -> Vec<PathBuf> {
     let Some(folder) = file.parent() else {
         return Vec::new();
     };
-    let name = file
+    let module_folder_file = file
         .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| MODULE_FOLDER_FILES.contains(&name));
     let in_programs = folder
         .file_name()
         .is_some_and(|parent| parent == PROGRAMS_FOLDER);
-    let own_folder = MODULE_FOLDER_FILES.contains(&name.as_str()) || in_programs;
-    let mut base = if own_folder {
+    // A `#[path]` outside any inline module names the file from the folder of `file`.
+    let from_folder = module.path.is_some() && module.within.is_empty();
+    let mut base = if module_folder_file || in_programs || from_folder {
         folder.to_path_buf()
     } else {
         file.with_extension("")
     };
-    if let Some(path) = &module.path
-        && module.within.is_empty()
-    {
-        let target = folder.join(path);
-        let modules = target.with_extension("");
-        return vec![target, modules];
-    }
     for inline in &module.within {
         base.push(inline);
     }
-    if let Some(path) = &module.path {
-        let target = base.join(path);
-        let modules = target.with_extension("");
-        return vec![target, modules];
-    }
-    let mut module_file = base.join(&module.name);
-    let folder = module_file.clone();
-    module_file.set_extension(RUST_EXTENSION);
-    vec![module_file, folder]
+    let target = match &module.path {
+        Some(path) => base.join(path),
+        None => base.join(&module.name).with_extension(RUST_EXTENSION),
+    };
+    let modules = target.with_extension("");
+    vec![target, modules]
 }

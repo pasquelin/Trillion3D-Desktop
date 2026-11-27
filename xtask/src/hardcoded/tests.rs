@@ -249,11 +249,11 @@ fn the_modules_of_tests_in_their_own_files_are_left_out() -> Result<()> {
     assert_eq!((report.files, report.test_files), (2, 4));
     assert_eq!(
         found_in(&report, "lib.rs"),
-        marked(&std::fs::read_to_string(root.join("lib.rs")).unwrap_or_default())
+        marked(&sample("layout/lib.rs")?)
     );
     assert_eq!(
         found_in(&report, "kept.rs"),
-        marked(&std::fs::read_to_string(root.join("kept.rs")).unwrap_or_default())
+        marked(&sample("layout/kept.rs")?)
     );
     assert_eq!(report.findings.len(), 2);
     Ok(())

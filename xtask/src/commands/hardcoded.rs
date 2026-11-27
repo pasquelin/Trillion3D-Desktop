@@ -39,9 +39,7 @@ impl HardcodedArgs {
             None => crate::commands::start_root(),
         }
     }
-}
 
-impl HardcodedArgs {
     /// The values these arguments give the settings.
     pub fn session(&self) -> Session {
         let mut session = Session::new();
@@ -151,10 +149,15 @@ pub struct HardcodedReport {
     pub build_settings: Vec<BuildSettingEntry>,
 }
 
+/// A count, a line or a column of the check as a result carries it: the greatest one a `u32`
+/// holds when it holds no more.
+fn count(value: usize) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
+}
+
 impl HardcodedReport {
     /// The result of `report`.
     fn of(report: Report) -> Self {
-        let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
         Self {
             passed: report.findings.is_empty(),
             files: count(report.files),
@@ -191,10 +194,10 @@ impl HardcodedReport {
 
 impl SettingConstantEntry {
     /// The entry of `listed`.
-    pub fn of(listed: &crate::hardcoded::ListedConstant) -> Self {
+    fn of(listed: &crate::hardcoded::ListedConstant) -> Self {
         Self {
             file: listed.file.clone(),
-            line: u32::try_from(listed.constant.line).unwrap_or(u32::MAX),
+            line: count(listed.constant.line),
             kind: listed.constant.kind.word().to_owned(),
             key: listed.constant.key.clone(),
             path: listed.path.clone(),
@@ -230,9 +233,9 @@ pub mod commands {
     /// constants `Setting default (<key>):` and `Setting bound (<key>):` (listed in the
     /// result), the list `dev.hardcoded.allowed_literals` (but in a `const` or a `static` of a
     /// type of number initialized by that one literal: it says what it is by its phrase,
-    /// `constant-without-phrase`), what is only
-    /// structure (an index, the shift of an operation on bits, the base of a conversion), and a
-    /// literal in binary or hexadecimal that is an operand of an operation on bits. Fails with
+    /// `constant-without-phrase`), what is only structure (an index, the shift of an operation
+    /// on bits, the base of a conversion), and a literal in binary or hexadecimal that is an
+    /// operand of an operation on bits. Fails with
     /// `dev.hardcoded.literals_refused`, each literal in the result with its file, line, column
     /// and reason; with `dev.hardcoded.read_failed` when a file does not read as Rust. `root`
     /// reads another working tree, its root given absolute.
