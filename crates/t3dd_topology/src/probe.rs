@@ -6,33 +6,49 @@
 //! keeps the hysteresis (lot L2).
 
 use core::hint::black_box;
-use core::time::Duration;
 
-use t3dd_base::noise::real;
-use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
+use t3dd_base::noise::{MEDIAN_HALVES, real, whole_of};
+use t3dd_base::{BuildSetting, MonotonicClock, NanoDuration, Nanos, build_setting};
 
 use crate::topology::CpuTopology;
 
-/// The multiplier of the loop: one step of a linear congruential sequence (the constants of
-/// Knuth's MMIX). The loop's definition, not a setting: each step depends on the one before,
+/// Fixed (math): the multiplier of the loop, one step of a linear congruential sequence (the
+/// constants of Knuth's MMIX). The loop's definition: each step depends on the one before,
 /// so that it times the speed of one core and no memory.
 const LOOP_MULTIPLIER: u64 = 6_364_136_223_846_793_005;
-/// The increment of the loop.
+/// Fixed (math): the increment of the loop, the other constant of MMIX.
 const LOOP_INCREMENT: u64 = 1_442_695_040_888_963_407;
 
+/// Setting default (task.throttle.probe_pieces): the pieces a run of the loop is cut in when
+/// the build gives none, the bench's, so that the durations of the engine and of the bench
+/// compare.
+pub const PROBE_PIECES_DEFAULT: u64 = 16;
+
+/// Setting bound (task.throttle.probe_pieces): one piece at least, the clock read at its end.
+pub const PROBE_PIECES_LEAST: u64 = 1;
+
+/// Setting bound (task.throttle.probe_pieces): at most 256 pieces, so that a run of the
+/// shortest length of the probe reads the clock once per step at most.
+pub const PROBE_PIECES_MOST: u64 = 256;
+
+/// The build setting `task.throttle.probe_pieces`, read once, at compile time.
+const PROBE_PIECES_SETTING: BuildSetting = build_setting!(
+    "task.throttle.probe_pieces",
+    "T3DD_TASK_THROTTLE_PROBE_PIECES",
+    PROBE_PIECES_DEFAULT,
+    PROBE_PIECES_LEAST,
+    PROBE_PIECES_MOST
+);
+
 /// The pieces a run of the loop is cut in, to read the clock between them and stop past the
-/// cut: part of the probe's definition (the bench's), not a setting. A run reads the clock
-/// at most this many times, plus once at its start.
-pub const PROBE_PIECES: u32 = 16;
+/// cut (`task.throttle.probe_pieces`, amendment 26 point 16 (e)): a constant compiled in the
+/// loop, nothing read at run time. A run reads the clock at most this many times, plus once
+/// at its start.
+pub const PROBE_PIECES: u32 = PROBE_PIECES_SETTING.value_u32();
 
-/// The runs timed at each length tried while the length is calibrated, the median of which
-/// must reach the duration asked: an odd count, so that the median is a duration measured;
-/// five keep one interruption from deciding, at five runs of a loop of microseconds.
-pub const CALIBRATION_RUNS: usize = 5;
-
-/// Nanoseconds in a second, to turn a duration in nanoseconds into one the standard library
-/// reads.
-const NS_PER_SECOND: f64 = 1_000_000_000.0;
+/// Fixed (structure): the length of the loop grows by doubling while it is calibrated:
+/// searching the length by doubling is the algorithm, as a search by halves is.
+const LENGTH_GROWTH: u32 = 2;
 
 /// The clock a probe reads: the monotonic clock of the engine, or, in a test, a clock that
 /// turns the iterations done into time (a speed, a slowdown injected, a resolution).
@@ -85,9 +101,22 @@ pub fn run_probe_loop(
     clock: &dyn ProbeClock,
     cut: Option<NanoDuration>,
 ) -> ProbeRun {
+    run_in_pieces(iterations, PROBE_PIECES, clock, cut)
+}
+
+/// `run_probe_loop`, cut in `pieces` pieces: the loop shipped passes `PROBE_PIECES`, the value
+/// of the build; a test passes others, to show what the setting changes (amendment 26 point
+/// 22 (e)).
+#[inline]
+fn run_in_pieces(
+    iterations: u32,
+    pieces: u32,
+    clock: &dyn ProbeClock,
+    cut: Option<NanoDuration>,
+) -> ProbeRun {
     let total = u64::from(iterations);
-    // Rounded up: at most `PROBE_PIECES` pieces, so the clock is read at most once more.
-    let piece = total.div_ceil(u64::from(PROBE_PIECES)).max(1);
+    // Rounded up: at most `pieces` pieces, so the clock is read at most once more.
+    let piece = total.div_ceil(u64::from(pieces)).max(1);
     let started = clock.read(0);
     let mut value = black_box(LOOP_INCREMENT);
     let mut done: u64 = 0;
@@ -111,7 +140,8 @@ pub fn run_probe_loop(
 
 /// How long the loop is made: at least `min_resolution_multiple` steps of the clock
 /// (`task.throttle.min_resolution_multiple`), from `least_iterations` doubled as needed, at
-/// most `most_iterations` (the bounds of `task.throttle.probe_iterations`).
+/// most `most_iterations` (the bounds of `task.throttle.probe_iterations`), each length tried
+/// timed `calibration_runs` times (`task.throttle.calibration_runs`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct ProbeLengthRule {
     /// The steps of the clock a run must last at least.
@@ -120,6 +150,9 @@ pub struct ProbeLengthRule {
     pub least_iterations: u32,
     /// The declared ceiling: past it, the probe is blocked.
     pub most_iterations: u32,
+    /// The runs timed at each length tried, the median of which must reach the duration
+    /// asked: an odd count, so that the median is a duration measured.
+    pub calibration_runs: u32,
 }
 
 /// The length the calibration chose, and the best duration it saw at that length: the
@@ -158,13 +191,15 @@ impl ProbeBlocked {
 }
 
 /// The derived length of the loop (`probe_length_rule`, reads `clock.resolution_ns`): the
-/// length is doubled from `least_iterations` until the median of `CALIBRATION_RUNS` runs
+/// length is doubled from `least_iterations` until the median of `calibration_runs` runs
 /// lasts at least `min_resolution_multiple` times `resolution`; the ceiling reached without
-/// it, the probe is blocked. Off the frame, at start.
+/// it, the probe is blocked. Off the frame, at start: it allocates the durations of one
+/// length once.
 ///
 /// # Errors
 ///
-/// `ProbeBlocked::ClockTooCoarse` when even `most_iterations` does not last long enough.
+/// `ProbeBlocked::ClockTooCoarse` when even `most_iterations` does not last long enough, or
+/// when no run is asked.
 pub fn calibrate_probe_length(
     clock: &dyn ProbeClock,
     resolution: NanoDuration,
@@ -175,23 +210,26 @@ pub fn calibrate_probe_length(
         .saturating_mul(u64::from(rule.min_resolution_multiple));
     let most = rule.most_iterations.max(1);
     let mut iterations = rule.least_iterations.clamp(1, most);
+    let runs = usize::try_from(rule.calibration_runs).unwrap_or(usize::MAX);
+    // The median of an odd count of sorted runs sits at half its count, rounded down.
+    let middle = usize::try_from(MEDIAN_HALVES).map_or(0, |halves| runs / halves);
+    let mut durations: Vec<NanoDuration> = Vec::with_capacity(runs);
     loop {
-        let mut durations = [NanoDuration(0); CALIBRATION_RUNS];
-        for slot in &mut durations {
-            *slot = run_probe_loop(iterations, clock, None).duration;
-        }
+        durations.clear();
+        durations.extend((0..runs).map(|_| run_probe_loop(iterations, clock, None).duration));
         durations.sort_unstable();
-        let median = durations[CALIBRATION_RUNS / 2];
-        if median.0 >= wanted {
+        if let (Some(median), Some(best)) = (durations.get(middle), durations.first())
+            && median.0 >= wanted
+        {
             return Ok(ProbeLength {
                 iterations,
-                reference: durations[0].max(NanoDuration(1)),
+                reference: (*best).max(NanoDuration(1)),
             });
         }
         if iterations >= most {
             return Err(ProbeBlocked::ClockTooCoarse);
         }
-        iterations = iterations.saturating_mul(2).min(most);
+        iterations = iterations.saturating_mul(LENGTH_GROWTH).min(most);
     }
 }
 
@@ -232,15 +270,11 @@ impl ProbeReference {
     }
 
     /// The cut of a run under `factor`: `factor` times the best duration, plus a
-    /// nanosecond, so that a run is cut only once it is past the factor.
+    /// nanosecond, so that a run is cut only once it is past the factor. The product is
+    /// rounded down, on purpose, a nanosecond at most from the nearest (amendment 26 point 19
+    /// (e)).
     pub fn cut(&self, factor: f64) -> NanoDuration {
-        let nanos = real(self.best.0) * factor;
-        let duration = Duration::try_from_secs_f64(nanos / NS_PER_SECOND).unwrap_or(Duration::MAX);
-        NanoDuration(
-            u64::try_from(duration.as_nanos())
-                .unwrap_or(u64::MAX)
-                .saturating_add(1),
-        )
+        NanoDuration(whole_of(real(self.best.0) * factor).saturating_add(1))
     }
 
     /// Judges `run` against the best seen, then keeps it when it is a whole run faster
@@ -353,10 +387,39 @@ mod tests {
         assert_eq!(tiny.iterations_done, 3);
     }
 
+    /// A clock that counts its reads.
+    struct CountingClock(core::cell::Cell<u64>);
+
+    impl ProbeClock for CountingClock {
+        fn read(&self, iterations_done: u64) -> Nanos {
+            self.0.set(self.0.get() + 1);
+            Nanos(iterations_done)
+        }
+    }
+
+    /// `task.throttle.probe_pieces` (amendment 26 point 22 (e)): a run reads the clock at its
+    /// start and once per piece, so the pieces of the build change how often it may be cut.
+    #[test]
+    fn the_pieces_set_the_reads_of_the_clock() {
+        let iterations = u32::try_from(PROBE_PIECES_MOST).unwrap_or(u32::MAX);
+        for pieces in [PROBE_PIECES_LEAST, PROBE_PIECES_DEFAULT] {
+            let clock = CountingClock(core::cell::Cell::new(0));
+            let pieces = u32::try_from(pieces).unwrap_or(u32::MAX);
+            let run = run_in_pieces(iterations, pieces, &clock, None);
+            assert!(run.is_whole());
+            assert_eq!(clock.0.get(), u64::from(pieces) + 1, "{pieces}");
+        }
+        // The loop shipped is cut in the pieces of the build.
+        let clock = CountingClock(core::cell::Cell::new(0));
+        let _ = run_probe_loop(iterations, &clock, None);
+        assert_eq!(clock.0.get(), u64::from(PROBE_PIECES) + 1);
+    }
+
     #[test]
     fn the_rules_derive_the_factor_from_the_ratio() {
-        assert_eq!(throttle_factor_rule(Some(2.0), 0.25), Some(2.5));
-        assert_eq!(throttle_factor_rule(None, 0.25), None);
+        // Values of the test, none of them a default: a ratio of 4 and a margin of 0.75.
+        assert_eq!(throttle_factor_rule(Some(4.0), 0.75), Some(7.0));
+        assert_eq!(throttle_factor_rule(None, 0.75), None);
         assert_eq!(release_factor_rule(Some(2.5)), Some(1.75));
         assert_eq!(
             probe_threshold(None),

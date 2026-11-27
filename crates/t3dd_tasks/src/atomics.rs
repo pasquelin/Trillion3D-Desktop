@@ -4,8 +4,8 @@
 
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
-/// The bits of the phase in the word of a place moved by phases (a job, a timer): the
-/// generation above, the phase below.
+/// Fixed (structure): the bits of the phase in the word of a place moved by phases (a job, a
+/// timer): the generation above, the phase below.
 pub(crate) const PHASE_BITS: u32 = 3;
 /// The mask of the phase.
 const PHASE_MASK: u64 = (1 << PHASE_BITS) - 1;
@@ -28,28 +28,127 @@ pub(crate) const fn phase_of(word: u64) -> u64 {
     word & PHASE_MASK
 }
 
-/// The turns a wait on another thread spins before it gives the hand back (amendment 24
-/// point 11): the waits here last a copy or a few writes of the other thread — tens of
-/// nanoseconds —, which 64 turns of `spin_loop` cover on every processor; past them, the other
-/// thread was likely preempted, and spinning on would only hold its core (on a machine of one
-/// core, or under strict priorities, for a whole slice of time).
-const SPINS_BEFORE_YIELD: u32 = 64;
+thread_local! {
+    /// The turns a wait of this thread on another spins before it gives the hand back
+    /// (`task.spins_before_yield`, amendment 26 point 5): the waits here last a copy or a few
+    /// writes of the other thread; past them, the other thread was likely preempted, and
+    /// spinning on would only hold its core. A worker takes the value of its scheduler at its
+    /// rest, an attached thread when it attaches; any other thread keeps the declared default.
+    static SPINS_BEFORE_YIELD: core::cell::Cell<u32> =
+        const { core::cell::Cell::new(crate::commands::TaskSettings::SPINS_BEFORE_YIELD_DEFAULT) };
+}
 
-/// A wait on another thread: `SPINS_BEFORE_YIELD` turns of spinning, then the hand given back
-/// at each turn.
+/// The turns this thread spins in a wait on another thread, as it took them last.
+#[cfg(test)]
+pub(crate) fn spins_taken() -> u32 {
+    SPINS_BEFORE_YIELD.get()
+}
+
+/// This thread spins `spins` turns in a wait on another thread from now on.
+pub(crate) fn take_spins_before_yield(spins: u32) {
+    SPINS_BEFORE_YIELD.set(spins);
+}
+
+thread_local! {
+    /// The attachments of this thread that took their turns, in the order they attached,
+    /// each with the turns it found: what the thread gets back when they leave
+    /// (amendment 26 point 22). Touched at an attach and a detach only, never in a wait.
+    static ATTACHED_TURNS: core::cell::RefCell<Vec<(u64, u32)>> =
+        const { core::cell::RefCell::new(Vec::new()) };
+    /// The attachments this thread made so far: the name of its next one. A name needs only
+    /// be unique in its thread, whose list alone holds it (an attachment never leaves its
+    /// thread); a plain cell, without a destructor.
+    static ATTACHMENTS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// An attachment of this thread takes `spins` turns; the turns the thread had are kept, to
+/// be given back by `give_back_spins` with the name this returns. As `give_back_spins`, where
+/// the thread already destroyed its list, nothing is kept, and nothing panics.
+pub(crate) fn attach_spins(spins: u32) -> u64 {
+    let name = ATTACHMENTS.get();
+    ATTACHMENTS.set(name.wrapping_add(1));
+    let _ = ATTACHED_TURNS
+        .try_with(|attached| attached.borrow_mut().push((name, SPINS_BEFORE_YIELD.get())));
+    SPINS_BEFORE_YIELD.set(spins);
+    name
+}
+
+/// The attachment `name` of this thread leaves. The last one gives the thread back the
+/// turns it found; one that leaves before a later one passes them to it, so that leaving
+/// changes nothing for an attachment that stays. Called from a destructor: where the thread
+/// already destroyed its list (an attachment dropped as the thread ends), there is nothing
+/// left to give back, and nothing is done.
+pub(crate) fn give_back_spins(name: u64) {
+    let _ = ATTACHED_TURNS.try_with(|attached| {
+        let mut attached = attached.borrow_mut();
+        let Some(at) = attached.iter().position(|(owner, _)| *owner == name) else {
+            return;
+        };
+        let (_, found) = attached.remove(at);
+        match attached.get_mut(at) {
+            Some(later) => later.1 = found,
+            None => SPINS_BEFORE_YIELD.set(found),
+        }
+    });
+}
+
+/// A wait on another thread: the turns of spinning of this thread
+/// (`task.spins_before_yield`), then the hand given back at each turn.
 #[derive(Default)]
-pub(crate) struct Backoff(u32);
+pub(crate) struct Backoff {
+    /// The turns left to spin: read once, at the first turn of the wait, so that a wait
+    /// that never turns reads nothing.
+    left: Option<u32>,
+}
 
 impl Backoff {
     /// One turn of the wait.
     #[inline]
     pub(crate) fn snooze(&mut self) {
-        if self.0 < SPINS_BEFORE_YIELD {
-            self.0 += 1;
+        let left = self.left.get_or_insert_with(|| SPINS_BEFORE_YIELD.get());
+        if *left > 0 {
+            *left -= 1;
             core::hint::spin_loop();
         } else {
             std::thread::yield_now();
         }
+    }
+}
+
+#[cfg(test)]
+mod backoff_tests {
+    use super::{Backoff, take_spins_before_yield};
+    use crate::commands::TaskSettings;
+
+    /// `task.spins_before_yield` (amendment 26 point 4): a wait spins the turns its thread
+    /// took, then gives the hand back; another thread keeps its own; a wait that never turns
+    /// reads nothing.
+    #[test]
+    fn the_turns_of_a_wait_follow_the_setting() {
+        let spun = std::thread::spawn(|| {
+            take_spins_before_yield(3);
+            let mut wait = Backoff::default();
+            let unread = wait.left;
+            wait.snooze();
+            wait.snooze();
+            let one_left = wait.left;
+            for _ in 0..6 {
+                wait.snooze();
+            }
+            (unread, one_left, wait.left)
+        })
+        .join();
+        assert_eq!(spun.ok(), Some((None, Some(1), Some(0))));
+        let other = std::thread::spawn(|| {
+            let mut wait = Backoff::default();
+            wait.snooze();
+            wait.left
+        })
+        .join();
+        assert_eq!(
+            other.ok(),
+            Some(Some(TaskSettings::SPINS_BEFORE_YIELD_DEFAULT - 1))
+        );
     }
 }
 
