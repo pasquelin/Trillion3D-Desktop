@@ -1,5 +1,7 @@
 use std::error::Error;
 
+use t3dd_base::{GIB, KIB};
+
 use super::*;
 use crate::account::declare_account;
 
@@ -102,8 +104,14 @@ fn the_flat_layout_refuses_every_growth() -> Outcome {
         .err()
         .map(|full| (full.value, full.capacity_slots, full.code()));
     assert_eq!(full, Some((99, 32, codes::POOL_FULL)));
-    // Asked to grow by its owner, it still refuses: a flat pool never grows.
-    pool.set_limits(1000, PoolOverflow::GrowAndReport);
+    // Asked to grow by its owner, it refuses the limits and stays as it was: a flat pool
+    // never grows.
+    let before = pool.limits;
+    assert_eq!(
+        pool.set_limits(1000, PoolOverflow::GrowAndReport),
+        Err(PoolLimitsError::LayoutNeedsRefuse)
+    );
+    assert_eq!(pool.limits, before);
     assert!(pool.insert(100).is_err());
     assert_eq!(pool.stats().growths, 0);
     assert_eq!(pool.release_free_blocks(), 0);
@@ -221,22 +229,94 @@ fn limits_from_sizing() -> Outcome {
     let sizing = PoolSizing {
         layout: PoolLayout::Blocks,
         overflow: PoolOverflow::GrowAndReport,
-        block_bytes: 64 << 10,
+        block_bytes: 64 * KIB,
         min_slots_per_block: 16,
-        max_bytes: 96 << 30,
+        max_bytes: 96 * GIB,
         initial_slots: 10_000,
     };
-    let limits = PoolLimits::for_type::<[u64; 8]>(&sizing);
+    let limits = PoolLimits::for_type::<[u64; 8]>(&sizing)?;
     let slot = Pool::<[u64; 8]>::slot_bytes() as u64;
     assert!(limits.slots_per_block.is_power_of_two());
     // The slots that fill 64 KiB, to the next power of two.
     let block = u64::from(limits.slots_per_block) * slot;
-    assert!((64 << 10..128 << 10).contains(&block), "{block}");
+    assert!((64 * KIB..128 * KIB).contains(&block), "{block}");
     assert!(u64::from(limits.initial_blocks) * u64::from(limits.slots_per_block) >= 10_000);
     assert!(u64::from(limits.max_blocks) * u64::from(limits.slots_per_block) <= 1 << 32);
     assert!(limits.max_blocks >= limits.initial_blocks);
     let pool = Pool::<[u64; 8]>::new(declare_account("test.pool.sizing")?, limits)?;
     assert!(pool.capacity_slots() >= 10_000);
+    Ok(())
+}
+
+#[test]
+fn new_limits_are_refused_only_for_a_flat_pool_asked_to_grow() -> Outcome {
+    let account = declare_account("test.pool.set_limits")?;
+    let mut flat = Pool::<u32>::new(
+        account,
+        limits(PoolLayout::Flat, 16, 2, 2, PoolOverflow::Refuse),
+    )?;
+    let before = flat.limits;
+    // `grow_and_report` on a flat pool: refused, with its code, nothing written.
+    let refused = flat.set_limits(8, PoolOverflow::GrowAndReport);
+    assert_eq!(refused, Err(PoolLimitsError::LayoutNeedsRefuse));
+    assert_eq!(
+        refused.err().map(|refused| refused.code()),
+        Some(codes::POOL_LAYOUT_NEEDS_REFUSE)
+    );
+    assert_eq!(flat.limits, before);
+    // `refuse` on a flat pool: taken.
+    flat.set_limits(8, PoolOverflow::Refuse)?;
+    assert_eq!(flat.limits.overflow, PoolOverflow::Refuse);
+    assert_eq!(flat.limits.max_blocks, 8);
+    // A pool of blocks takes both.
+    let mut blocks = Pool::<u32>::new(
+        account,
+        limits(PoolLayout::Blocks, 16, 2, 2, PoolOverflow::Refuse),
+    )?;
+    blocks.set_limits(8, PoolOverflow::GrowAndReport)?;
+    assert_eq!(blocks.limits.overflow, PoolOverflow::GrowAndReport);
+    assert_eq!(blocks.limits.max_blocks, 8);
+    blocks.set_limits(4, PoolOverflow::Refuse)?;
+    assert_eq!(blocks.limits.overflow, PoolOverflow::Refuse);
+    assert_eq!(blocks.limits.max_blocks, 4);
+    Ok(())
+}
+
+#[test]
+fn a_ceiling_under_the_initial_blocks_is_refused_not_raised() -> Outcome {
+    let sizing = PoolSizing {
+        layout: PoolLayout::Blocks,
+        overflow: PoolOverflow::GrowAndReport,
+        block_bytes: 64 * KIB,
+        min_slots_per_block: 16,
+        max_bytes: 96 * GIB,
+        initial_slots: 10_000,
+    };
+    let fits = PoolLimits::for_type::<[u64; 8]>(&sizing)?;
+    let slot = Pool::<[u64; 8]>::slot_bytes() as u64;
+    let start_bytes = u64::from(fits.initial_blocks) * u64::from(fits.slots_per_block) * slot;
+    // Exactly the initial blocks: taken, and the ceiling is the start.
+    let exact = PoolLimits::for_type::<[u64; 8]>(&PoolSizing {
+        max_bytes: start_bytes,
+        ..sizing
+    })?;
+    assert_eq!(exact.max_blocks, exact.initial_blocks);
+    // A byte less: refused with the bytes it takes, never raised to them.
+    let refused = PoolLimits::for_type::<[u64; 8]>(&PoolSizing {
+        max_bytes: start_bytes - 1,
+        ..sizing
+    });
+    let expected = PoolLimitsError::MaxBytesUnderStart {
+        max_bytes: start_bytes - 1,
+        start_bytes,
+    };
+    assert_eq!(refused, Err(expected));
+    assert_eq!(expected.code(), codes::POOL_LIMITS_INVALID);
+    assert!(
+        expected
+            .to_string()
+            .contains(&format!("{start_bytes} bytes or more"))
+    );
     Ok(())
 }
 
@@ -319,7 +399,7 @@ fn a_pool_that_turns_to_refuse_takes_its_blocks_back() -> Outcome {
         4 * 16 * (Pool::<u32>::slot_bytes() - 4)
     );
     assert_eq!(pool.capacity_slots(), 0);
-    pool.set_limits(4, PoolOverflow::Refuse);
+    pool.set_limits(4, PoolOverflow::Refuse)?;
     assert_eq!(pool.capacity_slots(), 64);
     assert_eq!(pool.stats().blocks_given_back, 0);
     for value in 0..64 {
