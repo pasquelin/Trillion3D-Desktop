@@ -9,7 +9,9 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use t3dd_base::{Nanos, TrackId};
-use t3dd_ecs::{Component, EcsError, Query, ReflectedValues, World, system};
+use t3dd_ecs::{
+    AuthorityCheck, Component, DeferredWriter, EcsError, Query, ReflectedValues, World, system,
+};
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::family::{
     FAMILY_BUDGET_PERMILLE, Families, FamilyCadence, FamilyPasses, FamilySteps, StepQuota,
@@ -459,6 +461,133 @@ fn family_share_served_once_whatever_the_cut() {
                 let (before, after) = (pair[0], pair[1]);
                 assert_eq!((before.3 + before.2) % marks, after.3);
             }
+        }
+    });
+}
+
+#[system(module = "trial", family = "trial_single")]
+fn single_a(quota: StepQuota<'_>) {
+    saw("single.a", &quota);
+}
+
+#[system(module = "trial", family = "trial_single")]
+fn single_b(quota: StepQuota<'_>) {
+    saw("single.b", &quota);
+}
+
+/// The share of the slot `slot` among `nodes` nodes of a family whose quota is `quota`,
+/// counted here, apart from the engine: the quota shared evenly, the remainder one unit each to
+/// the first slots in the order of their ranks.
+fn share_counted_apart(quota: u32, nodes: u32, slot: u32) -> u32 {
+    quota / nodes + u32::from(slot < quota % nodes)
+}
+
+#[test]
+fn single_pass_family_shares_its_quota_among_its_members() {
+    within(|| {
+        let declared = family("trial_single", FamilyCadence::EveryStep, None);
+        let (mut rig, track) = track(&[core(&SINGLE_A), core(&SINGLE_B)], declared);
+        let start = rig.conductor.time();
+        for step in 0..6 {
+            play(&mut rig, start, step, step + 1);
+            let quota =
+                steps_of(&mut rig, track, |steps| steps.quota("trial_single")).unwrap_or_default();
+            let shares: Vec<u32> = ["single.a", "single.b"]
+                .into_iter()
+                .map(|name| {
+                    seen(name)
+                        .iter()
+                        .find(|(_, tick, _, _)| *tick == step)
+                        .map_or(0, |(_, _, _, share)| *share)
+                })
+                .collect();
+            // Two members, each its own place: the quota shared, never given to both.
+            assert_eq!(shares.iter().sum::<u32>(), quota, "step {step}: {shares:?}");
+            assert_eq!(
+                shares,
+                vec![
+                    share_counted_apart(quota, 2, 0),
+                    share_counted_apart(quota, 2, 1)
+                ],
+                "step {step}"
+            );
+        }
+    });
+}
+
+#[system(module = "trial", family = "trial_left")]
+fn left_out(quota: StepQuota<'_>, deferred: &mut DeferredWriter<'_>) {
+    // Changes of structure that say nothing of what they touch: a system of the authority.
+    deferred.create(&mut ReflectedValues(&[(Mark::DECL, &Mark { value: 0 })]));
+    saw("left.out", &quota);
+}
+
+#[system(module = "trial", family = "trial_left")]
+fn left_in(quota: StepQuota<'_>) {
+    saw("left.in", &quota);
+}
+
+#[test]
+fn a_member_left_out_leaves_no_empty_place() {
+    within(|| {
+        // A world whose authority is elsewhere leaves out the first member of the family.
+        let mut world = trial_world();
+        world.set_authority_check(AuthorityCheck::Remote);
+        let declared = family("trial_left", FamilyCadence::SubSteps(count(2)), None);
+        let (mut rig, _) = track_in(2, &[core(&LEFT_OUT), core(&LEFT_IN)], declared, world);
+        let start = rig.conductor.time();
+        play(&mut rig, start, 0, 3);
+        assert!(seen("left.out").is_empty());
+        // The member placed plays both passes of each step, each with a share.
+        let passes: Vec<(u64, u32)> = seen("left.in")
+            .iter()
+            .map(|(_, tick, pass, share)| {
+                assert!(*share > 0, "step {tick} pass {pass}");
+                (*tick, *pass)
+            })
+            .collect();
+        assert_eq!(passes, vec![(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)]);
+    });
+}
+
+#[system(module = "trial", family = "trial_never")]
+fn never_a(quota: StepQuota<'_>) {
+    saw("never.a", &quota);
+}
+
+#[system(module = "trial", family = "trial_never", after = "trial.never_a")]
+fn never_b(quota: StepQuota<'_>) {
+    saw("never.b", &quota);
+}
+
+#[test]
+fn family_never_slows_the_step() {
+    within(|| {
+        // Two systems, three passes: six nodes, whose shares together hold the quota of the
+        // family, the budget of the step, never more.
+        let declared = family("trial_never", FamilyCadence::SubSteps(count(3)), None);
+        let (mut rig, track) = track(&[core(&NEVER_A), core(&NEVER_B)], declared);
+        let start = rig.conductor.time();
+        for step in 0..12 {
+            play(&mut rig, start, step, step + 1);
+            let quota =
+                steps_of(&mut rig, track, |steps| steps.quota("trial_never")).unwrap_or_default();
+            let given: Vec<(&str, u32, u32)> = seen("never.")
+                .iter()
+                .filter(|(_, tick, _, _)| *tick == step)
+                .map(|(name, _, pass, share)| (*name, *pass, *share))
+                .collect();
+            assert_eq!(given.len(), 6, "step {step}");
+            for (name, pass, share) in &given {
+                let member = u32::from(*name == "never.b");
+                let slot = pass * 2 + member;
+                assert_eq!(
+                    *share,
+                    share_counted_apart(quota, 6, slot),
+                    "step {step}, {name} pass {pass}"
+                );
+            }
+            assert_eq!(given.iter().map(|(_, _, share)| share).sum::<u32>(), quota);
         }
     });
 }

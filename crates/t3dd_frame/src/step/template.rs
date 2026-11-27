@@ -369,11 +369,8 @@ impl Placing<'_, '_> {
         let mut before: Vec<usize> = Vec::new();
         for pass in 0..unit.passes {
             let mut this = Vec::new();
-            for (member, system) in unit.members.iter().enumerate() {
-                let member = u32::try_from(member).map_err(|_| {
-                    errors::of_code(t3dd_tasks::graph_codes::GRAPH_TOO_LARGE, system.decl.name)
-                })?;
-                if let Some(at) = self.system(system, pass, member, &before)? {
+            for system in &unit.members {
+                if let Some(at) = self.system(system, pass, &before)? {
                     this.push(at);
                 }
             }
@@ -384,12 +381,10 @@ impl Placing<'_, '_> {
 
     /// Builds `system` for its pass `pass` at the next rank of the graph and places its node,
     /// after the nodes at `after`; the place of its node, `None` when the graph leaves it out.
-    /// `member` is its place among the members of its family in a pass.
     fn system(
         &mut self,
         system: &StepSystem,
         pass: u32,
-        member: u32,
         after: &[usize],
     ) -> Result<Option<usize>, FrameError> {
         let at = self.spec.nodes.len();
@@ -440,6 +435,13 @@ impl Placing<'_, '_> {
             && let Some(place) = self.families.position(family)
             && let Some(nodes) = self.layout.get_mut(place)
         {
+            // Its rank among the members of the family placed in this world at this pass: a
+            // member left out takes no place, and the members of a family of one pass, placed
+            // as units of their own, follow each other (amendment 13 point 74).
+            let placed = nodes.nodes.iter().filter(|node| node.pass == pass).count();
+            let member = u32::try_from(placed).map_err(|_| {
+                errors::of_code(t3dd_tasks::graph_codes::GRAPH_TOO_LARGE, system.decl.name)
+            })?;
             nodes.nodes.push(FamilyNode {
                 rank: rank.0,
                 pass,
