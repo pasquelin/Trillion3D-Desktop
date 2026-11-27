@@ -68,19 +68,13 @@ pub(crate) fn write_at<T: Component + SameBits>(
     value: T,
     version: u64,
 ) -> Result<bool, EcsError> {
-    let store = cells.stores.borrow_store(key)?;
-    let mut chunk = store.chunk_mut::<T>(at.archetype, at.block)?;
-    let (rows, meta) = chunk.parts_mut();
-    let marks = meta.marks_mut();
-    let slot = rows.get_mut(at.offset).ok_or(EcsError::NoSuchRow)?;
-    if slot.same_bits(&value) {
-        return Ok(false);
-    }
-    *slot = value;
-    marks.mark(at.offset, version);
-    chunk.raise_column_version(version);
-    cells.stores.raise_type_version(key, version);
-    Ok(true)
+    edit_at(cells, key, at, version, |slot: &mut T| {
+        if slot.same_bits(&value) {
+            return false;
+        }
+        *slot = value;
+        true
+    })
 }
 
 /// Marks the row at `at` of the type `key` (of `T`), which its archetype holds, as written at
@@ -91,17 +85,30 @@ pub(crate) fn mark_at<T: Component>(
     at: ChunkRow,
     version: u64,
 ) -> Result<(), EcsError> {
+    edit_at(cells, key, at, version, |_: &mut T| true).map(|_| ())
+}
+
+/// Hands the row at `at` of the type `key` (of `T`), which its archetype holds, to `edit`,
+/// which says whether it wrote it: then the row is marked at `version`, as a tracked write.
+/// Whether it wrote.
+fn edit_at<T: Component>(
+    cells: &WorldCells,
+    key: ComponentKey,
+    at: ChunkRow,
+    version: u64,
+    edit: impl FnOnce(&mut T) -> bool,
+) -> Result<bool, EcsError> {
     let store = cells.stores.borrow_store(key)?;
     let mut chunk = store.chunk_mut::<T>(at.archetype, at.block)?;
     let (rows, meta) = chunk.parts_mut();
-    let marks = meta.marks_mut();
-    if at.offset >= rows.len() {
-        return Err(EcsError::NoSuchRow);
+    let slot = rows.get_mut(at.offset).ok_or(EcsError::NoSuchRow)?;
+    if !edit(slot) {
+        return Ok(false);
     }
-    marks.mark(at.offset, version);
+    meta.marks_mut().mark(at.offset, version);
     chunk.raise_column_version(version);
     cells.stores.raise_type_version(key, version);
-    Ok(())
+    Ok(true)
 }
 
 /// The value of the type `key` (of `T`) of `entity`; `None` when it has none. `Stale` for an

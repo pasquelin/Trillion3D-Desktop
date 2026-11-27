@@ -94,7 +94,7 @@ pub(crate) fn calibrate_on_machine(
 /// What the timed runs of a calibration counted, both forms together.
 #[derive(Default)]
 struct Tally {
-    /// The moves of the root, one before each run.
+    /// The moves of the root: one before the plan of each round, and one before each run.
     moves: u32,
     /// The timed runs, their repetitions all counted.
     repetitions: u32,
@@ -173,19 +173,22 @@ fn changed_from(clock: &dyn Fn() -> u64, before: u64) -> u64 {
 /// thread is not the one kept.
 fn tick_of(clock: &dyn Fn() -> u64, gaps: u32) -> u64 {
     let mut last = changed_from(clock, clock());
-    let mut tick = u64::MAX;
-    for _ in 0..gaps.max(1) {
+    let mut gap = || {
         let next = changed_from(clock, last);
-        tick = tick.min(next.saturating_sub(last));
+        let width = next.saturating_sub(last);
         last = next;
+        width
+    };
+    let mut tick = gap();
+    for _ in 1..gaps {
+        tick = tick.min(gap());
     }
     tick
 }
 
 /// The tree of trial: `nodes` nodes, each parent with `children` children, in one creation
 /// batch of one group, applied whole; its nodes below the root recorded from the root down, or
-/// from the last up when `upwards` (the tests alone, for which the lists of that order are
-/// built).
+/// from the last up when `upwards` (the tests alone).
 pub(crate) fn make_tree(
     world: &mut World,
     types: &FrozenTypes,
@@ -200,9 +203,12 @@ pub(crate) fn make_tree(
     let root = batch.section(&[keys.placement, keys.global])?;
     let below = batch.section(&[keys.placement, keys.global, keys.parent])?;
     let global = GlobalPlacement::default();
-    let below_root = |rank: u32| if upwards { nodes - rank } else { rank };
     for rank in 0..nodes {
-        let node = if rank == 0 { 0 } else { below_root(rank) };
+        let node = if upwards && rank > 0 {
+            nodes - rank
+        } else {
+            rank
+        };
         let placement = Placement {
             position: WorldPosition::from_array([f64::from(node); AXES]),
             rotation: Quat::IDENTITY,
