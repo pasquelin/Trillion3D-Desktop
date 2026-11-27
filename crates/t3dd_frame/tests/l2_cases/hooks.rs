@@ -181,6 +181,9 @@ fn failing(rig: &Rig) -> t3dd_tasks::BoundGraph {
     })
 }
 
+/// Set when the failing lot of steps of the test opened its step.
+static STEP_OPENED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 #[test]
 fn run_end_hook_called_on_worker_before_deposit() {
     within(|| {
@@ -250,6 +253,7 @@ fn run_end_hook_called_on_worker_before_deposit() {
             if world.open_step(step).is_err() {
                 return Ok(ExclusiveOutcome::Finish);
             }
+            STEP_OPENED.store(true, Ordering::Release);
             Err(TaskFault {
                 code: codes::UNKNOWN_TRACK,
             })
@@ -266,6 +270,10 @@ fn run_end_hook_called_on_worker_before_deposit() {
         let Some(lot) = rig.conductor.track_lot(track) else {
             panic!("the track came back");
         };
+        assert!(
+            STEP_OPENED.load(Ordering::Acquire),
+            "the failing lot opened its step"
+        );
         assert!(lot.world.step().is_none(), "the step left on the worker");
         assert!(lot.world.storage_binding().is_ok());
         // The track that failed pauses: frame.stage_failed.
@@ -283,7 +291,7 @@ fn run_end_hook_called_on_worker_before_deposit() {
 }
 
 #[test]
-fn run_end_hook_empty_costs_nothing() {
+fn conductor_end_hook_costs_nothing() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let probe = Arc::new(Probe::default());

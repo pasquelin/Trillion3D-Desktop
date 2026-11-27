@@ -327,6 +327,17 @@ your module (`predicted` when the family is, so that a rewind puts it back). The
 walk depends neither on the size of the chunks nor on the machine, so the same rows are served
 everywhere.
 
+A node of a family runs as one task: its share is served once, in the order of the rows of its
+first query, the same on every machine whatever the cores and the size of the blocks; the other
+nodes of the step stay parallel. A family of several passes per step holds in one phase: its
+systems declaring two phases is refused when the step is assembled
+(`frame.family_across_phases`), since its passes follow each other with no point where changes
+are applied between them. In the order of its phase it is one block, placed pass by pass at the
+place of its first member: « after S » follows the last pass of S, « before S » precedes its
+first, and a system that should sit between two members of the block is refused
+(`frame.order_cycle`). Two systems without a constraint between them keep the order of their
+declaration.
+
 A family of several passes per step has one node per pass, each built for its pass
 (`SystemSetup::pass`, which a parameter reads with `NeedBuild::pass`), the passes one after the
 other. A pass sees what the one before wrote. The entities created and destroyed in the passes
