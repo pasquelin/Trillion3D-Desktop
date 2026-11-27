@@ -18,8 +18,7 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{FieldIndex, SettingValue, SettingsEntry};
 
 use super::trial::{
-    SECOND, add_served_track, core, install_copies, service_graph, session_write,
-    settings_registry,
+    SECOND, add_served_track, core, install_copies, service_graph, session_write, settings_registry,
 };
 use crate::l2_common::settings::{TRIAL_OUTPUT_SET, TRIAL_TRACK_SET, key};
 use crate::l2_common::{Rig, STEP_120, wait_for, within};

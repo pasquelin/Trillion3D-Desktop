@@ -212,14 +212,12 @@ impl FamilySteps {
         drop(seen);
         let version = copy_version(world, FrameFamilySettings::DECL);
         if version.is_some() && version != weight_seen {
-            let weight = read_copy(
-                world,
-                FrameFamilySettings::DECL,
-                |copy| match copy.read(FrameFamilySettings::QUOTA_WEIGHT.field) {
+            let weight = read_copy(world, FrameFamilySettings::DECL, |copy| {
+                match copy.read(FrameFamilySettings::QUOTA_WEIGHT.field) {
                     SettingValue::Float(weight) => Some(weight),
                     _ => None,
-                },
-            );
+                }
+            });
             if let Ok(mut steps) = world.resource_mut::<FamilySteps>() {
                 steps.weight_seen = version;
                 if let Some(weight) = weight {

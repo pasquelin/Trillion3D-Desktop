@@ -6,7 +6,9 @@
 //! (`StepTarget`): the identity of a world (reserved for a track being born), its frozen types
 //! and its mode of authority.
 
-use t3dd_base::{EngineError, ErrorCode, HasErrorCode, ModuleName, MonotonicClock, TrackId, message};
+use t3dd_base::{
+    EngineError, ErrorCode, HasErrorCode, ModuleName, MonotonicClock, TrackId, message,
+};
 use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::{
     ApplyPoint, AuthorityCheck, FrozenTypes, GraphSystems, SystemDecl, SystemOrder, SystemSetup,
@@ -157,7 +159,10 @@ impl StepTemplate {
             check_across_phases(system, systems)?;
         }
         // Every phase but the boundary, which holds the template's node 1 alone.
-        for phase in PhaseName::ALL.into_iter().filter(|phase| *phase != PhaseName::Boundary) {
+        for phase in PhaseName::ALL
+            .into_iter()
+            .filter(|phase| *phase != PhaseName::Boundary)
+        {
             let ordered = order_of(phase, systems)?;
             let mut placing = Placing {
                 spec: &mut spec,
