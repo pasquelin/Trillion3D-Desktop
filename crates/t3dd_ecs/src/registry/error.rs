@@ -101,6 +101,11 @@ pub mod codes {
         pub NO_SUCH_ROW = "ecs.no_such_row"
     );
     t3dd_base::error_code!(
+        /// A parent refused to an entity: not live, the entity itself, one of its descendants,
+        /// or a tree too deep (`ParentRefusal`); nothing changed.
+        pub PARENT_REFUSED = "ecs.parent_refused"
+    );
+    t3dd_base::error_code!(
         /// The same type of component given twice for one entity.
         pub DUPLICATE_COMPONENT = "ecs.duplicate_component"
     );
@@ -157,6 +162,7 @@ pub mod codes {
         &NOT_TOGGLE,
         &NOT_RELATION,
         &NO_SUCH_ROW,
+        &PARENT_REFUSED,
         &DUPLICATE_COMPONENT,
         &UNKNOWN_ARCHETYPE,
         &NO_MEMORY_ACCOUNT,
@@ -299,6 +305,31 @@ impl CellKeyPart {
     }
 }
 
+/// Why a parent is refused to an entity (`World::set_parent_now`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ParentRefusal {
+    /// The parent is not a live entity.
+    NotLive,
+    /// The parent is the entity itself.
+    Itself,
+    /// The parent is one of the descendants of the entity: a cycle.
+    Descendant,
+    /// The tree would be deeper than a depth can say.
+    TooDeep,
+}
+
+impl ParentRefusal {
+    /// The reason, in messages.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotLive => "the parent is not live",
+            Self::Itself => "the parent is the entity itself",
+            Self::Descendant => "the parent is one of the descendants of the entity",
+            Self::TooDeep => "the tree would be deeper than a depth can say",
+        }
+    }
+}
+
 /// A value in a refusal of a range: the value received or a bound of the range. A real compared
 /// by its bits, so that a refusal stays comparable whole (`Eq`), a value received that is not a
 /// number included.
@@ -404,6 +435,8 @@ pub enum EcsError {
     NotRelation,
     /// `ecs.no_such_row`.
     NoSuchRow,
+    /// `ecs.parent_refused`: the parent refused, and why.
+    ParentRefused(ParentRefusal),
     /// `ecs.duplicate_component`.
     DuplicateComponent,
     /// `ecs.unknown_archetype`.
@@ -613,6 +646,7 @@ impl HasErrorCode for EcsError {
             Self::NotToggle => codes::NOT_TOGGLE,
             Self::NotRelation => codes::NOT_RELATION,
             Self::NoSuchRow => codes::NO_SUCH_ROW,
+            Self::ParentRefused(_) => codes::PARENT_REFUSED,
             Self::DuplicateComponent => codes::DUPLICATE_COMPONENT,
             Self::UnknownArchetype => codes::UNKNOWN_ARCHETYPE,
             Self::NoMemoryAccount => codes::NO_MEMORY_ACCOUNT,
@@ -717,6 +751,9 @@ impl fmt::Display for EcsError {
             Self::NotToggle => f.write_str("the type is not declared `toggle`"),
             Self::NotRelation => f.write_str("the type is not a link between entities"),
             Self::NoSuchRow => f.write_str("the column or the archetype has no such row"),
+            Self::ParentRefused(refusal) => {
+                write!(f, "the parent is refused, nothing changed: {}", refusal.as_str())
+            }
             Self::DuplicateComponent => {
                 f.write_str("the same type of component is given twice for one entity")
             }
@@ -893,6 +930,7 @@ mod tests {
             EcsError::NotToggle,
             EcsError::NotRelation,
             EcsError::NoSuchRow,
+            EcsError::ParentRefused(ParentRefusal::Descendant),
             EcsError::DuplicateComponent,
             EcsError::UnknownArchetype,
             EcsError::NoMemoryAccount,
