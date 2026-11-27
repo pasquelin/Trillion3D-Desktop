@@ -211,7 +211,7 @@ impl ValueVisitor for PlainVisitor {
         self.put(Plain::Text(value.to_string()));
     }
 
-    fn world_position(&mut self, value: [f64; 3]) {
+    fn world_position(&mut self, value: [f64; t3dd_math::AXES]) {
         self.put(Plain::List(
             value
                 .iter()
@@ -248,11 +248,24 @@ impl ValueVisitor for PlainVisitor {
     }
 }
 
-/// The width of a float of 64 bits: a world position, a number of a file of the author.
-pub(crate) const FLOAT_64_BITS: u8 = 64;
+/// The width of a float of 64 bits, IEEE 754 binary64, read from its type: a world position, a
+/// number of a file of the author.
+pub(crate) const FLOAT_64_BITS: u8 = bits_of(core::mem::size_of::<f64>());
 
-/// The width of a float field of 32 bits: its shortest text is that of a 32-bit float.
-const FLOAT_32_BITS: u8 = 32;
+/// The width of a float field of 32 bits, IEEE 754 binary32, read from its type: its shortest
+/// text is that of a 32-bit float.
+const FLOAT_32_BITS: u8 = bits_of(core::mem::size_of::<f32>());
+
+/// The bits of a type of `bytes` bytes, each of the bits of a `u8`: checked at compile time to
+/// hold in a `u8`, each constant above being evaluated there.
+const fn bits_of(bytes: usize) -> u8 {
+    let bits = bytes * u8::BITS as usize;
+    assert!(
+        bits <= u8::MAX as usize,
+        "the bits of a float hold in a byte"
+    );
+    bits as u8
+}
 
 /// The shortest text of a finite float that reads back to the same value of its width, always
 /// with a point or an exponent, so that it reads back as a float.

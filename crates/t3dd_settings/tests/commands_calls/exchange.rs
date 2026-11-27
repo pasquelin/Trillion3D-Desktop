@@ -4,10 +4,14 @@
 use serde_json::json;
 use t3dd_command::{Status, StoragePath, StorageRoot};
 use t3dd_settings::commands::forms::{
-    CheckResult, DiffResult, ExportResult, GetResult, ImportResult, MachineCheck, SettingState,
+    CheckResult, DiffResult, ExportResult, GetResult, ImportResult,
 };
 use t3dd_settings::commands::forms::{FactList, FactsResult, FileList, FileWritten};
-use t3dd_settings::{FactSet, FactValue, SettingsEntry, synthetic_machines};
+#[cfg(feature = "author-files")]
+use t3dd_settings::commands::forms::{MachineCheck, SettingState};
+#[cfg(feature = "author-files")]
+use t3dd_settings::synthetic_machines;
+use t3dd_settings::{FactSet, FactValue, SettingsEntry};
 
 use crate::host::{Host, NS_PER_MS, Outcome, Start, queued, value};
 
@@ -78,6 +82,7 @@ fn export_import_and_diff_go_round() -> Outcome {
     Ok(())
 }
 
+#[cfg(feature = "author-files")]
 #[test]
 fn machine_check_freezes_each_machine() -> Outcome {
     let mut host = Host::new(Start::default());
@@ -102,13 +107,29 @@ fn machine_check_freezes_each_machine() -> Outcome {
     Ok(())
 }
 
+#[cfg(not(feature = "author-files"))]
+#[test]
+fn machine_check_needs_the_files_of_the_author() {
+    // Without the option of the checks of the author, a shipped game has no table of the
+    // synthetic machines: the command, declared in every build, says so.
+    let mut host = Host::new(Start::default());
+    let check = host.run("setting.machine.check", "{}");
+    assert_eq!(
+        check.error_code(),
+        Some(t3dd_settings::codes::AUTHOR_FILES_ABSENT),
+        "{check:?}"
+    );
+}
+
 /// The common state of `name` among `states`.
+#[cfg(feature = "author-files")]
 fn common<'s>(states: &'s [SettingState], name: &str) -> Option<&'s SettingState> {
     states
         .iter()
         .find(|state| state.name == name && state.target.is_empty())
 }
 
+#[cfg(feature = "author-files")]
 #[test]
 fn get_with_facts_previews_what_machine_check_gives() -> Outcome {
     let mut host = Host::new(Start::default());
@@ -117,7 +138,8 @@ fn get_with_facts_previews_what_machine_check_gives() -> Outcome {
     let before = get.result_as::<GetResult>().ok_or("a state")?.clone();
     assert_eq!(host.spawned("setting.get"), 0);
     // The facts of the largest synthetic machine, given as on the command line; its levels of
-    // cores are not a fact the command line writes, and no setting here reads them.
+    // cores are left out: the text a fact shows is not the form `--fact` reads for them (an
+    // array of objects), and no setting here reads them.
     let machine = synthetic_machines()
         .into_iter()
         .max_by_key(|machine| match machine.facts.get("cpu.allowed_units") {
@@ -198,9 +220,71 @@ fn profile_check_compiles_in_a_job() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn coverage_answers_for_the_facts_of_the_moment() -> Outcome {
+    // Computed at each call, at node S2 (`docs/design/reglages.md`, amendment 19, point 48
+    // (a)): a machine simulated whose units make the rule of `calls.workers` pass its bounds,
+    // and the coverage says it at once.
+    let mut host = Host::new(Start::default());
+    let lacks = |host: &mut Host| -> Result<Vec<String>, String> {
+        let check = host.run("setting.coverage.check", "{}");
+        let result = check
+            .result_as::<t3dd_settings::commands::forms::CoverageResult>()
+            .ok_or_else(|| format!("{check:?}"))?;
+        Ok(result
+            .incomplete
+            .iter()
+            .filter(|row| row.name == "calls.workers")
+            .flat_map(|row| row.lacks.iter().cloned())
+            .collect())
+    };
+    assert_eq!(lacks(&mut host)?, Vec::<String>::new());
+    assert_eq!(host.spawned("setting.coverage.check"), 0, "answered at S2");
+    let simulate = host.run(
+        "setting.fact.simulate",
+        r#"{"facts":[{"name":"cpu.allowed_units","value":"4000"}]}"#,
+    );
+    assert_eq!(simulate.status, Status::Done, "{simulate:?}");
+    assert_eq!(
+        lacks(&mut host)?,
+        ["a derived default within its bounds on this machine"]
+    );
+    Ok(())
+}
+
 /// The value of the fact `name` the registry runs.
 fn fact(host: &mut Host, name: &str) -> FactValue {
     host.lent.service().registry().facts().get(name).clone()
+}
+
+#[test]
+fn a_simulated_topology_gives_its_levels() -> Outcome {
+    // `cpu.levels`, an array of levels, simulates the cores of another machine.
+    let mut host = Host::new(Start::default());
+    let simulate = host.run(
+        "setting.fact.simulate",
+        r#"{"facts":[{"name":"cpu.levels","value":"[{\"name\": \"big\", \"available\": 3, \"max\": 4, \"l1d_bytes\": 65536, \"l2_bytes\": 4194304, \"cores_per_l2\": 2}]"}]}"#,
+    );
+    assert_eq!(simulate.status, Status::Done, "{simulate:?}");
+    let FactValue::Levels(levels) = fact(&mut host, "cpu.levels") else {
+        return Err("the levels are simulated".into());
+    };
+    // Every field read, each of its own value: two fields taken one for the other show.
+    let simulated: Vec<(&str, u32, u32, u64, u64, u32)> = levels
+        .iter()
+        .map(|level| {
+            (
+                level.name.as_str(),
+                level.available,
+                level.max,
+                level.l1d_bytes,
+                level.l2_bytes,
+                level.cores_per_l2,
+            )
+        })
+        .collect();
+    assert_eq!(simulated, [("big", 3, 4, 65_536, 4_194_304, 2)]);
+    Ok(())
 }
 
 #[test]

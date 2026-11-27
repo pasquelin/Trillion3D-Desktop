@@ -18,7 +18,7 @@ use t3dd_command::{
 };
 
 use crate::address::{Address, UserProfileId, split_address};
-use crate::commands::declared::{FILE_SET, FileSettings};
+use crate::commands::declared::FileSettings;
 use crate::commands::topics::{
     CONTENT_HEAD_BYTES, EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingState,
     SETTING_CHANGED, Words, fact_words, file_words, pending_words, setting_changed_words,
@@ -106,6 +106,8 @@ pub struct SettingsService {
     listened: Listened,
     now: Nanos,
     open: bool,
+    /// Whether the journal said that the settings of the player are not written: once.
+    unkept_said: bool,
     /// The defaults of the settings of the files, read when their set is not declared.
     defaults: FileSettings,
     /// The facts a call simulates (`setting.fact.simulate`), each with the value of the
@@ -133,6 +135,7 @@ impl SettingsService {
             listened: Listened::default(),
             now: Nanos(0),
             open: false,
+            unkept_said: false,
             defaults: FileSettings::default(),
             simulated: Vec::new(),
         }
@@ -243,6 +246,18 @@ impl SettingsService {
     /// of it: a replay writes no file (`docs/design/frame.md`, amendment 7, point 7).
     pub fn apply_call(&mut self, call: InvocationId, entry: SettingsEntry) -> ReplyOutcome {
         self.apply_entry(invocation_word(call), entry, !replayed(call))
+    }
+
+    /// The refusals of the judgment of a change whose command keeps no place for them (the
+    /// session given up after a write to a file, a profile created without its starting
+    /// values): notes of the lot, never dropped (`docs/design/reglages.md`, amendment 19,
+    /// point 51 (c)).
+    pub(crate) fn note_refused(&mut self, refused: &[(Box<str>, crate::source::FileError)]) {
+        for (path, error) in refused {
+            self.out
+                .notes
+                .push(crate::registry::types::line_refusal_note(path, error));
+        }
     }
 
     /// Applies `entry`, marking the files of the player it changes when `marks_files`.
@@ -573,13 +588,40 @@ impl SettingsService {
 
     /// Node S2, the service's own write of `profile` cannot start for a cause that does not
     /// change by itself (no place of the files published): its retries stop until the next
-    /// change of the profile; the failed answer of that call, in the record of the calls, says
-    /// why.
+    /// change of the profile; the journal says it, and the failed answer of that call, in the
+    /// record of the calls, says why (`docs/design/reglages.md`, amendment 18, point 4;
+    /// amendment 19, point 21).
+    ///
+    /// Said once in the life of the service, with its true cause, and only when a write did
+    /// stop (`docs/design/reglages.md`, amendment 19, point 41 (d)): a shipped game on a system
+    /// without a folder of configuration keeps no setting of the player, whatever changes.
     pub fn stall_user_save(&mut self, profile: Option<UserProfileId>) {
-        if let Some(save) = self.users.iter_mut().find(|save| save.profile == profile) {
-            save.writing = false;
-            save.due = Nanos(u64::MAX);
+        let Some(save) = self.users.iter_mut().find(|save| save.profile == profile) else {
+            return;
+        };
+        save.writing = false;
+        save.due = Nanos(u64::MAX);
+        if self.unkept_said {
+            return;
         }
+        self.unkept_said = true;
+        if crate::commands::answer::shipped(&self.registry)
+            && self.file_settings().user_file.is_empty()
+        {
+            t3dd_journal::journal!(
+                warn,
+                "setting",
+                "the settings of the player are not kept: this system gives no folder of \
+                 configuration"
+            );
+            return;
+        }
+        t3dd_journal::journal!(
+            warn,
+            "setting",
+            "the files of the player are not written, and not tried again until they change: \
+             the place of the files of the player is not published"
+        );
     }
 
     /// The source by which the service calls `setting.user.save`: its own calls are those
@@ -758,7 +800,7 @@ impl SettingsService {
     /// did not declare their set.
     pub(crate) fn file_settings(&self) -> &FileSettings {
         self.registry
-            .current(&FILE_SET, None)
+            .current(FileSettings::DECL, None)
             .and_then(|set| value_as::<FileSettings>(set))
             .unwrap_or(&self.defaults)
     }
@@ -780,9 +822,10 @@ fn place_word(last: &mut Option<(PublishTarget, u64)>, place: Option<PublishTarg
     word
 }
 
-/// Where, in the number an entry of the settings carries (`invocation`), the source of its
-/// call lies: above its rank. A layout of the word, not a choice.
-const CALL_SOURCE_SHIFT: u32 = 32;
+/// Fixed (format): where, in the number an entry of the settings carries (`invocation`), the
+/// source of its call lies: above its rank, a word of 32 bits. A layout of the word, not a
+/// choice.
+const CALL_SOURCE_SHIFT: u32 = u32::BITS;
 
 /// Whether `call` is replayed (its source derived for a replay): a replay writes no file of
 /// the player (`docs/design/frame.md`, amendment 7, point 7).

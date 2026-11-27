@@ -4,6 +4,7 @@
 //! steady state: the work list, the buffers and the outputs keep their capacity.
 
 use core::cmp::Reverse;
+use core::fmt::Write as _;
 
 use t3dd_base::{NameKey, Nanos, TickIndex, TrackId};
 use t3dd_reflect::{Admitted, Reflect, ReflectError, check_bounds, resolve};
@@ -11,7 +12,8 @@ use t3dd_reflect::{Admitted, Reflect, ReflectError, check_bounds, resolve};
 use crate::address::{Address, UserProfileId, split_address};
 use crate::codes;
 use crate::decl::{
-    DefaultRule, FieldIndex, ReloadTarget, Scope, Selects, SettingRef, Source, TakesEffect, Writer,
+    CombinationError, DefaultRule, FieldIndex, ReloadTarget, Scope, Selects, Source, TakesEffect,
+    Writer,
 };
 use crate::fact::{FactSet, FactValue, known_fact, name_matches};
 use crate::index::{Lookup, SettingKey};
@@ -185,6 +187,8 @@ impl SettingsRegistry {
         self.pass.users_posed.clear();
         self.mature_facts(now, subscribed, out);
         self.drain(Cause::Imposed, 0, subscribed, out);
+        // What the judgment refused for the facts that matured: notes of the batch.
+        self.note_judged_refusals(out);
         self.dirty = false;
     }
 
@@ -236,6 +240,8 @@ impl SettingsRegistry {
                 ReplyOutcome::Read(read)
             }
         };
+        // What the judgment refused for a change no answer carries: notes of the batch.
+        self.note_judged_refusals(out);
         if let ReplyOutcome::Written(Ok(written)) = &mut outcome
             && written.status == WriteStatus::Done
             && !written.dry_run
@@ -317,6 +323,9 @@ impl SettingsRegistry {
             let subscribed = self.pass.subscribed;
             self.drain(Cause::Imposed, 0, subscribed, out);
             self.dirty = false;
+            // What the judgment refused for them: notes of this series, never the answer of
+            // the entry that follows (`docs/design/reglages.md`, amendment 19, point 47 (c)).
+            self.note_judged_refusals(out);
         }
     }
 
@@ -489,6 +498,1028 @@ impl SettingsRegistry {
             copy = caught;
         }
         check_on_reference(&mut *copy, &plan, value, (true, check)).0
+    }
+
+    // ----- the judgment of the sets with a check -----------------------------------------
+
+    /// Notes that `key` took another value or position in `ctx`: its set, when it has a
+    /// check, is judged before the pass ends (`docs/design/reglages.md`, amendment 19, point
+    /// 40 (b)). A common value reaches the copies the contexts hold of the set: they are
+    /// judged too. Nothing when no set has a check.
+    fn note_judged(&mut self, key: SettingKey, ctx: Ctx) {
+        if !self.judging.on {
+            return;
+        }
+        let Some(set) = self.info(key).map(|info| info.set) else {
+            return;
+        };
+        let Some(scoped) = self
+            .sets
+            .get(set)
+            .filter(|state| state.decl.check.is_some())
+            .map(|state| state.scoped)
+        else {
+            return;
+        };
+        self.judging.note(set, ctx);
+        if ctx != Ctx::Common {
+            return;
+        }
+        for scope in [Scope::Track, Scope::Output, Scope::User] {
+            let copied = crate::registry::scope_rank(scope)
+                .and_then(|rank| scoped.get(rank).copied())
+                .unwrap_or(false);
+            if copied {
+                for context in self.contexts_of_scope(scope) {
+                    self.judging.note(set, context);
+                }
+            }
+        }
+    }
+
+    /// Notes every set with a check for a judgment in `ctx`: at the freeze, in the common
+    /// context; at the birth of a context, those with fields of its scope.
+    pub(crate) fn note_all_judged(&mut self, ctx: Ctx, scope: Option<Scope>) {
+        if !self.judging.on {
+            return;
+        }
+        for set in 0..self.sets.len() {
+            let Some(state) = self
+                .sets
+                .get(set)
+                .filter(|state| state.decl.check.is_some())
+            else {
+                continue;
+            };
+            let concerned = match scope {
+                None => true,
+                Some(scope) => crate::registry::scope_rank(scope)
+                    .and_then(|rank| state.scoped.get(rank).copied())
+                    .unwrap_or(false),
+            };
+            if concerned {
+                self.judging.note(set, ctx);
+            }
+        }
+    }
+
+    /// One step of the judgment of the sets the pass touched (`docs/design/reglages.md`,
+    /// amendment 19, point 40): each is judged on its resolved structure, in the context where
+    /// it holds; while its check refuses, one line leaves, and this step gives it, to be
+    /// resolved again before the set is judged once more. `None` once every set touched
+    /// passes, or is refused only for what no line mends (its defaults).
+    pub(crate) fn judge_step(&mut self) -> Option<Removed> {
+        while let Some(&(set, ctx)) = self.judging.pending.last() {
+            if let Some(removed) = self.judge_set(set, ctx) {
+                return Some(removed);
+            }
+            self.judging.pending.pop();
+            self.judging.noted.remove(&(set, ctx));
+        }
+        None
+    }
+
+    /// Resolves again, out of a pass (the freeze, a birth), what the work list holds, in the
+    /// order of the dependencies, the way `drain_work` does in a pass: each value that changes
+    /// goes into its reference, notes its set for the judgment, and marks what it reaches.
+    /// Nothing is published or waits: no context runs these values yet
+    /// (`docs/design/reglages.md`, amendment 19, point 47 (d), (e)).
+    pub(crate) fn resettle(&mut self) {
+        while let Some(Reverse((_, number, ctx))) = self.work.pop() {
+            let key = SettingKey(number);
+            let mut leaving = core::mem::take(&mut self.leaving);
+            let fresh = self.resolve(key, ctx, &mut leaving);
+            self.leaving = leaving;
+            let Some(held) = self.resolved_at_mut(key, ctx) else {
+                continue;
+            };
+            held.queued = false;
+            let value_changed = held.value != fresh.value;
+            let moved = held.position != fresh.position;
+            let source_changed = held.position.source() != fresh.position.source();
+            if !value_changed && !moved && held.clamped == fresh.clamped {
+                self.release_value(fresh.value);
+                continue;
+            }
+            let previous = core::mem::replace(&mut held.value, fresh.value);
+            if value_changed {
+                held.changes = held.changes.wrapping_add(1);
+            }
+            held.position = fresh.position;
+            held.clamped = fresh.clamped;
+            held.derived_clamped = fresh.derived_clamped;
+            if value_changed || moved {
+                self.note_judged(key, ctx);
+            }
+            if value_changed {
+                self.settle_reference(key, ctx);
+                self.mark_dependents(key, ctx);
+            }
+            if value_changed || source_changed {
+                self.mark_profile_change(key, ctx, &previous);
+            }
+            self.release_value(previous);
+        }
+    }
+
+    /// The judgment of `set` in `ctx`: the line that leaves, when its check refuses and a
+    /// line can leave.
+    fn judge_set(&mut self, set: usize, ctx: Ctx) -> Option<Removed> {
+        let check = self.sets.get(set)?.decl.check?;
+        if ctx != Ctx::Common {
+            self.context(ctx)?;
+            self.catch_up_copy(ctx);
+        }
+        let Some(error) = self.check_resolved(set, ctx, check) else {
+            self.judging.mended(set, ctx);
+            return None;
+        };
+        self.remove_one_line(set, ctx, error)
+    }
+
+    /// The sets no line mends at the end of a series, still refused and not said since they
+    /// were last found right, each once (`docs/design/reglages.md`, amendment 19, point 53
+    /// (d)); the list empties.
+    pub(crate) fn next_unmended(&mut self) -> Option<(Ctx, &'static str)> {
+        while let Some((set, ctx)) = self.judging.declared.pop() {
+            if self.judging.said.contains(&(set, ctx)) {
+                continue;
+            }
+            self.judging.said.push((set, ctx));
+            if let Some(state) = self.sets.get(set) {
+                return Some((ctx, state.decl.type_name));
+            }
+        }
+        None
+    }
+
+    /// What is said of a set no line mends, in `ctx`, while the registry runs.
+    fn unmended_message(&self, type_name: &str, ctx: Ctx) -> Box<str> {
+        let mut message = format!(
+            "{type_name}: its check refuses, and no line can leave: its defaults, or a fact its \
+             rules read, are in cause"
+        );
+        if ctx != Ctx::Common {
+            message.push_str("; refused in ");
+            message.push_str(&self.context_text(ctx));
+        }
+        message.into_boxed_str()
+    }
+
+    /// The check of `set` on its resolved structure in `ctx`, all sources in place: the
+    /// reference holds the running values; a value that waits for a reload takes its place
+    /// for the check, then goes back. The refusal, if any.
+    fn check_resolved(
+        &mut self,
+        set: usize,
+        ctx: Ctx,
+        check: crate::decl::SetCheck,
+    ) -> Option<CombinationError> {
+        let mut held = core::mem::take(&mut self.judging.held);
+        held.clear();
+        let members = self.sets.get(set).map_or(0, |state| state.members.len());
+        for at in 0..members {
+            let Some(key) = self
+                .sets
+                .get(set)
+                .and_then(|state| state.members.get(at))
+                .copied()
+            else {
+                continue;
+            };
+            let at_ctx = self.ctx_for(key, ctx);
+            let Some(resolved) = self.resolved_at(key, at_ctx) else {
+                continue;
+            };
+            if self.running_at(key, at_ctx) == Some(&resolved.value) {
+                continue;
+            }
+            let mut value = resolved.value.clone();
+            if self.put_in_reference(set, ctx, key, &mut value) {
+                held.push((key, value));
+            } else {
+                self.release_value(value);
+            }
+        }
+        let refused = self
+            .reference(set, ctx)
+            .and_then(|reference| check(reference).err());
+        // The reference takes its running values back, in the reverse order.
+        while let Some((key, mut value)) = held.pop() {
+            let back = self.put_in_reference(set, ctx, key, &mut value);
+            debug_assert!(back, "a field held takes a value of its kind back");
+            self.release_value(value);
+        }
+        self.judging.held = held;
+        refused
+    }
+
+    /// Takes one line of `set` out, by the rule of point 40 (c): among the settings `error`
+    /// names (all those of the set when it names none of them), those whose value comes from
+    /// a line; first a line of the source that arrives, the last written; otherwise a line of
+    /// the strongest source, the last written in it. A selector the change that arrives posed,
+    /// whose profile gives one of them, is the cause: its line leaves before any other (point
+    /// 47 (a)). None when no such line exists: the defaults alone are in cause, which the
+    /// freeze says as a fault of the declaration.
+    fn remove_one_line(
+        &mut self,
+        set: usize,
+        ctx: Ctx,
+        error: CombinationError,
+    ) -> Option<Removed> {
+        let members = self
+            .sets
+            .get(set)
+            .map_or(&[][..], |state| &state.members[..]);
+        let any_named = members.iter().any(|&key| self.named_by(key, &error));
+        // A name that is none of the settings of the set is a fault of its declaration, which
+        // the coverage says (`docs/design/reglages.md`, amendment 19, point 43 (b)).
+        let misnamed = error
+            .settings
+            .iter()
+            .any(|named| !members.iter().any(|&key| self.names_setting(key, named)));
+        if misnamed && !self.judging.misnamed.contains(&set) {
+            self.judging.misnamed.push(set);
+        }
+        // The settings in cause: those named (all, when none is), and, from one to the next,
+        // those the rule of a derived default in cause reads (point 51 (a)). Made on a refusal
+        // alone.
+        let mut cause_keys: Vec<SettingKey> = members
+            .iter()
+            .copied()
+            .filter(|&key| !any_named || self.named_by(key, &error))
+            .collect();
+        let mut at = 0;
+        while let Some(&key) = cause_keys.get(at) {
+            at += 1;
+            let derived = self
+                .resolved_at(key, self.ctx_for(key, ctx))
+                .is_some_and(|held| follows_rule(held.position));
+            let reads = match self.info(key).map(|info| &info.decl.default) {
+                Some(DefaultRule::Derived { reads, .. }) if derived => *reads,
+                _ => &[],
+            };
+            for name in reads {
+                if let Lookup::Found { key: read, .. } = self.decl_index().lookup(name)
+                    && !cause_keys.contains(&read)
+                {
+                    cause_keys.push(read);
+                }
+            }
+        }
+        // The selector that arrives, first; then the best line so far: its key, its context,
+        // where it stands, and its rank.
+        let mut cause: Option<(SettingKey, Ctx, Line)> = None;
+        let mut best: Option<(SettingKey, Ctx, Line, LineRank)> = None;
+        for &key in &cause_keys {
+            let at_ctx = self.ctx_for(key, ctx);
+            let Some(position) = self.resolved_at(key, at_ctx).map(|held| held.position) else {
+                continue;
+            };
+            if cause.is_none()
+                && let Position::Profile { selector, .. } = position
+            {
+                cause = self.arriving_selector(selector, at_ctx);
+            }
+            let Some((line, origin)) = self.line_of(key, at_ctx, position) else {
+                continue;
+            };
+            let arriving = self.arrives(key, at_ctx, position);
+            if self.judging.own_only && !arriving && !line.is_own() {
+                continue;
+            }
+            let rank = LineRank {
+                foreign: !arriving,
+                strength: if arriving {
+                    (0, 0)
+                } else {
+                    self.strength(position)
+                },
+                written: Reverse(written_at(origin)),
+            };
+            if best.as_ref().is_none_or(|(_, _, _, held)| rank < *held) {
+                best = Some((key, at_ctx, line, rank));
+            }
+        }
+        let (key, at_ctx, line, restore) = match (cause, best) {
+            (Some((selector, at_ctx, line)), _) => (selector, at_ctx, line, true),
+            (None, Some((key, at_ctx, line, rank))) => (key, at_ctx, line, !rank.foreign),
+            // No line can leave: the values imposed on the settings in cause or on the members
+            // of the set leave (points 50, 53 (a)); with none, no line mends the set (51 (a)).
+            (None, None) => {
+                for &member in self
+                    .sets
+                    .get(set)
+                    .map_or(&[][..], |state| &state.members[..])
+                {
+                    if !cause_keys.contains(&member) {
+                        cause_keys.push(member);
+                    }
+                }
+                if let Some(removed) = self.withdraw_imposition(set, ctx, &cause_keys, &error) {
+                    return Some(removed);
+                }
+                if !self.judging.declared.contains(&(set, ctx)) {
+                    self.judging.declared.push((set, ctx));
+                }
+                return None;
+            }
+        };
+        let mut message = self.refusal_message(set, ctx, key, &error);
+        // A common line refused in one context alone leaves everywhere: the refusal says
+        // where (point 47 (f)).
+        if ctx != Ctx::Common && !line.is_own() {
+            message.push_str("; refused in ");
+            message.push_str(&self.context_text(ctx));
+        }
+        let (entry, path, file) = self.take_line(key, at_ctx, line, restore)?;
+        // A place only for a line of a file, the file it names (point 51 (d)).
+        let at = match entry.origin {
+            ValueOrigin::File(at) if !path.is_empty() => at,
+            _ => Default::default(),
+        };
+        self.judging.errors.push((
+            path,
+            FileError {
+                code: codes::INVALID_COMBINATION,
+                at,
+                message: message.into_boxed_str(),
+                key: Some(key),
+            },
+        ));
+        // In a series of values imposed, the line is kept: it comes back if the imposition
+        // itself leaves (point 50).
+        if self.judging.imposing {
+            self.judging.withdrawn.push(Withdrawn {
+                key,
+                ctx: at_ctx,
+                line,
+                entry,
+                file,
+                said: self.judging.errors.len() - 1,
+            });
+        } else if let EntryValue::Value(value) = entry.value {
+            self.release_value(value);
+        }
+        Some(Removed {
+            key,
+            ctx: at_ctx,
+            everywhere: !line.is_own(),
+        })
+    }
+
+    /// The values imposed on `keys` (the settings in cause and the members of `set`, judged in
+    /// `judged`) leave, refused by the check of `set` when no line can leave
+    /// (`docs/design/reglages.md`, amendment 19, points 50, 53 (a), 54): as if they had not been
+    /// posed in this series, the values imposed before come back for those keys, or none, and
+    /// every line kept since the series began comes back, whatever set it left for; the sets
+    /// they touch are judged again with the impositions that stay. The refusal is a note of the
+    /// series, each key with its value and what comes back. Runs on such a refusal alone.
+    fn withdraw_imposition(
+        &mut self,
+        set: usize,
+        judged: Ctx,
+        keys: &[SettingKey],
+        error: &CombinationError,
+    ) -> Option<Removed> {
+        let type_name = self.sets.get(set).map(|state| state.decl.type_name)?;
+        // The setting the refusal is said of: the first whose value imposed leaves, else the
+        // first that comes back; and what is said of each key.
+        let mut withdrawn: Option<(SettingKey, Ctx)> = None;
+        let mut came_back: Option<(SettingKey, Ctx)> = None;
+        let mut released = Vec::new();
+        let mut said = String::new();
+        for &key in keys {
+            let ctx = self.ctx_for(key, judged);
+            // The key is sought first, without a mutable borrow: one imposed neither now nor
+            // before says nothing and costs nothing.
+            let held = self.context(ctx).is_some_and(|context| {
+                context
+                    .imposed
+                    .binary_search_by_key(&key, |(held, _)| *held)
+                    .is_ok()
+                    || (context.before_kept
+                        && context
+                            .imposed_before
+                            .binary_search_by_key(&key, |(held, _)| *held)
+                            .is_ok())
+            });
+            if !held {
+                continue;
+            }
+            if !said.is_empty() {
+                said.push_str("; ");
+            }
+            said.push_str(self.name(key));
+            let Some(context) = self.context_mut(ctx) else {
+                continue;
+            };
+            // The former value of this imposition, taken: the next refusal takes none.
+            let former = if context.before_kept {
+                let before = &mut context.imposed_before;
+                before
+                    .binary_search_by_key(&key, |(held, _)| *held)
+                    .ok()
+                    .map(|at| before.remove(at).1)
+            } else {
+                None
+            };
+            // Writing in a string does not fail.
+            let refused = match (
+                context
+                    .imposed
+                    .binary_search_by_key(&key, |(held, _)| *held),
+                former,
+            ) {
+                (Ok(at), Some(value)) => {
+                    let _ = write!(
+                        said,
+                        " = {}, back to {value} imposed before",
+                        context.imposed[at].1
+                    );
+                    Some(core::mem::replace(&mut context.imposed[at].1, value))
+                }
+                (Ok(at), None) => {
+                    let refused = context.imposed.remove(at).1;
+                    let _ = write!(said, " = {refused}, none imposed before");
+                    Some(refused)
+                }
+                // A key the former imposition held and the new one no longer does comes back
+                // too (point 53 (b)).
+                (Err(at), Some(value)) => {
+                    let _ = write!(said, " released, back to {value} imposed before");
+                    context.imposed.insert(at, (key, value));
+                    None
+                }
+                // Sought above: it holds one, now or before.
+                (Err(_), None) => continue,
+            };
+            match refused {
+                Some(refused) => {
+                    released.push(refused);
+                    withdrawn.get_or_insert((key, ctx));
+                }
+                None => {
+                    came_back.get_or_insert((key, ctx));
+                }
+            }
+            self.mark(key, ctx);
+        }
+        let (key, ctx) = withdrawn.or(came_back)?;
+        for value in released {
+            self.release_value(value);
+        }
+        let members = self.sets.get(set).map(|state| state.members.clone())?;
+        for &member in &members {
+            self.mark(member, judged);
+        }
+        // Every line kept since the series began comes back, the last first, and what was said
+        // of it goes: its refusal lies after those of the lines kept before it. The sets they
+        // reach are judged again with the impositions that stay, which may take lines out
+        // again. This ends: each withdrawal takes at least one value imposed out, or a value
+        // imposed before, of which there are a finite number.
+        while let Some(kept) = self.judging.withdrawn.pop() {
+            // Only two kinds of refusals come in during a series of values imposed, the lines
+            // that leave and the impositions that leave, and none is taken out but here: the
+            // place kept is still that of its refusal.
+            debug_assert!(
+                self.judging
+                    .errors
+                    .get(kept.said)
+                    .is_some_and(|(_, error)| error.key == Some(kept.key)),
+                "the refusal of a line kept lies at its place"
+            );
+            if kept.said < self.judging.errors.len() {
+                self.judging.errors.remove(kept.said);
+            }
+            let everywhere = !kept.line.is_own();
+            self.put_line(kept.key, kept.ctx, kept.line, kept.entry, kept.file);
+            if everywhere {
+                self.mark_everywhere(kept.key);
+            } else {
+                self.mark(kept.key, kept.ctx);
+            }
+        }
+        self.judging.errors.push((
+            Box::default(),
+            FileError {
+                code: codes::INVALID_COMBINATION,
+                at: Default::default(),
+                message: format!(
+                    "{type_name}: its check refuses the values imposed by its authority in {}: {}; \
+                     they leave: {}",
+                    self.context_text(ctx),
+                    error.reason,
+                    said
+                )
+                .into_boxed_str(),
+                key: Some(key),
+            },
+        ));
+        Some(Removed {
+            key,
+            ctx,
+            everywhere: false,
+        })
+    }
+
+    /// The line of `selector`, read in `ctx`, when the change that arrives posed it: the cause
+    /// of a refusal its profile brings (`docs/design/reglages.md`, amendment 19, point 47 (a)).
+    fn arriving_selector(&self, selector: SettingKey, ctx: Ctx) -> Option<(SettingKey, Ctx, Line)> {
+        if !self.judging.arriving_keys.contains(&selector) {
+            return None;
+        }
+        let at_ctx = self.ctx_for(selector, ctx);
+        let position = self.resolved_at(selector, at_ctx)?.position;
+        if !self.arrives(selector, at_ctx, position) {
+            return None;
+        }
+        let (line, _) = self.line_of(selector, at_ctx, position)?;
+        Some((selector, at_ctx, line))
+    }
+
+    /// How a context is named in a refusal.
+    fn context_text(&self, ctx: Ctx) -> String {
+        match self.context(ctx).map(|context| context.name) {
+            Some(ContextName::Track(_, Some(name))) => format!("the world {name}"),
+            Some(ContextName::Track(id, None)) => format!("the world {id}"),
+            Some(ContextName::Output(name)) => format!("the output {name}"),
+            Some(ContextName::User(id)) => format!("the user profile {id}"),
+            None => String::from("the common values"),
+        }
+    }
+
+    /// Whether `error` names `key`: by its name, or by the name of its declaration for a
+    /// setting per key (`name.*`).
+    fn named_by(&self, key: SettingKey, error: &CombinationError) -> bool {
+        error
+            .settings
+            .iter()
+            .any(|named| self.names_setting(key, named))
+    }
+
+    /// Whether `named` is the name of `key`, or that of its declaration for a setting per key.
+    fn names_setting(&self, key: SettingKey, named: &str) -> bool {
+        self.name(key) == named || self.info(key).is_some_and(|info| info.decl.name == named)
+    }
+
+    /// What a refusal says: the setting, the reason, and the others in cause with the source
+    /// of each (`docs/design/reglages.md`, amendment 19, point 40 (d)).
+    fn refusal_message(
+        &self,
+        set: usize,
+        ctx: Ctx,
+        key: SettingKey,
+        error: &CombinationError,
+    ) -> String {
+        let mut message = if self
+            .info(key)
+            .is_some_and(|info| info.decl.selects.is_some())
+        {
+            // A selector is no member of the set: the profile it chooses is the cause.
+            format!(
+                "{}: {} it chooses breaks the check of {}: {}",
+                self.name(key),
+                self.profile_text(key, ctx),
+                self.sets
+                    .get(set)
+                    .map_or("its set", |state| state.decl.type_name),
+                error.reason
+            )
+        } else {
+            format!("{}: {}", self.name(key), error.reason)
+        };
+        let members = self
+            .sets
+            .get(set)
+            .map_or(&[][..], |state| &state.members[..]);
+        let mut first = true;
+        for &other in members {
+            if other == key || !self.named_by(other, error) {
+                continue;
+            }
+            message.push_str(if first { "; in cause: " } else { ", " });
+            first = false;
+            message.push_str(self.name(other));
+            match self
+                .resolved_at(other, self.ctx_for(other, ctx))
+                .map(|held| held.position)
+            {
+                Some(Position::Profile { selector, .. }) => {
+                    message.push_str(" from ");
+                    message.push_str(&self.profile_text(selector, ctx));
+                }
+                // A value no source gives.
+                Some(Position::Imposed { .. }) => message.push_str(" imposed by its authority"),
+                position => {
+                    message.push_str(" from ");
+                    message.push_str(
+                        &position
+                            .map_or(Source::Declared, |position| position.source())
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        message
+    }
+
+    /// The profile the selector `selector` chooses in `ctx`, for a person.
+    fn profile_text(&self, selector: SettingKey, ctx: Ctx) -> String {
+        let at_ctx = self.ctx_for(selector, ctx);
+        match (
+            self.info(selector).and_then(|info| info.decl.selects),
+            self.resolved_at(selector, at_ctx).map(|held| &held.value),
+        ) {
+            (Some(Selects::Group(_)), Some(SettingValue::Name(name))) => {
+                format!("the profile {}", t3dd_collections::name_text(*name))
+            }
+            (Some(Selects::Free(name)), _) => format!("the free profile {name}"),
+            _ => String::from("its profile"),
+        }
+    }
+
+    /// The line that gives `key` its value at `position` in `ctx`, and where it was written;
+    /// none for a value imposed, a default, or a value no line holds.
+    fn line_of(
+        &self,
+        key: SettingKey,
+        ctx: Ctx,
+        position: Position,
+    ) -> Option<(Line, ValueOrigin)> {
+        let context = self.context(ctx);
+        let found = match position {
+            Position::Direct {
+                source: Source::Session,
+                addressed: true,
+                ..
+            } => (
+                Line::SessionAimed,
+                sorted_get(&context?.session, key)?.origin,
+            ),
+            Position::Direct {
+                source: Source::Session,
+                ..
+            } => (
+                Line::SessionCommon,
+                self.session.get(key.index())?.as_ref()?.origin,
+            ),
+            Position::Direct {
+                source: Source::User,
+                addressed: true,
+                ..
+            } => (Line::UserOwn, context?.own.get(key)?.origin),
+            Position::Direct {
+                source: Source::User,
+                ..
+            } => (
+                Line::UserCommon,
+                self.user.get(key.index())?.as_ref()?.origin,
+            ),
+            Position::Direct {
+                source: Source::Scene,
+                ..
+            } => (Line::Scene, context?.own.get(key)?.origin),
+            Position::Direct {
+                source: Source::Platform,
+                platform,
+                ..
+            } => {
+                let at = self.applying.iter().copied().find(|at| {
+                    self.platforms.get(*at).and_then(|held| held.rank) == Some(platform)
+                })?;
+                (
+                    Line::Platform(at),
+                    self.platforms.get(at)?.snapshot.get(key)?.origin,
+                )
+            }
+            Position::Direct {
+                source: Source::Project,
+                ..
+            } => (Line::Project, self.project.get(key)?.origin),
+            Position::Profile { selector, .. } => {
+                let name = match self.info(selector)?.decl.selects? {
+                    Selects::Group(_) => match self
+                        .resolved_at(selector, self.ctx_for(selector, ctx))?
+                        .value
+                    {
+                        SettingValue::Name(name) => Some(name),
+                        _ => return None,
+                    },
+                    Selects::Free(_) => None,
+                };
+                let profile = match name {
+                    Some(name) => self.book.find(selector, name),
+                    None => self.book.free(selector),
+                }?;
+                (Line::Profile(selector, name), profile.get(key)?.origin)
+            }
+            _ => return None,
+        };
+        Some(found)
+    }
+
+    /// Whether the line of `key` at `position` in `ctx` is one of the source that arrives.
+    fn arrives(&self, key: SettingKey, ctx: Ctx, position: Position) -> bool {
+        let Some(arriving) = self.judging.arriving else {
+            return false;
+        };
+        let place = |position: Position| match position {
+            Position::Direct {
+                source,
+                addressed,
+                platform,
+                ..
+            } => Some((source, addressed, platform)),
+            _ => None,
+        };
+        let same = place(position).is_some_and(|here| place(arriving.position) == Some(here));
+        let in_context = arriving.ctx == Ctx::Common || arriving.ctx == ctx;
+        let posed = !arriving.keys_only || self.judging.arriving_keys.contains(&key);
+        same && in_context && posed
+    }
+
+    /// The strength of `position`, the strongest first: its place in the walk of the
+    /// resolution (`Place`), then, in one place, the last platform of the order of the project
+    /// or the first free profile of the order of the book.
+    fn strength(&self, position: Position) -> (u8, u16) {
+        let profile_rank = |selector: SettingKey| {
+            let order = &self.book.free_order;
+            let at = order
+                .iter()
+                .position(|held| *held == selector)
+                .unwrap_or(order.len());
+            u16::try_from(at).unwrap_or(u16::MAX)
+        };
+        let rank = match position {
+            // The last platform of the order of the project is the strongest.
+            Position::Direct {
+                source: Source::Platform,
+                platform,
+                ..
+            } => u16::MAX - platform,
+            Position::Profile { selector, .. } => profile_rank(selector),
+            _ => 0,
+        };
+        (place_of(position) as u8, rank)
+    }
+
+    /// Takes out the line of `key` in `ctx` that `line` says, and the path of its file. With
+    /// `restore`, a line the change that arrives posed gives back the entry it replaced, when
+    /// it replaced one (`docs/design/reglages.md`, amendment 19, points 40 (e) and 47 (a)).
+    fn take_line(
+        &mut self,
+        key: SettingKey,
+        ctx: Ctx,
+        line: Line,
+        restore: bool,
+    ) -> Option<(SourceEntry, Box<str>, usize)> {
+        // The path of the file of a line, only when it comes from a file (point 51 (d)): a line
+        // a command posed has none.
+        let path_of =
+            |entry: &SourceEntry, origin: Option<&crate::source::FileOrigin>| -> Box<str> {
+                match (entry.origin, origin) {
+                    (ValueOrigin::File(_), Some(origin)) => origin.path.clone(),
+                    _ => Box::default(),
+                }
+            };
+        // A line of the session names the file of the import that posed it now, and no other.
+        let imported = matches!(line, Line::SessionCommon)
+            && self.judging.import_origin.is_some()
+            && self.judging.arriving_keys.contains(&key);
+        // The line is taken first, and only then its former entry, when it comes back (N4).
+        let taken = match line {
+            Line::SessionCommon => {
+                let taken = self.session.get_mut(key.index())?.take()?;
+                let path = if imported {
+                    path_of(&taken, self.judging.import_origin.as_ref())
+                } else {
+                    Box::default()
+                };
+                (taken, path, 0)
+            }
+            Line::SessionAimed => {
+                let taken = sorted_pose(&mut self.context_mut(ctx)?.session, key, None)?;
+                (taken, Box::default(), 0)
+            }
+            Line::UserCommon => {
+                let taken = self.user.get_mut(key.index())?.take()?;
+                let path = path_of(&taken, self.user_origin.as_ref());
+                (taken, path, 0)
+            }
+            Line::UserOwn | Line::Scene => {
+                let own = &mut self.context_mut(ctx)?.own;
+                let taken = sorted_pose(&mut own.values, key, None)?;
+                let path = path_of(&taken, own.origin.as_ref());
+                (taken, path, 0)
+            }
+            Line::Platform(at) => {
+                let snapshot = &mut self.platforms.get_mut(at)?.snapshot;
+                let taken = sorted_pose(&mut snapshot.values, key, None)?;
+                let path = path_of(&taken, snapshot.origin.as_ref());
+                (taken, path, 0)
+            }
+            Line::Project => {
+                let taken = sorted_pose(&mut self.project.values, key, None)?;
+                let path = path_of(&taken, self.project.origin.as_ref());
+                (taken, path, 0)
+            }
+            // A value of a profile names the file of its profile (point 47 (c)).
+            Line::Profile(selector, name) => {
+                let profile = self.book.profile_mut(selector, name)?;
+                let taken = profile.take(key)?;
+                let path = profile.file_of(&taken);
+                (
+                    SourceEntry {
+                        value: taken.value,
+                        origin: taken.origin,
+                    },
+                    path,
+                    taken.file,
+                )
+            }
+        };
+        // The entry the change replaced comes back in its place; a profile holds none.
+        if restore && let Some(former) = self.take_stashed(key) {
+            if matches!(line, Line::Profile(..)) {
+                if let EntryValue::Value(value) = former.value {
+                    self.release_value(value);
+                }
+            } else {
+                self.put_line(key, ctx, line, former, 0);
+            }
+        }
+        Some(taken)
+    }
+
+    /// Puts back the line `line` of `key` in `ctx`, taken out for an imposition that left
+    /// (`docs/design/reglages.md`, amendment 19, point 50); `file` is the file of a value of a
+    /// profile.
+    fn put_line(&mut self, key: SettingKey, ctx: Ctx, line: Line, entry: SourceEntry, file: usize) {
+        let former = match line {
+            Line::SessionCommon => self
+                .session
+                .get_mut(key.index())
+                .and_then(|slot| slot.replace(entry)),
+            Line::SessionAimed => self
+                .context_mut(ctx)
+                .and_then(|context| sorted_pose(&mut context.session, key, Some(entry))),
+            Line::UserCommon => self
+                .user
+                .get_mut(key.index())
+                .and_then(|slot| slot.replace(entry)),
+            Line::UserOwn | Line::Scene => self
+                .context_mut(ctx)
+                .and_then(|context| sorted_pose(&mut context.own.values, key, Some(entry))),
+            Line::Platform(at) => self
+                .platforms
+                .get_mut(at)
+                .and_then(|held| sorted_pose(&mut held.snapshot.values, key, Some(entry))),
+            Line::Project => sorted_pose(&mut self.project.values, key, Some(entry)),
+            Line::Profile(selector, name) => {
+                if let Some(profile) = self.book.profile_mut(selector, name) {
+                    profile.put(
+                        key,
+                        crate::registry::profiles::ProfileEntry {
+                            value: entry.value,
+                            origin: entry.origin,
+                            file,
+                        },
+                    );
+                }
+                None
+            }
+        };
+        if let Some(SourceEntry {
+            value: EntryValue::Value(value),
+            ..
+        }) = former
+        {
+            self.release_value(value);
+        }
+    }
+
+    /// The entry the change that arrives replaced for `key`, taken back; none when it posed a
+    /// new one. The key is no longer one the change posed.
+    fn take_stashed(&mut self, key: SettingKey) -> Option<SourceEntry> {
+        let posed = self
+            .judging
+            .arriving_keys
+            .iter()
+            .position(|held| *held == key)?;
+        self.judging.arriving_keys.swap_remove(posed);
+        let at = self
+            .judging
+            .stash
+            .iter()
+            .position(|(held, _)| *held == key)?;
+        Some(self.judging.stash.swap_remove(at).1)
+    }
+
+    /// A copy of the running values of the set of rank `set`, for a check that writes in it
+    /// (the coverage of the declarations).
+    pub(crate) fn set_copy(&self, set: usize) -> Option<Box<dyn crate::decl::SettingSetValue>> {
+        self.sets.get(set).map(|state| state.reference.clone_set())
+    }
+
+    /// The sets whose check, refusing, named a setting they do not hold: a fault of their
+    /// declaration (`docs/design/reglages.md`, amendment 19, point 43 (b)).
+    pub(crate) fn misnamed_checks(
+        &self,
+    ) -> impl Iterator<Item = &'static crate::decl::SettingSetDecl> + '_ {
+        self.judging
+            .misnamed
+            .iter()
+            .filter_map(|&set| self.sets.get(set).map(|state| state.decl))
+    }
+
+    /// Takes the refusals of the judgment that no answer took (a write, a clear, facts): each
+    /// a note of the batch, with its file and its place.
+    fn note_judged_refusals(&mut self, out: &mut VersionOut) {
+        for (path, error) in self.judging.errors.drain(..) {
+            out.notes
+                .push(crate::registry::types::line_refusal_note(&path, &error));
+        }
+    }
+
+    /// The source whose lines a swap of `layer` brings, in `ctx`: its own lines leave first.
+    /// None for a file of profiles (its values are lines of the profiles, judged when chosen)
+    /// and for a platform out of the order of the project (it gives nothing).
+    fn arriving_of(&self, layer: FileLayer, ctx: Ctx) -> Option<Arriving> {
+        let common = |source, keys_only| Arriving {
+            position: Position::direct(source, false),
+            ctx: Ctx::Common,
+            keys_only,
+        };
+        match layer {
+            FileLayer::Project => Some(common(Source::Project, false)),
+            FileLayer::User => Some(common(Source::User, false)),
+            FileLayer::Session => Some(common(Source::Session, true)),
+            FileLayer::Platform(name) => {
+                let rank = self
+                    .platforms
+                    .iter()
+                    .find(|held| held.name == name)
+                    .and_then(|held| held.rank)?;
+                Some(Arriving {
+                    position: Position::Direct {
+                        source: Source::Platform,
+                        addressed: false,
+                        platform: rank,
+                        auto: false,
+                    },
+                    ctx: Ctx::Common,
+                    keys_only: false,
+                })
+            }
+            FileLayer::Scene(_) => Some(Arriving {
+                position: Position::direct(Source::Scene, false),
+                ctx,
+                keys_only: false,
+            }),
+            FileLayer::UserProfile(_) => Some(Arriving {
+                position: Position::direct(Source::User, true),
+                ctx,
+                keys_only: false,
+            }),
+            FileLayer::EngineProfiles | FileLayer::ProjectProfiles => None,
+        }
+    }
+
+    /// A value done with: one that holds the heap leaves to be freed off the frame.
+    fn release_value(&mut self, value: SettingValue) {
+        if !value.is_scalar() {
+            self.leaving.push(value);
+        }
+    }
+
+    /// Puts `value` in the field of `key` in the reference of `set` for `ctx`, the former
+    /// value left in `value`: whether it went in.
+    fn put_in_reference(
+        &mut self,
+        set: usize,
+        ctx: Ctx,
+        key: SettingKey,
+        value: &mut SettingValue,
+    ) -> bool {
+        let Some((field, slot)) = self.info(key).map(|info| (info.field, info.key_slot)) else {
+            return false;
+        };
+        let Some(reference) = self.reference_mut(set, ctx) else {
+            return false;
+        };
+        match slot {
+            None => reference.swap(field, value).is_ok(),
+            // A setting per key holds a scalar: read and written, nothing is copied.
+            Some(_) => {
+                let former = read_at(reference, field, slot);
+                let written = write_at(reference, field, slot, value).is_ok();
+                if written {
+                    *value = former;
+                }
+                written
+            }
+        }
     }
 
     /// The checks of a value that need no reference: its kind and width, the caps of texts
@@ -669,7 +1700,10 @@ impl SettingsRegistry {
                 .map(|key| self.entries_everywhere(key, request.source))
                 .sum(),
         };
-        Ok(ClearOutcome { removed })
+        Ok(ClearOutcome {
+            removed,
+            refused: Vec::new(),
+        })
     }
 
     /// What a write of `value` to `target` in `source` may do, before its value is checked:
@@ -875,18 +1909,68 @@ impl SettingsRegistry {
         let former = self.pose(key, ctx, source, Some(entry));
         self.pass.entry_changed = former.as_ref().map(|former| &former.value)
             != self.entry_in(key, ctx, source).map(|posed| &posed.value);
-        release_entry(former, out);
+        // The line written is the one that arrives (`docs/design/reglages.md`, amendment 19,
+        // point 47 (a), (b)): judged first, and its former entry kept until the judgment ends,
+        // to come back when it leaves.
+        let judged = self.judging.on;
+        if judged {
+            self.judging.arriving = Some(Arriving {
+                position: written,
+                ctx,
+                keys_only: true,
+            });
+            self.judging.arriving_keys.push(key);
+            if let Some(former) = former {
+                self.judging.stash.push((key, former));
+            }
+        } else {
+            release_entry(former, out);
+        }
         self.mark_for(key, ctx);
         self.drain(Cause::Write, invocation, subscribed, out);
+        let mut refused = Vec::new();
+        if judged {
+            self.judging.arriving = None;
+            // The line written left when the judgment took it back: it is no longer a key the
+            // write posed (point 47 (b)).
+            let left = !self.judging.arriving_keys.contains(&key);
+            self.release_stash(out);
+            refused = self.take_judged_refusals();
+            if left && !refused.is_empty() {
+                return Err(Refusal::Judged { refused });
+            }
+        }
         let after = self.resolved_at(key, ctx).cloned().unwrap_or_else(|| {
             Resolved::new(SettingValue::Empty, Position::Default { derived: false })
         });
         debug_assert!(
-            before.is_none_or(|before| after.changes.wrapping_sub(before) <= 1),
+            !refused.is_empty()
+                || before.is_none_or(|before| after.changes.wrapping_sub(before) <= 1),
             "a key resolved more than once by one drain"
         );
         let changed = before != Some(after.changes);
-        Ok(self.outcome((key, ctx, set), written, changed, after, source))
+        let mut outcome = self.outcome((key, ctx, set), written, changed, after, source);
+        outcome.refused = refused;
+        Ok(outcome)
+    }
+
+    /// The refusals of the judgment of a change, for its answer: none taken, nothing allocated,
+    /// the list kept with its capacity.
+    fn take_judged_refusals(&mut self) -> Vec<(Box<str>, FileError)> {
+        if self.judging.errors.is_empty() {
+            Vec::new()
+        } else {
+            core::mem::take(&mut self.judging.errors)
+        }
+    }
+
+    /// The entries the change kept until its judgment ended: those no refusal gave back leave
+    /// to be freed off the frame.
+    fn release_stash(&mut self, out: &mut VersionOut) {
+        for (_, entry) in self.judging.stash.drain(..) {
+            release_entry(Some(entry), out);
+        }
+        self.judging.arriving_keys.clear();
     }
 
     /// The state read back after a write: the value read back moves into the answer, which
@@ -944,6 +2028,7 @@ impl SettingsRegistry {
             value: after.value,
             version: None,
             dry_run: false,
+            refused: Vec::new(),
         }
     }
 
@@ -1021,7 +2106,9 @@ impl SettingsRegistry {
             }
         }
         self.drain(Cause::Clear, invocation, subscribed, out);
-        Ok(ClearOutcome { removed })
+        // What the judgment refused: the answer of this clear (point 47 (c)).
+        let refused = self.take_judged_refusals();
+        Ok(ClearOutcome { removed, refused })
     }
 
     /// Removes every entry of `key` in `source`, common and aimed at a context; the entries
@@ -1100,6 +2187,23 @@ impl SettingsRegistry {
         let shape = prepared.shape.take();
         let read_errors = errors.len();
         self.validate_snapshot(layer, &mut snapshot, &mut errors);
+        // A selector it poses or changes arrives: refused, its line leaves first and its former
+        // entry comes back (`docs/design/reglages.md`, amendment 19, point 47 (a)). An entry of a
+        // selector holds a scalar: kept without a heap.
+        if self.judging.on && layer_arrives_by_its_changes(layer) {
+            for &key in &prepared.changed {
+                if self
+                    .info(key)
+                    .is_none_or(|info| info.decl.selects.is_none())
+                {
+                    continue;
+                }
+                self.judging.arriving_keys.push(key);
+                if let Some(former) = self.layer_entry(layer, key).cloned() {
+                    self.judging.stash.push((key, former));
+                }
+            }
+        }
         let mut posed = 0_u32;
         let count = u32::try_from(prepared.changed.len()).unwrap_or(u32::MAX);
         // What depends on the shape of the files is rebuilt only when that shape changed, or
@@ -1158,14 +2262,31 @@ impl SettingsRegistry {
                 Ctx::Common
             }
             FileLayer::Session => {
+                // Its lines that leave name its file (point 47 (c)): its origin moved out while it
+                // is judged, given back to it after, never copied.
+                if self.judging.on {
+                    self.judging.import_origin = snapshot.origin.take();
+                    self.judging.import_returned_to = out.released_sources.len();
+                }
                 // Posed, what an import says: each entry whose value changes the session (one
                 // it did not hold, or held with another value), counted in the same pass.
+                // Each entry it replaces is kept until the judgment ends: a line it refuses gives
+                // the value of the session back (`docs/design/reglages.md`, amendment 19, point
+                // 40 (e)).
                 for (key, entry) in snapshot.values.drain(..) {
                     if let Some(slot) = self.session.get_mut(key.index()) {
                         if slot.as_ref().is_none_or(|held| held.value != entry.value) {
                             posed = posed.saturating_add(1);
                         }
-                        release_entry(slot.replace(entry), out);
+                        let replaced = slot.replace(entry);
+                        if self.judging.on {
+                            self.judging.arriving_keys.push(key);
+                            if let Some(replaced) = replaced {
+                                self.judging.stash.push((key, replaced));
+                            }
+                        } else {
+                            release_entry(replaced, out);
+                        }
                     }
                 }
                 out.released_sources.push(snapshot);
@@ -1181,11 +2302,13 @@ impl SettingsRegistry {
                 let Some(ctx) = live else {
                     out.released_sources.push(snapshot);
                     out.released_prepared.push(prepared);
+                    self.release_stash(out);
                     return SwapOutcome {
                         changed: 0,
                         posed,
                         errors,
                         read_errors,
+                        refused: Vec::new(),
                     };
                 };
                 if let Some(context) = self.context_mut(ctx) {
@@ -1230,12 +2353,52 @@ impl SettingsRegistry {
             self.mark_for(key, ctx);
         }
         out.released_prepared.push(prepared);
+        // The sets its lines touch are judged once resolved, its own lines leaving first; the
+        // refusals are its answer's, at their place, after those of the reading.
+        self.judging.arriving = self.arriving_of(layer, ctx);
         self.drain(Cause::File, invocation, subscribed, out);
+        self.judging.arriving = None;
+        self.release_stash(out);
+        // The origin of an import goes back to its file, which leaves to be freed off the frame.
+        if let Some(origin) = self.judging.import_origin.take()
+            && let Some(snapshot) = out
+                .released_sources
+                .get_mut(self.judging.import_returned_to)
+        {
+            snapshot.origin = Some(origin);
+        }
+        // What the judgment refused: the answer of this swap, each line with its own file,
+        // which may be another one (point 47 (c)), in the order of the files.
+        let mut refused = self.take_judged_refusals();
+        refused.sort_by(|(a, first), (b, second)| {
+            (a, first.at.line, first.at.column).cmp(&(b, second.at.line, second.at.column))
+        });
         SwapOutcome {
             changed: count,
             posed,
             errors,
             read_errors,
+            refused,
+        }
+    }
+
+    /// The entry `layer` holds for `key` now, before a swap replaces it.
+    fn layer_entry(&self, layer: FileLayer, key: SettingKey) -> Option<&SourceEntry> {
+        match layer {
+            FileLayer::Project => self.project.get(key),
+            FileLayer::Platform(name) => self
+                .platforms
+                .iter()
+                .find(|held| held.name == name)?
+                .snapshot
+                .get(key),
+            FileLayer::User => self.user.get(key.index())?.as_ref(),
+            FileLayer::Scene(track) => self.context(self.track_ctx(track)?)?.own.get(key),
+            FileLayer::UserProfile(id) => self
+                .context(self.context_of(Address::User(id))?)?
+                .own
+                .get(key),
+            FileLayer::Session | FileLayer::EngineProfiles | FileLayer::ProjectProfiles => None,
         }
     }
 
@@ -1727,9 +2890,92 @@ impl SettingsRegistry {
         }
     }
 
+    /// Marks each setting whose rule reads `key`, where `key` reads as it does in `ctx`: the
+    /// value of `key` changed there.
+    fn mark_dependents(&mut self, key: SettingKey, ctx: Ctx) {
+        let count = self.info(key).map_or(0, |info| info.dependents.len());
+        for at in 0..count {
+            let Some(dependent) = self
+                .info(key)
+                .and_then(|info| info.dependents.get(at))
+                .copied()
+            else {
+                continue;
+            };
+            self.mark_reached(dependent, key, ctx);
+        }
+    }
+
     /// Resolves again every setting on the work list, in the order of the dependencies, and
     /// marks what each change reaches.
     pub(crate) fn drain(
+        &mut self,
+        cause: Cause,
+        invocation: u64,
+        subscribed: bool,
+        out: &mut VersionOut,
+    ) {
+        // Resolved, then judged: a line a check refuses leaves, and what it reached is
+        // resolved again, until every set touched passes (`docs/design/reglages.md`,
+        // amendment 19, point 40). In the series of values imposed, the lines that leave are
+        // kept, to come back if the imposition itself leaves (point 50).
+        // A series that resolves values imposed since the last one (a fact that matured before
+        // them) keeps its lines too: the work is one list.
+        self.judging.imposing = cause == Cause::Imposed || self.judging.imposed_kept;
+        loop {
+            self.drain_work(cause, invocation, subscribed, out);
+            match self.judge_step() {
+                Some(removed) if removed.everywhere => self.mark_everywhere(removed.key),
+                Some(removed) => self.mark(removed.key, removed.ctx),
+                None => break,
+            }
+        }
+        if self.judging.imposing {
+            self.end_impositions();
+        }
+        // A set still refused at the end of the series that no line mends (its defaults, a
+        // fact its rules read): a note of the series, never silence, once while it lasts
+        // (points 51 (a), 53 (d)).
+        while let Some((ctx, type_name)) = self.next_unmended() {
+            let message = self.unmended_message(type_name, ctx);
+            out.notes.push(Note {
+                code: codes::INVALID_COMBINATION,
+                key: None,
+                message,
+            });
+        }
+    }
+
+    /// The end of a series of values imposed: the lines kept for them and the former
+    /// impositions leave to be freed off the frame.
+    fn end_impositions(&mut self) {
+        self.judging.imposing = false;
+        while let Some(kept) = self.judging.withdrawn.pop() {
+            if let EntryValue::Value(value) = kept.entry.value {
+                self.release_value(value);
+            }
+        }
+        // Nothing kept since the last series: no world is read.
+        if !core::mem::take(&mut self.judging.imposed_kept) {
+            return;
+        }
+        let mut leaving = core::mem::take(&mut self.leaving);
+        // The values leave to be freed off the frame; the buffer stays with its world.
+        for context in &mut self.tracks {
+            context.before_kept = false;
+            for (_, value) in context.imposed_before.drain(..) {
+                if !value.is_scalar() {
+                    leaving.push(value);
+                }
+            }
+        }
+        self.leaving = leaving;
+    }
+
+    /// Resolves again every setting on the work list, in the order of the dependencies, and
+    /// marks what each change reaches; a set with a check that a change touches is noted for
+    /// its judgment.
+    fn drain_work(
         &mut self,
         cause: Cause,
         invocation: u64,
@@ -1759,6 +3005,7 @@ impl SettingsRegistry {
             held.clamped = fresh.clamped;
             let newly_out_of_bounds = fresh.derived_clamped && !held.derived_clamped;
             held.derived_clamped = fresh.derived_clamped;
+            let moved = held.position != previous_position;
             if newly_out_of_bounds {
                 let name = self.name(key);
                 t3dd_journal::journal!(
@@ -1772,6 +3019,9 @@ impl SettingsRegistry {
                     key: Some(key),
                     message: Box::from(name),
                 });
+            }
+            if value_changed || moved {
+                self.note_judged(key, ctx);
             }
             if value_changed {
                 if subscribed {
@@ -1797,17 +3047,7 @@ impl SettingsRegistry {
                         new,
                     });
                 }
-                let count = self.info(key).map_or(0, |info| info.dependents.len());
-                for at in 0..count {
-                    let Some(dependent) = self
-                        .info(key)
-                        .and_then(|info| info.dependents.get(at))
-                        .copied()
-                    else {
-                        continue;
-                    };
-                    self.mark_reached(dependent, key, ctx);
-                }
+                self.mark_dependents(key, ctx);
             }
             if value_changed || source_changed {
                 self.mark_profile_change(key, ctx, &previous);
@@ -1850,7 +3090,7 @@ impl SettingsRegistry {
         };
         let free = matches!(selects, Selects::Free(_));
         // The free profile once, or the former and the new profile of the group.
-        let chosen: [Option<Option<t3dd_collections::NameId>>; 2] = if free {
+        let chosen: [Option<Option<t3dd_collections::NameId>>; CHOSEN_PROFILES] = if free {
             [Some(None), None]
         } else {
             let new = self.resolved_at(key, ctx).map(|held| &held.value);
@@ -2218,21 +3458,24 @@ impl SettingsRegistry {
                     state.changed.mark(field);
                 }
                 // Each target reached, and whether its contexts hold a copy of the set.
+                let holds = |scope: Scope| {
+                    crate::registry::scope_rank(scope).is_some_and(|slot| scoped[slot])
+                };
                 let reach = [
                     (
                         scope != Scope::Track,
-                        scoped[0],
+                        holds(Scope::Track),
                         self.tracks.len(),
                         Ctx::Track as fn(usize) -> Ctx,
                     ),
                     (
-                        scope != Scope::Output && scoped[1],
+                        scope != Scope::Output && holds(Scope::Output),
                         true,
                         self.outputs.len(),
                         Ctx::Output,
                     ),
                     (
-                        scope != Scope::User && scoped[2],
+                        scope != Scope::User && holds(Scope::User),
                         true,
                         self.users.len(),
                         Ctx::User,
@@ -2470,11 +3713,7 @@ impl SettingsRegistry {
     /// Whether the user profile `ctx` follows the facts of the platform
     /// (`setting.user.follow_platform`); not when the set of the setting is not declared.
     fn follows_platform(&self, ctx: Ctx) -> bool {
-        let reference = SettingRef {
-            set: &crate::commands::USER_SET,
-            field: FieldIndex(0),
-        };
-        self.key_of(reference)
+        self.key_of(crate::commands::UserSettings::FOLLOW_PLATFORM)
             .and_then(|key| self.resolved_at(key, ctx))
             .is_some_and(|held| held.value == SettingValue::Bool(true))
     }
@@ -2552,6 +3791,8 @@ impl SettingsRegistry {
             session: Vec::new(),
             own,
             imposed: Vec::new(),
+            imposed_before: Vec::new(),
+            before_kept: false,
             authority: None,
             apply_at: None,
             references,
@@ -2589,6 +3830,71 @@ impl SettingsRegistry {
                 sorted_pose(&mut context.session, key, Some(entry));
             }
         }
+        self.resolve_born(ctx, rank);
+        // Its own file judged in it, on the structure it gives (`docs/design/reglages.md`,
+        // amendment 19, points 40 (d) and 43 (a)): a line refused leaves, the context is
+        // resolved again without it, and the copies say the refusal. Only its own lines leave:
+        // the common structure was judged already, and the context differs from it by them.
+        let own = match scope {
+            Scope::Track => Some(Position::direct(Source::Scene, false)),
+            Scope::User => Some(Position::direct(Source::User, true)),
+            _ => None,
+        };
+        // Without a line of its own, its structure is the common one, judged already: nothing
+        // is judged (`docs/design/reglages.md`, amendment 19, point 47 (e)).
+        let own_lines = self
+            .context(ctx)
+            .is_some_and(|context| !context.own.values.is_empty() || !context.session.is_empty());
+        // Only the refusals of this birth go with its copies.
+        let before = self.judging.errors.len();
+        if let (Some(position), true, true) = (own, self.judging.on, own_lines) {
+            self.judging.arriving = Some(Arriving {
+                position,
+                ctx,
+                keys_only: false,
+            });
+            self.judging.own_only = true;
+            self.note_all_judged(ctx, Some(scope));
+            // The work waiting for the next pass (values imposed on another world) is set aside,
+            // its capacity kept, and given back after (point 51 (b)).
+            core::mem::swap(&mut self.work, &mut self.judging.waiting);
+            // The path of a pass (point 47 (d)): the line that leaves is marked in the context,
+            // what it reaches is resolved again, and each set a new value reaches is judged
+            // again.
+            while let Some(removed) = self.judge_step() {
+                self.mark(removed.key, removed.ctx);
+                self.resettle();
+            }
+            core::mem::swap(&mut self.work, &mut self.judging.waiting);
+            self.judging.arriving = None;
+            self.judging.own_only = false;
+            // A set no line of the world mends is said with the refusals of the birth (point 53
+            // (c)).
+            while let Some((at_ctx, type_name)) = self.next_unmended() {
+                let message = format!(
+                    "{type_name}: its check refuses in {}, and no line of its own can leave",
+                    self.context_text(at_ctx)
+                )
+                .into_boxed_str();
+                self.judging.errors.push((
+                    Box::default(),
+                    FileError {
+                        code: codes::INVALID_COMBINATION,
+                        at: Default::default(),
+                        message,
+                        key: None,
+                    },
+                ));
+            }
+        }
+        let mut copies = copies_for(self, ctx);
+        copies.take_refused(&mut self.judging.errors, before);
+        copies
+    }
+
+    /// Resolves every setting of the context `ctx`, of the scope of rank `rank`, in the order
+    /// of the dependencies, and writes each into the references of the context.
+    fn resolve_born(&mut self, ctx: Ctx, rank: usize) {
         let mut leaving = core::mem::take(&mut self.leaving);
         for at in 0..self.scoped_order[rank].len() {
             let key = self.scoped_order[rank][at];
@@ -2610,7 +3916,6 @@ impl SettingsRegistry {
             }
         }
         self.leaving = leaving;
-        copies_for(self, ctx)
     }
 
     /// Forgets a context removed, which was `place`: its waiting values go and their waits end
@@ -2639,6 +3944,11 @@ impl SettingsRegistry {
         });
         for pending in &mut self.pending {
             pending.ctx = shift(pending.ctx);
+        }
+        // The sets said refused in the context gone go with it; the others follow theirs.
+        self.judging.said.retain(|(_, ctx)| *ctx != gone);
+        for (_, ctx) in &mut self.judging.said {
+            *ctx = shift(*ctx);
         }
         // The work waiting for the next batch (values imposed, released) follows its
         // context, and that of the context gone goes with it.
@@ -2730,7 +4040,7 @@ impl SettingsRegistry {
         let Some(context) = self.context_mut(ctx) else {
             return Err(SettingsError::UnknownTrack(track));
         };
-        let former = core::mem::replace(&mut context.imposed, imposed);
+        let mut former = core::mem::replace(&mut context.imposed, imposed);
         context.authority = Some(values.authority);
         context.apply_at = Some(tick);
         let keys: Vec<SettingKey> = former
@@ -2738,6 +4048,21 @@ impl SettingsRegistry {
             .map(|(key, _)| *key)
             .chain(values.iter().map(|(key, _)| key))
             .collect();
+        // What was imposed before this series comes back when a check refuses the imposition
+        // (`docs/design/reglages.md`, amendment 19, point 50): kept, moved, never copied; a
+        // second imposition in the same series keeps the first former one.
+        // Moved into the buffer the world keeps: `former`, emptied, is freed here, off the
+        // task, as before the series kept it.
+        if !context.before_kept {
+            context.before_kept = true;
+            context.imposed_before.clear();
+            context.imposed_before.append(&mut former);
+            self.judging.imposed_kept = true;
+        } else {
+            for (_, value) in former {
+                self.release_value(value);
+            }
+        }
         for key in keys {
             self.mark(key, ctx);
         }
@@ -2871,41 +4196,64 @@ fn check_on_reference(
     (combined, Some(former))
 }
 
-/// The rank of a position in the order the resolution walks them, from the strongest: where
-/// a tried entry of the session or of the user takes its place.
-fn position_rank(position: Position) -> u8 {
+/// Fixed (structure): the profiles a change of a selector touches at most: the former and the
+/// new profile of a group (a free profile, once).
+const CHOSEN_PROFILES: usize = 2;
+
+/// The places of the resolution, from the strongest: the one table of their order, which
+/// `visit_candidates` walks, `strength` ranks the lines by and `position_rank` reads.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Place {
+    Imposed,
+    SessionAimed,
+    Session,
+    SessionProfile,
+    UserAimed,
+    User,
+    UserProfile,
+    Scene,
+    SceneProfile,
+    Platform,
+    PlatformProfile,
+    Project,
+    ProjectProfile,
+    DeclaredProfile,
+    Default,
+}
+
+/// The place of `position` in the walk of the resolution.
+fn place_of(position: Position) -> Place {
     match position {
-        Position::Imposed { .. } => 0,
+        Position::Imposed { .. } => Place::Imposed,
         Position::Direct {
-            source: Source::Session,
-            addressed: true,
-            ..
-        } => 1,
-        Position::Direct {
-            source: Source::Session,
-            addressed: false,
-            ..
-        } => 2,
-        Position::Profile {
-            source: Source::Session,
-            ..
-        } => 3,
-        Position::Direct {
-            source: Source::User,
-            addressed: true,
-            ..
-        } => 4,
-        Position::Direct {
-            source: Source::User,
-            addressed: false,
-            ..
-        } => 5,
-        Position::Profile {
-            source: Source::User,
-            ..
-        } => 6,
-        _ => 7,
+            source, addressed, ..
+        } => match (source, addressed) {
+            (Source::Session, true) => Place::SessionAimed,
+            (Source::Session, false) => Place::Session,
+            (Source::User, true) => Place::UserAimed,
+            (Source::User, false) => Place::User,
+            (Source::Scene, _) => Place::Scene,
+            (Source::Platform, _) => Place::Platform,
+            (Source::Project, _) => Place::Project,
+            (Source::Declared, _) => Place::Default,
+        },
+        Position::Profile { source, .. } => match source {
+            Source::Session => Place::SessionProfile,
+            Source::User => Place::UserProfile,
+            Source::Scene => Place::SceneProfile,
+            Source::Platform => Place::PlatformProfile,
+            Source::Project => Place::ProjectProfile,
+            Source::Declared => Place::DeclaredProfile,
+        },
+        Position::Default { .. } => Place::Default,
     }
+}
+
+/// The rank of a position in the order the resolution walks them, from the strongest: where
+/// a tried entry of the session or of the user takes its place. The places under the user's
+/// are one rank on purpose: such an entry is stronger than all of them alike.
+fn position_rank(position: Position) -> u8 {
+    place_of(position).min(Place::Scene) as u8
 }
 
 /// A clear removes entries of the session or of the user only.
@@ -3027,5 +4375,280 @@ fn bounds_refusal(
             admitted: leaf.pattern.map_or(Admitted::Nothing, Admitted::Pattern),
         },
         _ => Refusal::WrongType { expected: kind },
+    }
+}
+
+/// A line the judgment took out (`SettingsRegistry::judge_step`): its setting, the context of
+/// its value, and whether the line was common (resolved again everywhere) or of that context
+/// alone.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Removed {
+    /// The setting.
+    pub(crate) key: SettingKey,
+    /// The context of its value.
+    pub(crate) ctx: Ctx,
+    /// Whether every context resolves it again.
+    pub(crate) everywhere: bool,
+}
+
+/// Whether the lines a swap of `layer` posed are its changes alone: a file that replaces its
+/// whole source. An import adds to the session, and a file of profiles gives no line.
+fn layer_arrives_by_its_changes(layer: FileLayer) -> bool {
+    !matches!(
+        layer,
+        FileLayer::Session | FileLayer::EngineProfiles | FileLayer::ProjectProfiles
+    )
+}
+
+/// The source whose lines arrive, judged first (`docs/design/reglages.md`, amendment 19,
+/// point 40 (c)): the position of its entries and the context of its file.
+#[derive(Clone, Copy, Debug)]
+struct Arriving {
+    /// The position of its entries: a direct entry of a source.
+    position: Position,
+    /// The context of its file: the common one, a world, a user profile.
+    ctx: Ctx,
+    /// Whether only the entries it posed are its own: an import into the session, which
+    /// adds to it.
+    keys_only: bool,
+}
+
+/// Where a line that gives a value lies, to take it out.
+#[derive(Clone, Copy, Debug)]
+enum Line {
+    /// The common entry of the session.
+    SessionCommon,
+    /// The entry of the session aimed at a context.
+    SessionAimed,
+    /// The entry of the file of the player.
+    UserCommon,
+    /// The entry of the file of a user profile.
+    UserOwn,
+    /// The entry of the scene of a world.
+    Scene,
+    /// The entry of the platform at this index.
+    Platform(usize),
+    /// The entry of the file of the project.
+    Project,
+    /// The value of the profile of this selector, by its name (none for a free one).
+    Profile(SettingKey, Option<t3dd_collections::NameId>),
+}
+
+impl Line {
+    /// Whether the line belongs to a context alone: its own file, or the session aimed at it.
+    fn is_own(self) -> bool {
+        matches!(self, Self::SessionAimed | Self::UserOwn | Self::Scene)
+    }
+}
+
+/// The rank of a line that may leave, the first to leave the least: a line of the source that
+/// arrives first, then the strongest source, and in one source the last written.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct LineRank {
+    /// Not of the source that arrives.
+    foreign: bool,
+    /// The strength of its position, the strongest the least.
+    strength: (u8, u16),
+    /// Where it was written, the last the least.
+    written: Reverse<(u32, u32)>,
+}
+
+/// The judgment of the sets with a check and its lists, kept by the registry from one pass to
+/// the next: once grown, a judgment allocates nothing but a refusal.
+#[derive(Default)]
+pub(crate) struct JudgeScratch {
+    /// Whether a set has a check: fixed at the freeze, which opens the judgment.
+    pub(crate) on: bool,
+    /// The sets to judge, each in a context.
+    pending: Vec<(usize, Ctx)>,
+    /// The same, to note each once without a search (`docs/design/reglages.md`, amendment
+    /// 19, point 47 (e)).
+    noted: t3dd_collections::FastSet<(usize, Ctx)>,
+    /// The fields held in a reference for a check: the setting and the value it held.
+    held: Vec<(SettingKey, SettingValue)>,
+    /// The lines refused, each with the path of its file.
+    pub(crate) errors: Vec<(Box<str>, FileError)>,
+    /// The source whose lines arrive, if one does.
+    arriving: Option<Arriving>,
+    /// Whether only the lines of a context may leave: its birth.
+    own_only: bool,
+    /// The settings the change that arrives posed: the key of a write, the entries an import
+    /// into the session posed, and the selectors a file that replaces another one changes.
+    arriving_keys: Vec<SettingKey>,
+    /// The entries a change replaced, until the judgment ends.
+    stash: Vec<(SettingKey, SourceEntry)>,
+    /// The origin of the file an import into the session reads, moved out of it while it is
+    /// judged, and where it goes back.
+    import_origin: Option<crate::source::FileOrigin>,
+    import_returned_to: usize,
+    /// The work of a pass set aside while a context is born.
+    waiting: std::collections::BinaryHeap<crate::registry::Work>,
+    /// Whether the drain judges a series of values imposed: the lines that leave are kept.
+    imposing: bool,
+    /// Whether a world keeps its former imposition since the last series of values imposed.
+    imposed_kept: bool,
+    /// The lines that left in a series of values imposed, all kept to come back when a value
+    /// imposed leaves, whatever set they left for (point 54 (a)); freed at the end of the series.
+    withdrawn: Vec<Withdrawn>,
+    /// The sets refused in a context that no line mends, in the series.
+    declared: Vec<(usize, Ctx)>,
+    /// The same, said since they were last found right: said once while they last.
+    said: Vec<(usize, Ctx)>,
+    /// The sets whose check named a setting they do not hold.
+    misnamed: Vec<usize>,
+}
+
+/// A line that left in a series of values imposed, kept to come back (point 50).
+#[derive(Debug)]
+struct Withdrawn {
+    key: SettingKey,
+    ctx: Ctx,
+    line: Line,
+    entry: SourceEntry,
+    /// The file of a value of a profile.
+    file: usize,
+    /// Where its refusal lies in the refusals of the series.
+    said: usize,
+}
+
+impl JudgeScratch {
+    /// `set` passes its check in `ctx`: no longer a set no line mends, nor one said.
+    fn mended(&mut self, set: usize, ctx: Ctx) {
+        if let Some(at) = self.declared.iter().position(|held| *held == (set, ctx)) {
+            self.declared.swap_remove(at);
+        }
+        if let Some(at) = self.said.iter().position(|held| *held == (set, ctx)) {
+            self.said.swap_remove(at);
+        }
+    }
+
+    /// Notes `set` for a judgment in `ctx`, once until it is judged.
+    fn note(&mut self, set: usize, ctx: Ctx) {
+        if self.noted.insert((set, ctx)) {
+            self.pending.push((set, ctx));
+        }
+    }
+}
+
+/// Where a line was written, to order the lines of a source: a line of no file first.
+fn written_at(origin: ValueOrigin) -> (u32, u32) {
+    match origin {
+        ValueOrigin::File(at) => (at.line, at.column),
+        _ => (0, 0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
+    use t3dd_collections::ContentHash;
+    use t3dd_reflect::Reflect;
+
+    use super::*;
+    use crate::source::{FileOrigin, FilePosition, ParsedSettingsFile, prepare_source};
+    use crate::{Settings, SettingsBatch, SettingsBuilder, SettingsEntry, VersionOut};
+
+    /// A pace per world, imposed by an authority, that every source of a world may give.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "walk.settings", version = 1, default)]
+    #[settings(domain = "walk", group = none)]
+    struct WalkSettings {
+        /// The pace.
+        #[reflect(range(0..=64), unit = "none")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test", scope = track,
+                  sources = "project, user, scene, session", writer = player, simulation)]
+        rate: u32,
+    }
+
+    /// A file of `layer` that gives the pace `value`.
+    fn file(registry_index: &crate::DeclIndex, layer: FileLayer, value: u64) -> ParsedSettingsFile {
+        let path = "walk.toml";
+        let mut parsed = ParsedSettingsFile::new(FileOrigin {
+            layer,
+            path: Box::from(path),
+            content: ContentHash::of(path.as_bytes()),
+        });
+        parsed.push_value(
+            registry_index,
+            "walk.rate",
+            EntryValue::Value(SettingValue::Unsigned(value)),
+            FilePosition { line: 1, column: 1 },
+        );
+        parsed
+    }
+
+    /// A write of `source` of the pace, `name` naming where.
+    fn write(name: &str, source: Source, value: u64) -> SettingsEntry {
+        SettingsEntry::Write(crate::WriteRequest {
+            target: crate::SettingTarget::Name(Box::from(name)),
+            value: EntryValue::Value(SettingValue::Unsigned(value)),
+            source,
+            dry_run: false,
+        })
+    }
+
+    #[test]
+    fn the_walk_of_the_resolution_follows_the_table_of_places() {
+        // A pace in every place a world may hold one, a different value in each: the walk
+        // goes through them in the order of `Place`, strongest first. If the walk or the table
+        // changed alone, the places read would be out of order.
+        let mut start = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        if let Err(error) = start.add_set(ModuleName("walk"), WalkSettings::DECL) {
+            panic!("the set is declared: {error}");
+        }
+        let index = start.decl_index().clone();
+        start.add_source_file(file(&index, FileLayer::Project, 2));
+        let Ok((mut registry, _)) = start.freeze() else {
+            panic!("the registry freezes");
+        };
+        let track = TrackId::from_raw(0);
+        let Ok(main) = NameKey::new("main") else {
+            panic!("a name");
+        };
+        let scene = prepare_source(
+            &crate::SourceSnapshot::default(),
+            file(&index, FileLayer::Scene(track), 3),
+        );
+        registry.track_born(track, Some(main), Some(scene));
+        let mut batch = SettingsBatch::new();
+        let mut out = VersionOut::new();
+        for (at, entry) in (1..).zip([
+            write("walk.rate", Source::User, 4),
+            write("walk.rate", Source::Session, 5),
+            write("walk.rate@main", Source::Session, 6),
+        ]) {
+            batch.push(at, entry);
+        }
+        registry.apply_batch(&mut batch, &mut out);
+        let Lookup::Found { key, .. } = registry.decl_index().lookup("walk.rate") else {
+            panic!("the pace is declared");
+        };
+        let mut values = ImposedValues::new(TrackId::from_raw(1));
+        values.push(key, SettingValue::Unsigned(7));
+        if let Err(error) = registry.impose(track, &values, TickIndex(0)) {
+            panic!("imposed: {error}");
+        }
+        registry.apply_batch(&mut batch, &mut out);
+        let Some(ctx) = registry.track_ctx(track) else {
+            panic!("the world");
+        };
+        let mut places = Vec::new();
+        registry.visit_candidates(key, ctx, &mut |position, _| {
+            places.push(place_of(position));
+            false
+        });
+        assert_eq!(
+            places,
+            [
+                Place::Imposed,
+                Place::SessionAimed,
+                Place::Session,
+                Place::User,
+                Place::Scene,
+                Place::Project,
+                Place::Default
+            ]
+        );
+        assert!(places.is_sorted(), "{places:?}");
     }
 }

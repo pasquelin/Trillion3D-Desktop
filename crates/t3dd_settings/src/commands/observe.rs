@@ -30,7 +30,7 @@ use crate::registry::profiles::CompiledProfile;
 use crate::registry::types::{Candidate, Position, ProvenanceRow, Refusal};
 use crate::registry::{ContextName, Ctx, SettingsRegistry};
 use crate::source::{
-    ConditionTest, FileLayer, FilePosition, ProfileDef, SourceSnapshot, ValueOrigin,
+    ConditionTest, EntryValue, FileLayer, FilePosition, ProfileDef, SourceSnapshot, ValueOrigin,
 };
 use crate::value::SettingValue;
 
@@ -841,11 +841,14 @@ pub(crate) fn profile_check(work: &mut ProfileCheckWork) -> CheckResult {
 }
 
 /// `setting.selector.list`: the selectors, their profiles, the profile chosen and the source of
-/// the choice, and the worlds, outputs or profiles that choose another one.
+/// the choice, the worlds, outputs or profiles that choose another one, and the groups that
+/// depart from the profile their level chooses for them.
 pub(crate) fn selector_list(service: &SettingsService) -> SelectorList {
     let registry = service.registry();
     let defs = profile_defs(registry);
     let mut texts = ValueTexts::new(registry.decl_index());
+    let mut released = Vec::new();
+    let mut departing_groups = Vec::new();
     let mut selectors: Vec<SelectorRow> = (0..registry.len())
         .filter_map(crate::registry::key_at)
         .filter_map(|key| {
@@ -871,18 +874,37 @@ pub(crate) fn selector_list(service: &SettingsService) -> SelectorList {
                 })
                 .map(|ctx| target_text(registry.target_of(ctx)))
                 .collect();
+            // What the level of its group chooses for it: `auto`, its derived default. The
+            // values a rule leaves go between two selectors.
+            let level = match registry.level_choice(key) {
+                Some(EntryValue::Value(value)) => Some(value.clone()),
+                Some(EntryValue::Auto) => Some(registry.derive(key, Ctx::Common, &mut released).0),
+                None => None,
+            };
+            released.clear();
+            let name = String::from(registry.name(key));
+            if matches!(info.decl.selects, Some(Selects::Group(_)))
+                && level.as_ref().is_some_and(|level| *level != common.value)
+            {
+                departing_groups.push(name.clone());
+            }
             Some(SelectorRow {
-                name: String::from(registry.name(key)),
+                name,
                 chooses,
                 profiles,
                 chosen: texts.value(key, &common.value),
                 source: position_text(registry, common.position),
                 departing,
+                level_chooses: level.map_or_else(String::new, |level| texts.value(key, &level)),
             })
         })
         .collect();
     selectors.sort_by(|a, b| a.name.cmp(&b.name));
-    SelectorList { selectors }
+    departing_groups.sort();
+    SelectorList {
+        selectors,
+        departing_groups,
+    }
 }
 
 /// The text of a condition of a platform file.

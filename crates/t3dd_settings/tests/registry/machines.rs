@@ -2,158 +2,14 @@
 //! synthetic machine; a fact that changes resolves again what reads it, and only that; a
 //! cycle through a derived fact is refused.
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
-use t3dd_reflect::{Reflect, check_bounds, resolve};
+use t3dd_base::{HostKind, HostProfile, ModuleName};
 use t3dd_settings::{
-    Address, FactSet, FactValue, FactsOutcome, ReplyOutcome, SettingValue, SettingsBuilder,
-    SettingsEntry, SettingsError, SettingsRegistry, TrackName, UserProfileId, codes,
-    synthetic_machines,
+    FactSet, FactValue, FactsOutcome, ReplyOutcome, SettingValue, SettingsBuilder, SettingsEntry,
+    SettingsError, codes,
 };
 
-use crate::sets::{base, key as name_key};
-use crate::{all_values, builder, registry_with, run, value};
-
-/// Every field of every set of `registry` within its bounds.
-fn all_within_bounds(registry: &SettingsRegistry, machine: &str) {
-    for (_, set) in crate::sets::ALL_SETS
-        .iter()
-        .chain(&[("setting", &t3dd_settings::REGISTRY_SET)])
-    {
-        let Some(current) = registry.current(set, None) else {
-            panic!("{} is present", set.type_name);
-        };
-        let reflected: &dyn Reflect = current;
-        for (rank, field) in reflected.type_desc().fields.iter().enumerate() {
-            let mut path = t3dd_base::FieldPath::EMPTY;
-            assert!(path.push(u32::try_from(rank).unwrap_or(u32::MAX)).is_ok());
-            let Ok(leaf) = resolve(reflected, &path) else {
-                panic!("{} has its field {rank}", set.type_name);
-            };
-            assert_eq!(
-                check_bounds(field, leaf),
-                Ok(()),
-                "{machine}: {}.{}",
-                set.type_name,
-                field.name
-            );
-        }
-    }
-}
-
-#[test]
-fn resolves_on_synthetic_machines() {
-    for machine in synthetic_machines() {
-        for profile in [HostProfile::Development, HostProfile::ShippedGame] {
-            let mut second = builder(profile);
-            second.add_facts(machine.facts.clone());
-            let (registry, report) = match second.freeze() {
-                Ok(frozen) => frozen,
-                Err(error) => panic!("{}: {error}", machine.name),
-            };
-            assert!(
-                !report
-                    .notes
-                    .iter()
-                    .any(|note| note.code == codes::warnings::DERIVED_OUT_OF_BOUNDS),
-                "{}: {:?}",
-                machine.name,
-                report.notes
-            );
-            all_within_bounds(&registry, machine.name);
-        }
-    }
-}
-
-#[test]
-fn audio_block_follows_the_device() {
-    for (machine, expected) in [
-        ("one core", 32),
-        ("four cores, one level", 480),
-        ("two cores", 128),
-    ] {
-        let Some(found) = synthetic_machines()
-            .into_iter()
-            .find(|candidate| candidate.name == machine)
-        else {
-            panic!("the machine {machine}");
-        };
-        let registry = registry_with(found.facts);
-        assert_eq!(
-            value(&registry, "audio.block.start_frames"),
-            SettingValue::Unsigned(expected)
-        );
-    }
-}
-
-#[test]
-fn unknown_machine_gets_rules() {
-    let Some(unknown) = synthetic_machines()
-        .into_iter()
-        .find(|candidate| candidate.name == "unknown system")
-    else {
-        panic!("the unknown system");
-    };
-    let registry = registry_with(unknown.facts);
-    // Its rules take their named fallbacks, never an empty profile.
-    assert_eq!(
-        value(&registry, "shadow.atlas_size"),
-        SettingValue::Unsigned(2_048)
-    );
-    assert_eq!(
-        value(&registry, "audio.block.start_frames"),
-        SettingValue::Unsigned(512)
-    );
-}
-
-/// The facts of the machine named `name`.
-fn facts_of(name: &str) -> FactSet {
-    match synthetic_machines()
-        .into_iter()
-        .find(|candidate| candidate.name == name)
-    {
-        Some(machine) => machine.facts,
-        None => panic!("the machine {name}"),
-    }
-}
-
-#[test]
-fn fact_change_equals_direct_start() {
-    let pairs = [
-        ("two cores", "64 cores"),
-        ("64 cores", "little memory"),
-        ("the machine of measure", "narrow container"),
-    ];
-    // A world, an output and a user profile, born before the change in the one and after
-    // the start in the other: their values must match too.
-    let born = |registry: &mut SettingsRegistry| {
-        registry.track_born(TrackId::from_raw(0), None, None);
-        registry.output_born(name_key("main"));
-        registry.user_born(UserProfileId(name_key("player")), None);
-    };
-    let addresses = [
-        Address::Common,
-        Address::Track(TrackName::Id(TrackId::from_raw(0))),
-        Address::Output(name_key("main")),
-        Address::User(UserProfileId(name_key("player"))),
-    ];
-    for (from, to) in pairs {
-        let mut moved = registry_with(facts_of(from));
-        born(&mut moved);
-        // Far past the wait of the facts that give means back.
-        let (replies, _, _) = run(&mut moved, vec![SettingsEntry::Facts(facts_of(to))], 0);
-        assert!(matches!(&replies[..], [ReplyOutcome::Facts(_)]));
-        run(&mut moved, vec![], 1_000_000_000_000);
-        let mut direct = registry_with(facts_of(to));
-        born(&mut direct);
-        for address in addresses {
-            assert_eq!(
-                all_values(&moved, address),
-                all_values(&direct, address),
-                "{from} -> {to}, {address:?}"
-            );
-        }
-    }
-}
+use crate::sets::base;
+use crate::{registry_with, run, value};
 
 #[test]
 fn a_fact_that_gives_means_back_waits() {
@@ -207,25 +63,6 @@ fn a_fact_that_gives_means_back_waits() {
         SettingValue::Unsigned(8_192)
     );
     assert_eq!(registry.next_fact_due(), None);
-}
-
-#[test]
-fn fact_change_reresolves_only_affected() {
-    let mut registry = registry_with(facts_of("two cores"));
-    let less = FactSet::new().with("memory.allowed_bytes", FactValue::Unsigned(1 << 30));
-    let (_, version, out) = run(&mut registry, vec![SettingsEntry::Facts(less)], 0);
-    let changed: Vec<&str> = out
-        .events
-        .iter()
-        .map(|event| registry.name(event.key))
-        .collect();
-    assert_eq!(changed, ["shadow.atlas_size"]);
-    // The atlas waits for the reload of its module: nothing is published yet.
-    assert!(version.is_none());
-    // An unknown fact is said.
-    let unknown = FactSet::new().with("cpu.made_up", FactValue::Bool(true));
-    let (replies, _, _) = run(&mut registry, vec![SettingsEntry::Facts(unknown)], 0);
-    assert!(matches!(&replies[..], [ReplyOutcome::Facts(outcome)] if outcome.unknown.len() == 1));
 }
 
 /// A setting whose rule reads the derived fact `cpu.throttled`.
@@ -449,4 +286,181 @@ fn a_family_that_holds_a_setting_still_follows_its_facts() {
         value(&registry, "platform.follow"),
         SettingValue::Float(2.0)
     );
+}
+
+/// What reads the table of the synthetic machines, a check of the author built with its files.
+#[cfg(feature = "author-files")]
+mod on_the_table {
+    use t3dd_base::{HostProfile, TrackId};
+    use t3dd_reflect::{Reflect, check_bounds, resolve};
+    use t3dd_settings::{
+        Address, FactSet, FactValue, ReplyOutcome, SettingValue, SettingsEntry, SettingsRegistry,
+        TrackName, UserProfileId, codes, synthetic_machines,
+    };
+
+    use crate::sets::key as name_key;
+    use crate::{all_values, builder, registry_with, run, value};
+
+    /// Every field of every set of `registry` within its bounds.
+    fn all_within_bounds(registry: &SettingsRegistry, machine: &str) {
+        for (_, set) in crate::sets::ALL_SETS
+            .iter()
+            .chain(&[("setting", t3dd_settings::RegistrySettings::DECL)])
+        {
+            let Some(current) = registry.current(set, None) else {
+                panic!("{} is present", set.type_name);
+            };
+            let reflected: &dyn Reflect = current;
+            for (rank, field) in reflected.type_desc().fields.iter().enumerate() {
+                let mut path = t3dd_base::FieldPath::EMPTY;
+                assert!(path.push(u32::try_from(rank).unwrap_or(u32::MAX)).is_ok());
+                let Ok(leaf) = resolve(reflected, &path) else {
+                    panic!("{} has its field {rank}", set.type_name);
+                };
+                assert_eq!(
+                    check_bounds(field, leaf),
+                    Ok(()),
+                    "{machine}: {}.{}",
+                    set.type_name,
+                    field.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resolves_on_synthetic_machines() {
+        for machine in synthetic_machines() {
+            for profile in [HostProfile::Development, HostProfile::ShippedGame] {
+                let mut second = builder(profile);
+                second.add_facts(machine.facts.clone());
+                let (registry, report) = match second.freeze() {
+                    Ok(frozen) => frozen,
+                    Err(error) => panic!("{}: {error}", machine.name),
+                };
+                assert!(
+                    !report
+                        .notes
+                        .iter()
+                        .any(|note| note.code == codes::warnings::DERIVED_OUT_OF_BOUNDS),
+                    "{}: {:?}",
+                    machine.name,
+                    report.notes
+                );
+                all_within_bounds(&registry, machine.name);
+            }
+        }
+    }
+
+    #[test]
+    fn audio_block_follows_the_device() {
+        for (machine, expected) in [
+            ("one core", 32),
+            ("four cores, one level", 480),
+            ("two cores", 128),
+        ] {
+            let Some(found) = synthetic_machines()
+                .into_iter()
+                .find(|candidate| candidate.name == machine)
+            else {
+                panic!("the machine {machine}");
+            };
+            let registry = registry_with(found.facts);
+            assert_eq!(
+                value(&registry, "audio.block.start_frames"),
+                SettingValue::Unsigned(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_machine_gets_rules() {
+        let Some(unknown) = synthetic_machines()
+            .into_iter()
+            .find(|candidate| candidate.name == "unknown system")
+        else {
+            panic!("the unknown system");
+        };
+        let registry = registry_with(unknown.facts);
+        // Its rules take their named fallbacks, never an empty profile.
+        assert_eq!(
+            value(&registry, "shadow.atlas_size"),
+            SettingValue::Unsigned(2_048)
+        );
+        assert_eq!(
+            value(&registry, "audio.block.start_frames"),
+            SettingValue::Unsigned(512)
+        );
+    }
+
+    /// The facts of the machine named `name`.
+    fn facts_of(name: &str) -> FactSet {
+        match synthetic_machines()
+            .into_iter()
+            .find(|candidate| candidate.name == name)
+        {
+            Some(machine) => machine.facts,
+            None => panic!("the machine {name}"),
+        }
+    }
+
+    #[test]
+    fn fact_change_equals_direct_start() {
+        let pairs = [
+            ("two cores", "64 cores"),
+            ("64 cores", "little memory"),
+            ("the machine of measure", "narrow container"),
+        ];
+        // A world, an output and a user profile, born before the change in the one and after
+        // the start in the other: their values must match too.
+        let born = |registry: &mut SettingsRegistry| {
+            registry.track_born(TrackId::from_raw(0), None, None);
+            registry.output_born(name_key("main"));
+            registry.user_born(UserProfileId(name_key("player")), None);
+        };
+        let addresses = [
+            Address::Common,
+            Address::Track(TrackName::Id(TrackId::from_raw(0))),
+            Address::Output(name_key("main")),
+            Address::User(UserProfileId(name_key("player"))),
+        ];
+        for (from, to) in pairs {
+            let mut moved = registry_with(facts_of(from));
+            born(&mut moved);
+            // Far past the wait of the facts that give means back.
+            let (replies, _, _) = run(&mut moved, vec![SettingsEntry::Facts(facts_of(to))], 0);
+            assert!(matches!(&replies[..], [ReplyOutcome::Facts(_)]));
+            run(&mut moved, vec![], 1_000_000_000_000);
+            let mut direct = registry_with(facts_of(to));
+            born(&mut direct);
+            for address in addresses {
+                assert_eq!(
+                    all_values(&moved, address),
+                    all_values(&direct, address),
+                    "{from} -> {to}, {address:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fact_change_reresolves_only_affected() {
+        let mut registry = registry_with(facts_of("two cores"));
+        let less = FactSet::new().with("memory.allowed_bytes", FactValue::Unsigned(1 << 30));
+        let (_, version, out) = run(&mut registry, vec![SettingsEntry::Facts(less)], 0);
+        let changed: Vec<&str> = out
+            .events
+            .iter()
+            .map(|event| registry.name(event.key))
+            .collect();
+        assert_eq!(changed, ["shadow.atlas_size"]);
+        // The atlas waits for the reload of its module: nothing is published yet.
+        assert!(version.is_none());
+        // An unknown fact is said.
+        let unknown = FactSet::new().with("cpu.made_up", FactValue::Bool(true));
+        let (replies, _, _) = run(&mut registry, vec![SettingsEntry::Facts(unknown)], 0);
+        assert!(
+            matches!(&replies[..], [ReplyOutcome::Facts(outcome)] if outcome.unknown.len() == 1)
+        );
+    }
 }
