@@ -20,8 +20,8 @@ pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 mod lines;
 
-use lines::ChannelOutput;
-pub use lines::{cancel, catalogue_of, least_unsigned, meta_latest, request};
+use lines::{ChannelOutput, FACT_WAIT};
+pub use lines::{cancel, catalogue_of, done, least_unsigned, meta_latest, request};
 
 /// The arguments of a move.
 #[command_args]
@@ -364,10 +364,6 @@ pub fn plan_b_exchange(
 #[cfg(feature = "rmcp")]
 const PIPE: usize = 1 << 20;
 
-/// How long a client of the tests waits for a message before it fails: wide, it only counts
-/// when a test fails (a server that never answers fails the test instead of holding it).
-pub const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// A client of the server on `rmcp`, over two pipes of the tests.
 #[cfg(feature = "rmcp")]
 struct RmcpClient {
@@ -409,7 +405,7 @@ impl RmcpClient {
     /// The next line the server writes, as it wrote it; when the server stopped instead, its
     /// own error.
     async fn next_line(&mut self) -> Result<String, Box<dyn std::error::Error>> {
-        let line = tokio::time::timeout(ANSWER_WAIT, self.from_server.next_line())
+        let line = tokio::time::timeout(FACT_WAIT, self.from_server.next_line())
             .await
             .map_err(|_| "no message in time")??;
         match line {
@@ -463,7 +459,7 @@ impl RmcpClient {
         to_server.shutdown().await?;
         drop(to_server);
         let mut got = Vec::new();
-        while let Some(line) = tokio::time::timeout(ANSWER_WAIT, from_server.next_line())
+        while let Some(line) = tokio::time::timeout(FACT_WAIT, from_server.next_line())
             .await
             .map_err(|_| "no end of the output in time")??
         {
@@ -715,7 +711,7 @@ fn plan_b_steps(
                 let mut got = Vec::new();
                 if let Some(id) = message.get("id") {
                     loop {
-                        let line = match written.recv_timeout(ANSWER_WAIT) {
+                        let line = match written.recv_timeout(FACT_WAIT) {
                             Ok(line) => line,
                             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                                 return Err("no answer in time".into());
@@ -839,7 +835,7 @@ pub fn bytes_then_closed(
                     done.send(plan_b_written(&mut server, input).map_err(|e| e.to_string()));
             });
             let written = finished
-                .recv_timeout(ANSWER_WAIT)
+                .recv_timeout(FACT_WAIT)
                 .map_err(|_| "the server did not end in time")??;
             Ok(lines_of(&written)?)
         }
@@ -854,7 +850,7 @@ pub fn bytes_then_closed(
             to_server.shutdown().await?;
             drop(to_server);
             let mut got = Vec::new();
-            while let Some(line) = tokio::time::timeout(ANSWER_WAIT, from_server.next_line())
+            while let Some(line) = tokio::time::timeout(FACT_WAIT, from_server.next_line())
                 .await
                 .map_err(|_| "no end of the output in time")??
             {

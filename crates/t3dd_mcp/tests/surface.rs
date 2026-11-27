@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use common::{
     MODULES, Outcome, PLANT_NAME, RegistryHost, Served, Step, answer_of, answer_to,
-    approve_every_waiting, bytes_then_closed, cancel, catalogue_of, every_tool, input_of,
+    approve_every_waiting, bytes_then_closed, cancel, catalogue_of, done, every_tool, input_of,
     least_unsigned, lines_of, meta_latest, plan_b_exchange, registry, request, session,
     session_unwaited, steps, written_bytes, written_then_closed,
 };
@@ -1076,13 +1076,6 @@ fn wait_of(args: &str) -> u64 {
 #[expect(clippy::panic, reason = "a host of test whose call fails")]
 fn fail_the_call() -> Vec<u8> {
     panic!("the host of the test fails this call")
-}
-
-/// An envelope `done` with `result`.
-fn done(result: Value) -> Vec<u8> {
-    json!({"format": "t3dd.result.v1", "status": "done", "result": result})
-        .to_string()
-        .into_bytes()
 }
 
 impl McpHost for Jobs {

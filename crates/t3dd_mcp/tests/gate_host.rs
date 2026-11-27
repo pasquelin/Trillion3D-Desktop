@@ -31,7 +31,9 @@ type Outcome = Result<(), Box<dyn std::error::Error>>;
 #[path = "common/lines.rs"]
 mod lines;
 
-use lines::{ChannelOutput, cancel, catalogue_of, least_unsigned, meta_latest, request};
+use lines::{
+    ChannelOutput, FACT_WAIT, cancel, catalogue_of, done, least_unsigned, meta_latest, request,
+};
 
 /// A value carried by a call and given back by it.
 #[command_args]
@@ -304,11 +306,6 @@ impl Boundary {
         })
     }
 }
-
-/// How long a test waits for a fact (a line written included) before it fails: wide, it never
-/// decides a success (that is the fact seen); a fault that keeps the fact from coming fails the
-/// test instead of holding it, and a core with it.
-const FACT_WAIT: Duration = Duration::from_secs(30);
 
 /// The pause between two looks at a fact no event tells: it leaves the core to the threads the
 /// test waits for, and never decides anything (the fact does).
@@ -1118,7 +1115,7 @@ impl McpHost for Recorded {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(std::thread::current().id());
-        DONE.to_vec()
+        done(json!({}))
     }
 }
 
@@ -1452,9 +1449,6 @@ fn a_thread_that_does_not_start_leaves_no_request_unanswered() -> Outcome {
     Ok(())
 }
 
-/// The envelope of a command done.
-const DONE: &[u8] = br#"{"format": "t3dd.result.v1", "status": "done", "result": {}}"#;
-
 /// A host whose `bake.run` answers at once a job it launched, numbered as they come (`1v1`,
 /// `2v1`…); whose `bake.hold` says it is inside, waits for the word of the test, then answers a
 /// job it launched the same way; which tells the test the arguments of each `job.cancel`; and
@@ -1501,9 +1495,9 @@ impl McpHost for HeldThenJob {
             "bake.run" => self.launch(),
             "job.cancel" => {
                 let _told = self.cancels.send(call.args.to_owned());
-                DONE.to_vec()
+                done(json!({}))
             }
-            _ => DONE.to_vec(),
+            _ => done(json!({})),
         }
     }
 }
