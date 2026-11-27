@@ -173,7 +173,9 @@ fn constants_and_texts_of_defaults_and_bounds_are_written() -> Result<(), String
         "default : & [\"String::from(\\\"kit\\\")\"] , range : :: core :: option :: Option :: \
          None , length : :: core :: option :: Option :: Some (:: t3dd_settings :: BoundTexts { \
          least : \"1\" , greatest : \"MOST_BYTES\" })",
-        "const DECL_TEXTS : & 'static [:: t3dd_settings :: SettingTexts]",
+        "const DECL_TEXTS : & 'static [:: t3dd_settings :: SettingTexts] = & \
+         __T3DD_SETTINGS_TEXTS ;",
+        "static __T3DD_SETTINGS_TEXTS : [:: t3dd_settings :: SettingTexts ;",
         "fn texts (& self) -> & 'static [:: t3dd_settings :: SettingTexts] { Self :: DECL_TEXTS }",
         "label : String :: from (\"kit\")",
     ] {
@@ -188,6 +190,62 @@ fn constants_and_texts_of_defaults_and_bounds_are_written() -> Result<(), String
         "RATE_RANGE",
         "RATE_LENGTH",
         "RATE_DEFAULT",
+    ] {
+        if count(&code, absent) != 0 {
+            return Err(format!("`{absent}` is written: {code}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_constant_is_written_only_where_it_computes() -> Result<(), String> {
+    // An operator on a vector of the maths is no constant function: no constant of its
+    // default, which the `Default` of the set computes; on a number, one. A written bound the
+    // type does not hold gives no constant of its bounds, so that the reflection says the
+    // refusal.
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            /// A pull, an operator on a vector.
+            #[reflect(range(-20.0..=20.0), unit = "none")]
+            #[setting(default = Vec3::Y * 9.81, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            gravity: Vec3,
+            /// The other way, a sign on a vector.
+            #[reflect(range(-1.0..=1.0), unit = "none")]
+            #[setting(default = -Vec3::Z, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            facing: Vec3,
+            /// A count of an operator, and a negative bound an unsigned type does not hold.
+            #[reflect(range(-1..=8), unit = "none")]
+            #[setting(default = 2 * 2, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            count: u32,
+            /// A flag of an operator, and a bound past the type.
+            #[reflect(range(0..=300), unit = "none")]
+            #[setting(default = 4, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            small: u8,
+            /// A flag of an operator.
+            #[setting(default = !false, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            flag: bool,
+        }
+    };
+    let code = written(&input)?;
+    for part in [
+        "const COUNT_DEFAULT : u32 = 2 * 2 ;",
+        "const FLAG_DEFAULT : bool = ! false ;",
+        "const SMALL_DEFAULT : u8 = 4 ;",
+    ] {
+        holds(&code, part)?;
+    }
+    for absent in [
+        "GRAVITY_DEFAULT",
+        "FACING_DEFAULT",
+        "COUNT_RANGE",
+        "SMALL_RANGE",
     ] {
         if count(&code, absent) != 0 {
             return Err(format!("`{absent}` is written: {code}"));

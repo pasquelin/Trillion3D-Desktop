@@ -5,7 +5,26 @@ use t3dd_base::ColorSpace;
 use t3dd_math::{Vec3, Vec4};
 use t3dd_reflect::{FieldDesc, NumericRange, Reflected, TypeDesc, TypeKind, ValueKind};
 
-use crate::value::{SettingValue, lanes_of};
+use crate::value::SettingValue;
+
+/// The lanes of the two vectors admitted, as `t3dd_math` publishes their dimensions, in the
+/// width of a kind: checked at compile time.
+const VEC3_LANES: u8 = {
+    assert!(
+        t3dd_math::AXES <= u8::MAX as usize,
+        "the lanes of a vector hold in a byte"
+    );
+    t3dd_math::AXES as u8
+};
+
+/// The same for the vector of four lanes.
+const VEC4_LANES: u8 = {
+    assert!(
+        t3dd_math::VEC4_AXES <= u8::MAX as usize,
+        "the lanes of a vector hold in a byte"
+    );
+    t3dd_math::VEC4_AXES as u8
+};
 
 /// The kind of one value of a setting.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -114,14 +133,10 @@ fn scalar_of(desc: &TypeDesc) -> Option<ScalarKind> {
         return Some(ScalarKind::ColorSpace);
     }
     if desc.same_type(<Vec3 as Reflected>::TYPE_DESC) {
-        return Some(ScalarKind::Vector {
-            lanes: u8::try_from(lanes_of::<Vec3>()).ok()?,
-        });
+        return Some(ScalarKind::Vector { lanes: VEC3_LANES });
     }
     if desc.same_type(<Vec4 as Reflected>::TYPE_DESC) {
-        return Some(ScalarKind::Vector {
-            lanes: u8::try_from(lanes_of::<Vec4>()).ok()?,
-        });
+        return Some(ScalarKind::Vector { lanes: VEC4_LANES });
     }
     Some(match desc.value_kind {
         ValueKind::Bool => ScalarKind::Bool,

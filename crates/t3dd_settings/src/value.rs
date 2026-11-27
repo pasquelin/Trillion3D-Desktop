@@ -43,13 +43,9 @@ pub enum SettingValue {
     List(Box<[SettingValue]>),
 }
 
-/// The lanes of the small vector of the maths `T`: its floats, as it is stored.
-pub(crate) const fn lanes_of<T>() -> usize {
-    size_of::<T>() / size_of::<f32>()
-}
-
-/// The lanes a value of a vector holds: those of the widest vector admitted.
-pub(crate) const VECTOR_LANES: usize = lanes_of::<Vec4>();
+/// The lanes a value of a vector holds: those of the widest vector admitted, as `t3dd_math`
+/// publishes its dimensions.
+pub(crate) const VECTOR_LANES: usize = t3dd_math::VEC4_AXES;
 
 /// Fixed (structure): the most bytes of a value, the invariant of the dense stores, which hold
 /// one per setting. Exactly this on a target of 64-bit pointers; less where pointers are
@@ -612,16 +608,16 @@ impl<T: SettingType> SettingType for Option<T> {
 /// Implements `SettingType` for a small vector of the maths: its lanes, the unused ones at
 /// zero; finite, never converted from anything else.
 macro_rules! vector_setting {
-    ($ty:ty) => {
+    ($ty:ty, $lanes:expr) => {
         impl SettingType for $ty {
             fn to_value(&self) -> SettingValue {
-                const LANES: usize = lanes_of::<$ty>();
+                const LANES: usize = $lanes;
                 let mut lanes = [0.0; VECTOR_LANES];
                 lanes[..LANES].copy_from_slice(&self.to_array());
                 SettingValue::Vector(lanes)
             }
             fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
-                const LANES: usize = lanes_of::<$ty>();
+                const LANES: usize = $lanes;
                 let SettingValue::Vector(lanes) = value else {
                     return Err(KindMismatch);
                 };
@@ -637,8 +633,8 @@ macro_rules! vector_setting {
     };
 }
 
-vector_setting!(Vec3);
-vector_setting!(Vec4);
+vector_setting!(Vec3, t3dd_math::AXES);
+vector_setting!(Vec4, t3dd_math::VEC4_AXES);
 
 /// The value of the closed choice of `rank`, the one the derivation `SettingChoice` writes
 /// (`SettingValue::Choice`), for a choice written by hand and for a test; `Empty` past a rank
