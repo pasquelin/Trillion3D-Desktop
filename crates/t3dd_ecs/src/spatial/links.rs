@@ -13,7 +13,7 @@ use crate::registry::error::{EcsError, ParentRefusal};
 use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{HierarchyLinks, ParentLink};
 use crate::spatial::rows::read_row;
-use crate::spatial::table::{HierarchyTable, NONE, index};
+use crate::spatial::table::HierarchyTable;
 
 /// The stable name of the link of the hierarchy, as `entity.relation.list` shows it: the name
 /// of `ParentLink`, read from its declaration.
@@ -110,16 +110,13 @@ impl World {
         let table = self.resource::<HierarchyTable>()?;
         let below = table.number_of(child, &[]);
         let above = table.number_of(parent, &[]);
-        let mut up = above;
-        while let Some(node) = up {
-            if Some(node) == below {
-                return refused(ParentRefusal::Descendant);
-            }
-            up = table
-                .nodes
-                .get(index(node))
-                .map(|entry| entry.parent)
-                .filter(|&up| up != NONE);
+        // Only a node that has children can be above its new parent: the walk up the parents
+        // is paid for it alone.
+        if let (Some(below), Some(above)) = (below, above)
+            && table.has_child(below)
+            && table.walks_up_to(above, below).0
+        {
+            return refused(ParentRefusal::Descendant);
         }
         let depth = above
             .and_then(|node| table.slot_of(node))

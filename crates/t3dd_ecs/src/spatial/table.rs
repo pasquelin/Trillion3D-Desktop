@@ -514,6 +514,29 @@ impl HierarchyTable {
         }
     }
 
+    /// Whether the node `ancestor` is the node `from` or one of its parents, by a walk up the
+    /// parents of the table; with the parents walked. One walk, for the keeper and for
+    /// `World::set_parent_now`.
+    pub(crate) fn walks_up_to(&self, from: u32, ancestor: u32) -> (bool, u64) {
+        let mut walked = 0_u64;
+        let mut up = from;
+        while up != NONE {
+            walked = walked.saturating_add(1);
+            if up == ancestor {
+                return (true, walked);
+            }
+            up = self.nodes.get(index(up)).map_or(NONE, |entry| entry.parent);
+        }
+        (false, walked)
+    }
+
+    /// Whether the node `number` has a child.
+    pub(crate) fn has_child(&self, number: u32) -> bool {
+        self.nodes
+            .get(index(number))
+            .is_some_and(|entry| entry.first_child != NONE)
+    }
+
     /// The height of the subtree of the node `number`: the deepest slot of its run below its
     /// own, 0 for a node without a descendant.
     pub(crate) fn height_of(&self, number: u32) -> u16 {
@@ -942,6 +965,7 @@ impl HierarchyTable {
                 found.slots.drain(at..position);
             }
             self.reseat(first, at);
+            self.settle(first);
         } else {
             if let Some(found) = self.pages.get_mut(index(first)) {
                 found.slots.truncate(at);
@@ -961,13 +985,21 @@ impl HierarchyTable {
                 self.unlink_page(between);
                 between = next;
             }
-            if let Some(found) = self.pages.get_mut(index(page)) {
-                found.slots.drain(..position);
+            // The last page touched only when the run took slots of it (a run that ends with a
+            // page leaves the next one as it is); cut before the first page is weighed, which
+            // may give its slots to it, and weighed after.
+            let touched = position > 0;
+            if touched {
+                if let Some(found) = self.pages.get_mut(index(page)) {
+                    found.slots.drain(..position);
+                }
+                self.reseat(page, 0);
             }
-            self.reseat(page, 0);
-            self.settle(page);
+            self.settle(first);
+            if touched {
+                self.settle(page);
+            }
         }
-        self.settle(first);
         self.count_depths(out.get(start..).unwrap_or_default(), false);
         height
     }
@@ -1048,14 +1080,15 @@ impl HierarchyTable {
     /// archetypes `archetypes`; so that a world which grows between two steps does not allocate
     /// at the plan (docs/design/ecs.md amendment 27 point 20 (f)). Through a shared borrow: the
     /// table is not written, and does not wake the propagation.
-    pub(crate) fn reserve_plan(&self, alone_chunks: usize, node_chunks: usize, archetypes: usize) {
-        let grew = self
-            .step
+    pub(crate) fn reserve_plan(
+        &self,
+        alone_chunks: usize,
+        node_chunks: usize,
+        archetypes: usize,
+    ) -> bool {
+        self.step
             .try_borrow_mut()
-            .is_ok_and(|mut step| step.reserve(alone_chunks, node_chunks, archetypes));
-        if grew {
-            self.recount();
-        }
+            .is_ok_and(|mut step| step.reserve(alone_chunks, node_chunks, archetypes))
     }
 
     /// Makes the room of the work of the propagation, out of a step: the set of the dirty
@@ -1084,7 +1117,6 @@ impl HierarchyTable {
             let more = depths.saturating_sub(held.len());
             held.reserve(more);
         }
-        self.recount();
     }
 
     /// Gives back what the table holds past its need (docs/design/ecs.md amendment 29 point 3),

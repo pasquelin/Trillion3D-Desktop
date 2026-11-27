@@ -40,6 +40,7 @@ use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, StructureKind, StructureObserver, StructureRecord};
 use crate::entity::table::Location;
 use crate::entity::world::{World, WorldCells};
+use crate::registry::archetype::ArchetypeGraph;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey};
@@ -47,9 +48,7 @@ use crate::spatial::links::ChildPlace;
 use crate::spatial::placement::{
     GlobalPlacement, HierarchyDepth, HierarchyLinks, ParentLink, Placement,
 };
-use crate::spatial::rows::{
-    ChunkRow, mark_at, read_at, read_held, read_row, row_at, write_at, write_row,
-};
+use crate::spatial::rows::{ChunkRow, mark_at, read_held, read_row, row_at, write_at, write_row};
 use crate::spatial::table::{HierarchyTable, NONE, NodeEntry, Slot, UNPLACED, index};
 
 /// The keys of the types of the module `spatial` in a build, read at each call.
@@ -296,15 +295,32 @@ impl StructureObserver for HierarchyKeeper {
     }
 }
 
-/// Follows the records of one application.
+/// Follows the records of one application; the account of the table made again once at its
+/// end, when its room may have changed, once the keeper gave its lists back
+/// (docs/design/ecs.md amendment 31 point 6).
 fn keep(world: &mut World, records: &[StructureRecord]) -> Result<(), EcsError> {
     let Some(keys) = SpatialKeys::of(world.types()) else {
         return Ok(());
     };
+    let mut recount = false;
+    let outcome = follow_records(world, records, keys, &mut recount);
+    if recount {
+        world.resource::<HierarchyTable>()?.recount();
+    }
+    outcome
+}
+
+/// `keep`, its room changed said in `recount`.
+fn follow_records(
+    world: &mut World,
+    records: &[StructureRecord],
+    keys: SpatialKeys,
+    recount: &mut bool,
+) -> Result<(), EcsError> {
     {
         let table = world.resource::<HierarchyTable>()?;
         let mut work = table.work.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-        look(world, &table, &mut work, keys)?;
+        *recount |= look(world, &table, &mut work, keys)?;
         let waiting = !work.writes.is_empty();
         if !waiting && table.is_empty() && !linked_rows(&world.cells, &work)? {
             return Ok(());
@@ -329,23 +345,25 @@ fn keep(world: &mut World, records: &[StructureRecord]) -> Result<(), EcsError> 
         *table.work.get_mut() = work;
         asked
     };
+    *recount = true;
     write_world(world, keys, asked)
 }
 
 /// Makes the room of the lists of the plan of the propagation for the world as this application
 /// left it, and brings the archetypes that hold a `ParentLink` up to date: a walk of the
 /// archetypes, only when the world made a chunk or an archetype since the last look (the
-/// storage counts the chunks it made; docs/design/ecs.md amendment 29 point 8).
+/// storage counts the chunks it made; docs/design/ecs.md amendment 29 point 8). Whether the
+/// room of the lists grew.
 fn look(
     world: &World,
     table: &HierarchyTable,
     work: &mut KeeperWork,
     keys: SpatialKeys,
-) -> Result<(), EcsError> {
+) -> Result<bool, EcsError> {
     let archetypes = world.cells.archetypes()?;
     let now = (archetypes.len(), world.cells.stores.chunks_made());
     if work.looked == Some(now) {
-        return Ok(());
+        return Ok(false);
     }
     work.looked = Some(now);
     #[cfg(test)]
@@ -371,8 +389,7 @@ fn look(
         }
     }
     work.plan_need = (alone_chunks, node_chunks, archetypes.len());
-    table.reserve_plan(alone_chunks, node_chunks, archetypes.len());
-    Ok(())
+    Ok(table.reserve_plan(alone_chunks, node_chunks, archetypes.len()))
 }
 
 /// Whether an archetype that held a `ParentLink` has a row.
@@ -402,15 +419,22 @@ fn gather(
     work.asks.clear();
     work.destroyed.clear();
     let cells = &world.cells;
+    // The archetypes borrowed once for the application, not once per entity created.
+    let archetypes = cells.archetypes()?;
     let mut dead_parent = false;
     for record in records {
         let entity = record.entity();
         let ask = match (record.kind(), record.key()) {
-            (StructureKind::Create, _) => attach_ask(cells, keys, entity, work)?,
+            (StructureKind::Create, _) => attach_ask(cells, &archetypes, keys, entity, work)?,
             (StructureKind::Add, Some(key)) if key == keys.parent => {
-                attach_ask(cells, keys, entity, work)?
+                attach_ask(cells, &archetypes, keys, entity, work)?
             }
-            (StructureKind::Remove, Some(key)) if key == keys.parent => Some(Ask::Detach(entity)),
+            // A link taken off detaches a node only.
+            (StructureKind::Remove, Some(key))
+                if key == keys.parent && table.number_of(entity, &[]).is_some() =>
+            {
+                Some(Ask::Detach(entity))
+            }
             (StructureKind::Remove, Some(key))
                 if (key == keys.global || key == keys.links || key == keys.depth)
                     && table.number_of(entity, &[]).is_some() =>
@@ -482,6 +506,7 @@ fn live_location(cells: &WorldCells, entity: EntityHandle) -> Result<Option<Loca
 /// its place, and the place of its parent when it is live.
 fn attach_ask(
     cells: &WorldCells,
+    archetypes: &ArchetypeGraph,
     keys: SpatialKeys,
     entity: EntityHandle,
     work: &mut KeeperWork,
@@ -489,7 +514,11 @@ fn attach_ask(
     let Some(at) = locate(cells, entity, work)? else {
         return Ok(None);
     };
-    let Some(link) = read_at::<ParentLink>(cells, keys.parent, row_at(cells, at)?)? else {
+    // Its row looked for only when its archetype holds a link.
+    if !archetypes.get(at.archetype)?.has(keys.parent) {
+        return Ok(None);
+    }
+    let Some(link) = read_held::<ParentLink>(cells, keys.parent, row_at(cells, at)?)? else {
         return Ok(None);
     };
     let parent_at = locate(cells, link.parent, work)?;
@@ -811,20 +840,19 @@ impl Edit<'_> {
             return;
         }
         // A node without a child closes no cycle; another walks up the parents.
-        if self.entry(node).first_child != NONE {
-            let mut up = above;
-            while up != NONE {
-                #[cfg(test)]
-                {
-                    self.work.probes.parents_walked =
-                        self.work.probes.parents_walked.saturating_add(1);
-                }
-                if up == node {
-                    self.candidate(above);
-                    self.unlink(child, parent, true);
-                    return;
-                }
-                up = self.entry(up).parent;
+        if self.table.has_child(node) {
+            let (cycle, walked) = self.table.walks_up_to(above, node);
+            #[cfg(test)]
+            {
+                self.work.probes.parents_walked =
+                    self.work.probes.parents_walked.saturating_add(walked);
+            }
+            #[cfg(not(test))]
+            let _ = walked;
+            if cycle {
+                self.candidate(above);
+                self.unlink(child, parent, true);
+                return;
             }
         }
         let place = match asked {
@@ -1212,8 +1240,6 @@ fn write_world(world: &mut World, keys: SpatialKeys, asked: bool) -> Result<(), 
         work.writes = writes;
         work.rows = rows;
         probe.give_back(&mut work);
-        drop(work);
-        table.recount();
     }
     if let Some(error) = failure {
         t3dd_journal::journal!(

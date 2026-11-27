@@ -58,10 +58,9 @@ use crate::entity::EntityHandle;
 use crate::entity::table::EntityTable;
 use crate::entity::world::{StorageShare, WorldCells};
 use crate::query::{AccessMode, SameBits};
-use crate::registry::archetype::ArchetypeGraph;
+use crate::registry::ArchetypeId;
 use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
-use crate::registry::{ArchetypeId, ComponentKey};
 use crate::resource::ResourceRead;
 use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{
@@ -69,7 +68,9 @@ use crate::spatial::placement::{
 };
 use crate::spatial::table::{HierarchyTable, PropagationCosts, PropagationCounters, Slot, index};
 use crate::stage::{AccessKey, NeedBuild, NeedPlan, RunCtx, SystemNeed};
-use crate::storage::{BlockIndex, ChunkExclusive, ChunkShared, LayoutsGuard, StoreGuard};
+use crate::storage::{
+    BlockIndex, ChunkExclusive, ChunkShared, LayoutsGuard, MetaShared, StoreGuard,
+};
 
 /// The form of the trees in a run of the propagation.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -488,14 +489,12 @@ impl<'a> Stores<'a> {
 }
 
 /// What a task of the trees borrows more, once, before its first block, for its life: the
-/// layouts, the table of the entities and the graph of the archetypes; and the stores of the
-/// parents and of the depths for the form by depths only, the series reading the parents and
-/// the depths in the table.
+/// layouts and the table of the entities; and the stores of the parents and of the depths for
+/// the form by depths only, the series reading the parents and the depths in the table.
 struct TreeStores<'a> {
     by_depths: Option<DepthStores<'a>>,
     layouts: LayoutsGuard<'a>,
     entities: AtomicRef<'a, EntityTable>,
-    archetypes: AtomicRef<'a, ArchetypeGraph>,
 }
 
 /// The stores the form by depths reads more: the links to the parents and the depths.
@@ -521,13 +520,7 @@ impl<'a> TreeStores<'a> {
             by_depths,
             layouts: stores.read_layouts()?,
             entities: run.cells.entities()?,
-            archetypes: run.cells.archetypes()?,
         })
-    }
-
-    /// Whether `archetype` holds the type of `key`.
-    fn holds(&self, archetype: ArchetypeId, key: ComponentKey) -> Result<bool, EcsError> {
-        Ok(self.archetypes.get(archetype)?.has(key))
     }
 }
 
@@ -872,40 +865,32 @@ fn mark_dirty(
         let id = archetype.id;
         let column_moved =
             |store: &StoreGuard<'_>| store.column_version(id).map(|version| version > compare);
-        if !(archetype.placed && column_moved(placement)?)
-            && !(archetype.linked && column_moved(&parents)?)
-            && !column_moved(&depths)?
-        {
+        // Only the columns whose version passed the comparison can have a chunk or a row that
+        // did: the others are not borrowed, chunk by chunk (docs/design/ecs.md amendment 31
+        // point 6).
+        let placed_moved = archetype.placed && column_moved(placement)?;
+        let linked_moved = archetype.linked && column_moved(&parents)?;
+        let depth_moved = column_moved(&depths)?;
+        if !placed_moved && !linked_moved && !depth_moved {
             continue;
         }
         let mut stop = false;
         let mut failure = Ok(());
-        layouts.chunks_in_order(id, &mut |block, rows| {
-            if stop || failure.is_err() || rows == 0 {
-                return;
+        layouts.chunks_from(id, 0, &mut |block, rows| {
+            if rows == 0 {
+                return true;
             }
             let outcome = (|| -> Result<bool, EcsError> {
-                let depth_meta = depths.chunk_meta(id, block)?;
-                let depth_marks = depth_meta.marks();
-                let placed_meta = if archetype.placed {
-                    Some(placement.chunk_meta(id, block)?)
-                } else {
-                    None
-                };
+                let depth_meta = meta_if(depth_moved, &depths, id, block)?;
+                let placed_meta = meta_if(placed_moved, placement, id, block)?;
+                let linked_meta = meta_if(linked_moved, &parents, id, block)?;
+                let depth_marks = depth_meta.as_ref().map(|meta| meta.marks());
                 let placed_marks = placed_meta.as_ref().map(|meta| meta.marks());
-                let linked_meta = if archetype.linked {
-                    Some(parents.chunk_meta(id, block)?)
-                } else {
-                    None
-                };
                 let linked_marks = linked_meta.as_ref().map(|meta| meta.marks());
                 let changed = |marks: Option<&ChunkMarks>| {
                     marks.is_some_and(|marks| marks.changed_since(compare))
                 };
-                if !depth_marks.changed_since(compare)
-                    && !changed(placed_marks)
-                    && !changed(linked_marks)
-                {
+                if !changed(depth_marks) && !changed(placed_marks) && !changed(linked_marks) {
                     return Ok(false);
                 }
                 let row_links = links.chunk::<HierarchyLinks>(id, block)?;
@@ -929,13 +914,33 @@ fn mark_dirty(
                 Ok(past) => stop = past,
                 Err(error) => failure = Err(error),
             }
+            !stop && failure.is_ok()
         })?;
         failure?;
         if stop {
             return Ok(distinct);
         }
     }
+    // No limit is finite while no cost is given: the series is kept whatever the union.
+    if !limit.is_finite() {
+        return Ok(distinct);
+    }
     Ok(union_count(table, dirty, limit))
+}
+
+/// The marks of the chunk `block` of `archetype` in `store`, borrowed only when its column
+/// `moved` past the comparison.
+fn meta_if<'g>(
+    moved: bool,
+    store: &'g StoreGuard<'_>,
+    archetype: ArchetypeId,
+    block: BlockIndex,
+) -> Result<Option<MetaShared<'g>>, EcsError> {
+    if moved {
+        store.chunk_meta(archetype, block).map(Some)
+    } else {
+        Ok(None)
+    }
 }
 
 /// Whether one of the inputs of the row `row` changed after `compare` (docs/design/ecs.md
@@ -943,14 +948,14 @@ fn mark_dirty(
 /// its chunk of each; a column is none in an archetype that does not hold it. The one rule of
 /// the marking and of the form by depths.
 fn inputs_moved(
-    depth: &ChunkMarks,
+    depth: Option<&ChunkMarks>,
     placed: Option<&ChunkMarks>,
     linked: Option<&ChunkMarks>,
     row: usize,
     compare: u64,
 ) -> bool {
     let moved = |marks: &ChunkMarks| marks.row_version(row) > compare;
-    moved(depth) || placed.is_some_and(moved) || linked.is_some_and(moved)
+    depth.is_some_and(moved) || placed.is_some_and(moved) || linked.is_some_and(moved)
 }
 
 /// The nodes of the union of the subtrees of the dirty nodes: the bits in order, the subtree of
@@ -1286,17 +1291,19 @@ fn read_placement<'s>(
     place: (ArchetypeId, BlockIndex, usize),
     held: &mut Option<Held<Option<ChunkShared<'s, Placement>>>>,
 ) -> Result<Placement, EcsError> {
-    let (run, _, stores, trees) = task;
+    let (_, _, stores, _) = task;
     let (archetype, block, row) = place;
     if held
         .as_ref()
         .is_none_or(|held| held.at != (archetype, block))
     {
         *held = None;
-        let chunk = if trees.holds(archetype, run.keys.placement)? {
-            Some(stores.placement.chunk::<Placement>(archetype, block)?)
-        } else {
-            None
+        // An archetype without `Placement` has no column of it: the neutral placement, found
+        // without a look in the graph of the archetypes.
+        let chunk = match stores.placement.chunk::<Placement>(archetype, block) {
+            Ok(chunk) => Some(chunk),
+            Err(EcsError::NoComponent) => None,
+            Err(error) => return Err(error),
         };
         *held = Some(Held {
             at: (archetype, block),
@@ -1320,16 +1327,14 @@ fn write_global<'s>(
     global: GlobalPlacement,
     held: &mut Option<HeldGlobal<'s>>,
 ) -> Result<bool, EcsError> {
-    let (run, _, stores, trees) = task;
+    let (run, _, stores, _) = task;
     let (archetype, block, row) = place;
     if held
         .as_ref()
         .is_none_or(|held| held.at != (archetype, block))
     {
         release(held.take(), run.version);
-        if !trees.holds(archetype, run.keys.global)? {
-            return Ok(false);
-        }
+        // The keeper gives `GlobalPlacement` to every node: no look in the graph.
         *held = Some(Held {
             at: (archetype, block),
             chunk: (
@@ -1475,7 +1480,7 @@ fn depth_chunk<'s>(
     let mut changed = false;
     for row in 0..rows {
         let mut dirty =
-            step.every || inputs_moved(depth_marks, placed_marks, linked_marks, row, compare);
+            step.every || inputs_moved(Some(depth_marks), placed_marks, linked_marks, row, compare);
         let parent = match links_to_parents
             .as_ref()
             .and_then(|chunk| chunk.rows().get(row))
