@@ -740,11 +740,11 @@ mod tests {
     use core::num::NonZeroU32;
 
     use t3dd_base::{MonotonicClock, NameKey, Rate, TickIndex};
+    use t3dd_ecs::system;
 
     use super::{
         DueRule, FamilyNode, FamilyNodes, FamilySteps, LEAST_QUOTA, RateOpening, next_quota,
     };
-    use t3dd_ecs::system;
 
     use crate::clock::{SimClock, SimInstant};
     use crate::family::{Families, FamilyCadence, StepQuota, SystemFamily};
@@ -1003,15 +1003,15 @@ mod tests {
             presence: None,
         });
         let probe = world(0)?;
+        let families = one("frame_test_single", FamilyCadence::EveryStep)?;
         let graph = StepTemplate::ordinary()
-            .with_families(one("frame_test_single", FamilyCadence::EveryStep)?)
+            .with_families(families.clone())
             .assemble(&StepTarget::of(&probe), &systems)?;
         let of = graph.layout().first().ok_or("the family")?;
         // Three members, each its own place in the one pass.
         assert_eq!(of.members, 3);
         let members: Vec<u32> = of.nodes.iter().map(|node| node.member).collect();
         assert_eq!(members, vec![0, 1, 2]);
-        let families = one("frame_test_single", FamilyCadence::EveryStep)?;
         let mut steps =
             FamilySteps::new(&families, graph.layout(), MonotonicClock::start(), &probe);
         steps.begin_step(clock(0), STEP_NS);
