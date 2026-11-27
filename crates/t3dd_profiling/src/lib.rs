@@ -220,13 +220,10 @@ const ZONE_CALL_STACK_DEPTH_SETTING: BuildSetting = build_setting!(
 /// compiled with it: the build setting `profiling.zone_call_stack_depth`, given by the
 /// variable `T3DD_PROFILING_ZONE_CALL_STACK_DEPTH` of the build, else its default. A
 /// constant the compiler folds: at 0, a zone opens without a call stack, and nothing is
-/// read when it opens. The assertion makes the cast exact, at compile time.
+/// read when it opens. Read in 16 bits, the width the client takes it in: a most value past
+/// them would stop the compilation.
 #[cfg(feature = "instrumentation")]
-const ZONE_CALL_STACK_DEPTH: u16 = {
-    let depth = ZONE_CALL_STACK_DEPTH_SETTING.value();
-    assert!(depth <= u16::MAX as u64);
-    depth as u16
-};
+const ZONE_CALL_STACK_DEPTH: u16 = ZONE_CALL_STACK_DEPTH_SETTING.value_u16();
 
 /// The value this build was compiled with of the build setting
 /// `profiling.zone_call_stack_depth` (the frames of the call stack the client takes when a
