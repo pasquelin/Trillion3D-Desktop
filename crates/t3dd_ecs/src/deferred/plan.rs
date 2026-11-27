@@ -284,6 +284,10 @@ impl ApplyState {
 #[derive(Clone, Copy, Default)]
 struct Staged {
     value: Option<(ComponentKey, ValueAt, bool)>,
+    /// Whether the row holds the type of `value` and it has a switch: its row moves with its
+    /// switch and its mark, then takes the value, rather than being dropped and pushed again
+    /// as at a birth (docs/design/ecs.md amendment 27 point 22 (g)).
+    keeps_switch: bool,
     companion: Option<(ComponentKey, ValueAt)>,
 }
 
@@ -1710,6 +1714,7 @@ impl Planner<'_> {
                         group,
                         Staged {
                             value: Some((key, value, copy)),
+                            keeps_switch: decl.toggle,
                             companion: None,
                         },
                     )?;
@@ -1772,6 +1777,7 @@ impl Planner<'_> {
         };
         let staged = Staged {
             value: has_store.then_some((key, value, copy)),
+            keeps_switch: false,
             companion: companion_value,
         };
         self.move_row(cx, target, location, to, group, staged)?;
@@ -1853,6 +1859,7 @@ impl Planner<'_> {
     ) -> Result<(), EcsError> {
         let Staged {
             value: staged,
+            keeps_switch,
             companion,
         } = staged;
         let from = location.archetype;
@@ -1873,7 +1880,7 @@ impl Planner<'_> {
             }
         }
         let last = self.change.last_of(from, location.row)?;
-        let staged_key = staged.map(|(key, _, _)| key);
+        let staged_key = staged.filter(|_| !keeps_switch).map(|(key, _, _)| key);
         for at in 0..self.st.from_columns.len() {
             let key = self.st.from_columns[at];
             let kept = staged_key != Some(key) && self.graph.get(to)?.has(key);
@@ -1890,18 +1897,27 @@ impl Planner<'_> {
             )?;
         }
         if let Some((key, value, copy)) = staged {
-            let op = if copy {
-                StoreOp::PushCopy {
+            let op = match (keeps_switch, copy) {
+                (false, false) => StoreOp::Push {
                     archetype: to,
                     row,
                     value,
-                }
-            } else {
-                StoreOp::Push {
+                },
+                (false, true) => StoreOp::PushCopy {
                     archetype: to,
                     row,
                     value,
-                }
+                },
+                (true, false) => StoreOp::Assign {
+                    archetype: to,
+                    row,
+                    value,
+                },
+                (true, true) => StoreOp::AssignCopy {
+                    archetype: to,
+                    row,
+                    value,
+                },
             };
             self.op(cx, key, op)?;
         }

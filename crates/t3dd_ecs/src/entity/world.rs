@@ -2242,6 +2242,7 @@ fn place_dense(
                     to: location.archetype,
                     group,
                     staged,
+                    keeps_switch: decl.toggle,
                     companion: None,
                 };
                 move_entity(cells, change, graph, entity, location, target, moved)?;
@@ -2283,6 +2284,7 @@ fn place_dense(
             to,
             group,
             staged,
+            keeps_switch: false,
             companion: companion_staged,
         };
         move_entity(cells, change, graph, entity, location, target, moved)
@@ -2316,6 +2318,10 @@ struct Target {
     to: ArchetypeId,
     group: u128,
     staged: Option<ComponentKey>,
+    /// Whether the entity holds the type staged and it has a switch: its row moves with its
+    /// switch and its mark, then takes the value, rather than being dropped and pushed again
+    /// as at a birth (docs/design/ecs.md amendment 27 point 22 (g)).
+    keeps_switch: bool,
     companion: Option<ComponentKey>,
 }
 
@@ -2360,6 +2366,7 @@ fn remove_dense(
         to,
         group,
         staged: None,
+        keeps_switch: false,
         companion: None,
     };
     move_entity(cells, change, &graph, entity, location, target, moved)
@@ -2387,6 +2394,7 @@ fn move_entity(
         to,
         group,
         staged,
+        keeps_switch,
         companion,
     } = target;
     let from_archetype = graph.get(location.archetype)?;
@@ -2412,14 +2420,18 @@ fn move_entity(
             columns: to_columns,
             row: to_row,
         },
-        staged,
+        staged.filter(|_| !keeps_switch),
     )?;
     // The row moved: the types of both archetypes saw it leave or come, the type staged
     // among them. A refusal before this point raised nothing.
     change.touch(from_archetype.by_name());
     change.touch(to_archetype.by_name());
     if let Some(key) = staged {
-        change.push_staged(key, to, to_row)?;
+        if keeps_switch {
+            change.assign_staged(key, to, to_row)?;
+        } else {
+            change.push_staged(key, to, to_row)?;
+        }
     }
     if let Some(key) = companion {
         change.push_staged(key, to, to_row)?;
@@ -2666,6 +2678,9 @@ struct Inserting {
     staged: bool,
     /// Whether it is keyed: its value waits in its keyed store.
     keyed: bool,
+    /// Whether it has a switch: a row it held moves with its switch and its mark, then takes
+    /// its value (docs/design/ecs.md amendment 27 point 22 (g)).
+    switched: bool,
     /// Its record: `Add`, `Replace`, or none for a value replaced that writes none.
     kind: Option<StructureKind>,
 }
@@ -2725,6 +2740,7 @@ impl AddValues<'_, '_> {
                 had,
                 staged: false,
                 keyed: true,
+                switched: false,
                 kind: recorded(had, changes),
             });
             return Ok(());
@@ -2768,6 +2784,7 @@ impl AddValues<'_, '_> {
             had,
             staged: has_store,
             keyed: false,
+            switched: decl.toggle,
             kind: recorded(had, changes),
         });
         Ok(())
@@ -2820,6 +2837,7 @@ impl AddValues<'_, '_> {
             had: false,
             staged: has_store,
             keyed: false,
+            switched: false,
             kind: Some(StructureKind::Add),
         });
         Ok(())
@@ -2898,10 +2916,11 @@ fn place_all(
         } else {
             change.allocate_row(to, to_archetype.columns(), group, entity)?
         };
-        // One value replaced takes its new value in the move; the others move, then take it.
+        // One value replaced takes its new value in the move; the others move, then take it,
+        // and so does any with a switch, which keeps its switch and its mark.
         let replaced = inserting
             .iter()
-            .find(|inserted| inserted.staged && inserted.had)
+            .find(|inserted| inserted.staged && inserted.had && !inserted.switched)
             .map(|inserted| inserted.key);
         let moved = change.move_held_row(
             RowAt {

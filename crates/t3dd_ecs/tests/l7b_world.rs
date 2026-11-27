@@ -55,6 +55,18 @@ impl GroupKey for Band {
     }
 }
 
+/// A key that groups the rows and has a switch: a change of group keeps its switch.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "hold.shelf")]
+#[component(group_key, toggle)]
+struct Shelf(u16);
+
+impl GroupKey for Shelf {
+    fn group_value(&self) -> u128 {
+        u128::from(self.0)
+    }
+}
+
 /// A spot: what an entity is given with its companion, `Mark`, when it has none.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
 #[reflect(name = "hold.spot")]
@@ -124,6 +136,7 @@ static HOLD: ComponentSet = component_set!(
     KeyedAnchor,
     Plain,
     Band,
+    Shelf,
     Spot,
     Mark,
     Lamp,
@@ -649,6 +662,76 @@ fn several_types_now_in_one_move() -> Outcome {
     assert_eq!(moves_of(&moved, entity), 1);
     assert_eq!(read::<Band>(&world, entity)?, Band(5));
     assert_eq!(taken(&seen), vec![]);
+    Ok(())
+}
+
+#[test]
+fn several_types_keep_a_toggle_off() -> Outcome {
+    let (mut world, _, _) = world()?;
+    let lamp = key::<Lamp>(&world)?;
+    let flag = key::<Flag>(&world)?;
+    // A lamp switched off, then given again with a type it lacks, first or second: the move
+    // keeps its switch off. A flag switched on keeps it on the same way.
+    let orders: [&[(&t3dd_ecs::ComponentDecl, &dyn Reflect)]; 2] = [
+        &[(Lamp::DECL, &Lamp(2)), (Plain::DECL, &Plain(2))],
+        &[(Plain::DECL, &Plain(2)), (Lamp::DECL, &Lamp(2))],
+    ];
+    for values in orders {
+        let entity = world.create_now(&mut ReflectedValues(&[(Lamp::DECL, &Lamp(1))]))?;
+        world.set_enabled_now(entity, lamp, false)?;
+        world.insert_all_now(entity, &mut ReflectedValues(values))?;
+        assert!(!world.is_enabled(entity, lamp)?, "a lamp switched off");
+        assert_eq!(read::<Lamp>(&world, entity)?, Lamp(2));
+        assert_eq!(read::<Plain>(&world, entity)?, Plain(2));
+    }
+    let entity = world.create_now(&mut ReflectedValues(&[(Flag::DECL, &Flag(1))]))?;
+    world.set_enabled_now(entity, flag, true)?;
+    world.insert_all_now(
+        entity,
+        &mut ReflectedValues(&[(Flag::DECL, &Flag(2)), (Plain::DECL, &Plain(2))]),
+    )?;
+    assert!(world.is_enabled(entity, flag)?, "a flag switched on");
+    assert_eq!(read::<Flag>(&world, entity)?, Flag(2));
+    Ok(())
+}
+
+#[test]
+fn a_change_of_group_keeps_switches_and_marks() -> Outcome {
+    let (mut world, _, writer) = world()?;
+    let [lamp, plain, shelf] = [
+        key::<Lamp>(&world)?,
+        key::<Plain>(&world)?,
+        key::<Shelf>(&world)?,
+    ];
+    let grouped = world.create_now(&mut ReflectedValues(&[
+        (Band::DECL, &Band(1)),
+        (Lamp::DECL, &Lamp(1)),
+        (Plain::DECL, &Plain(1)),
+    ]))?;
+    let shelved = world.create_now(&mut ReflectedValues(&[(Shelf::DECL, &Shelf(1))]))?;
+    let by_writer = world.create_now(&mut ReflectedValues(&[(Shelf::DECL, &Shelf(1))]))?;
+    world.set_enabled_now(grouped, lamp, false)?;
+    world.set_enabled_now(shelved, shelf, false)?;
+    world.set_enabled_now(by_writer, shelf, false)?;
+    // By the writer: a key of group with a switch, given a new group, keeps its switch off.
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.insert(by_writer, Shelf(2));
+    })?;
+    world.write_queued_now()?;
+    assert!(!world.is_enabled(by_writer, shelf)?, "by the writer");
+    assert_eq!(read::<Shelf>(&world, by_writer)?, Shelf(2));
+    // At once, in a node: the other types of the row keep their switch and their marks; the
+    // key itself, with a switch, keeps its switch.
+    in_a_node(&mut world)?;
+    world.insert_now(grouped, Band(2))?;
+    world.insert_now(shelved, Shelf(2))?;
+    assert!(!world.is_enabled(grouped, lamp)?, "the other types");
+    assert!(!world.is_enabled(shelved, shelf)?, "the key itself");
+    assert_eq!(changed(&world, lamp, 11)?, 0);
+    assert_eq!(changed(&world, plain, 11)?, 0);
+    assert_eq!(read::<Band>(&world, grouped)?, Band(2));
+    assert_eq!(read::<Shelf>(&world, shelved)?, Shelf(2));
     Ok(())
 }
 
