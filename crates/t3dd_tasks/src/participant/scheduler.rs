@@ -258,10 +258,16 @@ fn resolve_all(
                 config.frame_workers,
                 crate::commands::frame_workers_within(plan.frame),
             ),
-            resolve(config.service_workers, plan.service),
+            resolve(
+                config.service_workers,
+                crate::commands::service_workers_within(plan.service),
+            ),
         )
     };
-    let blocking = resolve(config.max_blocking, plan.blocking);
+    let blocking = resolve(
+        config.max_blocking,
+        crate::commands::blocking_within(plan.blocking),
+    );
     let service_helps = choose(
         config.service_helps_frame,
         crate::commands::service_helps_on(topology, rules.fast_level_min_capacity),
@@ -1849,6 +1855,34 @@ mod tests {
             );
             std::thread::sleep(core::time::Duration::from_millis(1));
         }
+    }
+
+    /// Amendment 26 point 22 (a): on a machine past the most workers of service and blocking
+    /// tasks the settings admit, the scheduler resolves them within their ranges, by the
+    /// functions the registry reads (`the_counts_of_the_rules_stay_within_their_ranges`).
+    #[test]
+    fn the_counts_resolved_stay_within_their_ranges() {
+        use crate::commands::{TaskServiceSettings, TaskSettings};
+
+        // Two levels of three times the most blocking tasks: the service, the slow level, and
+        // its half that may block, pass their most.
+        let level =
+            u16::try_from(*TaskServiceSettings::MAX_BLOCKING_RANGE.end() * 3).unwrap_or(u16::MAX);
+        let Ok(topology) = given_machine(&[("Performance", level), ("Efficiency", level)]) else {
+            panic!("no topology");
+        };
+        let config = SchedulerConfig::default();
+        let resolved = super::resolve_all(&config, &config.worker_rules, &topology, 0, u32::MAX);
+        assert!(resolved.plan.service > *TaskSettings::SERVICE_WORKERS_RANGE.end());
+        assert_eq!(
+            resolved.counts.service,
+            *TaskSettings::SERVICE_WORKERS_RANGE.end()
+        );
+        assert!(resolved.plan.blocking > *TaskServiceSettings::MAX_BLOCKING_RANGE.end());
+        assert_eq!(
+            resolved.counts.blocking_allowed,
+            *TaskServiceSettings::MAX_BLOCKING_RANGE.end()
+        );
     }
 
     /// Amendment 26 point 22 (f): the most searchers of a family, a part of a count of workers,

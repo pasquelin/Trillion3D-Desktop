@@ -257,13 +257,31 @@ pub(crate) fn frame_workers_within(frame: u32) -> u32 {
 
 /// `task.service_workers`: `s` of §3.3.
 fn service_workers_rule(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Unsigned(u64::from(plan_of_facts(view).service))
+    SettingValue::Unsigned(u64::from(service_workers_within(
+        plan_of_facts(view).service,
+    )))
+}
+
+/// The service workers the rule of §3.3 gives, `service`, within the range of
+/// `task.service_workers`: the registry and the scheduler read it here (amendment 26
+/// point 22 (a)).
+pub(crate) fn service_workers_within(service: u32) -> u32 {
+    let range = TaskSettings::SERVICE_WORKERS_RANGE;
+    service.clamp(*range.start(), *range.end())
+}
+
+/// The blocking tasks the rule of §3.3 gives, `blocking`, within the range of
+/// `task.service.max_blocking`: the registry and the scheduler read it here (amendment 26
+/// point 22 (a)).
+pub(crate) fn blocking_within(blocking: u32) -> u32 {
+    let range = TaskServiceSettings::MAX_BLOCKING_RANGE;
+    blocking.clamp(*range.start(), *range.end())
 }
 
 /// `task.service.max_blocking`: max(1, ⌊s × `task.rule.blocking_share`⌋), the floor of the
 /// rule kept by `plan_workers` itself.
 fn blocking_rule(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Unsigned(u64::from(plan_of_facts(view).blocking))
+    SettingValue::Unsigned(u64::from(blocking_within(plan_of_facts(view).blocking)))
 }
 
 /// `task.max_participants`: the participants possible, the sum of the most units of the
@@ -2538,6 +2556,30 @@ mod tests {
         assert_eq!(
             frame_workers_rule(&view),
             SettingValue::Unsigned(u64::from(*frame.end()))
+        );
+        // Amendment 26 point 22 (a): the service and its blocking tasks on two levels of
+        // three times the most blocking tasks, the machine of
+        // `the_counts_resolved_stay_within_their_ranges`, stop at the most of their ranges.
+        let (service, blocking) = (
+            TaskSettings::SERVICE_WORKERS_RANGE,
+            TaskServiceSettings::MAX_BLOCKING_RANGE,
+        );
+        let each = blocking.end() * 3;
+        let two = facts(
+            vec![
+                level("performance", each, each),
+                level("efficiency", each, each),
+            ],
+            "linux",
+        );
+        let view = FactView::of_facts(&two, READS);
+        assert_eq!(
+            service_workers_rule(&view),
+            SettingValue::Unsigned(u64::from(*service.end()))
+        );
+        assert_eq!(
+            blocking_rule(&view),
+            SettingValue::Unsigned(u64::from(*blocking.end()))
         );
     }
 
