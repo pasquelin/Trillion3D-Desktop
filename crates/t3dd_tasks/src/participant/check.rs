@@ -430,6 +430,10 @@ fn check_throttle(config: &SchedulerConfig) -> Result<(), TaskError> {
         throttle.most_iterations,
         P::PROBE_ITERATIONS_RANGE,
     )?;
+    combined(crate::commands::iterations_valid(
+        throttle.least_iterations,
+        throttle.most_iterations,
+    ))?;
     within(
         P::MIN_RESOLUTION_MULTIPLE,
         throttle.min_resolution_multiple,
@@ -953,6 +957,18 @@ mod tests {
         }
         let mut config = SchedulerConfig::default();
         config.jobs.command_places = most;
+        assert_eq!(check_config(&config), Ok(()));
+        // The least length of the loop of the probe past the most (amendment 26 point 22).
+        let range = crate::commands::TaskThrottleSettings::PROBE_ITERATIONS_RANGE;
+        let mut config = SchedulerConfig::default();
+        config.throttle.least_iterations = *range.end();
+        config.throttle.most_iterations = *range.start();
+        assert!(matches!(
+            check_config(&config),
+            Err(TaskError::SettingsRefused { settings, .. })
+                if settings.contains(&"task.throttle.probe_iterations")
+        ));
+        config.throttle.most_iterations = *range.end();
         assert_eq!(check_config(&config), Ok(()));
     }
 

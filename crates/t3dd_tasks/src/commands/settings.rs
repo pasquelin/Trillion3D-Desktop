@@ -1911,6 +1911,20 @@ pub(crate) fn calibration_runs_valid(runs: Option<u64>) -> Result<(), Combinatio
     Ok(())
 }
 
+/// The lengths of the loop of the probe a calibration chooses among: the least no longer
+/// than the most. The registry gives both from the one setting `task.throttle.probe_iterations`
+/// (one length, or its whole range), which never breaks this; a configuration written by
+/// hand holds two values, judged here (amendment 26 point 22).
+pub(crate) fn iterations_valid(least: u32, most: u32) -> Result<(), CombinationError> {
+    if least > most {
+        return Err(CombinationError {
+            settings: &["task.throttle.probe_iterations"],
+            reason: "the least length of the loop of the probe is no longer than the most",
+        });
+    }
+    Ok(())
+}
+
 /// The settings of the domain `task.panic` (§3.24 point 1).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.panic_settings", version = 1, default)]
