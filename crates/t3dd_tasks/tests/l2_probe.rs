@@ -15,11 +15,11 @@ use std::time::Instant;
 
 use l2_common::{levels, one_level, quiet_config, until, within};
 use t3dd_base::NanoDuration;
-use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Counter, NativeThreads, Scheduler, SchedulerConfig,
     SchedulerStatus, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, ThreadProvider,
 };
+use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 fn nothing(_ctx: &TaskContext<'_>, _payload: TaskPayload) {}
 
 static NOTHING: TaskKind = TaskKind {
