@@ -1472,8 +1472,8 @@ mod tests {
         trait AmbiguousIfClone<A> {
             fn checked() {}
         }
-        impl<T: ?Sized> AmbiguousIfClone<()> for T {}
-        impl<T: ?Sized + Clone> AmbiguousIfClone<u8> for T {}
+        impl<T> AmbiguousIfClone<()> for T {}
+        impl<T: Clone> AmbiguousIfClone<u8> for T {}
         <NativeRead<'static, Probe> as AmbiguousIfSend<_>>::checked();
         <NativeRead<'static, Probe> as AmbiguousIfClone<_>>::checked();
     }
