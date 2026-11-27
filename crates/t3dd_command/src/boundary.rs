@@ -2082,8 +2082,14 @@ impl<'w> ServicePass<'w> {
     /// marked element less.
     fn forget_mark(&mut self, list: usize, envelope: &mut Envelope) {
         if core::mem::take(&mut envelope.counted) {
-            self.left[list].counted = self.left[list].counted.saturating_sub(1);
+            self.one_mark_less(list);
         }
+    }
+
+    /// A marked element is gone from its list of node S2 alone: the list counts one marked
+    /// element less.
+    fn one_mark_less(&mut self, list: usize) {
+        self.left[list].counted = self.left[list].counted.saturating_sub(1);
     }
 
     /// Counts what the pass left at the head of each list, each element once however many
@@ -2324,8 +2330,8 @@ impl<'w> ServicePass<'w> {
             };
             let marked = held.pending.counted;
             if !self.announce(held) && marked {
-                // Gone from its list for good: one marked element less.
-                self.left[LEFT_HELD].counted = self.left[LEFT_HELD].counted.saturating_sub(1);
+                // Gone from its list for good.
+                self.one_mark_less(LEFT_HELD);
             }
         }
         // Each start held was tried: those held again are behind, none waits at the head.
@@ -2996,7 +3002,6 @@ mod tests {
             pass.rotate_later(2);
             if let Some(mut fourth) = registry.later.pop() {
                 pass.forget_mark(LEFT_LATER, &mut fourth);
-                fourth.counted = false;
                 let _ = registry.later.push(fourth);
             }
             pass.leave(LEFT_LATER, 3);
