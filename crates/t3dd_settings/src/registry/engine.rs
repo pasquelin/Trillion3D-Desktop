@@ -4475,7 +4475,9 @@ fn catch_up(
 /// Checks `value` on `reference` as it would be after the write: its bounds through the
 /// reflection and, when given, the check of the set. The value goes in and comes back in the
 /// canonical form of its kind (`120` for a rate is `120/1`); for a setting per key, the former
-/// value of the key is written back and given, for the caller to release.
+/// value of the key is written back and given, for the caller to release, and only the cell
+/// of that key is checked, as the reading of a file checks it: one check whatever the count of
+/// keys, and the other keys never answer for it.
 fn check_on_reference(
     reference: &mut dyn crate::decl::SettingSetValue,
     plan: &ValuePlan,
@@ -4484,10 +4486,15 @@ fn check_on_reference(
 ) -> (Result<(), Refusal>, Option<SettingValue>) {
     let (kind, leaf) = (plan.kind, plan.leaf);
     let wrong = Refusal::WrongType { expected: kind };
+    let cell = plan.key_slot.and_then(|slot| usize::try_from(slot).ok());
     let checked = |reference: &dyn crate::decl::SettingSetValue| {
         let reflected: &dyn Reflect = reference;
-        let bounded =
-            resolve(reflected, &plan.path).and_then(|leaf_value| check_bounds(leaf, leaf_value));
+        let bounded = resolve(reflected, &plan.path)
+            .and_then(|held| match cell {
+                Some(slot) => held.field(slot).ok_or(ReflectError::NoSuchField),
+                None => Ok(held),
+            })
+            .and_then(|held| check_bounds(leaf, held));
         match (bounded, check) {
             (Ok(()), Some(check)) => {
                 check(reference).map_err(|error| Refusal::InvalidCombination { error })

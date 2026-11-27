@@ -701,7 +701,7 @@ impl SettingsRegistry {
         keys: &[SettingKey],
         context: &DefaultContext,
     ) -> Result<(), SettingsError> {
-        let reference = (decl.new_default)(context);
+        let mut reference = (decl.new_default)(context);
         let type_desc = reference.type_desc();
         let module_rank = match self.modules.iter().position(|held| held.name == module) {
             Some(at) => at,
@@ -731,6 +731,22 @@ impl SettingsRegistry {
                 leaf_of(type_desc, setting.path).ok_or(SettingsError::BadPath(setting.name))?;
             let kind =
                 kind_of(setting, leaf).ok_or(SettingsError::TypeNotAdmitted(setting.name))?;
+            // A setting per key: its list takes its size once, at its first key, so that the
+            // check of a default of a key and the values of the freeze write in place.
+            if key_slot == Some(0)
+                && let Some(count) = setting
+                    .keys
+                    .and_then(|keys| self.index.keys_of(keys))
+                    .map(<[_]>::len)
+            {
+                let reflected: &mut dyn Reflect = &mut *reference;
+                let sized = t3dd_reflect::resolve_mut(reflected, &path)
+                    .and_then(|list| list.resize_items(count));
+                debug_assert!(
+                    sized.is_ok(),
+                    "the list of a setting per key takes its size"
+                );
+            }
             let group = decl.group_of(field);
             check_selector(setting, kind, group)?;
             let slot = match scope_rank(setting.scope) {

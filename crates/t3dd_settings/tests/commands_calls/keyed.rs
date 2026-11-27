@@ -11,9 +11,9 @@ use t3dd_settings::commands::SettingsSearch;
 use t3dd_settings::commands::forms::{CoverageResult, Description, GetResult, ProvenanceResult};
 use t3dd_settings::{
     ClearRequest, ClearWhat, DeclaredKey, DefaultRule, EntryValue, FactView, KeyDefault,
-    KeySetFault, SettingChoice, SettingDecl, SettingSetDecl, SettingTarget, SettingValue, Settings,
-    SettingsBatch, SettingsBuilder, SettingsEntry, SettingsError, SettingsRegistry, Source,
-    VersionOut, WriteRequest, codes,
+    KeySetFault, SettingChoice, SettingDecl, SettingSetDecl, SettingTarget, SettingType,
+    SettingValue, Settings, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsError,
+    SettingsRegistry, Source, VersionOut, WriteRequest, codes,
 };
 
 use crate::host::{
@@ -466,4 +466,125 @@ struct WideSettings {
     #[setting(default = 99, machine = none, origin = "reasoning: a test",
               sources = "project, session", writer = player, keys = "lane_kinds")]
     weight: t3dd_settings::KeyedSetting<u32>,
+}
+
+#[test]
+fn declaration_out_of_bounds_does_not_accuse_a_module() -> Outcome {
+    // The fast lane gets a valid default of its module; the slow one keeps that of its
+    // declaration, out of its bounds: the check of the fast one reads its own cell only.
+    let own = swift(SettingValue::Unsigned(u64::from(FAST_LANE_WEIGHT)));
+    let keys = [
+        DeclaredKey::with_default(lane_key("fast"), own),
+        DeclaredKey::plain(lane_key("slow")),
+    ];
+    let registry = freeze_lanes(&[&keys], &[WideSettings::DECL])?;
+    let lanes = registry
+        .current(WideSettings::DECL, None)
+        .ok_or("the lanes")?;
+    assert_eq!(
+        lanes.read_keyed(WideSettings::WEIGHT.field, 0),
+        SettingValue::Unsigned(u64::from(FAST_LANE_WEIGHT))
+    );
+    Ok(())
+}
+
+std::thread_local! {
+    /// The cells of [`Counted`] a walk read on this thread: one per check of its bounds.
+    static CELLS_READ: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// A weight that counts each time a walk reads it, as a check of its bounds does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Counted(u32);
+
+/// The bits of a [`Counted`], as a walk gives them.
+const COUNTED_BITS: u8 = 32;
+
+impl Reflected for Counted {
+    const VALUE_KIND: t3dd_reflect::ValueKind = t3dd_reflect::ValueKind::Int {
+        bits: COUNTED_BITS,
+        signed: false,
+    };
+    const TYPE_DESC: &'static t3dd_reflect::TypeDesc =
+        &t3dd_reflect::TypeDesc::opaque("tally.counted", Self::VALUE_KIND, None);
+}
+
+impl Reflect for Counted {
+    fn type_desc(&self) -> &'static t3dd_reflect::TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, _index: usize) -> Option<&dyn Reflect> {
+        None
+    }
+
+    fn field_mut(&mut self, _index: usize) -> Option<&mut dyn Reflect> {
+        None
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), t3dd_reflect::ReflectError> {
+        let other = t3dd_reflect::value_as::<Self>(other)
+            .ok_or(t3dd_reflect::ReflectError::TypeMismatch)?;
+        *self = *other;
+        Ok(())
+    }
+
+    fn visit(&self, visitor: &mut dyn t3dd_reflect::ValueVisitor) {
+        CELLS_READ.with(|read| read.set(read.get() + 1));
+        visitor.unsigned(u64::from(self.0), COUNTED_BITS);
+    }
+}
+
+impl SettingType for Counted {
+    fn to_value(&self) -> SettingValue {
+        self.0.to_value()
+    }
+
+    fn from_value(value: &SettingValue) -> Result<Self, t3dd_settings::KindMismatch> {
+        u32::from_value(value).map(Self)
+    }
+}
+
+/// A weight per lane that counts the cells a check reads.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "tally.settings", version = 1, default)]
+#[settings(domain = "tally", group = none)]
+struct TallySettings {
+    /// The weight of a lane.
+    #[reflect(range(1..=50), unit = "none")]
+    #[setting(default = Counted(5), machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player, keys = "lane_kinds")]
+    weight: t3dd_settings::KeyedSetting<Counted>,
+}
+
+/// The lanes of the count.
+const COUNTED_LANES: usize = 24;
+
+/// The cells a freeze of the counted lanes reads, each key with a default of its own or not.
+fn cells_read_at_freeze(with_defaults: bool) -> Result<usize, SettingsError> {
+    let keys: Vec<DeclaredKey> = (0..COUNTED_LANES)
+        .map(|rank| {
+            let key = lane_key(&format!("lane_{rank}"));
+            if with_defaults {
+                DeclaredKey::with_default(
+                    key,
+                    swift(SettingValue::Unsigned(u64::from(FAST_LANE_WEIGHT))),
+                )
+            } else {
+                DeclaredKey::plain(key)
+            }
+        })
+        .collect();
+    CELLS_READ.with(|read| read.set(0));
+    freeze_lanes(&[&keys], &[TallySettings::DECL])?;
+    Ok(CELLS_READ.with(core::cell::Cell::get))
+}
+
+#[test]
+fn keyed_freeze_checks_each_cell_once() -> Outcome {
+    // What the defaults of the keys add to a freeze: one cell read per key, never the cells
+    // of the other keys.
+    let added = cells_read_at_freeze(true)? - cells_read_at_freeze(false)?;
+    assert_eq!(added, COUNTED_LANES);
+    Ok(())
 }
