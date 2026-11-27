@@ -1856,19 +1856,21 @@ enum Waiting {
 
 /// Marks counted, among the first `head` elements of `queue`, those not counted yet, the
 /// queue kept in its order: how many it marked, `marked` (how many of its elements carry the
-/// mark) raised by as many. Nothing is done when each element carries it already. `queue`
-/// is a list node S2 alone fills and empties: each element taken goes back at once; one
-/// that does not (the queue full) is handed back.
+/// mark) raised by as many. Each element that carries the mark is among the first `head`:
+/// those a pass leaves at the head of its list hold the ones an earlier pass left, and an
+/// element enters behind them without the mark. So nothing is done when `marked` reaches
+/// `head`. `queue` is a list node S2 alone fills and empties: each element taken goes back
+/// at once; one that does not (the queue full) is handed back.
 fn mark_waiting<T>(
     queue: &BoundedQueue<T>,
     head: usize,
     marked: &mut usize,
     counted: impl Fn(&mut T) -> &mut bool,
 ) -> (u64, Option<T>) {
-    let len = queue.len();
-    if *marked >= len {
+    if *marked >= head {
         return (0, None);
     }
+    let len = queue.len();
     let mut newly = 0_usize;
     let mut lost = None;
     for rank in 0..len {
