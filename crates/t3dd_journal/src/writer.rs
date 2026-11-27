@@ -52,9 +52,12 @@ pub(crate) fn clock() -> &'static MonotonicClock {
 const PENDING: u8 = 1;
 const ENDED: u8 = 1 << 1;
 
-/// The states of an entry of the list of rings.
+/// Fixed (structure): the state of an entry of the list of rings that no thread holds.
 const ENTRY_FREE: u8 = 0;
+/// Fixed (structure): the state of an entry claimed by a thread being registered.
 const ENTRY_CLAIMED: u8 = 1;
+/// Fixed (structure): the state of a live entry, whose ring its thread writes and the
+/// service drains.
 const ENTRY_LIVE: u8 = 2;
 
 /// An entry of the list of rings: what the writer, the service and the loop share of one

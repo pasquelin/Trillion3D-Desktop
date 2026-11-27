@@ -53,8 +53,9 @@ impl CpuZone {
     /// context of trace of a call, for example). Each call adds a line.
     ///
     /// Without instrumentation it does nothing and allocates nothing. With it, the client
-    /// copies the text; a text longer than [`ZONE_TEXT_MAX_BYTES`](crate::ZONE_TEXT_MAX_BYTES)
-    /// is cut at the last character boundary before that length.
+    /// copies the text; a text longer than the build setting `profiling.zone_text_max_bytes`
+    /// ([`ZONE_TEXT_MAX_BYTES_BUILT`](crate::ZONE_TEXT_MAX_BYTES_BUILT)) is cut at the last
+    /// character boundary before that length.
     #[inline(always)]
     pub fn attach_text(&self, text: &str) {
         self._zone.attach_text(text);

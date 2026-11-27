@@ -59,6 +59,8 @@ pub struct EventRecord {
 
 impl FixedRecord for EventRecord {
     const WORDS: usize = EVENT_HEADER_WORDS + EVENT_PAYLOAD_WORDS;
+    type Words = [u64; Self::WORDS];
+    const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
     fn to_words(&self, out: &mut [u64]) {
         out[0] = self.seq;

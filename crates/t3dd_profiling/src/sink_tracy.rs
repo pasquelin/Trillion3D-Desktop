@@ -26,14 +26,15 @@ const NO_CALL_STACK: u16 = 0;
 /// remains before it returns.
 const CLIENT_IS_NEVER_STOPPED: bool = cfg!(target_vendor = "apple");
 
-/// How long the sending thread of the client sleeps when it finds nothing to send, before
-/// it looks again. Fixed by the client library, as read in the release
+/// Fixed (standard): how long the sending thread of the client sleeps when it finds nothing
+/// to send, before it looks again. Fixed by the client library, as read in the release
 /// [`TRACY_RELEASE`](crate::TRACY_RELEASE) names: not a setting, and to be read again
 /// when that release changes.
 const CLIENT_POLL_PERIOD: Duration = Duration::from_millis(10);
 
-/// Polling periods the last events are given to leave: one for the sleep the sending
-/// thread may have just begun, one for the pass in which it collects and sends them.
+/// Fixed (structure): polling periods the last events are given to leave, one for the sleep
+/// the sending thread may have just begun, one for the pass in which it collects and sends
+/// them.
 ///
 /// Not a setting: the number follows from the loop of the sending thread, which sleeps
 /// once, then makes one pass that sends. It changes only if that loop does.
@@ -61,9 +62,15 @@ impl CpuZone {
     }
 
     pub fn attach_text(&self, text: &str) {
-        let end = text.floor_char_boundary(crate::ZONE_TEXT_MAX_BYTES);
-        self._span.emit_text(text.get(..end).unwrap_or_default());
+        self._span.emit_text(kept_zone_text(text));
     }
+}
+
+/// What a zone keeps of `text`: at most `ZONE_TEXT_MAX_BYTES` bytes, cut at the last
+/// character boundary before them.
+fn kept_zone_text(text: &str) -> &str {
+    let end = text.floor_char_boundary(crate::ZONE_TEXT_MAX_BYTES);
+    text.get(..end).unwrap_or_default()
 }
 
 #[inline]
@@ -224,7 +231,41 @@ mod tests {
     use std::cell::Cell;
     use std::time::Instant;
 
-    use super::{Client, LAST_EVENTS_WAIT, last_events_wait, let_last_events_leave};
+    use super::{
+        Client, LAST_EVENTS_WAIT, kept_zone_text, last_events_wait, let_last_events_leave,
+    };
+
+    /// A zone keeps the length of text its build setting says, cut at a character
+    /// boundary: whatever `T3DD_PROFILING_ZONE_TEXT_MAX_BYTES` the build was given.
+    #[test]
+    fn a_zone_keeps_the_length_of_text_its_build_setting_says() {
+        let most = crate::ZONE_TEXT_MAX_BYTES;
+        let long = "a".repeat(most + 1);
+        assert_eq!(kept_zone_text(&long).len(), most);
+        assert_eq!(kept_zone_text(&long[..most]), &long[..most]);
+        // A character of two bytes across the limit is left out whole.
+        let across = format!("{}é", "a".repeat(most - 1));
+        assert_eq!(kept_zone_text(&across), &across[..most - 1]);
+    }
+
+    /// A text as long as the upper bound of `profiling.zone_text_max_bytes` reaches the
+    /// client, which takes a length strictly under `u16::MAX` and stops the process
+    /// otherwise: the process goes on. Built with the variable of the build at that bound,
+    /// `attach_text` cuts a longer text to it and sends it the same way.
+    #[test]
+    fn a_text_of_the_upper_bound_reaches_the_client() {
+        let Ok(most) = usize::try_from(crate::ZONE_TEXT_MAX_BYTES_MOST) else {
+            panic!("the upper bound of the length of a text does not fit a length");
+        };
+        let text = "a".repeat(most);
+        let span = Client::start().span(
+            tracy_client::span_location!("test text at the upper bound"),
+            super::NO_CALL_STACK,
+        );
+        span.emit_text(&text);
+        let zone = crate::cpu_zone!("test text cut at the build setting");
+        zone.attach_text(&format!("{text}a"));
+    }
 
     /// Calls made in a row. On a busy machine one call that returned at once cannot be
     /// told from one that waited: a wait is too short. This many waits cannot be missed.

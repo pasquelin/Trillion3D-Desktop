@@ -107,6 +107,8 @@ impl CallRecordEntry {
 
 impl FixedRecord for CallRecordEntry {
     const WORDS: usize = CALL_RECORD_WORDS;
+    type Words = [u64; Self::WORDS];
+    const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
     fn to_words(&self, out: &mut [u64]) {
         out[0] = self.source;

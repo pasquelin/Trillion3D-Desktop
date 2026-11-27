@@ -71,6 +71,8 @@ struct Wide([u64; 16]);
 
 impl FixedRecord for Wide {
     const WORDS: usize = 16;
+    type Words = [u64; Self::WORDS];
+    const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
     fn to_words(&self, out: &mut [u64]) {
         out.copy_from_slice(&self.0);
