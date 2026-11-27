@@ -142,9 +142,7 @@ fn track_in(
 
 /// Creates `count` marks in the world of `track`, at home, of the values 0 to `count`.
 fn add_marks(rig: &mut Rig, track: TrackId, count: u64) {
-    let Some(lot) = rig.conductor.track_lot(track) else {
-        panic!("the track is home");
-    };
+    let lot = rig.home_lot(track);
     for value in 0..count {
         let made = lot
             .world
@@ -162,9 +160,7 @@ fn play(rig: &mut Rig, start: Nanos, from: u64, to: u64) {
 
 /// The state of the families in the world of `track`, at home, read by `read`.
 fn steps_of<T>(rig: &mut Rig, track: TrackId, read: impl Fn(&FamilySteps) -> T) -> T {
-    let Some(lot) = rig.conductor.track_lot(track) else {
-        panic!("the track is home");
-    };
+    let lot = rig.home_lot(track);
     match lot.world.resource::<FamilySteps>() {
         Ok(steps) => read(&steps),
         Err(error) => panic!("the state of the families: {error}"),

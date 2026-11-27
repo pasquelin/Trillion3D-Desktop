@@ -10,7 +10,7 @@ use t3dd_ecs::{
     system,
 };
 use t3dd_frame::clock::{SimClock, StepMode};
-use t3dd_frame::conductor::TrackGraphs;
+use t3dd_frame::conductor::{TrackGraphs, TrackLot};
 use t3dd_frame::service::ServiceGraph;
 use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::step::{
@@ -18,14 +18,13 @@ use t3dd_frame::step::{
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    PublishTarget, PublishedCopies, SettingSetDecl, SettingValue, SettingsBatch, SettingsEntry,
-    SettingsRegistry, TrackDelta, VersionOut,
+    DeclIndex, PublishTarget, PublishedCopies, SettingSetDecl, SettingValue, SettingsEntry,
 };
 use t3dd_tasks::BoundGraph;
 
 use super::commands::project_write;
-use crate::l2_common::facts::{TEST_L1D_BYTES, registry_of, session_write, test_facts_with_l1d};
-use crate::l2_common::settings::key;
+use crate::l2_common::facts::{TEST_L1D_BYTES, session_write, test_facts_with_l1d};
+use crate::l2_common::settings::TrialSettings;
 use crate::l2_common::{Rig, idle_service, locked, main_graph, spec, world_of};
 
 /// A value the systems of the tests write.
@@ -244,42 +243,31 @@ pub fn service_graph(rig: &Rig, template: ServiceTemplate) -> ServiceGraph {
 
 /// Installs `copies` in the world of `track`, at home.
 pub fn install_copies(rig: &mut Rig, track: TrackId, copies: PublishedCopies) {
-    let Some(lot) = rig.conductor.track_lot(track) else {
-        panic!("the track is home");
-    };
+    let lot = rig.home_lot(track);
     assert!(lot.world.install_settings(copies).is_ok());
 }
 
 /// A registry of settings of the sets a test gives, which makes versions and puts their
-/// buffers in the mailbox of a track at home, as the route of a lot of service would.
-pub struct TestSettings {
-    registry: SettingsRegistry,
-    batch: SettingsBatch,
-    out: VersionOut,
-    invocation: u64,
-}
+/// The registry of settings of the tests, which puts the buffers of its versions in the
+/// mailbox of a track at home, as the route of a lot of service would.
+pub struct TestSettings(TrialSettings);
 
 impl TestSettings {
     /// A registry of `sets`, each with the module that declares it.
     pub fn new(sets: &[(&'static str, &'static SettingSetDecl)]) -> Self {
-        Self {
-            registry: registry_of(sets),
-            batch: SettingsBatch::new(),
-            out: VersionOut::new(),
-            invocation: 0,
-        }
+        Self(TrialSettings::of(sets))
     }
 
     /// The world of `track`, at home, is born `name`: its copies installed.
     pub fn born(&mut self, rig: &mut Rig, track: TrackId, name: &str) {
-        let copies = self.registry.track_born(track, Some(key(name)), None);
+        let copies = self.0.track_born(track, name);
         install_copies(rig, track, copies);
     }
 
     /// Writes `value` to `name` (with its address) in the session, and puts the buffer of
     /// `track` in its mailbox, dated at its next step.
     pub fn write(&mut self, rig: &mut Rig, track: TrackId, name: &str, value: SettingValue) {
-        self.publish(rig, track, name, session_write(name, value));
+        self.publish(rig, track, name, |_, _| session_write(name, value));
     }
 
     /// Writes `value` to `name` in the file of the project, swapped in, as `write` does.
@@ -290,40 +278,47 @@ impl TestSettings {
         name: &str,
         value: SettingValue,
     ) {
-        let entry = project_write(self.registry.decl_index(), name, value, self.invocation);
-        self.publish(rig, track, name, entry);
+        self.publish(rig, track, name, |index, made| {
+            project_write(index, name, value, made)
+        });
     }
 
-    /// Applies `entry`: the buffer of its version for `track`.
-    fn delta(&mut self, track: TrackId, name: &str, entry: SettingsEntry) -> TrackDelta {
-        self.invocation += 1;
-        self.batch.push(self.invocation, entry);
-        let Some(mut version) = self.registry.apply_batch(&mut self.batch, &mut self.out) else {
-            panic!("a version for {name}: {:?}", self.out.replies);
+    /// Applies `entry`, and puts the buffer of `track` in its mailbox, dated at its next step.
+    fn publish(
+        &mut self,
+        rig: &mut Rig,
+        track: TrackId,
+        name: &str,
+        make: impl FnOnce(&DeclIndex, u64) -> SettingsEntry,
+    ) {
+        let mut version = match self.0.apply_with(make) {
+            Ok(version) => version,
+            Err(replies) => panic!("a version for {name}: {replies}"),
         };
         let Some(delta) = version.take_delta(PublishTarget::Track(track)) else {
             panic!("a buffer for the track");
         };
-        self.batch.give_back_version(version);
-        delta
-    }
-
-    /// Applies `entry`, and puts the buffer of `track` in its mailbox, dated at its next step.
-    fn publish(&mut self, rig: &mut Rig, track: TrackId, name: &str, entry: SettingsEntry) {
-        let delta = self.delta(track, name, entry);
+        self.0.give_back_version(version);
         let at = rig
             .conductor
             .tracks()
             .get(track)
             .map_or(TickIndex(0), |sim| sim.clock.next_tick());
-        let Some(lot) = rig.conductor.track_lot(track) else {
-            panic!("the track is home");
-        };
-        assert!(lot.mailbox.push(delta, at).is_ok());
+        assert!(rig.home_lot(track).mailbox.push(delta, at).is_ok());
     }
 }
 
 /// The idle graph of service of the tests, standing for a main one.
 pub fn idle(rig: &Rig) -> ServiceGraph {
     main_graph(idle_service(&rig.scheduler))
+}
+
+impl Rig {
+    /// The lot of `track`, at home: the test fails here when it is out.
+    pub fn home_lot(&mut self, track: TrackId) -> &mut TrackLot {
+        match self.conductor.track_lot(track) {
+            Some(lot) => lot,
+            None => panic!("the track {} is not home", track.to_raw()),
+        }
+    }
 }

@@ -9,8 +9,8 @@ use t3dd_reflect::{
 use t3dd_settings::{
     DefaultOrigin, DefaultRule, FieldIndex, GroupName, KindMismatch, MachineRule, OnlyIn,
     PublishedCopies, Scope, SettingDecl, SettingSetDecl, SettingSetValue, SettingType,
-    SettingValue, SettingsBatch, SettingsRegistry, SettingsVersion, Source, SourceSet, TakesEffect,
-    VersionOut, Writer,
+    SettingValue, SettingsBatch, SettingsEntry, SettingsRegistry, SettingsVersion, Source,
+    SourceSet, TakesEffect, VersionOut, Writer,
 };
 
 /// Declares a set of one `u32` setting `$name` of scope `$scope`, its type `$ty`.
@@ -164,14 +164,31 @@ pub struct TrialSettings {
 impl TrialSettings {
     /// A registry with the two sets of the tests.
     pub fn new() -> Self {
-        let registry =
-            super::facts::registry_of(&[("trial", &TRIAL_TRACK_SET), ("trial", &TRIAL_OUTPUT_SET)]);
+        Self::of(&[("trial", &TRIAL_TRACK_SET), ("trial", &TRIAL_OUTPUT_SET)])
+    }
+
+    /// A registry of `sets`, each with the module that declares it.
+    pub fn of(sets: &[(&'static str, &'static SettingSetDecl)]) -> Self {
         Self {
-            registry,
+            registry: super::facts::registry_of(sets),
             batch: SettingsBatch::new(),
             out: VersionOut::new(),
             invocation: 0,
         }
+    }
+
+    /// Applies the entry `make` gives, from the index of the declarations and the number of the
+    /// entry: the version it makes, or what the registry answered.
+    pub fn apply_with(
+        &mut self,
+        make: impl FnOnce(&t3dd_settings::DeclIndex, u64) -> SettingsEntry,
+    ) -> Result<SettingsVersion, String> {
+        self.invocation += 1;
+        let entry = make(self.registry.decl_index(), self.invocation);
+        self.batch.push(self.invocation, entry);
+        self.registry
+            .apply_batch(&mut self.batch, &mut self.out)
+            .ok_or_else(|| format!("{:?}", self.out.replies))
     }
 
     /// The world of `track` is born, named `name`.
@@ -186,10 +203,8 @@ impl TrialSettings {
 
     /// Writes `value` to the setting `name` (with its address), in the session: the version.
     pub fn write(&mut self, name: &str, value: u64) -> Option<SettingsVersion> {
-        self.invocation += 1;
-        let entry = super::facts::session_write(name, SettingValue::Unsigned(value));
-        self.batch.push(self.invocation, entry);
-        self.registry.apply_batch(&mut self.batch, &mut self.out)
+        self.apply_with(|_, _| super::facts::session_write(name, SettingValue::Unsigned(value)))
+            .ok()
     }
 
     /// A buffer applied comes back.

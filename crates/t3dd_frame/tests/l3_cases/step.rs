@@ -135,9 +135,7 @@ fn paused_run_never_opens_step() {
         let (track, world) = add_track(&mut rig, "l3.paused", &[core(&SECOND)], true);
         let mut settings = TrialSettings::new();
         let copies = settings.track_born(track, "paused");
-        let Some(lot) = rig.conductor.track_lot(track) else {
-            panic!("the track is home");
-        };
+        let lot = rig.home_lot(track);
         assert!(lot.world.install_settings(copies).is_ok());
         let Some(mut version) = settings.write("trial.track.weight@paused", 9) else {
             panic!("a version");
@@ -152,9 +150,7 @@ fn paused_run_never_opens_step() {
         // the world came back out of a step, the track still paused at its step 0.
         assert_eq!(rig.conductor.status().settings_only_lots, 1);
         assert!(order(world).is_empty());
-        let Some(lot) = rig.conductor.track_lot(track) else {
-            panic!("the track came back");
-        };
+        let lot = rig.home_lot(track);
         assert!(lot.world.step().is_none());
         assert!(lot.mailbox.is_empty());
         assert_eq!(lot.returns.len(), 1);
@@ -186,9 +182,7 @@ fn failed_step_closed_before_world_returns() {
         rig.settle(start);
         // The run failed in its step: the hook left the step on the worker, so the world came
         // back out of it, and a binding of its storage can be taken again.
-        let Some(lot) = rig.conductor.track_lot(track) else {
-            panic!("the track came back");
-        };
+        let lot = rig.home_lot(track);
         assert!(lot.world.step().is_none());
         assert!(lot.world.storage_binding().is_ok());
         assert!(matches!(
@@ -282,9 +276,7 @@ fn failed_step_gives_systems_back_their_state() {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let systems = [core(&TOUCHER), core(&SEER), core(&FAIL_ONCE)];
         let (track, _) = add_track(&mut rig, "l3.given_back", &systems, false);
-        let Some(lot) = rig.conductor.track_lot(track) else {
-            panic!("the track is home");
-        };
+        let lot = rig.home_lot(track);
         for value in 0..3 {
             let made = lot
                 .world
@@ -377,9 +369,7 @@ fn lot_without_step_feeds_no_action() {
         for step in 0..3 {
             rig.settle(Nanos(start.0 + step * STEP_120));
         }
-        let Some(lot) = rig.conductor.track_lot(track) else {
-            panic!("the track is home");
-        };
+        let lot = rig.home_lot(track);
         let mut weight = SettingValue::Empty;
         let _ = lot.world.with_settings(&TRIAL_TRACK_SET, &mut |copy, _| {
             weight = copy.read(t3dd_settings::FieldIndex(0));
@@ -440,9 +430,7 @@ fn ended_in_an_open_step_comes_back_out_of_it() {
         rig.settle(start);
         // The run ended inside its step: the hook left the step, the track paused as after a
         // failure.
-        let Some(lot) = rig.conductor.track_lot(track) else {
-            panic!("the track came back");
-        };
+        let lot = rig.home_lot(track);
         assert!(lot.world.step().is_none());
         assert!(lot.world.storage_binding().is_ok());
         assert!(matches!(

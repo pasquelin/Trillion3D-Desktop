@@ -53,9 +53,7 @@ fn waiting(mailbox: &mut SettingsMailbox) -> Vec<(u64, TickIndex)> {
 
 /// The versions of the buffers a track holds, waiting or applied, put back in their order.
 fn held(rig: &mut Rig, track: TrackId) -> Vec<u64> {
-    let Some(lot) = rig.conductor.track_lot(track) else {
-        panic!("the track is home");
-    };
+    let lot = rig.home_lot(track);
     let mut versions: Vec<u64> = waiting(&mut lot.mailbox)
         .into_iter()
         .map(|(version, _)| version)
@@ -75,9 +73,7 @@ fn held(rig: &mut Rig, track: TrackId) -> Vec<u64> {
 
 /// The value of the set of the tests in the world of `track`, at home.
 fn weight(rig: &mut Rig, track: TrackId) -> SettingValue {
-    let Some(lot) = rig.conductor.track_lot(track) else {
-        panic!("the track is home");
-    };
+    let lot = rig.home_lot(track);
     let mut value = SettingValue::Empty;
     let read = lot.world.with_settings(&TRIAL_TRACK_SET, &mut |copy, _| {
         value = copy.read(FieldIndex(0));
@@ -366,9 +362,7 @@ fn global_version_dated_for_each_track() {
         assert_eq!(in_main.len(), 1);
         assert_eq!(in_main.first().map(|(_, at)| *at), main_next);
         assert_ne!(main_next, Some(TickIndex(1)));
-        let Some(lot) = rig.conductor.track_lot(other) else {
-            panic!("the track is home");
-        };
+        let lot = rig.home_lot(other);
         let mut pause = SettingValue::Empty;
         let read = lot
             .world

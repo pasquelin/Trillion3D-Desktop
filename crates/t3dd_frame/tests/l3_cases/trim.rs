@@ -46,9 +46,7 @@ impl ServiceSource for TrimOnce {
 /// Makes then destroys `ENTITIES` entities in the world of `track`, at home: chunks emptied,
 /// which the world keeps until it is trimmed.
 fn leave_room(rig: &mut Rig, track: TrackId) {
-    let Some(lot) = rig.conductor.track_lot(track) else {
-        panic!("the track is home");
-    };
+    let lot = rig.home_lot(track);
     let world = &mut lot.world;
     let mut made = Vec::new();
     for value in 0..ENTITIES {
@@ -64,9 +62,7 @@ fn leave_room(rig: &mut Rig, track: TrackId) {
 
 /// What the world of `track` still gives back when the test trims it.
 fn still_given_back(rig: &mut Rig, track: TrackId) -> u64 {
-    let Some(lot) = rig.conductor.track_lot(track) else {
-        panic!("the track is home");
-    };
+    let lot = rig.home_lot(track);
     let mut report = TrimReport::new();
     assert!(lot.world.trim(TrimScope::All, &mut report).is_ok());
     report.total_bytes()
