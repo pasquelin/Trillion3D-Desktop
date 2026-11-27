@@ -8,25 +8,11 @@
 
 use core::ops::RangeInclusive;
 
+use crate::deferred::AuthorityCheck;
 use crate::settings::{
     EcsApplySettings, EcsArchetypeSettings, EcsChunkSettings, EcsEntitySettings, EcsEventsSettings,
     EcsLogSettings, EcsSettings,
 };
-
-/// The first-level data cache the chunk rule takes when the fact `cpu.levels.l1d_bytes` is
-/// missing: the default of `ecs.chunk.unread_l1d_bytes`, read from its declaration. Read by
-/// the tests of the rules.
-#[cfg(test)]
-pub(crate) const L1D_UNKNOWN_BYTES: u32 = EcsChunkSettings::UNREAD_L1D_BYTES_DEFAULT;
-
-/// The fewest steps the structure log keeps: the lower bound of `ecs.log.retained_ticks`,
-/// read from its declaration. Read by the tests of the log.
-#[cfg(test)]
-pub(crate) const LOG_RETAINED_TICKS_MIN: u32 = *EcsLogSettings::RETAINED_TICKS_RANGE.start();
-
-/// The most steps the structure log keeps: the upper bound of `ecs.log.retained_ticks`, read
-/// from its declaration.
-pub(crate) const LOG_RETAINED_TICKS_MAX: u32 = *EcsLogSettings::RETAINED_TICKS_RANGE.end();
 
 /// Fixed (format): the upper bound of `ecs.entity.max`, 2³² − 1 − 2¹⁶, under the indexes the
 /// table never hands out: `u32::MAX` (`EntityHandle::DANGLING` and the pending entities of
@@ -62,8 +48,12 @@ pub struct EcsFacts {
 /// facts their rules read (`EcsRules::from_settings`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct EcsRules {
-    /// `ecs.chunk.target_bytes`: the target size of a chunk, in bytes; `None` derives it from
-    /// `chunk_l1_fraction` and the first-level cache read (`with_rules`, `bounded`).
+    /// `ecs.chunk.target_bytes`: the target size of a chunk, in bytes, where it comes from
+    /// said by its form: `None` leaves it to the rule, which the world runs on its facts, on
+    /// `chunk_l1_fraction` and on the first-level cache read or, unread, on
+    /// `chunk_unread_l1d_bytes` (`with_rules`, `bounded`): what a host gives when the registry
+    /// says the value it resolved is the rule's (its provenance), so that a fallback is said as
+    /// one; `Some` a size given, an author's (`from_settings`).
     pub chunk_target_bytes: Option<u32>,
     /// `ecs.chunk.l1_fraction`: the share of the first-level cache a chunk aims at.
     pub chunk_l1_fraction: f64,
@@ -100,6 +90,8 @@ pub struct EcsRules {
     pub archetype_warn_tail_fraction: f64,
     /// `ecs.events.retention_steps`.
     pub events_retention_steps: u32,
+    /// `ecs.authority.check`: the mode of authority the world is made in.
+    pub authority_check: AuthorityCheck,
     /// The facts the rules read.
     pub facts: EcsFacts,
 }
@@ -117,6 +109,7 @@ impl EcsRules {
             log,
             archetype,
             events,
+            authority,
             ..
         } = values;
         Self {
@@ -139,6 +132,7 @@ impl EcsRules {
             log_retained_backlog_factor: log.retained_backlog_factor,
             archetype_warn_tail_fraction: archetype.warn_tail_fraction,
             events_retention_steps: events.retention_steps,
+            authority_check: authority.check,
             facts,
         }
     }
@@ -170,7 +164,7 @@ impl EcsRules {
     }
 
     /// The target size of a chunk: the value set, or the rule on `chunk_l1_fraction` and the
-    /// first-level cache read. Within its bounds once `bounded`.
+    /// first-level cache read, never under the page read. Within its bounds once `bounded`.
     pub fn chunk_target(&self) -> u32 {
         self.chunk_target_bytes.unwrap_or_else(|| {
             chunk_target_bytes_rule(
@@ -183,9 +177,11 @@ impl EcsRules {
     }
 
     /// The values held within the bounds of each setting, read from its declaration, the
-    /// target size of a chunk derived when it is not set and never under a page: what a world
-    /// is made with, so that a value written out of its bounds never reaches the storage. A
-    /// fraction that is not a number takes its default.
+    /// target size of a chunk derived when it is not set: what a world is made with, so that a
+    /// value written out of its bounds never reaches the storage. A fraction that is not a
+    /// number takes its default. The page bounds the rule only: a size given under the page
+    /// read, within the bounds of its setting, is taken as it is (a chunk smaller than a page
+    /// costs room only, docs/design/ecs.md amendment 25 point 26 (d)).
     pub fn bounded(mut self) -> Self {
         self.chunk_l1_fraction = bounded_real(
             self.chunk_l1_fraction,
@@ -196,9 +192,10 @@ impl EcsRules {
             self.chunk_unread_l1d_bytes,
             &EcsChunkSettings::UNREAD_L1D_BYTES_RANGE,
         );
-        let most = *EcsChunkSettings::TARGET_BYTES_RANGE.end();
-        let page = self.facts.page_bytes.clamp(1, most);
-        self.chunk_target_bytes = Some(self.chunk_target().clamp(page, most));
+        self.chunk_target_bytes = Some(within(
+            self.chunk_target(),
+            &EcsChunkSettings::TARGET_BYTES_RANGE,
+        ));
         self.chunk_min_rows = within(self.chunk_min_rows, &EcsChunkSettings::MIN_ROWS_RANGE);
         self.chunk_max_rows = within(self.chunk_max_rows, &EcsChunkSettings::MAX_ROWS_RANGE);
         self.chunk_spare_per_column = within(
@@ -380,6 +377,8 @@ pub enum RuleField {
     ArchetypeWarnTailFraction,
     /// `ecs.events.retention_steps`.
     EventsRetentionSteps,
+    /// `ecs.authority.check`.
+    AuthorityCheck,
     /// The facts the rules read.
     Facts,
 }
@@ -393,7 +392,8 @@ enum Moment {
     NextStep,
     /// For the archetypes created after it.
     NewArchetypes,
-    /// At the reload of the world, a new world: kept and said pending until then.
+    /// At the reload of the world, a new world, or of the graph of its steps (`ecs.authority.check`):
+    /// kept and said pending until then.
     AtReload,
 }
 
@@ -417,6 +417,7 @@ impl RuleField {
         Self::LogRetainedBacklogFactor,
         Self::ArchetypeWarnTailFraction,
         Self::EventsRetentionSteps,
+        Self::AuthorityCheck,
         Self::Facts,
     ];
 
@@ -442,9 +443,12 @@ impl RuleField {
             | Self::ChunkMinRows
             | Self::ChunkMaxRows
             | Self::ChunkUnreadL1dBytes => Moment::NewArchetypes,
-            Self::EntityMax | Self::EntityBlockEntries | Self::EventsRetentionSteps => {
-                Moment::AtReload
-            }
+            // The mode of authority is taken when the graph of the steps is prepared again: the
+            // systems of the authority leave or enter it.
+            Self::EntityMax
+            | Self::EntityBlockEntries
+            | Self::EventsRetentionSteps
+            | Self::AuthorityCheck => Moment::AtReload,
         }
     }
 
@@ -483,6 +487,7 @@ impl RuleField {
                 new.archetype_warn_tail_fraction,
             ),
             Self::EventsRetentionSteps => old.events_retention_steps != new.events_retention_steps,
+            Self::AuthorityCheck => old.authority_check != new.authority_check,
             Self::Facts => old.facts != new.facts,
         }
     }
@@ -563,7 +568,7 @@ mod tests {
     use t3dd_settings::{SettingRef, TakesEffect};
 
     use super::*;
-    use crate::settings::EcsDeferredSettings;
+    use crate::settings::{EcsAuthoritySettings, EcsDeferredSettings};
 
     /// The unit of the foundation in the width of the sizes of a chunk.
     const KIB: u32 = {
@@ -574,7 +579,12 @@ mod tests {
 
     /// The rule of the chunks at the declared defaults of its settings.
     fn chunk_rule(fraction: f64, l1d: Option<u32>, page: u32) -> u32 {
-        chunk_target_bytes_rule(fraction, l1d, L1D_UNKNOWN_BYTES, page)
+        chunk_target_bytes_rule(
+            fraction,
+            l1d,
+            EcsChunkSettings::UNREAD_L1D_BYTES_DEFAULT,
+            page,
+        )
     }
 
     #[test]
@@ -627,8 +637,12 @@ mod tests {
             assert_eq!(log_rule(allowed), allowed / t3dd_base::KIB);
         }
         assert_eq!(log_retained_ticks_rule(16, 2), 32);
-        assert_eq!(log_retained_ticks_rule(0, 2), LOG_RETAINED_TICKS_MIN);
-        assert_eq!(log_retained_ticks_rule(u32::MAX, 2), LOG_RETAINED_TICKS_MAX);
+        let (fewest, most) = (
+            *EcsLogSettings::RETAINED_TICKS_RANGE.start(),
+            *EcsLogSettings::RETAINED_TICKS_RANGE.end(),
+        );
+        assert_eq!(log_retained_ticks_rule(0, 2), fewest);
+        assert_eq!(log_retained_ticks_rule(u32::MAX, 2), most);
     }
 
     /// Each factor of the rules of the log changes what the rule gives.
@@ -697,11 +711,9 @@ mod tests {
         assert_eq!(rules.log_retained_backlog_factor, 2);
         assert_eq!(rules.archetype_warn_tail_fraction, 0.25);
         assert_eq!(rules.events_retention_steps, 2);
-        assert_eq!(L1D_UNKNOWN_BYTES, 32 * KIB);
-        assert_eq!(
-            (LOG_RETAINED_TICKS_MIN, LOG_RETAINED_TICKS_MAX),
-            (2, 65_536)
-        );
+        assert_eq!(rules.authority_check, AuthorityCheck::Off);
+        assert_eq!(EcsChunkSettings::UNREAD_L1D_BYTES_DEFAULT, 32 * KIB);
+        assert_eq!(EcsLogSettings::RETAINED_TICKS_RANGE, 2..=65_536);
         assert_eq!(EcsDeferredSettings::default().reference_depth, 16);
         // The bounds the world held its values within.
         let bounds = |range: &RangeInclusive<u32>| (*range.start(), *range.end());
@@ -751,7 +763,10 @@ mod tests {
         rules.archetype_warn_tail_fraction = 0.0;
         rules.events_retention_steps = 99;
         let bounded = rules.bounded();
-        assert_eq!(bounded.chunk_target_bytes, Some(16 * KIB));
+        assert_eq!(
+            bounded.chunk_target_bytes,
+            Some(*EcsChunkSettings::TARGET_BYTES_RANGE.start())
+        );
         assert_eq!(bounded.entity_max, 1024);
         assert_eq!(bounded.chunk_min_rows, 1);
         assert_eq!(bounded.chunk_l1_fraction, 4.0);
@@ -781,6 +796,15 @@ mod tests {
         // A value set wins over the fraction.
         rules.chunk_target_bytes = Some(8 * KIB);
         assert_eq!(rules.bounded().chunk_target_bytes, Some(8 * KIB));
+        // Under the page read (16 KiB), within its bounds: taken as it is, never raised to the
+        // page (amendment 25 point 26 (d)); the rule itself never goes under the page.
+        let mut paged = EcsRules::with_rules(EcsFacts {
+            l1d_bytes: Some(32 * KIB),
+            ..unread_cache_facts()
+        });
+        assert_eq!(paged.bounded().chunk_target_bytes, Some(16 * KIB));
+        paged.chunk_target_bytes = Some(8 * KIB);
+        assert_eq!(paged.bounded().chunk_target_bytes, Some(8 * KIB));
         // The cache unread: the setting that stands for it moves the target.
         let mut unread = EcsRules::with_rules(unread_cache_facts());
         unread.chunk_unread_l1d_bytes = 128 * KIB;
@@ -794,7 +818,7 @@ mod tests {
         let facts = unread_cache_facts();
         let base = EcsRules::from_settings(&EcsSettings::default(), facts);
         type Change = fn(&mut EcsSettings);
-        let changes: [(Change, &[RuleField]); 16] = [
+        let changes: [(Change, &[RuleField]); 17] = [
             (
                 |s| s.chunk.target_bytes = 8 * KIB,
                 &[RuleField::ChunkTargetBytes],
@@ -849,6 +873,10 @@ mod tests {
             (
                 |s| s.events.retention_steps = 4,
                 &[RuleField::EventsRetentionSteps],
+            ),
+            (
+                |s| s.authority.check = AuthorityCheck::Remote,
+                &[RuleField::AuthorityCheck],
             ),
         ];
         for (change, fields) in changes {
@@ -979,7 +1007,8 @@ mod tests {
             F::LogRetainedTicksWritten => Some(F::LogRetainedBacklogFactor),
             F::LogRetainedBacklogFactor => Some(F::ArchetypeWarnTailFraction),
             F::ArchetypeWarnTailFraction => Some(F::EventsRetentionSteps),
-            F::EventsRetentionSteps => Some(F::Facts),
+            F::EventsRetentionSteps => Some(F::AuthorityCheck),
+            F::AuthorityCheck => Some(F::Facts),
             F::Facts => None,
         }
     }
@@ -1005,6 +1034,7 @@ mod tests {
             F::LogRetainedBacklogFactor => EcsLogSettings::RETAINED_BACKLOG_FACTOR,
             F::ArchetypeWarnTailFraction => EcsArchetypeSettings::WARN_TAIL_FRACTION,
             F::EventsRetentionSteps => EcsEventsSettings::RETENTION_STEPS,
+            F::AuthorityCheck => EcsAuthoritySettings::CHECK,
             F::Facts => return None,
         })
     }
@@ -1033,6 +1063,7 @@ mod tests {
             log_retained_backlog_factor: _,
             archetype_warn_tail_fraction: _,
             events_retention_steps: _,
+            authority_check: _,
             facts: _,
         } = EcsRules::with_rules(unread_cache_facts());
         let mut chain = vec![RuleField::ChunkTargetBytes];

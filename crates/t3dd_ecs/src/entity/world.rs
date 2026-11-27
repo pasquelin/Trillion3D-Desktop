@@ -366,34 +366,31 @@ impl World {
     }
 
     /// A world of the identity reserved `id`, consumed: a world whose graphs were compiled
-    /// before it was made. Every value of `rules` is held within the bounds of its setting.
+    /// before it was made, in the mode of authority of `rules` (`ecs.authority.check`). Every
+    /// value of `rules` is held within the bounds of its setting.
     pub fn with_reserved_id(
         id: ReservedWorldId,
         types: &FrozenTypes,
         rules: &EcsRules,
     ) -> Result<Self, EcsError> {
-        // The target size left to the rule takes the fallback in place of the cache unread; a
-        // size the settings give may have been written, so it is not called a fallback.
-        let target_by_rule = rules.chunk_target_bytes.is_none();
+        // Where the target size comes from: left to the rule, which took the fallback in place
+        // of the cache unread; or given (written by an author, or a value of the registry its
+        // host did not say was the rule's), so not called a fallback.
+        let origin = if rules.chunk_target_bytes.is_none() {
+            "the rule on the fallback"
+        } else {
+            "the size ecs.chunk.target_bytes gives"
+        };
         let rules = rules.bounded();
         if !rules.chunk_rule_read_the_cache() {
-            if target_by_rule {
-                t3dd_journal::journal!(
-                    warn,
-                    "ecs",
-                    "the first-level data cache of the frame workers is unknown: chunks aim at {} bytes, from the fallback of {} bytes (ecs.chunk.unread_l1d_bytes)",
-                    rules.chunk_target(),
-                    rules.chunk_unread_l1d_bytes
-                );
-            } else {
-                t3dd_journal::journal!(
-                    warn,
-                    "ecs",
-                    "the first-level data cache of the frame workers is unknown: chunks aim at {} bytes, the size ecs.chunk.target_bytes gives (its rule takes {} bytes for the cache, ecs.chunk.unread_l1d_bytes)",
-                    rules.chunk_target(),
-                    rules.chunk_unread_l1d_bytes
-                );
-            }
+            t3dd_journal::journal!(
+                warn,
+                "ecs",
+                "the first-level data cache of the frame workers is unknown: chunks aim at {} bytes, {}; the rule takes {} bytes for the cache (ecs.chunk.unread_l1d_bytes)",
+                rules.chunk_target(),
+                origin,
+                rules.chunk_unread_l1d_bytes
+            );
         }
         let page_bytes = rules.facts.page_bytes;
         let storage_account =
@@ -495,6 +492,8 @@ impl World {
             node_resources: NodeResources::default(),
             batch_counters: BatchCounters::default(),
         };
+        // The mode of authority of its settings, before any graph is prepared for it.
+        world.hooks.authority = rules.authority_check;
         // The seed of the world, a resource of the foundation, made with it; the conductor
         // sets it from the seed of the session (`set_world_seed`).
         world.insert_resource(WorldSeed([0, 0]))?;

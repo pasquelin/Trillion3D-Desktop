@@ -253,8 +253,6 @@ fn reader_reads_the_rules_to_their_end() -> Result<(), Box<dyn std::error::Error
     // The defaults and bounds stay inside the crate: no public signature names them.
     for name in [
         "ENTITY_MAX_MAX",
-        "L1D_UNKNOWN_BYTES",
-        "LOG_RETAINED_TICKS_MAX",
         "chunk_target_bytes_rule",
         "log_max_bytes_rule",
     ] {

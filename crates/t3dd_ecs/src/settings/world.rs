@@ -378,8 +378,9 @@ pub struct EcsEventsSettings {
 #[reflect(name = "ecs.authority_settings", version = 1, default)]
 #[settings(domain = "ecs.authority", group = none)]
 pub struct EcsAuthoritySettings {
-    /// The mode of authority of a world: `off` for a world that is the authority, `remote`
-    /// for a world whose authority is on another machine.
+    /// The mode of authority a world is made in: `off` for a world that is the authority,
+    /// `remote` for a world whose authority is on another machine, which refuses the changes
+    /// of the entities of the other machines.
     #[setting(default = AuthorityCheck::Off, machine = none,
               origin = "reasoning: a world that is the authority has nothing to refuse",
               scope = track, sources = "session", writer = author,
@@ -923,6 +924,41 @@ mod tests {
         assert_eq!(
             world.create_now(&mut ReflectedValues(&[])),
             Err(EcsError::Full)
+        );
+        Ok(())
+    }
+
+    /// `ecs.authority.check` makes a world in its mode (amendment 25 point 26 (c)): a world of
+    /// the default is the authority, a world of `remote` refuses what aims at another machine.
+    #[test]
+    fn a_world_is_made_in_the_mode_of_its_settings() -> Outcome {
+        let mut settings = EcsSettings::default();
+        assert_eq!(world_of(&settings)?.authority_check(), AuthorityCheck::Off);
+        settings.authority.check = AuthorityCheck::Remote;
+        assert_eq!(
+            world_of(&settings)?.authority_check(),
+            AuthorityCheck::Remote
+        );
+        Ok(())
+    }
+
+    /// A target size an author wrote under the page the machine reads is taken as it is, never
+    /// raised to the page (amendment 25 point 26 (d)): a chunk smaller than a page costs room
+    /// only.
+    #[test]
+    fn a_target_under_the_page_is_taken_as_it_is() -> Outcome {
+        let mut settings = EcsSettings::default();
+        settings.chunk.target_bytes = *EcsChunkSettings::TARGET_BYTES_RANGE.start();
+        let facts = EcsFacts {
+            page_bytes: 16 * KIB_32,
+            ..facts()
+        };
+        let mut types = TypeRegistry::new();
+        types.declare(&GLOW_TYPES);
+        let world = World::new(&types.freeze()?, &EcsRules::from_settings(&settings, facts))?;
+        assert_eq!(
+            world.status()?.chunk_target_bytes,
+            settings.chunk.target_bytes
         );
         Ok(())
     }

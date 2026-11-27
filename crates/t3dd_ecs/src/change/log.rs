@@ -25,7 +25,7 @@ use t3dd_alloc::MemoryAccount;
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::observer::StructureRecord;
 use crate::registry::error::EcsError;
-use crate::registry::rules::LOG_RETAINED_TICKS_MAX;
+use crate::settings::EcsLogSettings;
 
 /// The memory account of the structure log: the room of its ring of records.
 pub(crate) const LOG_ACCOUNT: &str = "ecs.log";
@@ -236,8 +236,10 @@ impl StructureLog {
     ) {
         self.windows.retain(|(asked, _)| *asked != reader);
         if ticks > 0 {
-            self.windows
-                .push((reader, ticks.min(LOG_RETAINED_TICKS_MAX)));
+            self.windows.push((
+                reader,
+                ticks.min(*EcsLogSettings::RETAINED_TICKS_RANGE.end()),
+            ));
         }
         self.reserve_window(rule_ticks, max_bytes);
     }
@@ -537,7 +539,12 @@ mod tests {
     use super::*;
     use crate::entity::EntityHandle;
     use crate::entity::observer::StructureKind;
-    use crate::registry::rules::LOG_RETAINED_TICKS_MIN;
+
+    /// The fewest steps the log keeps, the lower bound of `ecs.log.retained_ticks`.
+    const FEWEST_STEPS: u32 = *EcsLogSettings::RETAINED_TICKS_RANGE.start();
+
+    /// The most steps the log keeps, the upper bound of `ecs.log.retained_ticks`.
+    const MOST_STEPS: u32 = *EcsLogSettings::RETAINED_TICKS_RANGE.end();
 
     fn record() -> StructureRecord {
         StructureRecord::new(EntityHandle::DANGLING, None, StructureKind::Create, 0)
@@ -546,7 +553,7 @@ mod tests {
     fn log(name: &'static str) -> Result<StructureLog, t3dd_alloc::AccountsFull> {
         Ok(StructureLog::new(
             t3dd_alloc::declare_account(name)?,
-            LOG_RETAINED_TICKS_MIN,
+            FEWEST_STEPS,
             u64::MAX,
         ))
     }
@@ -651,22 +658,12 @@ mod tests {
     #[test]
     fn a_window_asked_is_bounded_by_the_rule() -> Result<(), t3dd_alloc::AccountsFull> {
         let mut log = log("test.ecs.log.window")?;
-        log.require_window(
-            LogReaderId("test.reader"),
-            u32::MAX,
-            LOG_RETAINED_TICKS_MIN,
-            u64::MAX,
-        );
-        let max = usize::try_from(LOG_RETAINED_TICKS_MAX).unwrap_or(usize::MAX);
-        let min = usize::try_from(LOG_RETAINED_TICKS_MIN).unwrap_or(usize::MAX);
-        assert_eq!(log.window(LOG_RETAINED_TICKS_MIN), max);
-        log.require_window(
-            LogReaderId("test.reader"),
-            0,
-            LOG_RETAINED_TICKS_MIN,
-            u64::MAX,
-        );
-        assert_eq!(log.window(LOG_RETAINED_TICKS_MIN), min);
+        log.require_window(LogReaderId("test.reader"), u32::MAX, FEWEST_STEPS, u64::MAX);
+        let max = usize::try_from(MOST_STEPS).unwrap_or(usize::MAX);
+        let min = usize::try_from(FEWEST_STEPS).unwrap_or(usize::MAX);
+        assert_eq!(log.window(FEWEST_STEPS), max);
+        log.require_window(LogReaderId("test.reader"), 0, FEWEST_STEPS, u64::MAX);
+        assert_eq!(log.window(FEWEST_STEPS), min);
         Ok(())
     }
 
@@ -675,22 +672,22 @@ mod tests {
     -> Result<(), t3dd_alloc::AccountsFull> {
         let mut log = log("test.ecs.log.narrowed")?;
         let reader = LogReaderId("test.reader");
-        let wide = LOG_RETAINED_TICKS_MIN.saturating_mul(64);
+        let wide = FEWEST_STEPS.saturating_mul(64);
         // A reader widens the window, and the steps fill it, none of them gone yet: the table
         // holds them in one run.
-        log.require_window(reader, wide, LOG_RETAINED_TICKS_MIN, u64::MAX);
+        log.require_window(reader, wide, FEWEST_STEPS, u64::MAX);
         for base in 1..=u64::from(wide) {
-            log.open_step(base, LOG_RETAINED_TICKS_MIN, u64::MAX);
+            log.open_step(base, FEWEST_STEPS, u64::MAX);
         }
         // The reader withdraws, then a trim: the table keeps room for the next step and the
         // segment of the boundary before it, made out of the measure by a change at the
         // boundary.
-        log.require_window(reader, 0, LOG_RETAINED_TICKS_MIN, u64::MAX);
+        log.require_window(reader, 0, FEWEST_STEPS, u64::MAX);
         log.trim();
         log.append(u64::from(wide), &[record()], Some(u64::MAX));
         let next = u64::from(wide).saturating_add(1);
         let allocations = allocation_counter::measure(|| {
-            log.open_step(next, LOG_RETAINED_TICKS_MIN, u64::MAX);
+            log.open_step(next, FEWEST_STEPS, u64::MAX);
         })
         .count_total;
         assert_eq!(allocations, 0);
@@ -705,7 +702,7 @@ mod tests {
         let max_bytes = segment.saturating_mul(64);
         let mut log = StructureLog::new(
             t3dd_alloc::declare_account("test.ecs.log.room")?,
-            LOG_RETAINED_TICKS_MIN,
+            FEWEST_STEPS,
             max_bytes,
         );
         // A reader asks for the widest window: the room stops at the bound and the segment
@@ -713,7 +710,7 @@ mod tests {
         log.require_window(
             LogReaderId("test.reader"),
             u32::MAX,
-            LOG_RETAINED_TICKS_MIN,
+            FEWEST_STEPS,
             max_bytes,
         );
         assert!(log.held() >= max_bytes);
