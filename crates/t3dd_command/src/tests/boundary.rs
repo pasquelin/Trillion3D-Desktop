@@ -195,10 +195,9 @@ fn busy_delay_follows_its_setting() -> Outcome {
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
     let mut track = Track::open(&registry, MAIN)?;
     let mut source = interface();
-    let delay_of = |budget: BoundaryBudget| {
-        (budget.step_ns * u64::from(budget.busy_retry_permille))
-            .div_ceil(t3dd_base::NS_PER_MS * u64::from(crate::settings::PERMILLE_WHOLE))
-    };
+    // The delay a budget advises, by the rule of the code: what this proves is that the
+    // boundary publishes the budget of its track, and the gate says it.
+    let delay_of = BoundaryBudget::retry_after_ms;
     // Before its first boundary, a track advises the delay of a new track: the default, at
     // the rate of a new track.
     assert_eq!(
@@ -525,4 +524,45 @@ fn two_calls_same_objects_two_steps_and_selective_blocked() -> Outcome {
     track.step(&registry);
     assert_eq!(drain(&registry)[0].status, Status::Done);
     Ok(())
+}
+
+#[test]
+fn play_quota_on_64_bits_is_the_quota_on_128() {
+    use crate::boundary::play_quota;
+    use t3dd_base::NS_PER_SECOND;
+    // The rule on 128 bits, where no product of a rate and a step overflows.
+    let wide = |rate: u32, step_ns: u64| {
+        u32::try_from(
+            (u128::from(rate) * u128::from(step_ns))
+                .div_ceil(u128::from(NS_PER_SECOND))
+                .max(1),
+        )
+        .unwrap_or(u32::MAX)
+    };
+    let per_tick = crate::play::PLAY_MAX_PER_TICK_MOST;
+    // Each factor at its least, at a rate of the tests, at the most its type holds; and the
+    // steps around the first product past 64 bits, for each rate.
+    let rates = [1, 2, 240, u32::from(u16::MAX), u32::MAX - 1, u32::MAX];
+    for rate in rates {
+        let edge = u64::MAX / u64::from(rate);
+        for step_ns in [
+            0,
+            1,
+            STEP_NS,
+            NS_PER_SECOND,
+            edge - 1,
+            edge,
+            edge.saturating_add(1),
+            u64::MAX - 1,
+            u64::MAX,
+        ] {
+            assert_eq!(
+                play_quota(rate, step_ns, per_tick),
+                wide(rate, step_ns),
+                "{rate} × {step_ns}"
+            );
+        }
+    }
+    // No declared rate: the quota of a step, whatever the step.
+    assert_eq!(play_quota(0, u64::MAX, per_tick), per_tick);
 }

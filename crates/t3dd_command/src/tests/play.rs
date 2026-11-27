@@ -244,10 +244,12 @@ fn play_late_applied_now() -> Outcome {
 fn play_pending_full_refused() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;
-    track.limits.pending_capacity = 2;
-    track.commands = registry.open_track(MAIN, &track.limits).ok_or("reopen")?;
+    // The least table a track opens with, one more action than it holds.
+    let held = crate::play::PLAY_PENDING_CAPACITY_LEAST;
+    track.limits.pending_capacity = held;
+    track.commands = registry.open_track(MAIN, &track.limits)?;
     let mut ui = interface();
-    for _ in 0..3 {
+    for _ in 0..=held {
         let _ = registry.call(
             &mut ui,
             CallRequest::json("demo.move", "{\"dx\":1}").at(DateTarget::Tick(TickIndex(10))),
@@ -258,7 +260,7 @@ fn play_pending_full_refused() -> Outcome {
         drain(&registry)[0].error_code(),
         Some(codes::TOO_MANY_PENDING)
     );
-    assert_eq!(track.commands.dated(), 2);
+    assert_eq!(track.commands.dated(), usize::try_from(held)?);
     Ok(())
 }
 
@@ -732,6 +734,47 @@ fn player_table_out_of_its_range_refused() {
         );
     }
     assert!(PlayerTable::new(&limits).is_ok());
+}
+
+#[test]
+fn track_with_limits_out_of_range_never_opens() -> Outcome {
+    let registry = registry()?;
+    let limits = PlayLimits::with_rules(STEPS_NONZERO);
+    // At zero, its actions due would wait for ever: refused when the track opens, with the
+    // setting and its range, by the check of the table of players.
+    for (limits, said) in [
+        (
+            PlayLimits {
+                max_per_tick: 0,
+                ..limits
+            },
+            "`command.play.max_per_tick` is 0, out of its range: 1 to 4096",
+        ),
+        (
+            PlayLimits {
+                pending_capacity: 0,
+                ..limits
+            },
+            "`command.play.pending_capacity` is 0, out of its range: 16 to 1048576",
+        ),
+    ] {
+        let refused = registry.open_track(MAIN, &limits).err();
+        assert_eq!(
+            refused.as_ref().map(|error| error.code()),
+            Some(codes::INVALID_ARGUMENTS)
+        );
+        assert!(
+            refused.is_some_and(|error| error.to_string().contains(said)),
+            "{said}"
+        );
+        assert!(
+            PlayerTable::new(&limits)
+                .err()
+                .is_some_and(|error| error.to_string().contains(said))
+        );
+    }
+    assert!(registry.open_track(MAIN, &limits).is_ok());
+    Ok(())
 }
 
 #[test]

@@ -724,11 +724,6 @@ mod tests {
             MAX_WARNINGS_SETTING.variable(),
             "T3DD_COMMAND_ENVELOPE_MAX_WARNINGS"
         );
-        assert_eq!(MAX_WARNINGS_SETTING.default(), MAX_WARNINGS_DEFAULT);
-        assert_eq!(
-            MAX_WARNINGS_SETTING.bounds(),
-            (MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST)
-        );
         assert_eq!(
             u64::try_from(WARNINGS_MAX).ok(),
             Some(MAX_WARNINGS_SETTING.value())

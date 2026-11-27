@@ -432,6 +432,21 @@ impl Registry {
     pub fn global_calls_page(&self, after: u64, limit: usize) -> CallsPage {
         page_of(&self.global_record, after, limit)
     }
+
+    /// How many global commands of `source` the global record keeps, counted in place:
+    /// nothing copied.
+    fn global_calls_of(&self, source: SourceId) -> u64 {
+        let mut count = 0_u64;
+        let Ok(reader) = self.global_record.lock() else {
+            return count;
+        };
+        if let Some(reader) = reader.as_ref() {
+            reader.read_after(0, |_, call| {
+                count += u64::from(SourceId::from_word(call.source) == source);
+            });
+        }
+        count
+    }
 }
 
 impl CallsPage {
@@ -505,16 +520,7 @@ impl Registry {
         let (global, left_aside) = if track == crate::gate::MAIN_TRACK {
             (self.global_calls_page(0, usize::MAX), 0)
         } else {
-            let of_source = self
-                .global_calls_page(0, usize::MAX)
-                .calls
-                .iter()
-                .filter(|call| SourceId::from_word(call.source) == source.id())
-                .count();
-            (
-                CallsPage::empty(0),
-                u64::try_from(of_source).unwrap_or(u64::MAX),
-            )
+            (CallsPage::empty(0), self.global_calls_of(source.id()))
         };
         let mut calls: Vec<&CallRecordEntry> = page.calls.iter().chain(&global.calls).collect();
         // The boundary of a track writes its calls with the pass 0, before the passes of node

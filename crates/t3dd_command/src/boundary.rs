@@ -339,11 +339,36 @@ pub struct ReadReport {
     pub left: u32,
 }
 
+/// The quota of a game action per player in a step of `step_ns`: `max_per_tick` for an
+/// action of no declared rate; ⌈rate × step ÷ second⌉ for one of a declared `rate`, at least
+/// one, `u32::MAX` past it. On 64 bits: a product past them is past 1.8 × 10¹⁰ steps of a
+/// second, so a quota past `u32::MAX`, as it is on 128.
+pub(crate) fn play_quota(rate: u32, step_ns: u64, max_per_tick: u32) -> u32 {
+    if rate == 0 {
+        return max_per_tick;
+    }
+    u64::from(rate)
+        .checked_mul(step_ns)
+        .and_then(|work| u32::try_from(work.div_ceil(NS_PER_SECOND).max(1)).ok())
+        .unwrap_or(u32::MAX)
+}
+
 impl Registry {
     /// Opens the commands of a track, when it is born: its inbound queue, its tables
-    /// reserved now.
-    pub fn open_track(&self, track: TrackId, limits: &PlayLimits) -> Option<TrackCommands> {
-        let inbound = self.open_inbound(track, limits)?;
+    /// reserved now. Limits out of their range (`PlayLimits::out_of_range`) are refused with
+    /// `command.invalid_arguments` and the range, before anything opens: the tables of a
+    /// track are sized by them.
+    pub fn open_track(
+        &self,
+        track: TrackId,
+        limits: &PlayLimits,
+    ) -> Result<TrackCommands, CommandError> {
+        if let Some(outside) = limits.out_of_range() {
+            return Err(built(codes::INVALID_ARGUMENTS, outside));
+        }
+        let inbound = self
+            .open_inbound(track, limits)
+            .ok_or_else(|| crate::gate::unknown_track(track))?;
         inbound.next_tick.store(0, Ordering::Release);
         inbound.players.forget();
         inbound.history_bytes.store(0, Ordering::Release);
@@ -366,11 +391,19 @@ impl Registry {
         if let Ok(mut reader) = inbound.record.lock() {
             *reader = Some(record.reader());
         }
-        let capacity = usize::try_from(LiveSettings::get(&self.live.inbound_capacity)).ok()?;
-        let pending = usize::try_from(limits.pending_capacity).ok()?;
-        let per_step =
-            usize::try_from(limits.max_per_tick.saturating_mul(limits.max_players)).ok()?;
-        Some(TrackCommands {
+        let capacity = usize::try_from(LiveSettings::get(&self.live.inbound_capacity))
+            .map_err(|_| crate::gate::internal())?;
+        let pending =
+            usize::try_from(limits.pending_capacity).map_err(|_| crate::gate::internal())?;
+        let per_step = usize::try_from(limits.max_per_tick.saturating_mul(limits.max_players))
+            .map_err(|_| crate::gate::internal())?;
+        let ids = self.track_ids().ok_or_else(|| {
+            built(
+                codes::UNAVAILABLE,
+                "the session has no identifiers left for a new track".to_owned(),
+            )
+        })?;
+        Ok(TrackCommands {
             waiting: VecDeque::with_capacity(capacity + pending),
             deferred: VecDeque::with_capacity(capacity),
             again: VecDeque::with_capacity(capacity),
@@ -378,7 +411,7 @@ impl Registry {
             order: Vec::with_capacity(per_step.min(pending)),
             capacity,
             record,
-            ids: self.track_ids()?,
+            ids,
             gestures: GestureTable::new(crate::settings::bounds::GESTURE_MAX_OPEN_MOST),
             rank: 0,
             published_retry: None,
@@ -714,6 +747,7 @@ fn play_actions(
         .sort_unstable_by_key(|envelope| envelope.stamp.map(|stamp| stamp.order_key()));
     // A step of the track: the quota of an action of a declared rate counts at its rate.
     let step_ns = budget.step_ns;
+    let per_tick = limits.max_per_tick;
     let order = &mut commands.order;
     let admitted = crate::context::with_resource_mut::<PlayerTable, _>(&mut *world, |table| {
         for envelope in order.iter_mut() {
@@ -724,16 +758,7 @@ fn play_actions(
                 .command
                 .and_then(|id| registry.decl(id))
                 .map_or(0, |decl| decl.play_rate);
-            // ⌈rate × step ÷ second⌉, at least one action per step. A product past 64 bits
-            // is a quota past 32.
-            let quota = if rate == 0 {
-                limits.max_per_tick
-            } else {
-                u64::from(rate)
-                    .checked_mul(step_ns)
-                    .and_then(|work| u32::try_from(work.div_ceil(NS_PER_SECOND).max(1)).ok())
-                    .unwrap_or(u32::MAX)
-            };
+            let quota = play_quota(rate, step_ns, per_tick);
             let late = stamp.target.as_tick().is_some_and(|aimed| aimed < tick);
             match table.admit(&stamp, tick, quota, late) {
                 Admission::Apply => {}

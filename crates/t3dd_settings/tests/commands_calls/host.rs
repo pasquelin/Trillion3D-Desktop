@@ -420,9 +420,7 @@ impl Host {
         let limits = PlayLimits::with_rules(
             core::num::NonZeroU32::new(STEPS_PER_SECOND).ok_or("a rate of steps")?,
         );
-        let main = commands
-            .open_track(MAIN_TRACK, &limits)
-            .ok_or("the main track opens")?;
+        let main = commands.open_track(MAIN_TRACK, &limits)?;
         let mut players = PlayerTable::new(&limits)?;
         players.add(true);
         let world = MainWorld {

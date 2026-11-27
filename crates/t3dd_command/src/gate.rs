@@ -1005,7 +1005,7 @@ impl Registry {
                     Err(back) => {
                         envelope = back;
                         self.counters.busy_refusals.fetch_add(1, Ordering::Relaxed);
-                        self.busy(track)
+                        busy_after(inbound.retry_after_ms.load(Ordering::Relaxed))
                     }
                 }
             }

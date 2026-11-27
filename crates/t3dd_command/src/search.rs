@@ -39,6 +39,7 @@ pub enum SynonymError {
 /// `bounds::SEARCH_SYNONYMS_MOST` pairs.
 pub fn parse_synonyms(text: &str) -> Result<Vec<(String, String)>, SynonymError> {
     let mut pairs = Vec::new();
+    let most = usize::try_from(bounds::SEARCH_SYNONYMS_MOST).unwrap_or(usize::MAX);
     for (number, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -52,7 +53,7 @@ pub fn parse_synonyms(text: &str) -> Result<Vec<(String, String)>, SynonymError>
             return Err(SynonymError::Line(number + 1));
         }
         pairs.push((from.to_lowercase(), to.to_lowercase()));
-        if u32::try_from(pairs.len()).map_or(true, |count| count > bounds::SEARCH_SYNONYMS_MOST) {
+        if pairs.len() > most {
             return Err(SynonymError::TooMany(pairs.len()));
         }
     }

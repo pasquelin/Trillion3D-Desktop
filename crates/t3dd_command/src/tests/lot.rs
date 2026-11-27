@@ -418,6 +418,49 @@ fn script_validate_reads_its_path_in_a_job() -> Outcome {
 }
 
 #[test]
+fn script_validate_reads_a_path_only_as_script_run_does() -> Outcome {
+    use crate::decl::Effect;
+    use crate::endpoint::Grants;
+    let storage = Arc::new(MemoryStorage::new());
+    let registry = registry_on(&storage)?;
+    let path = StoragePath::parse("project:check.t3dds").ok_or("a path")?;
+    let script = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n";
+    storage
+        .write(&path, script.as_bytes())
+        .map_err(|error| error.cause)?;
+    let mut observer = crate::endpoint::CallSource::new(
+        2,
+        crate::ids::CallOrigin::Link,
+        Grants::NONE.grant(Effect::Observe),
+        (crate::ids::AuthorKind::Agent, 1),
+        false,
+    );
+    // A file of the project: refused to an observer, as `script.run` refuses it.
+    for name in ["script.validate", "script.run"] {
+        let refused = registry
+            .call(
+                &mut observer,
+                CallRequest::json(name, r#"{"path":"project:check.t3dds"}"#),
+            )
+            .ready()
+            .ok_or("now")?;
+        assert_eq!(
+            refused.error_code(),
+            Some(codes::PERMISSION_DENIED),
+            "{name}: {refused:?}"
+        );
+    }
+    // The same script given whole: checked for an observer, as before.
+    let args = r#"{"script":"{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n"}"#;
+    let checked = registry
+        .call(&mut observer, CallRequest::json("script.validate", args))
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(checked.status, Status::Done, "{checked:?}");
+    Ok(())
+}
+
+#[test]
 fn export_script_writes_its_path_through_a_job() -> Outcome {
     let storage = Arc::new(MemoryStorage::new());
     let registry = registry_on(&storage)?;

@@ -657,7 +657,7 @@ impl Track {
         id: TrackId,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let limits = PlayLimits::with_rules(STEPS_NONZERO);
-        let commands = registry.open_track(id, &limits).ok_or("a track opens")?;
+        let commands = registry.open_track(id, &limits)?;
         Ok(Self {
             id,
             world: TestWorld::new(&limits, settings().inbound_capacity),

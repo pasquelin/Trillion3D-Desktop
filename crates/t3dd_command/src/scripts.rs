@@ -249,7 +249,7 @@ pub(crate) fn check_script(
                 "script.run takes a script or a path".to_owned(),
             ));
         }
-        return registry.admit_class(crate::decl::Effect::Persist, grants);
+        return check_named_script(registry, grants);
     }
     let script = Script::parse(&args.script)?;
     let mut confirm = false;
@@ -264,6 +264,26 @@ pub(crate) fn check_script(
         }
     }
     Ok(confirm)
+}
+
+/// The check of the scopes of `script.validate`: `observe` for a script given whole; a
+/// script named by a path is read from the files of the project, and passes the check of
+/// `script.run` named by a path (`check_named_script`).
+pub(crate) fn check_validate(
+    registry: &Registry,
+    args: &crate::commands::ScriptArgs,
+    grants: Grants,
+) -> Result<bool, CommandError> {
+    if args.script.is_empty() && !args.path.is_empty() {
+        return check_named_script(registry, grants);
+    }
+    registry.admit_class(crate::decl::Effect::Observe, grants)
+}
+
+/// The check of a script named by a path, for `script.run` and `script.validate`: reading a
+/// file of the project needs `persist`; its lines are checked when it runs.
+fn check_named_script(registry: &Registry, grants: Grants) -> Result<bool, CommandError> {
+    registry.admit_class(crate::decl::Effect::Persist, grants)
 }
 
 /// The logical path `root:relative` of a script named by `text`.

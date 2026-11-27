@@ -2636,11 +2636,16 @@ impl GlobalSession {
 fn exported_session_with_global_calls_replays_alike() -> Outcome {
     let mut session = GlobalSession::new()?;
     let mut source = interface();
-    // A call of the track and a global call (a value the whole host shares, as a setting)
-    // accepted at the same boundary, then a call of the track again three steps later.
+    // Two calls of the track and a global call (a value the whole host shares, as a setting)
+    // accepted at the same boundary, then a call of the track again three steps later. The
+    // global call, of the rank 0 of its pass, applies after the second call of the track.
     for (calls, then) in [
         (
-            &[("demo.set", "{\"value\":3}"), ("gi.set", "{\"value\":7}")][..],
+            &[
+                ("demo.set", "{\"value\":3}"),
+                ("gi.set", "{\"value\":7}"),
+                ("demo.set", "{\"value\":5}"),
+            ][..],
             2,
         ),
         (&[("demo.set", "{\"value\":4}")][..], 0),
@@ -2677,7 +2682,7 @@ fn exported_session_with_global_calls_replays_alike() -> Outcome {
     assert_eq!(lost, 0);
     let script = crate::record::Script::parse(&text)?;
     // The global call is in the script at the step of the boundary that accepted it, after
-    // the call that boundary applied.
+    // the calls that boundary applied: the pass of node S2 orders it, not its rank.
     let lines: Vec<(String, Option<u64>)> = script
         .lines
         .iter()
@@ -2689,6 +2694,7 @@ fn exported_session_with_global_calls_replays_alike() -> Outcome {
     assert_eq!(
         lines,
         [
+            ("demo.set".to_owned(), Some(0)),
             ("demo.set".to_owned(), Some(0)),
             ("gi.set".to_owned(), Some(0)),
             ("demo.set".to_owned(), Some(3)),

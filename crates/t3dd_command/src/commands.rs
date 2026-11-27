@@ -8,8 +8,8 @@
 /// The commands and topics of the foundation this crate owns.
 pub use declared::SET as CORE_SET;
 pub(crate) use declared::{
-    COUNTER_MAX, NAME_ARG_MAX_BYTES, NODE1_READS, PATH_ARG_MAX_BYTES, TRACK_ARG_MAX, event_page,
-    track_of,
+    COUNTER_MAX, NAME_ARG_MAX_BYTES, NODE1_READS, PATH_ARG_MAX_BYTES, ScriptArgs, TRACK_ARG_MAX,
+    event_page, track_of,
 };
 /// The results the tests of the crate read.
 #[cfg(test)]
@@ -700,7 +700,7 @@ mod declared {
         /// The script, `t3dd.script.v1`; or empty, and `path` names it.
         pub script: String,
         /// A logical path `root:relative` of the script, when `script` is empty: read in a
-        /// job.
+        /// job, with the class `persist`, as `script.run` reads one.
         #[reflect(length(0..=PATH_ARG_MAX_BYTES), path)]
         pub path: String,
     }
@@ -721,6 +721,7 @@ mod declared {
         effect = observe,
         phase = immediate,
         example(args = "{\"script\":\"\"}"),
+        checked_by = crate::scripts::check_validate,
     )]
     fn script_validate(
         args: &ScriptArgs,
