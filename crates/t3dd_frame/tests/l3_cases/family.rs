@@ -8,7 +8,7 @@ use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
-use t3dd_base::{Nanos, TrackId};
+use t3dd_base::{Nanos, PERMILLE, TrackId};
 use t3dd_ecs::{
     AuthorityCheck, Component, DeferredWriter, EcsError, Query, ReflectedValues, World, system,
 };
@@ -98,13 +98,16 @@ fn count(n: u32) -> NonZeroU32 {
     NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN)
 }
 
+/// The budget of the families of the tests, in thousandths of the nominal step.
+const BUDGET_PERMILLE: u32 = 100;
+
 /// The family `text` of `cadence`, its passes read where `passes` says.
 fn family(text: &str, cadence: FamilyCadence, passes: Option<FamilyPasses>) -> Families {
     let mut families = Families::new();
     if let Err(error) = families.declare(SystemFamily {
         name: key(text),
         cadence,
-        default_budget_permille: 100,
+        default_budget_permille: BUDGET_PERMILLE,
         passes,
     }) {
         panic!("a family of the tests: {error}");
@@ -533,25 +536,45 @@ fn family_never_slows_the_step() {
     within(|| {
         // Two systems, three passes: six nodes, whose shares together hold the quota of the
         // family, the budget of the step, never more.
-        let declared = family("trial_never", FamilyCadence::SubSteps(count(3)), None);
+        let (members, passes) = (2, 3);
+        let nodes = members * passes;
+        let declared = family("trial_never", FamilyCadence::SubSteps(count(passes)), None);
         let (mut rig, track) = track(&[core(&NEVER_A), core(&NEVER_B)], declared);
         let start = rig.conductor.time();
+        // The budget of the family in nanoseconds, counted here, apart from the engine.
+        let budget_ns = STEP_120 * u64::from(BUDGET_PERMILLE) / PERMILLE;
         for step in 0..12 {
             play(&mut rig, start, step, step + 1);
-            let quota =
-                steps_of(&mut rig, track, |steps| steps.quota("trial_never")).unwrap_or_default();
+            let (quota, mean_ns) = steps_of(&mut rig, track, |steps| {
+                (steps.quota("trial_never"), steps.mean_ns("trial_never"))
+            });
+            let quota = quota.unwrap_or_default();
+            // The quota holds no more units than the budget at the mean duration measured, but
+            // the least unit of each node.
+            let held = match mean_ns {
+                Some(mean) if mean > 0.0 => (budget_ns as f64 / mean) as u32,
+                _ => 0,
+            };
+            assert!(
+                quota <= held.max(nodes),
+                "step {step}: a quota of {quota} past the budget, which holds {held}"
+            );
             let given: Vec<(&str, u32, u32)> = seen("never.")
                 .iter()
                 .filter(|(_, tick, _, _)| *tick == step)
                 .map(|(name, _, pass, share)| (*name, *pass, *share))
                 .collect();
-            assert_eq!(given.len(), 6, "step {step}");
+            assert_eq!(
+                given.len(),
+                usize::try_from(nodes).unwrap_or_default(),
+                "step {step}"
+            );
             for (name, pass, share) in &given {
                 let member = u32::from(*name == "never.b");
-                let slot = pass * 2 + member;
+                let slot = pass * members + member;
                 assert_eq!(
                     *share,
-                    share_counted_apart(quota, 6, slot),
+                    share_counted_apart(quota, nodes, slot),
                     "step {step}, {name} pass {pass}"
                 );
             }
