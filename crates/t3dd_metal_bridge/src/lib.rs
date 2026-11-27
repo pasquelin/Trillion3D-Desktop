@@ -129,9 +129,22 @@ impl core::fmt::Display for BridgeError {
 
 impl std::error::Error for BridgeError {}
 
-/// What the tests share: a result taken whole, or the test fails with what it held.
+/// What the tests share: a result taken whole, or the test fails with what it held; a flag
+/// raised when a thread of test ends, even by a failure, so that the threads waiting for it end
+/// too rather than spin.
 #[cfg(test)]
-pub(crate) mod must {
+pub(crate) mod test_support {
+    use core::sync::atomic::{AtomicBool, Ordering};
+
+    /// Raises its flag when it dies, at the end of its thread or during a failure.
+    pub(crate) struct RaiseOnDrop<'f>(pub(crate) &'f AtomicBool);
+
+    impl Drop for RaiseOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
     /// A value the test needs, or the failure of the test.
     pub(crate) trait Must<T> {
         /// The value, or a panic that shows what came instead.

@@ -593,8 +593,8 @@ pub(crate) mod interleavings {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::must::Must;
     use crate::queue::{NativeQueue, QueueTimelines};
+    use crate::test_support::Must;
     use std::cell::Cell;
 
     /// Timelines of test: what was submitted comes from the real timelines; what the GPU

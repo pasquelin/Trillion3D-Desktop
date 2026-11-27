@@ -207,7 +207,7 @@ impl Drop for SubmitToken<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::must::Must;
+    use crate::test_support::Must;
     use std::sync::Barrier;
 
     fn timelines() -> QueueTimelines {

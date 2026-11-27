@@ -342,8 +342,9 @@ impl Drop for MappedRead<'_> {
 mod tests {
     use super::*;
     use crate::epoch::interleavings;
-    use crate::must::Must;
     use crate::queue::QueueTimelines;
+    use crate::test_support::Must;
+    use crate::test_support::RaiseOnDrop;
     use std::sync::Barrier;
     use std::sync::atomic::AtomicBool;
 
@@ -575,23 +576,30 @@ mod tests {
     /// `readback_writer_blocks_borrow` and `readback_borrow_blocks_writer` on real threads:
     /// a writer and a reader take turns on one slot, many rounds. The bytes of the slot are
     /// played by a word the writer changes only under its mark; a reader reads it twice under
-    /// its borrow and never sees it change.
+    /// its borrow and never sees it change, nor see bytes the GPU is not done with; a writer
+    /// never holds a mark while the reader says it holds a borrow. Each side ends once the other
+    /// ended, whatever happened: no test waits for a time.
     #[test]
     fn borrow_and_writer_on_real_threads() {
         const ROUNDS: u64 = 3_000;
         let (slots, slot, values, timelines) = setup(1);
         let queue = timelines.queue(0).must();
         let bytes = AtomicU64::new(0);
+        let borrowed = AtomicBool::new(false);
+        let writer_done = AtomicBool::new(false);
+        let reader_done = AtomicBool::new(false);
         let start = Barrier::new(2);
-        std::thread::scope(|scope| {
+        let read = std::thread::scope(|scope| {
             scope.spawn(|| {
+                let _done = RaiseOnDrop(&writer_done);
                 start.wait();
                 let mut value = 0;
-                while value < ROUNDS {
+                while value < ROUNDS && !reader_done.load(Ordering::Acquire) {
                     let Ok(mark) = slots.begin_write(slot, &values) else {
                         std::hint::spin_loop();
                         continue;
                     };
+                    assert!(!borrowed.load(Ordering::SeqCst));
                     value += 1;
                     // The copy writes the slot, then the GPU is done with it.
                     bytes.store(value, Ordering::Release);
@@ -599,19 +607,27 @@ mod tests {
                     values.complete(0, value);
                 }
             });
+            let _done = RaiseOnDrop(&reader_done);
             start.wait();
             let mut read = 0;
-            while read < ROUNDS {
+            loop {
+                let finished = writer_done.load(Ordering::Acquire);
                 if let Ok(ReadOutcome::Ready(borrow)) = slots.try_take(slot, &values) {
+                    borrowed.store(true, Ordering::SeqCst);
                     let seen = bytes.load(Ordering::Acquire);
+                    assert!(values.completed(queue) >= seen);
                     std::hint::spin_loop();
                     assert_eq!(bytes.load(Ordering::Acquire), seen);
                     read = seen;
+                    borrowed.store(false, Ordering::SeqCst);
                     drop(borrow);
-                } else {
-                    std::hint::spin_loop();
                 }
+                if finished {
+                    break read;
+                }
+                std::hint::spin_loop();
             }
         });
+        assert_eq!(read, ROUNDS);
     }
 }

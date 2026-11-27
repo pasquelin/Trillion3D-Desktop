@@ -614,8 +614,9 @@ mod tests {
     use super::*;
     use crate::epoch::tests::{TestValues, epochs, submit};
     use crate::epoch::{BatchKind, KeptObjects, KeptVerifyError, interleavings};
-    use crate::must::Must;
     use crate::queue::QueueTimelines;
+    use crate::test_support::Must;
+    use crate::test_support::RaiseOnDrop;
     use std::sync::Barrier;
 
     const NEVER: &dyn Fn(u64) -> bool = &|_| false;
@@ -692,11 +693,17 @@ mod tests {
     #[test]
     fn wrong_device_is_refused() {
         let (epochs_a, table_a) = table(1);
-        let (_epochs_b, table_b) = table(1);
+        let (epochs_b, table_b) = table(1);
         let slot = create(&table_a);
         let guard_a = epochs_a.open(BatchKind::Frame);
+        let guard_b = epochs_b.open(BatchKind::Frame);
         assert_eq!(
             table_b.resolve(&guard_a, slot),
+            Err(BridgeError::WrongDevice)
+        );
+        // A slot of this table, in the guard of another device's batch.
+        assert_eq!(
+            table_a.resolve(&guard_b, slot),
             Err(BridgeError::WrongDevice)
         );
         assert_eq!(table_b.retire(slot), Err(BridgeError::WrongDevice));
@@ -1075,7 +1082,7 @@ mod tests {
             for _ in 0..ENCODERS {
                 scope.spawn(|| {
                     start.wait();
-                    while !stop.load(Ordering::Relaxed) {
+                    while !stop.load(Ordering::Acquire) {
                         let guard = epochs.open(BatchKind::Frame);
                         for (index, named) in live.iter().enumerate() {
                             let packed = named.load(Ordering::Acquire);
@@ -1103,6 +1110,7 @@ mod tests {
             let values = TestValues::new(&timelines);
             let mut held: Vec<NativeSlot> = Vec::new();
             let mut retired: Vec<NativeSlot> = Vec::new();
+            let _stop = RaiseOnDrop(&stop);
             start.wait();
             for round in 0..ROUNDS {
                 if let Ok(reservation) = table.reserve(None) {
@@ -1130,7 +1138,6 @@ mod tests {
                     freed != Ok(ReleaseStep::Freed)
                 });
             }
-            stop.store(true, Ordering::Relaxed);
         });
     }
 }
