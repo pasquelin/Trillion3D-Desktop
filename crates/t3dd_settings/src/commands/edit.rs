@@ -259,7 +259,7 @@ impl AuthorWork {
             #[cfg(feature = "author-files")]
             schema: settings
                 .schema_directive
-                .then(|| String::from(crate::commands::work::SCHEMA_PATH)),
+                .then(|| settings.schema_path.clone()),
             ..Self::default()
         }
     }

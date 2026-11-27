@@ -47,8 +47,8 @@ struct Widths {
     z: u32,
 }
 
-/// The key of 64 bits: level 6, x 20, y 18, z 20 bits — a world the size of the Earth at
-/// cells of 64 m.
+/// Fixed (format): the key of 64 bits: level 6, x 20, y 18, z 20 bits — a world the size of
+/// the Earth at cells of 64 m (DEC-217, §3.22.1); the fields of a key written in a document.
 const WIDTHS_64: Widths = Widths {
     level: 6,
     x: 20,
@@ -56,8 +56,9 @@ const WIDTHS_64: Widths = Widths {
     z: 20,
 };
 
-/// The key of 128 bits: level 8, x, y and z 40 bits each — the whole range of the positions
-/// of the world at any size of cell.
+/// Fixed (format): the key of 128 bits: level 8, x, y and z 40 bits each — the whole range of
+/// the positions of the world at any size of cell (DEC-217, §3.22.1); the fields of a key
+/// written in a document.
 const WIDTHS_128: Widths = Widths {
     level: 8,
     x: 40,
@@ -276,7 +277,8 @@ impl CellKey128 {
     /// exclusive or would: the fingerprint of the cell in the identity of a generated object,
     /// the same width as the key of 64 bits.
     pub fn folded(self) -> u64 {
-        let [low, high, _, _] = draw::block(FOLD_KEY, self.0);
+        let block: [u32; draw::BLOCK_WORDS] = draw::block(FOLD_KEY, self.0);
+        let [low, high, ..] = block;
         u64::from(low) | (u64::from(high) << 32)
     }
 }

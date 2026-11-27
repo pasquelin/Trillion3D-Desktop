@@ -1022,21 +1022,23 @@ fn two_setting_sets_pass_the_domain_check() {
 
 #[test]
 fn schema_file_writes_the_catalogue() {
-    use t3dd_settings::commands::{SCHEMA_PATH, schema_file};
+    use t3dd_settings::commands::{FileSettings, schema_file};
 
     let catalog = SettingsCatalog::freeze(&registry(HostProfile::Development, false));
-    let Ok(file) = schema_file(&catalog, None) else {
+    // At the path of `setting.schema_path` by default.
+    let default_path = FileSettings::default().schema_path;
+    let Ok(file) = schema_file(&catalog, &default_path) else {
         panic!("the schema has a place in the project");
     };
-    assert_eq!(file.path.relative, SCHEMA_PATH);
+    assert_eq!(&*file.path.relative, default_path);
     assert_eq!(file.path.root, t3dd_command::StorageRoot::Project);
     assert_eq!(file.bytes, &*catalog.schema().full);
     assert_eq!(file.fingerprint, catalog.schema().fingerprint);
-    let Ok(elsewhere) = schema_file(&catalog, Some("tools/settings.schema.json")) else {
+    let Ok(elsewhere) = schema_file(&catalog, "tools/settings.schema.json") else {
         panic!("a path of the project is taken");
     };
     assert_eq!(elsewhere.path.relative, "tools/settings.schema.json");
-    assert!(schema_file(&catalog, Some("../outside.json")).is_err());
+    assert!(schema_file(&catalog, "../outside.json").is_err());
 }
 
 #[test]

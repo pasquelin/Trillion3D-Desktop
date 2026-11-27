@@ -84,40 +84,74 @@ impl ComponentFilter<'_> {
     }
 }
 
-/// The pattern every NaN is brought to: the quiet NaN of `f64`, without payload.
+/// Fixed (format): the pattern every NaN is brought to, the quiet NaN of `f64` without
+/// payload: a fingerprint is the same whatever NaN a value holds (DEC-136).
 const CANONICAL_NAN_BITS: u64 = 0x7ff8_0000_0000_0000;
 
-/// The tags of what the walk writes, so that two different walks never write the same bytes.
-mod tag {
-    pub(super) const BEGIN: u8 = 1;
-    pub(super) const VARIANT: u8 = 2;
-    pub(super) const FIELD: u8 = 3;
-    pub(super) const END: u8 = 4;
-    pub(super) const LIST: u8 = 5;
-    pub(super) const LIST_END: u8 = 6;
-    pub(super) const NONE: u8 = 7;
-    pub(super) const BOOL: u8 = 8;
-    pub(super) const SIGNED: u8 = 9;
-    pub(super) const UNSIGNED: u8 = 10;
-    pub(super) const FLOAT: u8 = 11;
-    pub(super) const TEXT: u8 = 12;
-    pub(super) const NAME: u8 = 13;
-    pub(super) const STABLE_ID: u8 = 14;
-    pub(super) const ENTITY: u8 = 15;
-    pub(super) const ENTITY_DANGLING: u8 = 16;
-    pub(super) const ENTITY_WITHOUT_IDENTITY: u8 = 17;
-    pub(super) const WORLD_POSITION: u8 = 18;
-    pub(super) const ASSET: u8 = 19;
-    pub(super) const RATE: u8 = 20;
-    pub(super) const TIMECODE: u8 = 21;
-    pub(super) const CELL_KEY: u8 = 22;
-    pub(super) const TEXT_KEY: u8 = 23;
-    pub(super) const ENTITY_RECORD: u8 = 24;
-    pub(super) const COMPONENT: u8 = 25;
-    pub(super) const SWITCH: u8 = 26;
-    pub(super) const LINK: u8 = 27;
-    pub(super) const ENTITY_DESTROYED: u8 = 28;
-    pub(super) const LINK_SET: u8 = 29;
+/// Fixed (format): the tags of what the walk writes, so that two different walks never write
+/// the same bytes: changing a number changes every fingerprint, as a format would; the
+/// numbers are distinct by the enumeration, and a test pins them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+enum Tag {
+    /// The start of a composite value.
+    Begin = 1,
+    /// The variant of an enumeration.
+    Variant = 2,
+    /// A field of a composite value.
+    Field = 3,
+    /// The end of a composite value.
+    End = 4,
+    /// The start of a list.
+    List = 5,
+    /// The end of a list.
+    ListEnd = 6,
+    /// An optional value, absent.
+    None = 7,
+    /// A boolean.
+    Bool = 8,
+    /// A signed integer, then its bits.
+    Signed = 9,
+    /// An unsigned integer, then its bits.
+    Unsigned = 10,
+    /// A float, then its bits.
+    Float = 11,
+    /// A text.
+    Text = 12,
+    /// An interned name.
+    Name = 13,
+    /// A stable identity.
+    StableId = 14,
+    /// A reference to an entity, by its handle.
+    Entity = 15,
+    /// A reference to nothing.
+    EntityDangling = 16,
+    /// A reference to an entity without a stable identity.
+    EntityWithoutIdentity = 17,
+    /// A position in the world.
+    WorldPosition = 18,
+    /// The identity of an asset.
+    Asset = 19,
+    /// A rate.
+    Rate = 20,
+    /// A time code.
+    Timecode = 21,
+    /// The key of a cell.
+    CellKey = 22,
+    /// A text that is a key.
+    TextKey = 23,
+    /// The record of one entity.
+    EntityRecord = 24,
+    /// A component, by its stable name.
+    Component = 25,
+    /// The switch of a row.
+    Switch = 26,
+    /// A link between two entities.
+    Link = 27,
+    /// A reference to an entity destroyed.
+    EntityDestroyed = 28,
+    /// The links of one type of link.
+    LinkSet = 29,
 }
 
 /// The bits of a float, every NaN brought to one pattern, `-0.0` kept.
@@ -149,6 +183,10 @@ impl HashVisitor<'_, '_> {
         self.hasher.update(&[value]);
     }
 
+    fn tag(&mut self, tag: Tag) {
+        self.byte(tag as u8);
+    }
+
     fn word(&mut self, value: u64) {
         self.hasher.update(&value.to_le_bytes());
     }
@@ -166,122 +204,122 @@ impl HashVisitor<'_, '_> {
     fn named(&mut self, target: &Target) {
         match *target {
             Target::Identity(id) => {
-                self.byte(tag::STABLE_ID);
+                self.tag(Tag::StableId);
                 self.stable(id);
             }
-            Target::WithoutIdentity => self.byte(tag::ENTITY_WITHOUT_IDENTITY),
-            Target::Destroyed => self.byte(tag::ENTITY_DESTROYED),
-            Target::Dangling => self.byte(tag::ENTITY_DANGLING),
+            Target::WithoutIdentity => self.tag(Tag::EntityWithoutIdentity),
+            Target::Destroyed => self.tag(Tag::EntityDestroyed),
+            Target::Dangling => self.tag(Tag::EntityDangling),
         }
     }
 }
 
 impl ValueVisitor for HashVisitor<'_, '_> {
     fn begin_composite(&mut self, _desc: &'static TypeDesc) {
-        self.byte(tag::BEGIN);
+        self.tag(Tag::Begin);
     }
 
     fn variant(&mut self, _variant: &'static VariantDesc, rank: usize) {
-        self.byte(tag::VARIANT);
+        self.tag(Tag::Variant);
         self.word(u64::try_from(rank).unwrap_or(u64::MAX));
     }
 
     fn field(&mut self, _field: &'static FieldDesc, rank: usize) {
-        self.byte(tag::FIELD);
+        self.tag(Tag::Field);
         self.word(u64::try_from(rank).unwrap_or(u64::MAX));
     }
 
     fn end_composite(&mut self) {
-        self.byte(tag::END);
+        self.tag(Tag::End);
     }
 
     fn begin_list(&mut self, count: usize) {
-        self.byte(tag::LIST);
+        self.tag(Tag::List);
         self.word(u64::try_from(count).unwrap_or(u64::MAX));
     }
 
     fn end_list(&mut self) {
-        self.byte(tag::LIST_END);
+        self.tag(Tag::ListEnd);
     }
 
     fn none(&mut self) {
-        self.byte(tag::NONE);
+        self.tag(Tag::None);
     }
 
     fn bool(&mut self, value: bool) {
-        self.byte(tag::BOOL);
+        self.tag(Tag::Bool);
         self.byte(u8::from(value));
     }
 
     fn signed(&mut self, value: i64, bits: u8) {
-        self.byte(tag::SIGNED);
+        self.tag(Tag::Signed);
         self.byte(bits);
         self.hasher.update(&value.to_le_bytes());
     }
 
     fn unsigned(&mut self, value: u64, bits: u8) {
-        self.byte(tag::UNSIGNED);
+        self.tag(Tag::Unsigned);
         self.byte(bits);
         self.word(value);
     }
 
     fn float(&mut self, value: f64, bits: u8) {
-        self.byte(tag::FLOAT);
+        self.tag(Tag::Float);
         self.byte(bits);
         self.word(float_bits(value));
     }
 
     fn text(&mut self, value: &str) {
-        self.byte(tag::TEXT);
+        self.tag(Tag::Text);
         self.bytes(value.as_bytes());
     }
 
     fn name(&mut self, value: &str) {
-        self.byte(tag::NAME);
+        self.tag(Tag::Name);
         self.bytes(value.as_bytes());
     }
 
     fn stable_id(&mut self, value: StableId) {
-        self.byte(tag::STABLE_ID);
+        self.tag(Tag::StableId);
         self.stable(value);
     }
 
     fn entity(&mut self, value: RawHandle) {
         let handle = EntityHandle::from_raw(value);
         if handle == EntityHandle::DANGLING {
-            self.byte(tag::ENTITY_DANGLING);
+            self.tag(Tag::EntityDangling);
             return;
         }
         match self.references {
             References::ByHandle => {
-                self.byte(tag::ENTITY);
+                self.tag(Tag::Entity);
                 self.word(u64::from(value.index()) | (u64::from(value.generation().get()) << 32));
             }
             References::ByIdentity(cells) => self.named(&identity_of(cells, handle)),
         }
     }
 
-    fn world_position(&mut self, value: [f64; 3]) {
-        self.byte(tag::WORLD_POSITION);
+    fn world_position(&mut self, value: [f64; t3dd_math::AXES]) {
+        self.tag(Tag::WorldPosition);
         for coordinate in value {
             self.word(float_bits(coordinate));
         }
     }
 
     fn asset_ref(&mut self, value: AssetId) {
-        self.byte(tag::ASSET);
+        self.tag(Tag::Asset);
         self.hasher.update(&value.to_bits().to_le_bytes());
     }
 
     fn rate(&mut self, value: Rate) {
-        self.byte(tag::RATE);
+        self.tag(Tag::Rate);
         let mut text = [0u8; t3dd_base::RATE_TEXT_BYTES];
         let len = value.write_text(&mut text);
         self.bytes(text.get(..len).unwrap_or(&[]));
     }
 
     fn timecode(&mut self, value: Timecode, format: Option<TimecodeFormat>) {
-        self.byte(tag::TIMECODE);
+        self.tag(Tag::Timecode);
         self.hasher
             .update(&[value.hours, value.minutes, value.seconds]);
         self.word(u64::from(value.frames));
@@ -295,14 +333,14 @@ impl ValueVisitor for HashVisitor<'_, '_> {
     }
 
     fn cell_key(&mut self, value: CellCoords) {
-        self.byte(tag::CELL_KEY);
+        self.tag(Tag::CellKey);
         let mut text = [0u8; CELL_COORDS_TEXT_BYTES];
         let len = value.write_text(&mut text);
         self.bytes(text.get(..len).unwrap_or(&[]));
     }
 
     fn text_key(&mut self, value: &str) {
-        self.byte(tag::TEXT_KEY);
+        self.tag(Tag::TextKey);
         self.bytes(value.as_bytes());
     }
 }
@@ -379,14 +417,14 @@ fn walk_value(
                     sorted.push((target_order(&named), hasher.finish()));
                 });
                 sorted.sort_unstable();
-                visitor.byte(tag::LINK_SET);
+                visitor.tag(Tag::LinkSet);
                 visitor.word(u64::try_from(sorted.len()).unwrap_or(u64::MAX));
                 for (_, hash) in sorted.iter() {
                     visitor.hasher.update(&hash.0);
                 }
             }
             _ => {
-                visitor.byte(tag::LINK);
+                visitor.tag(Tag::Link);
                 pairs.targets_of(entity, &mut |target, payload| {
                     visitor.entity(target.raw());
                     payload.visit(visitor);
@@ -412,7 +450,7 @@ fn walk_value(
             }
             if decl.toggle {
                 let on = cells.stores.switch(key, location.archetype, location.row)?;
-                visitor.byte(tag::SWITCH);
+                visitor.tag(Tag::Switch);
                 visitor.byte(u8::from(on));
             }
         }
@@ -446,7 +484,7 @@ fn walk_components(
         if !covered(key) {
             return Ok(());
         }
-        visitor.byte(tag::COMPONENT);
+        visitor.tag(Tag::Component);
         visitor.bytes(cells.types.name_of(key).as_bytes());
         walk_value(cells, entity, location, key, visitor)
     })
@@ -523,7 +561,7 @@ impl World {
                     let Some((entity, location)) = entities.live_at(index) else {
                         continue;
                     };
-                    visitor.byte(tag::ENTITY_RECORD);
+                    visitor.tag(Tag::EntityRecord);
                     visitor.word(u64::from(index));
                     visitor.word(u64::from(entity.raw().generation().get()));
                     let archetype = archetypes.get(location.archetype)?;
@@ -553,7 +591,7 @@ impl World {
                 for &(id, entity) in order.iter() {
                     let location = entities.locate(entity)?;
                     let archetype = archetypes.get(location.archetype)?;
-                    visitor.byte(tag::ENTITY_RECORD);
+                    visitor.tag(Tag::EntityRecord);
                     visitor.stable(id);
                     walk_components(cells, entity, location, archetype, &mut visitor, &authored)?;
                 }
@@ -625,7 +663,7 @@ impl World {
                     return Ok(());
                 };
                 let mut visitor = HashVisitor { hasher, references };
-                visitor.byte(tag::COMPONENT);
+                visitor.tag(Tag::Component);
                 match mark {
                     Mark::Index(index) => visitor.word(u64::from(index)),
                     Mark::Identity(id) => visitor.stable(id),
@@ -653,5 +691,148 @@ impl World {
             written += 1;
         }
         Ok(FingerprintsWritten { written, total })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CANONICAL_NAN_BITS, FingerprintForm, Tag};
+    use crate::{
+        BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet,
+        EcsError, EcsFacts, EcsRules, Role, StableIdentity, TypeRegistry, World,
+    };
+    use t3dd_base::StableId;
+    use t3dd_collections::ContentHash;
+
+    /// A place, written by an author.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "pin.place")]
+    struct Place {
+        x: f32,
+        y: f32,
+    }
+
+    /// A count, made by the simulation.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "pin.count")]
+    struct Count {
+        value: u32,
+    }
+
+    impl Component for Place {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Place>().with_role(Role::Authored);
+    }
+
+    impl Component for Count {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Count>();
+    }
+
+    static PIN_TYPES: ComponentSet = ComponentSet {
+        module: "pin",
+        components: &[Place::DECL, Count::DECL],
+    };
+
+    /// A place and an identity, moved.
+    struct Placed(Option<Place>, Option<StableIdentity>);
+
+    impl ComponentBundle for Placed {
+        fn visit(&mut self, visitor: &mut dyn BundleVisitor) {
+            visitor.component(Place::DECL, BundleValue::Moved(&mut self.0));
+            visitor.component(StableIdentity::DECL, BundleValue::Moved(&mut self.1));
+        }
+    }
+
+    /// A small world written in the test: three placed entities with an identity, a count on
+    /// the second, the first destroyed.
+    fn small_world() -> Result<World, EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&PIN_TYPES);
+        let types = registry.freeze()?;
+        let facts = EcsFacts {
+            l1d_bytes: Some(64 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 16 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 8 << 30,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        };
+        let mut world = World::new(&types, &EcsRules::with_rules(facts))?;
+        let placed = |rank: u16| {
+            let value = f32::from(rank);
+            Placed(
+                Some(Place {
+                    x: value,
+                    y: -value,
+                }),
+                Some(StableIdentity(StableId::from_parts(7, u64::from(rank)))),
+            )
+        };
+        let first = world.create_now(&mut placed(0))?;
+        let second = world.create_now(&mut placed(1))?;
+        world.create_now(&mut placed(2))?;
+        world.insert_now(second, Count { value: 41 })?;
+        world.destroy_now(first)?;
+        Ok(world)
+    }
+
+    /// The fingerprints of a small world are those written here: a format machines compare
+    /// with each other, whose order of writing, byte order or hash cannot change in silence.
+    #[test]
+    fn the_fingerprints_of_a_small_world_are_pinned() -> Result<(), Box<dyn std::error::Error>> {
+        let world = small_world()?;
+        let layout = world.fingerprint(FingerprintForm::Layout)?;
+        let content = world.fingerprint(FingerprintForm::Content)?;
+        assert_eq!(
+            layout,
+            ContentHash::parse("697434d6b8f6ef1ddab7ec4c0cd9177fa9a3c8a656666d16df16994436762fa2")?
+        );
+        assert_eq!(
+            content,
+            ContentHash::parse("af3d17471722552fcb2df6a64c525b2c729c066ee2ef5943f1d331fef6dfe7ec")?
+        );
+        Ok(())
+    }
+
+    /// The numbers of the tags and the pattern of a NaN are part of every fingerprint: a
+    /// change of one is a change of the format, seen here first.
+    #[test]
+    fn the_tags_of_the_fingerprint_are_pinned() {
+        let tags = [
+            Tag::Begin,
+            Tag::Variant,
+            Tag::Field,
+            Tag::End,
+            Tag::List,
+            Tag::ListEnd,
+            Tag::None,
+            Tag::Bool,
+            Tag::Signed,
+            Tag::Unsigned,
+            Tag::Float,
+            Tag::Text,
+            Tag::Name,
+            Tag::StableId,
+            Tag::Entity,
+            Tag::EntityDangling,
+            Tag::EntityWithoutIdentity,
+            Tag::WorldPosition,
+            Tag::Asset,
+            Tag::Rate,
+            Tag::Timecode,
+            Tag::CellKey,
+            Tag::TextKey,
+            Tag::EntityRecord,
+            Tag::Component,
+            Tag::Switch,
+            Tag::Link,
+            Tag::EntityDestroyed,
+            Tag::LinkSet,
+        ];
+        let numbers: Vec<u8> = tags.iter().map(|&tag| tag as u8).collect();
+        assert_eq!(numbers, (1..=29).collect::<Vec<u8>>());
+        assert_eq!(CANONICAL_NAN_BITS, 0x7ff8_0000_0000_0000);
+        assert!(f64::from_bits(CANONICAL_NAN_BITS).is_nan());
     }
 }
