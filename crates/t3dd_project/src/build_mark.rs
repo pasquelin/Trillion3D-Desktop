@@ -324,6 +324,19 @@ pub(crate) fn check_mark_values<'v>(
 /// needs.
 pub(crate) const MAX_MARK_BYTES: usize = 1 << 16;
 
+/// Fixed (format): the least block a binary is read by, two marks: consecutive blocks
+/// overlap by a mark, so a block holds a whole mark besides what the last one kept. The
+/// lower bound of `project.presence.read_block_bytes`, in its 32 bits, which the assertion
+/// makes exact at compile time.
+pub(crate) const LEAST_READ_BLOCK_BYTES: u32 = {
+    let least = MAX_MARK_BYTES * 2;
+    assert!(
+        least <= u32::MAX as usize,
+        "two marks fit the 32 bits of the setting"
+    );
+    least as u32
+};
+
 /// What a scan of bytes found.
 #[derive(Default)]
 struct Found {

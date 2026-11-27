@@ -29,6 +29,7 @@ use crate::build_mark::{BuildMarkText, MULTIPLAYER_OPTIONS, MarkValueSource, che
 use crate::catalog::CatalogModule;
 use crate::codes;
 use crate::error::{fail, read_optional_bytes, text, texts};
+use crate::game_manifest::descriptions_entries;
 use crate::graph::{LinkedPackage, PackageIndex, ResolvedGraph};
 use crate::only_in::{DEPENDENCY_PREFIX, DEVELOPMENT_FEATURE, Output, TEST_FEATURE};
 use crate::order::start_order;
@@ -87,6 +88,10 @@ pub struct GeneratedList {
     pub marks: Vec<BuildMarkText>,
     /// The allocator the target gets.
     pub allocator: AllocatorChoice,
+    /// The entries the feature `t3dd-test` of the game lacks to turn on the explanations of
+    /// the commands of each dependency that offers them (docs/design/core.md, amendment 24,
+    /// point 34 (c)): a game made before one of them offered its option.
+    pub descriptions_missing: Vec<String>,
 }
 
 /// What `project.module.generate` did.
@@ -96,6 +101,9 @@ pub struct GenerateReport {
     pub path: PathBuf,
     /// Whether it was written: an unchanged list is not.
     pub written: bool,
+    /// Whether the manifest of the game was written first, its feature `t3dd-test` given
+    /// the entries it lacked to turn on the explanations of the commands.
+    pub manifest_written: bool,
     /// The list.
     pub list: GeneratedList,
 }
@@ -490,13 +498,42 @@ impl Project<'_> {
             modules,
             marks: variants.into_iter().map(|variant| variant.mark).collect(),
             allocator,
+            descriptions_missing: self.descriptions_missing(&index),
         })
     }
 
+    /// The entries the feature `t3dd-test` lacks to turn on the explanations of the commands
+    /// of each dependency of the game that offers them, read from Cargo's description of the
+    /// game: an entry absent, or written in the form of the other kind of dependency.
+    fn descriptions_missing(&self, index: &PackageIndex) -> Vec<String> {
+        let written: &[String] = index
+            .declared_features
+            .get(TEST_FEATURE)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        index
+            .dependencies
+            .iter()
+            .filter(|dependency| self.catalog.offers_descriptions(&dependency.package))
+            .map(|dependency| descriptions_entries(&dependency.key, dependency.optional))
+            .filter(|(wanted, other)| !written.contains(wanted) || written.contains(other))
+            .map(|(wanted, _)| wanted)
+            .collect()
+    }
+
     /// `project.module.generate`: computes the list and writes it through `writer` when it
-    /// changed.
+    /// changed. A game whose feature `t3dd-test` lacks the entries that turn on the
+    /// explanations of the commands (made before a dependency offered them) gets them first,
+    /// in its manifest, and the list is computed again for it.
     pub fn generate(&self, writer: &mut dyn ProjectWriter) -> Result<GenerateReport, EngineError> {
-        let list = self.generated_list()?;
+        let mut list = self.generated_list()?;
+        let manifest_written = !list.descriptions_missing.is_empty();
+        if manifest_written {
+            let mut manifest = self.manifest()?;
+            manifest.turn_on_descriptions(self.catalog)?;
+            writer.replace_file(manifest.path(), manifest.to_text().as_bytes())?;
+            list = self.generated_list()?;
+        }
         let path = self.engine_modules_path();
         let current = read_optional_bytes(&path)?;
         let written = current.as_deref() != Some(list.text.as_bytes());
@@ -506,6 +543,7 @@ impl Project<'_> {
         Ok(GenerateReport {
             path,
             written,
+            manifest_written,
             list,
         })
     }

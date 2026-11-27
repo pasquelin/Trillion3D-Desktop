@@ -389,4 +389,23 @@ mod tests {
         assert_eq!(whole_target("aarch64-apple-ios")?, "aarch64-apple-ios");
         Ok(())
     }
+
+    #[test]
+    fn the_programs_are_those_the_settings_name() {
+        let cargo = CargoSettings {
+            program: String::from("/opt/rust/bin/cargo"),
+        };
+        let rustc = RustcSettings {
+            program: String::from("rustc-nightly"),
+        };
+        let tools = RustTools::from_settings(&cargo, &rustc);
+        assert_eq!(tools.cargo, Path::new("/opt/rust/bin/cargo"));
+        assert_eq!(tools.rustc, Path::new("rustc-nightly"));
+        // The defaults are those of the declarations: the programs found on the search path.
+        let default = RustTools::default();
+        assert_eq!(default.cargo, Path::new(&CargoSettings::default().program));
+        assert_eq!(default.rustc, Path::new(&RustcSettings::default().program));
+        assert_eq!(default.cargo, Path::new("cargo"));
+        assert_eq!(default.rustc, Path::new("rustc"));
+    }
 }

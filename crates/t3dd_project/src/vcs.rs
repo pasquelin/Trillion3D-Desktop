@@ -19,11 +19,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use t3dd_base::{EngineError, MessageTemplate};
-use t3dd_reflect::Reflect;
-use t3dd_settings::{SettingList, Settings};
+use t3dd_reflect::{Reflect, value_as};
+use t3dd_settings::{CombinationError, SettingList, SettingRef, SettingSetValue, Settings};
 
 use crate::codes;
-use crate::error::{fail, path, read_optional_text, text};
+use crate::error::{fail, path, read_optional_text, text, texts};
 use crate::programs::{finished, program_failed};
 use crate::writer::ProjectWriter;
 
@@ -73,11 +73,48 @@ fn pattern_list(patterns: &[&str]) -> SettingList<String> {
     SettingList::of(&owned)
 }
 
+/// The name of `setting`, as its declaration gives it: the rank of a field of the set is its
+/// place among the settings of the declaration.
+const fn name_of(setting: SettingRef) -> &'static str {
+    setting.set.settings[setting.field.index()].name
+}
+
+/// `project.vcs.lfs_patterns`, as a refusal of the check of the set names it.
+const LFS_PATTERNS_SETTING: &[&str] = &[name_of(VcsSettings::LFS_PATTERNS)];
+
+/// `project.vcs.ignore_patterns`, as a refusal of the check of the set names it.
+const IGNORE_PATTERNS_SETTING: &[&str] = &[name_of(VcsSettings::IGNORE_PATTERNS)];
+
+/// The form of a pattern of git, said by its refusals.
+const PATTERN_FORM: &str = "each pattern holds on one line, without a control character: it is \
+copied as it is into .gitattributes or .gitignore, where a line end would add lines";
+
+/// Whether `pattern` holds on one line, without a control character.
+fn is_one_line(pattern: &str) -> bool {
+    !pattern.chars().any(char::is_control)
+}
+
+/// The check of the set (REG-6, docs/design/core.md, amendment 24, point 34 (e)): each
+/// pattern of git holds on one line.
+fn patterns_hold_on_one_line(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    match value_as::<VcsSettings>(set) {
+        Some(settings) => settings.pattern_fault().map_or(Ok(()), Err),
+        None => Ok(()),
+    }
+}
+
+static PATTERN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "{settings}: {reason}",
+    &["settings", "reason"],
+    Some("write each pattern on its own, without a line end"),
+    None,
+);
+
 /// The settings of the preparation for git (`project.vcs.*`), declared here (docs/design/core.md
 /// §9, amendment 24, point 13); the `t3dd` tool inscribes them.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "project.vcs_settings", version = 1, default)]
-#[settings(domain = "project.vcs", group = none)]
+#[settings(domain = "project.vcs", group = none, check = patterns_hold_on_one_line)]
 pub struct VcsSettings {
     /// Whether `project.create` prepares the project for git, unless the command says
     /// otherwise.
@@ -121,6 +158,44 @@ pub struct VcsSettings {
                         (docs/design/core.md, amendment 14, point 8)",
               sources = "project", writer = author)]
     pub ignore_patterns: SettingList<String>,
+}
+
+impl VcsSettings {
+    /// The first list of patterns that holds a pattern of more than one line, as the check of
+    /// the set refuses it.
+    fn pattern_fault(&self) -> Option<CombinationError> {
+        [
+            (&self.lfs_patterns, LFS_PATTERNS_SETTING),
+            (&self.ignore_patterns, IGNORE_PATTERNS_SETTING),
+        ]
+        .into_iter()
+        .find(|(patterns, _)| {
+            !patterns
+                .values()
+                .iter()
+                .all(|pattern| pattern.as_text().is_some_and(is_one_line))
+        })
+        .map(|(_, settings)| CombinationError {
+            settings,
+            reason: PATTERN_FORM,
+        })
+    }
+
+    /// Refuses, as the check of the set does, a pattern of git of more than one line, for
+    /// code that hands these values in without a registry: nothing is written with it.
+    pub fn check(&self) -> Result<(), EngineError> {
+        match self.pattern_fault() {
+            None => Ok(()),
+            Some(fault) => Err(fail(
+                t3dd_settings::codes::INVALID_COMBINATION,
+                &PATTERN_TEMPLATE,
+                vec![
+                    ("settings", texts(fault.settings)),
+                    ("reason", text(fault.reason)),
+                ],
+            )),
+        }
+    }
 }
 
 /// A merge driver to register in the local configuration of a repository.
@@ -633,6 +708,7 @@ pub fn vcs_generate(
     dry_run: bool,
     writer: &mut dyn ProjectWriter,
 ) -> Result<VcsGenerateReport, EngineError> {
+    settings.check()?;
     let mut files = Vec::new();
     write_vcs_files(root, settings, dry_run, writer, &mut files)?;
     let repository = provider.prepare(root, &plan(settings), dry_run)?;
@@ -672,6 +748,7 @@ pub fn vcs_status(
     settings: &VcsSettings,
     provider: &dyn VersionProvider,
 ) -> Result<VcsStatusReport, EngineError> {
+    settings.check()?;
     let would_do = provider.prepare(root, &plan(settings), true)?;
     let mut missing_lines = Vec::new();
     for (file, head, tail) in wanted_lines(settings) {
@@ -697,6 +774,79 @@ pub fn vcs_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Notes the files it is asked to write, and writes none.
+    #[derive(Default)]
+    struct Noting(Vec<PathBuf>);
+
+    impl ProjectWriter for Noting {
+        fn replace_file(&mut self, path: &Path, _bytes: &[u8]) -> Result<(), EngineError> {
+            self.0.push(path.to_path_buf());
+            Ok(())
+        }
+    }
+
+    /// A version control system that is never there.
+    struct Absent;
+
+    impl VersionProvider for Absent {
+        fn status(&self, _root: &Path) -> Result<VcsStatus, EngineError> {
+            Err(EngineError::new(
+                codes::VCS_UNAVAILABLE,
+                t3dd_base::message!("no version control system in the tests"),
+            ))
+        }
+
+        fn prepare(
+            &self,
+            root: &Path,
+            _plan: &VcsPlan,
+            _dry_run: bool,
+        ) -> Result<VcsReport, EngineError> {
+            self.status(root).map(|status| VcsReport {
+                status,
+                repository_created: false,
+                configuration_set: Vec::new(),
+                lfs: LfsState::NotWanted,
+                warnings: Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_pattern_of_more_than_one_line_is_refused_and_nothing_written() {
+        assert!(VcsSettings::default().check().is_ok());
+        let heavy = VcsSettings {
+            lfs_patterns: pattern_list(&["*.png", "*.rs merge=binary\n*.toml"]),
+            ..VcsSettings::default()
+        };
+        let ignored = VcsSettings {
+            ignore_patterns: pattern_list(&["target/\r"]),
+            ..VcsSettings::default()
+        };
+        for (settings, named) in [
+            (&heavy, "project.vcs.lfs_patterns"),
+            (&ignored, "project.vcs.ignore_patterns"),
+        ] {
+            // The check of the set refuses it at the write of the setting.
+            let fault = patterns_hold_on_one_line(settings).err();
+            assert_eq!(fault.map(|fault| fault.settings), Some(&[named][..]));
+            // Without a registry, the preparation refuses it before writing anything.
+            let mut writer = Noting::default();
+            let refused =
+                vcs_generate(Path::new("game"), settings, &Absent, false, &mut writer).err();
+            assert_eq!(
+                refused.as_ref().map(|error| error.code),
+                Some(t3dd_settings::codes::INVALID_COMBINATION)
+            );
+            assert!(refused.is_some_and(|error| error.to_string().contains(named)));
+            assert!(writer.0.is_empty(), "{:?}", writer.0);
+            assert_eq!(
+                vcs_status(Path::new("game"), settings, &Absent).map_err(|error| error.code),
+                Err(t3dd_settings::codes::INVALID_COMBINATION)
+            );
+        }
+    }
 
     #[test]
     fn files_gain_only_their_missing_lines() {

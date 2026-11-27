@@ -626,19 +626,18 @@ struct Staging {
 impl Staging {
     /// Takes the place `path` for a copy of a game with the manifest `manifest`, and writes
     /// it with its main file. Refused while another creation holds it; a copy left by a
-    /// creation that stopped short is removed first. The lock file is opened again at most
-    /// `reopen_tries` times.
-    fn claim(path: PathBuf, manifest: &str, reopen_tries: u32) -> Result<Self, ClaimError> {
+    /// creation that stopped short is removed first. The lock file is opened by `open`, again
+    /// at most `reopen_tries` times.
+    fn claim(
+        path: PathBuf,
+        manifest: &str,
+        reopen_tries: u32,
+        open: &mut dyn FnMut(&Path) -> Result<Opening, ClaimError>,
+    ) -> Result<Self, ClaimError> {
         let mut lock_name = path.file_name().map(ToOwned::to_owned).unwrap_or_default();
         lock_name.push(STAGING_LOCK_SUFFIX);
         let lock_path = path.with_file_name(lock_name);
-        let lock = hold_place(
-            &path,
-            &lock_path,
-            reopen_tries,
-            &mut open_lock_file,
-            &File::try_lock,
-        )?;
+        let lock = hold_place(&path, &lock_path, reopen_tries, open, &File::try_lock)?;
         let staging = Self {
             path,
             lock_path,
@@ -745,8 +744,8 @@ impl NewProject<'_> {
             .generated_list()
         };
         let beside = root.with_file_name(format!(".{name}{STAGING_SUFFIX}"));
-        let reopen_tries = project.settings.create.lock_reopen_tries;
-        match Staging::claim(beside, beside_manifest, reopen_tries) {
+        let reopen_tries = project.lock_reopen_tries();
+        match Staging::claim(beside, beside_manifest, reopen_tries, &mut open_lock_file) {
             Ok(staging) => {
                 let manifest = staging.path.join(MANIFEST_FILE);
                 // Cargo refuses a package that a workspace around it does not list.
@@ -778,6 +777,7 @@ impl NewProject<'_> {
             std::env::temp_dir().join(apart_name),
             &apart_manifest()?,
             reopen_tries,
+            &mut open_lock_file,
         )
         .map_err(ClaimError::into_error)?;
         let list = list_of(&staging)?;
@@ -800,6 +800,7 @@ impl NewProject<'_> {
         provider: &dyn VersionProvider,
         writer: &mut dyn ProjectWriter,
     ) -> Result<CreateReport, EngineError> {
+        settings.check()?;
         let root = absolute(&self.path)?;
         let manifest_path = root.join(MANIFEST_FILE);
         if manifest_path.exists() {
@@ -916,6 +917,7 @@ impl NewProject<'_> {
         let mut list = GenerateReport {
             path: list_path,
             written: true,
+            manifest_written: false,
             list: staged.list,
         };
         // Made apart, the list is made again on the game itself, in its workspace, with
@@ -1146,6 +1148,46 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn the_tries_of_the_setting_reach_the_claim_of_the_copy() -> Outcome {
+        // The value a project is made with is the one its creation claims its copy with.
+        let catalog = crate::catalog::tests::sample();
+        let tools = RustTools::default();
+        let settings = ProjectSettings {
+            create: crate::settings::CreateSettings {
+                lock_reopen_tries: 2,
+            },
+            ..ProjectSettings::default()
+        };
+        let project = Project::new(
+            PathBuf::from("game"),
+            PathBuf::from("engine"),
+            &catalog,
+            &tools,
+            "aarch64-apple-darwin",
+            &settings,
+        )?;
+        let (_place, copy, _lock) = Place::new("claimed")?;
+        // Every opening meets a lock file that a creation which ends removes.
+        let mut openings = 0;
+        let mut open = |at: &Path| -> Result<Opening, ClaimError> {
+            openings += 1;
+            let opened = open_lock_file(at)?;
+            let _ = std::fs::remove_file(at);
+            Ok(opened)
+        };
+        let refused = Staging::claim(copy, "", project.lock_reopen_tries(), &mut open)
+            .err()
+            .map(ClaimError::into_error);
+        assert_eq!(
+            refused.map(|error| error.code),
+            Some(codes::CREATION_RUNNING)
+        );
+        assert_eq!(openings, settings.create.lock_reopen_tries + 1);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_lock_file_moved_at_every_opening_stops_the_creation() -> Outcome {
         let (_place, copy, lock) = Place::new("moved")?;
         // Every opening, the last included, meets a lock file that a creation which ends
@@ -1315,7 +1357,7 @@ mod tests {
             open(&lock)?.is_none(),
             "the opening is refused while removed"
         );
-        let refused = Staging::claim(copy, "", TRIES)
+        let refused = Staging::claim(copy, "", TRIES, &mut open_lock_file)
             .err()
             .ok_or("the lock file is being removed")?;
         match refused {
@@ -1336,7 +1378,7 @@ mod tests {
         let mut read_only = before.clone();
         read_only.set_readonly(true);
         std::fs::set_permissions(&lock, read_only)?;
-        let refused = Staging::claim(copy, "", TRIES)
+        let refused = Staging::claim(copy, "", TRIES, &mut open_lock_file)
             .err()
             .ok_or("the lock file may not be written");
         std::fs::set_permissions(&lock, before)?;

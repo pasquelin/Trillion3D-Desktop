@@ -14,6 +14,7 @@ use t3dd_base::{BuiltDetail, EngineError, MessageTemplate};
 use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingRef, SettingSetDecl, Settings};
 
+use crate::build_mark::LEAST_READ_BLOCK_BYTES;
 use crate::error::{fail, text};
 use crate::vcs::VcsSettings;
 
@@ -41,7 +42,7 @@ pub struct PresenceSettings {
     /// The size of the blocks `project.module.check_presence` reads a binary by: large
     /// enough that a read costs little against the search, small enough that a binary is
     /// never held whole. At least two marks, since consecutive blocks overlap by a mark.
-    #[reflect(range(131_072..=67_108_864), unit = "bytes")]
+    #[reflect(range(LEAST_READ_BLOCK_BYTES..=67_108_864), unit = "bytes")]
     #[setting(default = 1_048_576, machine = none,
               origin = "reasoning: a read of a tool, outside any frame, that costs little \
                         against the search and never holds a binary whole \
@@ -205,9 +206,11 @@ mod tests {
 
     #[test]
     fn a_block_holds_two_marks_at_least() {
-        // Consecutive blocks overlap by a mark: the least block holds two.
-        let least = usize::try_from(*PresenceSettings::READ_BLOCK_BYTES_RANGE.start());
-        assert!(least.is_ok_and(|least| least >= 2 * MAX_MARK_BYTES));
+        // Consecutive blocks overlap by a mark: the least block holds two, read from the
+        // limit of the format.
+        let least = *PresenceSettings::READ_BLOCK_BYTES_RANGE.start();
+        assert_eq!(least, LEAST_READ_BLOCK_BYTES);
+        assert_eq!(usize::try_from(least), Ok(2 * MAX_MARK_BYTES));
     }
 
     #[test]

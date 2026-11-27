@@ -420,13 +420,7 @@ impl GameManifest {
         }
         self.ensure_output_features()?;
         for (key, optional) in offering {
-            let plain = format!("{key}{FEATURE_SEPARATOR}{DESCRIPTIONS_OPTION}");
-            let weak = format!("{key}{WEAK_FEATURE_SEPARATOR}{DESCRIPTIONS_OPTION}");
-            let (wanted, other) = if optional {
-                (weak, plain)
-            } else {
-                (plain, weak)
-            };
+            let (wanted, other) = descriptions_entries(&key, optional);
             self.edit_feature(TEST_FEATURE, |entries| {
                 entries.retain(|entry| entry.as_str() != Some(other.as_str()));
                 if !entries
@@ -493,6 +487,18 @@ impl GameManifest {
         }
         lay_out(array);
         Ok(())
+    }
+}
+
+/// The entry of the feature `t3dd-test` that turns on the option `descriptions` of the
+/// dependency `key`, in the form its being `optional` asks, then the form it must not take.
+pub(crate) fn descriptions_entries(key: &str, optional: bool) -> (String, String) {
+    let plain = format!("{key}{FEATURE_SEPARATOR}{DESCRIPTIONS_OPTION}");
+    let weak = format!("{key}{WEAK_FEATURE_SEPARATOR}{DESCRIPTIONS_OPTION}");
+    if optional {
+        (weak, plain)
+    } else {
+        (plain, weak)
     }
 }
 

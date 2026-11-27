@@ -317,6 +317,24 @@ fn the_status_says_git_lfs_without_heavy_files() -> Outcome {
 }
 
 #[test]
+fn a_creation_with_a_pattern_of_two_lines_writes_nothing() -> Outcome {
+    let fixture = Fixture::new("two-lines")?;
+    let settings = VcsSettings {
+        ignore_patterns: t3dd_settings::SettingList::of(&[String::from("target/\n!secret")]),
+        ..VcsSettings::default()
+    };
+    let git = GitProgram::new(&settings);
+    let refused = create_game(&fixture, "split", Some(true), &settings, &git).err();
+    assert_eq!(
+        refused.map(|error| error.code),
+        Some(t3dd_settings::codes::INVALID_COMBINATION)
+    );
+    // Neither the game nor its files of git.
+    assert!(!fixture.game_path("split").exists());
+    Ok(())
+}
+
+#[test]
 fn a_missing_folder_is_not_said_a_missing_git() -> Outcome {
     let fixture = Fixture::new("no-folder")?;
     let settings = VcsSettings::default();

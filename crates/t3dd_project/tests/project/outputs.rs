@@ -688,6 +688,45 @@ fn test_output_without_descriptions_reads_absent() -> Outcome {
 }
 
 #[test]
+fn a_game_made_before_the_texts_is_told_and_given_them() -> Outcome {
+    let fixture = Fixture::new("texts-later")?;
+    let (game, _) = fixture.create_game("older", Some(&["scene"]))?;
+    // A game made before the facade offered the option: its feature `t3dd-test` lacks the
+    // line, and its list was generated so.
+    let manifest = game.join("Cargo.toml");
+    let line = "\"t3dd_engine/descriptions\",";
+    std::fs::write(
+        &manifest,
+        std::fs::read_to_string(&manifest)?.replace(line, ""),
+    )?;
+    let project = fixture.project(&game)?;
+    let before = project.generated_list()?;
+    assert_eq!(before.descriptions_missing, ["t3dd_engine/descriptions"]);
+    std::fs::write(game.join("src/engine_modules.rs"), &before.text)?;
+    // The check says what is missing, and that generating mends it.
+    let refused = project
+        .check()
+        .err()
+        .ok_or("the line of the texts is missing")?;
+    assert_eq!(refused.code, codes::LIST_STALE);
+    assert!(
+        refused.to_string().contains("t3dd_engine/descriptions"),
+        "{refused}"
+    );
+    // Generating writes it, then the list for it.
+    let generated = project.generate(&mut DiskWriter::default())?;
+    assert!(generated.manifest_written && generated.written);
+    assert!(generated.list.descriptions_missing.is_empty());
+    assert!(texts_of(&generated.list.marks, Output::Test)?);
+    assert!(std::fs::read_to_string(&manifest)?.contains(line));
+    project.check()?;
+    // Once there, generating again writes nothing.
+    let again = project.generate(&mut DiskWriter::default())?;
+    assert!(!again.manifest_written && !again.written);
+    Ok(())
+}
+
+#[test]
 fn a_mark_that_says_texts_its_graph_lacks_is_refused() -> Outcome {
     let fixture = Fixture::new("texts-said")?;
     let (game, created) = fixture.create_game("claimed", Some(&["scene"]))?;

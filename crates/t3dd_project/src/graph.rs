@@ -46,6 +46,19 @@ pub(crate) struct PackageIndex {
     /// By package name: the name the game's code calls a direct dependency by, `-` turned
     /// into `_`, its renaming followed.
     code_names: BTreeMap<String, String>,
+    /// The dependencies of the game's own code, as its manifest declares them.
+    pub dependencies: Vec<DeclaredDependency>,
+}
+
+/// A dependency the manifest of a game declares for its own code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DeclaredDependency {
+    /// Its key in the manifest: the name given when renamed, the package's otherwise.
+    pub key: String,
+    /// The package.
+    pub package: String,
+    /// Whether it is optional, turned on by a feature of the game.
+    pub optional: bool,
 }
 
 impl PackageIndex {
@@ -71,6 +84,7 @@ impl PackageIndex {
             kinds: BTreeMap::new(),
             declared_features: BTreeMap::new(),
             code_names: BTreeMap::new(),
+            dependencies: Vec::new(),
         };
         for package in packages {
             let text = |key: &str| package.get(key).and_then(Value::as_str);
@@ -126,6 +140,14 @@ impl PackageIndex {
                 index
                     .code_names
                     .insert(name.to_owned(), called.replace('-', "_"));
+                index.dependencies.push(DeclaredDependency {
+                    key: called.to_owned(),
+                    package: name.to_owned(),
+                    optional: dependency
+                        .get("optional")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                });
             }
         }
         Ok(index)
@@ -339,7 +361,7 @@ mod tests {
                 {"id": "game", "name": "game", "version": "0.1.0",
                  "features": {"t3dd-test": ["dep:link"]},
                  "dependencies": [
-                   {"name": "t3dd_link", "rename": "link", "kind": null},
+                   {"name": "t3dd_link", "rename": "link", "kind": null, "optional": true},
                    {"name": "t3dd_frame", "kind": null},
                    {"name": "tester", "kind": "dev"}
                  ]},
@@ -370,6 +392,25 @@ mod tests {
         assert_eq!(modules, [("link", Some("link"))]);
         assert!(!graph.socle_option_on("rollback"));
         assert_eq!(index.declared_features["t3dd-test"], ["dep:link"]);
+        // The dependencies of its own code, by their keys in its manifest.
+        let declared: Vec<(&str, &str, bool)> = index
+            .dependencies
+            .iter()
+            .map(|dependency| {
+                (
+                    dependency.key.as_str(),
+                    dependency.package.as_str(),
+                    dependency.optional,
+                )
+            })
+            .collect();
+        assert_eq!(
+            declared,
+            [
+                ("link", "t3dd_link", true),
+                ("t3dd_frame", "t3dd_frame", false)
+            ]
+        );
         // The same tree in another order gives the same hash; another feature, another one.
         let reordered = "0game v0.1.0 (/x/game)|t3dd-test|\n1t3dd_link v0.0.0 (/x/link)||\n\
                          2t3dd_frame v0.0.0 (/x/frame)||\n1t3dd_frame v0.0.0 (/x/frame)|| (*)\n";

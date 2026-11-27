@@ -81,7 +81,8 @@ static MISMATCH_TEMPLATE: MessageTemplate = MessageTemplate::checked(
 
 impl Project<'_> {
     /// `project.module.check`: refused, with everything that is wrong (the modules the list
-    /// lacks or holds in excess, the marks too wide, the domains owned twice) in the text
+    /// lacks or holds in excess, the entries the feature `t3dd-test` lacks to turn on the
+    /// explanations of the commands, the marks too wide, the domains owned twice) in the text
     /// and the details of one error, unless the generated list is the one the game needs
     /// now, every mark is wide enough, and each domain has one owner. Its code is the one
     /// of the first fix to make: the list, then the marks, then the catalogue. The tool and
@@ -153,6 +154,16 @@ impl Project<'_> {
                 ));
             }
         }
+        // A game made before a dependency offered the explanations of the commands:
+        // `project.module.generate` writes what its feature `t3dd-test` lacks.
+        let descriptions_missing = &fresh.descriptions_missing;
+        if !descriptions_missing.is_empty() {
+            reasons.push(format!(
+                "the feature t3dd-test does not turn on the explanations of the commands: it \
+                 lacks {}",
+                descriptions_missing.join(", ")
+            ));
+        }
         if !widenings.is_empty() {
             reasons.push(format!(
                 "modules are kept in more outputs than modules they require: {}",
@@ -165,7 +176,7 @@ impl Project<'_> {
                 domains_owned_twice.join(", ")
             ));
         }
-        let (code, template) = if stale {
+        let (code, template) = if stale || !descriptions_missing.is_empty() {
             (codes::LIST_STALE, &STALE_TEMPLATE)
         } else if !widenings.is_empty() {
             (codes::ONLY_IN_WIDENS, &WIDENS_TEMPLATE)
@@ -181,6 +192,7 @@ impl Project<'_> {
                 ("reasons", text(reasons.join("; "))),
                 ("not_listed", texts(&not_listed)),
                 ("no_longer_linked", texts(&no_longer_linked)),
+                ("descriptions_missing", texts(descriptions_missing)),
                 ("pairs", texts(&widenings)),
                 ("domains", texts(&domains_owned_twice)),
             ],
