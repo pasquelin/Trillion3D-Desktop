@@ -171,8 +171,6 @@ fn gauged() -> Result<TestWorld, Box<dyn std::error::Error>> {
     for _ in 0..2 {
         world.create_now(&mut ReflectedValues(&marks))?;
     }
-    // The marks changed, at a step of the world.
-    world.run(&MARK)?;
     Ok(world)
 }
 
@@ -186,20 +184,32 @@ fn gauged_moved(world: &mut t3dd_ecs::World) -> Result<usize, EcsError> {
 
 #[test]
 fn a_query_of_eight_filters_is_walked_with_the_filter_of_the_engine() -> Outcome {
-    // On a client: the eight stores of the author and the switch of the engine are walked; only
-    // the bodies predicted here, whose marks changed, move, once.
+    // On a client: the eight stores of the author and the switch of the engine are walked. The
+    // marks made with the entities, at the boundary the first run compares with, are no change:
+    // nothing moves.
     let mut remote = gauged()?;
     remote.set_authority_check(AuthorityCheck::Remote);
     remote.run(&GAUGE)?;
-    assert_eq!(gauged_moved(&mut remote)?, 2);
+    assert_eq!(gauged_moved(&mut remote)?, 0);
+    let moved = |world: &mut t3dd_ecs::World| -> Result<Vec<f32>, EcsError> {
+        Ok(values::<Body>(world)?
+            .iter()
+            .map(|body| body.x)
+            .filter(|&x| x > 0.0)
+            .collect())
+    };
+    // The eight marks changed at a step: the eight filters keep the rows by their versions,
+    // and the bodies predicted here move, the others never.
+    remote.run(&MARK)?;
+    remote.run(&GAUGE)?;
+    assert_eq!(moved(&mut remote)?, [1.0, 1.0]);
     // Nothing changed since: nothing moves.
     remote.run(&GAUGE)?;
-    let moved: Vec<f32> = values::<Body>(&mut remote)?
-        .iter()
-        .map(|body| body.x)
-        .filter(|&x| x > 0.0)
-        .collect();
-    assert_eq!(moved, [1.0, 1.0]);
+    assert_eq!(moved(&mut remote)?, [1.0, 1.0]);
+    // Changed again: once more.
+    remote.run(&MARK)?;
+    remote.run(&GAUGE)?;
+    assert_eq!(moved(&mut remote)?, [2.0, 2.0]);
     // In the resimulation of a track in the scope `marked`, played by the graph of the step: the
     // same.
     let mut runner = Runner::start(0)?;
@@ -208,12 +218,15 @@ fn a_query_of_eight_filters_is_walked_with_the_filter_of_the_engine() -> Outcome
         resim: true,
         ..Shape::of(&gauge)
     };
-    let mut machine = Machine::with_shape(&mut runner, gauged()?.into_world(), resim)?;
+    let mut marked = gauged()?;
+    marked.run(&MARK)?;
+    let mut machine = Machine::with_shape(&mut runner, marked.into_world(), resim)?;
     machine.play(1)?;
     assert_eq!(gauged_moved(machine.world()?)?, 2);
     machine.release()?;
     // At home, every body whose marks changed.
     let mut here = gauged()?;
+    here.run(&MARK)?;
     here.run(&GAUGE)?;
     assert_eq!(gauged_moved(&mut here)?, 6);
     Ok(())

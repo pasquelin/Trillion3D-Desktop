@@ -147,10 +147,7 @@ fn fault(error: EcsError) -> TaskFault {
 
 /// Refuses systems built for the mode of authority `graph` in a world of the mode `world`, at
 /// the preparation and at the binding alike (docs/design/ecs.md amendment 24 point 41 (a)).
-pub(crate) fn same_authority(
-    graph: AuthorityCheck,
-    world: AuthorityCheck,
-) -> Result<(), EcsError> {
+pub(crate) fn same_authority(graph: AuthorityCheck, world: AuthorityCheck) -> Result<(), EcsError> {
     if graph == world {
         Ok(())
     } else {
@@ -820,6 +817,12 @@ impl ExclusiveTask for ExclusiveSystem {
         let binding = binding.downcast_mut::<StorageBinding>().ok_or(BindError {
             code: codes::BIND_WRONG_VALUE,
         })?;
+        // Another world first, as the other nodes refuse it (amendment 24 point 42 (b)).
+        if binding.world() != self.world {
+            return Err(BindError {
+                code: codes::BIND_WRONG_VALUE,
+            });
+        }
         // An exclusive system of the authority built for a world that was its own would run on
         // a client: the mode is compared at its binding too, one comparison.
         same_authority(self.authority, binding.authority())

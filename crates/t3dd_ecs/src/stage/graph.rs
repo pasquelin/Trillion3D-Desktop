@@ -82,10 +82,8 @@ impl GraphSystems {
         }
     }
 
-    /// Puts `entry` at its rank: a second entry for a rank replaces the first, whole, and the
-    /// system it is, if it was left out, is no longer listed.
+    /// Puts `entry` at its rank: a second entry for a rank replaces the first, whole.
     fn put(&mut self, entry: GraphEntry) {
-        self.left_out.retain(|&name| name != entry.name);
         match self.entries.iter_mut().find(|old| old.rank == entry.rank) {
             Some(old) => *old = entry,
             None => self.entries.push(entry),
@@ -99,13 +97,14 @@ impl GraphSystems {
 
     /// Adds the system of `decl`, built as `built`, at the rank of its node: what it writes,
     /// whether it records deferred changes, the readers of events and the deadline it needs,
-    /// its classes and its events; what the rank had before is replaced. A system left out of
-    /// the graph (`BuiltSystem::left_out`) takes no place: it is listed (`left_out`), the
-    /// compiler of the graph places no node for it, and the next system may be built at its
-    /// rank. `ecs.bind_wrong_value` for a system built
-    /// for another world, other types, another rank, from another declaration, or for another
-    /// mode of authority than the systems added before it. An exclusive system in a family was
-    /// refused when it was built (`build_exclusive`).
+    /// its classes and its events; a system placed at a rank replaces what the rank had
+    /// before. A system left out of the graph (`BuiltSystem::left_out`) takes no place: it is
+    /// listed once by its name (`left_out`), the compiler of the graph places no node for it,
+    /// and the next system may be built at its rank. `ecs.bind_wrong_value` for a system built
+    /// for another world, other types, another rank or from another declaration; the same code,
+    /// naming both modes (`AuthorityMismatch`), for a system built for another mode of
+    /// authority than the systems added before it. An exclusive system in a family was refused
+    /// when it was built (`build_exclusive`).
     pub fn add(
         &mut self,
         rank: NodeRank,
@@ -117,14 +116,15 @@ impl GraphSystems {
             || built.classes != decl.classes
             || built.world != self.world
             || built.stamp != self.stamp
-            || self.authority.is_some_and(|mode| mode != built.authority)
         {
             return Err(EcsError::BindWrongValue);
         }
+        if let Some(mode) = self.authority {
+            same_authority(mode, built.authority)?;
+        }
         self.authority = Some(built.authority);
         if built.left_out {
-            // Placed before, it is left out now.
-            self.entries.retain(|entry| entry.name != decl.name);
+            // Once, however many passes leave it out.
             self.left_out.retain(|&name| name != decl.name);
             self.left_out.push(decl.name);
             return Ok(());

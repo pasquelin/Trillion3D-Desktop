@@ -8,7 +8,7 @@ use quote::{quote, quote_spanned};
 use syn::meta::ParseNestedMeta;
 use syn::{DeriveInput, LitStr};
 
-use crate::names::{flag, flag_at, refuse_generics, refuse_twice, text_of};
+use crate::names::{both, flag, flag_at, refuse_generics, refuse_twice, text_of};
 use crate::same_bits;
 
 /// Fixed (format): the name of the attribute the derivation reads, which an author writes.
@@ -284,13 +284,6 @@ impl Attrs {
         }
         Ok(())
     }
-}
-
-/// One refusal that holds to two keys, underlined at both.
-fn both(first: Span, second: Span, message: &str) -> syn::Error {
-    let mut refused = syn::Error::new(first, message);
-    refused.combine(syn::Error::new(second, message));
-    refused
 }
 
 /// The rules of shape the freeze holds too (`ShapeRule`), asserted from the engine's own rule

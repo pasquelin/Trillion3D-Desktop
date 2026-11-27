@@ -59,6 +59,13 @@ fn refuse_value(meta: &ParseNestedMeta) -> syn::Result<()> {
     Ok(())
 }
 
+/// One refusal that holds to two keys, underlined at both, with one message.
+pub(crate) fn both(first: Span, second: Span, message: &str) -> syn::Error {
+    let mut refused = syn::Error::new(first, message);
+    refused.combine(syn::Error::new(second, message));
+    refused
+}
+
 /// Reads a key without value, refused twice or with a value.
 pub(crate) fn flag(slot: &mut bool, meta: &ParseNestedMeta) -> syn::Result<()> {
     refuse_value(meta)?;

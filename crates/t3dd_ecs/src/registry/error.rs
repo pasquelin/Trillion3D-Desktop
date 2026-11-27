@@ -176,8 +176,9 @@ pub mod codes {
     ];
 
     t3dd_base::error_code!(
-        /// A node of the world bound with a value that is not the binding of its world: the
-        /// graph is refused.
+        /// A node of the world bound with a value that is not the binding of its world, or a
+        /// graph built for another mode of authority than the world's, prepared for it or
+        /// bound to it (`AuthorityMismatch`, which names both): the graph is refused.
         pub BIND_WRONG_VALUE = "ecs.bind_wrong_value"
     );
     t3dd_base::error_code!(
@@ -218,15 +219,18 @@ pub mod codes {
         pub COSMETIC_READ_BY_PREDICTED = "ecs.cosmetic_read_by_predicted"
     );
     t3dd_base::error_code!(
-        /// A system `cosmetic` that writes a type that is not `cosmetic` or a resource
-        /// `predicted`, or takes the deferred writer without a `touches(…)` of types
-        /// `cosmetic`. Refused when it is built; a type of `touches(…)` by the derivation too.
+        /// A system `cosmetic` that writes, touches or destroys with a type that is not
+        /// `cosmetic` (whether it takes the deferred writer or not), or writes a resource
+        /// `predicted`, or takes the deferred writer without `touches(…)` and
+        /// `destroys_with(…)` of types `cosmetic`. Refused when it is built; a type of
+        /// `touches(…)` or `destroys_with(…)` by the derivation too.
         pub COSMETIC_WRITE_REFUSED = "ecs.cosmetic_write_refused"
     );
     t3dd_base::error_code!(
-        /// A system `derived` that writes a type that is not of the role `derived`, or takes the
-        /// deferred writer without a `touches(…)` of types `derived`. Refused when it is built;
-        /// a type of `touches(…)` by the derivation too.
+        /// A system `derived` that writes, touches or destroys with a type that is not of the
+        /// role `derived` (whether it takes the deferred writer or not), or takes the deferred
+        /// writer without `touches(…)` and `destroys_with(…)` of types `derived`. Refused when
+        /// it is built; a type of `touches(…)` or `destroys_with(…)` by the derivation too.
         pub DERIVED_WRITE_REFUSED = "ecs.derived_write_refused"
     );
     t3dd_base::error_code!(
@@ -398,10 +402,11 @@ pub enum EcsError {
     CosmeticReadByPredicted {
         /// The stable name of the system `predicted`.
         system: &'static str,
-        /// The stable name of the type `cosmetic`, or of the event a system `cosmetic` emits.
+        /// The stable name of the type `cosmetic` it reads or filters on.
         ty: &'static str,
     },
-    /// `ecs.cosmetic_write_refused`: the system `cosmetic` and the type it writes.
+    /// `ecs.cosmetic_write_refused`: the system `cosmetic` and the type it writes, touches or
+    /// destroys with.
     CosmeticWrite {
         /// The stable name of the system.
         system: &'static str,
@@ -438,7 +443,8 @@ pub enum EcsError {
         /// The stable name of the system.
         system: &'static str,
     },
-    /// `ecs.derived_write_refused`: the system `derived` and the type it writes.
+    /// `ecs.derived_write_refused`: the system `derived` and the type it writes, touches or
+    /// destroys with.
     DerivedWrite {
         /// The stable name of the system.
         system: &'static str,
@@ -522,8 +528,9 @@ impl HasErrorCode for EcsError {
             Self::AccessConflict { .. } => codes::ACCESS_CONFLICT,
             Self::AccessContradiction { .. } => codes::ACCESS_CONTRADICTION,
             Self::FamilyOnExclusive { .. } => codes::FAMILY_ON_EXCLUSIVE,
-            Self::CosmeticReadByPredicted { .. } => codes::COSMETIC_READ_BY_PREDICTED,
-            Self::CosmeticSourceReadByPredicted { .. } => codes::COSMETIC_READ_BY_PREDICTED,
+            Self::CosmeticReadByPredicted { .. } | Self::CosmeticSourceReadByPredicted { .. } => {
+                codes::COSMETIC_READ_BY_PREDICTED
+            }
             Self::CosmeticWrite { .. }
             | Self::CosmeticWritesPredictedResource { .. }
             | Self::CosmeticWriterUnsaid { .. } => codes::COSMETIC_WRITE_REFUSED,

@@ -63,9 +63,9 @@ fn steps(
 fn substep_writes_seen_by_next_pass() -> Outcome {
     // Each pass moves the bodies one further from where the pass before left them, and the
     // member that runs only when the bodies changed since its own last run sees each pass's
-    // write. Two steps: at the second, each node of `trace` has run already, after the last
-    // write of the first step; it runs only if its versions show it the write of the pass of
-    // `settle` just before it.
+    // write. Two steps: at the second, the last node of `trace` has run already, after the last
+    // write of the first step; it runs only if its versions show it the write of the last pass
+    // of `settle` of the second step.
     let (moved, _, _, trail) = steps(0, 8, PASSES, 2)?;
     let first: Vec<f32> = moved.iter().take(8).copied().collect();
     assert_eq!(first, vec![8.0_f32; 8]);

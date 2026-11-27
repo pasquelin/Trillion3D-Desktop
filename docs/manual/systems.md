@@ -190,7 +190,7 @@ A `#[cfg(…)]` on the function takes its declaration away with it.
 | `cosmetic` | local to each machine: it writes only `cosmetic` types |
 | `derived` | it writes only `derived` types, and gives the same result when it runs twice |
 | `family = "npc_decide"` | a member of a family of systems with a cadence and a budget (see "Families" below); one segment `[a-z][a-z0-9_]*` of a name key, of `NAME_KEY_MAX_BYTES` bytes at most (31), refused otherwise when your code compiles (`base.name_key_invalid`) |
-| `touches(A, B)`, `destroys_with(C)` | the types its deferred changes create, add or remove (`touches()`: none), and the types an entity it destroys has (`destroys_with()`: it destroys none); without them it may touch any type and destroy any entity. `touches` decides whether the system runs where the authority is elsewhere (see "Prediction and authority"), and what a `cosmetic` or `derived` system may record and destroy (see "Classes of state"); a system that says `touches` sends its events by `EventOutbox`, never by its deferred writer. Until the records are checked against them (with the option `rollback`), the world trusts what they say |
+| `touches(A, B)`, `destroys_with(C)` | the types its deferred changes create, add or remove (`touches()`: none), and the types an entity it destroys has (`destroys_with()`: it destroys none); without them it may touch any type and destroy any entity. `touches` decides whether the system runs where the authority is elsewhere (see "Prediction and authority"); `touches` and `destroys_with` decide what a `cosmetic` or `derived` system may record and destroy (see "Classes of state"); a system that says `touches` sends its events by `EventOutbox`, never by its deferred writer. Until the records are checked against them (with the option `rollback`), the world trusts what they say |
 
 A system is never both `cosmetic` and `predicted`, nor `cosmetic` and `derived`, and an
 exclusive system is neither `cosmetic` nor `derived` (what it writes is not declared, so no
@@ -224,9 +224,10 @@ same bits everywhere. A call of the closed list (`sin`, `cos`, `tan`, `asin`, `a
 `atan2`, `sin_cos`, `exp`, `exp2`, `exp_m1`, `ln`, `ln_1p`, `log`, `log2`, `log10`, `powf`,
 `powi`, `cbrt`, `hypot`, `mul_add` and the hyperbolic functions) in its body is refused when
 your code compiles, with the function to call instead. Written by the path of a float
-(`f64::sin(x)`, `<f64>::sin(x)`), the call is refused as the maths of the platform; the function
-of a generic type of yours whose parameter is a float (`Angle::<f64>::sin(x)`) is yours, and
-passes. Written as a method (`x.log(2.0)`), the type of its receiver is not seen, so the name is refused whatever the
+(`f64::sin(x)`, `<f64>::sin(x)`, `<core::primitive::f64>::sin(x)`), the call is refused as the
+maths of the platform, wherever it is written; the function of a generic type of yours whose
+parameter is a float (`Angle::<f64>::sin(x)`) is yours, and passes. Written as a method
+(`x.log(2.0)`), the type of its receiver is not seen, so the name is refused whatever the
 receiver: if it is not a float, write the call by the path of its type
 (`Journal::log(&journal, …)`), which passes. The check reads the body of the system and the
 macros it calls, nothing more: a function it calls, a call through a trait
@@ -270,12 +271,12 @@ step:
   `cosmetic` system of its graph writes;
 - a `cosmetic` system writes only `cosmetic` types, and no `predicted` resource
   (`ecs.cosmetic_write_refused`); if it takes the deferred writer, it says `touches(…)` and
-  `destroys_with(…)` of `cosmetic` types (`touches()`, `destroys_with()` for none), so that it
-  destroys no entity it does not own, and sends its events by `EventOutbox`, which its graph
-  sees. A type of `touches(…)` or `destroys_with(…)` that is not `cosmetic` is refused when
-  your code compiles, on the type, and when the system is built, writer or not, by the same
-  rule; the writer without both, when the system is built. That an entity it destroys
-  carries only `cosmetic` types is checked with the records (with the option `rollback`);
+  `destroys_with(…)` of `cosmetic` types (`touches()`, `destroys_with()` for none), and sends
+  its events by `EventOutbox`, which its graph sees. A type of `touches(…)` or
+  `destroys_with(…)` that is not `cosmetic` is refused when your code compiles, on the type,
+  and when the system is built, writer or not, by the same rule; the writer without both, when
+  the system is built. That an entity it destroys carries only `cosmetic` types will be checked
+  with the records (with the option `rollback`); until then the world trusts `destroys_with`;
 - a `derived` system writes only `derived` types (`ecs.derived_write_refused`), and says
   `touches(…)` and `destroys_with(…)` of `derived` types if it takes the deferred writer,
   refused the same way.

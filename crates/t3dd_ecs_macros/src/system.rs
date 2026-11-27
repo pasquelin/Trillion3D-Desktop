@@ -16,7 +16,7 @@ use syn::spanned::Spanned;
 use syn::{FnArg, ItemFn, LitStr, Path, ReturnType, Signature, Token, Type};
 
 use crate::names::{
-    canonical, check_module, engine_check, flag, flag_at, is_segment, refuse_twice,
+    both, canonical, check_module, engine_check, flag, flag_at, is_segment, refuse_twice,
     segments_follow_grammar, text_of,
 };
 use crate::platform_math;
@@ -111,21 +111,19 @@ impl Attrs {
     /// The classes that cannot hold together, an exclusive system in a family, and the name
     /// of the family: each refused on the keys in cause, both underlined.
     fn check(&self) -> syn::Result<()> {
-        let both = |(first, here): (&str, Span), (second, there): (&str, Span), why: &str| {
+        let classes = |(first, here): (&str, Span), (second, there): (&str, Span), why: &str| {
             let message = format!("a system is never both `{first}` and `{second}`: {why}");
-            let mut refused = syn::Error::new(here, &message);
-            refused.combine(syn::Error::new(there, &message));
-            Err(refused)
+            Err(both(here, there, &message))
         };
         if let (Some(cosmetic), Some(predicted)) = (self.cosmetic, self.predicted) {
-            return both(
+            return classes(
                 ("cosmetic", cosmetic),
                 ("predicted", predicted),
                 "what is local to each machine is never replayed; take one of the two off",
             );
         }
         if let (Some(cosmetic), Some(derived)) = (self.cosmetic, self.derived) {
-            return both(
+            return classes(
                 ("cosmetic", cosmetic),
                 ("derived", derived),
                 "a type `cosmetic` is of the role `runtime`, so it would write no type; take one \
@@ -136,18 +134,16 @@ impl Attrs {
         let undeclared = "what an exclusive system writes is not declared, so no rule of its \
                           class could be checked; make it a parallel system, or take the class off";
         if let (Some(exclusive), Some(cosmetic)) = (self.exclusive, self.cosmetic) {
-            return both(("exclusive", exclusive), ("cosmetic", cosmetic), undeclared);
+            return classes(("exclusive", exclusive), ("cosmetic", cosmetic), undeclared);
         }
         if let (Some(exclusive), Some(derived)) = (self.exclusive, self.derived) {
-            return both(("exclusive", exclusive), ("derived", derived), undeclared);
+            return classes(("exclusive", exclusive), ("derived", derived), undeclared);
         }
         if let (Some(exclusive), Some(family)) = (self.exclusive, &self.family) {
             let message = "an exclusive system is never in a family (`ecs.family_on_exclusive`): \
                            an exclusive node is a barrier, never cut by a quota; take it out of \
                            the family, or make it a parallel system";
-            let mut refused = syn::Error::new(exclusive, message);
-            refused.combine(syn::Error::new(family.span(), message));
-            return Err(refused);
+            return Err(both(exclusive, family.span(), message));
         }
         if let Some(family) = &self.family
             && !is_segment(&family.value())

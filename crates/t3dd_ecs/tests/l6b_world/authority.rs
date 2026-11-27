@@ -194,7 +194,10 @@ fn the_mode_of_authority_is_kept_by_the_graph() -> Outcome {
     let remote = SWING.build_for(&setup.with_authority(AuthorityCheck::Remote))?;
     assert_eq!(
         systems.add(NodeRank(0), &SWING, &remote).err(),
-        Some(EcsError::BindWrongValue)
+        Some(EcsError::AuthorityMismatch {
+            graph: AuthorityCheck::Off,
+            world: AuthorityCheck::Remote,
+        })
     );
     Ok(())
 }
@@ -275,5 +278,23 @@ fn a_graph_bound_in_one_mode_is_refused_in_the_other() -> Outcome {
             machine.release()?;
         }
     }
+    Ok(())
+}
+
+#[test]
+fn an_exclusive_system_refuses_the_binding_of_another_world() -> Outcome {
+    // The node of an exclusive system alone, compiled for one world, bound to another of the
+    // same mode: refused at the binding, as the other nodes refuse it.
+    let world = duel()?;
+    let other = duel()?;
+    let types = world.types().clone();
+    let pace = PACE.build_for(&SystemSetup::new(world.id(), &types, NodeRank(0)))?;
+    let runner = Runner::start(0)?;
+    let graph = runner.scheduler.compile_graph(GraphSpec::new(
+        "test.exclusive",
+        vec![pace.into_node_spec()],
+    ))?;
+    let refused = refused_by(&other, graph, "bound to another world")?;
+    assert_eq!(refused.error.code, t3dd_ecs::codes::BIND_WRONG_VALUE);
     Ok(())
 }

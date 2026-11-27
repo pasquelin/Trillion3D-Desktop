@@ -437,6 +437,77 @@ fn a_predicted_system_calls_only_the_maths_of_the_engine() {
             "`f32::cos` is the maths of the platform",
             "`t3dd_math::transcendental::cos`",
         ),
+        // Between angle brackets wherever it is written: after the colon of a field, after a
+        // keyword, after a label, and named by its path.
+        (
+            quote!(
+                fn turn(a: f64) {
+                    let _ = Wave {
+                        phase: <f64>::sin(a),
+                    };
+                }
+            ),
+            "`f64::sin` is the maths of the platform",
+            "`t3dd_math::transcendental::sin`",
+        ),
+        (
+            quote!(
+                fn turn(a: f64) -> f64 {
+                    return <f64>::sin(a);
+                }
+            ),
+            "`f64::sin` is the maths of the platform",
+            "`t3dd_math::transcendental::sin`",
+        ),
+        (
+            quote!(
+                fn turn(a: f64) {
+                    match <f64>::cos(a) {
+                        _ => {}
+                    }
+                }
+            ),
+            "`f64::cos` is the maths of the platform",
+            "`t3dd_math::transcendental::cos`",
+        ),
+        (
+            quote!(
+                fn turn(x: f64) {
+                    let _ = &mut <f64>::exp(x);
+                }
+            ),
+            "`f64::exp` is the maths of the platform",
+            "`t3dd_math::transcendental::exp`",
+        ),
+        (
+            quote!(
+                fn turn(x: f64) {
+                    let _ = 'a: loop {
+                        break 'a <f64>::sin(x);
+                    };
+                }
+            ),
+            "`f64::sin` is the maths of the platform",
+            "`t3dd_math::transcendental::sin`",
+        ),
+        (
+            quote!(
+                fn turn(x: f64) {
+                    let _ = <core::primitive::f64>::sin(x);
+                }
+            ),
+            "`f64::sin` is the maths of the platform",
+            "`t3dd_math::transcendental::sin`",
+        ),
+        (
+            quote!(
+                fn turn(x: f32) {
+                    let _ = <std::primitive::f32>::cos(x);
+                }
+            ),
+            "`f32::cos` is the maths of the platform",
+            "`t3dd_math::transcendental::cos`",
+        ),
         // In a block `async` or `const` of the body.
         (
             quote!(
