@@ -61,6 +61,15 @@ check in one of them leaves for all, and the refusal names that world.
 Each setting says which sources it accepts. In a shipped game, only the settings declared for
 the player can be changed, and only through the user and session sources.
 
+Some settings exist once per key of a set known at the start: the budget of each family of
+systems, for instance, `frame.family.<family>.budget_permille`. Each key takes the default of
+the declaration, unless the module that brings the key gives it a default of its own. That
+default is checked at the start like any value (its type, its bounds): a module that gives one
+outside them stops the start, with the key and the module named. `setting.describe` says the
+default of a key and, in `default_module`, the module that gave it; `setting.source.list` says
+`module <name>` for the origin of that default. Clearing a key brings it back to its own
+default.
+
 ## Profiles and platforms
 
 A **profile** is a named set of values, chosen by a **selector**: a quality level, for
