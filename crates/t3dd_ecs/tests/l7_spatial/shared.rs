@@ -142,11 +142,20 @@ pub fn recursive(world: &mut World, entity: EntityHandle) -> Result<GlobalPlacem
 /// Whether every entity of `entities` holds the global placement of the recursive
 /// computation, to the bit.
 pub fn is_exact(world: &mut World, entities: &[EntityHandle]) -> Result<bool, EcsError> {
+    Ok(first_inexact(world, entities)?.is_none())
+}
+
+/// The first of `entities` whose global placement is not the one of the recursive
+/// computation, to the bit; none when all are.
+pub fn first_inexact(
+    world: &mut World,
+    entities: &[EntityHandle],
+) -> Result<Option<EntityHandle>, EcsError> {
     for &entity in entities {
         let held = read::<GlobalPlacement>(world, entity)?.ok_or(EcsError::NoComponent)?;
         if !held.same_bits(&recursive(world, entity)?) {
-            return Ok(false);
+            return Ok(Some(entity));
         }
     }
-    Ok(true)
+    Ok(None)
 }

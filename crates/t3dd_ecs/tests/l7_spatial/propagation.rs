@@ -531,7 +531,8 @@ fn the_plan_stops_marking_past_the_threshold() -> Outcome {
 /// five leaves; the leaf made under A, last among its children, so that B and its leaves come
 /// after it in the walk — computes the leaf alone, never the sibling before it whose links
 /// changed (links are no input of a row), nor what follows; in both forms. A tree of three
-/// attached under the last leaf of a tree of six computes its three nodes, never its host.
+/// then attached under that leaf, in the tree of fourteen, computes its three nodes, never its
+/// host.
 #[test]
 fn a_leaf_attached_mid_tree_recomputes_one_node() -> Outcome {
     for costs in [DIRTY_TREES, LEVELS] {
@@ -556,7 +557,7 @@ fn a_leaf_attached_mid_tree_recomputes_one_node() -> Outcome {
         let after = world.hierarchy_status()?;
         assert_eq!(after.nodes_computed - before.nodes_computed, 1);
         all_exact(&mut world, &tree)?;
-        // A tree of three under the last leaf of the tree of six.
+        // A tree of three under the leaf just made under A.
         let guest = chain(&mut world, 3)?;
         world.run(&PROPAGATE)?;
         let host = *tree.last().ok_or("a leaf")?;

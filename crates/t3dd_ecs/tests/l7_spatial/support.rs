@@ -12,7 +12,8 @@ use t3dd_ecs::{
 };
 
 pub use crate::shared::{
-    DIRTY_TREES, LEVELS, Outcome, forest, is_exact, placement, read, recursive, rules, spawn,
+    DIRTY_TREES, LEVELS, Outcome, first_inexact, forest, is_exact, placement, read, recursive,
+    rules, spawn,
 };
 
 use crate::runner::Shape;
@@ -107,9 +108,10 @@ pub fn exact(world: &mut World, entity: EntityHandle) -> Result<GlobalPlacement,
     global(world, entity)
 }
 
-/// Every global placement of `entities` is the one of the recursive computation, to the bit.
+/// Every global placement of `entities` is the one of the recursive computation, to the bit;
+/// the first that is not named.
 pub fn all_exact(world: &mut World, entities: &[EntityHandle]) -> Result<(), EcsError> {
-    assert!(is_exact(world, entities)?);
+    assert_eq!(first_inexact(world, entities)?, None);
     Ok(())
 }
 

@@ -378,15 +378,12 @@ fn look(
     {
         work.probes.archetype_walks = work.probes.archetype_walks.saturating_add(1);
     }
-    for (id, archetype) in archetypes.iter().skip(work.archetypes_seen) {
-        if archetype.has(keys.parent) {
-            work.linked.push(id);
-        }
-    }
-    work.archetypes_seen = archetypes.len();
     let mut alone_chunks = 0_usize;
     let mut node_chunks = 0_usize;
-    for (id, archetype) in archetypes.iter() {
+    for (at, (id, archetype)) in archetypes.iter().enumerate() {
+        if at >= work.archetypes_seen && archetype.has(keys.parent) {
+            work.linked.push(id);
+        }
         if !archetype.has(keys.global) {
             continue;
         }
@@ -396,6 +393,7 @@ fn look(
             alone_chunks = alone_chunks.saturating_add(world.cells.stores.chunk_count(id)?);
         }
     }
+    work.archetypes_seen = archetypes.len();
     work.plan_need = (alone_chunks, node_chunks, archetypes.len());
     Ok(table.reserve_plan(alone_chunks, node_chunks, archetypes.len()))
 }
