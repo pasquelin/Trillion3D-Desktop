@@ -124,6 +124,11 @@ const PRIVATE_DEFAULT: u32 = 12; // refused: setting-constant-not-public
 /// Setting default (): a constant of a default that names no setting.
 pub const NAMELESS_DEFAULT: u32 = 13; // refused: fixed-constant-without-kind
 
+/// A bound of a range in an index is a length, not an index: refused.
+fn truncated(text: &str, bytes: &[u8]) -> (&str, &[u8]) {
+    (&text[..100], &bytes[4..12]) // refused: literal-in-expression, literal-in-expression, literal-in-expression
+}
+
 /// A call of a macro whose contents do not read as expressions is read token by token.
 fn schema() -> serde_json::Value {
     serde_json::json!({ "minItems": 3 }) // refused: literal-in-expression

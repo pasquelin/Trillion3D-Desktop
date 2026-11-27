@@ -12,7 +12,7 @@
 //! documentation starts with `Setting default (<key>):` or `Setting bound (<key>):` (points 7
 //! and 10), listed; the literals of the list admitted (the setting
 //! `dev.hardcoded.allowed_literals`); what is only structure (point 1): an index between
-//! brackets, a bound of a range given as an index, the shift of an operation on bits in any
+//! brackets, the shift of an operation on bits in any
 //! base, a literal written in binary or in hexadecimal that is an operand of another operation
 //! on bits, the base of a conversion of a number; the code of tests (`#[cfg(test)]`,
 //! `#[test]`). The body of a `macro_rules!` is read (point 5).
@@ -21,8 +21,8 @@
 //! is not in the position of an expression, and is not read; `-n` is read as the value `-n`;
 //! a float literal whose value is a whole number of the list (`0.0`, `1.0`) is admitted as
 //! that number; the justification of a constant covers its whole item, the length of an
-//! array in its type with it; an index is the literal between the brackets, or a bound of the
-//! range between them, never a number inside a computation there (`b[i * 3]`); the arguments
+//! array in its type with it; an index is the literal between the brackets, never a bound of a
+//! range there (`&t[..100]` is a length) nor a number inside a computation (`b[i * 3]`); the arguments
 //! of a macro are read when they read as expressions separated by commas (`assert!`,
 //! `format!`, `vec!`), or as `vec!`'s `[value; count]`, or, for `matches!`, its value and the
 //! guard of its pattern; any other invocation (`json!`, `thread_local!`, `quote!`) is read
@@ -560,18 +560,11 @@ impl Reader<'_> {
         }
     }
 
-    /// Reads the index between brackets: a literal, or a literal bound of a range, is
-    /// structure; any other expression is read.
+    /// Reads the index between brackets: a literal is structure; any other expression is read,
+    /// a literal bound of a range with it, a length rather than an index (reglages.md,
+    /// amendment 19, point 59 (b)).
     fn index(&mut self, index: &Expr) {
         if literal_under(index).is_some() {
-            return;
-        }
-        if let Expr::Range(range) = index {
-            for bound in [&range.start, &range.end].into_iter().flatten() {
-                if literal_under(bound).is_none() {
-                    self.visit_expr(bound);
-                }
-            }
             return;
         }
         self.visit_expr(index);

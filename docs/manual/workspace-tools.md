@@ -953,12 +953,13 @@ in the position of an expression, but:
   its declaration, never in a constant;
 - a literal of `dev.hardcoded.allowed_literals` (`0` and `1` by default), whatever its suffix,
   `0.0` and `1.0` with them; `-1` is the value `-1`;
-- what is only structure, even written in decimal: the index between brackets (`b[8]`), a bound
-  of the range given there (`&b[4..12]`), the field of a tuple (`t.0`); the shift of an
+- what is only structure, even written in decimal: the index between brackets (`b[8]`), the
+  field of a tuple (`t.0`); the shift of an
   operation on bits (`x >> 32`, `1 << 8`, `x <<= 4`); the base of a conversion of a number
   (`u64::from_str_radix(s, 16)`, `char::from_digit(d, 10)`, `c.to_digit(10)`,
   `c.is_digit(16)`). A number inside a computation there is not structure (`b[i * 3]`: the `3`
-  is refused). The number of bits or bytes of a type is written by its constant (`u64::BITS`,
+  is refused), nor is a bound of a range between brackets (`&b[4..12]`, `&t[..100]`: a length,
+  refused). The number of bits or bytes of a type is written by its constant (`u64::BITS`,
   `size_of::<u64>()`);
 - a literal written in binary or hexadecimal (`0xFF00`, `0b100`) that is an operand of another
   operation on bits (`&`, `|`, `^`, `!`, their assignments, and the value shifted), through

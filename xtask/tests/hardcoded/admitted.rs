@@ -74,12 +74,11 @@ macro_rules! high_byte {
     };
 }
 
-/// What is only structure, even written in decimal: an index of an array, of a slice or of a
-/// tuple; the shift or the width of an operation on bits; the base of a conversion of a number.
+/// What is only structure, even written in decimal: an index of an array or of a tuple; the
+/// shift or the width of an operation on bits; the base of a conversion of a number.
 fn structure(bytes: &[u8; LINE_BYTES], pair: (u32, u32), value: u64, text: &str) -> u64 {
     let third = bytes[2];
-    let middle = &bytes[4..12];
-    let tail = &bytes[56..];
+    let middle = &bytes[1..];
     let second = pair.1;
     let high = value >> 32;
     let mut low = value << 8;
@@ -87,7 +86,7 @@ fn structure(bytes: &[u8; LINE_BYTES], pair: (u32, u32), value: u64, text: &str)
     let digit = 'z'.to_digit(36).unwrap_or(0);
     let parsed = u64::from_str_radix(text, 16).unwrap_or(0);
     let shown = char::from_digit(digit, 10);
-    let _ = (third, middle, tail, second, digit, shown);
+    let _ = (third, middle, second, digit, shown);
     high | low | parsed
 }
 
