@@ -283,6 +283,26 @@ impl TestWorld {
         Ok(())
     }
 
+    /// Sets the mode of authority of the world as a host does (docs/design/ecs.md amendment 25
+    /// point 32 (b)): the nodes of the systems kept, bound to the world, are let go first, the
+    /// mode set (`World::set_authority_check`, refused while a graph is bound), then every
+    /// system kept built again for it, or, refused, for the mode the world keeps. The mode the
+    /// world is in changes nothing, unless a mode received through the rules waits: set, the
+    /// mode replaces it, as on the world.
+    pub fn set_authority_check(&mut self, mode: AuthorityCheck) -> Result<(), EcsError> {
+        if self.world.authority_check() == mode && self.world.authority_check_waiting().is_none() {
+            return Ok(());
+        }
+        for kept in &mut self.kept {
+            kept.node = None;
+        }
+        // Taken or refused (a graph bound elsewhere), the systems kept are built again for the
+        // mode the world then holds, so that they still run; then the refusal, if any, is said.
+        let set = self.world.set_authority_check(mode);
+        self.rebuild()?;
+        set
+    }
+
     /// The rank after those of the systems kept.
     fn free_rank(&self) -> Result<NodeRank, EcsError> {
         let next = self
@@ -329,5 +349,78 @@ impl Deref for TestWorld {
 impl DerefMut for TestWorld {
     fn deref_mut(&mut self) -> &mut World {
         &mut self.world
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    use super::TestWorld;
+    use crate::deferred::AuthorityCheck;
+    use crate::stage::tests::facts;
+    use crate::{EcsError, EcsRules};
+
+    /// The runs of `beat`.
+    static BEATS: AtomicU64 = AtomicU64::new(0);
+
+    #[crate::system(module = "bench", always)]
+    fn beat() {
+        BEATS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A mode refused while a graph is bound elsewhere leaves the systems kept running in the
+    /// mode the world keeps, the refusal said (docs/design/ecs.md amendment 25 point 34 (f)).
+    #[test]
+    fn a_mode_refused_leaves_the_systems_kept_running() -> Result<(), EcsError> {
+        let mut world = TestWorld::new(&[], &[], &EcsRules::with_rules(facts()))?;
+        world.run(&BEAT)?;
+        let before = BEATS.load(Ordering::Relaxed);
+        let bound = world.storage_binding()?.share();
+        assert_eq!(
+            world.set_authority_check(AuthorityCheck::Remote),
+            Err(EcsError::AuthorityWhileBound)
+        );
+        assert_eq!(world.authority_check(), AuthorityCheck::Off);
+        drop(bound);
+        world.run(&BEAT)?;
+        assert_eq!(BEATS.load(Ordering::Relaxed), before + 1);
+        assert_eq!(world.left_out().count(), 0);
+        Ok(())
+    }
+
+    /// The runs of `pace`.
+    static PACES: AtomicU64 = AtomicU64::new(0);
+
+    #[crate::system(module = "bench", always)]
+    fn pace() {
+        PACES.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The mode the bench is in, set while a mode received through the rules waits, replaces
+    /// that mode, as on the world: nothing waits any more, and the system the bench keeps,
+    /// built again, still runs (amendment 25 point 34 (c)).
+    #[test]
+    fn the_current_mode_set_replaces_the_one_that_waits() -> Result<(), EcsError> {
+        let rules = EcsRules::with_rules(facts());
+        let mut world = TestWorld::new(&[], &[], &rules)?;
+        // A system kept: its node holds its share of the world, a graph bound.
+        world.run(&PACE)?;
+        world.apply_rules(&EcsRules {
+            authority_check: AuthorityCheck::Remote,
+            ..rules
+        })?;
+        assert_eq!(
+            world.authority_check_waiting(),
+            Some(AuthorityCheck::Remote)
+        );
+        let before = PACES.load(Ordering::Relaxed);
+        world.set_authority_check(AuthorityCheck::Off)?;
+        assert_eq!(world.authority_check_waiting(), None);
+        assert_eq!(world.authority_check(), AuthorityCheck::Off);
+        world.run(&PACE)?;
+        assert_eq!(PACES.load(Ordering::Relaxed), before + 1);
+        assert_eq!(world.left_out().count(), 0);
+        Ok(())
     }
 }

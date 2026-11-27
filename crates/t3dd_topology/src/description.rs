@@ -92,7 +92,7 @@ impl LevelLabel {
             } else {
                 '_'
             };
-            text.push(byte.encode_utf8(&mut [0; 4]).as_bytes());
+            text.push(byte.encode_utf8(&mut [0; char::MAX_LEN_UTF8]).as_bytes());
         }
         text.label()
     }

@@ -46,7 +46,7 @@ sert aussi P8. Le chantier P3c n'a pas encore de spec : `ombres-ciel-et-image` e
 | [`core-boucle-de-frame`](core-boucle-de-frame.md) | P1 | `FRM-F#` | 14 | 3 | 14 | 10 | 3 | 9152 |
 | [`core-modele-objet`](core-modele-objet.md) | P1 | `OBJ-F#` | 37 | 14 | 31 | 22 | 21 | 21649 |
 | [`pilotage-et-automatisation`](pilotage-et-automatisation.md) | P1 | `AUT-F#` | 31 | 13 | 25 | 18 | 9 | 17711 |
-| [`rhi`](rhi.md) | P2 | `RHI-F#` | 22 | 4 | 18 | 12 | 18 | 11896 |
+| [`rhi`](rhi.md) | P2 | `RHI-F#` | 22 | 4 | 18 | 12 | 24 | 14356 |
 | [`render-graph`](render-graph.md) | P2 | `RDG-F#` | 18 | 6 | 15 | 13 | 5 | 9518 |
 | [`shaders-et-pipelines`](shaders-et-pipelines.md) | P2 | `SHD-F#` | 19 | 6 | 19 | 10 | 5 | 8863 |
 | [`presentation-et-latence`](presentation-et-latence.md) | P2 | `LAT-F#` | 17 | 3 | 15 | 12 | 0 | 8695 |
@@ -67,7 +67,7 @@ sert aussi P8. Le chantier P3c n'a pas encore de spec : `ombres-ciel-et-image` e
 | [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 3 | 8360 |
 | [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 15 | 6 | 15 | 12 | 7 | 7532 |
 | [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 14 | 3 | 14 | 12 | 4 | 8506 |
-| **Total : 27 specs** | | | **444** | **147** | | | | **260607** |
+| **Total : 27 specs** | | | **444** | **147** | | | | **263067** |
 
 `core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.

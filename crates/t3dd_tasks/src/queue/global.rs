@@ -28,18 +28,25 @@ pub(crate) enum Shelf {
     Blocking(Band),
 }
 
+/// The place of the shelf of steps, after those of the bands.
+const STEPS_AT: usize = Band::COUNT;
+/// The place of the shelf of the blocking tasks of service.
+const BLOCKING_AT: usize = STEPS_AT + 1;
+/// The place of the shelf of the deferred blocking tasks.
+const DEFERRED_BLOCKING_AT: usize = BLOCKING_AT + 1;
+
 impl Shelf {
     /// The shelves.
-    const COUNT: usize = Band::COUNT + 3;
+    const COUNT: usize = DEFERRED_BLOCKING_AT + 1;
 
     /// Its place.
     #[inline]
     fn index(self) -> usize {
         match self {
             Self::Band(band) => band.index(),
-            Self::DeferredForFrame => Band::COUNT,
-            Self::Blocking(Band::Deferred) => Band::COUNT + 2,
-            Self::Blocking(_) => Band::COUNT + 1,
+            Self::DeferredForFrame => STEPS_AT,
+            Self::Blocking(Band::Deferred) => DEFERRED_BLOCKING_AT,
+            Self::Blocking(_) => BLOCKING_AT,
         }
     }
 

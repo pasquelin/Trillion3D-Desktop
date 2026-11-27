@@ -1139,7 +1139,7 @@ fn marker_name(function: &Ident) -> Ident {
 /// The name of the static of a topic: its alias in `SCREAMING_SNAKE_CASE`.
 fn topic_static(alias: &Ident) -> Ident {
     let text = alias.unraw().to_string();
-    let mut screaming = String::with_capacity(text.len() + text.len() / 2);
+    let mut screaming = String::new();
     let mut previous: Option<char> = None;
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {

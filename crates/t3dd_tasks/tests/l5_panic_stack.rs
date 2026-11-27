@@ -18,7 +18,8 @@ use t3dd_tasks::{
     TaskEvents, TaskFault, WorkPlan,
 };
 
-use l5_common::{one_level, quiet, registry, start, within};
+use l5_common::bound::within;
+use l5_common::{one_level, quiet, registry, start};
 use l5_graphs::{install, participant, run_once, slot};
 
 /// The node that panics.

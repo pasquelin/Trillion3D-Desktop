@@ -7,6 +7,7 @@ mod l5_calls;
 mod l5_common;
 mod l5_graphs;
 mod l5_topics;
+mod probe_nudge;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -23,10 +24,10 @@ use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec,
     ExclusiveOutcome, ExclusiveTask, GraphList, GraphReport, GraphSlot, GraphSpec, LaneList,
     LaneSpec, MOST_BLOCKS, MOST_ROWS, NodeKind, NodeSpec, PlanInput, ProbeValue, RunInput,
-    RunOutcome, RunWait, Scheduler, StatusReport, TaskContext, TaskEvents, TaskFault, TaskKind,
-    TaskPayload, TaskSettingSets, ThreadList, ThrottleEvents, ThrottleReading, TimerList,
-    TimerSpec, TopologyReport, VersionBase, WorkPlan, WorkerList, WorkerRuleEntry, graph_codes,
-    task_codes,
+    RunOutcome, RunWait, Scheduler, SchedulerConfig, StatusReport, TaskContext, TaskEvents,
+    TaskFault, TaskKind, TaskPayload, TaskSettingSets, ThreadList, ThrottleEvents, ThrottleReading,
+    TimerList, TimerSpec, TopologyReport, VersionBase, WorkPlan, WorkerList, WorkerRuleEntry,
+    graph_codes, task_codes,
 };
 use t3dd_topology::{
     AbsentFact, EnergyState, LevelDescription, ProbeBlocked, ThermalLevel, ThreadClass,
@@ -34,7 +35,8 @@ use t3dd_topology::{
 };
 
 use l5_calls::{call, call_from, result, source};
-use l5_common::{LIMIT, given, one_level, quiet, registry, start, within};
+use l5_common::bound::{LIMIT, within};
+use l5_common::{given, one_level, quiet, registry, start};
 use l5_graphs::{install, participant, run_once, run_to_end, slot};
 use l5_topics::topics;
 
@@ -63,11 +65,9 @@ static NOTHING: TaskKind = TaskKind {
     run: nothing,
 };
 
-/// Posts a task of a frame, a millisecond apart: a worker runs it, then rests.
+/// The shared nudge (`probe_nudge`), waiting under the bound of this file.
 fn nudge(scheduler: &Scheduler) -> bool {
-    std::thread::sleep(Duration::from_millis(1));
-    let _ = scheduler.spawn_fixed(&NOTHING, TaskPayload::default(), Band::Frame);
-    true
+    probe_nudge::nudge(scheduler, |done| until(done))
 }
 
 #[test]
@@ -202,7 +202,30 @@ fn absent_facts_are_reported() {
             fact: TopologyFact::LowPowerMode,
             reason: "the system does not say its energy mode",
         });
-        let scheduler = start(&quiet(), &given(description));
+        // On two levels the rule gives the service the lowest class of the system (`idle`
+        // under macOS), which a loaded machine keeps off the cores for tens of seconds, and
+        // the stop waits for every worker: the class of a machine at rest, which this test of
+        // the report does not judge.
+        let mut config = SchedulerConfig {
+            service_class: Some(ThreadClass::Standard),
+            ..quiet()
+        };
+        // A rule other than the declared one: the report gives the rule in force.
+        config.worker_rules.frame_min_share =
+            *t3dd_tasks::TaskRuleSettings::FRAME_MIN_SHARE_RANGE.end();
+        let rules = config.worker_rules;
+        let machine = given(description);
+        let plan = t3dd_topology::plan_workers(&machine, 0, &rules);
+        let declared = t3dd_topology::plan_workers(
+            &machine,
+            0,
+            &t3dd_tasks::TaskRuleSettings::default().rules(),
+        );
+        assert_ne!(
+            plan.frame, declared.frame,
+            "the rule written moves the plan"
+        );
+        let scheduler = start(&config, &machine);
         let registry = registry(Some(&scheduler));
         let topology: TopologyReport = result(&registry, "task.topology.get", "{}");
         assert_eq!(topology.source, "given");
@@ -227,9 +250,28 @@ fn absent_facts_are_reported() {
             topology.level_measure.participants,
             "level_ratio_hardware_threads_not_told"
         );
-        // The rule of the workers, its constants and what it gives.
-        assert_eq!(topology.rule.frame_min_share, "1/2");
+        // The rule of the workers in force, and what it gives.
+        assert_ne!(
+            rules.frame_min_share,
+            t3dd_tasks::TaskRuleSettings::FRAME_MIN_SHARE_DEFAULT
+        );
+        assert_eq!(topology.rule.frame_min_share, rules.frame_min_share);
+        assert_eq!(
+            (topology.rule.frame, topology.rule.service),
+            (plan.frame, plan.service)
+        );
         assert!(topology.rule.units >= 1);
+        // The simulation plays the rule of the scheduler published.
+        let simulated: WorkerRuleEntry = result(
+            &registry,
+            "task.topology.simulate",
+            r#"{"levels":[{"label":"performance","cores":4},{"label":"efficiency","cores":4}]}"#,
+        );
+        assert_eq!(simulated.frame_min_share, rules.frame_min_share);
+        assert_eq!(
+            (simulated.frame, simulated.service),
+            (plan.frame, plan.service)
+        );
     });
 }
 
@@ -286,11 +328,13 @@ fn topology_get_gives_the_energy_and_the_mask() {
 fn a_clock_too_coarse_stays_the_reason() {
     within(|| {
         // A loop that cannot last long enough for the clock: the calibration blocks the probe.
+        // The shortest loop the setting admits, on a clock of a second.
         let mut config = quiet();
         config.throttle.probe = true;
-        config.throttle.least_iterations = 1;
-        config.throttle.most_iterations = 1;
-        config.throttle.min_resolution_multiple = u32::MAX;
+        let shortest = *t3dd_tasks::TaskThrottleSettings::PROBE_ITERATIONS_RANGE.start();
+        config.throttle.least_iterations = shortest;
+        config.throttle.most_iterations = shortest;
+        config.clock_resolution = NanoDuration(t3dd_base::NS_PER_SECOND);
         let scheduler = start(&config, &one_level(2));
         let registry = registry(Some(&scheduler));
         let blocked = || {
@@ -347,7 +391,7 @@ fn topology_get_reports_probe_age() {
     within(|| {
         let mut config = quiet();
         config.throttle.probe = true;
-        config.throttle.interval = NanoDuration(1_000_000);
+        config.throttle.interval = t3dd_tasks::ThrottleConfig::SHORTEST_INTERVAL;
         let scheduler = start(&config, &one_level(4));
         let registry = registry(Some(&scheduler));
         assert!(until(|| nudge(&scheduler)
@@ -617,6 +661,8 @@ fn reading(throttled: Option<bool>) -> ThrottleReading {
         main_thread_says: None,
         slowdown_factor: Some(1.7),
         level_ratio: Some(1.36),
+        level_ratio_capped: false,
+        slowdown_factor_capped: false,
         main_thread_rereads: 0,
     }
 }
@@ -753,7 +799,11 @@ fn topology_simulate_plays_the_rule() {
         0,
         0,
     ));
-    let plan = t3dd_topology::plan_workers(&topology, 0, &t3dd_topology::WorkerRules::default());
+    let plan = t3dd_topology::plan_workers(
+        &topology,
+        0,
+        &t3dd_tasks::TaskRuleSettings::default().rules(),
+    );
     assert_eq!(
         (simulated.frame, simulated.service, simulated.blocking),
         (plan.frame, plan.service, plan.blocking)

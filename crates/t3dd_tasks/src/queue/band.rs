@@ -1,36 +1,34 @@
 //! The four bands of priority, the same for every queue of the engine (§3.6).
 
-/// A band of priority. Every participant takes the highest band that has work first: the
-/// priority before the locality.
+/// Fixed (structure): a band of priority, numbered by its place in every table kept per band.
+/// Every participant takes the highest band that has work first: the priority before the
+/// locality.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
 pub enum Band {
     /// On the path from the input to the image: steps marked urgent.
-    Urgent,
+    Urgent = 0,
     /// The other nodes of the graphs of a frame.
-    Frame,
+    Frame = 1,
     /// Service without a world: the journal, the pressure, the topology, the timers.
-    Service,
+    Service = 2,
     /// Background work: commands, tools, loading.
-    Deferred,
+    Deferred = 3,
 }
 
 impl Band {
-    /// The bands, from the highest to the lowest: the order a participant takes them in.
+    /// Fixed (structure): the bands, from the highest to the lowest: the order a participant
+    /// takes them in.
     pub const ALL: [Band; 4] = [Self::Urgent, Self::Frame, Self::Service, Self::Deferred];
 
     /// The number of bands: an invariant of the structure of the masks and of the order of
     /// taking (§9, constants).
     pub const COUNT: usize = Self::ALL.len();
 
-    /// The place of the band in `ALL`.
+    /// The place of the band in `ALL`: its number.
     #[inline]
     pub const fn index(self) -> usize {
-        match self {
-            Self::Urgent => 0,
-            Self::Frame => 1,
-            Self::Service => 2,
-            Self::Deferred => 3,
-        }
+        self as usize
     }
 
     /// Whether the band holds the work of a frame (`Urgent` or `Frame`).

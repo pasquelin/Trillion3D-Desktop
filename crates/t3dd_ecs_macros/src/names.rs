@@ -1,19 +1,18 @@
-//! What the macros share: the grammar of the names, the keys of an attribute given once, the
-//! refusal of a type with parameters, and the canonical form of a type, every lifetime made
-//! `'static`, by which the expansion names the implementation of a parameter.
+//! What the macros share: the grammar of the names (the engine's own, read from `t3dd_base`),
+//! the keys of an attribute given once, the refusal of a type with parameters, and the
+//! canonical form of a type, every lifetime made `'static`, by which the expansion names the
+//! implementation of a parameter.
 
 use proc_macro2::Span;
 use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
 use syn::{DeriveInput, GenericArgument, Lifetime, PathArguments, Type, TypeParamBound};
 
-/// Whether `text` is one segment of a name: `[a-z][a-z0-9_]*`. Read here to place the message
-/// at the text that breaks it; the expansion asserts the same names with the engine's own rule
-/// (`engine_check`), so that the two never part.
+/// Whether `text` is one segment of a name: `[a-z][a-z0-9_]*`, the engine's own rule
+/// (`t3dd_base::is_name_segment`), read here to place the message at the text that breaks it;
+/// the expansion asserts the same names again in constants (`engine_check`).
 pub(crate) fn is_segment(text: &str) -> bool {
-    let mut bytes = text.bytes();
-    bytes.next().is_some_and(|first| first.is_ascii_lowercase())
-        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    t3dd_base::is_name_segment(text)
 }
 
 /// A constant that asserts `test` (an expression of `::t3dd_ecs::__support`) with the engine's
@@ -97,11 +96,11 @@ pub(crate) fn text_of(meta: &ParseNestedMeta) -> syn::Result<syn::LitStr> {
 }
 
 /// Whether every segment of `text`, the parts between its dots, follows the grammar of a
-/// segment. How many segments a stable name has at least is not counted here: the engine's own
-/// rule does, which the expansion asserts (`engine_check` with `__support::is_stable_name`),
-/// and a name of a system is refused unless it starts with its module and a dot.
+/// segment: a name of the engine (`t3dd_base::is_dotted_name`, its fewest segments counted
+/// there and nowhere else), or a single segment. A name of a system is refused besides unless
+/// it starts with its module and a dot.
 pub(crate) fn segments_follow_grammar(text: &str) -> bool {
-    text.split('.').all(is_segment)
+    t3dd_base::is_dotted_name(text) || t3dd_base::is_name_segment(text)
 }
 
 /// Refuses a type with parameters: its declaration is one static value.

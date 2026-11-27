@@ -744,7 +744,7 @@ impl Random<'_> {
 
     /// Four words drawn for the entity key `key` (its network or stable identity, or a key of
     /// the game), the step `tick` and the rank `index`. The step counts by its low 32 bits.
-    pub fn draw(&self, key: u64, tick: TickIndex, index: u32) -> [u32; 4] {
+    pub fn draw(&self, key: u64, tick: TickIndex, index: u32) -> [u32; draw::BLOCK_WORDS] {
         let tick = u128::from(u32::try_from(tick.0 & u64::from(u32::MAX)).unwrap_or(0));
         let counter = (u128::from(key) << 64) | (tick << 32) | u128::from(index);
         draw::block(self.key, counter)

@@ -26,6 +26,10 @@ publish = false
 unsafe_code = "forbid"
 missing_docs = "warn"
 unused_must_use = "deny"
+# The condition of compilation the analysis for the web sets, and nothing else
+# (docs/design/workspace.md, amendment 17): declared here, so that no other compilation
+# warns of an unknown condition.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

@@ -152,7 +152,19 @@ mod date_source {
     /// Fixed (structure): what a reading of the wall clock says of its source.
     pub(super) const KIND: WallSource = WallSource::System;
 
-    /// The date now, from the clock of the system, held at the bounds of 64 bits.
+    /// The date now, from the clock of the system, held at the bounds of 64 bits. Under the
+    /// analysis for the web, which judges the host side too when a crate of macros depends
+    /// on this one, it states that it expects the date of the system refused there.
+    #[cfg_attr(
+        all(
+            t3dd_web_analysis,
+            not(all(target_arch = "wasm32", target_os = "unknown"))
+        ),
+        expect(
+            clippy::disallowed_methods,
+            reason = "the host side of the date of the engine itself: never compiled for the browser"
+        )
+    )]
     pub(super) fn now() -> UtcTime {
         let ns = match SystemTime::now().duration_since(UNIX_EPOCH) {
             Ok(after) => i64::try_from(after.as_nanos()).unwrap_or(i64::MAX),

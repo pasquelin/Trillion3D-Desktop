@@ -3,95 +3,44 @@
 //! worker (§3.23 point 1), the cores kept for the threads that occupy one during the frame
 //! (§3.24 point 2), and how the frame workers are placed (§3.4).
 
+use t3dd_base::noise::{real, whole_of, whole_rounded_up};
+
 use crate::topology::CpuTopology;
 use crate::units::UnitSet;
 
-/// A share, as a fraction, so that the rule rounds exactly.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct Share {
-    /// The numerator.
-    pub numerator: u32,
-    /// The denominator; 0 reads as 1.
-    pub denominator: u32,
-}
-
-impl Share {
-    /// The share `numerator / denominator`.
-    pub const fn new(numerator: u32, denominator: u32) -> Self {
-        Self {
-            numerator,
-            denominator,
-        }
-    }
-
-    /// `count` times the share, rounded up.
-    fn of_rounded_up(self, count: u32) -> u32 {
-        let scaled = u64::from(count) * u64::from(self.numerator);
-        let whole = scaled.div_ceil(u64::from(self.denominator.max(1)));
-        u32::try_from(whole).unwrap_or(u32::MAX)
-    }
-
-    /// `count` times the share, rounded down.
-    fn of_rounded_down(self, count: u32) -> u32 {
-        let scaled = u64::from(count) * u64::from(self.numerator);
-        let whole = scaled / u64::from(self.denominator.max(1));
-        u32::try_from(whole).unwrap_or(u32::MAX)
-    }
-}
-
-/// The least share of the units the frame family takes, whatever the shape of the machine:
-/// where the system gives only the names of its levels, a machine of 2 fast cores and 8 slow
-/// ones would otherwise leave the image to 2 workers. To be changed by an amendment, on
-/// `bench/ordonnanceur`, parts « aide » and D2.
-pub const FRAME_MIN_SHARE: Share = Share::new(1, 2);
-
-/// The least share of the units the service family takes: one worker of background work for
-/// each sixteen units, so that it moves on a very large machine without taking more than a
-/// sixteenth from the image. To be changed on `bench/ordonnanceur`, part « fond ».
-pub const SERVICE_MIN_SHARE: Share = Share::new(1, 16);
-
-/// A level whose capacity is known and at least this share of the fastest level's is fast:
-/// it finishes its batches without lengthening the end of a stage by more than the gap
-/// between batches. Only where the capacity is given (Linux); designed, not measured.
-pub const FAST_LEVEL_MIN_CAPACITY: f32 = 0.6;
-
-/// The share of the service workers that may run blocking tasks: at least half of them stay
-/// free for the tasks that do not block. To be changed on `bench/ordonnanceur`, part « fond »
-/// with file reads.
-pub const BLOCKING_SHARE: Share = Share::new(1, 2);
-
-/// Whether the rule counts hardware threads rather than cores: a worker per core is right
-/// everywhere; counting threads is decided only on a measure, `bench/ordonnanceur`, part
-/// « fils matériels », on a machine that has them.
-pub const COUNT_HARDWARE_THREADS: bool = false;
-
-/// The constants of the rule (§3.3). They are not settings: a rule derived from facts reads
-/// no other setting (`reglages.md` §3.3); the author sets the numbers the rule gives instead.
-/// A test may pass other values to explore a change of the rule.
+/// The values of the rule (§3.3), each a setting of the scheduler (`task.rule.*`,
+/// docs/design/ordonnanceur.md amendment 26 point 4): a rule derived from the facts reads
+/// other settings too (`reglages.md` §3.3). This crate keeps none of them: the scheduler
+/// passes those it resolved, and a test passes others to explore a change of the rule.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct WorkerRules {
-    /// `FRAME_MIN_SHARE`.
-    pub frame_min_share: Share,
-    /// `SERVICE_MIN_SHARE`.
-    pub service_min_share: Share,
-    /// `FAST_LEVEL_MIN_CAPACITY`.
-    pub fast_level_min_capacity: f32,
-    /// `BLOCKING_SHARE`.
-    pub blocking_share: Share,
-    /// `COUNT_HARDWARE_THREADS`.
+    /// `task.rule.frame_min_share`: the least share of the units the frame family takes,
+    /// whatever the shape of the machine.
+    pub frame_min_share: f64,
+    /// `task.rule.service_min_share`: the least share of the units the service family takes.
+    pub service_min_share: f64,
+    /// `task.rule.fast_level_min_capacity`: a level whose capacity is known and at least
+    /// this share of the fastest level's is fast.
+    pub fast_level_min_capacity: f64,
+    /// `task.rule.blocking_share`: the share of the service workers that may run blocking
+    /// tasks.
+    pub blocking_share: f64,
+    /// `task.rule.count_hardware_threads`: whether the rule counts hardware threads rather
+    /// than cores.
     pub count_hardware_threads: bool,
 }
 
-impl Default for WorkerRules {
-    fn default() -> Self {
-        Self {
-            frame_min_share: FRAME_MIN_SHARE,
-            service_min_share: SERVICE_MIN_SHARE,
-            fast_level_min_capacity: FAST_LEVEL_MIN_CAPACITY,
-            blocking_share: BLOCKING_SHARE,
-            count_hardware_threads: COUNT_HARDWARE_THREADS,
-        }
-    }
+/// `count` times `share`, rounded up after the tolerance of the rounding down
+/// (`t3dd_base::noise::whole_rounded_up`); none for a share of none or less, or under its
+/// tolerance: the floor of the service is raised to one worker after it, and the frame
+/// workers are held to one at least.
+fn share_rounded_up(count: u32, share: f64) -> u32 {
+    u32::try_from(whole_rounded_up(real(u64::from(count)) * share)).unwrap_or(u32::MAX)
+}
+
+/// `count` times `share`, rounded down.
+fn share_rounded_down(count: u32, share: f64) -> u32 {
+    u32::try_from(whole_of(real(u64::from(count)) * share)).unwrap_or(u32::MAX)
 }
 
 /// What the rule gives on a topology.
@@ -154,8 +103,8 @@ pub fn plan_workers(topology: &CpuTopology, occupying: u32, rules: &WorkerRules)
     let (frame, service) = if available == 1 {
         (1, 1)
     } else {
-        let service_floor = rules.service_min_share.of_rounded_up(available).max(1);
-        let frame_floor = rules.frame_min_share.of_rounded_up(available);
+        let service_floor = share_rounded_up(available, rules.service_min_share).max(1);
+        let frame_floor = share_rounded_up(available, rules.frame_min_share);
         // At least one frame worker, whatever shares a test passes.
         let frame_ceiling = available.saturating_sub(service_floor).max(1);
         let frame = fast_units
@@ -164,7 +113,7 @@ pub fn plan_workers(topology: &CpuTopology, occupying: u32, rules: &WorkerRules)
             .clamp(1, frame_ceiling);
         (frame, available - frame)
     };
-    let blocking = rules.blocking_share.of_rounded_down(service).max(1);
+    let blocking = share_rounded_down(service, rules.blocking_share).max(1);
     let oversubscribed = frame + service > units.saturating_sub(occupying);
     let kept_free = kept_free_cores(topology, &fast, occupying);
     let fast_set = fast_units_set(topology, &fast);
@@ -200,7 +149,7 @@ fn fast_levels(topology: &CpuTopology, rules: &WorkerRules) -> Vec<u8> {
             Some(level.rank) == fastest
                 || level
                     .capacity
-                    .is_some_and(|capacity| capacity >= rules.fast_level_min_capacity)
+                    .is_some_and(|capacity| f64::from(capacity) >= rules.fast_level_min_capacity)
         })
         .map(|level| level.rank)
         .collect()
@@ -449,7 +398,7 @@ impl Placement {
 /// level; `level` under Linux when several levels have a known capacity; `level_soft` under
 /// Windows with several levels; `core` never by default.
 pub fn placement_rule(system: SystemKind, topology: &CpuTopology) -> Placement {
-    if topology.levels_in_use() < 2 {
+    if topology.levels_in_use() <= 1 {
         return Placement::Off;
     }
     match system {
@@ -465,11 +414,18 @@ mod tests {
 
     #[test]
     fn shares_round_exactly() {
-        let half = Share::new(1, 2);
-        assert_eq!(half.of_rounded_up(5), 3);
-        assert_eq!(half.of_rounded_down(5), 2);
-        assert_eq!(Share::new(1, 16).of_rounded_up(17), 2);
-        assert_eq!(Share::new(1, 0).of_rounded_up(3), 3);
+        assert_eq!(share_rounded_up(5, 0.5), 3);
+        assert_eq!(share_rounded_down(5, 0.5), 2);
+        assert_eq!(share_rounded_up(17, 1.0 / 16.0), 2);
+        assert_eq!(share_rounded_up(3, 0.0), 0);
+        assert_eq!(share_rounded_up(u32::MAX, 2.0), u32::MAX);
+        assert_eq!(whole_of(f64::NAN), 0);
+        // A product a hair above a whole number gives that number, both ways (amendment 26
+        // point 19 (e)): 50 × 0.14 is 7.000000000000001 in reals.
+        assert_eq!(share_rounded_up(50, 0.14), 7);
+        assert_eq!(share_rounded_down(50, 0.14), 7);
+        assert_eq!(share_rounded_up(25, 0.28), 7);
+        assert_eq!(share_rounded_up(100, 0.07), 7);
     }
 
     #[test]

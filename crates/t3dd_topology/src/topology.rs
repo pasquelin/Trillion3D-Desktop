@@ -99,14 +99,20 @@ pub struct CpuTopology {
 /// frame only: it reads the system (kernel keys, files of the kernel, the library of the
 /// platform). The cache line and the page are those the memory of the engine read once
 /// (`docs/design/core.md` §13, point 4). What cannot be read is taken at its most cautious
-/// value and recorded as absent, with its reason.
+/// value and recorded as absent, with its reason. Under Linux and Android, two cores whose
+/// capacities (or highest frequencies) are within `same_level_ratio` of each other share a
+/// level (`task.topology.same_level_ratio`); the other systems name their levels.
 ///
 /// # Errors
 ///
 /// `task.topology_invalid` when what the system gives cannot describe a machine.
-pub fn read_topology(line_bytes: u32, page_bytes: u32) -> Result<CpuTopology, TopologyError> {
+pub fn read_topology(
+    line_bytes: u32,
+    page_bytes: u32,
+    same_level_ratio: f64,
+) -> Result<CpuTopology, TopologyError> {
     CpuTopology::build(
-        &crate::system::describe_now(line_bytes, page_bytes),
+        &crate::system::describe_now(line_bytes, page_bytes, same_level_ratio),
         TopologySource::Read,
     )
 }
@@ -157,11 +163,17 @@ impl TopologyReader {
     /// reader then keeps the last topology it read (`topology` still gives it, and the next
     /// reading that succeeds says it changed only if it differs: amendment 4, point 5), and
     /// forgets what it kept of the system, to read it all at the next reading.
-    pub fn read(&mut self, line_bytes: u32, page_bytes: u32) -> Result<Reread<'_>, TopologyError> {
+    pub fn read(
+        &mut self,
+        line_bytes: u32,
+        page_bytes: u32,
+        same_level_ratio: f64,
+    ) -> Result<Reread<'_>, TopologyError> {
         let reading = crate::system::read_description(
             &mut self.cache,
             line_bytes,
             page_bytes,
+            same_level_ratio,
             self.kept.take(),
         );
         self.take(reading)

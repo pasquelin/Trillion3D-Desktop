@@ -201,7 +201,9 @@ commit ; un chiffre d'une plateforme ne vaut pas pour une autre.
 
 ## Ne jamais
 
-- Coder avant validation du design (hors P0, DEC-013), ou enchaîner deux chantiers.
+- Coder avant validation du design (hors P0, DEC-013), ou enchaîner deux chantiers. Seule
+  exception, décidée par le mainteneur : les designs de P2 s'écrivent pendant la fin de P1
+  (DEC-240) ; son code attend la validation de chaque design.
 - Remplir un bloc « Validation ».
 - Dévier d'un design validé sans amendement.
 - Faire pareil qu'Unreal, ou donner à quoi que ce soit un nom d'Unreal ; reprendre par
