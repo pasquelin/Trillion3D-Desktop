@@ -10,14 +10,13 @@ use core::num::NonZeroU32;
 
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, Rate};
 use t3dd_command::{
-    BoundaryBudget, CommandSettingsValues, PlayLimits, Registry, RegistryBuilder, command_args,
-    command_result, command_set,
+    BoundaryBudget, PlayLimits, Registry, command_args, command_result, command_set,
 };
 use t3dd_ecs::{DeferredWriter, EcsError, Resource, ResourceDecl, ResourceSet, World, system};
 use t3dd_reflect::{Reflect, TypeDesc, ValueKind};
 use t3dd_settings::{SettingValue, Settings};
 
-use super::commands::test_host;
+use super::commands::commands_of;
 use super::{BoundarySettingsReader, SimStep};
 
 /// The digits a call appends, in the order they came: the order of a few calls is read in it;
@@ -116,15 +115,7 @@ static DIRECTORY: &[KnownModule] = &[KnownModule {
 /// The registry of the commands of the tests of the boundary: the module `tally`, the host of
 /// the tests.
 pub fn tally_commands() -> Registry {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, test_host());
-    if let Err(error) = builder.add_set(&calls::SET) {
-        panic!("the commands of the tests: {error}");
-    }
-    match builder.freeze() {
-        Ok(registry) => registry,
-        Err(error) => panic!("the registry of commands freezes: {error}"),
-    }
+    commands_of(DIRECTORY, &[&calls::SET])
 }
 
 /// The first digit `tally.send` sends at each step.

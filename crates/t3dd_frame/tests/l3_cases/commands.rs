@@ -3,11 +3,11 @@
 //! L3 and by the tests of the crate itself, which take this file by its path (amendment 13
 //! point 87).
 
-use t3dd_base::{HostKind, HostProfile, SessionSeed};
+use t3dd_base::{HostKind, HostProfile, KnownModule, SessionSeed};
 use t3dd_collections::ContentHash;
 use t3dd_command::{
-    CallSource, Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder,
-    ShippedOutput,
+    CallSource, Capabilities, CommandSet, CommandSettingsValues, HostFacts, Registry,
+    RegistryBuilder, ShippedOutput,
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
@@ -29,10 +29,26 @@ pub fn test_host() -> HostFacts {
     }
 }
 
+/// The memory the process of the tests is allowed, from which the bound of the history of the
+/// registry of commands is derived.
+const TEST_MEMORY_ALLOWED_BYTES: u64 = 1 << 30;
+
 /// The registry of commands of the tests: no command, the host of the tests.
 pub fn test_commands() -> Registry {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    match RegistryBuilder::new(&[], &settings, test_host()).freeze() {
+    commands_of(&[], &[])
+}
+
+/// The registry of commands of the tests with the modules `directory` and the commands of
+/// `sets`, the host of the tests.
+pub fn commands_of(directory: &'static [KnownModule], sets: &[&'static CommandSet]) -> Registry {
+    let settings = CommandSettingsValues::with_rules(None, TEST_MEMORY_ALLOWED_BYTES);
+    let mut builder = RegistryBuilder::new(directory, &settings, test_host());
+    for set in sets {
+        if let Err(error) = builder.add_set(set) {
+            panic!("the commands of the tests: {error}");
+        }
+    }
+    match builder.freeze() {
         Ok(registry) => registry,
         Err(error) => panic!("the registry of commands freezes: {error}"),
     }

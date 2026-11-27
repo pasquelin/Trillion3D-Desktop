@@ -100,6 +100,14 @@ fn passes_system_runs_n_nodes_in_order() {
             panic!("a system in passes without the settings of the build is refused");
         };
         assert_eq!(error.code, t3dd_ecs::codes::PASSES_REFUSED);
+        // Its reason, whole: where the count is read, and what to give.
+        let text = error.to_string();
+        assert!(
+            text.contains("tally.spread")
+                && text.contains("compiled without the settings of the build")
+                && text.contains("StepTarget::with_settings"),
+            "{text}"
+        );
         // Each step plays the n passes.
         let mut rig = Rig::new(2, &FrameSettings::default());
         let compiled = match graph.compile(&rig.scheduler, None) {
