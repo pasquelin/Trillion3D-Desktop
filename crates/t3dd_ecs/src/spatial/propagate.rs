@@ -263,8 +263,9 @@ impl StepWork {
     pub(crate) fn room_bytes(&self) -> usize {
         let chunk = size_of::<(ArchetypeId, BlockIndex)>();
         let node_chunk = size_of::<(NodeArchetype, BlockIndex)>();
-        let bits = self.dirty.capacity() / u8::BITS as usize;
-        bits.saturating_add(self.lone.capacity().saturating_mul(chunk))
+        self.dirty
+            .room_bytes()
+            .saturating_add(self.lone.capacity().saturating_mul(chunk))
             .saturating_add(self.depth_chunks.capacity().saturating_mul(node_chunk))
             .saturating_add(
                 self.alone
@@ -302,30 +303,35 @@ impl StepWork {
 /// Fixed (format): the bits of a word of the set of the dirty nodes.
 const WORD_BITS: usize = u64::BITS as usize;
 
-/// The set of the dirty nodes, a bit each: it clears and walks only the words between the
-/// first and the last it set, so that a pass where one node moved pays for that node, not for
-/// every node of the table.
+/// The set of the dirty nodes, a bit each, on two levels (docs/design/ecs.md amendment 31
+/// point 5): a word of bits per 64 nodes, and a bit per word that holds one. Its walk and its
+/// clear read only the words set, found by the second level, whatever the size of the forest;
+/// of the second level, only the words between the first and the last it set, 1 / 4096 of the
+/// span.
 #[derive(Debug, Default)]
 pub(crate) struct DirtyNodes {
     words: Vec<u64>,
-    /// The words set, from `low` to before `high`; none when they are equal.
+    /// One bit per word of `words` that holds a set bit.
+    summary: Vec<u64>,
+    /// The words of `summary` set, from `low` to before `high`; none when they are equal.
     low: usize,
     high: usize,
+    /// The words of the first level read by the walks, for the tests.
+    #[cfg(test)]
+    pub(crate) words_read: core::sync::atomic::AtomicU64,
 }
 
 impl DirtyNodes {
-    /// The words it clears and walks now: those it set since it was last cleared.
-    #[cfg(test)]
-    pub(crate) fn words_in_use(&self) -> usize {
-        self.high.saturating_sub(self.low)
-    }
-
     /// An empty set with the room of `bits` bits.
     pub(crate) fn with_capacity(bits: usize) -> Self {
+        let words = bits.div_ceil(WORD_BITS);
         Self {
-            words: vec![0; bits.div_ceil(WORD_BITS)],
+            words: vec![0; words],
+            summary: vec![0; words.div_ceil(WORD_BITS)],
             low: 0,
             high: 0,
+            #[cfg(test)]
+            words_read: core::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -334,49 +340,89 @@ impl DirtyNodes {
         self.words.len().saturating_mul(WORD_BITS)
     }
 
+    /// The bytes of its room.
+    pub(crate) fn room_bytes(&self) -> usize {
+        self.words
+            .capacity()
+            .saturating_add(self.summary.capacity())
+            .saturating_mul(size_of::<u64>())
+    }
+
     /// Sets `bit`; whether it was not set. Past the room the keeper made, the set grows: a
     /// defect of the reservation, which the test of allocation would see.
     pub(crate) fn insert(&mut self, bit: usize) -> bool {
         let word = bit / WORD_BITS;
         if word >= self.words.len() {
             self.words.resize(word.saturating_add(1), 0);
+            self.summary.resize(self.words.len().div_ceil(WORD_BITS), 0);
         }
         let mask = 1_u64 << (bit % WORD_BITS);
         let Some(slot) = self.words.get_mut(word) else {
             return false;
         };
         let was_clear = *slot & mask == 0;
+        let first_in_word = *slot == 0;
         *slot |= mask;
-        if self.low == self.high {
-            self.low = word;
-            self.high = word.saturating_add(1);
-        } else {
-            self.low = self.low.min(word);
-            self.high = self.high.max(word.saturating_add(1));
+        if first_in_word {
+            let above = word / WORD_BITS;
+            if let Some(summary) = self.summary.get_mut(above) {
+                *summary |= 1_u64 << (word % WORD_BITS);
+            }
+            if self.low == self.high {
+                self.low = above;
+                self.high = above.saturating_add(1);
+            } else {
+                self.low = self.low.min(above);
+                self.high = self.high.max(above.saturating_add(1));
+            }
         }
         was_clear
     }
 
-    /// Clears the words set.
+    /// Clears the words set, found by the second level.
     pub(crate) fn clear(&mut self) {
-        if let Some(used) = self.words.get_mut(self.low..self.high) {
-            used.fill(0);
+        let Self {
+            words,
+            summary,
+            low,
+            high,
+            ..
+        } = self;
+        if let Some(used) = summary.get_mut(*low..*high) {
+            for (at, held) in used.iter_mut().enumerate() {
+                let base = low.saturating_add(at).saturating_mul(WORD_BITS);
+                for word in (WordBits { word: *held, base }) {
+                    if let Some(word) = words.get_mut(word) {
+                        *word = 0;
+                    }
+                }
+                *held = 0;
+            }
         }
-        self.low = 0;
-        self.high = 0;
+        *low = 0;
+        *high = 0;
     }
 
-    /// The bits set, in increasing order.
+    /// The bits set, in increasing order: the words set, found by the second level.
     pub(crate) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
         let low = self.low;
-        self.words
+        self.summary
             .get(self.low..self.high)
             .unwrap_or_default()
             .iter()
             .enumerate()
-            .flat_map(move |(at, &word)| WordBits {
-                word,
+            .flat_map(move |(at, &held)| WordBits {
+                word: held,
                 base: low.saturating_add(at).saturating_mul(WORD_BITS),
+            })
+            .flat_map(move |word| {
+                #[cfg(test)]
+                self.words_read
+                    .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                WordBits {
+                    word: self.words.get(word).copied().unwrap_or(0),
+                    base: word.saturating_mul(WORD_BITS),
+                }
             })
     }
 }

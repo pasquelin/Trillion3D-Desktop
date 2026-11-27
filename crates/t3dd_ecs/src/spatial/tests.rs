@@ -506,29 +506,27 @@ fn a_growing_world_allocates_nothing_at_the_plan() -> Result<(), EcsError> {
     Ok(())
 }
 
-/// The set of the dirty nodes clears and walks only the words between the first and the last
-/// it set: two bits far apart in a room of a hundred thousand, then one bit after a clear.
+/// The set of the dirty nodes reads only the words it set: two bits at the two ends of a room of
+/// ten thousand, then of a million, read two words of bits each; the order of the bits, the
+/// clear, and a set used again after it.
 #[test]
-fn the_dirty_set_touches_only_its_words() {
-    let mut dirty = crate::spatial::propagate::DirtyNodes::with_capacity(100_000);
-    assert!(dirty.insert(70));
-    assert!(dirty.insert(200));
-    assert!(!dirty.insert(70));
-    assert_eq!(dirty.iter().collect::<Vec<_>>(), [70, 200]);
-    assert_eq!(dirty.words_in_use(), 3);
-    dirty.clear();
-    assert_eq!(dirty.iter().count(), 0);
-    assert_eq!(dirty.words_in_use(), 0);
-    assert!(dirty.insert(5));
-    assert!(!dirty.insert(5));
-    assert_eq!(dirty.iter().collect::<Vec<_>>(), [5]);
-    assert_eq!(dirty.words_in_use(), 1);
-    dirty.clear();
-    // The bits of the words cleared are gone; a bit below the first set widens the words.
-    assert!(dirty.insert(200));
-    assert_eq!(dirty.iter().collect::<Vec<_>>(), [200]);
-    assert!(dirty.insert(70));
-    assert_eq!(dirty.iter().collect::<Vec<_>>(), [70, 200]);
+fn the_dirty_set_reads_only_set_words() {
+    use core::sync::atomic::Ordering;
+    for room in [10_000_usize, 1_000_000] {
+        let mut dirty = crate::spatial::propagate::DirtyNodes::with_capacity(room);
+        let last = room - 1;
+        assert!(dirty.insert(last));
+        assert!(dirty.insert(3));
+        assert!(!dirty.insert(3));
+        let before = dirty.words_read.load(Ordering::Relaxed);
+        assert_eq!(dirty.iter().collect::<Vec<_>>(), [3, last]);
+        assert_eq!(dirty.words_read.load(Ordering::Relaxed) - before, 2);
+        dirty.clear();
+        assert_eq!(dirty.iter().count(), 0);
+        assert!(dirty.insert(70));
+        assert!(dirty.insert(5));
+        assert_eq!(dirty.iter().collect::<Vec<_>>(), [5, 70]);
+    }
 }
 
 /// Costs refused, the costs before kept: for no worker, a cost of a node that is not finite

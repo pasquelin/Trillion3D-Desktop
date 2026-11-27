@@ -54,6 +54,10 @@ pub(crate) const UNPLACED: u32 = u32::MAX - 1;
 /// fall.
 const PAGE_PARTS: usize = 2;
 
+/// Fixed (structure): the factor the set of the dirty nodes grows by when the pages pass its
+/// room: by doubling, its making again stays amortised over the pages added.
+const GROWTH: usize = 2;
+
 /// Fixed (format): the bytes of a slot, its entity, its number, its archetype, its row and its
 /// depth (docs/design/ecs.md amendment 29 point 1 (a)); checked when the crate compiles.
 pub(crate) const SLOT_BYTES: usize = 24;
@@ -1062,7 +1066,10 @@ impl HierarchyTable {
         if let Ok(mut step) = self.step.try_borrow_mut()
             && step.dirty.capacity() < bits
         {
-            step.dirty = DirtyNodes::with_capacity(bits);
+            // By doubling: a forest that grows page by page makes the set again a few times,
+            // never at each page; the trim brings it back to the pages of the order.
+            let doubled = step.dirty.capacity().saturating_mul(GROWTH);
+            step.dirty = DirtyNodes::with_capacity(bits.max(doubled));
         }
         let depths = usize::from(self.depth()).saturating_add(1);
         if let Ok(mut frames) = self.frames.try_borrow_mut()
