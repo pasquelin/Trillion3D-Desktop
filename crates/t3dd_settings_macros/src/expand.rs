@@ -600,6 +600,25 @@ fn check_field(
             ),
         }
     }
+    // The replacement of a setting per key is one setting, or a setting per key: a `*` more,
+    // or one inside a segment, is refused here as for a former name.
+    if field.holder == Holder::Keyed
+        && let Some((replaced_by, _)) = &attrs.deprecated
+        && matches!(
+            cut_name(&replaced_by.value()).place,
+            KeyPlace::Several | KeyPlace::InsideSegment
+        )
+    {
+        refusals.at(
+            replaced_by.span(),
+            format!(
+                "the replacement `{}` of the setting per key `{name}` holds more than one `*`, \
+                 or a `*` inside a segment: a setting per key gives way to one setting, without \
+                 `*`, or to a setting per key, whose one `*` is a whole segment, wherever it is",
+                replaced_by.value()
+            ),
+        );
+    }
     match (field.holder, &attrs.keys) {
         (Holder::Keyed, None) => refusals.at(
             written_at,

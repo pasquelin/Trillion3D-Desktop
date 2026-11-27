@@ -8,26 +8,38 @@ use syn::{DeriveInput, Type, parse_quote};
 use super::{holds, refused, written};
 
 /// The set `FrameFamilyBudgets`, of one setting `budget_permille` of type `ty`, its attribute
-/// `#[setting(…)]` ending with `more`.
-fn budgets(ty: &Type, more: &TokenStream) -> DeriveInput {
+/// `#[setting(…)]` ending with `setting`, which gives its default.
+fn budgets(ty: &Type, setting: &TokenStream) -> DeriveInput {
     parse_quote! {
         #[settings(domain = "frame", group = none)]
         struct FrameFamilyBudgets {
             /// The budget of one family.
             #[reflect(range(1..=1000), unit = "none")]
-            #[setting(default = 1, machine = none, origin = "reasoning: a test",
-                      sources = "project", writer = author, #more)]
+            #[setting(origin = "reasoning: a test", sources = "project", writer = author,
+                      #setting)]
             budget_permille: #ty,
         }
     }
 }
 
-/// The setting per key `budget_permille`, of the keys `frame_families`, named `name`.
-fn keyed(name: &str) -> DeriveInput {
+/// A fixed default.
+fn fixed() -> TokenStream {
+    quote::quote!(default = 1, machine = none)
+}
+
+/// The setting per key `budget_permille`, of the keys `frame_families`, at a fixed default, its
+/// attribute ending with `more`.
+fn per_key(more: &TokenStream) -> DeriveInput {
+    let fixed = fixed();
     budgets(
         &parse_quote!(KeyedSetting<u32>),
-        &quote::quote!(keys = "frame_families", name = #name),
+        &quote::quote!(#fixed, keys = "frame_families", #more),
     )
+}
+
+/// The setting per key `budget_permille`, named `name`.
+fn keyed(name: &str) -> DeriveInput {
+    per_key(&quote::quote!(name = #name))
 }
 
 /// The text of the refusal of the name `name` of the setting per key.
@@ -62,10 +74,7 @@ fn keyed_name_with_the_key_in_the_middle_is_written() -> Result<(), String> {
 fn keyed_name_with_the_key_at_the_end_writes_the_same_declaration() -> Result<(), String> {
     // Written or not, the name with the key at the end is today's: the same expansion, token
     // for token.
-    let without = written(&budgets(
-        &parse_quote!(KeyedSetting<u32>),
-        &quote::quote!(keys = "frame_families"),
-    ))?;
+    let without = written(&per_key(&TokenStream::new()))?;
     let with = written(&keyed("frame.budget_permille.*"))?;
     if with == without {
         Ok(())
@@ -106,10 +115,11 @@ fn keyed_name_without_a_star_is_refused() -> Result<(), String> {
 
 #[test]
 fn name_on_a_setting_without_key_is_refused() -> Result<(), String> {
+    let fixed = fixed();
     holds(
         &refused(&budgets(
             &parse_quote!(u32),
-            &quote::quote!(name = "frame.family.*.budget_permille"),
+            &quote::quote!(#fixed, name = "frame.family.*.budget_permille"),
         ))?,
         "the setting `frame.budget_permille` holds one value: `name` places the key of a \
          setting per key (a field `KeyedSetting<T>` with `keys = \"…\"`); a setting is named \
@@ -176,18 +186,14 @@ fn keyed_name_outside_the_grammar_is_refused_at_compile_time() -> Result<(), Str
 
 #[test]
 fn keyed_former_name_and_replacement_may_hold_the_key_in_the_middle() -> Result<(), String> {
-    let code = written(&budgets(
-        &parse_quote!(KeyedSetting<u32>),
-        &quote::quote!(
-            keys = "frame_families",
-            name = "frame.family.*.budget_permille",
-            renamed_from = ["frame.family_budget.*", "frame.former.*.budget"],
-            deprecated(
-                replaced_by = "frame.group.*.budget_permille",
-                removed_in = "0.4"
-            )
-        ),
-    ))?;
+    let code = written(&per_key(&quote::quote!(
+        name = "frame.family.*.budget_permille",
+        renamed_from = ["frame.family_budget.*", "frame.former.*.budget"],
+        deprecated(
+            replaced_by = "frame.group.*.budget_permille",
+            removed_in = "0.4"
+        )
+    )))?;
     // Each segment but the `*` is checked at compile time.
     for segment in ["family_budget", "former", "budget", "group"] {
         holds(
@@ -199,4 +205,25 @@ fn keyed_former_name_and_replacement_may_hold_the_key_in_the_middle() -> Result<
         &code,
         "renamed_from : & [\"frame.family_budget.*\" , \"frame.former.*.budget\"]",
     )
+}
+
+#[test]
+fn keyed_replacement_with_a_misplaced_key_is_refused() -> Result<(), String> {
+    for replaced_by in [
+        "frame.*.group.*.budget_permille",
+        "frame.group_*.budget_permille",
+    ] {
+        holds(
+            &refused(&per_key(&quote::quote!(
+                deprecated(replaced_by = #replaced_by, removed_in = "0.4")
+            )))?,
+            &format!(
+                "the replacement `{replaced_by}` of the setting per key \
+                 `frame.budget_permille.*` holds more than one `*`, or a `*` inside a segment: a \
+                 setting per key gives way to one setting, without `*`, or to a setting per key, \
+                 whose one `*` is a whole segment, wherever it is"
+            ),
+        )?;
+    }
+    Ok(())
 }
