@@ -158,16 +158,16 @@ settings_no_default() {
 }
 
 # The coverage of the settings, its dated report written in a folder of its own, outside the
-# repository, removed once the step ends: a run leaves nothing on the disk (DEC-131). The result
-# the command prints holds what the report holds.
-settings_coverage() {
-    local folder status
-    folder=$(mktemp -d) || return
+# repository, removed once the step ends, interrupted or not: a run leaves nothing on the disk
+# (DEC-131). The result the command prints holds what the report holds. A subshell of its own,
+# so that its traps hold for the step alone: an interruption ends it, and its end removes the
+# folder.
+settings_coverage() (
+    folder=$(mktemp -d) || exit
+    trap 'rm -rf "$folder"' EXIT
+    trap 'exit' INT TERM HUP
     cargo xtask call dev.settings_coverage.check --arg report_dir "$folder/<date>/"
-    status=$?
-    rm -rf "$folder"
-    return "$status"
-}
+)
 
 # Runs the ignored test of the package `$1` whose whole path is `$2`, alone, and fails
 # unless it ran (`dev.ignored_test.run`): a test renamed would otherwise leave its step

@@ -28,7 +28,7 @@ use t3dd_settings::commands::{SettingsSearch, declare_sets};
 use t3dd_settings::{Lookup, SettingsBuilder, SettingsRegistry, synthetic_machines};
 
 #[test]
-#[ignore = "run alone, by hand, with --ignored: it freezes a registry per host and machine"]
+#[ignore = "run alone with --ignored, by the step settings-coverage: it freezes a registry per host and machine"]
 fn settings_coverage() {
     // The one rule asks a description only where the texts of the reflection are built in:
     // this check is built with them, or C-9 would weaken without a word.

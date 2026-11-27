@@ -34,7 +34,6 @@ use bench_runner::{Reason, refused};
 
 use crate::error::{Error, Result};
 use crate::hardcoded::PATH_SEPARATOR;
-use crate::process;
 
 /// The package of the test of the coverage.
 pub const TEST_PACKAGE: &str = "t3dd_settings";
@@ -497,7 +496,9 @@ pub fn write_report(root: &Path, folder: &Path, report: &Value) -> Result<PathBu
     }
     let resolved = bench_runner::resolved(folder).map_err(Error::Usage)?;
     let target = resolved.folder.join(REPORT_FILE);
-    if bench_runner::in_repository(root, &resolved.folder) && !ignored_by_git(root, &target) {
+    if bench_runner::in_repository(root, &resolved.folder)
+        && !crate::build_time::series::all_ignored(root, &[&target])
+    {
         return Err(refused(
             Reason::ResultsDirSeenByGit,
             format!(
@@ -520,12 +521,6 @@ pub fn write_report(root: &Path, folder: &Path, report: &Value) -> Result<PathBu
         }
     })?;
     Ok(target)
-}
-
-/// Whether git ignores `file`, in the repository at `root`.
-fn ignored_by_git(root: &Path, file: &Path) -> bool {
-    process::lenient_output(process::git(root).args(["check-ignore", "--"]).arg(file))
-        .is_some_and(|ignored| ignored.lines().count() == 1)
 }
 
 #[cfg(test)]

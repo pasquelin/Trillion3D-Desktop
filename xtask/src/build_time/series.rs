@@ -417,7 +417,7 @@ pub fn replay_command(
 
 /// Whether git ignores every one of `files`, under the root of the repository `root`: one
 /// command, which names each path it ignores on a line of its own.
-fn all_ignored(root: &Path, files: &[&PathBuf]) -> bool {
+pub fn all_ignored(root: &Path, files: &[&PathBuf]) -> bool {
     process::lenient_output(process::git(root).args(["check-ignore", "--"]).args(files))
         .is_some_and(|ignored| ignored.lines().count() == files.len())
 }
