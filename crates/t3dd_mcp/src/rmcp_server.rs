@@ -986,4 +986,70 @@ mod tests {
         assert_eq!(id, format!("{END_OF_INPUT}.{}.0", u64::MAX));
         assert!(end_of_input_ranks(&id).is_some_and(|ranks| ranks.as_slice() > highest.as_slice()));
     }
+
+    /// What a host of the test saw: the readings of its catalogue, and the looks at its
+    /// generation made on another thread than the one of the server.
+    struct Seen {
+        serving: std::thread::ThreadId,
+        readings: AtomicUsize,
+        looks_elsewhere: AtomicUsize,
+    }
+
+    /// A host whose catalogue (`session.info` alone) is read and counted, and which counts the
+    /// looks at its generation off the thread of the server.
+    struct Looked(Arc<Seen>);
+
+    impl McpHost for Looked {
+        fn generation(&self) -> u64 {
+            if std::thread::current().id() != self.0.serving {
+                self.0.looks_elsewhere.fetch_add(1, Ordering::AcqRel);
+            }
+            1
+        }
+
+        fn catalog(&self) -> Vec<u8> {
+            self.0.readings.fetch_add(1, Ordering::AcqRel);
+            crate::server::tests::SESSION_INFO_CATALOGUE.to_vec()
+        }
+
+        fn call(&self, _call: &crate::host::HostCall<'_>) -> Vec<u8> {
+            crate::server::tests::DONE.to_vec()
+        }
+    }
+
+    /// A request whose caller found the catalogue stale, and which takes the turn of the
+    /// reading at once, a reading having ended just before: the window the turn closes, played
+    /// in that order on the thread of the server (`current_thread`), as `rmcp` runs it.
+    #[test]
+    fn the_turn_taken_once_a_reading_ended_reads_nothing_and_takes_no_thread() -> Result<(), String>
+    {
+        let seen = Arc::new(Seen {
+            serving: std::thread::current().id(),
+            readings: AtomicUsize::new(0),
+            looks_elsewhere: AtomicUsize::new(0),
+        });
+        let settings = McpSettings::default();
+        let blocking = settings.blocking_threads();
+        let server = Arc::new(Mutex::new(McpServer::new(
+            Box::new(Looked(Arc::clone(&seen))),
+            settings,
+        )));
+        let reading = Arc::new(Reading::default());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(blocking)
+            .build()
+            .map_err(|error| error.to_string())?;
+        runtime.block_on(async {
+            // A reading: the catalogue read and put in place, the turn given back.
+            assert!(refreshed(&server, &reading).await.is_ok());
+            assert_eq!(seen.readings.load(Ordering::Acquire), 1);
+            let elsewhere = seen.looks_elsewhere.load(Ordering::Acquire);
+            // The next request has the turn at once: it finds the catalogue fresh here, reads
+            // nothing, and looks at nothing on a thread of blocking.
+            assert!(matches!(refreshed(&server, &reading).await, Ok(false)));
+            assert_eq!(seen.readings.load(Ordering::Acquire), 1);
+            assert_eq!(seen.looks_elsewhere.load(Ordering::Acquire), elsewhere);
+        });
+        Ok(())
+    }
 }

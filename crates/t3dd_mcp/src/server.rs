@@ -1039,7 +1039,7 @@ pub(crate) mod tests {
             br#"{"commands": []}"#.to_vec()
         }
         fn call(&self, _call: &HostCall<'_>) -> Vec<u8> {
-            br#"{"format": "t3dd.result.v1", "status": "done", "result": {}}"#.to_vec()
+            DONE.to_vec()
         }
     }
 
@@ -1093,7 +1093,7 @@ pub(crate) mod tests {
             br#"{"commands": []}"#.to_vec()
         }
         fn call(&self, _call: &HostCall<'_>) -> Vec<u8> {
-            br#"{"format": "t3dd.result.v1", "status": "done", "result": {}}"#.to_vec()
+            DONE.to_vec()
         }
     }
 
@@ -1112,6 +1112,15 @@ pub(crate) mod tests {
         assert_eq!(server.page_builds(), 1);
         assert!(server.fresh());
     }
+
+    /// The envelope of a command done, as a host of the tests of the crate answers it.
+    pub(crate) const DONE: &[u8] =
+        br#"{"format": "t3dd.result.v1", "status": "done", "result": {}}"#;
+
+    /// The catalogue of a host of the tests of the crate whose one command is `session.info`.
+    pub(crate) const SESSION_INFO_CATALOGUE: &[u8] = br#"{"commands": [{"name": "session.info",
+        "title": "session.info", "effect": "observe", "undo": "none",
+        "input_schema": {"type": "object"}, "result_schema": {"type": "object"}}]}"#;
 
     /// A copy of `settings` that differs in the setting `name` alone, for a setting that
     /// changes in a session; an error for one this test does not know how to change yet, or
@@ -1143,11 +1152,8 @@ pub(crate) mod tests {
     #[test]
     fn what_the_pages_hold_of_a_session_follows_each_setting_of_a_session() -> Result<(), String> {
         let settings = McpSettings::default();
-        let full = br#"{"commands": [{"name": "session.info", "title": "session.info",
-            "effect": "observe", "undo": "none", "input_schema": {"type": "object"},
-            "result_schema": {"type": "object"}}]}"#;
         let pages = |settings: &McpSettings| -> Result<Arc<[u8]>, String> {
-            Catalogue::build(1, full, settings)
+            Catalogue::build(1, SESSION_INFO_CATALOGUE, settings)
                 .map_err(|error| error.to_string())?
                 .page(None)
                 .map_err(|UnknownCursor| "the first page".to_owned())
