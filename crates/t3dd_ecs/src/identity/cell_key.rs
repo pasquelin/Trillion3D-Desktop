@@ -319,7 +319,7 @@ impl fmt::Debug for CellKey128 {
     }
 }
 
-/// The key of the block that folds a key of 128 bits: a constant of the format of the
+/// Fixed (format): the key of the block that folds a key of 128 bits, a constant of the
 /// identities generated under `cell-key-128`, never of the machine; changing it changes them
 /// all.
 const FOLD_KEY: u64 = 0;

@@ -98,12 +98,12 @@ pub use registry::detached::DetachedColumn;
 pub use registry::error::{CellKeyPart, EcsError, codes};
 pub use registry::frozen::{FrozenTypes, TypeRegistry};
 pub use registry::rules::{EcsFacts, EcsRules};
+pub use registry::rules::{RuleField, RuleFields, RulesApplied};
 pub use registry::{ArchetypeId, ComponentKey, REPLICATION_BUILT, ROLLBACK_BUILT};
 pub use resource::{
     Random, Resource, ResourceDecl, ResourceKey, ResourceRead, ResourceSet, ResourceWrite,
     RollbackCopy,
 };
-pub use settings::{EcsSettings, RuleField, RuleFields, RulesApplied};
 pub use storage::BlockIndex;
 
 pub use query::{Query, SameBits};
