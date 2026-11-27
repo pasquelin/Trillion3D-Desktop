@@ -267,7 +267,11 @@ fn place_system(
     after: &[usize],
 ) -> Result<Option<usize>, FrameError> {
     let rank = NodeRank(u32::try_from(spec.nodes.len()).unwrap_or(u32::MAX));
-    let setup = SystemSetup::new(world.id(), world.types(), rank).with_pass(pass);
+    // Built for the mode of authority of the world: a world whose authority is elsewhere
+    // leaves out the systems of the authority, and refuses a graph built for another mode.
+    let setup = SystemSetup::new(world.id(), world.types(), rank)
+        .with_pass(pass)
+        .with_authority(world.authority_check());
     let built = system
         .decl
         .build_for(&setup)
