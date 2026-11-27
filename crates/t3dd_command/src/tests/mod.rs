@@ -695,7 +695,27 @@ impl Track {
         registry: &Registry,
         hook: Option<&mut dyn crate::play::BoundaryHook>,
     ) -> BoundaryReport {
-        let report = crate::boundary::apply_surface_writes(
+        let report = self.node1(registry, hook);
+        let reads = crate::boundary::boundary_read_count(&self.world);
+        crate::boundary::play_boundary_reads(registry, &self.world, 0..reads, Nanos(u64::MAX));
+        self.tick += 1;
+        report
+    }
+
+    /// One step whose node 2 plays no read: they stay with it, holding their places.
+    pub(crate) fn step_leaving_reads(&mut self, registry: &Registry) -> BoundaryReport {
+        let report = self.node1(registry, None);
+        self.tick += 1;
+        report
+    }
+
+    /// Node 1 of the step, with `hook`.
+    fn node1(
+        &mut self,
+        registry: &Registry,
+        hook: Option<&mut dyn crate::play::BoundaryHook>,
+    ) -> BoundaryReport {
+        crate::boundary::apply_surface_writes(
             registry,
             BoundaryInput {
                 world: &mut self.world,
@@ -711,11 +731,7 @@ impl Track {
                     None => None,
                 },
             },
-        );
-        let reads = crate::boundary::boundary_read_count(&self.world);
-        crate::boundary::play_boundary_reads(registry, &self.world, 0..reads, Nanos(u64::MAX));
-        self.tick += 1;
-        report
+        )
     }
 }
 

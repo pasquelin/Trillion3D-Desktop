@@ -825,6 +825,14 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         record_call(registry, commands, &envelope, tick);
         put_out(registry, &mut commands.waiting, envelope, &mut woke);
     }
+    registry.boundary_ended(
+        inbound,
+        crate::registry::BoundaryLeft {
+            answers_wait: !commands.waiting.is_empty(),
+            calls_carried: !commands.deferred.is_empty() || !commands.again.is_empty(),
+            reads_held: in_flight > 0,
+        },
+    );
     // The gestures changed: published for `gesture.list`, read at once.
     if core::mem::take(&mut commands.gestures.changed) {
         inbound.gestures.publish(registry, &commands.gestures);

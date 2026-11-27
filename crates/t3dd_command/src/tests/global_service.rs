@@ -1933,6 +1933,135 @@ fn a_track_job_end_wakes_the_service() -> Outcome {
     Ok(())
 }
 
+/// Fills the outbound queue with envelopes that only take a place.
+fn fill_the_outbound_queue(registry: &Registry) {
+    while registry.outbound.push(filler()).is_ok() {}
+}
+
+#[test]
+fn calls_left_by_a_boundary_ask_for_the_service_again() -> Outcome {
+    let places = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let wakes = count_service_wakes(&registry);
+    let mut source = interface();
+    let mut call =
+        |name: &str, args: &str| queued(registry.call(&mut source, CallRequest::json(name, args)));
+    // Calls cut by the budget: the boundary asks for the next lot itself, until none is left.
+    let unbounded = main.budget;
+    main.budget = BoundaryBudget {
+        budget_permille: 1,
+        ..BoundaryBudget::with_defaults(1)
+    };
+    for _ in 0..3 {
+        call("demo.set", "{\"value\":1}")?;
+    }
+    assert_eq!(wakes_of(&wakes), 1);
+    assert_eq!(main.step(&registry).applied, 1);
+    assert_eq!(wakes_of(&wakes), 2);
+    main.step(&registry);
+    assert_eq!(wakes_of(&wakes), 3);
+    main.step(&registry);
+    assert_eq!(wakes_of(&wakes), 3, "nothing left, nothing asked");
+    main.budget = unbounded;
+    // An answer waiting for room in the outbound queue: only a take frees it, and that take
+    // wakes the service, once.
+    fill_the_outbound_queue(&registry);
+    call("demo.set", "{\"value\":2}")?;
+    assert_eq!(wakes_of(&wakes), 4);
+    main.step(&registry);
+    assert_eq!(
+        wakes_of(&wakes),
+        4,
+        "the outbound queue full, no lot can go on"
+    );
+    registry.take_outbound().ok_or("an envelope out")?;
+    assert_eq!(wakes_of(&wakes), 5);
+    registry.take_outbound().ok_or("an envelope out")?;
+    assert_eq!(
+        wakes_of(&wakes),
+        5,
+        "one wake for the one boundary that asked"
+    );
+    main.step(&registry);
+    assert_eq!(wakes_of(&wakes), 5);
+    drain(&registry);
+    // Calls left because the reads given to node 2 hold every place: node 2 plays them in
+    // the step, and the boundary asks for the next lot.
+    for _ in 0..places {
+        call("demo.get", "{}")?;
+    }
+    assert_eq!(wakes_of(&wakes), 6);
+    main.step_leaving_reads(&registry);
+    call("demo.set", "{\"value\":3}")?;
+    assert_eq!(wakes_of(&wakes), 7);
+    main.step_leaving_reads(&registry);
+    assert_eq!(wakes_of(&wakes), 8);
+    main.step(&registry);
+    assert_eq!(wakes_of(&wakes), 9);
+    main.step(&registry);
+    assert_eq!(wakes_of(&wakes), 9);
+    assert_eq!(main.world.value, 3);
+    Ok(())
+}
+
+/// Runs a lot for each wake not served yet, as a host that sleeps between its lots: how many
+/// ran, at most `most`.
+fn lots_while_woken(
+    registry: &Registry,
+    main: &mut Track,
+    wakes: &core::sync::atomic::AtomicUsize,
+    served: &mut usize,
+    most: usize,
+) -> usize {
+    let mut lots = 0;
+    while *served < wakes_of(wakes) && lots < most {
+        *served = wakes_of(wakes);
+        main.step(registry);
+        lots += 1;
+    }
+    lots
+}
+
+#[test]
+fn a_table_kept_full_runs_no_lot_until_it_is_freed() -> Outcome {
+    let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let wakes = count_service_wakes(&registry);
+    let mut source = interface();
+    let most = usize::try_from(crate::settings::bounds::OUTBOUND_CAPACITY_LEAST)?;
+    let mut served = 0;
+    fill_the_outbound_queue(&registry);
+    for value in 0..3 {
+        queued(registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
+        ))?;
+    }
+    // One lot for the deposits; its answers wait for room: no lot more.
+    assert_eq!(
+        lots_while_woken(&registry, &mut main, &wakes, &mut served, most),
+        1
+    );
+    assert_eq!(
+        lots_while_woken(&registry, &mut main, &wakes, &mut served, most),
+        0
+    );
+    // Each envelope taken frees one place: one lot, which puts one answer out.
+    for _ in 0..3 {
+        registry.take_outbound().ok_or("an envelope out")?;
+        assert_eq!(
+            lots_while_woken(&registry, &mut main, &wakes, &mut served, most),
+            1
+        );
+        assert_eq!(
+            lots_while_woken(&registry, &mut main, &wakes, &mut served, most),
+            0
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn deposit_without_waker_costs_nothing() -> Outcome {
     let registry = registry()?;
