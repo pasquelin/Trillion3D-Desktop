@@ -430,19 +430,36 @@ impl EcsSettings {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
+    use t3dd_alloc::{TrimReport, TrimScope};
+    use t3dd_base::{HostKind, HostProfile, KIB, MIB, ModuleName, NameKey};
     use t3dd_settings::{
         Address, CpuLevel, FactSet, FactValue, Lookup, SettingsBuilder, SettingsError,
         SettingsRegistry,
     };
 
     use super::*;
-    use crate::{EcsError, EcsFacts, EcsRules, ReflectedValues, TypeRegistry, World};
+    use crate::{
+        Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, ReflectedValues,
+        TypeRegistry, World,
+    };
 
     type Outcome = Result<(), Box<dyn std::error::Error>>;
 
-    const KIB: u64 = 1024;
-    const MIB: u64 = 1024 * 1024;
+    /// A spark: one float, a row of four bytes.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "glow.spark")]
+    struct Spark {
+        heat: f32,
+    }
+
+    impl Component for Spark {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Spark>();
+    }
+
+    static GLOW_TYPES: ComponentSet = ComponentSet {
+        module: "glow",
+        components: &[Spark::DECL],
+    };
 
     /// A registry of the sets of the world, on the facts `facts`.
     fn registry(facts: FactSet) -> Result<SettingsRegistry, SettingsError> {
@@ -647,10 +664,12 @@ mod tests {
         }
     }
 
-    /// A world without types, made of `settings`.
+    /// A world of the module `glow`, made of `settings`.
     fn world_of(settings: &EcsSettings) -> Result<World, EcsError> {
+        let mut types = TypeRegistry::new();
+        types.declare(&GLOW_TYPES);
         World::new(
-            &TypeRegistry::new().freeze()?,
+            &types.freeze()?,
             &EcsRules::from_settings(settings, facts()),
         )
     }
@@ -673,6 +692,55 @@ mod tests {
             world.create_now(&mut ReflectedValues(&[])),
             Err(EcsError::Full)
         );
+        Ok(())
+    }
+
+    /// The bytes a world of `settings` holds once one entity is made.
+    fn bytes_with_one_entity(settings: &EcsSettings) -> Result<u64, EcsError> {
+        let mut world = world_of(settings)?;
+        world.create_now(&mut ReflectedValues(&[]))?;
+        Ok(world.status()?.resident_bytes)
+    }
+
+    /// The bytes a world of `settings` still holds after a trim, its 1 024 sparks made, then
+    /// destroyed.
+    fn bytes_kept_by_trim(settings: &EcsSettings) -> Result<u64, EcsError> {
+        let mut world = world_of(settings)?;
+        let spark = Spark { heat: 1.0 };
+        let mut made = Vec::new();
+        for _ in 0..1024 {
+            made.push(world.create_now(&mut ReflectedValues(&[(Spark::DECL, &spark)]))?);
+        }
+        for entity in made {
+            world.destroy_now(entity)?;
+        }
+        world.trim(TrimScope::All, &mut TrimReport::new())?;
+        Ok(world.status()?.resident_bytes)
+    }
+
+    /// The entries of a block of the table of the entities, and the chunks a column keeps
+    /// past a trim, change what a world holds.
+    #[test]
+    fn the_memory_of_a_world_follows_its_settings() -> Outcome {
+        let mut settings = EcsSettings::default();
+        settings.entity.block_entries = *EcsEntitySettings::BLOCK_ENTRIES_RANGE.start();
+        let small_blocks = bytes_with_one_entity(&settings)?;
+        settings.entity.block_entries *= 4;
+        let large_blocks = bytes_with_one_entity(&settings)?;
+        // For as many entities at most, smaller blocks ask for a longer table of the blocks,
+        // reserved whole, which weighs more here than the one block taken.
+        assert!(
+            small_blocks > large_blocks,
+            "{small_blocks} > {large_blocks}"
+        );
+        let mut settings = EcsSettings::default();
+        settings.chunk.target_bytes = 4 * 1024;
+        settings.chunk.min_rows = 64;
+        settings.chunk.spare_per_column = 0;
+        let none_kept = bytes_kept_by_trim(&settings)?;
+        settings.chunk.spare_per_column = 4;
+        let four_kept = bytes_kept_by_trim(&settings)?;
+        assert!(four_kept > none_kept, "{four_kept} > {none_kept}");
         Ok(())
     }
 }
