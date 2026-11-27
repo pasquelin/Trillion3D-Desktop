@@ -1,0 +1,235 @@
+//! The shared events of the native queues and their notifications (`docs/design/gpu.md` §3.11;
+//! P80, P81 of the audit; the mark P176 of the `unsafe` of structure).
+//!
+//! Each native queue has its shared event, signalled by each submission with the value the
+//! boundary gives (P73); the processor reads it (`signaledValue`). Metal has no wait on "one of
+//! several values": **the first queue that finishes wakes**. Arming a value sets a notification
+//! of that queue's event at that value, with a block made **once per queue, at the opening**,
+//! and taken again at each arming. The block runs on the dispatch queue of a listener the
+//! boundary makes (a thread of the system, not ours); it only raises a flag and wakes the watch
+//! thread, which sleeps on its own system wake with its fault delay.
+//!
+//! The fallback (`gpu.watch.metal_mode = slices`): the bounded wait of the event of the oldest
+//! armed queue (`waitUntilSignaledValue:timeoutMS:`), by slices ([`Watcher::wait_slice`]).
+
+use core::ptr::NonNull;
+use core::sync::atomic::{AtomicBool, Ordering};
+use core::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::thread::Thread;
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_metal::{MTLDevice, MTLSharedEvent, MTLSharedEventListener};
+
+use crate::BridgeError;
+use crate::device::DeviceId;
+use crate::queue::NativeQueue;
+
+/// The shared events of the native queues of a device, one per queue. `objc2-metal` marks the
+/// events `Send` and `Sync` itself.
+#[derive(Debug)]
+pub(crate) struct QueueEvents {
+    events: Box<[Retained<ProtocolObject<dyn MTLSharedEvent>>]>,
+}
+
+impl QueueEvents {
+    /// One event per queue, `count` queues. Allocates once, at the opening.
+    pub(crate) fn new(
+        device: &ProtocolObject<dyn MTLDevice>,
+        count: usize,
+    ) -> Result<Self, BridgeError> {
+        let events = (0..count)
+            .map(|_| device.newSharedEvent().ok_or(BridgeError::NativeRefused))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { events })
+    }
+
+    /// The event of `queue`. The queue is one of this device's: [`NativeQueue`] values are made
+    /// by the timelines of the same count.
+    #[inline]
+    pub(crate) fn event(&self, queue: NativeQueue) -> Option<&ProtocolObject<dyn MTLSharedEvent>> {
+        self.events.get(queue.index()).map(|event| &**event)
+    }
+
+    /// The value the GPU reached on `queue`: one message to its event.
+    #[inline]
+    pub(crate) fn completed(&self, queue: NativeQueue) -> u64 {
+        self.event(queue).map_or(0, |event| event.signaledValue())
+    }
+
+    fn retained(&self) -> Box<[Retained<ProtocolObject<dyn MTLSharedEvent>>]> {
+        self.events.iter().map(Retained::clone).collect()
+    }
+}
+
+/// The type of the block of a notification, as Metal takes it.
+type NotifyFn = dyn Fn(NonNull<ProtocolObject<dyn MTLSharedEvent>>, u64);
+
+/// The block of the notifications of one queue (P176).
+struct NotifyBlock(RcBlock<NotifyFn>);
+
+// SAFETY: P176 — `block2` cannot yet say a block is safe between threads ("thread-safe blocks are
+// not yet representable", docs.rs, read), and `RcBlock` is neither `Send` nor `Sync`. The block
+// is owned by the watcher alone, which the watch thread owns: it moves once, from the opening to
+// that thread, and nothing shares it by reference, so `Sync` is not asked. Its closure, built
+// below, holds only an `Arc` of atomics and an index, and is `Send + Sync + 'static`, because
+// Metal calls it on the listener's dispatch queue.
+unsafe impl Send for NotifyBlock {}
+
+/// What the blocks and the watch thread share: one flag per queue, and the thread to wake.
+#[derive(Debug)]
+struct WakeShared {
+    woken: Box<[AtomicBool]>,
+    sleeper: OnceLock<Thread>,
+}
+
+/// The watcher of a device: it arms the notifications of the queues and sleeps until one comes.
+/// Owned by the watch thread; `Send`, not `Sync`.
+pub struct Watcher {
+    device: DeviceId,
+    events: Box<[Retained<ProtocolObject<dyn MTLSharedEvent>>]>,
+    listener: Retained<MTLSharedEventListener>,
+    blocks: Box<[NotifyBlock]>,
+    shared: Arc<WakeShared>,
+}
+
+impl core::fmt::Debug for Watcher {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("Watcher")
+            .field("device", &self.device)
+            .field("queues", &self.events.len())
+            .finish()
+    }
+}
+
+/// What a wait of the watcher gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeOutcome {
+    /// A notification came: [`Watcher::take_woken`] says which queues.
+    Woken,
+    /// The delay passed with no notification.
+    TimedOut,
+}
+
+impl Watcher {
+    /// The watcher of the queues of `events`, its listener and its blocks made once, here.
+    pub(crate) fn new(device: DeviceId, events: &QueueEvents) -> Self {
+        let shared = Arc::new(WakeShared {
+            woken: (0..events.events.len())
+                .map(|_| AtomicBool::new(false))
+                .collect(),
+            sleeper: OnceLock::new(),
+        });
+        let blocks = (0..events.events.len())
+            .map(|queue| {
+                let shared = Arc::clone(&shared);
+                let wake = move |_: NonNull<ProtocolObject<dyn MTLSharedEvent>>, _: u64| {
+                    // `Release`: the watch thread, which reads the flag with `Acquire`, then
+                    // reads the event's value, which the system has published.
+                    if let Some(flag) = shared.woken.get(queue) {
+                        flag.store(true, Ordering::Release);
+                    }
+                    if let Some(sleeper) = shared.sleeper.get() {
+                        sleeper.unpark();
+                    }
+                };
+                assert_send_sync_static(&wake);
+                NotifyBlock(RcBlock::new(wake))
+            })
+            .collect();
+        Self {
+            device,
+            events: events.retained(),
+            listener: MTLSharedEventListener::new(),
+            blocks,
+            shared,
+        }
+    }
+
+    /// The device of the watcher.
+    pub fn device(&self) -> DeviceId {
+        self.device
+    }
+
+    /// Makes the calling thread the one the notifications wake: the watch thread, before its
+    /// first wait. Refused if another thread is already the one.
+    pub fn bind_to_this_thread(&self) -> Result<(), BridgeError> {
+        let this = std::thread::current();
+        let bound = self.shared.sleeper.get_or_init(|| this.clone());
+        if bound.id() == this.id() {
+            Ok(())
+        } else {
+            Err(BridgeError::WrongThread)
+        }
+    }
+
+    /// Arms a notification of `queue` at `value` (F19 `arm_notify`, P81): the block of that
+    /// queue runs once the event reaches the value. A queue past the device's is refused.
+    pub fn arm(&self, queue: NativeQueue, value: u64) -> Result<(), BridgeError> {
+        let event = self
+            .events
+            .get(queue.index())
+            .ok_or(BridgeError::UnknownQueue)?;
+        let block = self
+            .blocks
+            .get(queue.index())
+            .ok_or(BridgeError::UnknownQueue)?;
+        // SAFETY: P81 — the listener and the block are alive as long as the watcher, which
+        // owns them from the opening to the destruction of the device; Metal is given the block
+        // for a later call and, by the convention of Objective-C for a block kept past the call,
+        // copies it (its own count; not read in the page of `notifyListener:atValue:block:`,
+        // `metal-pont-L1`). The pointer is the block's, of the type Metal takes.
+        unsafe {
+            event.notifyListener_atValue_block(&self.listener, value, RcBlock::as_ptr(&block.0))
+        };
+        Ok(())
+    }
+
+    /// Sleeps until a notification comes or `timeout` passes (F19 `wait_any`, P80: bounded). A
+    /// notification that came before the call wakes it at once. The calling thread must be the
+    /// bound one.
+    pub fn wait(&self, timeout: Duration) -> Result<WakeOutcome, BridgeError> {
+        self.bind_to_this_thread()?;
+        if self.any_woken() {
+            return Ok(WakeOutcome::Woken);
+        }
+        std::thread::park_timeout(timeout);
+        Ok(if self.any_woken() {
+            WakeOutcome::Woken
+        } else {
+            WakeOutcome::TimedOut
+        })
+    }
+
+    fn any_woken(&self) -> bool {
+        self.shared
+            .woken
+            .iter()
+            .any(|flag| flag.load(Ordering::Acquire))
+    }
+
+    /// Whether a notification of `queue` came since the last call, and clears it. `Acquire`:
+    /// pairs with the block's `Release`.
+    pub fn take_woken(&self, queue: NativeQueue) -> bool {
+        self.shared
+            .woken
+            .get(queue.index())
+            .is_some_and(|flag| flag.swap(false, Ordering::Acquire))
+    }
+
+    /// The fallback by slices: waits at most `slice` for the event of `queue` to reach `value`
+    /// (P80, bounded). Whether it was reached.
+    pub fn wait_slice(&self, queue: NativeQueue, value: u64, slice: Duration) -> bool {
+        let milliseconds = u64::try_from(slice.as_millis()).unwrap_or(u64::MAX);
+        self.events
+            .get(queue.index())
+            .is_some_and(|event| event.waitUntilSignaledValue_timeoutMS(value, milliseconds))
+    }
+}
+
+/// Checks, at compile time, that the closure of a block is `Send + Sync + 'static`, as Metal
+/// calling it on another thread asks (P176).
+fn assert_send_sync_static<F: Send + Sync + 'static>(_: &F) {}

@@ -20,17 +20,44 @@
 //!   ([`NativeTable::release`]). Only then does its storage give the object back, its
 //!   generation move, and the slot go back on the stack.
 //!
-//! This module holds the metadata only. The storage of the objects is beside it, indexed by
-//! the same rank: what is written between [`NativeTable::reserve`] and
-//! [`Reservation::publish`], read after [`NativeTable::resolve`], and given back in the call
-//! [`NativeTable::release`] makes once its proof holds.
+//! **What a slot holds, without any `unsafe`** (invariant 5, amendment 1, line 25): an
+//! `ArcSwapOption` of `arc-swap`, beside the words. The creation stores the object, then
+//! publishes the slot; the encoding reads it ([`NativeTable::read`]) through a [`NativeRead`]
+//! that borrows the batch's guard, is neither `Clone` nor `Send`, never gives an `Arc` and so
+//! dies before its epoch closes; the accepted release takes it out (`swap(None)`), at the
+//! service point, where its last count falls.
+//!
+//! **The rules of use of `arc-swap` on the path of the encoding** (invariant 5, (a) to (c)):
+//! a thread's first read makes its node, by one allocation: [`prime_this_thread`] makes it, off
+//! the image, on every worker; a read is held for one native call only, never more than
+//! [`ARC_SWAP_FAST_SLOTS`] at a time on one thread, past which `arc-swap` would touch the
+//! object's shared count; no `load_full`, no `Arc` kept.
 
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::marker::PhantomData;
+use core::ops::Deref;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
+
+use arc_swap::{ArcSwapOption, Guard};
 
 use crate::BridgeError;
 use crate::device::{DeviceId, DeviceTag};
 use crate::epoch::{EpochGuard, Epochs};
+
+/// Fixed (standard): the reads a thread may hold at once without touching the shared count of
+/// the objects read: `DEBT_SLOT_CNT` of `arc-swap` 1.9.5 (`src/debt/fast.rs`, read), not readable
+/// at run time. Past it, a read adds to the object's count, a write shared between the cores;
+/// `encode_never_touches_the_shared_count` checks the value at every change of version.
+pub const ARC_SWAP_FAST_SLOTS: usize = 8;
+
+/// Makes, on the calling thread, the node `arc-swap` gives each thread at its first read, by one
+/// allocation (`LocalNode::with`, `src/debt/list.rs` of `arc-swap` 1.9.5). Called once on every
+/// worker of frame and of service, off the image, before the thread encodes (invariant 5 (a));
+/// a thread that ends gives its node to the next one.
+pub fn prime_this_thread() {
+    static PRIMER: ArcSwapOption<()> = ArcSwapOption::const_empty();
+    drop(PRIMER.load());
+}
 
 /// Fixed (format): the bits of the slot word under the generation: the status, then the mark of
 /// an object that has a case in a binding table.
@@ -155,6 +182,12 @@ impl NativeSlot {
     pub(crate) fn rank(self) -> usize {
         self.rank as usize
     }
+
+    /// The tag of the device of the slot.
+    #[inline]
+    pub(crate) fn device(self) -> DeviceTag {
+        self.device
+    }
 }
 
 /// The metadata of one slot.
@@ -172,14 +205,27 @@ struct Slot {
     holds: AtomicU32,
     /// The next free slot under this one on the stack.
     next_free: AtomicU32,
+    /// The next slot under this one on the stack of the slots published since the last service
+    /// point.
+    pending_next: AtomicU32,
+    /// Whether the object may be named by a batch: at once, or once the service point made it
+    /// resident and committed the residency set (a resource of its own allocation, which Metal 4
+    /// reads only through a residency set).
+    ready: AtomicBool,
 }
 
-/// The table of the native objects of one device.
+/// The table of the native objects of one device: the metadata of each slot, and the object it
+/// holds.
 #[derive(Debug)]
-pub struct NativeTable {
+pub(crate) struct NativeTable<T> {
     epochs: Arc<Epochs>,
     device: DeviceId,
     slots: Box<[Slot]>,
+    /// The object of each slot, at the same rank.
+    objects: Box<[ArcSwapOption<T>]>,
+    /// The top of the stack of the slots published since the service point last took them,
+    /// linked by `Slot::pending_next`, or [`NO_RANK`].
+    pending: AtomicU32,
     /// The free stack: tag and rank of its top.
     free: AtomicU64,
     /// The slots whose generations are spent.
@@ -218,10 +264,10 @@ pub enum ReleaseStep {
     WriteNull,
 }
 
-impl NativeTable {
+impl<T> NativeTable<T> {
     /// A table of `capacity` slots for the device of `epochs` (`gpu.objects.*`), all free.
     /// Allocates once, at the opening; refused if empty or past what a rank can count.
-    pub fn new(epochs: Arc<Epochs>, capacity: usize) -> Result<Self, BridgeError> {
+    pub(crate) fn new(epochs: Arc<Epochs>, capacity: usize) -> Result<Self, BridgeError> {
         if capacity == 0 || rank_of(capacity) == NO_RANK {
             return Err(BridgeError::InvalidDescription);
         }
@@ -237,12 +283,16 @@ impl NativeTable {
                 } else {
                     NO_RANK
                 }),
+                pending_next: AtomicU32::new(NO_RANK),
+                ready: AtomicBool::new(false),
             })
             .collect();
         Ok(Self {
             device: epochs.device(),
             epochs,
             slots,
+            objects: (0..capacity).map(|_| ArcSwapOption::empty()).collect(),
+            pending: AtomicU32::new(NO_RANK),
             free: AtomicU64::new(stack_word(0, 0)),
             exhausted: AtomicU64::new(0),
         })
@@ -250,17 +300,17 @@ impl NativeTable {
 
     /// The device of the table.
     #[inline]
-    pub fn device(&self) -> DeviceId {
+    pub(crate) fn device(&self) -> DeviceId {
         self.device
     }
 
     /// The number of slots.
-    pub fn capacity(&self) -> usize {
+    pub(crate) fn capacity(&self) -> usize {
         self.slots.len()
     }
 
     /// The slots whose generations are spent, never taken again.
-    pub fn exhausted(&self) -> u64 {
+    pub(crate) fn exhausted(&self) -> u64 {
         self.exhausted.load(Ordering::Relaxed)
     }
 
@@ -268,7 +318,10 @@ impl NativeTable {
     /// placed in a heap, a view of a resource), `holds` is that object: it is held from now on,
     /// so that it cannot be given back while the creation reads it, and refused if it is not
     /// live (P11, P13). Refused when every slot is taken (`gpu.table_full`).
-    pub fn reserve(&self, holds: Option<NativeSlot>) -> Result<Reservation<'_>, BridgeError> {
+    pub(crate) fn reserve(
+        &self,
+        holds: Option<NativeSlot>,
+    ) -> Result<Reservation<'_, T>, BridgeError> {
         let held = holds.map(|slot| self.hold(slot)).transpose()?;
         let Some(rank) = self.pop() else {
             if let Some(held) = held {
@@ -336,7 +389,11 @@ impl NativeTable {
     ///
     /// Cost: two comparisons of devices, one atomic read, two comparisons.
     #[inline]
-    pub fn resolve(&self, guard: &EpochGuard, slot: NativeSlot) -> Result<usize, BridgeError> {
+    pub(crate) fn resolve(
+        &self,
+        guard: &EpochGuard,
+        slot: NativeSlot,
+    ) -> Result<usize, BridgeError> {
         if guard.device() != self.device {
             return Err(BridgeError::WrongDevice);
         }
@@ -350,10 +407,94 @@ impl NativeTable {
         Ok(slot.rank())
     }
 
+    /// Reads the object of `slot` for one native call of a batch, in the batch's open guard:
+    /// resolved as [`NativeTable::resolve`] does, then read from its slot by one `load()` of
+    /// `arc-swap`, which, in the common case, borrows the object without touching its shared
+    /// count. The read borrows the guard: it dies before the guard closes.
+    #[inline]
+    pub(crate) fn read<'g>(
+        &self,
+        guard: &'g EpochGuard,
+        slot: NativeSlot,
+    ) -> Result<NativeRead<'g, T>, BridgeError> {
+        let rank = self.resolve(guard, slot)?;
+        // `Acquire`: pairs with the `Release` of `mark_ready`, after the commit of the residency
+        // set that holds the object.
+        if !self.slots[rank].ready.load(Ordering::Acquire) {
+            return Err(BridgeError::NotResidentYet);
+        }
+        let read = self.objects[rank].load();
+        // A live slot holds its object: it is stored before the publication and taken out only
+        // by an accepted release, after the slot stopped being live.
+        if read.is_none() {
+            return Err(BridgeError::NotLive);
+        }
+        Ok(NativeRead {
+            read,
+            _guard: PhantomData,
+        })
+    }
+
+    /// The object of the slot of rank `rank`, for the service point alone, which is the one
+    /// caller that takes objects out: a read held for the time of `act`.
+    pub(crate) fn with_object<R>(&self, rank: usize, act: impl FnOnce(Option<&T>) -> R) -> R {
+        let read = self.objects[rank].load();
+        act(read.as_deref())
+    }
+
+    /// Takes the stack of the slots published since the last call, for the service point.
+    /// `Acquire` on the swap: it pairs with the `Release` of the publication that pushed each
+    /// rank, whose link is then seen.
+    pub(crate) fn take_published(&self) -> Published {
+        Published(self.pending.swap(NO_RANK, Ordering::Acquire))
+    }
+
+    /// Walks a stack taken by [`NativeTable::take_published`]: `act` receives each rank once.
+    /// The links stay as they are until a slot of the stack is published again, which needs its
+    /// release, which only the service point that walks makes.
+    pub(crate) fn walk(&self, published: Published, act: &mut dyn FnMut(usize)) {
+        let mut rank = published.0;
+        while rank != NO_RANK {
+            let next = self.slots[rank as usize]
+                .pending_next
+                .load(Ordering::Relaxed);
+            act(rank as usize);
+            rank = next;
+        }
+    }
+
+    /// Says the object of the slot of rank `rank` may be named by a batch: the service point made
+    /// it resident and committed the residency set. `Release`: pairs with the read.
+    pub(crate) fn mark_ready(&self, rank: usize) {
+        if let Some(slot) = self.slots.get(rank) {
+            slot.ready.store(true, Ordering::Release);
+        }
+    }
+
+    /// Pushes `rank` on the stack of the published slots. `Release`: the link and the object
+    /// are seen by the service point that takes the stack.
+    fn push_published(&self, rank: u32) {
+        let mut top = self.pending.load(Ordering::Relaxed);
+        loop {
+            self.slots[rank as usize]
+                .pending_next
+                .store(top, Ordering::Relaxed);
+            match self.pending.compare_exchange_weak(
+                top,
+                rank,
+                Ordering::Release,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return,
+                Err(now) => top = now,
+            }
+        }
+    }
+
     /// Retires the object of `slot`, from any thread (P28): marks it, adds one to `R`, then
     /// notes the epoch, in that order. A slot of another device, stale, or already retiring is
     /// refused, and nothing is marked.
-    pub fn retire(&self, slot: NativeSlot) -> Result<(), BridgeError> {
+    pub(crate) fn retire(&self, slot: NativeSlot) -> Result<(), BridgeError> {
         self.retire_mark(slot)?;
         self.epochs.count_retirement();
         self.retire_note(slot);
@@ -396,17 +537,18 @@ impl NativeTable {
     /// the epoch noted at its retirement is closed and the GPU reached its snapshot (`K ≥ r`),
     /// and once no object names it. Then `give_back` is called with the rank, and gives the
     /// object back from its storage; the slot's generation moves, the object it named is let
-    /// go, and the slot goes back on the stack.
+    /// go, and the slot goes back on the stack. The object is taken out of its slot and given
+    /// to `give_back`, at the service point: its last count falls there, never on a worker.
     ///
     /// An object with a case goes in two steps: the first accepted call answers
     /// [`ReleaseStep::WriteNull`]; once the empty descriptor is written and
     /// [`NativeTable::null_written`] has noted its point, a later call asks `point_reached`
     /// whether that point is reached, and only then gives the object back.
-    pub fn release(
+    pub(crate) fn release(
         &self,
         slot: NativeSlot,
         point_reached: &dyn Fn(u64) -> bool,
-        give_back: &mut dyn FnMut(usize),
+        give_back: &mut dyn FnMut(usize, Option<Arc<T>>),
     ) -> Result<ReleaseStep, ReleaseRefusal> {
         let target = self.slot_of(slot).map_err(ReleaseRefusal::Refused)?;
         let before = target.state.load(Ordering::SeqCst);
@@ -452,14 +594,14 @@ impl NativeTable {
                 }
             }
         }
-        give_back(slot.rank());
+        give_back(slot.rank(), self.objects[slot.rank()].swap(None));
         self.free_slot(slot);
         Ok(ReleaseStep::Freed)
     }
 
     /// Notes that the empty descriptor of `slot`'s case is written, and the point after which
     /// its object may go. Refused unless the slot waits for it.
-    pub fn null_written(&self, slot: NativeSlot, point: u64) -> Result<(), BridgeError> {
+    pub(crate) fn null_written(&self, slot: NativeSlot, point: u64) -> Result<(), BridgeError> {
         let target = self.slot_of(slot)?;
         let pending = word(slot.generation, Status::NullPending, true);
         // `Release` on the point: published before the status that a release reads first.
@@ -553,37 +695,43 @@ impl NativeTable {
 /// held let go, if it dies unpublished (the creation failed).
 #[derive(Debug)]
 #[must_use = "a reservation dropped gives its slot back"]
-pub struct Reservation<'t> {
-    table: &'t NativeTable,
+pub(crate) struct Reservation<'t, T> {
+    table: &'t NativeTable<T>,
     rank: u32,
     generation: u32,
     held: Option<u32>,
     published: bool,
 }
 
-impl Reservation<'_> {
-    /// The rank of the slot: the index where the creation writes its object, before
-    /// publishing.
-    #[inline]
-    pub fn rank(&self) -> usize {
+impl<T> Reservation<'_, T> {
+    /// The rank of the slot, for the tests.
+    #[cfg(test)]
+    pub(crate) fn rank(&self) -> usize {
         self.rank as usize
     }
 
-    /// Publishes the slot, once its object is written in its storage: from now on, a batch may
-    /// name it. `has_case`: the object has a case in a binding table, and is released in two
-    /// steps.
+    /// Stores `object` in the slot and publishes it: from now on, a batch may name it.
+    /// `has_case`: the object has a case in a binding table, and is released in two steps.
+    /// `resident`: the object goes into the residency set at the next service point, which takes
+    /// the published slots.
     ///
-    /// `Release` on the word: the write of the object happens before any reading of the word
-    /// that sees it live (invariant 5).
-    pub fn publish(mut self, has_case: bool) -> NativeSlot {
+    /// The object is stored first, then the word is written with `Release`: the store happens
+    /// before any reading of the word that sees the slot live (invariant 5).
+    pub(crate) fn publish(mut self, object: Arc<T>, has_case: bool, resident: bool) -> NativeSlot {
+        self.table.objects[self.rank as usize].store(Some(object));
         let slot = &self.table.slots[self.rank as usize];
         slot.holds
             .store(self.held.unwrap_or(NO_RANK), Ordering::Relaxed);
+        // Published by the `Release` of the word below.
+        slot.ready.store(!resident, Ordering::Relaxed);
         slot.state.store(
             word(self.generation, Status::Live, has_case),
             Ordering::Release,
         );
         self.published = true;
+        if resident {
+            self.table.push_published(self.rank);
+        }
         NativeSlot {
             rank: self.rank,
             generation: self.generation,
@@ -592,7 +740,7 @@ impl Reservation<'_> {
     }
 }
 
-impl Drop for Reservation<'_> {
+impl<T> Drop for Reservation<'_, T> {
     fn drop(&mut self) {
         if self.published {
             return;
@@ -609,6 +757,39 @@ impl Drop for Reservation<'_> {
     }
 }
 
+/// The slots published since a service point, linked from the top of their stack.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Published(u32);
+
+impl Published {
+    /// Whether no slot was published.
+    pub(crate) fn is_empty(self) -> bool {
+        self.0 == NO_RANK
+    }
+}
+
+/// A read of a native object for one native call of a batch: it borrows the batch's guard, so
+/// it dies before the guard closes, and so before its epoch closes (invariant 5 (c)). It is
+/// neither `Clone` nor `Send`, and never gives an `Arc`.
+pub(crate) struct NativeRead<'g, T> {
+    read: Guard<Option<Arc<T>>>,
+    /// The guard it borrows, and a raw pointer that keeps it on its thread.
+    _guard: PhantomData<(&'g EpochGuard, *const ())>,
+}
+
+impl<T> Deref for NativeRead<'_, T> {
+    type Target = T;
+
+    #[inline]
+    fn deref(&self) -> &T {
+        // Checked at the read: a live slot holds its object, and the read keeps it.
+        match self.read.as_deref() {
+            Some(object) => object,
+            None => unreachable!("a read is made only of a slot that holds its object"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -617,19 +798,36 @@ mod tests {
     use crate::queue::QueueTimelines;
     use crate::test_support::Must;
     use crate::test_support::RaiseOnDrop;
+    use core::sync::atomic::AtomicU64;
     use std::sync::Barrier;
 
     const NEVER: &dyn Fn(u64) -> bool = &|_| false;
     const ALWAYS: &dyn Fn(u64) -> bool = &|_| true;
 
-    fn table(capacity: usize) -> (Arc<Epochs>, NativeTable) {
+    /// The object of test: its identity, and whether its release gave it back.
+    #[derive(Debug)]
+    struct Probe {
+        packed: u64,
+        released: std::sync::atomic::AtomicBool,
+    }
+
+    type TestTable = NativeTable<Probe>;
+
+    fn probe(packed: u64) -> Arc<Probe> {
+        Arc::new(Probe {
+            packed,
+            released: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    fn table(capacity: usize) -> (Arc<Epochs>, TestTable) {
         let epochs = epochs(1, 8);
         let table = NativeTable::new(Arc::clone(&epochs), capacity).must();
         (epochs, table)
     }
 
-    fn create(table: &NativeTable) -> NativeSlot {
-        table.reserve(None).must().publish(false)
+    fn create(table: &TestTable) -> NativeSlot {
+        table.reserve(None).must().publish(probe(0), false, false)
     }
 
     /// Services until `K` passes every epoch open now, the GPU done with everything.
@@ -640,8 +838,8 @@ mod tests {
         }
     }
 
-    fn release(table: &NativeTable, slot: NativeSlot) -> Result<ReleaseStep, ReleaseRefusal> {
-        table.release(slot, ALWAYS, &mut |_| {})
+    fn release(table: &TestTable, slot: NativeSlot) -> Result<ReleaseStep, ReleaseRefusal> {
+        table.release(slot, ALWAYS, &mut |_, _| {})
     }
 
     #[test]
@@ -760,7 +958,10 @@ mod tests {
         let timelines = QueueTimelines::new(1);
         let values = TestValues::new(&timelines);
         let heap = create(&table);
-        let placed = table.reserve(Some(heap)).must().publish(false);
+        let placed = table
+            .reserve(Some(heap))
+            .must()
+            .publish(probe(1), false, false);
         table.retire(heap).must();
         settle(&epochs, &values);
         assert_eq!(
@@ -785,7 +986,10 @@ mod tests {
         let timelines = QueueTimelines::new(1);
         let values = TestValues::new(&timelines);
         let resource = create(&table);
-        let view = table.reserve(Some(resource)).must().publish(true);
+        let view = table
+            .reserve(Some(resource))
+            .must()
+            .publish(probe(1), true, false);
         // The table is full: a second view is refused and holds nothing.
         assert_eq!(
             table.reserve(Some(resource)).map(|_| ()),
@@ -813,11 +1017,14 @@ mod tests {
         let (epochs, table) = table(1);
         let timelines = QueueTimelines::new(1);
         let values = TestValues::new(&timelines);
-        let view = table.reserve(None).must().publish(true);
+        let view = table.reserve(None).must().publish(probe(1), true, false);
         table.retire(view).must();
         settle(&epochs, &values);
         let given = std::cell::Cell::new(0);
-        let mut give = |_: usize| given.set(given.get() + 1);
+        let mut give = |_: usize, object: Option<Arc<Probe>>| {
+            assert!(object.is_some());
+            given.set(given.get() + 1);
+        };
         assert_eq!(
             table.release(view, ALWAYS, &mut give),
             Ok(ReleaseStep::WriteNull)
@@ -1044,7 +1251,10 @@ mod tests {
             let mut second = 0;
             for &actor in schedule {
                 if actor == 0 {
-                    placed = table.reserve(Some(heap)).ok().map(|r| r.publish(false));
+                    placed = table
+                        .reserve(Some(heap))
+                        .ok()
+                        .map(|reservation| reservation.publish(probe(1), false, false));
                 } else {
                     match second {
                         0 => table.retire(heap).must(),
@@ -1060,11 +1270,9 @@ mod tests {
         });
     }
 
-    /// `native_table_concurrent_create_encode_release`, on the metadata: creations, encodings
-    /// and releases on real threads, many rounds, no lock. Each slot's storage is played by a
-    /// word written before the publication and poisoned when the object is given back; an
-    /// encoding that resolved a slot reads it under its open guard and never finds it poisoned
-    /// nor of another generation.
+    /// `native_table_concurrent_create_encode_release`: creations, encodings and releases on real
+    /// threads, many rounds, no lock. An encoding that reads a slot under its open guard finds
+    /// the object of that generation, and never one its release gave back while the read lives.
     #[test]
     fn native_table_concurrent_create_encode_release() {
         const CAPACITY: usize = 64;
@@ -1072,7 +1280,6 @@ mod tests {
         const ENCODERS: usize = 3;
         const POISON: u64 = u64::MAX;
         let (epochs, table) = table(CAPACITY);
-        let storage: Vec<AtomicU64> = (0..CAPACITY).map(|_| AtomicU64::new(POISON)).collect();
         let live: Vec<AtomicU64> = (0..CAPACITY).map(|_| AtomicU64::new(POISON)).collect();
         let stop = std::sync::atomic::AtomicBool::new(false);
         let start = Barrier::new(ENCODERS + 1);
@@ -1081,6 +1288,7 @@ mod tests {
         std::thread::scope(|scope| {
             for _ in 0..ENCODERS {
                 scope.spawn(|| {
+                    prime_this_thread();
                     start.wait();
                     while !stop.load(Ordering::Acquire) {
                         let guard = epochs.open(BatchKind::Frame);
@@ -1094,11 +1302,10 @@ mod tests {
                                 generation: generation_of(packed),
                                 device: table.device().tag(),
                             };
-                            if let Ok(rank) = table.resolve(&guard, slot) {
-                                // The object stays for the life of the guard.
-                                assert_eq!(storage[rank].load(Ordering::Acquire), packed);
+                            if let Ok(read) = table.read(&guard, slot) {
+                                assert_eq!(read.packed, packed);
                                 std::hint::spin_loop();
-                                assert_eq!(storage[rank].load(Ordering::Acquire), packed);
+                                assert!(!read.released.load(Ordering::Acquire));
                             }
                         }
                         drop(guard);
@@ -1117,8 +1324,7 @@ mod tests {
                     let rank = reservation.rank();
                     let generation = generation_of(table.slots[rank].state.load(Ordering::Relaxed));
                     let packed = (u64::from(generation) << HIGH_HALF) | rank as u64;
-                    storage[rank].store(packed, Ordering::Release);
-                    let slot = reservation.publish(false);
+                    let slot = reservation.publish(probe(packed), false, false);
                     assert_eq!(pack(slot), packed);
                     live[rank].store(packed, Ordering::Release);
                     held.push(slot);
@@ -1132,12 +1338,52 @@ mod tests {
                 values.finish_all();
                 epochs.service(&values).must();
                 retired.retain(|&slot| {
-                    let freed = table.release(slot, ALWAYS, &mut |rank| {
-                        storage[rank].store(POISON, Ordering::Release);
+                    let freed = table.release(slot, ALWAYS, &mut |_, object| {
+                        if let Some(object) = object {
+                            object.released.store(true, Ordering::Release);
+                        }
                     });
                     freed != Ok(ReleaseStep::Freed)
                 });
             }
         });
+    }
+
+    /// `encode_never_touches_the_shared_count`: a thread holds up to `ARC_SWAP_FAST_SLOTS` reads
+    /// at once without changing the count of any object read; one more read does change it. The
+    /// second half checks the constant against the library, at every change of its version.
+    #[test]
+    fn encode_never_touches_the_shared_count() {
+        let (epochs, table) = table(ARC_SWAP_FAST_SLOTS + 1);
+        prime_this_thread();
+        let objects: Vec<Arc<Probe>> = (0..=ARC_SWAP_FAST_SLOTS)
+            .map(|index| probe(index as u64))
+            .collect();
+        let slots: Vec<NativeSlot> = objects
+            .iter()
+            .map(|object| {
+                table
+                    .reserve(None)
+                    .must()
+                    .publish(Arc::clone(object), false, false)
+            })
+            .collect();
+        // Each object: the test's count and the table's.
+        let counted = |object: &Arc<Probe>| Arc::strong_count(object);
+        let guard = epochs.open(BatchKind::Frame);
+        let reads: Vec<_> = slots[..ARC_SWAP_FAST_SLOTS]
+            .iter()
+            .map(|&slot| table.read(&guard, slot).must())
+            .collect();
+        assert!(
+            objects[..ARC_SWAP_FAST_SLOTS]
+                .iter()
+                .all(|object| counted(object) == 2)
+        );
+        let one_more = table.read(&guard, slots[ARC_SWAP_FAST_SLOTS]).must();
+        assert_eq!(counted(&objects[ARC_SWAP_FAST_SLOTS]), 3);
+        drop(one_more);
+        drop(reads);
+        assert!(objects.iter().all(|object| counted(object) == 2));
     }
 }

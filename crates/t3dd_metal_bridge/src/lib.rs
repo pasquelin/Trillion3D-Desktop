@@ -28,9 +28,15 @@
 //! The code exists only on the Apple systems that have Metal; on every other system the
 //! crate is empty.
 //!
-//! This first part holds the mechanisms made of atomics alone: device identities, epochs,
-//! the metadata of the table of native objects, the states of the readback slots and the
-//! submission tokens. None of them calls Metal, and none holds a native object yet.
+//! This lot (`metal-pont-L1`, first part) holds the device and its queues, the shared events and
+//! their notifications, buffers, textures, heaps and placement, views and the table of resources,
+//! the residency set, command pools and batches, the clearing pass and the copies, the readback
+//! slots, the submission; the presentation layer comes with its second part.
+//!
+//! **Every `unsafe` of the crate** is a native call of the audit (its `// SAFETY:` names the line
+//! P of the audit it rests on and what holds it), or a mark `Send` or `Sync` of the `unsafe` of
+//! structure (P171 to P176, P179), on a wrapper of ours, as small as can be. The table of the
+//! native objects holds none (`arc-swap`).
 
 #[cfg(any(
     target_os = "macos",
@@ -45,7 +51,28 @@ pub mod device;
     target_os = "tvos",
     target_os = "visionos"
 ))]
+pub mod encode;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 pub mod epoch;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub mod event;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub mod memory;
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
@@ -60,6 +87,13 @@ pub mod queue;
     target_os = "visionos"
 ))]
 pub mod readback;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub mod residency;
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
@@ -99,6 +133,35 @@ pub enum BridgeError {
     UnknownQueue,
     /// A wait on a value its queue has not been submitted yet (`gpu.wait_not_submitted`).
     WaitNotSubmitted,
+    /// No adapter of that identity (`gpu.adapter_not_found`).
+    AdapterNotFound,
+    /// The adapter or the system is below the floor (`gpu.adapter_below_floor`).
+    BelowFloor,
+    /// The path asked is not taken by the adapter (`gpu.path_blocked`).
+    PathBlocked,
+    /// Metal refused to make the object: it gave none (`gpu.native_refused`).
+    NativeRefused,
+    /// A range is past its resource or not aligned as the API asks (`gpu.out_of_bounds`).
+    OutOfBounds,
+    /// A resource is used for a use it was not created with, or is of the wrong sort
+    /// (`gpu.usage_mismatch`).
+    UsageMismatch,
+    /// A view a shader writes, on memory the processor sees (`gpu.view_not_allowed`, P17).
+    ViewNotAllowed,
+    /// The case of the table of resources is held by another view (`gpu.case_taken`, P15).
+    CaseTaken,
+    /// A batch of the pool is out, or its last one is not done on the GPU (`gpu.pool_busy`):
+    /// the worker takes a spare pool, without waiting.
+    PoolBusy,
+    /// More waits than the pool reserved for a batch (`gpu.waits_full`).
+    WaitsFull,
+    /// More readback copies in one batch than its pool reserved (`gpu.readback_marks_full`).
+    ReadbackMarksFull,
+    /// The watcher is bound to another thread (`gpu.watch_thread`).
+    WrongThread,
+    /// A resource of its own allocation not yet in the committed residency set: it may be named
+    /// after the next service point (`gpu.not_resident_yet`).
+    NotResidentYet,
 }
 
 impl BridgeError {
@@ -117,6 +180,19 @@ impl BridgeError {
             Self::QueueBusy => "gpu.queue_busy",
             Self::UnknownQueue => "gpu.unknown_queue",
             Self::WaitNotSubmitted => "gpu.wait_not_submitted",
+            Self::AdapterNotFound => "gpu.adapter_not_found",
+            Self::BelowFloor => "gpu.adapter_below_floor",
+            Self::PathBlocked => "gpu.path_blocked",
+            Self::NativeRefused => "gpu.native_refused",
+            Self::OutOfBounds => "gpu.out_of_bounds",
+            Self::UsageMismatch => "gpu.usage_mismatch",
+            Self::ViewNotAllowed => "gpu.view_not_allowed",
+            Self::CaseTaken => "gpu.case_taken",
+            Self::PoolBusy => "gpu.pool_busy",
+            Self::WaitsFull => "gpu.waits_full",
+            Self::ReadbackMarksFull => "gpu.readback_marks_full",
+            Self::WrongThread => "gpu.watch_thread",
+            Self::NotResidentYet => "gpu.not_resident_yet",
         }
     }
 }

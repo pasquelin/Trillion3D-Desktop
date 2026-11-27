@@ -1,5 +1,20 @@
-//! The identity of a device of the boundary (invariant 7 of `docs/design/gpu.md` §10).
+//! The adapters, the device and its identity (`docs/design/gpu.md` §3.4 to §3.6; F1 to F3, F5 to
+//! F7, F11, F13 of the audit: P1 to P5, P7 to P17, P28, P135; invariant 7 of §10).
 //!
+//! **The adapters** ([`adapters`]) are read off the image: their name, their identity, their
+//! memory, their family, whether they take Metal 4, and their verdict against the floor
+//! (DEC-241: the family Apple7 at least, and the systems that have residency sets, macOS 15,
+//! iOS and iPadOS 18, tvOS 18, visionOS 2). A device below the floor is refused by name, never
+//! opened.
+//!
+//! **The opening** ([`open`]) makes the device's queues of the chosen path, one shared event
+//! per queue, the residency set set on every queue, the table of the native objects, the epochs,
+//! the table of resources, the readback slots, and the watcher of the queues. It gives three
+//! owners: the [`BridgeDevice`], shared by every thread (`Send + Sync`); the
+//! [`crate::residency::ServicePoint`], held by the thread of the service point; the
+//! [`crate::event::Watcher`], held by the watch thread.
+//!
+//! **The identity.**
 //! Every opening of a device, reopening included, takes a new [`DeviceId`] from one counter of
 //! the process, never reused. Everything the boundary gives back carries it, and every call
 //! that receives such a value compares it first: a value of device A given to device B is
@@ -9,12 +24,507 @@
 //! unique, the boundary refuses to open a device past 2³² openings in one process (P3 of the
 //! audit).
 //!
-//! The opening of the device itself (the adapter, its queues, its capabilities) comes with the
-//! native objects.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
+use objc2_metal::{MTLCopyAllDevices, MTLDevice, MTLGPUFamily, MTLResidencySet};
 
 use crate::BridgeError;
+use crate::epoch::Epochs;
+use crate::event::{QueueEvents, Watcher};
+use crate::memory::{
+    self, BindTable, BufferDesc, HeapCreator, HeapDesc, MemoryLimits, NativeObject, NewHeap,
+    TextureDesc, ViewDesc,
+};
+use crate::queue::{ApiPath, NativeQueue, QueueObject, QueueTimelines, TimelineValues};
+use crate::readback::{ReadOutcome, ReadSlot, ReadbackSlots, SlotMemory};
+use crate::residency::{ResidencyKeeper, ServicePoint};
+use crate::table::{NativeSlot, NativeTable};
+
+/// Fixed (standard): the largest side of a 2D texture on the families of the floor, Apple7 and
+/// later: 16 384 texels (Metal feature set tables, "maximum 2D texture width and height";
+/// recalled, not read again today: there is no access to the web in this lot, `metal-L1` reads
+/// it). Metal gives no message that reads it.
+const MAX_TEXTURE_SIDE_FROM_APPLE7: u32 = 16_384;
+
+/// Fixed (standard): the first version of each system that has residency sets (A13: macOS 15, iOS
+/// and iPadOS 18, tvOS 18, visionOS 2), the floor of the systems (DEC-241). A residency set
+/// asked of an older system would be a message its objects do not have.
+#[cfg(target_os = "macos")]
+const FLOOR_SYSTEM: NSOperatingSystemVersion = NSOperatingSystemVersion {
+    majorVersion: 15,
+    minorVersion: 0,
+    patchVersion: 0,
+};
+/// Fixed (standard): iOS, iPadOS and tvOS 18, the first that have residency sets (A13).
+#[cfg(any(target_os = "ios", target_os = "tvos"))]
+const FLOOR_SYSTEM: NSOperatingSystemVersion = NSOperatingSystemVersion {
+    majorVersion: 18,
+    minorVersion: 0,
+    patchVersion: 0,
+};
+/// Fixed (standard): visionOS 2, the first that has residency sets (A13).
+#[cfg(target_os = "visionos")]
+const FLOOR_SYSTEM: NSOperatingSystemVersion = NSOperatingSystemVersion {
+    majorVersion: 2,
+    minorVersion: 0,
+    patchVersion: 0,
+};
+
+/// Fixed (standard): the families of Apple GPUs the floor takes, from the newest down (the
+/// families Metal names, `MTLGPUFamily`).
+const FAMILIES: [(MTLGPUFamily, AppleFamily); 4] = [
+    (MTLGPUFamily::Apple10, AppleFamily::Apple10),
+    (MTLGPUFamily::Apple9, AppleFamily::Apple9),
+    (MTLGPUFamily::Apple8, AppleFamily::Apple8),
+    (MTLGPUFamily::Apple7, AppleFamily::Apple7),
+];
+
+/// The family of an Apple GPU, the newest it supports, from the floor up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AppleFamily {
+    /// Apple7, the floor (DEC-241).
+    Apple7,
+    /// Apple8.
+    Apple8,
+    /// Apple9.
+    Apple9,
+    /// Apple10.
+    Apple10,
+}
+
+/// The verdict of an adapter against the floor: refused by name, never chosen silently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FloorVerdict {
+    /// It meets the floor.
+    Meets,
+    /// It is below: what it misses.
+    Below {
+        /// The name of what is missing.
+        missing: &'static str,
+    },
+}
+
+/// An adapter, as read off the image (F1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterInfo {
+    /// Its identity in the system, stable across a session (`registryID`).
+    pub registry_id: u64,
+    /// Its name.
+    pub name: String,
+    /// Whether its memory is the processor's.
+    pub unified_memory: bool,
+    /// Whether it is the integrated adapter of a machine that has two.
+    pub low_power: bool,
+    /// Whether it can be removed.
+    pub removable: bool,
+    /// Whether it drives no display.
+    pub headless: bool,
+    /// The newest family of the floor it supports, if any.
+    pub family: Option<AppleFamily>,
+    /// Whether it takes Metal 4.
+    pub metal4: bool,
+    /// The largest buffer it makes, in bytes.
+    pub max_buffer_bytes: u64,
+    /// The memory it is recommended to keep resident, in bytes.
+    pub recommended_working_set_bytes: u64,
+    /// Its verdict against the floor.
+    pub floor: FloorVerdict,
+}
+
+/// Lists the adapters of the system and reads their capabilities (F1, P135: the list is held
+/// for the reading). Off the image: it allocates.
+pub fn adapters() -> Vec<AdapterInfo> {
+    let system = system_meets_floor();
+    MTLCopyAllDevices()
+        .iter()
+        .map(|device| adapter_info(&device, system))
+        .collect()
+}
+
+fn system_meets_floor() -> bool {
+    NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(FLOOR_SYSTEM)
+}
+
+fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: bool) -> AdapterInfo {
+    let family = FAMILIES
+        .iter()
+        .find(|(native, _)| device.supportsFamily(*native))
+        .map(|(_, family)| *family);
+    let floor = if family.is_none() {
+        FloorVerdict::Below {
+            missing: "gpu.family.apple7",
+        }
+    } else if !system {
+        FloorVerdict::Below {
+            missing: "system.version",
+        }
+    } else {
+        FloorVerdict::Meets
+    };
+    AdapterInfo {
+        registry_id: device.registryID(),
+        name: device.name().to_string(),
+        unified_memory: device.hasUnifiedMemory(),
+        low_power: device.isLowPower(),
+        removable: device.isRemovable(),
+        headless: device.isHeadless(),
+        family,
+        metal4: device.supportsFamily(MTLGPUFamily::Metal4),
+        max_buffer_bytes: u64::try_from(device.maxBufferLength()).unwrap_or(u64::MAX),
+        recommended_working_set_bytes: device.recommendedMaxWorkingSetSize(),
+        floor,
+    }
+}
+
+/// What the opening of a device reserves: every size here is a setting of the engine, given by
+/// its caller (`gpu.queue.*`, `gpu.objects.*`, `gpu.epoch.snapshots`, `gpu.table.resource_slots`,
+/// the readback slots of `t3dd_gpu`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenOptions {
+    /// The path of the API.
+    pub api: ApiPath,
+    /// The number of native queues.
+    pub queues: NonZeroUsize,
+    /// The slots of the table of the native objects.
+    pub objects: usize,
+    /// The entries of the ring of snapshots of the epochs.
+    pub snapshots: NonZeroUsize,
+    /// The cases of the table of resources.
+    pub table_cases: usize,
+    /// The readback slots.
+    pub readback_slots: usize,
+    /// The bytes of each readback slot.
+    pub readback_slot_bytes: u64,
+}
+
+/// A device opened: its three owners.
+#[derive(Debug)]
+pub struct OpenedDevice {
+    /// The device, shared by every thread.
+    pub device: BridgeDevice,
+    /// The service point, for the thread of the service point.
+    pub service: ServicePoint,
+    /// The watcher of the queues, for the watch thread.
+    pub watcher: Watcher,
+}
+
+/// Opens the adapter `adapter` (F2): refused if it is not found (P1), below the floor, or if the
+/// path asked is not taken by it (`gpu.path_blocked`); refused past 2³² openings (P3).
+pub fn open(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, BridgeError> {
+    let device = MTLCopyAllDevices()
+        .iter()
+        .find(|device| device.registryID() == adapter)
+        .ok_or(BridgeError::AdapterNotFound)?;
+    let info = adapter_info(&device, system_meets_floor());
+    if info.floor != FloorVerdict::Meets {
+        return Err(BridgeError::BelowFloor);
+    }
+    if options.api == ApiPath::Metal4 && !info.metal4 {
+        return Err(BridgeError::PathBlocked);
+    }
+    let id = DeviceId::new()?;
+    let limits = MemoryLimits {
+        max_buffer_bytes: info.max_buffer_bytes,
+        max_texture_side: MAX_TEXTURE_SIDE_FROM_APPLE7,
+    };
+    let residency = ResidencyKeeper::new(&device)?;
+    let queues = (0..options.queues.get())
+        .map(|_| QueueObject::new(&device, options.api, &residency.0))
+        .collect::<Result<Box<[_]>, _>>()?;
+    let events = QueueEvents::new(&device, options.queues.get())?;
+    let epochs = Epochs::new(id, options.queues.get(), options.snapshots)?;
+    let table = NativeTable::new(Arc::clone(&epochs), options.objects)?;
+    let bind = BindTable::new(&device, options.table_cases, &limits)?;
+    // Each slot starts where a copy may write (`COPY_ALIGNMENT`).
+    if !options
+        .readback_slot_bytes
+        .is_multiple_of(crate::encode::COPY_ALIGNMENT)
+    {
+        return Err(BridgeError::InvalidDescription);
+    }
+    let readback_bytes = u64::try_from(options.readback_slots)
+        .ok()
+        .and_then(|slots| slots.checked_mul(options.readback_slot_bytes))
+        .ok_or(BridgeError::InvalidDescription)?;
+    let readback_buffer = memory::new_readback_buffer(&device, readback_bytes, &limits)?;
+    for allocation in [bind.buffer_allocation(), bind.neutral_allocation()] {
+        residency.0.addAllocation(allocation);
+    }
+    residency
+        .0
+        .addAllocation(ProtocolObject::from_ref(&*readback_buffer.0));
+    residency.0.commit();
+    let readback = ReadbackSlots::with_memory(
+        id,
+        options.readback_slots,
+        Some(SlotMemory {
+            buffer: readback_buffer,
+            slot_bytes: options.readback_slot_bytes,
+        }),
+    );
+    let watcher = Watcher::new(id, &events);
+    Ok(OpenedDevice {
+        device: BridgeDevice {
+            id,
+            native: device,
+            api: options.api,
+            epochs,
+            table,
+            timelines: QueueTimelines::new(options.queues.get()),
+            queues,
+            events,
+            readback,
+            bind,
+            limits,
+            lost: AtomicBool::new(false),
+        },
+        service: ServicePoint::new(id, residency),
+        watcher,
+    })
+}
+
+/// A device of Metal, shared by every thread (`Send + Sync`): every value it gives carries its
+/// identity, and every call that receives one compares it first (invariant 7).
+#[derive(Debug)]
+pub struct BridgeDevice {
+    id: DeviceId,
+    native: Retained<ProtocolObject<dyn MTLDevice>>,
+    api: ApiPath,
+    epochs: Arc<Epochs>,
+    table: NativeTable<NativeObject>,
+    timelines: QueueTimelines,
+    queues: Box<[QueueObject]>,
+    events: QueueEvents,
+    readback: Arc<ReadbackSlots>,
+    bind: BindTable,
+    limits: MemoryLimits,
+    /// Set at the first loss read: no value is reached any more (F4 comes with `metal-pont-L2`).
+    lost: AtomicBool,
+}
+
+impl BridgeDevice {
+    /// The identity of this opening.
+    #[inline]
+    pub fn id(&self) -> DeviceId {
+        self.id
+    }
+
+    /// The path of the API it was opened on.
+    pub fn api(&self) -> ApiPath {
+        self.api
+    }
+
+    /// The native queue of index `index`, refused past the device's queues.
+    pub fn queue(&self, index: usize) -> Result<NativeQueue, BridgeError> {
+        self.timelines.queue(index)
+    }
+
+    /// The number of native queues.
+    pub fn queue_count(&self) -> usize {
+        self.timelines.count()
+    }
+
+    /// The value the GPU reached on `queue` (F19 `completed`): one message to its event.
+    #[inline]
+    pub fn completed(&self, queue: NativeQueue) -> u64 {
+        self.events.completed(queue)
+    }
+
+    /// The value the last submission on `queue` signals once done.
+    #[inline]
+    pub fn submitted(&self, queue: NativeQueue) -> u64 {
+        self.timelines.submitted(queue)
+    }
+
+    /// The slots of the table of the native objects, and those whose generations are spent.
+    pub fn object_slots(&self) -> (usize, u64) {
+        (self.table.capacity(), self.table.exhausted())
+    }
+
+    /// `K`: every object retired at this epoch or before is given back at the next release.
+    pub fn reached_epoch(&self) -> u64 {
+        self.epochs.reached()
+    }
+
+    pub(crate) fn native(&self) -> &ProtocolObject<dyn MTLDevice> {
+        &self.native
+    }
+
+    pub(crate) fn epochs(&self) -> &Arc<Epochs> {
+        &self.epochs
+    }
+
+    pub(crate) fn table(&self) -> &NativeTable<NativeObject> {
+        &self.table
+    }
+
+    pub(crate) fn timelines(&self) -> &QueueTimelines {
+        &self.timelines
+    }
+
+    pub(crate) fn events(&self) -> &QueueEvents {
+        &self.events
+    }
+
+    pub(crate) fn readback_slots(&self) -> &Arc<ReadbackSlots> {
+        &self.readback
+    }
+
+    pub(crate) fn bind_table(&self) -> &BindTable {
+        &self.bind
+    }
+
+    pub(crate) fn queue_object(&self, queue: NativeQueue) -> Result<&QueueObject, BridgeError> {
+        self.queues
+            .get(queue.index())
+            .ok_or(BridgeError::UnknownQueue)
+    }
+
+    /// Publishes `object` in a slot reserved with `holds`, made resident at the next service
+    /// point when it has its own allocation.
+    fn publish(
+        &self,
+        holds: Option<NativeSlot>,
+        make: impl FnOnce() -> Result<NativeObject, BridgeError>,
+        has_case: bool,
+    ) -> Result<NativeSlot, BridgeError> {
+        let reservation = self.table.reserve(holds)?;
+        let object = make()?;
+        let resident = object.own_allocation().is_some();
+        Ok(reservation.publish(Arc::new(object), has_case, resident))
+    }
+
+    /// Creates a buffer of its own allocation (F6; P9, P12): its description compared with the
+    /// device's limits first. Off the image: the `Arc` of the slot is allocated here.
+    pub fn create_buffer(&self, desc: &BufferDesc) -> Result<NativeSlot, BridgeError> {
+        self.publish(
+            None,
+            || memory::new_buffer(&self.native, desc, &self.limits).map(NativeObject::Buffer),
+            false,
+        )
+    }
+
+    /// Creates a 2D texture of its own allocation (F6; P9).
+    pub fn create_texture(&self, desc: &TextureDesc) -> Result<NativeSlot, BridgeError> {
+        self.publish(
+            None,
+            || memory::new_texture(&self.native, desc, &self.limits).map(NativeObject::Texture),
+            false,
+        )
+    }
+
+    /// Creates a placement heap (F5; P7, P8). It is not resident yet: the service point makes it
+    /// so and gives its [`HeapCreator`]. Its anchor takes a slot of the table, which holds no
+    /// object, only the count of the resources placed in it.
+    pub fn create_heap(&self, desc: &HeapDesc) -> Result<NewHeap, BridgeError> {
+        let reservation = self.table.reserve(None)?;
+        let heap = memory::new_heap(&self.native, desc)?;
+        let anchor = reservation.publish(Arc::new(NativeObject::HeapAnchor), false, false);
+        Ok(NewHeap {
+            heap,
+            anchor,
+            desc: *desc,
+        })
+    }
+
+    /// Places a buffer at `offset` of the heap of `creator` (F6; P9, P10, P11): the heap is held
+    /// by the buffer, and not given back while the buffer lives.
+    pub fn place_buffer(
+        &self,
+        creator: &mut HeapCreator,
+        desc: &BufferDesc,
+        offset: u64,
+    ) -> Result<NativeSlot, BridgeError> {
+        let anchor = creator.anchor;
+        self.publish(
+            Some(anchor),
+            || {
+                memory::place_buffer(&self.native, creator, desc, offset, &self.limits)
+                    .map(NativeObject::Buffer)
+            },
+            false,
+        )
+    }
+
+    /// Places a 2D texture at `offset` of the heap of `creator`, as [`Self::place_buffer`].
+    pub fn place_texture(
+        &self,
+        creator: &mut HeapCreator,
+        desc: &TextureDesc,
+        offset: u64,
+    ) -> Result<NativeSlot, BridgeError> {
+        let anchor = creator.anchor;
+        self.publish(
+            Some(anchor),
+            || {
+                memory::place_texture(&self.native, creator, desc, offset, &self.limits)
+                    .map(NativeObject::Texture)
+            },
+            false,
+        )
+    }
+
+    /// Creates a view of a buffer or a texture and writes its case (F7; P13 to P17): the
+    /// resource live and of this device, with the use; a view a shader writes refused on memory
+    /// the processor sees (`gpu.view_not_allowed`); the case inside the table and free. The view
+    /// holds its resource: the resource is not given back while the view lives. Released in two
+    /// steps: its case holds the empty descriptor first.
+    pub fn create_view(&self, desc: &ViewDesc) -> Result<NativeSlot, BridgeError> {
+        let reservation = self.table.reserve(Some(desc.resource))?;
+        let view = self.table.with_object(desc.resource.rank(), |resource| {
+            let resource = resource.ok_or(BridgeError::NotLive)?;
+            memory::new_view(resource, desc, &self.bind)
+        })?;
+        Ok(reservation.publish(Arc::new(view), true, false))
+    }
+
+    /// Retires the object of `slot`, from any thread (F11 `retire`, P28): refused, and nothing
+    /// marked, for a slot of another device, stale, or already retiring. It is given back by the
+    /// service point once no batch nor the GPU can still name it.
+    pub fn retire(&self, slot: NativeSlot) -> Result<(), BridgeError> {
+        self.table.retire(slot)
+    }
+
+    /// The readback slot of index `index`.
+    pub fn readback_slot(&self, index: usize) -> Result<ReadSlot, BridgeError> {
+        self.readback.slot(index)
+    }
+
+    /// Tries to read the readback slot `slot` (F13 `try_borrow`; P33, P34): never waits. The
+    /// borrow borrows the device: it cannot outlive it (P5).
+    pub fn try_take(&self, slot: ReadSlot) -> Result<ReadOutcome<'_>, BridgeError> {
+        self.readback.try_take(slot, self)
+    }
+
+    /// Gives the readback slot `slot` up (F13 `abandon`, P35).
+    pub fn abandon(&self, slot: ReadSlot) -> Result<(), BridgeError> {
+        self.readback.abandon(slot)
+    }
+}
+
+impl TimelineValues for BridgeDevice {
+    fn queue_count(&self) -> usize {
+        self.timelines.count()
+    }
+
+    fn submitted(&self, queue: NativeQueue) -> u64 {
+        self.timelines.submitted(queue)
+    }
+
+    fn completed(&self, queue: NativeQueue) -> u64 {
+        self.events.completed(queue)
+    }
+
+    fn lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
+}
 
 /// Fixed (format): the identity the first device of the process takes; with [`LAST_DEVICE_ID`],
 /// the identities are exactly the 2³² values a tag can hold.
@@ -68,6 +578,96 @@ fn identity_after(given: u64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::encode::{BufferCopy, ReadSource};
+    use crate::epoch::{BatchKind, KeptVerifyError};
+    use crate::memory::{BufferUsage, MemoryKind, TextureFormat, TextureUsage};
+    use crate::queue::NativeWait;
+    use crate::readback::ReadOutcome;
+    use crate::table::{NotYet, ReleaseRefusal};
+    use crate::test_support::Must;
+    use core::time::Duration;
+
+    /// The delay after which a wait for the GPU says the test failed: never a condition of
+    /// success, only the bound of a fault.
+    const FAULT_DELAY: Duration = Duration::from_secs(10);
+
+    const SIDE: u32 = 4;
+
+    fn options(api: ApiPath) -> OpenOptions {
+        OpenOptions {
+            api,
+            queues: NonZeroUsize::new(2).must(),
+            objects: 64,
+            snapshots: NonZeroUsize::new(8).must(),
+            table_cases: 16,
+            readback_slots: 4,
+            readback_slot_bytes: 256,
+        }
+    }
+
+    /// The adapter of the machine that meets the floor, and whether it takes Metal 4.
+    fn adapter() -> AdapterInfo {
+        adapters()
+            .into_iter()
+            .find(|adapter| adapter.floor == FloorVerdict::Meets)
+            .must()
+    }
+
+    fn open_on(api: ApiPath) -> OpenedDevice {
+        open(adapter().registry_id, &options(api)).must()
+    }
+
+    /// The paths of the machine: Metal 3 always, Metal 4 where the adapter takes it.
+    fn paths() -> Vec<ApiPath> {
+        let mut paths = vec![ApiPath::Metal3];
+        if adapter().metal4 {
+            paths.push(ApiPath::Metal4);
+        }
+        paths
+    }
+
+    /// Waits until `queue` reached `value`, by the watcher; the delay only bounds a fault.
+    fn wait_done(opened: &OpenedDevice, queue: NativeQueue, value: u64) {
+        opened.watcher.bind_to_this_thread().must();
+        let mut waited = Duration::ZERO;
+        while opened.device.completed(queue) < value {
+            opened.watcher.arm(queue, value).must();
+            let step = Duration::from_millis(100);
+            opened.watcher.wait(step).must();
+            opened.watcher.take_woken(queue);
+            waited += step;
+            assert!(waited < FAULT_DELAY, "the GPU never reached {value}");
+        }
+    }
+
+    /// Service points until the epochs closed every batch and the GPU reached them.
+    fn settle(opened: &mut OpenedDevice) {
+        for _ in 0..4 {
+            opened.service.service(&opened.device).must();
+        }
+    }
+
+    fn target(device: &BridgeDevice, usage: TextureUsage) -> NativeSlot {
+        device
+            .create_texture(&TextureDesc {
+                width: SIDE,
+                height: SIDE,
+                format: TextureFormat::Rgba8Unorm,
+                usage,
+                kind: MemoryKind::Device,
+            })
+            .must()
+    }
+
+    fn buffer(device: &BridgeDevice, kind: MemoryKind, usage: BufferUsage) -> NativeSlot {
+        device
+            .create_buffer(&BufferDesc {
+                bytes: 256,
+                kind,
+                usage,
+            })
+            .must()
+    }
 
     #[test]
     fn identities_are_never_given_twice() {
@@ -82,5 +682,443 @@ mod tests {
         // The last identity is given, then nothing more.
         assert_eq!(identity_after(LAST_DEVICE_ID), Some(LAST_DEVICE_ID + 1));
         assert_eq!(identity_after(LAST_DEVICE_ID + 1), None);
+    }
+
+    #[test]
+    fn the_adapter_of_the_machine_is_read_and_meets_the_floor() {
+        let adapter = adapter();
+        assert!(
+            adapter
+                .family
+                .is_some_and(|family| family >= AppleFamily::Apple7)
+        );
+        assert!(adapter.max_buffer_bytes > 0);
+        assert_eq!(
+            open(u64::MAX, &options(ApiPath::Metal3)).map(|_| ()).err(),
+            Some(BridgeError::AdapterNotFound)
+        );
+    }
+
+    /// A pass clears a target; a second batch, waiting for the first on another queue, copies it
+    /// into a readback slot; the slot is lent once the GPU is done, with the cleared bytes. On
+    /// each path of the machine.
+    #[test]
+    fn a_cleared_target_reads_back_on_every_path() {
+        for api in paths() {
+            let mut opened = open_on(api);
+            let device = &opened.device;
+            let texture = target(
+                device,
+                TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+            );
+            let first = device.queue(0).must();
+            let second = device.queue(1).must();
+            let mut pool_a = device.create_pool(first, 2, 2).must();
+            let mut pool_b = device.create_pool(second, 2, 2).must();
+            let mut batch = device.open_batch(&mut pool_a, BatchKind::Frame, &[]).must();
+            // Not resident before the service point that commits the residency set.
+            assert_eq!(
+                batch.clear(device, texture, [1.0, 0.0, 0.0, 1.0]),
+                Err(BridgeError::NotResidentYet)
+            );
+            drop(batch);
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let mut batch = device.open_batch(&mut pool_a, BatchKind::Frame, &[]).must();
+            batch.clear(device, texture, [1.0, 0.0, 0.0, 1.0]).must();
+            let cleared = device.submit(batch).must();
+            let wait = NativeWait {
+                queue: first,
+                value: cleared.value,
+            };
+            let slot = device.readback_slot(0).must();
+            let mut batch = device
+                .open_batch(&mut pool_b, BatchKind::Frame, &[wait])
+                .must();
+            batch
+                .read_back(device, ReadSource::Texture { texture }, slot)
+                .must();
+            // `readback_writer_blocks_borrow`: marked by a batch not yet submitted.
+            assert!(matches!(device.try_take(slot), Ok(ReadOutcome::NotYet)));
+            let read = device.submit(batch).must();
+            wait_done(&opened, second, read.value);
+            let device = &opened.device;
+            let ReadOutcome::Ready(borrow) = device.try_take(slot).must() else {
+                panic!("the slot is written and its writer done");
+            };
+            let texels = SIDE as usize * SIDE as usize;
+            assert_eq!(borrow.bytes().len(), 256);
+            assert!(
+                borrow.bytes()[..texels * 4]
+                    .chunks(4)
+                    .all(|texel| texel == [255, 0, 0, 255])
+            );
+            drop(borrow);
+            pool_a.recycle(cleared.spent).must();
+            pool_b.recycle(read.spent).must();
+            opened.device.retire(texture).must();
+            settle(&mut opened);
+            opened.service.release(&opened.device, texture).must();
+        }
+    }
+
+    /// A copy between two buffers, then both read back: the same bytes.
+    #[test]
+    fn a_copy_between_buffers_reads_back_the_same_bytes() {
+        for api in paths() {
+            let mut opened = open_on(api);
+            let device = &opened.device;
+            let usage = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+            let from = buffer(device, MemoryKind::DeviceVisible, usage);
+            let to = buffer(device, MemoryKind::Device, usage);
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut pool = device.create_pool(queue, 2, 1).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame, &[]).must();
+            batch
+                .copy_buffer(
+                    device,
+                    &BufferCopy {
+                        source: from,
+                        source_offset: 0,
+                        destination: to,
+                        destination_offset: 0,
+                        bytes: 256,
+                    },
+                )
+                .must();
+            let copied = device.submit(batch).must();
+            pool.recycle(copied.spent).must();
+            wait_done(&opened, queue, copied.value);
+            let device = &opened.device;
+            let wait = NativeWait {
+                queue,
+                value: copied.value,
+            };
+            let mut batch = device
+                .open_batch(&mut pool, BatchKind::Frame, &[wait])
+                .must();
+            let (slot_a, slot_b) = (
+                device.readback_slot(1).must(),
+                device.readback_slot(2).must(),
+            );
+            for (buffer, slot) in [(from, slot_a), (to, slot_b)] {
+                batch
+                    .read_back(
+                        device,
+                        ReadSource::Buffer {
+                            buffer,
+                            offset: 0,
+                            bytes: 256,
+                        },
+                        slot,
+                    )
+                    .must();
+            }
+            let read = device.submit(batch).must();
+            wait_done(&opened, queue, read.value);
+            let device = &opened.device;
+            let (Ok(ReadOutcome::Ready(a)), Ok(ReadOutcome::Ready(b))) =
+                (device.try_take(slot_a), device.try_take(slot_b))
+            else {
+                panic!("both slots are written and done");
+            };
+            assert_eq!(a.bytes(), b.bytes());
+            drop((a, b));
+            pool.recycle(read.spent).must();
+            // Out of bounds, misaligned, overlapping in one buffer: refused before any call.
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame, &[]).must();
+            let copy = |source_offset, destination_offset, bytes, destination| BufferCopy {
+                source: from,
+                source_offset,
+                destination,
+                destination_offset,
+                bytes,
+            };
+            for refused in [
+                copy(0, 4, 256, to),
+                copy(2, 0, 4, to),
+                copy(0, 8, 16, from),
+                copy(u64::MAX, 0, 4, to),
+            ] {
+                assert_eq!(
+                    batch.copy_buffer(device, &refused),
+                    Err(BridgeError::OutOfBounds)
+                );
+            }
+            drop(batch);
+            for slot in [from, to] {
+                opened.device.retire(slot).must();
+            }
+            settle(&mut opened);
+            for slot in [from, to] {
+                opened.service.release(&opened.device, slot).must();
+            }
+        }
+    }
+
+    /// `wrong_device_is_refused`: two devices of one adapter; a slot, a batch, a pool or a
+    /// readback slot of one is refused by the other.
+    #[test]
+    fn wrong_device_is_refused() {
+        let a = open_on(ApiPath::Metal3);
+        let b = open_on(ApiPath::Metal3);
+        assert_ne!(a.device.id(), b.device.id());
+        let usage = BufferUsage::COPY_SOURCE.with(BufferUsage::SHADER_READ);
+        let slot = buffer(&a.device, MemoryKind::Device, usage);
+        assert_eq!(b.device.retire(slot), Err(BridgeError::WrongDevice));
+        assert_eq!(
+            b.device
+                .create_view(&ViewDesc {
+                    resource: slot,
+                    case: 0,
+                    writable: false,
+                })
+                .err(),
+            Some(BridgeError::WrongDevice)
+        );
+        let queue = a.device.queue(0).must();
+        let mut pool = a.device.create_pool(queue, 1, 1).must();
+        assert_eq!(
+            b.device.open_batch(&mut pool, BatchKind::Frame, &[]).err(),
+            Some(BridgeError::WrongDevice)
+        );
+        let batch = a.device.open_batch(&mut pool, BatchKind::Frame, &[]).must();
+        let mut refused = b.device.submit(batch).err().must();
+        assert_eq!(refused.error, BridgeError::WrongDevice);
+        let read = a.device.readback_slot(0).must();
+        assert_eq!(
+            refused.batch.read_back(
+                &b.device,
+                ReadSource::Buffer {
+                    buffer: slot,
+                    offset: 0,
+                    bytes: 4,
+                },
+                read,
+            ),
+            Err(BridgeError::WrongDevice)
+        );
+        assert!(matches!(
+            b.device.try_take(read),
+            Err(BridgeError::WrongDevice)
+        ));
+    }
+
+    /// `upload_memory_refuses_writable_view`: no view a shader writes is made on memory the
+    /// processor sees; a view that only reads is.
+    #[test]
+    fn upload_memory_refuses_writable_view() {
+        let opened = open_on(ApiPath::Metal3);
+        let device = &opened.device;
+        let usage = BufferUsage::SHADER_READ.with(BufferUsage::SHADER_WRITE);
+        for (case, kind) in [MemoryKind::Upload, MemoryKind::DeviceVisible]
+            .into_iter()
+            .enumerate()
+        {
+            let visible = buffer(device, kind, usage);
+            let view = |writable| ViewDesc {
+                resource: visible,
+                case: u32::try_from(case).must(),
+                writable,
+            };
+            assert_eq!(
+                device.create_view(&view(true)).err(),
+                Some(BridgeError::ViewNotAllowed)
+            );
+            assert!(device.create_view(&view(false)).is_ok());
+        }
+        let private = buffer(device, MemoryKind::Device, usage);
+        assert!(
+            device
+                .create_view(&ViewDesc {
+                    resource: private,
+                    case: 2,
+                    writable: true,
+                })
+                .is_ok()
+        );
+        // The case is held by its view: a second one is refused.
+        assert_eq!(
+            device
+                .create_view(&ViewDesc {
+                    resource: private,
+                    case: 2,
+                    writable: false,
+                })
+                .err(),
+            Some(BridgeError::CaseTaken)
+        );
+    }
+
+    /// `view_keeps_its_resource` and `null_descriptor_before_destroy`, on the device: the
+    /// resource of a view is not given back while the view lives; the view's case holds its
+    /// identifier, then the neutral one before the view goes, which waits for the epoch noted
+    /// after that write.
+    #[test]
+    fn a_view_keeps_its_resource_and_empties_its_case_first() {
+        let mut opened = open_on(ApiPath::Metal3);
+        let device = &opened.device;
+        let texture = target(
+            device,
+            TextureUsage::SHADER_READ.with(TextureUsage::RENDER_TARGET),
+        );
+        let view = device
+            .create_view(&ViewDesc {
+                resource: texture,
+                case: 3,
+                writable: false,
+            })
+            .must();
+        let bind = device.bind_table();
+        let identifier = bind.read(3).must();
+        assert_ne!(identifier, bind.neutral());
+        device.retire(texture).must();
+        settle(&mut opened);
+        assert_eq!(
+            opened.service.release(&opened.device, texture),
+            Err(ReleaseRefusal::NotYet(NotYet::Dependants))
+        );
+        opened.device.retire(view).must();
+        settle(&mut opened);
+        // First step: the case holds the neutral identifier, the view still lives.
+        assert_eq!(
+            opened.service.release(&opened.device, view),
+            Err(ReleaseRefusal::NotYet(NotYet::NullPoint))
+        );
+        let bind = opened.device.bind_table();
+        assert_eq!(bind.read(3), Some(bind.neutral()));
+        assert_eq!(
+            opened.service.release(&opened.device, view),
+            Err(ReleaseRefusal::NotYet(NotYet::NullPoint))
+        );
+        settle(&mut opened);
+        opened.service.release(&opened.device, view).must();
+        opened.service.release(&opened.device, texture).must();
+        // The case is free again.
+        let texture = target(&opened.device, TextureUsage::SHADER_READ);
+        assert!(
+            opened
+                .device
+                .create_view(&ViewDesc {
+                    resource: texture,
+                    case: 3,
+                    writable: false,
+                })
+                .is_ok()
+        );
+    }
+
+    /// `heap_kept_while_resource_placed`, on the device: a heap is not given back while a
+    /// resource placed in it lives; a placement past the heap, or misaligned, is refused.
+    #[test]
+    fn heap_kept_while_resource_placed() {
+        let mut opened = open_on(ApiPath::Metal3);
+        let heap = opened
+            .device
+            .create_heap(&HeapDesc {
+                bytes: 1 << 20,
+                kind: MemoryKind::Device,
+            })
+            .must();
+        let mut creator = opened.service.make_resident(&opened.device, heap).must();
+        let desc = BufferDesc {
+            bytes: 256,
+            kind: MemoryKind::Device,
+            usage: BufferUsage::COPY_SOURCE,
+        };
+        assert_eq!(
+            opened
+                .device
+                .place_buffer(&mut creator, &desc, 1 << 20)
+                .err(),
+            Some(BridgeError::InvalidDescription)
+        );
+        assert_eq!(
+            opened.device.place_buffer(&mut creator, &desc, 1).err(),
+            Some(BridgeError::InvalidDescription)
+        );
+        let placed = opened.device.place_buffer(&mut creator, &desc, 0).must();
+        let (refusal, creator) = opened
+            .service
+            .release_heap(&opened.device, creator)
+            .err()
+            .must();
+        assert!(matches!(refusal, ReleaseRefusal::NotYet(_)));
+        opened.device.retire(placed).must();
+        settle(&mut opened);
+        opened.service.release(&opened.device, placed).must();
+        let mut creator = creator;
+        loop {
+            match opened.service.release_heap(&opened.device, creator) {
+                Ok(()) => break,
+                Err((ReleaseRefusal::NotYet(NotYet::Epoch), back)) => {
+                    creator = back;
+                    settle(&mut opened);
+                }
+                Err((refusal, _)) => panic!("{refusal:?}"),
+            }
+        }
+    }
+
+    /// A pool opens one batch at a time, and the next only once its last is done on the GPU; a
+    /// batch thrown away frees its pool.
+    #[test]
+    fn a_pool_waits_for_its_last_batch() {
+        let opened = open_on(ApiPath::Metal3);
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut pool = device.create_pool(queue, 1, 1).must();
+        let batch = device.open_batch(&mut pool, BatchKind::Frame, &[]).must();
+        assert_eq!(
+            device.open_batch(&mut pool, BatchKind::Frame, &[]).err(),
+            Some(BridgeError::PoolBusy)
+        );
+        drop(batch);
+        let batch = device.open_batch(&mut pool, BatchKind::Frame, &[]).must();
+        let submitted = device.submit(batch).must();
+        pool.recycle(submitted.spent).must();
+        wait_done(&opened, queue, submitted.value);
+        assert!(
+            opened
+                .device
+                .open_batch(&mut pool, BatchKind::Frame, &[])
+                .is_ok()
+        );
+        // A wait on a value not submitted is refused.
+        let mut other = opened.device.create_pool(queue, 1, 1).must();
+        let wait = NativeWait {
+            queue,
+            value: submitted.value + 1,
+        };
+        assert_eq!(
+            opened
+                .device
+                .open_batch(&mut other, BatchKind::Frame, &[wait])
+                .err(),
+            Some(BridgeError::WaitNotSubmitted)
+        );
+    }
+
+    /// A kept form is checked in the guard of the batch that executes it again: one that names
+    /// a retired object is stale.
+    #[test]
+    fn a_kept_form_naming_a_retired_object_is_stale() {
+        let opened = open_on(ApiPath::Metal3);
+        let device = &opened.device;
+        let slot = buffer(device, MemoryKind::Device, BufferUsage::COPY_SOURCE);
+        let queue = device.queue(0).must();
+        let mut pool = device.create_pool(queue, 1, 1).must();
+        let batch = device
+            .open_batch(&mut pool, BatchKind::Background, &[])
+            .must();
+        let kept = batch.keep_objects(device, &[slot]).must();
+        assert_eq!(batch.verify_kept(device, &kept), Ok(()));
+        device.retire(slot).must();
+        assert!(matches!(
+            batch.verify_kept(device, &kept),
+            Err(KeptVerifyError::Stale(_))
+        ));
     }
 }

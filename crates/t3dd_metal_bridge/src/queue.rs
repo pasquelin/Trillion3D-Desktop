@@ -7,12 +7,61 @@
 //! native queue is submitted to only by the holder of its token, an atomic flag swapped at each
 //! submission (P75, invariant 6): a submission without the token is refused, never made.
 //!
-//! The native queues and their shared events come with the native objects; the values the GPU
-//! reached are read from those events.
+//! The native queues themselves ([`QueueObject`]): Metal 4 command queues, or Metal 3 command
+//! queues, chosen at the opening; `objc2-metal` marks both `Send` and `Sync`, and Metal says
+//! command queues are safe between threads ("in general, command queues are thread-safe",
+//! Metal programming guide, read). The values the GPU reached are read from their shared
+//! events (`crate::event`).
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_metal::{MTL4CommandQueue, MTLCommandQueue, MTLDevice, MTLResidencySet};
+
 use crate::BridgeError;
+
+/// The path of the API a device was opened on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiPath {
+    /// Metal 4: its command queues, allocators, command buffers; the family `Metal4`.
+    Metal4,
+    /// Metal 3: its command queues and command buffers.
+    Metal3,
+}
+
+/// A native queue.
+#[derive(Debug)]
+pub(crate) enum QueueObject {
+    /// A command queue of Metal 4.
+    Metal4(Retained<ProtocolObject<dyn MTL4CommandQueue>>),
+    /// A command queue of Metal 3.
+    Metal3(Retained<ProtocolObject<dyn MTLCommandQueue>>),
+}
+
+impl QueueObject {
+    /// A native queue of the path `api`, with the residency set of the device set on it once.
+    pub(crate) fn new(
+        device: &ProtocolObject<dyn MTLDevice>,
+        api: ApiPath,
+        residency: &ProtocolObject<dyn MTLResidencySet>,
+    ) -> Result<Self, BridgeError> {
+        match api {
+            ApiPath::Metal4 => {
+                let queue = device
+                    .newMTL4CommandQueue()
+                    .ok_or(BridgeError::NativeRefused)?;
+                queue.addResidencySet(residency);
+                Ok(Self::Metal4(queue))
+            }
+            ApiPath::Metal3 => {
+                let queue = device.newCommandQueue().ok_or(BridgeError::NativeRefused)?;
+                queue.addResidencySet(residency);
+                Ok(Self::Metal3(queue))
+            }
+        }
+    }
+}
 
 /// Fixed (format): the value of a queue on which nothing was ever submitted; the GPU has
 /// reached it already, and the first submission signals the value after it.

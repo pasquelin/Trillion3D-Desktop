@@ -485,9 +485,9 @@ impl KeptObjects {
     /// The objects of a kept form born in the open guard `guard`: reads `R` first, then checks
     /// each object live, so that a retirement after this reading is seen by the next check.
     /// Allocates once, when the form is made, off the image.
-    pub fn new(
+    pub(crate) fn new<T>(
         guard: &EpochGuard,
-        table: &NativeTable,
+        table: &NativeTable<T>,
         objects: &[NativeSlot],
     ) -> Result<Self, BridgeError> {
         if guard.device() != table.device() {
@@ -516,7 +516,11 @@ impl KeptObjects {
     ///
     /// Cost: one atomic read, plus one per object when `R` moved.
     #[inline]
-    pub fn verify(&self, guard: &EpochGuard, table: &NativeTable) -> Result<(), KeptVerifyError> {
+    pub(crate) fn verify<T>(
+        &self,
+        guard: &EpochGuard,
+        table: &NativeTable<T>,
+    ) -> Result<(), KeptVerifyError> {
         if guard.device() != self.device || table.device() != self.device {
             return Err(KeptVerifyError::WrongDevice);
         }

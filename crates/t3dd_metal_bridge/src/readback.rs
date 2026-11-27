@@ -23,14 +23,28 @@
 //!    `Dropped`).
 //!
 //! The three transitions go through the same word: a borrow and a writer cannot both succeed.
-//! The bytes of a slot come with the native buffers; this module holds the states.
+//!
+//! The bytes of the slots are one buffer of shared memory, cached for the processor, one slot
+//! after the other; the GPU writes a slot only by a copy (invariant 2), and the processor reads it
+//! only through a borrow.
 
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use objc2::runtime::ProtocolObject;
+use objc2_metal::MTLBuffer;
+
 use crate::BridgeError;
 use crate::device::DeviceId;
+use crate::memory::SharedBuffer;
 use crate::queue::{NativeQueue, TimelineValues};
+
+/// The memory of the slots: one buffer, `slot_bytes` bytes per slot, one after the other.
+#[derive(Debug)]
+pub(crate) struct SlotMemory {
+    pub(crate) buffer: SharedBuffer,
+    pub(crate) slot_bytes: u64,
+}
 
 /// The state of a readback slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,6 +105,8 @@ pub struct ReadSlot {
 pub struct ReadbackSlots {
     device: DeviceId,
     slots: Box<[ReadbackSlot]>,
+    /// The bytes of the slots; none in the tests of the states alone.
+    memory: Option<SlotMemory>,
 }
 
 /// What a try to read a slot gives: never a wait.
@@ -105,10 +121,22 @@ pub enum ReadOutcome<'r> {
 }
 
 impl ReadbackSlots {
-    /// `count` slots of the device `device`, all free. Allocates once, at their creation.
-    pub fn new(device: DeviceId, count: usize) -> Arc<Self> {
+    /// `count` slots of the device `device`, all free, without bytes: the states alone.
+    #[cfg(test)]
+    pub(crate) fn new(device: DeviceId, count: usize) -> Arc<Self> {
+        Self::with_memory(device, count, None)
+    }
+
+    /// `count` slots of the device `device`, all free, their bytes in `memory`. Allocates once,
+    /// at the opening.
+    pub(crate) fn with_memory(
+        device: DeviceId,
+        count: usize,
+        memory: Option<SlotMemory>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             device,
+            memory,
             slots: (0..count)
                 .map(|_| ReadbackSlot {
                     state: AtomicU32::new(ReadState::Free as u32),
@@ -117,6 +145,64 @@ impl ReadbackSlots {
                 })
                 .collect(),
         })
+    }
+
+    /// The offset of `slot` in the buffer of the slots, and its room in bytes.
+    pub(crate) fn range_of(&self, slot: ReadSlot) -> Result<(u64, u64), BridgeError> {
+        self.slot_of(slot)?;
+        let memory = self
+            .memory
+            .as_ref()
+            .ok_or(BridgeError::ReadbackNotRequested)?;
+        let index = u64::try_from(slot.index).map_err(|_| BridgeError::OutOfBounds)?;
+        let offset = index
+            .checked_mul(memory.slot_bytes)
+            .ok_or(BridgeError::OutOfBounds)?;
+        Ok((offset, memory.slot_bytes))
+    }
+
+    /// The buffer of the slots, the destination of the copies into them.
+    pub(crate) fn buffer(&self) -> Result<&ProtocolObject<dyn MTLBuffer>, BridgeError> {
+        self.memory
+            .as_ref()
+            .map(|memory| &*memory.buffer.0)
+            .ok_or(BridgeError::ReadbackNotRequested)
+    }
+
+    /// The bytes of the slot of index `index`, for a borrow just granted.
+    fn bytes_of(&self, index: usize) -> &[u8] {
+        let Some(memory) = &self.memory else {
+            return &[];
+        };
+        let (Ok(start), Ok(length)) = (
+            usize::try_from(memory.slot_bytes).map(|bytes| bytes.saturating_mul(index)),
+            usize::try_from(memory.slot_bytes),
+        ) else {
+            return &[];
+        };
+        if start
+            .checked_add(length)
+            .is_none_or(|end| end > memory.buffer.0.length())
+        {
+            return &[];
+        }
+        let first = memory
+            .buffer
+            .0
+            .contents()
+            .cast::<u8>()
+            .as_ptr()
+            .cast_const()
+            .wrapping_add(start);
+        // SAFETY: P33, P34 — the range is inside the buffer (compared above), whose contents
+        // pointer stays valid while the buffer lives, and the buffer lives as long as these
+        // slots, which the borrow borrows; the slot is `Borrowed`: no batch writing it can be
+        // encoded while the borrow lives (one state word, transition 1), and its writer is done on
+        // the GPU (transition 3), so nothing writes these bytes while the slice lives. That the
+        // bytes the GPU wrote are visible to the processor once its value is reached, on shared
+        // memory, is not verified (P33, M; `metal-L1`): without it, the slice would hold old
+        // bytes, never memory of another object.
+        unsafe { core::slice::from_raw_parts(first, length) }
     }
 
     /// The slot of index `index`, refused past the slots (`gpu.readback_not_requested`).
@@ -201,6 +287,7 @@ impl ReadbackSlots {
                     Ok(()) => Ok(ReadOutcome::Ready(MappedRead {
                         slots: self,
                         index: slot.index,
+                        bytes: self.bytes_of(slot.index),
                     })),
                     // Given up meanwhile.
                     Err(_) => Err(BridgeError::ReadbackNotRequested),
@@ -319,12 +406,18 @@ impl Drop for WriteMark {
 pub struct MappedRead<'r> {
     slots: &'r ReadbackSlots,
     index: usize,
+    bytes: &'r [u8],
 }
 
 impl MappedRead<'_> {
     /// The device of the borrow.
     pub fn device(&self) -> DeviceId {
         self.slots.device
+    }
+
+    /// The bytes of the slot, as the GPU wrote them.
+    pub fn bytes(&self) -> &[u8] {
+        self.bytes
     }
 }
 

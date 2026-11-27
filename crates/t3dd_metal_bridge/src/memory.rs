@@ -1,0 +1,823 @@
+//! The memory of the device: buffers, textures, heaps and placement, views and their cases in the
+//! table of resources (`docs/design/gpu.md` §3.7, §3.8; P7 to P17 of the audit; the marks P171
+//! and P172 of the `unsafe` of structure).
+//!
+//! **What a worker may do with a resource.** Metal lets an object be used from several threads
+//! *without being changed*; no page read today says it (P171, not verified, `metal-pont-L1`): the
+//! boundary keeps to that. From the workers, only messages that change nothing are sent to a
+//! resource held by the table (passed as an argument, its address or its length read). No
+//! message that changes one is sent once it is published: there is none in this lot, and a later
+//! one would be refused by its name (`gpu.object_shared`) unless the object is not shared
+//! (`Arc::get_mut` before the publication, `Arc::try_unwrap` after the retirement).
+//!
+//! **What a heap is.** Never in the table, never named by a batch: residency is set by heap, in
+//! one residency set. A heap passes from hand to hand, one thread at a time (P172): made by
+//! [`crate::device::BridgeDevice::create_heap`], made resident by the service point
+//! ([`crate::residency::ServicePoint::make_resident`]), then placed in by its one
+//! [`HeapCreator`], and given back to the service point for its release.
+
+use core::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_metal::{
+    MTLAllocation, MTLBuffer, MTLCPUCacheMode, MTLDevice, MTLHazardTrackingMode, MTLHeap,
+    MTLHeapDescriptor, MTLHeapType, MTLPixelFormat, MTLResourceOptions, MTLStorageMode, MTLTexture,
+    MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
+};
+
+use crate::BridgeError;
+use crate::table::NativeSlot;
+
+/// Fixed (format): the bytes of one case of the table of resources: the identifier of a texture
+/// (`MTLResourceID`) or the address of a buffer (`MTLGPUAddress`), 64 bits each.
+pub(crate) const CASE_BYTES: usize = size_of::<u64>();
+
+/// Fixed (structure): the side, in texels, of the neutral texture whose identifier an empty case
+/// holds: the smallest texture there is.
+const NEUTRAL_TEXTURE_SIDE: usize = 1;
+
+/// The kind of memory of a resource (`docs/design/gpu.md` §3.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryKind {
+    /// Read by the GPU, the fastest: private to the GPU.
+    Device,
+    /// Written by the processor, read by the GPU: shared, write-combined.
+    Upload,
+    /// Written by the GPU, read by the processor: shared, cached. Only the readback slots of the
+    /// boundary have it: a buffer of this kind is made by the boundary alone.
+    Readback,
+    /// Memory of the GPU the processor writes directly: shared, on a unified memory.
+    DeviceVisible,
+}
+
+impl MemoryKind {
+    /// Whether the processor sees this memory: no shader may write it (invariant 2).
+    #[inline]
+    pub(crate) fn visible_to_processor(self) -> bool {
+        !matches!(self, Self::Device)
+    }
+
+    fn storage_mode(self) -> MTLStorageMode {
+        match self {
+            Self::Device => MTLStorageMode::Private,
+            Self::Upload | Self::Readback | Self::DeviceVisible => MTLStorageMode::Shared,
+        }
+    }
+
+    fn cache_mode(self) -> MTLCPUCacheMode {
+        match self {
+            Self::Upload | Self::DeviceVisible => MTLCPUCacheMode::WriteCombined,
+            Self::Device | Self::Readback => MTLCPUCacheMode::DefaultCache,
+        }
+    }
+
+    /// The options of a resource of this kind. No resource is tracked by the driver: the
+    /// order between encoders is given by the engine's cuts (§3.9, EX-15).
+    pub(crate) fn options(self) -> MTLResourceOptions {
+        let storage = match self.storage_mode() {
+            MTLStorageMode::Private => MTLResourceOptions::StorageModePrivate,
+            _ => MTLResourceOptions::StorageModeShared,
+        };
+        let cache = match self.cache_mode() {
+            MTLCPUCacheMode::WriteCombined => MTLResourceOptions::CPUCacheModeWriteCombined,
+            _ => MTLResourceOptions::CPUCacheModeDefaultCache,
+        };
+        storage | cache | MTLResourceOptions::HazardTrackingModeUntracked
+    }
+}
+
+/// What a buffer is used for, compared with each use in a command (class « sorte »).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BufferUsage(u32);
+
+impl BufferUsage {
+    /// The source of a copy.
+    pub const COPY_SOURCE: Self = Self(1);
+    /// The destination of a copy.
+    pub const COPY_DESTINATION: Self = Self(1 << 1);
+    /// Read by a shader, through its case in the table.
+    pub const SHADER_READ: Self = Self(1 << 2);
+    /// Written by a shader, through its case in the table.
+    pub const SHADER_WRITE: Self = Self(1 << 3);
+
+    /// Both sets of uses.
+    #[must_use]
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Whether every use of `other` is in this set.
+    #[inline]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+/// What a texture is used for, compared with each use in a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TextureUsage(u32);
+
+impl TextureUsage {
+    /// The source of a copy.
+    pub const COPY_SOURCE: Self = Self(1);
+    /// The destination of a copy.
+    pub const COPY_DESTINATION: Self = Self(1 << 1);
+    /// Read by a shader.
+    pub const SHADER_READ: Self = Self(1 << 2);
+    /// Written by a shader.
+    pub const SHADER_WRITE: Self = Self(1 << 3);
+    /// A target of a render pass.
+    pub const RENDER_TARGET: Self = Self(1 << 4);
+
+    /// Both sets of uses.
+    #[must_use]
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Whether every use of `other` is in this set.
+    #[inline]
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    fn native(self) -> MTLTextureUsage {
+        let mut usage = MTLTextureUsage::empty();
+        if self.contains(Self::SHADER_READ) {
+            usage |= MTLTextureUsage::ShaderRead;
+        }
+        if self.contains(Self::SHADER_WRITE) {
+            usage |= MTLTextureUsage::ShaderWrite;
+        }
+        if self.contains(Self::RENDER_TARGET) {
+            usage |= MTLTextureUsage::RenderTarget;
+        }
+        usage
+    }
+}
+
+/// Fixed (format): the channels of a format named `RGBA` or `BGRA`.
+const FOUR_CHANNELS: usize = 4;
+
+/// Fixed (format): the channels of a format of one channel (`R`, depth).
+const ONE_CHANNEL: usize = 1;
+
+/// The formats of textures this lot takes; any other is refused before any native call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextureFormat {
+    /// Four channels of 8 bits, normalised.
+    Rgba8Unorm,
+    /// Four channels of 8 bits, normalised, in the order of the presentation layer.
+    Bgra8Unorm,
+    /// Four channels of 16-bit floats.
+    Rgba16Float,
+    /// Four channels of 32-bit floats.
+    Rgba32Float,
+    /// One channel of a 32-bit float.
+    R32Float,
+    /// Depth, a 32-bit float.
+    Depth32Float,
+}
+
+impl TextureFormat {
+    /// The bytes of one texel (each format's definition).
+    pub fn texel_bytes(self) -> u64 {
+        const fn bytes_of<T>(channels: usize) -> u64 {
+            (size_of::<T>() * channels) as u64
+        }
+        match self {
+            Self::Rgba8Unorm | Self::Bgra8Unorm => bytes_of::<u8>(FOUR_CHANNELS),
+            Self::Rgba16Float => bytes_of::<u16>(FOUR_CHANNELS),
+            Self::Rgba32Float => bytes_of::<f32>(FOUR_CHANNELS),
+            Self::R32Float | Self::Depth32Float => bytes_of::<f32>(ONE_CHANNEL),
+        }
+    }
+
+    /// Whether the format is a depth format.
+    pub fn is_depth(self) -> bool {
+        matches!(self, Self::Depth32Float)
+    }
+
+    pub(crate) fn native(self) -> MTLPixelFormat {
+        match self {
+            Self::Rgba8Unorm => MTLPixelFormat::RGBA8Unorm,
+            Self::Bgra8Unorm => MTLPixelFormat::BGRA8Unorm,
+            Self::Rgba16Float => MTLPixelFormat::RGBA16Float,
+            Self::Rgba32Float => MTLPixelFormat::RGBA32Float,
+            Self::R32Float => MTLPixelFormat::R32Float,
+            Self::Depth32Float => MTLPixelFormat::Depth32Float,
+        }
+    }
+}
+
+/// The description of a buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BufferDesc {
+    /// Its length, in bytes; not zero, at most what the device takes.
+    pub bytes: u64,
+    /// Its kind of memory.
+    pub kind: MemoryKind,
+    /// Its uses.
+    pub usage: BufferUsage,
+}
+
+/// The description of a 2D texture: one level, one layer, one sample in this lot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextureDesc {
+    /// Its width in texels; not zero, at most what the device takes.
+    pub width: u32,
+    /// Its height in texels; not zero, at most what the device takes.
+    pub height: u32,
+    /// Its format.
+    pub format: TextureFormat,
+    /// Its uses.
+    pub usage: TextureUsage,
+    /// Its kind of memory.
+    pub kind: MemoryKind,
+}
+
+/// The description of a heap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeapDesc {
+    /// Its size, in bytes; not zero.
+    pub bytes: u64,
+    /// The kind of memory of every resource placed in it.
+    pub kind: MemoryKind,
+}
+
+/// The description of a view: the resource it names, the case of the table it is written in,
+/// and whether a shader may write through it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewDesc {
+    /// The buffer or the texture.
+    pub resource: NativeSlot,
+    /// The case of the table of resources.
+    pub case: u32,
+    /// Whether a shader writes through the view: refused on memory the processor sees (P17).
+    pub writable: bool,
+}
+
+/// A buffer of Metal held by the table, or by the device.
+///
+/// P171 (not verified: no page of Apple read today says the rule): Metal lets a resource be used
+/// from several threads without being changed. The boundary sends it, from any thread, only
+/// messages that change nothing (its length, its address, its contents pointer, the buffer as an
+/// argument); a message that changes it would be sent only while it is not shared.
+#[derive(Debug)]
+pub(crate) struct SharedBuffer(pub(crate) Retained<ProtocolObject<dyn MTLBuffer>>);
+
+// SAFETY: P171 — the buffer moves to another thread only as an object that is used there
+// without being changed (the rule above); `objc2-metal` leaves the mark to the caller.
+unsafe impl Send for SharedBuffer {}
+// SAFETY: P171 — several threads hold it at once only to pass it to native calls and to read its
+// length and its addresses, none of which changes the object.
+unsafe impl Sync for SharedBuffer {}
+
+/// A texture of Metal held by the table, or by the device. P171, as [`SharedBuffer`].
+#[derive(Debug)]
+pub(crate) struct SharedTexture(pub(crate) Retained<ProtocolObject<dyn MTLTexture>>);
+
+// SAFETY: P171 — the texture moves to another thread only as an object used there without being
+// changed (its identifier, its size read; passed as an argument).
+unsafe impl Send for SharedTexture {}
+// SAFETY: P171 — several threads hold it at once only for messages that change nothing.
+unsafe impl Sync for SharedTexture {}
+
+/// A heap of Metal, held by one thread at a time (P172).
+#[derive(Debug)]
+pub(crate) struct OwnedHeap(pub(crate) Retained<ProtocolObject<dyn MTLHeap>>);
+
+// SAFETY: P172 — the heap passes from hand to hand by moves: its maker, the service point that
+// makes it resident, its one `HeapCreator`, the service point that releases it. Two threads never
+// hold it at once, so no `Sync`; Apple's rule on a heap used from several threads is not read
+// (`metal-pont-L1`), and this design never does it.
+unsafe impl Send for OwnedHeap {}
+
+/// A buffer, with what the boundary checks against at each use.
+#[derive(Debug)]
+pub(crate) struct BufferObject {
+    pub(crate) native: SharedBuffer,
+    pub(crate) bytes: u64,
+    pub(crate) kind: MemoryKind,
+    pub(crate) usage: BufferUsage,
+    /// Placed in a heap: its residency is the heap's.
+    pub(crate) placed: bool,
+}
+
+/// A texture, with what the boundary checks against at each use.
+#[derive(Debug)]
+pub(crate) struct TextureObject {
+    pub(crate) native: SharedTexture,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) format: TextureFormat,
+    pub(crate) kind: MemoryKind,
+    pub(crate) usage: TextureUsage,
+    /// Placed in a heap: its residency is the heap's.
+    pub(crate) placed: bool,
+}
+
+/// What a slot of the table holds.
+#[derive(Debug)]
+pub(crate) enum NativeObject {
+    /// A buffer.
+    Buffer(BufferObject),
+    /// A texture.
+    Texture(TextureObject),
+    /// A view of a texture, and its case.
+    TextureView {
+        /// The view itself, held for its life: Metal reads it through its case only.
+        _view: SharedTexture,
+        case: u32,
+    },
+    /// A view of a buffer: its address is in its case, no native object of its own.
+    BufferView { case: u32 },
+    /// The anchor of a heap: no object, only the count of the resources placed in it.
+    HeapAnchor,
+}
+
+impl NativeObject {
+    /// The case of a view.
+    pub(crate) fn case(&self) -> Option<u32> {
+        match self {
+            Self::TextureView { case, .. } | Self::BufferView { case } => Some(*case),
+            _ => None,
+        }
+    }
+
+    /// The allocation the residency set holds for this object, if it is its own (not placed).
+    pub(crate) fn own_allocation(&self) -> Option<&ProtocolObject<dyn MTLAllocation>> {
+        match self {
+            Self::Buffer(buffer) if !buffer.placed => {
+                Some(ProtocolObject::from_ref(&*buffer.native.0))
+            }
+            Self::Texture(texture) if !texture.placed => {
+                Some(ProtocolObject::from_ref(&*texture.native.0))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The limits read on the device that a creation is compared with (class « création »).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MemoryLimits {
+    /// `maxBufferLength`.
+    pub(crate) max_buffer_bytes: u64,
+    /// The largest side of a 2D texture of the family (P9).
+    pub(crate) max_texture_side: u32,
+}
+
+/// Checks a buffer description (P9): not empty, within the device's limit, of a kind the caller
+/// may ask.
+pub(crate) fn check_buffer(desc: &BufferDesc, limits: &MemoryLimits) -> Result<(), BridgeError> {
+    if desc.bytes == 0 || desc.bytes > limits.max_buffer_bytes || desc.kind == MemoryKind::Readback
+    {
+        return Err(BridgeError::InvalidDescription);
+    }
+    Ok(())
+}
+
+/// Checks a texture description (P9): not empty, within the family's limits; a depth format only
+/// as a target; a render target only on memory private to the GPU.
+pub(crate) fn check_texture(desc: &TextureDesc, limits: &MemoryLimits) -> Result<(), BridgeError> {
+    let sides_fit = desc.width != 0
+        && desc.height != 0
+        && desc.width <= limits.max_texture_side
+        && desc.height <= limits.max_texture_side;
+    let kind_fits = desc.kind != MemoryKind::Readback
+        && (!desc.usage.contains(TextureUsage::RENDER_TARGET) || desc.kind == MemoryKind::Device);
+    if !sides_fit || !kind_fits {
+        return Err(BridgeError::InvalidDescription);
+    }
+    Ok(())
+}
+
+/// The native description of a texture, its every field checked (P9) by [`check_texture`].
+pub(crate) fn texture_descriptor(desc: &TextureDesc) -> Retained<MTLTextureDescriptor> {
+    let native = MTLTextureDescriptor::new();
+    native.setTextureType(MTLTextureType::Type2D);
+    native.setPixelFormat(desc.format.native());
+    // SAFETY: P9 — the width is not zero and at most the family's largest side
+    // (`check_texture`).
+    unsafe { native.setWidth(desc.width as usize) };
+    // SAFETY: P9 — the height is not zero and at most the family's largest side
+    // (`check_texture`).
+    unsafe { native.setHeight(desc.height as usize) };
+    native.setUsage(desc.usage.native());
+    native.setResourceOptions(desc.kind.options());
+    native
+}
+
+/// Makes a buffer of its own allocation, its description checked.
+pub(crate) fn new_buffer(
+    device: &ProtocolObject<dyn MTLDevice>,
+    desc: &BufferDesc,
+    limits: &MemoryLimits,
+) -> Result<BufferObject, BridgeError> {
+    check_buffer(desc, limits)?;
+    let bytes = usize::try_from(desc.bytes).map_err(|_| BridgeError::InvalidDescription)?;
+    let native = device
+        .newBufferWithLength_options(bytes, desc.kind.options())
+        .ok_or(BridgeError::NativeRefused)?;
+    Ok(BufferObject {
+        native: SharedBuffer(native),
+        bytes: desc.bytes,
+        kind: desc.kind,
+        usage: desc.usage,
+        placed: false,
+    })
+}
+
+/// Makes a texture of its own allocation, its description checked.
+pub(crate) fn new_texture(
+    device: &ProtocolObject<dyn MTLDevice>,
+    desc: &TextureDesc,
+    limits: &MemoryLimits,
+) -> Result<TextureObject, BridgeError> {
+    check_texture(desc, limits)?;
+    let native = device
+        .newTextureWithDescriptor(&texture_descriptor(desc))
+        .ok_or(BridgeError::NativeRefused)?;
+    Ok(texture_object(native, desc, false))
+}
+
+fn texture_object(
+    native: Retained<ProtocolObject<dyn MTLTexture>>,
+    desc: &TextureDesc,
+    placed: bool,
+) -> TextureObject {
+    TextureObject {
+        native: SharedTexture(native),
+        width: desc.width,
+        height: desc.height,
+        format: desc.format,
+        kind: desc.kind,
+        usage: desc.usage,
+        placed,
+    }
+}
+
+/// The buffer of the readback slots: shared, cached for the processor, the one buffer of the
+/// `Readback` kind (only the boundary makes one).
+pub(crate) fn new_readback_buffer(
+    device: &ProtocolObject<dyn MTLDevice>,
+    bytes: u64,
+    limits: &MemoryLimits,
+) -> Result<SharedBuffer, BridgeError> {
+    if bytes == 0 || bytes > limits.max_buffer_bytes {
+        return Err(BridgeError::InvalidDescription);
+    }
+    let length = usize::try_from(bytes).map_err(|_| BridgeError::InvalidDescription)?;
+    device
+        .newBufferWithLength_options(length, MemoryKind::Readback.options())
+        .map(SharedBuffer)
+        .ok_or(BridgeError::NativeRefused)
+}
+
+/// The neutral texture, whose identifier an empty texture case holds (§3.7: a stale index reads
+/// it, never a resource given back).
+pub(crate) fn new_neutral_texture(
+    device: &ProtocolObject<dyn MTLDevice>,
+    limits: &MemoryLimits,
+) -> Result<TextureObject, BridgeError> {
+    let side = u32::try_from(NEUTRAL_TEXTURE_SIDE).map_err(|_| BridgeError::InvalidDescription)?;
+    new_texture(
+        device,
+        &TextureDesc {
+            width: side,
+            height: side,
+            format: TextureFormat::Rgba8Unorm,
+            usage: TextureUsage::SHADER_READ,
+            kind: MemoryKind::Device,
+        },
+        limits,
+    )
+}
+
+/// A heap made, not yet resident: the service point makes it resident and gives its
+/// [`HeapCreator`].
+#[derive(Debug)]
+pub struct NewHeap {
+    pub(crate) heap: OwnedHeap,
+    pub(crate) anchor: NativeSlot,
+    pub(crate) desc: HeapDesc,
+}
+
+/// The one placer of a heap: it creates the resources placed in it, one at a time (`&mut`), and
+/// goes back to the service point for its release. Not `Sync`.
+#[derive(Debug)]
+pub struct HeapCreator {
+    pub(crate) heap: OwnedHeap,
+    pub(crate) anchor: NativeSlot,
+    pub(crate) desc: HeapDesc,
+}
+
+impl HeapCreator {
+    /// The size of the heap, in bytes.
+    pub fn bytes(&self) -> u64 {
+        self.desc.bytes
+    }
+
+    /// The kind of memory of the heap.
+    pub fn kind(&self) -> MemoryKind {
+        self.desc.kind
+    }
+}
+
+/// Makes a placement heap, its description checked (P7, P8: a placement heap exists on every
+/// family of the floor).
+pub(crate) fn new_heap(
+    device: &ProtocolObject<dyn MTLDevice>,
+    desc: &HeapDesc,
+) -> Result<OwnedHeap, BridgeError> {
+    let bytes = usize::try_from(desc.bytes).map_err(|_| BridgeError::InvalidDescription)?;
+    if bytes == 0 || desc.kind == MemoryKind::Readback {
+        return Err(BridgeError::InvalidDescription);
+    }
+    let native = MTLHeapDescriptor::new();
+    native.setType(MTLHeapType::Placement);
+    native.setSize(bytes);
+    native.setStorageMode(desc.kind.storage_mode());
+    native.setCpuCacheMode(desc.kind.cache_mode());
+    native.setHazardTrackingMode(MTLHazardTrackingMode::Untracked);
+    let heap = device
+        .newHeapWithDescriptor(&native)
+        .ok_or(BridgeError::NativeRefused)?;
+    Ok(OwnedHeap(heap))
+}
+
+/// Checks a placement (P10): the offset aligned on what the device asks for this resource, and
+/// the resource inside the heap. Two comparisons, an addition checked against overflow.
+fn check_placement(
+    offset: u64,
+    size: usize,
+    align: usize,
+    heap_bytes: u64,
+) -> Result<usize, BridgeError> {
+    let offset = usize::try_from(offset).map_err(|_| BridgeError::InvalidDescription)?;
+    let heap_bytes = usize::try_from(heap_bytes).map_err(|_| BridgeError::InvalidDescription)?;
+    let aligned = align != 0 && offset % align == 0;
+    let inside = offset
+        .checked_add(size)
+        .is_some_and(|end| end <= heap_bytes);
+    if !aligned || !inside {
+        return Err(BridgeError::InvalidDescription);
+    }
+    Ok(offset)
+}
+
+/// Places a buffer at `offset` of the heap of `creator`, its description and its placement
+/// checked (P9, P10). The heap is alive and of this device: `creator` owns it (P11).
+pub(crate) fn place_buffer(
+    device: &ProtocolObject<dyn MTLDevice>,
+    creator: &mut HeapCreator,
+    desc: &BufferDesc,
+    offset: u64,
+    limits: &MemoryLimits,
+) -> Result<BufferObject, BridgeError> {
+    check_buffer(desc, limits)?;
+    if desc.kind != creator.desc.kind {
+        return Err(BridgeError::InvalidDescription);
+    }
+    let length = usize::try_from(desc.bytes).map_err(|_| BridgeError::InvalidDescription)?;
+    let options = desc.kind.options();
+    let need = device.heapBufferSizeAndAlignWithLength_options(length, options);
+    let offset = check_placement(offset, need.size, need.align, creator.desc.bytes)?;
+    // SAFETY: P10 — `offset` is a multiple of the alignment the device gives for this length and
+    // these options, and `offset + size` is inside the heap (`check_placement`); P11 — the heap
+    // is alive and of this device, owned by `creator`, the one placer.
+    let native = unsafe {
+        creator
+            .heap
+            .0
+            .newBufferWithLength_options_offset(length, options, offset)
+    }
+    .ok_or(BridgeError::NativeRefused)?;
+    Ok(BufferObject {
+        native: SharedBuffer(native),
+        bytes: desc.bytes,
+        kind: desc.kind,
+        usage: desc.usage,
+        placed: true,
+    })
+}
+
+/// Places a texture at `offset` of the heap of `creator`, as [`place_buffer`] does.
+pub(crate) fn place_texture(
+    device: &ProtocolObject<dyn MTLDevice>,
+    creator: &mut HeapCreator,
+    desc: &TextureDesc,
+    offset: u64,
+    limits: &MemoryLimits,
+) -> Result<TextureObject, BridgeError> {
+    check_texture(desc, limits)?;
+    if desc.kind != creator.desc.kind {
+        return Err(BridgeError::InvalidDescription);
+    }
+    let native = texture_descriptor(desc);
+    let need = device.heapTextureSizeAndAlignWithDescriptor(&native);
+    let offset = check_placement(offset, need.size, need.align, creator.desc.bytes)?;
+    // SAFETY: P10 — `offset` is a multiple of the alignment the device gives for this
+    // description, and `offset + size` is inside the heap (`check_placement`); P9 — every field
+    // of the description is checked (`check_texture`); P11 — the heap is alive, of this device,
+    // owned by `creator`.
+    let texture = unsafe {
+        creator
+            .heap
+            .0
+            .newTextureWithDescriptor_offset(&native, offset)
+    }
+    .ok_or(BridgeError::NativeRefused)?;
+    Ok(texture_object(texture, desc, true))
+}
+
+/// The table of resources the shaders read by index (§3.7, Metal 4: a buffer of identifiers),
+/// written by the boundary alone. Each case is written by the view that holds it, and holds the
+/// identifier of the neutral resource while empty.
+#[derive(Debug)]
+pub(crate) struct BindTable {
+    /// The cases, in memory the GPU reads and the processor writes.
+    buffer: SharedBuffer,
+    /// Whether a view holds each case.
+    taken: Box<[AtomicBool]>,
+    /// The identifier an empty texture case holds.
+    neutral_texture: u64,
+    /// The neutral texture itself, alive as long as the table.
+    neutral_object: SharedTexture,
+}
+
+impl BindTable {
+    /// A table of `cases` cases, all empty. Allocates once, at the opening.
+    pub(crate) fn new(
+        device: &ProtocolObject<dyn MTLDevice>,
+        cases: usize,
+        limits: &MemoryLimits,
+    ) -> Result<Self, BridgeError> {
+        let bytes = cases
+            .checked_mul(CASE_BYTES)
+            .and_then(|bytes| u64::try_from(bytes).ok())
+            .ok_or(BridgeError::InvalidDescription)?;
+        let buffer = new_buffer(
+            device,
+            &BufferDesc {
+                bytes,
+                kind: MemoryKind::DeviceVisible,
+                usage: BufferUsage::SHADER_READ,
+            },
+            limits,
+        )?;
+        let neutral = new_neutral_texture(device, limits)?;
+        let neutral_texture = neutral.native.0.gpuResourceID().to_raw();
+        let table = Self {
+            buffer: buffer.native,
+            taken: (0..cases).map(|_| AtomicBool::new(false)).collect(),
+            neutral_texture,
+            neutral_object: neutral.native,
+        };
+        for case in 0..cases {
+            table.write(case, neutral_texture);
+        }
+        Ok(table)
+    }
+
+    /// The allocation of the buffer of the cases, for the residency set.
+    pub(crate) fn buffer_allocation(&self) -> &ProtocolObject<dyn MTLAllocation> {
+        ProtocolObject::from_ref(&*self.buffer.0)
+    }
+
+    /// The allocation of the neutral texture, for the residency set.
+    pub(crate) fn neutral_allocation(&self) -> &ProtocolObject<dyn MTLAllocation> {
+        ProtocolObject::from_ref(&*self.neutral_object.0)
+    }
+
+    /// Takes the case `case` for a view (P15): refused past the table or if a view holds it.
+    /// `Acquire` on success: the release of the view that held it before happens before.
+    pub(crate) fn take(&self, case: u32) -> Result<usize, BridgeError> {
+        let index = case as usize;
+        let slot = self
+            .taken
+            .get(index)
+            .ok_or(BridgeError::InvalidDescription)?;
+        slot.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map(|_| index)
+            .map_err(|_| BridgeError::CaseTaken)
+    }
+
+    /// Gives the case back, once its view is released. `Release`: pairs with [`BindTable::take`].
+    pub(crate) fn give_back(&self, case: u32) {
+        if let Some(slot) = self.taken.get(case as usize) {
+            slot.store(false, Ordering::Release);
+        }
+    }
+
+    /// Writes the empty descriptor in `case`: the neutral texture's identifier.
+    pub(crate) fn write_null(&self, case: u32) {
+        self.write(case as usize, self.neutral_texture);
+    }
+
+    /// Writes `value` in the case of index `case` (P15): the case is inside the table, and held
+    /// by the caller, which alone writes it.
+    pub(crate) fn write(&self, case: usize, value: u64) {
+        let cases = self.buffer.0.contents().cast::<u64>().as_ptr();
+        let target = cases.wrapping_add(case);
+        if case >= self.taken.len() || !target.is_aligned() {
+            return;
+        }
+        // SAFETY: P15 — `case` is inside the table and the case aligned (both compared above),
+        // the buffer holding `taken.len()` cases of `CASE_BYTES` bytes; the buffer is in shared memory, its contents pointer valid
+        // while the table holds the buffer; the case is written by its holder alone, or at the
+        // opening before any view exists. The GPU may read it meanwhile: a stale index reads the
+        // old or the new identifier, never memory of the processor (P16, not held for a shader
+        // that reads a stale index).
+        unsafe { target.write_volatile(value) };
+    }
+
+    /// The value in the case of index `case`, for the tests.
+    #[cfg(test)]
+    pub(crate) fn read(&self, case: usize) -> Option<u64> {
+        let cases = self.buffer.0.contents().cast::<u64>().as_ptr();
+        let target = cases.wrapping_add(case);
+        if case >= self.taken.len() || !target.is_aligned() {
+            return None;
+        }
+        // SAFETY: P15 — as `write`: inside the table, aligned, the buffer alive.
+        Some(unsafe { target.read_volatile() })
+    }
+
+    /// The identifier of the neutral texture, for the tests.
+    #[cfg(test)]
+    pub(crate) fn neutral(&self) -> u64 {
+        self.neutral_texture
+    }
+}
+
+/// Makes the view of `desc` on `object` (F7): refused if a shader would write memory the
+/// processor sees (P17, `gpu.view_not_allowed`), or if the resource lacks the use (P13). Writes
+/// its case.
+pub(crate) fn new_view(
+    object: &NativeObject,
+    desc: &ViewDesc,
+    table: &BindTable,
+) -> Result<NativeObject, BridgeError> {
+    let (value, view) = match object {
+        NativeObject::Buffer(buffer) => {
+            if desc.writable && buffer.kind.visible_to_processor() {
+                return Err(BridgeError::ViewNotAllowed);
+            }
+            let use_needed = if desc.writable {
+                BufferUsage::SHADER_WRITE
+            } else {
+                BufferUsage::SHADER_READ
+            };
+            if !buffer.usage.contains(use_needed) {
+                return Err(BridgeError::UsageMismatch);
+            }
+            (
+                buffer.native.0.gpuAddress(),
+                NativeObject::BufferView { case: desc.case },
+            )
+        }
+        NativeObject::Texture(texture) => {
+            if desc.writable && texture.kind.visible_to_processor() {
+                return Err(BridgeError::ViewNotAllowed);
+            }
+            let use_needed = if desc.writable {
+                TextureUsage::SHADER_WRITE
+            } else {
+                TextureUsage::SHADER_READ
+            };
+            if !texture.usage.contains(use_needed) {
+                return Err(BridgeError::UsageMismatch);
+            }
+            let native = texture
+                .native
+                .0
+                .newTextureViewWithPixelFormat(texture.format.native())
+                .ok_or(BridgeError::NativeRefused)?;
+            let value = native.gpuResourceID().to_raw();
+            (
+                value,
+                NativeObject::TextureView {
+                    _view: SharedTexture(native),
+                    case: desc.case,
+                },
+            )
+        }
+        _ => return Err(BridgeError::UsageMismatch),
+    };
+    let case = table.take(desc.case)?;
+    table.write(case, value);
+    Ok(view)
+}
+
+/// Gives a released object back: its last count falls here, at the service point. A view gives
+/// its case back.
+pub(crate) fn give_back(object: Option<Arc<NativeObject>>, table: &BindTable) {
+    if let Some(case) = object.as_deref().and_then(NativeObject::case) {
+        table.give_back(case);
+    }
+    drop(object);
+}
