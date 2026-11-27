@@ -36,14 +36,14 @@ impl ExclusiveTask for SettingsIntake {
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let lot = lot_of(input)?;
-        // The instant the lot began: read once, for the settings service and for the pause of
-        // a swap of the code.
-        let now = self.clock.now();
-        self.lot_started.store(now.0, Ordering::Relaxed);
         let returns = &mut lot.returns;
         let Some(load) = lot.service.main.as_deref_mut() else {
             return Ok(ExclusiveOutcome::Continue);
         };
+        // The instant the lot began: read once, for the settings service and for the pause of
+        // a swap of the code (the node of the hook reads it only with this state).
+        let now = self.clock.now();
+        self.lot_started.store(now.0, Ordering::Relaxed);
         let MainServiceLoad {
             settings,
             route,

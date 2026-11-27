@@ -796,6 +796,20 @@ mod tests {
         }
     }
 
+    /// The shares of the nodes of ranks 3 to 8 in the family at 0, by their places.
+    fn shares_by_rank(steps: &FamilySteps) -> Vec<u32> {
+        (3..9_usize)
+            .map(|rank| {
+                steps.place(rank).map_or(0, |place| {
+                    steps
+                        .families
+                        .first()
+                        .map_or(0, |state| state.share_of(place.slot))
+                })
+            })
+            .collect()
+    }
+
     #[test]
     fn the_quota_is_shared_in_the_order_of_the_ranks() -> Result<(), Box<dyn std::error::Error>> {
         let families = one(
@@ -836,34 +850,22 @@ mod tests {
         // Two systems, three passes compiled.
         let nodes = [layout(3, 2, 3)];
         let mut steps = FamilySteps::new(&families, &nodes, MonotonicClock::start(), &world(0)?);
-        let shares = |steps: &FamilySteps| -> Vec<u32> {
-            (3..9_usize)
-                .map(|rank| {
-                    steps.place(rank).map_or(0, |place| {
-                        steps
-                            .families
-                            .first()
-                            .map_or(0, |state| state.share_of(place.slot))
-                    })
-                })
-                .collect()
-        };
         // The same report at each step: the quota stays at 83 units.
         report(&mut steps, 10, 100_000);
         steps.begin_step(clock(0), STEP_NS);
         report(&mut steps, 10, 100_000);
         steps.begin_step(clock(1), STEP_NS);
-        assert_eq!(shares(&steps).iter().sum::<u32>(), 83);
+        assert_eq!(shares_by_rank(&steps).iter().sum::<u32>(), 83);
         // n lowered to 2 after the share was made: the four nodes left share the whole quota.
         steps.set_passes(0, Some(Some(2)));
         report(&mut steps, 10, 100_000);
         steps.begin_step(clock(2), STEP_NS);
-        assert_eq!(shares(&steps), vec![21, 21, 21, 20, 0, 0]);
+        assert_eq!(shares_by_rank(&steps), vec![21, 21, 21, 20, 0, 0]);
         // n raised back to 3: the six nodes share it, never more.
         steps.set_passes(0, Some(Some(3)));
         report(&mut steps, 10, 100_000);
         steps.begin_step(clock(3), STEP_NS);
-        assert_eq!(shares(&steps), vec![14, 14, 14, 14, 14, 13]);
+        assert_eq!(shares_by_rank(&steps), vec![14, 14, 14, 14, 14, 13]);
         Ok(())
     }
 
@@ -879,16 +881,7 @@ mod tests {
         steps.set_passes(0, Some(Some(2)));
         report(&mut steps, 10, 100_000);
         steps.begin_step(clock(0), STEP_NS);
-        let shares: Vec<u32> = (0..6_usize)
-            .map(|rank| {
-                steps.place(rank + 3).map_or(0, |place| {
-                    steps
-                        .families
-                        .first()
-                        .map_or(0, |state| state.share_of(place.slot))
-                })
-            })
-            .collect();
+        let shares = shares_by_rank(&steps);
         // The four nodes of the passes 0 and 1 share the whole quota; those of the pass 2
         // nothing.
         assert_eq!(shares, vec![21, 21, 21, 20, 0, 0]);
