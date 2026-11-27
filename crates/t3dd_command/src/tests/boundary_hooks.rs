@@ -327,6 +327,13 @@ fn batch_refuses_a_change_of_players() -> Outcome {
                 Some(codes::INVALID_ARGUMENTS),
                 "{batch}: {envelope:?}"
             );
+            // The refusal says why, in both kinds of batch.
+            assert!(
+                envelope
+                    .to_json(&registry)
+                    .contains("a change of players passes alone, at the boundary"),
+                "{batch}: {envelope:?}"
+            );
         }
     }
     // The players did not change: a change passes alone, at the boundary, past its hook.
