@@ -842,6 +842,7 @@ fn read_keyed_name(
         );
     }
     // The words of the domain come first; the field is the last word, after them.
+    // `after_domain` has just checked the domain as text: its words are skipped by their count.
     let middle = cut
         .words
         .split_last()
