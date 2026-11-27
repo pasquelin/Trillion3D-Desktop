@@ -6,7 +6,7 @@
 //! (`StepTarget`): the identity of a world (reserved for a track being born), its frozen types
 //! and its mode of authority.
 
-use t3dd_base::{EngineError, HasErrorCode, ModuleName, MonotonicClock, TrackId, message};
+use t3dd_base::{EngineError, ErrorCode, HasErrorCode, ModuleName, MonotonicClock, TrackId, message};
 use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::{
     ApplyPoint, AuthorityCheck, FrozenTypes, GraphSystems, SystemDecl, SystemOrder, SystemSetup,
@@ -43,15 +43,6 @@ const STEP_GRAPH_NAME: &str = "frame.step";
 const BOUNDARY_NODE: &str = "frame.step.boundary";
 /// Fixed (format): the name of node 10, which closes the step.
 const CLOSING_NODE: &str = "frame.step.close";
-
-/// Fixed (structure): the phases whose systems the template places, in their order: every
-/// phase but the boundary, which holds the template's node 1 alone.
-const SYSTEM_PHASES: [PhaseName; 4] = [
-    PhaseName::Simulate,
-    PhaseName::React,
-    PhaseName::Publish,
-    PhaseName::Send,
-];
 
 /// What the graph of a step is compiled for, without the world: its identity (reserved for a
 /// track being born, `ReservedWorldId::id`), its frozen types, and its mode of authority.
@@ -165,7 +156,8 @@ impl StepTemplate {
             }
             check_across_phases(system, systems)?;
         }
-        for phase in SYSTEM_PHASES {
+        // Every phase but the boundary, which holds the template's node 1 alone.
+        for phase in PhaseName::ALL.into_iter().filter(|phase| *phase != PhaseName::Boundary) {
             let ordered = order_of(phase, systems)?;
             let mut placing = Placing {
                 spec: &mut spec,
@@ -529,11 +521,6 @@ pub struct StepBindRefused {
 }
 
 impl CompiledStep {
-    /// The nodes of the graph.
-    pub fn node_count(&self) -> u32 {
-        self.graph.node_count()
-    }
-
     /// Prepares `world` for the graph (`World::prepare_systems`), then binds it on a binding
     /// of its storage (`World::storage_binding`), which is given back once bound; the clock of
     /// the step is placed in a world that declares it. Out of a step.
@@ -544,19 +531,13 @@ impl CompiledStep {
     /// comes back with the error.
     pub fn bind(self, world: &mut World) -> Result<BoundGraph, Box<StepBindRefused>> {
         if let Err(error) = world.prepare_systems(STEP_GRAPH, &self.systems) {
-            return Err(Box::new(StepBindRefused {
-                error: errors::of_code(error.code(), "the world"),
-                step: self,
-            }));
+            return Err(self.refused_by_world(error.code()));
         }
         if world.types().resources().key_of::<SimClock>().is_some()
             && world.resource::<SimClock>().is_err()
             && let Err(error) = world.insert_resource(SimClock::default())
         {
-            return Err(Box::new(StepBindRefused {
-                error: errors::of_code(error.code(), "the world"),
-                step: self,
-            }));
+            return Err(self.refused_by_world(error.code()));
         }
         // The state of the families, made again: the graph may hold others than before.
         if !self.families.is_empty()
@@ -564,19 +545,11 @@ impl CompiledStep {
             && let Err(error) =
                 world.insert_resource(FamilySteps::new(&self.families, &self.layout, self.clock))
         {
-            return Err(Box::new(StepBindRefused {
-                error: errors::of_code(error.code(), "the world"),
-                step: self,
-            }));
+            return Err(self.refused_by_world(error.code()));
         }
         let mut binding = match world.storage_binding() {
             Ok(binding) => binding,
-            Err(error) => {
-                return Err(Box::new(StepBindRefused {
-                    error: errors::of_code(error.code(), "the world"),
-                    step: self,
-                }));
-            }
+            Err(error) => return Err(self.refused_by_world(error.code())),
         };
         let Self {
             graph,
@@ -602,5 +575,13 @@ impl CompiledStep {
                 },
             })),
         }
+    }
+
+    /// The graph given back unchanged, the world having refused it with `code`.
+    fn refused_by_world(self, code: ErrorCode) -> Box<StepBindRefused> {
+        Box::new(StepBindRefused {
+            error: errors::of_code(code, "the world"),
+            step: self,
+        })
     }
 }

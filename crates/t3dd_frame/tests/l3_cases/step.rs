@@ -6,8 +6,10 @@ use t3dd_base::{Nanos, TickIndex};
 use t3dd_ecs::query::{QueryState, RowsChanged};
 use t3dd_ecs::{Component, EcsError, Query, ReflectedValues, World, system};
 use t3dd_frame::conductor::FrameSettings;
-use t3dd_frame::step::{SideNodes, StepVariant, codes};
-use t3dd_frame::track::TrackState;
+use t3dd_frame::step::{
+    SideNodes, StepGraph, StepSystem, StepTarget, StepTemplate, StepVariant, codes,
+};
+use t3dd_frame::track::{FrameError, TrackState};
 use t3dd_settings::{FieldIndex, PublishTarget, SettingValue};
 use t3dd_tasks::{ExclusiveOutcome, ModulePresence, NodeKind, NodeSpec};
 
@@ -19,8 +21,13 @@ use crate::l2_common::settings::{TRIAL_TRACK_SET, TrialSettings};
 use crate::l2_common::{Excl, MODULE, Rig, STEP_120, locked, wait_for, within};
 
 /// The names of the nodes of a graph, in their ranks.
-fn names(graph: &t3dd_frame::step::StepGraph) -> Vec<&'static str> {
+fn names(graph: &StepGraph) -> Vec<&'static str> {
     graph.spec().nodes.iter().map(|node| node.name).collect()
+}
+
+/// The ordinary graph of the steps of `world` with `systems`, or why it is refused.
+fn try_assemble(world: &World, systems: &[StepSystem]) -> Result<StepGraph, FrameError> {
+    StepTemplate::ordinary().assemble(&StepTarget::of(world), systems)
 }
 
 #[test]
@@ -79,8 +86,7 @@ fn send_phase_has_no_node_without_net() {
             .position(|name| *name == "ecs.apply.react.entities");
         assert_eq!(react_end, Some(without_names.len() - 2));
         // A phase the template does not have is refused, with its code.
-        let refused = t3dd_frame::step::StepTemplate::ordinary()
-            .assemble(&t3dd_frame::step::StepTarget::of(&world), &[core(&STRAY)]);
+        let refused = try_assemble(&world, &[core(&STRAY)]);
         assert!(matches!(refused, Err(error) if error.code == codes::UNKNOWN_PHASE));
     });
 }
@@ -90,11 +96,9 @@ fn hooks_cost_nothing_when_empty() {
     within(|| {
         let world = trial_world();
         let systems = [core(&FIRST), core(&SECOND), core(&THIRD)];
+        // The graph of the default variant is the graph of the template, node for node: two
+        // nodes of its own, the systems, the two points of application; no node for a hook.
         let ordinary = names(&assemble(&world, &systems, StepVariant::default()));
-        // The graph of no variant is the graph of the template, node for node: two nodes of
-        // its own, the systems, the two points of application; no node for a hook.
-        let empty = names(&assemble(&world, &systems, StepVariant::default()));
-        assert_eq!(ordinary, empty);
         let points = ordinary
             .iter()
             .filter(|name| name.starts_with("ecs.apply."))
@@ -208,7 +212,7 @@ fn disabled_module_has_no_node() {
         let stopped = ModulePresence::new_absent();
         let systems = [
             core(&SECOND),
-            t3dd_frame::step::StepSystem {
+            StepSystem {
                 decl: &THIRD,
                 presence: Some(stopped.clone()),
             },
@@ -315,16 +319,10 @@ fn early(_world: &mut World) -> Result<(), EcsError> {
 fn order_across_phases_that_cannot_hold_is_refused() {
     within(|| {
         let world = trial_world();
-        let refused = t3dd_frame::step::StepTemplate::ordinary().assemble(
-            &t3dd_frame::step::StepTarget::of(&world),
-            &[core(&THIRD), core(&EARLY)],
-        );
+        let refused = try_assemble(&world, &[core(&THIRD), core(&EARLY)]);
         assert!(matches!(refused, Err(error) if error.code == codes::ORDER_CYCLE));
         // After a system of an earlier phase: the order of the phases holds it.
-        let held = t3dd_frame::step::StepTemplate::ordinary().assemble(
-            &t3dd_frame::step::StepTarget::of(&world),
-            &[core(&FIRST), core(&SECOND), core(&THIRD)],
-        );
+        let held = try_assemble(&world, &[core(&FIRST), core(&SECOND), core(&THIRD)]);
         assert!(held.is_ok());
     });
 }

@@ -1,11 +1,9 @@
 //! The step on the test's thread: a scheduler with no worker of frame, so that every node of
 //! the step runs where the allocations are counted (`docs/design/frame.md` §6, C-2).
 
-use core::num::NonZeroUsize;
+use core::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Instant;
-
-use core::num::NonZeroU32;
 
 use t3dd_base::{HostKind, HostProfile, NameKey, NanoDuration, Rate, TickIndex, TrackId};
 use t3dd_collections::{BoundedQueue, ContentHash};
@@ -28,7 +26,7 @@ use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 use super::template::FRAME_MODULE;
 use super::{STEP_GRAPH, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
-use crate::clock::{LotPlan, RateAnchor, SimClock, SimStep};
+use crate::clock::{RateAnchor, SimClock, SimStep};
 use crate::conductor::{LotKind, TrackLot};
 use crate::family::{Families, FamilyCadence, FamilySteps, StepQuota, SystemFamily};
 use crate::ring::FrameSlot;
@@ -100,7 +98,6 @@ pub(crate) fn scheduler() -> Outcome<(Scheduler, AttachedThread, PortId, Arc<Kee
     Ok((scheduler, me, port, keep))
 }
 
-/// A world of the test's types that declares the resources of the step, with `entities`
 /// The rules of the worlds of the tests.
 fn test_rules() -> EcsRules {
     EcsRules::with_rules(EcsFacts {
@@ -114,6 +111,7 @@ fn test_rules() -> EcsRules {
     })
 }
 
+/// A world of the test's types that declares the resources of the step, with `entities`
 /// marks.
 pub(crate) fn world(entities: u64) -> Outcome<World> {
     let mut types = TypeRegistry::new();
@@ -203,6 +201,7 @@ fn counted_lots(
     let rate = Rate::whole(120);
     let track = TrackId::from_raw(0);
     let ticks = 8;
+    // Its plan: the anchor and the step of the rate; `arm` sets its steps before each lot.
     let mut lot = TrackLot::new(
         track,
         world,
@@ -210,14 +209,6 @@ fn counted_lots(
         SimStep::of_rate(rate),
         8,
     );
-    lot.plan = LotPlan {
-        first: TickIndex(0),
-        ticks,
-        anchor: RateAnchor::at_birth(rate),
-        step: SimStep::of_rate(rate),
-        variable_ns: None,
-        dropped: None,
-    };
     lot.slot = Some(FrameSlot::new(track, 64));
     let mut input: Box<dyn RunInput> = Box::new(lot);
     let mut base = VersionBase(0);

@@ -65,7 +65,7 @@ fn count_down(lot: &mut TrackLot) -> ExclusiveOutcome {
 
 /// The hook of end of the runs of steps: a run that failed leaves the step its world is in.
 /// Nothing else: a pause never opened one, and a run done closed its own.
-pub fn step_run_end(input: &mut dyn RunInput, outcome: &RunOutcome) {
+fn step_run_end(input: &mut dyn RunInput, outcome: &RunOutcome) {
     if matches!(outcome, RunOutcome::Failed { .. })
         && let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>()
     {

@@ -1,6 +1,7 @@
 //! The graph of a step: its template and phases, the boundary and closing nodes, the
-//! variants of the template, the boundary hook, and the boundary budget read from the
-//! settings version applied to the track's world.
+//! variants of the template, and the hook of end of the lots of steps. The boundary hook and
+//! the boundary budget read from the settings version applied to the track's world come with
+//! frame-L3b.
 //!
 //! Written by the lot frame-L3 (`docs/design/frame.md` §3.7, §3.15, §3.16 point 9).
 //!
@@ -37,7 +38,6 @@ pub(crate) mod tests;
 mod variant;
 
 pub(crate) use balance::place_step_hooks;
-pub use balance::step_run_end;
 pub use hooks::SettingsFanout;
 pub use on_world::OnWorld;
 pub(crate) use on_world::lot_of;

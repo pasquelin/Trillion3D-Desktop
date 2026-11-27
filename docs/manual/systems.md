@@ -307,18 +307,19 @@ The quota is the **family's**, not each system's: at the opening of the step, th
 family, a fraction of the step, divided by the mean time of a unit of work of the family over
 the steps before (`frame.family.quota_weight` weighs each new measure), is shared among the
 nodes of the family in the step — its systems times its passes — in the order of their ranks,
-the remainder to the first. Each node has one unit at least. A system serves
+the remainder one unit each to the first nodes. Each node has one unit at least. A system serves
 `StepQuota::units()` units, its share, and says how many it served with `StepQuota::served`
 (for a family of one step in n, the entities due it served). The share never depends on which
-worker runs first: the same step makes the same world. A family named by a system but declared by no module is refused
-when the step is assembled (`frame.family_unknown`). A system joins a family with
+worker runs first: the same step makes the same world. A family named by a system but
+declared by no module is refused when the step is assembled (`frame.family_unknown`). A
+system joins a family with
 `#[system(family = "npc_decide")]`; an exclusive system cannot (`ecs.family_on_exclusive`,
 refused when your code compiles, and when a declaration written by hand is built): it is a
 barrier, never cut by a quota.
 
 Every parameter may shut its system's door at a step (`SystemNeed::gate`): the quota does,
-off its cadence, past the passes of the step, or when it gives nothing. The door is read first, before anything else, so a
-system off its cadence costs one read and runs no block. A step it asked for with `WakeAt` that
+off its cadence, past the passes of the step, or when it gives nothing. The door is read
+first, before anything else, so a system off its cadence costs one read and runs no block. A step it asked for with `WakeAt` that
 passes while its door is shut does not wake the graph at each step: the system keeps it, and
 runs when its door opens again. What a quota does not serve waits for the next step: serve the
 rows in the order of the walk, from a cursor kept in a resource of
