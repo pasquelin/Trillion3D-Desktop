@@ -24,7 +24,9 @@
 //!   and the hook of its boundary travel in the lot too (`TrackBoundary`), never in the world.
 //! - **One order of ranks at the boundary.** Node 1 plays the commands the systems sent at the
 //!   step before, then the game actions and the calls of the surfaces, at the ranks that follow
-//!   theirs: the order `(track, step, rank)` is total, the same on every machine.
+//!   theirs, the same on every machine. Two boundaries of one step (a lot without a step, then
+//!   the lot that opens it) each start their ranks again from zero, so `(track, step, rank)`
+//!   names one call only within one boundary.
 //! - **Out of a step between two steps.** Node 1 does its work at the version of the boundary,
 //!   then opens the step one version later (`World::open_step`); node 10 closes it
 //!   (`World::written_in`). A pause is decided before the step opens: a lot with no step left

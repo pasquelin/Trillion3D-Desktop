@@ -5,8 +5,9 @@
 //! earliest; for a track whose table of commands is open, the budget and the bounds are read
 //! again when a copy of their settings moved, then (a) the commands the systems sent at the step
 //! before are played; in a lot that opens the step, (a′) the actions of a source the variant
-//! provides are applied; (b) the calls of the surfaces are played after the commands of the
-//! systems, in one order of ranks, and the reads of the step ranged for node 2; the version of
+//! provides are applied; (b) the calls of the surfaces and the game actions dated for the step
+//! are played after the commands of the systems, in one order of ranks, in a lot without a step
+//! too, and the reads of the step ranged for node 2; the version of
 //! settings due at this step is applied to the world (step 1c) and its buffer goes to the list
 //! of returns. Then, unless the lot has no step left — a pause, or a lot that only applies
 //! settings — it opens the step one version past the boundary (step (f)) and writes the clock of
@@ -84,8 +85,10 @@ impl ExclusiveTask for BoundaryNode {
                 .play_sent(&on.registry, &mut lot.world, tick, track)
                 .map_err(fault)?;
         }
-        // Step (a′): the actions of the step, only in a lot that opens it; a lot with no step
-        // feeds nothing, and the actions of step k wait for the lot that opens k.
+        // Step (a′): the actions of a source the variant provides, only in a lot that opens
+        // the step: a lot with no step feeds nothing from it. The game actions dated for the
+        // step, which the calls of the surfaces bring, are played by step (b), in a lot without
+        // a step too.
         if opens_step && let ActionSource::Provided(feed) = &self.actions {
             feed.feed(&mut lot.world, tick)?;
         }
