@@ -1221,7 +1221,7 @@ impl SettingsRegistry {
             };
             match refused {
                 Some(refused) => {
-                    released.push(refused);
+                    release_into(refused, &mut released);
                     withdrawn.get_or_insert((key, ctx));
                 }
                 None => {
@@ -2104,7 +2104,7 @@ impl SettingsRegistry {
             let (pending, running) = waits.unzip();
             outcome.pending = pending;
             if let Some(former) = core::mem::replace(&mut outcome.running, running) {
-                released.push(former);
+                release_into(former, released);
             }
         }
         outcome.dry_run = true;
