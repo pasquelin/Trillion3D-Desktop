@@ -1753,7 +1753,7 @@ fn deposit_wakes_the_service() -> Outcome {
         host(true),
         |builder| builder.add_set(&GI_SET_OF).map(|_| ()),
     )?;
-    let _main = Track::open(&registry, MAIN)?;
+    let mut main = Track::open(&registry, MAIN)?;
     let other = TrackId::from_raw(1);
     let _other = Track::open(&registry, other)?;
     let wakes = count_service_wakes(&registry);
@@ -1767,24 +1767,27 @@ fn deposit_wakes_the_service() -> Outcome {
     // A call of a track other than the main one.
     queued(set(0, other, "demo.set"))?;
     assert_eq!(wakes_of(&wakes), 1);
-    // A call of the main track.
+    // A call of the main track: its queue is read apart, its wake is its own.
     queued(set(1, MAIN, "demo.set"))?;
     assert_eq!(wakes_of(&wakes), 2);
+    // The boundary of the main track reads its queue.
+    main.step(&registry);
     // A global command, called on another track: it enters the queue of the main track.
     queued(set(2, other, "gi.set"))?;
     assert_eq!(wakes_of(&wakes), 3);
-    // The queue of the main track filled, one wake per call deposited.
-    for value in 3..=places {
+    main.step(&registry);
+    // The queue of the main track filled after a read: one wake for all its calls.
+    for value in 0..places {
         queued(set(value, MAIN, "demo.set"))?;
     }
-    let filled = wakes_of(&wakes);
-    assert_eq!(filled, 1 + usize::try_from(places)?);
-    // A call refused, the queue full, wakes nobody.
+    assert_eq!(wakes_of(&wakes), 4);
+    // The mark lowered as before a read, the queue full: a call refused wakes nobody.
+    registry.calls_about_to_be_read(registry.track(MAIN).ok_or("the main track")?);
     let refused = set(0, MAIN, "demo.set")
         .ready()
         .ok_or("the call past the capacity is answered at once")?;
     assert_eq!(refused.error_code(), Some(codes::BUSY));
-    assert_eq!(wakes_of(&wakes), filled);
+    assert_eq!(wakes_of(&wakes), 4);
     Ok(())
 }
 
@@ -1813,6 +1816,9 @@ fn deposit_without_waker_costs_nothing() -> Outcome {
     assert_eq!(deposit(), (true, 0), "without a waker");
     let wakes = count_service_wakes(&registry);
     assert_eq!(deposit(), (true, 0), "with a waker");
+    assert_eq!(wakes_of(&wakes), 1);
+    // A wake asked already: the next deposit reads the mark and goes.
+    assert_eq!(deposit(), (true, 0), "with a wake asked");
     assert_eq!(wakes_of(&wakes), 1);
     Ok(())
 }
@@ -2528,20 +2534,20 @@ fn start_held_left_by_the_deadline_with_room_brings_the_next_pass() -> Outcome {
     };
     let first = call(&mut host)?;
     let second = call(&mut host)?;
-    // Each call deposited woke the service once.
-    assert_eq!(wakes_of(&wakes), 2);
+    // The two calls deposited before a read of the queue woke the service once.
+    assert_eq!(wakes_of(&wakes), 1);
     host.lot();
     assert_eq!(host.registry.held_starts.len(), 2);
     // Room for both: the reader wakes the conductor once.
     host.registry.take_outbound().ok_or("a filler")?;
     host.registry.take_outbound().ok_or("a filler")?;
-    assert_eq!(wakes_of(&wakes), 3);
+    assert_eq!(wakes_of(&wakes), 2);
     // Past the deadline, the first start goes, the second waits with room left for it: the
     // pass says so itself, one wake.
     let report = host.late_lot();
     assert_eq!(report.deferred_by_budget, 1);
     assert_eq!(host.registry.held_starts.len(), 1);
-    assert_eq!(wakes_of(&wakes), 4);
+    assert_eq!(wakes_of(&wakes), 3);
     assert!(conduct(&mut host));
     assert!(host.registry.held_starts.is_empty());
     let out = drain(&host.registry);

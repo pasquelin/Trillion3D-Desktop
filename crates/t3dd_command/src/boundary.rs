@@ -647,6 +647,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     while let Some(envelope) = commands.again.pop_back() {
         commands.deferred.push_front(envelope);
     }
+    registry.calls_about_to_be_read(inbound);
     while commands.waiting.len() + commands.deferred.len() + in_flight < commands.capacity.get() {
         let Some(envelope) = inbound.inbound.pop() else {
             break;

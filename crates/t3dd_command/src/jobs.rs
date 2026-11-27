@@ -1493,6 +1493,13 @@ impl Registry {
         } else {
             self.track(envelope.track).map(|inbound| &inbound.inbound)
         };
+        // The track whose boundary reads that queue: node S2 reads the global queue after the
+        // boundary of the main track, in the same lot.
+        let read_by = if decl.scope == crate::decl::Scope::Global {
+            crate::gate::MAIN_TRACK
+        } else {
+            envelope.track
+        };
         let Some(queue) = queue else {
             envelope.fail(crate::gate::unknown_track(envelope.track));
             let task = JobTask {
@@ -1509,20 +1516,15 @@ impl Registry {
                 self.wake();
                 // An end for a boundary or for node S2: the service runs for it, a host at
                 // rest included (the main track of a host without a track has no step that
-                // would come by itself).
-                self.wake_service();
+                // would come by itself); one wake between two reads of the queue.
+                self.wake_service_on(read_by);
                 JobPoll::Parked
             }
             Err(envelope) => {
                 // The queue is full: the job sleeps until the next boundary of the track,
                 // never a turn for nothing.
-                let track = if decl.scope == crate::decl::Scope::Global {
-                    crate::gate::MAIN_TRACK
-                } else {
-                    envelope.track
-                };
                 let next = self
-                    .track(track)
+                    .track(read_by)
                     .map_or(0, |inbound| inbound.next_tick.load(Ordering::Acquire));
                 let job = control.id;
                 let task = JobTask {
@@ -1533,7 +1535,7 @@ impl Registry {
                 };
                 // Only a wake that comes from now on takes it again: an old one is spent.
                 slot.forget_storage_wake();
-                if self.sleep_until(job, track, t3dd_base::TickIndex(next)) {
+                if self.sleep_until(job, read_by, t3dd_base::TickIndex(next)) {
                     return self.park(slot, task, false);
                 }
                 JobPoll::Continue(task)

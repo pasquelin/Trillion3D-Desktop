@@ -167,6 +167,12 @@ pub(crate) struct TrackInbound {
     /// its node 1 from the budget of the version applied to its world when it changes, read
     /// by the gate when its queue is full.
     pub(crate) retry_after_ms: AtomicU64,
+    /// A wake of the service is asked for what entered a queue the boundary of the track
+    /// reads (its inbound queue; for the main track, the global queue too, read by node S2
+    /// after it) since that boundary last began to read: raised by the one deposit that
+    /// wakes, lowered just before the read (`calls_about_to_be_read`). One wake at most
+    /// between two reads, whatever the number of deposits.
+    pub(crate) wake_asked: AtomicBool,
     /// The reader of the record of the track, set at each opening; read by the commands
     /// of the session, never by a frame.
     pub(crate) record:
@@ -1271,7 +1277,11 @@ impl Registry {
                 record: std::sync::Mutex::new(None),
                 history_bytes: AtomicU64::new(0),
                 retry_after_ms: AtomicU64::new(self.new_track_retry_after_ms()),
+                wake_asked: AtomicBool::new(false),
             })?;
+        // A track opened again: a wake asked for its old queue, whose calls answer that it
+        // closed, is no wake its new boundary owes.
+        inbound.wake_asked.store(false, Ordering::Relaxed);
         inbound.open.store(true, Ordering::Release);
         Some(inbound)
     }
@@ -1364,12 +1374,59 @@ impl Registry {
         self.service_waker.set(waker).is_ok()
     }
 
-    /// Wakes the service, when the host installed its waker: work came. One read of the
-    /// waker set, without a lock; nothing more when none is.
+    /// Wakes the service for work of node S2 (an end of a global job, room made): through the
+    /// mark of the main track, whose boundary node S2 follows in the service lot.
     pub(crate) fn wake_service(&self) {
-        if let Some(waker) = self.service_waker.get() {
-            waker.wake();
+        self.wake_service_on(crate::gate::MAIN_TRACK);
+    }
+
+    /// Wakes the service for what entered a queue the boundary of `track` reads, through
+    /// the mark of that track (`wake_service_for`). A track whose place was never opened has
+    /// no boundary that lowers a mark: its wake goes as it is.
+    pub(crate) fn wake_service_on(&self, track: TrackId) {
+        match self.tracks.get(usize::from(track.to_raw())) {
+            Some(inbound) => self.wake_service_for(inbound),
+            None => {
+                if let Some(waker) = self.service_waker.get() {
+                    waker.wake();
+                }
+            }
         }
+    }
+
+    /// Wakes the service for a call that entered the queue of `inbound`, once between two
+    /// reads of it. Without a waker set, one read. With one: a barrier, then one read of the
+    /// mark when a wake is asked already; otherwise one exchange that raises it, and the one
+    /// that raised it calls the waker. Lock-free, allocates nothing.
+    pub(crate) fn wake_service_for(&self, inbound: &TrackInbound) {
+        let Some(waker) = self.service_waker.get() else {
+            return;
+        };
+        // The call is in its queue; against the boundary, which lowers the mark then reads
+        // the queue (`calls_about_to_be_read`): one of the two sees the other, so a deposit
+        // that finds the mark raised is read by the pass that lowers it.
+        core::sync::atomic::fence(Ordering::SeqCst);
+        if inbound.wake_asked.load(Ordering::Relaxed)
+            || inbound.wake_asked.swap(true, Ordering::Relaxed)
+        {
+            return;
+        }
+        waker.wake();
+    }
+
+    /// The boundary of the track of `inbound` is about to read its queue (and, for the main
+    /// track, node S2 the global queue after it): the wake asked is spent, and the next
+    /// deposit asks a new one. Called just before the read; without a waker set, nothing.
+    pub(crate) fn calls_about_to_be_read(&self, inbound: &TrackInbound) {
+        if self.service_waker.get().is_none() {
+            return;
+        }
+        if inbound.wake_asked.load(Ordering::Relaxed) {
+            inbound.wake_asked.store(false, Ordering::Relaxed);
+        }
+        // Against a deposit, which puts its call then reads the mark: one of the two sees
+        // the other.
+        core::sync::atomic::fence(Ordering::SeqCst);
     }
 
     /// Whether global work waits for node S2, for the conductor's look at the service of the
