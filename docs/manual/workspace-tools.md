@@ -789,9 +789,10 @@ check of the rules):
 ```
 
 Outside the analysis, and in the compilation for the web, the attribute does not exist. The
-analysis refuses an expectation that is no longer met (the call removed, or the attribute on
-code that calls nothing): the step fails at `clippy` and names the crate in
-`refused_crates`.
+analysis refuses any expectation not met in a crate it analyses, not only those under its
+condition: one whose call was removed, one on code that calls nothing, or one met only when
+compiling for another target. The step then fails at `clippy` and names the crate in
+`refused_crates`; such a refusal is not a call, and never appears in `refused_calls`.
 
 The phone targets are compiled without linking, but a build script of the foundation
 compiles C: `t3dd_collections` depends on `t3dd_alloc`, whose allocator, mimalloc, is

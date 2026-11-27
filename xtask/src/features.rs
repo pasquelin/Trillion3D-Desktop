@@ -79,18 +79,20 @@ const WEB_ANALYSIS_LINTS: [&str; 2] = ["clippy::disallowed_methods", "clippy::di
 /// The option of the compiler that sets a condition of compilation.
 const CONDITION_OPTION: &str = "--cfg";
 
-/// Fixed (structure): the condition of compilation the analysis for the web sets, and nothing
-/// else sets (docs/design/workspace.md, amendment 17). In this analysis a crate of the web
+/// The condition of compilation the analysis for the web sets, and nothing else sets
+/// (docs/design/workspace.md, amendment 17). In this analysis a crate of the web
 /// target is compiled for the host too, when a crate of macros depends on it; code the web
 /// target never compiles states under it that it expects what the lists refuse. Declared once,
 /// in the lints of the workspace's manifest.
 const WEB_ANALYSIS_CONDITION: &str = "t3dd_web_analysis";
 
 /// The lint of the compiler that says a stated expectation is not met, refused in the
-/// analysis for the web: an expectation stated under [`WEB_ANALYSIS_CONDITION`] whose code
-/// no longer calls what the lists refuse stops the step. Refusing warnings in the
-/// configuration of Cargo does not do it there: Cargo 1.100 does not fail a build whose
-/// messages it gives as JSON for its warnings.
+/// analysis for the web: any expectation not met in a crate it analyses stops the step, one
+/// stated under [`WEB_ANALYSIS_CONDITION`] whose code no longer calls what the lists refuse
+/// as well as one met only when compiling for another target. The refusal names the crate
+/// in the refused crates, never a refused call. Refusing warnings in the configuration of
+/// Cargo does not do it there: Cargo 1.100 does not fail a build whose messages it gives as
+/// JSON for its warnings.
 const UNMET_EXPECTATION_LINT: &str = "unfulfilled_lint_expectations";
 
 /// What asks Cargo to print what the compiler says as JSON on its standard output, each
@@ -572,7 +574,7 @@ mod tests {
     }
 
     /// The analysis for the web sets its condition of compilation among the options it gives
-    /// the compiler, and refuses an expectation not met: nothing else sets the condition.
+    /// the compiler, and refuses an expectation not met.
     #[test]
     fn the_web_analysis_sets_its_condition() {
         let analysis = web_analysis(Path::new("root"), WEB_TARGET, &["--package", "witness"]);
@@ -597,6 +599,41 @@ mod tests {
         }
     }
 
+    /// Nothing else sets the condition of the analysis for the web: the compilation of the
+    /// `check` step does not, and the sources of the tool write its text once, in
+    /// [`WEB_ANALYSIS_CONDITION`], which only this module can name; the analysis is the one
+    /// other command it builds.
+    #[test]
+    fn nothing_else_sets_the_web_analysis_condition() -> Result<()> {
+        let check = cargo_for_target(Path::new("root"), TargetStep::Check, WEB_TARGET);
+        let arguments: Vec<&std::ffi::OsStr> = check.get_args().collect();
+        assert!(
+            !arguments.iter().any(
+                |argument| *argument == CONDITION_OPTION || *argument == WEB_ANALYSIS_CONDITION
+            ),
+            "{arguments:?}"
+        );
+        let written = format!("\"{WEB_ANALYSIS_CONDITION}\"");
+        let mut found = Vec::new();
+        let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).map_err(Error::io("read", &folder))? {
+                let path = entry.map_err(Error::io("read", &folder))?.path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                    let text = std::fs::read_to_string(&path).map_err(Error::io("read", &path))?;
+                    found.extend(text.matches(written.as_str()).map(|_| path.clone()));
+                }
+            }
+        }
+        assert!(
+            matches!(found.as_slice(), [only] if only.ends_with("src/features.rs")),
+            "{written} written in {found:?}"
+        );
+        Ok(())
+    }
+
     /// Run by the `web-target` step, where the continuous integration installs the target:
     /// a crate of the web target that reads the clock or a file is refused, with the call and
     /// its line; a clean one passes, and so does one that expects the refusal under the
@@ -613,6 +650,8 @@ mod tests {
             "{marked}\n[lints.rust]\n\
              unexpected_cfgs = {{ level = \"warn\", check-cfg = [\"cfg({WEB_ANALYSIS_CONDITION})\"] }}"
         );
+        // The witness is compiled for the web only, so its expectation takes the condition of
+        // the analysis alone; code of the engine always takes the condition of the host too.
         let expectation = format!(
             "#[cfg_attr({WEB_ANALYSIS_CONDITION}, \
              expect(clippy::disallowed_methods, reason = \"a witness\"))]"
@@ -637,6 +676,8 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(refused.refused_crates, ["witness"], "{refused:?}");
+        // Refused for its expectation, which is no call: a refusal of the lists would name one.
+        assert!(refused.refused_calls.is_empty(), "{refused:?}");
         let clock = "/// Now.\npub fn now() -> std::time::Instant {\n    \
                      std::time::Instant::now()\n}\n";
         let file = "/// Read.\npub fn read() -> Vec<u8> {\n    \
