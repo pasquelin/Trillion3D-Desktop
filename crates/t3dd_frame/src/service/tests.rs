@@ -70,7 +70,7 @@ fn service_at_rest_allocates_nothing() -> Outcome {
     // Nothing waited: no version, nothing on the route, no deadline, no swap.
     assert!(load.route.is_empty());
     assert_eq!(load.due.0, None);
-    assert_eq!((load.swaps, load.swaps_overran), (0, 0));
+    assert_eq!((load.swaps, load.swaps_failed, load.swaps_overran), (0, 0, 0));
     assert_eq!(lot.plan.first, TickIndex(0));
     Ok(())
 }

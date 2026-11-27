@@ -1,6 +1,7 @@
 //! The nodes of the graph of service (`docs/design/frame.md` §3.8, amendment 7), each
 //! exclusive: it receives the lot of its track, in `&mut`, while no other node runs.
 
+use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -24,6 +25,8 @@ use crate::step::lot_of;
 pub(crate) struct SettingsIntake {
     pub(crate) commands: Arc<Registry>,
     pub(crate) clock: MonotonicClock,
+    /// Where the instant the lot began is left for the node of the hook.
+    pub(crate) lot_started: Arc<AtomicU64>,
 }
 
 impl ExclusiveTask for SettingsIntake {
@@ -33,6 +36,10 @@ impl ExclusiveTask for SettingsIntake {
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let lot = lot_of(input)?;
+        // The instant the lot began: read once, for the settings service and for the pause of
+        // a swap of the code.
+        let now = self.clock.now();
+        self.lot_started.store(now.0, Ordering::Relaxed);
         let returns = &mut lot.returns;
         let Some(load) = lot.service.main.as_deref_mut() else {
             return Ok(ExclusiveOutcome::Continue);
@@ -46,7 +53,7 @@ impl ExclusiveTask for SettingsIntake {
         let Some(service) = settings.as_deref_mut() else {
             return Ok(ExclusiveOutcome::Continue);
         };
-        service.begin_lot(self.clock.now(), &self.commands);
+        service.begin_lot(now, &self.commands);
         while let Some(delta) = returns.pop() {
             service.give_back(delta);
         }

@@ -10,6 +10,9 @@
 //! The hook is kept in the state of the service of the main track (`MainServiceLoad::hook`),
 //! which the lot of service reaches in `&mut` through its input.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
 use t3dd_base::{MonotonicClock, PERMILLE, TrackId};
 use t3dd_ecs::World;
 use t3dd_settings::SettingValue;
@@ -56,6 +59,8 @@ pub enum ServiceHook {
 /// The node of the hook of the service lot of the main track.
 pub(crate) struct ServiceHookNode {
     pub(crate) clock: MonotonicClock,
+    /// The instant node S1 began the lot.
+    pub(crate) lot_started: Arc<AtomicU64>,
 }
 
 /// The caps of a swap in the copies of `world`: the declared defaults where it has none.
@@ -93,14 +98,21 @@ impl ExclusiveTask for ServiceHookNode {
         let Some(hook) = load.hook.as_mut() else {
             return Ok(ExclusiveOutcome::Continue);
         };
-        let started = self.clock.now();
         let result = match hook {
             ServiceHook::CodeSwap(swap) => swap.swap(&mut ServiceContext { track, world }),
         };
-        let report = match result {
-            // Nothing to swap: nothing counted, no cap read.
+        // Nothing to swap: nothing counted, no cap read, the clock not read.
+        let snapshot = match &result {
             Ok(None) => return Ok(ExclusiveOutcome::Continue),
-            Ok(Some(report)) => report,
+            Ok(Some(report)) => report.snapshot_ns,
+            Err(_) => 0,
+        };
+        // A swap tried, made or failed: its whole pause, from the instant node S1 began the
+        // lot, is compared with its caps.
+        let started = self.lot_started.load(Ordering::Relaxed);
+        let pause = self.clock.now().0.saturating_sub(started);
+        match &result {
+            Ok(_) => load.swaps = load.swaps.saturating_add(1),
             Err(error) => {
                 load.swaps_failed = load.swaps_failed.saturating_add(1);
                 t3dd_journal::journal!(
@@ -109,19 +121,15 @@ impl ExclusiveTask for ServiceHookNode {
                     "the swap of the code failed ({}): the steps go on with the code before",
                     error.code.as_str()
                 );
-                return Ok(ExclusiveOutcome::Continue);
             }
-        };
-        let pause = self.clock.now().0.saturating_sub(started.0);
-        load.swaps = load.swaps.saturating_add(1);
-        // The caps are read after a swap only, in the copies of the main world.
+        }
+        // The caps are read after a swap tried only, in the copies of the main world.
         let (pause_steps, snapshot_permille) = caps(world);
         let pause_cap = step_ns.saturating_mul(pause_steps);
         let snapshot_cap = u64::try_from(
             u128::from(step_ns) * u128::from(snapshot_permille) / u128::from(PERMILLE),
         )
         .unwrap_or(u64::MAX);
-        let snapshot = report.snapshot_ns;
         let pause_over = pause > pause_cap;
         let snapshot_over = snapshot > snapshot_cap;
         if pause_over || snapshot_over {

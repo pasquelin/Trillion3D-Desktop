@@ -54,13 +54,13 @@ impl CodeSwap for Reloader {
         if self.idle.load(Ordering::Acquire) {
             return Ok(None);
         }
+        std::thread::sleep(self.sleep);
         if self.fail.load(Ordering::Acquire) {
             return Err(t3dd_base::EngineError::new(
                 t3dd_frame::track::codes::UNKNOWN_TRACK,
                 t3dd_base::message!("the double of the reloader fails"),
             ));
         }
-        std::thread::sleep(self.sleep);
         while self.hold.load(Ordering::Acquire) {
             std::thread::yield_now();
         }
@@ -256,4 +256,30 @@ fn counts(rig: &mut Rig) -> (u64, u64, u64) {
     rig.conductor.main_service_load().map_or((0, 0, 0), |load| {
         (load.swaps, load.swaps_failed, load.swaps_overran)
     })
+}
+
+#[test]
+fn failed_swap_compared_with_its_caps() {
+    within(|| {
+        let (mut rig, main, _, mut settings) = main_rig();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut reloader = Reloader::new(&calls);
+        // A swap that holds the steps two nominal steps, then fails.
+        reloader.sleep = Duration::from_nanos(2 * STEP_120);
+        reloader.fail.store(true, Ordering::Release);
+        rig.conductor
+            .set_service_hook(Some(ServiceHook::CodeSwap(Box::new(reloader))));
+        settings.write(
+            &mut rig,
+            main,
+            "frame.reload.max_pause_steps",
+            SettingValue::Unsigned(1),
+        );
+        let start = rig.conductor.time();
+        rig.settle(start);
+        rig.ask_service(main);
+        rig.settle(start);
+        // Failed, and past its cap of one step: both are said.
+        assert_eq!(counts(&mut rig), (0, 1, 1));
+    });
 }
