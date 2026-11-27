@@ -433,9 +433,11 @@ mod declared {
     pub struct StatusResult {
         /// How many times the catalogue was built: once.
         pub catalog_builds: u64,
-        /// Calls left for a later boundary by the budget.
+        /// Calls left for a later boundary by the budget; each counted once, under the reason
+        /// of its first wait.
         pub deferred_by_budget: u64,
-        /// Global calls left for a later pass for want of a place for their answers.
+        /// Global calls left for a later pass for want of a place for their answers; each
+        /// counted once, under the reason of its first wait.
         pub deferred_by_room: u64,
         /// Commands that passed the budget alone.
         pub slow_commands: u64,

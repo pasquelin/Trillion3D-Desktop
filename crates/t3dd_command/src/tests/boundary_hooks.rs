@@ -69,7 +69,8 @@ impl BoundaryHook for RecordingHook {
     }
 }
 
-/// An agent's source linked through the tool, bound to `player` on the main track.
+/// An agent's source linked through the tool, bound to `player` on the main track; its
+/// author is `linked_agent`'s, which none of these tests reads.
 fn agent(number: u32, player: u32) -> CallSource {
     let mut source = linked_agent(number);
     source.bindings.set(MAIN, PlayerId::from_raw(player));

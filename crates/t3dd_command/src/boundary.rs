@@ -329,7 +329,8 @@ impl TrackCommands {
     /// draw on the source of identities of the track, take the first ranks of the boundary
     /// and enter its record. It opens the boundary: the ranks start again from zero, and
     /// `apply_surface_writes` of the same step goes on after them; a second sink of the same
-    /// step goes on after the first.
+    /// step goes on after the first, before its boundary; one opened after it starts again
+    /// from zero.
     pub fn sent_calls<'a>(
         &'a mut self,
         registry: &'a Registry,
@@ -1713,31 +1714,19 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         registry.tell_expired(dropped);
     }
     flush_waiting(registry, waiting, &mut woke);
-    let left = core::array::from_fn(|list| LeftAtHead {
-        counted: registry.left_counted[list].load(Ordering::Relaxed),
-        taken: 0,
-        left: None,
-        by_room: false,
-    });
-    let mut pass = ServicePass {
+    let mut pass = ServicePass::start(
         registry,
-        lent,
-        steps,
-        tick,
-        waiting,
-        ids,
-        report: BoundaryReport::default(),
+        GlobalInput {
+            lent,
+            steps,
+            tick,
+            waiting,
+            ids,
+            record,
+            deadline,
+        },
         woke,
-        rank: 0,
-        retry_due: registry.retry_carried.swap(false, Ordering::AcqRel),
-        retry_left: registry.retry_left.swap(0, Ordering::AcqRel),
-        record,
-        deadline,
-        number: registry.service_passes.fetch_add(1, Ordering::Relaxed) + 1,
-        begun: false,
-        left,
-        refused_by_room: false,
-    };
+    );
     // A retry the last deadline cut goes on first: it takes the first element of the pass.
     pass.retry_due_ones();
     // The ends applied in several slices go on first, each once per pass.
@@ -1905,7 +1894,45 @@ struct ServicePass<'w> {
     refused_by_room: bool,
 }
 
-impl ServicePass<'_> {
+impl<'w> ServicePass<'w> {
+    /// A pass begins: its number drawn, the retry the last pass carried taken, what the
+    /// last pass counted at the head of each list read.
+    fn start(registry: &'w Registry, input: GlobalInput<'w>, woke: bool) -> Self {
+        let GlobalInput {
+            lent,
+            steps,
+            tick,
+            waiting,
+            ids,
+            record,
+            deadline,
+        } = input;
+        Self {
+            registry,
+            lent,
+            steps,
+            tick,
+            waiting,
+            ids,
+            report: BoundaryReport::default(),
+            woke,
+            rank: 0,
+            retry_due: registry.retry_carried.swap(false, Ordering::AcqRel),
+            retry_left: registry.retry_left.swap(0, Ordering::AcqRel),
+            record,
+            deadline,
+            number: registry.service_passes.fetch_add(1, Ordering::Relaxed) + 1,
+            begun: false,
+            left: core::array::from_fn(|list| LeftAtHead {
+                counted: registry.left_counted[list].load(Ordering::Relaxed),
+                taken: 0,
+                left: None,
+                by_room: false,
+            }),
+            refused_by_room: false,
+        }
+    }
+
     /// Whether one more element may begin: never while its answer would find no place
     /// (`has_room`); otherwise the first of the pass always, as at the boundary of a track,
     /// so that each pass moves on, and the others while the budget of the lot lasts.
@@ -2737,31 +2764,21 @@ mod tests {
         let mut lent = crate::tests::TestWorld::new(&limits, crate::tests::LEAST_INBOUND_PLACES);
         let mut steps = crate::history::NoDocuments;
         let mut ids = IdSource::new(t3dd_base::SessionSeed(1), 0)?;
-        let mut pass = ServicePass {
-            registry: &registry,
-            lent: &mut lent,
-            steps: &mut steps,
-            tick: TickIndex(0),
-            waiting: &mut waiting,
-            ids: &mut ids,
-            report: BoundaryReport::default(),
-            woke: false,
-            rank: 0,
-            retry_due: false,
-            retry_left: 0,
-            record: None,
-            deadline: Nanos(u64::MAX),
-            number: 1,
-            begun: false,
-            left: core::array::from_fn(|_| LeftAtHead {
-                counted: 0,
-                taken: 0,
-                left: None,
-                by_room: false,
-            }),
-            refused_by_room: false,
-        };
-        // Another track takes the last place out between the look and the deposit.
+        let mut pass = ServicePass::start(
+            &registry,
+            GlobalInput {
+                lent: &mut lent,
+                steps: &mut steps,
+                tick: TickIndex(0),
+                waiting: &mut waiting,
+                ids: &mut ids,
+                record: None,
+                deadline: Nanos(u64::MAX),
+            },
+            false,
+        );
+        // The look gives the table to the place left out, the outbound queue full again;
+        // another track then tries to take a place out before the answer is deposited.
         let other = crate::tests::filler();
         let answer = crate::tests::filler();
         let counted = allocation_counter::measure(|| {
