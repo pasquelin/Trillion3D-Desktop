@@ -122,8 +122,8 @@ fn lost() -> ErrorData {
 }
 
 /// Reads the catalogue again when the host froze a new one, off the threads of `rmcp`, since
-/// reading a catalogue may take a while: for a request that found the catalogue stale, in the
-/// one look it takes under the lock. The lock of the server is held only to look and to store
+/// reading a catalogue may take a while: for a request whose caller found the catalogue stale
+/// in its own look under the lock. The lock of the server is held only to look and to store
 /// (amendment 30, F9): the catalogue is read and built out of it. One reading at a time, in its
 /// turn (`reading`): once a request has the turn, at once or after waiting for a reading going
 /// on, it looks under the lock here, on the thread of the server; it finds the catalogue fresh

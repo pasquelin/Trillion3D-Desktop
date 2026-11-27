@@ -206,8 +206,8 @@ impl Answers {
             }
         };
         match asked {
-            Asked::Taken(rank) => Some(rank),
-            Asked::Closed => None,
+            PlaceAsked::Taken(rank) => Some(rank),
+            PlaceAsked::Closed => None,
         }
     }
 
@@ -455,25 +455,25 @@ impl Answers {
 }
 
 /// What a call that asked a place of the table got.
-enum Asked {
+enum PlaceAsked {
     /// The place `rank`, taken.
     Taken(usize),
-    /// None: the gate closed.
+    /// No place: the gate closed.
     Closed,
 }
 
 /// What a call that asks a place of `table` gets now; `None` when every place is taken, and it
 /// must wait for one.
-fn take_place(table: &mut Table) -> Option<Asked> {
+fn take_place(table: &mut Table) -> Option<PlaceAsked> {
     if table.closed {
-        return Some(Asked::Closed);
+        return Some(PlaceAsked::Closed);
     }
     let rank = table
         .slots
         .iter()
         .position(|slot| matches!(slot, Slot::Free))?;
     table.slots[rank] = Slot::Reserved;
-    Some(Asked::Taken(rank))
+    Some(PlaceAsked::Taken(rank))
 }
 
 /// The source, when no call holds it; a poisoned lock is taken as it is.

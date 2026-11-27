@@ -520,7 +520,7 @@ impl McpServer {
 
     /// Whether the catalogue of `generation` is still to read: neither the one served, nor one
     /// found unreadable; or the one served, its pages made under settings that changed since.
-    pub(crate) fn stale(&self, generation: u64) -> bool {
+    fn stale(&self, generation: u64) -> bool {
         let seen = self
             .catalogue
             .as_ref()
