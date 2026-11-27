@@ -129,10 +129,7 @@ pub(crate) mod errors {
             phase = name(phases.0),
             other = name(phases.1),
         );
-        EngineError::new(
-            codes::ORDER_CYCLE,
-            ErrorMessage::built(&ORDER_AGAINST_MODULE, text, Vec::new()),
-        )
+        order_cycle_built(&ORDER_AGAINST_MODULE, text)
     }
 
     /// The template of the refusal of a system ordered against its own module: a text built
@@ -150,9 +147,15 @@ pub(crate) mod errors {
         let text = format!(
             "the constraints of order make a cycle: the system {system} runs after or before its own module {module}, which holds it"
         );
+        order_cycle_built(&ORDER_OWN_MODULE, text)
+    }
+
+    /// A cycle of the constraints of order said by `text`, built off the frame, with the hint
+    /// of `template`.
+    fn order_cycle_built(template: &'static MessageTemplate, text: String) -> FrameError {
         EngineError::new(
             codes::ORDER_CYCLE,
-            ErrorMessage::built(&ORDER_OWN_MODULE, text, Vec::new()),
+            ErrorMessage::built(template, text, Vec::new()),
         )
     }
 

@@ -313,7 +313,7 @@ fn check_passes_in_one_phase(
 /// and a constraint on a module with no system in the phase of `system`, all of whose systems
 /// run in phases the constraint contradicts (amendment 13 point 88 (c)). A constraint on a
 /// system or a module the graph does not hold binds nothing; one on a module with systems in
-/// the phase binds those (`in_module_of_phase`).
+/// the phase binds those (`OrderIndex::aimed`).
 fn check_across_phases(system: &StepSystem, index: &OrderIndex<'_>) -> Result<(), FrameError> {
     let phase = PhaseName::of_system(system.decl.phase);
     let phase_of = |place: usize| PhaseName::of_system(index.systems[place].decl.phase);
@@ -386,33 +386,19 @@ impl<'s> OrderIndex<'s> {
 
     /// The places of the systems named `name`.
     fn named(&self, name: &str) -> &[usize] {
-        let of = |place: &usize| self.systems[*place].decl.name;
-        let start = self.by_name.partition_point(|place| of(place) < name);
-        let end = self.by_name.partition_point(|place| of(place) <= name);
-        &self.by_name[start..end]
+        run_of(&self.by_name, name, |place| self.systems[place].decl.name)
     }
 
     /// The places of the systems of `module`, phase by phase, in their order.
     fn of_module(&self, module: &str) -> &[usize] {
-        let of = |place: &usize| self.systems[*place].decl.module;
-        let start = self.by_module.partition_point(|place| of(place) < module);
-        let end = self.by_module.partition_point(|place| of(place) <= module);
-        &self.by_module[start..end]
+        run_of(&self.by_module, module, |place| self.systems[place].decl.module)
     }
 
     /// The places of the systems of `module` in `phase`, in their order.
     fn of_module_in(&self, module: &str, phase: Option<PhaseName>) -> &[usize] {
-        let of = |place: &usize| {
-            let decl = self.systems[*place].decl;
-            (decl.module, PhaseName::of_system(decl.phase))
-        };
-        let start = self
-            .by_module
-            .partition_point(|place| of(place) < (module, phase));
-        let end = self
-            .by_module
-            .partition_point(|place| of(place) <= (module, phase));
-        &self.by_module[start..end]
+        run_of(self.of_module(module), phase, |place| {
+            PhaseName::of_system(self.systems[place].decl.phase)
+        })
     }
 
     /// The places a constraint that names `name` aims at in `phase`: the system of that name
@@ -423,6 +409,14 @@ impl<'s> OrderIndex<'s> {
             .chain(self.of_module_in(name, phase))
             .copied()
     }
+}
+
+/// The run of `sorted`, which is in the order of `key`, whose key is `at`: two searches by
+/// halves.
+fn run_of<K: Ord>(sorted: &[usize], at: K, key: impl Fn(usize) -> K) -> &[usize] {
+    let start = sorted.partition_point(|&place| key(place) < at);
+    let end = sorted.partition_point(|&place| key(place) <= at);
+    &sorted[start..end]
 }
 
 /// Whether the constraint of `declaring` that names `module` aims at `other`: a name of one
