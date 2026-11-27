@@ -20,7 +20,7 @@ use super::config::{ConductorDrive, FrameSettings};
 use super::errors;
 use super::hook::{LotChoice, TrackHook};
 use super::lot::{ImageInput, MainServiceLoad, SleepRequest, SpareOwnerLists, TrackLot};
-use super::mail::{RouteEntry, SettingsReturns, reserve_total};
+use super::mail::{RETURNS_PER_MAILBOX_SLOT, RouteEntry, SettingsReturns, reserve_total};
 use super::output::{FrameLoad, FrameLoadCell, ImageReport, ImageRequest, OutputId, OutputStage};
 use super::port::{FrameCompletionPort, LotKind, LotKinds, Returned, RunEndHook};
 use super::service::{ServiceDemand, ServiceSource};
@@ -28,7 +28,7 @@ use super::waiter::{ConductorWaiter, WaitPrecision, WakeCause, WakeHandle};
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
-use crate::ring::{FrameRing, FrameSlot, MIN_RING_SLOTS, RingOrder};
+use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
 
 /// The graphs a track is born with, compiled off the frame and bound: its steps, its service,
@@ -109,8 +109,8 @@ struct TrackEntry {
     /// Whether its last lot was a lot of service: its next point of service comes after its
     /// next lot of steps, if steps are due (§3.8).
     served_last: bool,
-    lots: [u64; 2],
-    refused: [u64; 2],
+    lots: [u64; LotKind::TRACK_KINDS],
+    refused: [u64; LotKind::TRACK_KINDS],
     steps: u64,
 }
 
@@ -186,11 +186,11 @@ pub struct ConductorStatus {
     /// Its wakes before a deadline.
     pub wakes_woken: u64,
     /// Its lots refused by the scheduler, by kind of lot (`frame.run_refused`).
-    pub run_refused: [u64; 3],
+    pub run_refused: [u64; LotKind::ALL.len()],
     /// The cycles the main track's service lot was held back (`frame.settings.held_back`).
     pub settings_held_back: u64,
     /// The lots that failed, by kind (`frame.stage_failed`).
-    pub stage_failed: [u64; 3],
+    pub stage_failed: [u64; LotKind::ALL.len()],
     /// The lots of steps of no step launched for a paused track with settings to apply.
     pub settings_only_lots: u64,
     /// The sleeping tracks woken by settings.
@@ -455,7 +455,10 @@ impl FrameConductor {
     ///
     /// # Errors
     ///
-    /// The table of ports is full (`task.port_table_full`).
+    /// A value of `settings` outside the bounds of its setting (`setting.out_of_range`, the
+    /// bounds cited: `FrameSettings::check`); `frame.tracks.initial` above
+    /// `frame.tracks.limit` (`setting.invalid_combination`, both named); the table of ports is
+    /// full (`task.port_table_full`).
     pub fn new(
         settings: &FrameSettings,
         waiter: Box<dyn ConductorWaiter>,
@@ -463,6 +466,7 @@ impl FrameConductor {
         scheduler: &Scheduler,
         drive: ConductorDrive,
     ) -> Result<Self, FrameError> {
+        settings.check()?;
         let wake = waiter.wake_handle();
         let capacity =
             NonZeroUsize::new(settings.tracks_limit.saturating_add(1)).unwrap_or(NonZeroUsize::MIN);
@@ -635,7 +639,10 @@ impl FrameConductor {
     }
 
     /// The lots of steps and of service launched for `track`, and those refused.
-    pub fn track_lots(&self, track: TrackId) -> Option<([u64; 2], [u64; 2])> {
+    pub fn track_lots(
+        &self,
+        track: TrackId,
+    ) -> Option<([u64; LotKind::TRACK_KINDS], [u64; LotKind::TRACK_KINDS])> {
         let entry = self.entry(track)?;
         Some((entry.lots, entry.refused))
     }
@@ -888,18 +895,24 @@ impl FrameConductor {
                 return Err(error);
             }
         };
-        if let Err(error) = self.ensure_port(scheduler, self.stages.len()) {
-            Self::release_slots(scheduler, slots.all());
-            let _ = self.tracks.remove(id);
-            return Err(error);
-        }
+        let ring = self
+            .ensure_port(scheduler, self.stages.len())
+            .and_then(|()| FrameRing::new(id, self.slots_for(spec_rate), pending, self.ring_order));
+        let ring = match ring {
+            Ok(ring) => ring,
+            Err(error) => {
+                Self::release_slots(scheduler, slots.all());
+                let _ = self.tracks.remove(id);
+                return Err(error);
+            }
+        };
         let mailbox_slots = self.settings.settings_mailbox_slots;
         let carrier: Box<dyn RunInput> =
             Box::new(TrackLot::new(id, world, anchor, step, mailbox_slots));
         let entry = TrackEntry {
             carrier: Some(carrier),
             slots,
-            ring: FrameRing::new(id, self.slots_for(spec_rate), pending, self.ring_order),
+            ring,
             version_base: VersionBase::default(),
             flight: None,
             hook: None,
@@ -913,8 +926,8 @@ impl FrameConductor {
             old_ring: None,
             retry_at: None,
             served_last: false,
-            lots: [0; 2],
-            refused: [0; 2],
+            lots: [0; LotKind::TRACK_KINDS],
+            refused: [0; LotKind::TRACK_KINDS],
             steps: 0,
         };
         let place = usize::from(id.to_raw());
@@ -924,8 +937,9 @@ impl FrameConductor {
         if let Some(slot) = self.entries.get_mut(place) {
             *slot = Some(entry);
         }
-        self.spare_returns
-            .push(SettingsReturns::new(mailbox_slots.saturating_mul(2)));
+        self.spare_returns.push(SettingsReturns::new(
+            mailbox_slots.saturating_mul(RETURNS_PER_MAILBOX_SLOT),
+        ));
         self.reserve_owners();
         if self.main_track.is_none() {
             self.main_track = Some(id);
@@ -983,7 +997,8 @@ impl FrameConductor {
     /// Reserves slots for `graphs` and installs them; on a refusal, every slot it reserved is
     /// given back before the error.
     fn install_all(scheduler: &Scheduler, graphs: TrackGraphs) -> Result<TrackSlots, FrameError> {
-        let mut taken = Vec::with_capacity(graphs.more.len() + 2);
+        // One graph for each kind of lot of a track, then the others.
+        let mut taken = Vec::with_capacity(graphs.more.len() + LotKind::TRACK_KINDS);
         let installed = Self::install_each(scheduler, graphs, &mut taken);
         if installed.is_err() {
             Self::release_slots(scheduler, taken);
@@ -1027,8 +1042,7 @@ impl FrameConductor {
             .flatten()
             .map(|entry| entry.ring.slots())
             .max()
-            .unwrap_or(self.settings.pipeline_slots)
-            .max(MIN_RING_SLOTS);
+            .unwrap_or(self.settings.pipeline_slots);
         self.tracks.capacity().saturating_mul(most)
     }
 
@@ -1124,11 +1138,13 @@ impl FrameConductor {
         // The rings grow now, off the frame, to their effective count (amendment 9, point 27).
         self.grow_rings();
         self.spare_returns.push(SettingsReturns::new(
-            self.settings.settings_mailbox_slots.saturating_mul(2),
+            self.settings
+                .settings_mailbox_slots
+                .saturating_mul(RETURNS_PER_MAILBOX_SLOT),
         ));
         self.reserve_owners();
         self.retarget(scheduler);
-        self.follow_master_in_lockstep();
+        self.follow_master_in_lockstep()?;
         Ok(output)
     }
 
@@ -1136,7 +1152,7 @@ impl FrameConductor {
     /// added (amendment 9, point 5): a track added before its stage does not run at a
     /// fraction of its speed. `max_pending_ticks` is raised with them, once the ring of the
     /// track is home (its slots are reserved again then), and the journal says so.
-    fn follow_master_in_lockstep(&mut self) {
+    fn follow_master_in_lockstep(&mut self) -> Result<(), FrameError> {
         let master = self.master_rate();
         let order = self.ring_order;
         for (id, track) in self.tracks.iter_mut() {
@@ -1150,7 +1166,8 @@ impl FrameConductor {
                 && let Some(entry) = entry_in(&mut self.entries, id)
             {
                 let raised = usize::try_from(substeps).unwrap_or(usize::MAX);
-                let ring = FrameRing::new(id, entry.ring.slots(), raised, order);
+                // A ring that lives has its slots checked: the same count is never refused.
+                let ring = FrameRing::new(id, entry.ring.slots(), raised, order)?;
                 entry.pending_raise = Some((substeps, ring));
                 take_raised_ring(track, entry);
                 // Replaced here, off the frame: the old ring goes at once.
@@ -1158,6 +1175,7 @@ impl FrameConductor {
                 journal_raise(pending, substeps, entry.pending_raise.is_none());
             }
         }
+        Ok(())
     }
 
     /// Drives the tracks in the external mode by `source`, started now on a peripheral
@@ -1280,7 +1298,7 @@ impl FrameConductor {
     /// steps of an image come from the exact cadences; a master without a cadence counts one.
     /// Without a stage, the slot is free again as soon as it is published: the value asked.
     fn slots_for(&self, rate: Rate) -> usize {
-        let asked = self.settings.pipeline_slots.max(MIN_RING_SLOTS);
+        let asked = self.settings.pipeline_slots;
         if self.stages.is_empty() {
             return asked;
         }
@@ -2151,7 +2169,7 @@ impl FrameConductor {
                 });
                 entry.left_over_half = false;
                 entry.retry_at = None;
-                entry.lots[1] += 1;
+                entry.lots[LotKind::Service.rank()] += 1;
                 entry.served_last = true;
                 if for_due {
                     self.status.service_due_lots += 1;
@@ -2161,7 +2179,7 @@ impl FrameConductor {
                 report.launched += 1;
             }
             Err(refused) => {
-                entry.refused[1] += 1;
+                entry.refused[LotKind::Service.rank()] += 1;
                 self.status.run_refused[LotKind::Service.rank()] += 1;
                 let mut input = refused.input;
                 if let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>() {
@@ -2427,7 +2445,7 @@ impl FrameConductor {
                 if plan.ticks > 0 && sim.clock.step_mode() == StepMode::Variable {
                     entry.variable_image = master_image.unwrap_or(0);
                 }
-                entry.lots[0] += 1;
+                entry.lots[LotKind::Step.rank()] += 1;
                 entry.served_last = false;
                 self.in_flight += 1;
                 self.port_flight += 1;
@@ -2444,7 +2462,7 @@ impl FrameConductor {
             Err(refused) => {
                 // The input comes back: the lot is late, retried at the next cycle, counted.
                 let full = matches!(refused.error, GraphError::Task(TaskError::QueueFull));
-                entry.refused[0] += 1;
+                entry.refused[LotKind::Step.rank()] += 1;
                 self.status.run_refused[LotKind::Step.rank()] += 1;
                 let mut input = refused.input;
                 if let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>() {

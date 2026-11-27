@@ -327,12 +327,16 @@ fn close_takes_back_a_lot_back_before_its_wait() {
             Box::new(ParkWaiter::new(
                 scheduler.clock(),
                 t3dd_base::NanoDuration(0),
-                16,
+                crate::l2_common::wakes(16),
             ))
         });
         close_with_a_lot_coming_back(|scheduler| {
-            match HelperSleepWaiter::new(scheduler, 2, FrameSettings::default().helper_slice(), 16)
-            {
+            match HelperSleepWaiter::new(
+                scheduler,
+                2,
+                FrameSettings::default().helper_slice(),
+                crate::l2_common::wakes(16),
+            ) {
                 Ok(waiter) => Box::new(waiter),
                 Err(error) => panic!("{error}"),
             }
@@ -341,7 +345,7 @@ fn close_takes_back_a_lot_back_before_its_wait() {
         close_with_a_lot_coming_back(|scheduler| {
             Box::new(t3dd_frame::conductor::FutexDeadlineWaiter::new(
                 scheduler.clock(),
-                16,
+                crate::l2_common::wakes(16),
             ))
         });
     });

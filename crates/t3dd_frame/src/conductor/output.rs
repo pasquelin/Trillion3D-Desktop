@@ -152,7 +152,8 @@ impl FrameLoadCell {
                 },
                 period_ns: self.period_ns.load(Ordering::Acquire),
             };
-            if before.is_multiple_of(2) && self.sequence.load(Ordering::Acquire) == before {
+            // An odd sequence: a write is under way.
+            if before & 1 == 0 && self.sequence.load(Ordering::Acquire) == before {
                 return load;
             }
             core::hint::spin_loop();

@@ -4,14 +4,19 @@
 
 use core::num::NonZeroU32;
 
-use t3dd_base::{Nanos, Rate, TickIndex};
+use t3dd_base::{NS_PER_SECOND, Nanos, Rate, TickIndex};
 
-use super::anchor::{NS_PER_SECOND, RateAnchor, SimInstant, SimStep, tick_at, tick_start};
+use super::anchor::{RateAnchor, SimInstant, SimStep, nearest_quotient, tick_at, tick_start};
 use super::catchup::{CatchupLimits, DropCause, DropTotals, LotPlan, TimeDropped};
 use super::real::{RealAnchor, SimSpeed};
+use crate::settings::FrameLockstepSettings;
 
-/// How a track's steps become due: `frame.clock_mode`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// How a track's steps become due: `frame.clock_mode`, a choice named by its variants in
+/// `snake_case` (`realtime`, `as_fast_as_possible`, `lockstep`, `external`).
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, t3dd_settings::SettingChoice, t3dd_reflect::Reflect,
+)]
+#[reflect(name = "frame.clock_mode_choice")]
 pub enum ClockMode {
     /// Each step is due at the start of its interval in real time, at the track's speed.
     Realtime,
@@ -37,12 +42,19 @@ pub enum StepMode {
     Variable,
 }
 
-/// The bounds of a variable step, in nominal steps.
+/// The bounds of a variable step, in nominal steps. Its divisor is never zero, by its type:
+///
+/// ```compile_fail,E0308
+/// let bounds = t3dd_frame::clock::VariableBounds {
+///     min_step_fraction: 0,
+///     max_step_ticks: 8,
+/// };
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct VariableBounds {
     /// A step lasts at least the nominal step divided by this:
     /// `frame.sim.variable.min_step_fraction`.
-    pub min_step_fraction: u32,
+    pub min_step_fraction: NonZeroU32,
     /// A step lasts at most this many nominal steps: `frame.sim.variable.max_step_ticks`.
     pub max_step_ticks: u32,
 }
@@ -404,7 +416,8 @@ impl TrackClock {
     /// at the track's speed in real time, the nominal step otherwise; within the bounds.
     fn variable_duration(&self, now: Nanos) -> u64 {
         let nominal = self.step.duration_ns;
-        let shortest = (nominal / u64::from(self.variable.min_step_fraction.max(1))).max(1);
+        // At least a nanosecond: a step of no duration is not a step.
+        let shortest = (nominal / u64::from(self.variable.min_step_fraction.get())).max(1);
         let longest = nominal
             .saturating_mul(u64::from(self.variable.max_step_ticks))
             .max(shortest);
@@ -530,14 +543,16 @@ impl TrackClock {
 }
 
 /// The `auto` rule of `frame.lockstep.substeps`: the whole number nearest to the ratio of
-/// the project's rate to the output's (a half rounded up), at least one. 120 per second
-/// over an output at 24000/1001 gives 5.
+/// the project's rate to the output's (a half rounded up), within the bounds the setting
+/// declares (`FrameLockstepSettings::SUBSTEPS_RANGE`, amendment 11 point 49 (b)). 120 per
+/// second over an output at 24000/1001 gives 5.
 pub fn lockstep_substeps(project: Rate, output: Rate) -> u32 {
+    let bounds = FrameLockstepSettings::SUBSTEPS_RANGE;
     let above = u128::from(project.num()) * u128::from(output.den());
     let below = u128::from(project.den()) * u128::from(output.num());
-    u32::try_from((2 * above + below) / (2 * below))
+    u32::try_from(nearest_quotient(above, below))
         .unwrap_or(u32::MAX)
-        .max(1)
+        .clamp(*bounds.start(), *bounds.end())
 }
 
 /// The rate a track runs at in lockstep: `substeps` times the output's rate, so that a
@@ -563,19 +578,20 @@ pub fn lockstep_rate(output: Rate, substeps: NonZeroU32) -> Option<Rate> {
 #[cfg(test)]
 mod tests {
     use super::super::anchor::SimClock;
-    use super::super::catchup::ticks_per_job_for_span;
     use super::*;
+    use crate::conductor::FrameSettings;
 
+    /// The steps of an image in lockstep: five, the count of 120 per second over a film at
+    /// 24000/1001, which the tests of lockstep play.
+    const LOCKSTEP_SUBSTEPS: u32 = 5;
+
+    /// The settings of a clock in `mode` at `rate`, at the declared defaults but for the steps
+    /// of an image.
     fn settings(mode: ClockMode, rate: Rate) -> ClockSettings {
         ClockSettings {
             mode,
-            speed: SimSpeed::NORMAL,
-            limits: CatchupLimits::derived(ticks_per_job_for_span(rate, 67)),
-            variable: VariableBounds {
-                min_step_fraction: 64,
-                max_step_ticks: 8,
-            },
-            lockstep_substeps: 5,
+            lockstep_substeps: LOCKSTEP_SUBSTEPS,
+            ..FrameSettings::default().clock_settings(rate, None)
         }
     }
 
@@ -585,6 +601,12 @@ mod tests {
         assert_eq!(lockstep_substeps(Rate::whole(120), film), 5);
         assert_eq!(lockstep_substeps(Rate::whole(120), Rate::whole(60)), 2);
         assert_eq!(lockstep_substeps(Rate::whole(30), Rate::whole(60)), 1);
+        // The rule keeps within the bounds of `frame.lockstep.substeps`: 1 000 steps per
+        // second over an image every two seconds would be 2 000.
+        assert_eq!(
+            lockstep_substeps(Rate::whole(1_000), Rate::new_const(1, 2)),
+            *FrameLockstepSettings::SUBSTEPS_RANGE.end()
+        );
         let Some(five) = NonZeroU32::new(5) else {
             panic!("five is not zero");
         };

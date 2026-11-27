@@ -23,6 +23,12 @@ use t3dd_tasks::{
 use crate::conductor::WakeHandle;
 use crate::track::FrameError;
 
+/// Fixed (structure): the beats the ring of a source holds for each period of its delay of
+/// loss (`frame.clock.external_timeout_periods`, `frame.md` amendment 8 point 8): the window
+/// the source writes and the window the conductor reads, so that a source that beats
+/// through a whole delay of loss never finds the ring full.
+const BEATS_PER_TIMEOUT_PERIOD: usize = 2;
+
 /// A beat of an external source: the monotonic instant it came at and, when the source
 /// knows them, the number of its image, its time code (in the format the source declares),
 /// a wall time, and the instant the image is to be shown at.
@@ -130,16 +136,17 @@ pub(crate) struct ExternalClockFeed {
 }
 
 impl ExternalClockFeed {
-    /// Starts `source` on a peripheral thread of `scheduler`, with a ring for twice the beats
-    /// of the delay of loss (`timeout_periods`, `frame.clock.external_timeout_periods`):
-    /// beats wait there for the conductor, which reads them at each cycle. The delay of loss
-    /// starts at `now`, the instant of the pose in the conductor's own time (amendment 9,
-    /// point 9): never its last cycle.
+    /// Starts `source` on a peripheral thread of `scheduler`, with a ring for
+    /// `BEATS_PER_TIMEOUT_PERIOD` beats per period of the delay of loss (`periods`,
+    /// `frame.clock.external_timeout_periods`, checked against the bounds of the setting when
+    /// the conductor was made): beats wait there for the conductor, which reads them at each
+    /// cycle. The delay of loss starts at `now`, the instant of the pose in the conductor's
+    /// own time (amendment 9, point 9): never its last cycle.
     pub(crate) fn start(
         scheduler: &Scheduler,
         mut source: Box<dyn ExternalClockSource>,
         wake: WakeHandle,
-        timeout_periods: u32,
+        periods: u32,
         now: Nanos,
     ) -> Result<Self, FrameError> {
         let cadence = source.cadence();
@@ -153,11 +160,10 @@ impl ExternalClockFeed {
             restorations: 0,
             last: None,
         };
-        let periods = timeout_periods.max(1);
         let timeout_ns = u64::try_from(cadence.instant_ns(u64::from(periods))).unwrap_or(u64::MAX);
         let capacity = usize::try_from(periods)
             .ok()
-            .and_then(|periods| periods.checked_mul(2))
+            .and_then(|periods| periods.checked_mul(BEATS_PER_TIMEOUT_PERIOD))
             .and_then(NonZeroUsize::new)
             .unwrap_or(NonZeroUsize::MIN);
         let (mut producer, ticks) = SpscRing::new(capacity);
