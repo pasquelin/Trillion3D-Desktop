@@ -42,6 +42,7 @@ use atomic_refcell::{AtomicRef, AtomicRefCell};
 use t3dd_tasks::WorkPlan;
 
 use crate::change::WorldVersion;
+use crate::change::marks::ChunkMarks;
 use crate::entity::EntityHandle;
 use crate::entity::table::EntityTable;
 use crate::entity::world::{StorageShare, WorldCells};
@@ -90,6 +91,14 @@ fn as_compiled(costs: PropagationCosts, compiled: u32) -> PropagationCosts {
             ..costs
         }
     }
+}
+
+/// The passes by depths of a decision, for a system compiled in `compiled` passes and trees of
+/// depth `deepest`: the passes compiled, or `depth_passes` (`ecs.spatial.depth_passes`) while it
+/// is one; never more than the depths.
+fn passes_of(compiled: u32, depth_passes: u32, deepest: u16) -> u32 {
+    let most = if compiled > 1 { compiled } else { depth_passes };
+    most.min(u32::from(deepest).saturating_add(1))
 }
 
 /// What the blocks of a pass do past the chunks of entities alone.
@@ -361,14 +370,14 @@ pub(crate) struct Run<'a> {
 
 /// The stores every task borrows, in shared mode, for its life: those of the two columns it
 /// reads and writes; their chunks one at a time. A task of entities alone borrows nothing more.
-pub(crate) struct Stores<'a> {
+struct Stores<'a> {
     placement: StoreGuard<'a>,
     global: StoreGuard<'a>,
 }
 
 impl<'a> Stores<'a> {
     /// The stores of `run`.
-    pub(crate) fn borrow(run: &Run<'a>) -> Result<Self, EcsError> {
+    fn borrow(run: &Run<'a>) -> Result<Self, EcsError> {
         let stores = &run.cells.stores;
         Ok(Self {
             placement: stores.borrow_store(run.keys.placement)?,
@@ -464,7 +473,7 @@ fn recycle<'a, 'b>(mut list: Vec<DepthHeld<'a>>) -> Vec<DepthHeld<'b>> {
 /// blocks of its own work by that decision (docs/design/ecs.md amendment 27 point 20 (d)).
 /// Returns the blocks of the pass: in the first, one per chunk of entities alone, then those of
 /// the trees.
-pub(crate) fn plan_pass(
+fn plan_pass(
     run: &Run<'_>,
     step: &mut StepWork,
     pass: u32,
@@ -514,13 +523,7 @@ fn decide(run: &Run<'_>, step: &mut StepWork, compiled: u32) -> Result<(), EcsEr
     let mut marked = 0_u64;
     if attached > 0 {
         let rules = &table.rules;
-        let deepest = u32::from(step.deepest);
-        let most = if compiled > 1 {
-            compiled
-        } else {
-            rules.depth_passes
-        };
-        step.passes = most.min(deepest.saturating_add(1));
+        step.passes = passes_of(compiled, rules.depth_passes, step.deepest);
         let costs = table.costs.map(|costs| as_compiled(costs, compiled));
         // The series loses once its nodes pass this count; never while no cost is known.
         let limit = costs.map_or(f64::INFINITY, |costs| {
@@ -628,25 +631,14 @@ pub(crate) fn plan_trees(
     step.form = Some(form);
     step.compiled = 1;
     step.deepest = table.depth();
-    step.passes = table
-        .rules
-        .depth_passes
-        .min(u32::from(step.deepest).saturating_add(1));
+    step.passes = passes_of(step.compiled, table.rules.depth_passes, step.deepest);
     step.work = match form {
         PropagationForm::DirtyTrees => PassWork::Series,
         PropagationForm::Levels => PassWork::AllDepths,
     };
     step.dirty.clear();
     let mut count = 0_u32;
-    for (number, _) in table.live_trees() {
-        mark(
-            table,
-            &mut step.dirty,
-            (number, 0),
-            &mut count,
-            f64::INFINITY,
-        );
-    }
+    mark_roots(table, &mut step.dirty, &mut count, f64::INFINITY);
     Ok(())
 }
 
@@ -730,11 +722,7 @@ fn mark_dirty(
     dirty.clear();
     let mut count = 0_u32;
     if every {
-        for (number, _) in table.live_trees() {
-            if mark(table, dirty, (number, 0), &mut count, limit) {
-                return Ok(count);
-            }
-        }
+        mark_roots(table, dirty, &mut count, limit);
         return Ok(count);
     }
     let keys = run.keys;
@@ -831,6 +819,16 @@ fn mark(
     f64::from(*count) > limit
 }
 
+/// Sets the bit of the root of every live tree, in the order of their numbers, until `count`
+/// passes `limit`.
+fn mark_roots(table: &HierarchyTable, dirty: &mut DirtyNodes, count: &mut u32, limit: f64) {
+    for (number, _) in table.live_trees() {
+        if mark(table, dirty, (number, 0), count, limit) {
+            return;
+        }
+    }
+}
+
 /// One task of a pass: its blocks, by the decision of the plan and the work of the pass. It
 /// borrows the stores of the trees only at its first block of trees.
 pub(crate) fn run_blocks(
@@ -911,9 +909,7 @@ fn alone_chunk(
         }
         ran.alone = ran.alone.saturating_add(1);
         let global = GlobalPlacement::of_root(local);
-        if !slot.same_bits(&global) {
-            *slot = global;
-            marks_out.mark(row, run.version);
+        if write_changed(slot, marks_out, row, global, run.version) {
             changed = true;
             ran.written = ran.written.saturating_add(1);
         }
@@ -922,6 +918,32 @@ fn alone_chunk(
         globals.raise_column_version(run.version);
     }
     Ok(())
+}
+
+/// The global placement of a row placed `local`, under a parent placed `parent` in the world
+/// if it has one: the one composition of every form.
+fn compose(parent: Option<GlobalPlacement>, local: &Placement) -> GlobalPlacement {
+    match parent {
+        Some(parent) => parent.then_local(local),
+        None => GlobalPlacement::of_root(local),
+    }
+}
+
+/// Writes `global` in `slot`, the row `row` of its chunk, when its bits differ, the row marked
+/// in `marks` at `version`; whether it wrote.
+fn write_changed(
+    slot: &mut GlobalPlacement,
+    marks: &mut ChunkMarks,
+    row: usize,
+    global: GlobalPlacement,
+    version: u64,
+) -> bool {
+    if slot.same_bits(&global) {
+        return false;
+    }
+    *slot = global;
+    marks.mark(row, version);
+    true
 }
 
 /// Where the row of `node` is now: its place in the table when the entity is still there, or
@@ -1043,10 +1065,7 @@ fn walk_dirty_subtrees<'s>(
                 .get_mut(usize::from(depth))
                 .ok_or(EcsError::NoSuchRow)?;
             let local = read_placement(task, place, &mut slot.placement)?;
-            let global = match above {
-                Some(parent) => parent.then_local(&local),
-                None => GlobalPlacement::of_root(&local),
-            };
+            let global = compose(above, &local);
             segment.push((global, depth));
             if write_global(task, place, global, &mut slot.global)? {
                 ran.written = ran.written.saturating_add(1);
@@ -1154,13 +1173,9 @@ fn write_global<'s>(
     let Some(slot) = rows.get_mut(row) else {
         return Ok(false);
     };
-    if slot.same_bits(&global) {
-        return Ok(false);
-    }
-    *slot = global;
-    marks.mark(row, run.version);
-    *changed = true;
-    Ok(true)
+    let wrote = write_changed(slot, marks, row, global, run.version);
+    *changed |= wrote;
+    Ok(wrote)
 }
 
 /// Lets go of the chunk held, its column raised when a row of it changed.
@@ -1219,14 +1234,14 @@ fn depth_chunk<'s>(
     } else {
         None
     };
+    let placed_marks = placements.as_ref().map(|chunk| chunk.meta().marks());
+    let linked_marks = links_to_parents.as_ref().map(|chunk| chunk.meta().marks());
     let mut globals = stores
         .global
         .chunk_mut::<GlobalPlacement>(archetype, block)?;
     let mut changed = false;
     for row in 0..links.rows().len() {
-        let placed_moved = placements
-            .as_ref()
-            .is_some_and(|chunk| chunk.meta().marks().row_version(row) > compare);
+        let placed_moved = placed_marks.is_some_and(|marks| marks.row_version(row) > compare);
         let mut dirty = step.every || placed_moved || links_marks.row_version(row) > compare;
         let parent_global = match links_to_parents
             .as_ref()
@@ -1234,9 +1249,7 @@ fn depth_chunk<'s>(
         {
             None => None,
             Some(link) => {
-                dirty |= links_to_parents
-                    .as_ref()
-                    .is_some_and(|chunk| chunk.meta().marks().row_version(row) > compare);
+                dirty |= linked_marks.is_some_and(|marks| marks.row_version(row) > compare);
                 let (parent_archetype, parent_block, parent_row) =
                     entity_place(trees, link.parent)?;
                 if parents
@@ -1270,17 +1283,12 @@ fn depth_chunk<'s>(
             .and_then(|chunk| chunk.rows().get(row))
             .copied()
             .unwrap_or_default();
-        let global = match parent_global {
-            Some(parent) => parent.then_local(&local),
-            None => GlobalPlacement::of_root(&local),
-        };
+        let global = compose(parent_global, &local);
         ran.nodes = ran.nodes.saturating_add(1);
         let (rows_out, marks_out) = globals.parts_mut();
         if let Some(slot) = rows_out.get_mut(row)
-            && !slot.same_bits(&global)
+            && write_changed(slot, marks_out, row, global, run.version)
         {
-            *slot = global;
-            marks_out.mark(row, run.version);
             changed = true;
             ran.written = ran.written.saturating_add(1);
         }
@@ -1292,7 +1300,7 @@ fn depth_chunk<'s>(
 }
 
 /// Adds what a task did to the counters of the table: one addition per counter and per task.
-pub(crate) fn count(counters: &PropagationCounters, ran: &Ran) {
+fn count(counters: &PropagationCounters, ran: &Ran) {
     PropagationCounters::add(&counters.nodes_computed, ran.nodes);
     PropagationCounters::add(&counters.lone_computed, ran.alone);
     PropagationCounters::add(&counters.rows_written, ran.written);
