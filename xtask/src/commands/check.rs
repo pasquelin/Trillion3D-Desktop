@@ -67,6 +67,9 @@ const ONE_PASSED: &str = "test result: ok. 1 passed";
 /// What `cargo test` writes before it runs exactly one test: the test was built and found.
 const ONE_RUNNING: &str = "running 1 test";
 
+/// The option of Cargo that selects one package.
+const PACKAGE_OPTION: &str = "--package";
+
 /// What one run of an ignored test gave.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IgnoredTestRun {
@@ -450,12 +453,39 @@ pub fn run_ignored_test(
     keep: bool,
     echo: &mut dyn Write,
 ) -> Result<IgnoredTestRun> {
+    let selection: Vec<String> = [PACKAGE_OPTION, &arguments.package]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(arguments.cargo_args.iter().cloned())
+        .collect();
+    run_ignored(
+        root,
+        &selection,
+        &arguments.test,
+        test_arguments,
+        keep,
+        echo,
+    )
+}
+
+/// Runs the ignored test `test` alone, among the packages and targets the arguments of Cargo
+/// `cargo_args` select, the arguments of the test `test_arguments` after it, what it writes
+/// echoed on `echo`, and kept when `keep`: whether it ran and passed. A test that does not
+/// exist, or was renamed, did not run.
+pub fn run_ignored(
+    root: &Path,
+    cargo_args: &[String],
+    test: &str,
+    test_arguments: &[&str],
+    keep: bool,
+    echo: &mut dyn Write,
+) -> Result<IgnoredTestRun> {
     let mut command = process::cargo();
     command
         .current_dir(root)
-        .args(["test", "--package", &arguments.package, "--locked"])
-        .args(&arguments.cargo_args)
-        .args(["--", "--ignored", "--exact", &arguments.test])
+        .args(["test", "--locked"])
+        .args(cargo_args)
+        .args(["--", "--ignored", "--exact", test])
         .args(test_arguments);
     let (run, status) = run_merged(&mut command, |lines| {
         let mut run = IgnoredTestRun::default();

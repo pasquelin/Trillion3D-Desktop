@@ -6,9 +6,10 @@
 //!
 //! 1. the test `settings_coverage` of `t3dd_settings` (`tests/commands_coverage.rs`), marked
 //!    ignored so that the step `test` does not run it a second time, run alone on its one
-//!    target with `--ignored`, what it prints kept: it calls the one rule of the coverage, that
-//!    of `setting.coverage.check`, on the declarations present, on every profile of host and
-//!    every synthetic machine;
+//!    target with `--ignored`, the workspace selected with the features of the step
+//!    `test-all-features` so that no crate is built a second time, what it prints kept: it
+//!    calls the one rule of the coverage, that of `setting.coverage.check`, on the
+//!    declarations present, on every profile of host and every synthetic machine;
 //! 2. `setting.coverage.check` on the game `game`, without a window, through the tool `t3dd`:
 //!    until the game and the tool exist in the workspace, the point says it was not run and
 //!    why; once both exist and the call is not written, the point fails, so that the check
@@ -63,6 +64,15 @@ const REPORT_FORMAT: &str = "t3dd.settings-coverage.v1";
 
 /// The option of `cargo test` that names the target of the test.
 const TEST_TARGET_OPTION: &str = "--test";
+
+/// The options of Cargo that select every package of the workspace but one, the tool, which the
+/// step `test-all-features` of `tools/check.sh` leaves out too: the test is built with the
+/// features that step builds the workspace with, and reuses its build.
+const WORKSPACE_OPTION: &str = "--workspace";
+const EXCLUDE_OPTION: &str = "--exclude";
+
+/// The package of the tool, left out of the selection of the test as that step leaves it out.
+const TOOL_PACKAGE: &str = env!("CARGO_PKG_NAME");
 
 /// The option of the test that keeps what it printed, even when it passes.
 const SHOW_OUTPUT: &str = "--show-output";
@@ -436,16 +446,38 @@ pub struct TestRun {
     pub printed: Vec<String>,
 }
 
+/// The arguments of Cargo that select the target of the test, `features` the argument of the
+/// permitted features: the workspace but the tool, as the step `test-all-features` selects it,
+/// so that Cargo gives every crate the same features and builds none a second time.
+fn test_selection(features: &str) -> Vec<String> {
+    [WORKSPACE_OPTION, EXCLUDE_OPTION, TOOL_PACKAGE, features]
+        .into_iter()
+        .filter(|argument| !argument.is_empty())
+        .chain([TEST_TARGET_OPTION, TEST_TARGET])
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Runs the test of the coverage alone in the repository at `root`, what Cargo writes echoed
-/// on `echo`: whether it ran, whether it passed, and what it printed.
+/// on `echo`: whether it ran, whether it passed, and what it printed. A system that is none of
+/// the platforms the marks of features name is refused, as `dev.features.list` refuses it.
 pub fn run_test(root: &Path, echo: &mut dyn Write) -> Result<TestRun> {
-    let arguments = crate::commands::check::IgnoredTestArgs {
-        package: TEST_PACKAGE.to_owned(),
-        test: TEST_NAME.to_owned(),
-        cargo_args: vec![TEST_TARGET_OPTION.to_owned(), TEST_TARGET.to_owned()],
-    };
-    let run =
-        crate::commands::check::run_ignored_test(root, &arguments, &[SHOW_OUTPUT], true, echo)?;
+    let platform = crate::features::current_platform().ok_or_else(|| {
+        Error::Usage(format!(
+            "this system is none of {}: the features of the test of the coverage are not read",
+            crate::crate_graph::platform_features::PLATFORMS.join(", ")
+        ))
+    })?;
+    let features = crate::features::permitted_features(root, platform)?;
+    let selection = test_selection(&crate::features::features_argument(&features));
+    let run = crate::commands::check::run_ignored(
+        root,
+        &selection,
+        TEST_NAME,
+        &[SHOW_OUTPUT],
+        true,
+        echo,
+    )?;
     Ok(TestRun {
         ran: run.ran,
         passed: run.passed,
@@ -527,11 +559,40 @@ pub fn write_report(root: &Path, folder: &Path, report: &Value) -> Result<PathBu
 mod tests {
     use super::{
         GamePoint, NAMED_HEADING, NOT_RUN, NamedConstant, REPORT_FILE, constants_point,
-        declared_names, game_point, games_point, printed_lines, report_of, variables_point,
-        write_report,
+        declared_names, game_point, games_point, printed_lines, report_of, test_selection,
+        variables_point, write_report,
     };
     use crate::error::{Error, Result};
     use crate::test_support::{TemporaryDirectory, commit};
+
+    /// The test of the coverage is selected as the step `test-all-features` of the script
+    /// selects the workspace, the features between the two and its target last: Cargo then
+    /// gives every crate the features of that step, and builds none of them a second time.
+    #[test]
+    fn the_test_is_selected_as_the_step_of_the_tests_selects_the_workspace() -> Result<()> {
+        use crate::commands::check::CHECK_SCRIPT;
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(CHECK_SCRIPT);
+        let text = std::fs::read_to_string(&script).map_err(Error::io("read", &script))?;
+        let plain = test_selection("");
+        let (workspace, target) = plain.split_at(plain.len() - 2);
+        assert_eq!(target, [super::TEST_TARGET_OPTION, super::TEST_TARGET]);
+        let step = format!(
+            "set -- with_permitted_features cargo test {} ;;",
+            workspace.join(" ")
+        );
+        assert!(
+            text.lines().any(|line| line.trim() == step),
+            "`{CHECK_SCRIPT}` has no line `{step}`"
+        );
+        let features = "--features=a/b";
+        let with = test_selection(features);
+        assert_eq!(with[..workspace.len()], *workspace);
+        assert_eq!(with[workspace.len()], features);
+        assert_eq!(with[workspace.len() + 1..], *target);
+        Ok(())
+    }
 
     #[test]
     fn the_lines_the_test_printed_are_kept() {

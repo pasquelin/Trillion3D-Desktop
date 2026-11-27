@@ -317,8 +317,8 @@ step() {
             description="no value of behaviour written as a literal under the paths of dev.hardcoded.paths, the tests left out"
             set -- cargo xtask call dev.hardcoded.check ;;
         settings-coverage)
-            description="coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone, the game checked by the tool t3dd once both exist, the constants of settings joined; its report written in a temporary folder, removed"
-            shown="cargo xtask call dev.settings_coverage.check, its report_dir a temporary folder removed after the call"
+            description="coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone, built as the step test-all-features builds the workspace, the game checked by the tool t3dd once both exist, the constants of settings joined; its report written in a temporary folder, removed"
+            shown="cargo xtask call dev.settings_coverage.check, its report_dir a temporary folder removed after the call; its test: cargo test --locked --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument) --test commands_coverage -- --ignored --exact settings_coverage --show-output"
             set -- settings_coverage ;;
         command-parity)
             description="parity of the commands of the tooling: the catalogue follows its schema; each command in it, its help and its gate; the tools of MCP follow the catalogue"

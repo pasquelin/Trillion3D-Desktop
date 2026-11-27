@@ -1072,9 +1072,13 @@ the machine; and when its default lies within its bounds on every profile of hos
 synthetic machine. The command, in four points, each the event
 `dev.settings_coverage.step_done`:
 
-1. it runs the test `settings_coverage` of `t3dd_settings` alone (`cargo test --package
-   t3dd_settings --locked --test commands_coverage -- --ignored --exact settings_coverage
-   --show-output`):
+1. it runs the test `settings_coverage` of `t3dd_settings` alone (`cargo test --locked
+   --workspace --exclude xtask <permitted features> --test commands_coverage -- --ignored
+   --exact settings_coverage --show-output`, the permitted features those of
+   `dev.features.list`): the workspace is selected as the step `test-all-features` of
+   `tools/check.sh` selects it, so that the test reuses the build of that step and compiles no
+   crate a second time; on a system that is none of the platforms of the features, the command
+   fails as `dev.features.list` does;
    the test is kept out of a plain `cargo test`, so that the step `test` does not run it a
    second time. It checks the declarations present by the one rule of `setting.coverage.check`,
    and prints the settings checked, the defaults still to measure, and the settings said not to
