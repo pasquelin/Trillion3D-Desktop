@@ -1446,17 +1446,18 @@ impl Registry {
 
     /// The boundary of the track of `inbound` is about to read its queue (and, for the main
     /// track, node S2 the global queue after it): the wake asked is spent, and the next
-    /// deposit asks a new one. Called just before the read; without a waker set, nothing.
+    /// deposit asks a new one. Called just before the read; a mark already down costs one
+    /// read, and no barrier.
     pub(crate) fn calls_about_to_be_read(&self, inbound: &TrackInbound) {
-        if self.service_waker.get().is_none() {
-            return;
-        }
+        // A mark already down asks for nothing: a deposit this read misses finds it down,
+        // raises it and wakes, or finds it raised by a deposit after this read, which woke.
+        // Only a mark written down needs the barrier, against a deposit that puts its call
+        // then reads the mark: one of the two sees the other. Without a waker, the mark is
+        // never raised: one read.
         if inbound.wake_asked.load(Ordering::Relaxed) {
             inbound.wake_asked.store(false, Ordering::Relaxed);
+            core::sync::atomic::fence(Ordering::SeqCst);
         }
-        // Against a deposit, which puts its call then reads the mark: one of the two sees
-        // the other.
-        core::sync::atomic::fence(Ordering::SeqCst);
     }
 
     /// The boundary of the track of `inbound` ends: what it left asks for the service again,
