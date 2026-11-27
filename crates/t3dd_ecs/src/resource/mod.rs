@@ -503,9 +503,19 @@ impl StorageShare {
         &self,
         version: WorldVersion,
     ) -> Result<ResourceWrite<'_, T>, EcsError> {
+        self.resource_write_at::<T>(self.cells.types.resources().key_or_unknown::<T>()?, version)
+    }
+
+    /// `resource_write` by the key of `T` found once (`FrozenResources::key_of`), without a
+    /// search by type: the same refusals, the same versions marked, `WrongType` for the key
+    /// of another type.
+    pub fn resource_write_at<T: Resource>(
+        &self,
+        key: ResourceKey,
+        version: WorldVersion,
+    ) -> Result<ResourceWrite<'_, T>, EcsError> {
         self.cells.run_versions.check(version, version)?;
         let resources = self.cells.types.resources();
-        let key = resources.key_or_unknown::<T>()?;
         // The seed is written by the world only (`set_world_seed`, `insert_resource`,
         // `remove_resource`, the write of a command, the restoration of a rollback), so that
         // the key of the generator follows it (amendment 23 point 8).

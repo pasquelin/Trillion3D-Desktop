@@ -1,14 +1,21 @@
 //! The tests of the lot L8a of `docs/design/ecs.md` (amendment 28 point 2): a resource read
 //! and written by its key, found once, gives what it gives by its type: the same values, the
 //! same refusals, the same versions marked, by the world and by a share; the key of another
-//! type refused; nothing allocated.
+//! type refused; nothing allocated. The resource parameters of a system read and write by
+//! the key found at their plan.
 
 #[path = "common/machine.rs"]
 mod machine;
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
-use t3dd_ecs::{EcsError, Resource, ResourceKey, ResourceSet, TypeRegistry, World, WorldSeed};
+use t3dd_ecs::{
+    AloneReport, EcsError, Resource, ResourceKey, ResourceRead, ResourceSet, ResourceWrite,
+    SystemDecl, TestWorld, TypeRegistry, World, WorldSeed, system,
+};
 use t3dd_reflect::Reflect;
+use t3dd_tasks::NodeRank;
 
 /// The result of a test that may fail on an error.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -213,5 +220,77 @@ fn resource_by_key_matches_by_type() -> Outcome {
         POINTS + WRITES
     );
     assert_eq!(world.resource::<Clock>()?.tick, WRITES);
+    Ok(())
+}
+
+/// The points the system `read_score` read last.
+static POINTS_READ: AtomicU64 = AtomicU64::new(0);
+
+/// Reads the score by its parameter, and keeps what it read.
+#[system(module = "game", always)]
+fn read_score(score: ResourceRead<'_, Score>) -> Result<(), EcsError> {
+    POINTS_READ.store(score.points, Ordering::Release);
+    Ok(())
+}
+
+/// Adds a point to the score by its parameter.
+#[system(module = "game", always)]
+fn add_point(mut score: ResourceWrite<'_, Score>) -> Result<(), EcsError> {
+    score.points += 1;
+    Ok(())
+}
+
+/// Does nothing: what a run alone costs by itself, its parameters apart.
+#[system(module = "game", always)]
+fn idle() -> Result<(), EcsError> {
+    Ok(())
+}
+
+/// The runs of each system before the one measured: the first builds and binds its node.
+const WARM_RUNS: u64 = 2;
+
+/// The allocations of a run of `system`, kept by `world` at `rank`, and what it reported.
+fn measured_run(
+    world: &mut TestWorld,
+    system: &'static SystemDecl,
+    rank: NodeRank,
+) -> Result<(u64, AloneReport), EcsError> {
+    let mut report = Err(EcsError::NodeNotBound);
+    let allocations =
+        allocation_counter::measure(|| report = world.run_alone_at(system, rank)).count_total;
+    Ok((allocations, report?))
+}
+
+#[test]
+fn system_resource_parameters_read_by_key() -> Outcome {
+    let rules = machine::rules_with_chunk(
+        machine::facts(None).page_bytes,
+        machine::rules().chunk_min_rows,
+    );
+    let mut world = TestWorld::new(&[], &[&GAME_RESOURCES], &rules)?;
+    world.insert_resource(Score { points: POINTS })?;
+    let key = world.types().resources().key_of::<Score>().ok_or("score")?;
+    // Kept at the ranks 0, 1 and 2, in this order; each run reads what the one before wrote.
+    let mut expected = POINTS;
+    for _ in 0..WARM_RUNS {
+        world.run(&READ_SCORE)?;
+        assert_eq!(POINTS_READ.load(Ordering::Acquire), expected);
+        world.run(&ADD_POINT)?;
+        expected += 1;
+        world.run(&IDLE)?;
+    }
+    let [reader, writer, nothing] = [0, 1, 2].map(NodeRank);
+    // The writer: the value written, read by its type too, at the version of its node.
+    let (write_allocations, written) = measured_run(&mut world, &ADD_POINT, writer)?;
+    expected += 1;
+    assert_eq!(world.resource::<Score>()?.points, expected);
+    assert_eq!(world.resource_version(key), written.version);
+    // The reader: the value the writer wrote.
+    let (read_allocations, _) = measured_run(&mut world, &READ_SCORE, reader)?;
+    assert_eq!(POINTS_READ.load(Ordering::Acquire), expected);
+    // The parameters add no allocation to what a run alone makes by itself.
+    let (idle_allocations, _) = measured_run(&mut world, &IDLE, nothing)?;
+    assert_eq!(write_allocations, idle_allocations);
+    assert_eq!(read_allocations, idle_allocations);
     Ok(())
 }

@@ -349,10 +349,10 @@ impl<'w, T: Resource> SystemNeed for ResourceRead<'w, T> {
     }
 
     fn fetch<'a, 'c: 'a, 'b: 'c>(
-        _state: &'a Self::State,
+        state: &'a Self::State,
         ctx: &'a RunCtx<'c, 'b>,
     ) -> Result<Self::Item<'a, 'b>, EcsError> {
-        ctx.share.resource_read::<T>()
+        ctx.share.resource_read_at::<T>(*state)
     }
 }
 
@@ -372,10 +372,10 @@ impl<'w, T: Resource> SystemNeed for ResourceWrite<'w, T> {
     }
 
     fn fetch<'a, 'c: 'a, 'b: 'c>(
-        _state: &'a Self::State,
+        state: &'a Self::State,
         ctx: &'a RunCtx<'c, 'b>,
     ) -> Result<Self::Item<'a, 'b>, EcsError> {
-        ctx.share.resource_write::<T>(ctx.version)
+        ctx.share.resource_write_at::<T>(*state, ctx.version)
     }
 }
 
