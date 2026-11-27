@@ -78,13 +78,13 @@ pub struct SeriesOptions {
     pub name: String,
     /// The measure it runs; its output is the series' own.
     pub measure: Options,
-    /// The folder of its files, as given by the project or the call, relative to the folder of
-    /// the call; `None` for the default. `<date>` in it stands for the date of the series.
-    pub results_dir: Option<PathBuf>,
-    /// The default folder of its files, relative to the root of the repository: the default of
-    /// the setting `dev.build_time.results_dir`, where `<date>` stands for the date of the
-    /// series.
-    pub default_results: String,
+    /// The folder of its files, the setting `dev.build_time.results_dir`, where `<date>` stands
+    /// for the date of the series.
+    pub results_dir: String,
+    /// Whether the call gave the folder: it is then relative to the folder of the call, and the
+    /// replay gives it again; given by the project or by default, it is relative to the root of
+    /// the repository, and the replay reads it from there again.
+    pub results_dir_given: bool,
     /// Whether it is a trial: it proves the series runs, it is not a measure.
     pub trial: bool,
     /// Every setting of the machine side of a series, its default when the call gave none, by
@@ -200,10 +200,7 @@ pub fn run(
             },
         ))
     };
-    let folder = match &series.results_dir {
-        Some(given) => start.join(dated(&given.to_string_lossy())?),
-        None => root.join(dated(&series.default_results)?),
-    };
+    let folder = results_base(series, start, root).join(dated(&series.results_dir)?);
     bench_runner::check_maskable()?;
     if folder
         .to_str()
@@ -293,8 +290,9 @@ pub fn run(
             series,
             &machine_written,
             &build_directory,
-            // The default folder is not written: the replay takes one of a new date.
-            series.results_dir.as_ref().map(|_| shown_folder.as_str()),
+            // A folder the call gave is given again as it was, `<date>` kept, so that the replay
+            // takes one of a new date; any other one the replay reads again from its setting.
+            results_template(series, start, root).as_deref(),
             std::env::home_dir().as_deref(),
         ),
         measured_programs: &[],
@@ -360,6 +358,29 @@ fn refuse_bench_variables(is_set: &dyn Fn(&str) -> bool) -> Result<()> {
          environment; unset {}",
         set.join(", ")
     )))
+}
+
+/// The folder the folder of the files of `series` is relative to: the folder of the call
+/// `start` for one the call gave, the root `root` for one of the project or the default.
+pub fn results_base<'a>(series: &SeriesOptions, start: &'a Path, root: &'a Path) -> &'a Path {
+    if series.results_dir_given {
+        start
+    } else {
+        root
+    }
+}
+
+/// The folder of the files of `series` as the replay gives it again, seen from the root `root`,
+/// `<date>` kept: for a folder the call gave; none for one the replay reads from its setting.
+pub fn results_template(series: &SeriesOptions, start: &Path, root: &Path) -> Option<String> {
+    series.results_dir_given.then(|| {
+        let folder = start.join(&series.results_dir);
+        folder
+            .strip_prefix(root)
+            .unwrap_or(&folder)
+            .display()
+            .to_string()
+    })
 }
 
 /// The arguments of `dev.build_time.run_series` that run the series `series` again: its name,
@@ -468,6 +489,30 @@ mod variables {
         }
     }
 
+    /// A folder the call gives is the call's, and the replay gives it again, `<date>` kept; one
+    /// of the project or the default is the root's, whatever folder the call starts in.
+    #[test]
+    fn the_folder_of_the_results_is_taken_from_where_it_was_given() {
+        let root = std::env::temp_dir().join("t3dd-results-root");
+        let start = root.join("crates").join("t3dd_math");
+        let mut series = SeriesOptions {
+            name: "s".to_owned(),
+            measure: crate::build_time::fixture::options(crate::build_time::Measure::NoChange),
+            results_dir: "out/<date>/".to_owned(),
+            results_dir_given: true,
+            trial: false,
+            machine: Vec::new(),
+        };
+        assert_eq!(results_base(&series, &start, &root), start);
+        assert_eq!(
+            results_template(&series, &start, &root).map(PathBuf::from),
+            Some(Path::new("crates").join("t3dd_math").join("out/<date>/"))
+        );
+        series.results_dir_given = false;
+        assert_eq!(results_base(&series, &start, &root), root);
+        assert_eq!(results_template(&series, &start, &root), None);
+    }
+
     #[test]
     fn a_variable_of_the_machine_side_is_refused_with_its_option() {
         assert!(refuse_bench_variables(&|_| false).is_ok());
@@ -531,8 +576,8 @@ mod tests {
         SeriesOptions {
             name: name.to_owned(),
             measure: options(measure),
-            results_dir: Some(results.to_path_buf()),
-            default_results: String::new(),
+            results_dir: results.display().to_string(),
+            results_dir_given: true,
             trial: false,
             machine: vec![
                 ("T3DD_BENCH_WAIT_LIMIT_SECONDS", "0".to_owned()),

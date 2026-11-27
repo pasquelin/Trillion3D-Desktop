@@ -315,8 +315,9 @@ pub struct SeriesArgs {
     /// More arguments for the measured `cargo build`.
     pub cargo_args: Vec<String>,
     /// The folder of the files of the series, outside what git sees, `<date>` standing for the
-    /// date of the series (the setting `dev.build_time.results_dir`): the value of the project,
-    /// or the default of the setting, under the root, when absent.
+    /// date of the series (the setting `dev.build_time.results_dir`), relative to the folder of
+    /// the call: the value of the project, or the default of the setting, relative to the root,
+    /// when absent.
     #[reflect(path)]
     pub results_dir: Option<String>,
     /// A trial: no wait, a tree with changes and a compiler accepted; it proves the series
@@ -442,21 +443,19 @@ impl SeriesArgs {
             )));
         }
         let build_time: BuildTimeSettings = resolved.set();
-        // The default folder is the root's, of a new date; a folder given, by the project or
-        // the call, is the call's, as a path given always was.
-        let results_dir = if resolved.is_default(BuildTimeSettings::RESULTS_DIR) {
-            None
-        } else {
-            Some(path_of(
+        // A folder the call gives is the call's, as a path given always was; that of the project
+        // or the default is the root's, as the setting says.
+        if !resolved.is_default(BuildTimeSettings::RESULTS_DIR) {
+            path_of(
                 crate::build_time::series::RESULTS_DIR_ARGUMENT,
                 &build_time.results_dir,
-            )?)
-        };
+            )?;
+        }
         Ok(SeriesOptions {
             name: name.clone(),
             measure: self.measure().options(&build_time)?,
-            results_dir,
-            default_results: build_time.results_dir.clone(),
+            results_dir: build_time.results_dir.clone(),
+            results_dir_given: self.results_dir.is_some(),
             trial: self.trial,
             machine: machine(resolved)?,
         })

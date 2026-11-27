@@ -503,7 +503,7 @@ required. The arguments are those of the measure, plus these:
 
 | Argument | Meaning | Default |
 |----------|---------|---------|
-| `results_dir` | folder of the files of the series; it must be one git ignores, or outside the repository (the setting `dev.build_time.results_dir`) | `bench/resultats/brut/temps-de-build/<date>/` |
+| `results_dir` | folder of the files of the series, relative to the folder of the call; it must be one git ignores, or outside the repository (the setting `dev.build_time.results_dir`, whose value of the project or default is relative to the root) | `bench/resultats/brut/temps-de-build/<date>/` |
 | `trial` | a trial: it proves the series runs and is not a measure. No wait; a tree with changes and a compiler running are accepted, and listed | `false` |
 | `load_limit_percent` | total load of the other programs under which the series starts, in percent of one core, as a text: a number, or `auto`, the rule on the levels of cores of the machine (the setting `dev.bench.load_limit_percent`): one core for each logical core of every level but the fastest, one core on a machine of one level. On a chip of 8 performance and 4 efficiency cores, `auto` gives 400. On the systems of Apple, the levels are read from `hw.nperflevels`. On Linux, by the type of each core where the system gives it, otherwise by steps of highest frequency (values within 10 % one level), online cores only. On Windows and elsewhere, the levels are not read: one level, so 100 | `auto` |
 | `wait_limit_seconds` | longest wait for that; past it, the series starts and its result says the machine was not at rest | `600` |
@@ -556,7 +556,7 @@ What a series does, in order:
 
 | File | What it holds |
 |------|---------------|
-| `<name>.json` | the result of the series: format `t3dd.bench-run.v1`. It holds the command that runs the series again (every argument and every setting of the machine spelled out; `results_dir` only when it was given, so that a replay into the default folder takes a folder of a new date and is never refused with `result_exists`), whether the machine was at rest and why not, what the system does not give (`not_read`: a thermal pressure not read, and on which system), the settings in force (with the levels of cores read), the conditions before and after (load, thermal pressure and how it was read, power, energy mode, busiest programs), the date in UTC (RFC 3339), and, in `result`, the result of the measure in `t3dd.build-time.v2` |
+| `<name>.json` | the result of the series: format `t3dd.bench-run.v1`. It holds the command that runs the series again (every argument and every setting of the machine spelled out; `results_dir` only when the call gave it, as it was given, `<date>` kept, so that a replay takes a folder of a new date and is never refused with `result_exists`), whether the machine was at rest and why not, what the system does not give (`not_read`: a thermal pressure not read, and on which system), the settings in force (with the levels of cores read), the conditions before and after (load, thermal pressure and how it was read, power, energy mode, busiest programs), the date in UTC (RFC 3339), and, in `result`, the result of the measure in `t3dd.build-time.v2` |
 | `<name>.log` | what the measure said while it ran |
 | `<name>.failed.json` | the result set aside, when the measure failed or something changed during the series |
 
