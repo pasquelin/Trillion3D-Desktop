@@ -8,9 +8,13 @@ use core::sync::atomic::Ordering;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 
+use t3dd_reflect::Reflect;
+
 use crate::entity::EntityHandle;
 use crate::entity::world::World;
+use crate::query::Query;
 use crate::query::SameBits;
+use crate::registry::decl::ComponentSet;
 use crate::registry::error::EcsError;
 use crate::spatial::ChildPlace;
 use crate::spatial::calibrate::make_tree;
@@ -18,8 +22,10 @@ use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{GlobalPlacement, Placement};
 use crate::spatial::propagate::PropagationState;
 use crate::spatial::table::HierarchyTable;
-use crate::spatial::tests::shared::{DIRTY_TREES, LEVELS, is_exact, read, spawn};
+use crate::spatial::tests::shared::{DIRTY_TREES, LEVELS, is_exact, read, rules, spawn};
 use crate::spatial::tests::{forest, local, play, share_of, world};
+use crate::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
+use crate::{DeferredWriter, TestWorld};
 
 /// The outcome of a test.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -690,4 +696,129 @@ fn page_merge_fill_shapes_the_table() -> Outcome {
         assert!(SameBits::same_bits(*x, *y));
     }
     Ok(())
+}
+
+/// The rank at which the system `destroy_ranked` destroys an entity.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, crate::Component)]
+#[reflect(name = "doomed.rank")]
+struct Doomed {
+    rank: u32,
+}
+
+/// The types of the ranks of destruction.
+static DOOMED: ComponentSet = crate::component_set!(doomed: Doomed);
+
+/// Destroys every entity that has a rank, by deferred changes, in the order of the ranks: all
+/// in one application.
+#[crate::system(module = "doomed", always)]
+fn destroy_ranked(
+    mut doomed: Query<'_, &Doomed>,
+    deferred: &mut DeferredWriter<'_>,
+) -> Result<(), EcsError> {
+    let mut ranked = Vec::new();
+    doomed.for_each_chunk(|view| {
+        for (&entity, doomed) in view.entities().iter().zip(view.split()) {
+            ranked.push((doomed.rank, entity));
+        }
+    })?;
+    ranked.sort_unstable();
+    for (_, entity) in ranked {
+        deferred.destroy(entity);
+    }
+    Ok(())
+}
+
+/// A world of the module `spatial` and of the ranks of destruction, keeping its hierarchy.
+fn doomed_world() -> Result<TestWorld, EcsError> {
+    let mut world = TestWorld::new(&[&SPATIAL_TYPES, &DOOMED], &[&SPATIAL_RESOURCES], &rules())?;
+    world.keep_hierarchy()?;
+    Ok(world)
+}
+
+/// The slots of the run of the node of `root`, in the order of the walk: its entity and depth.
+fn run_of(world: &World, root: EntityHandle) -> Result<Vec<(EntityHandle, u16)>, EcsError> {
+    let table = world.resource::<HierarchyTable>()?;
+    let bit = table
+        .number_of(root, &[])
+        .and_then(|node| table.bit_of(node))
+        .ok_or(EcsError::NoSuchRow)?;
+    let mut walk = table.slots_from(bit);
+    let top = walk
+        .next()
+        .map(|(_, slot)| slot.depth)
+        .ok_or(EcsError::NoSuchRow)?;
+    let mut run = vec![(root, top)];
+    run.extend(
+        walk.map(|(_, slot)| (slot.entity, slot.depth))
+            .take_while(|&(_, depth)| depth > top),
+    );
+    Ok(run)
+}
+
+/// A tree of a thousand nodes, between two others, destroyed in one application from its
+/// leaves up: no more slots moved than the tree and the pages of its two ends, and no slot read
+/// twice by the removals — the root, highest, takes the run of all its removed descendants.
+#[test]
+fn a_tree_destroyed_leaves_first_moves_no_more_than_its_size() -> Outcome {
+    let mut world = doomed_world()?;
+    tree(&mut world, 300, 3)?;
+    let root = tree(&mut world, 1000, 4)?;
+    tree(&mut world, 300, 3)?;
+    let run = run_of(&world, root)?;
+    let deepest = run
+        .iter()
+        .map(|&(_, depth)| u32::from(depth))
+        .max()
+        .unwrap_or(0);
+    let size = u32::try_from(run.len())?;
+    for (at, &(entity, depth)) in run.iter().enumerate() {
+        let rank = (deepest - u32::from(depth)) * size + u32::try_from(at)?;
+        world.insert_now(entity, Doomed { rank })?;
+    }
+    let before = world.hierarchy_status()?;
+    let read = world
+        .resource::<HierarchyTable>()?
+        .probes
+        .slots_removed_read;
+    world.run(&DESTROY_RANKED)?;
+    let after = world.hierarchy_status()?;
+    assert_eq!(before.nodes - after.nodes, size);
+    let moved = after.slots_moved - before.slots_moved;
+    assert!(moved <= u64::from(size) + 2 * room(&world)?, "{moved}");
+    let read = world
+        .resource::<HierarchyTable>()?
+        .probes
+        .slots_removed_read
+        - read;
+    assert_eq!(read, u64::from(size));
+    checked(&world)
+}
+
+/// Every other leaf of a root of three pages of children destroyed in one application: each
+/// page touched is closed once, so the slots moved are no more than the pages hold, and the
+/// leaves left are exact.
+#[test]
+fn leaves_destroyed_together_close_each_page_once() -> Outcome {
+    let mut world = doomed_world()?;
+    let room = room(&world)?;
+    let children = 3 * u32::try_from(room)?;
+    let root = tree(&mut world, children + 1, children)?;
+    let run = run_of(&world, root)?;
+    for (at, &(leaf, _)) in run.iter().enumerate().skip(1).step_by(2) {
+        world.insert_now(
+            leaf,
+            Doomed {
+                rank: u32::try_from(at)?,
+            },
+        )?;
+    }
+    let before = world.hierarchy_status()?;
+    world.run(&DESTROY_RANKED)?;
+    let after = world.hierarchy_status()?;
+    let moved = after.slots_moved - before.slots_moved;
+    assert!(moved <= (u64::from(before.pages) + 1) * room, "{moved}");
+    propagate(&mut world)?;
+    let left = walk(&world)?;
+    assert!(is_exact(&mut world, &left)?);
+    checked(&world)
 }

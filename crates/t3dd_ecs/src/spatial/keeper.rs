@@ -179,6 +179,8 @@ pub(crate) struct KeeperWork {
     candidates: Vec<u32>,
     /// The nodes whose slot leaves the pages: destroyed, or alone now.
     removals: Vec<u32>,
+    /// The pages that lost slots to the removals, closed once at their end.
+    closing: Vec<u32>,
     /// The entities alone now that were nodes.
     leaving: Vec<EntityHandle>,
     unlinks: Vec<(EntityHandle, EntityHandle)>,
@@ -219,6 +221,7 @@ impl KeeperWork {
                     .saturating_add(self.moving.capacity())
                     .saturating_add(self.candidates.capacity())
                     .saturating_add(self.removals.capacity())
+                    .saturating_add(self.closing.capacity())
                     .saturating_add(self.queue.capacity()),
                 size_of::<u32>(),
             ))
@@ -254,6 +257,7 @@ impl KeeperWork {
         self.moving = Vec::new();
         self.candidates = Vec::new();
         self.removals = Vec::new();
+        self.closing = Vec::new();
         self.leaving = Vec::new();
         self.unlinks = Vec::new();
         self.groups = Vec::new();
@@ -1091,11 +1095,14 @@ impl Edit<'_> {
     /// The slots of the nodes destroyed or alone now leave the pages, and their numbers are
     /// freed.
     fn remove(&mut self) {
-        let mut run = mem::take(&mut self.work.run);
-        for at in 0..self.work.removals.len() {
-            let Some(&node) = self.work.removals.get(at) else {
-                break;
-            };
+        let mut removals = mem::take(&mut self.work.removals);
+        // Highest first, then by number: the same order on every machine, and an ancestor
+        // takes the slots of its removed descendants with its own (amendment 31 point 3).
+        let table = &*self.table;
+        removals
+            .sort_unstable_by_key(|&node| (table.slot_of(node).map_or(0, |slot| slot.depth), node));
+        let mut closing = mem::take(&mut self.work.closing);
+        for &node in &removals {
             let entry = self.entry(node);
             if entry.page == NONE {
                 continue;
@@ -1106,14 +1113,11 @@ impl Edit<'_> {
                 }
                 continue;
             }
-            run.clear();
-            self.table.take_run(node, &mut run);
-            for slot in &run {
-                self.table.free_number(slot.node, slot.entity);
-            }
+            self.table.take_run_off(node, &mut closing);
         }
-        run.clear();
-        self.work.run = run;
+        self.table.close_pages(&mut closing);
+        self.work.closing = closing;
+        self.work.removals = removals;
     }
 
     /// The writes of the world the application asks, after those left: the links taken off,

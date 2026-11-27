@@ -131,6 +131,8 @@ pub(crate) struct Page {
     next: u32,
     /// Whether it is in the order: false in the reserve.
     live: bool,
+    /// Whether slots of it were taken off in this application and wait for the page to close.
+    closing: bool,
 }
 
 /// The cost of one node by each form of the propagation, calibrated on the machine where the
@@ -232,6 +234,8 @@ impl PropagationCounters {
 pub(crate) struct TableProbes {
     /// The pages an append at the end of the order looked at: the last, and each one taken.
     pub(crate) pages_looked: u64,
+    /// The slots the removals of the nodes read.
+    pub(crate) slots_removed_read: u64,
 }
 
 /// The table of the hierarchy of a world: a resource of the module `spatial`, placed by
@@ -600,6 +604,7 @@ impl HierarchyTable {
                     previous: NONE,
                     next: NONE,
                     live: false,
+                    closing: false,
                 });
                 u32::try_from(self.pages.len().saturating_sub(1)).unwrap_or(NONE)
             }
@@ -823,6 +828,75 @@ impl HierarchyTable {
             self.last_page
         };
         self.fill(last, run);
+    }
+
+    /// Takes the run of the node `number` off the order, for good: its slot and the deeper ones
+    /// that follow stay in their pages until `close_pages`, their numbers freed and their
+    /// depths off the counts; each page touched is listed in `closing`, once. A run read again
+    /// is a run already taken: the removals of an application go highest first, so that an
+    /// ancestor takes its removed descendants with it (docs/design/ecs.md amendment 31 point 3).
+    pub(crate) fn take_run_off(&mut self, number: u32, closing: &mut Vec<u32>) {
+        let Some(entry) = self.nodes.get(index(number)).copied() else {
+            return;
+        };
+        let Some(&root) = self.slot_of(number) else {
+            return;
+        };
+        let (mut page, mut position) = (entry.page, index(entry.position));
+        let mut first = true;
+        while let Some(found) = self.pages.get(index(page)) {
+            let Some(&slot) = found.slots.get(position) else {
+                page = found.next;
+                position = 0;
+                continue;
+            };
+            if !first && slot.depth <= root.depth {
+                break;
+            }
+            first = false;
+            #[cfg(test)]
+            {
+                self.probes.slots_removed_read = self.probes.slots_removed_read.saturating_add(1);
+            }
+            if !found.closing {
+                closing.push(page);
+            }
+            if let Some(found) = self.pages.get_mut(index(page)) {
+                found.closing = true;
+            }
+            self.count_depths(core::slice::from_ref(&slot), false);
+            self.free_number(slot.node, slot.entity);
+            position = position.saturating_add(1);
+        }
+    }
+
+    /// Closes each page of `closing` once: the slots taken off by `take_run_off` leave it, those
+    /// left are placed again from the first that moves, then each page is weighed once for a
+    /// merge.
+    pub(crate) fn close_pages(&mut self, closing: &mut Vec<u32>) {
+        for &page in closing.iter() {
+            let Self { pages, nodes, .. } = &mut *self;
+            let Some(found) = pages.get_mut(index(page)) else {
+                continue;
+            };
+            found.closing = false;
+            let live = |slot: &Slot| {
+                nodes
+                    .get(index(slot.node))
+                    .is_some_and(|entry| entry.page == page)
+            };
+            let from = found
+                .slots
+                .iter()
+                .position(|slot| !live(slot))
+                .unwrap_or(found.slots.len());
+            found.slots.retain(|slot| live(slot));
+            self.reseat(page, from);
+        }
+        for &page in closing.iter() {
+            self.settle(page);
+        }
+        closing.clear();
     }
 
     /// Takes the run of the node `number` — its slot and the deeper ones that follow — out of
