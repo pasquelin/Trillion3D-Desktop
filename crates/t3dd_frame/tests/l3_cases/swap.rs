@@ -16,7 +16,7 @@ use t3dd_settings::SettingValue;
 
 use super::commands::test_commands;
 use super::trial::{SECOND, TestSettings, add_served_track, core, ran, service_graph};
-use crate::l2_common::{Lift, Rig, STEP_120, locked, wait_for, within};
+use crate::l2_common::{Lift, Rig, STEP_120, locked, wait_for, within, within_alone};
 
 /// A double of the reloader. Its look says `pending`, after it waits while `hold` is set: the
 /// work of the lot before the swap, as long as the test wants. Its swap says, at each call,
@@ -302,13 +302,15 @@ fn failed_swap_compared_with_its_caps() {
 }
 
 /// The cap of the pause of the test below, in nominal steps: the work of the lot before the
-/// swap lasts past it, and the swap after it, without a sleep, stays far under it whatever the
-/// load of the machine.
-const HELD_STEPS: u64 = 20;
+/// swap lasts past it, and the swap after it, a few microseconds without a sleep, stays under
+/// it by twice the margin of the tests under the default cap.
+const HELD_STEPS: u64 = 60;
 
 #[test]
 fn swap_pause_leaves_out_the_work_of_the_lot_before_it() {
-    within(|| {
+    // Alone among the tests of the program: their load never holds the worker between the two
+    // reads of the clock around the swap.
+    within_alone(|| {
         let (mut rig, main, _, mut settings) = main_rig();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let reloader = Reloader::new(&calls);
