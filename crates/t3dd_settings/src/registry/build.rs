@@ -243,7 +243,8 @@ impl fmt::Display for SettingsError {
                 suggested,
             } => {
                 write!(f, "argument {argument} refused")?;
-                // An absent module has no code of the domain: its reason names it.
+                // An absent module refuses no value: nothing is admitted or not, the module that
+                // declares the setting is missing from the project, and the text says which.
                 if let Refusal::ModuleAbsent { module } = refusal {
                     return write!(
                         f,
