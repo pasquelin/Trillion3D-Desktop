@@ -425,7 +425,6 @@ impl HierarchyKeeper {
         self.walk_trees();
         // The trees touched leave the table, and the new ones take their numbers, before the
         // links that name them are written.
-        let version = world.version;
         {
             let mut table = world.resource_mut::<HierarchyTable>()?;
             for &tree in &self.loaded {
@@ -463,7 +462,6 @@ impl HierarchyKeeper {
                 number,
                 self.placed.get(start..end).unwrap_or_default(),
                 self.depths.get(start..end).unwrap_or_default(),
-                version,
             );
             start = end;
         }

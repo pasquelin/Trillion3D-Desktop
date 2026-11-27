@@ -5,8 +5,11 @@
 
 use std::sync::OnceLock;
 
+use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::query::QueryState;
 use t3dd_ecs::spatial::{
-    GlobalPlacement, PROPAGATE, ParentLink, PropagationCosts, SPATIAL_RESOURCES, SPATIAL_TYPES,
+    GlobalPlacement, HierarchyLinks, PROPAGATE, ParentLink, PropagationCosts, SPATIAL_RESOURCES,
+    SPATIAL_TYPES,
 };
 use t3dd_ecs::{
     Component, ComponentKey, ComponentSet, DeferredWriter, EcsError, EntityHandle, Query,
@@ -16,13 +19,16 @@ use t3dd_reflect::Reflect;
 
 use crate::machine;
 use crate::runner::{Machine, Runner, Shape};
-use crate::support::{DIRTY_TREES, LEVELS, Outcome, forest, global, recursive, same_bits};
+use crate::support::{
+    DIRTY_TREES, LEVELS, Outcome, forest, global, placement, recursive, same_bits, spawn,
+};
 
 /// An order to the system `rearrange`: what to do to its entity at the next step.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect, Component)]
 #[reflect(name = "rearrange.order", default)]
 pub struct Order {
-    /// 0: attach under `other`; 1: detach; 2: destroy.
+    /// 0: attach under `other`; 1: detach; 2: destroy; 3: move under `other`, the link taken
+    /// off and given again in one application.
     pub kind: u8,
     /// The parent to attach under.
     pub other: EntityHandle,
@@ -67,6 +73,16 @@ pub fn rearrange(
                     deferred.remove(entity, parent_key);
                     deferred.remove(entity, order_key);
                 }
+                3 => {
+                    deferred.remove(entity, parent_key);
+                    deferred.insert(
+                        entity,
+                        ParentLink {
+                            parent: order.other,
+                        },
+                    );
+                    deferred.remove(entity, order_key);
+                }
                 _ => deferred.destroy(entity),
             }
         }
@@ -75,6 +91,11 @@ pub fn rearrange(
 
 /// A world of the module `spatial` and of the orders, keeping its hierarchy, by `costs`.
 fn world(costs: PropagationCosts) -> Result<World, Box<dyn std::error::Error>> {
+    Ok(test_world(costs)?.into_world())
+}
+
+/// `world`, as a test world.
+fn test_world(costs: PropagationCosts) -> Result<TestWorld, Box<dyn std::error::Error>> {
     let mut world = TestWorld::new(
         &[&SPATIAL_TYPES, &ORDERS],
         &[&SPATIAL_RESOURCES],
@@ -89,7 +110,7 @@ fn world(costs: PropagationCosts) -> Result<World, Box<dyn std::error::Error>> {
     );
     let held = *KEYS.get_or_init(|| keys);
     assert_eq!(held, keys);
-    Ok(world.into_world())
+    Ok(world)
 }
 
 /// Gives `entity` the order `kind` about `other`.
@@ -169,6 +190,40 @@ fn deferred_changes_in_a_step_keep_the_hierarchy() -> Outcome {
         for (a, b) in seen[0].iter().zip(other) {
             assert!(same_bits(a, b));
         }
+    }
+    Ok(())
+}
+
+/// The links of the hierarchy of `entity`.
+fn links(world: &mut World, entity: EntityHandle) -> Result<HierarchyLinks, EcsError> {
+    let mut state = QueryState::<&HierarchyLinks>::new(world.types())?;
+    Ok(*world.query(&mut state, WorldVersion(0))?.get(entity)?)
+}
+
+/// X, the only child of P1, moved under P2, an entity alone, by a link taken off and given
+/// again in one application: its links are the same bits (the same tree number taken again,
+/// the same rank, no sibling nor child), its placement did not move, nor did the global
+/// placement of P2; its link to its parent did, and it is computed again, in both forms.
+#[test]
+fn a_child_moved_under_another_parent_is_recomputed() -> Outcome {
+    for costs in [DIRTY_TREES, LEVELS] {
+        let mut world = test_world(costs)?;
+        let first = spawn(&mut world, placement([10.0, 0.0, 0.0], 0.3, [1.0; 3]), None)?;
+        let child = spawn(
+            &mut world,
+            placement([1.0, 2.0, 3.0], 0.2, [1.0, 2.0, 1.0]),
+            Some(first),
+        )?;
+        let second = spawn(&mut world, placement([-5.0, 4.0, 0.0], 0.7, [2.0; 3]), None)?;
+        world.run(&PROPAGATE)?;
+        let before = links(&mut world, child)?;
+        order(&mut world, child, 3, second)?;
+        world.run(&REARRANGE)?;
+        assert_eq!(world.parent_of(child)?, Some(second));
+        assert_eq!(links(&mut world, child)?, before);
+        world.run(&PROPAGATE)?;
+        let held = global(&mut world, child)?;
+        assert!(same_bits(&held, &recursive(&mut world, child)?));
     }
     Ok(())
 }

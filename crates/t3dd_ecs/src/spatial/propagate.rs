@@ -10,15 +10,15 @@
 //!   `n × c_levels / W + passes × c_wake < ecs.spatial.level_pass_margin × d × c_dirty`, in
 //!   series otherwise, and in series until the costs are known. The plan stops marking as soon
 //!   as the series cannot win any more.
-//! - **In series, by dirty subtrees**: the plan sets one bit per node whose row of `Placement`
-//!   or of `HierarchyLinks` changed (found by the tree and the rank its row of links holds, no
-//!   hash table), and the root of each tree built again; one task computes, for each bit in
+//! - **In series, by dirty subtrees**: the plan sets one bit per node whose row of `Placement`,
+//!   of `HierarchyLinks` or of `ParentLink` changed (found by the tree and the rank its row of
+//!   links holds, no hash table); one task computes, for each bit in
 //!   order, the subtree of its node (a contiguous run of its segment), its parent read once in
 //!   the column, and skips the subtrees nested in it.
 //! - **By depths**: the rows of a depth are grouped (`HierarchyDepth`), so a chunk holds one
 //!   depth. Pass d walks the chunks of depth d and reads the parents in the chunks of depth
-//!   d − 1, finished; a row is computed when its placement, its links, or the global placement
-//!   of its parent changed since the last run. Written for `ecs.spatial.depth_passes` passes,
+//!   d − 1, finished; a row is computed when its placement, its links, its link to its parent
+//!   or the global placement of its parent changed since the last run. Written for `ecs.spatial.depth_passes` passes,
 //!   the last doing the deeper depths one after the other; played in one task until the step
 //!   graph compiles a system in passes (`ecs-L7c`): exact, not yet parallel between depths.
 //!
@@ -356,10 +356,11 @@ fn plan_alone(
     Ok(())
 }
 
-/// Marks the dirty nodes: the root of each tree built again since the last run, and each node
-/// whose row of `Placement` or of `HierarchyLinks` changed since; every root at the first run.
-/// Stops as soon as their subtrees pass `limit` nodes. Returns the nodes of their subtrees
-/// (a nested subtree counted again: an upper bound), and counts the rows read in `marked`.
+/// Marks the dirty nodes: each node whose row of `Placement`, of `HierarchyLinks` or of
+/// `ParentLink` changed since the last run (docs/design/ecs.md amendment 27 point 20 (a)); every
+/// root at the first run. Stops as soon as their subtrees pass `limit` nodes. Returns the nodes
+/// of their subtrees (a nested subtree counted again: an upper bound), and counts the rows read
+/// in `marked`.
 fn mark_dirty(
     run: &Run<'_>,
     step: &mut StepWork,
@@ -374,35 +375,38 @@ fn mark_dirty(
     let StepWork { dirty, nodes, .. } = step;
     dirty.clear();
     let mut count = 0_u32;
-    if every || table.built_at > compare {
-        for (number, tree) in table.live_trees() {
-            if (every || tree.built_at > compare)
-                && mark(table, dirty, (number, 0), &mut count, limit)
-            {
+    if every {
+        for (number, _) in table.live_trees() {
+            if mark(table, dirty, (number, 0), &mut count, limit) {
                 return Ok(count);
             }
         }
-    }
-    if every {
         return Ok(count);
     }
-    let links = run.cells.stores.borrow_store(run.keys.links)?;
+    let keys = run.keys;
     let moved = |key| {
         run.cells
             .stores
             .type_version(key)
             .map(|version| version > compare)
     };
-    if !moved(run.keys.placement)? && !moved(run.keys.links)? {
+    if !moved(keys.placement)? && !moved(keys.links)? && !moved(keys.parent)? {
         return Ok(count);
     }
+    let links = run.cells.stores.borrow_store(keys.links)?;
+    let parents = run.cells.stores.borrow_store(keys.parent)?;
+    let archetypes = run.cells.archetypes()?;
     for &archetype in nodes.iter() {
+        let linked = archetypes.get(archetype)?.has(keys.parent);
         let column_moved = |store: &StoreGuard<'_>| {
             store
                 .column_version(archetype)
                 .map(|version| version > compare)
         };
-        if !column_moved(placement)? && !column_moved(&links)? {
+        if !column_moved(placement)?
+            && !column_moved(&links)?
+            && !(linked && column_moved(&parents)?)
+        {
             continue;
         }
         let mut stop = false;
@@ -416,12 +420,22 @@ fn mark_dirty(
                 let links_marks = row_links.meta().marks();
                 let placed = placement.chunk_meta(archetype, block)?;
                 let placed_marks = placed.marks();
-                if !links_marks.changed_since(compare) && !placed_marks.changed_since(compare) {
+                let linked_meta = if linked {
+                    Some(parents.chunk_meta(archetype, block)?)
+                } else {
+                    None
+                };
+                let linked_marks = linked_meta.as_ref().map(|meta| meta.marks());
+                if !links_marks.changed_since(compare)
+                    && !placed_marks.changed_since(compare)
+                    && !linked_marks.is_some_and(|marks| marks.changed_since(compare))
+                {
                     return Ok(false);
                 }
                 for (row, held) in row_links.rows().iter().enumerate() {
                     if links_marks.row_version(row) <= compare
                         && placed_marks.row_version(row) <= compare
+                        && linked_marks.is_none_or(|marks| marks.row_version(row) <= compare)
                     {
                         continue;
                     }
@@ -806,8 +820,8 @@ fn depth_pass(
     Ok(())
 }
 
-/// The rows of one chunk of depth `depth`: each computed when its placement, its links or the
-/// global placement of its parent changed since the last run.
+/// The rows of one chunk of depth `depth`: each computed when its placement, its links, its
+/// link to its parent or the global placement of its parent changed since the last run.
 fn depth_chunk<'a>(
     run: &Run<'_>,
     step: &StepWork,
@@ -840,22 +854,20 @@ fn depth_chunk<'a>(
         .global
         .chunk_mut::<GlobalPlacement>(archetype, block)?;
     let mut changed = false;
-    for (row, held_links) in links.rows().iter().enumerate() {
-        let built = run
-            .table
-            .tree(held_links.tree())
-            .is_some_and(|tree| tree.built_at > compare);
+    for row in 0..links.rows().len() {
         let placed_moved = placements
             .as_ref()
             .is_some_and(|chunk| chunk.meta().marks().row_version(row) > compare);
-        let mut dirty =
-            step.every || built || placed_moved || links_marks.row_version(row) > compare;
+        let mut dirty = step.every || placed_moved || links_marks.row_version(row) > compare;
         let parent_global = match links_to_parents
             .as_ref()
             .and_then(|chunk| chunk.rows().get(row))
         {
             None => None,
             Some(link) => {
+                dirty |= links_to_parents
+                    .as_ref()
+                    .is_some_and(|chunk| chunk.meta().marks().row_version(row) > compare);
                 let (parent_archetype, parent_block, parent_row) =
                     entity_place(stores, link.parent)?;
                 if parents

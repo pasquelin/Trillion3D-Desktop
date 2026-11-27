@@ -494,3 +494,29 @@ fn the_plan_stops_marking_past_the_threshold() -> Outcome {
     }
     Ok(())
 }
+
+/// A leaf attached to a tree of ten: its tree is built again, but only the rows whose inputs
+/// changed are computed: the new leaf, and the sibling before it, whose links changed; never
+/// the whole tree, in both forms.
+#[test]
+fn a_leaf_attached_computes_no_whole_tree() -> Outcome {
+    for costs in [DIRTY_TREES, LEVELS] {
+        let mut world = world()?;
+        world.set_propagation_costs(costs)?;
+        let root = spawn(&mut world, placement([1.0; 3], 0.1, [1.0; 3]), None)?;
+        let mut tree = vec![root];
+        for at in 0..9 {
+            let leaf = placement([f64::from(at), 0.0, 0.0], 0.2, [1.0; 3]);
+            tree.push(spawn(&mut world, leaf, Some(root))?);
+        }
+        world.run(&PROPAGATE)?;
+        let before = world.hierarchy_status()?;
+        let leaf = placement([9.0, 1.0, 0.0], 0.4, [1.0; 3]);
+        tree.push(spawn(&mut world, leaf, Some(root))?);
+        world.run(&PROPAGATE)?;
+        let after = world.hierarchy_status()?;
+        assert_eq!(after.nodes_computed - before.nodes_computed, 2);
+        all_exact(&mut world, &tree)?;
+    }
+    Ok(())
+}

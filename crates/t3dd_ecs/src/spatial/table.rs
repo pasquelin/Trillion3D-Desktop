@@ -58,7 +58,7 @@ pub(crate) struct TreeNode {
     pub(crate) row: Row,
 }
 
-/// One tree: its segment of nodes and when it was last built.
+/// One tree: its segment of nodes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Tree {
     /// The block of its segment.
@@ -67,9 +67,6 @@ pub(crate) struct Tree {
     pub(crate) start: u32,
     /// The nodes of its segment; 0 for a tree retired, whose number waits to be taken again.
     pub(crate) len: u32,
-    /// The version of the world it was last built at: the propagation computes it again
-    /// whole when that is after its last run.
-    pub(crate) built_at: u64,
 }
 
 /// A block of the table: whole segments, its room fixed when it is made.
@@ -200,8 +197,6 @@ pub struct HierarchyTable {
     live_trees: usize,
     /// The nodes of the biggest live tree.
     biggest: usize,
-    /// The latest version a tree was built at.
-    pub(crate) built_at: u64,
     /// The costs of a node by each form, once calibrated; until then, the propagation goes in
     /// series, which computes only what changed.
     pub(crate) costs: Option<PropagationCosts>,
@@ -254,7 +249,6 @@ impl HierarchyTable {
             live_nodes: 0,
             live_trees: 0,
             biggest: 0,
-            built_at: 0,
             costs: None,
             rules: SpatialRules::default(),
             placing: None,
@@ -374,20 +368,13 @@ impl HierarchyTable {
             block: 0,
             start: 0,
             len: 0,
-            built_at: 0,
         });
         number
     }
 
     /// Places the tree of number `number` (taken by `take_tree_number`), of the segment
-    /// `segment` whose nodes have the depths `depths`, built at `version`.
-    pub(crate) fn add_tree(
-        &mut self,
-        number: u32,
-        segment: &[TreeNode],
-        depths: &[u16],
-        version: u64,
-    ) {
+    /// `segment` whose nodes have the depths `depths`.
+    pub(crate) fn add_tree(&mut self, number: u32, segment: &[TreeNode], depths: &[u16]) {
         let len = segment.len();
         let block = self.block_for(len);
         let Some(target) = self.blocks.get_mut(block) else {
@@ -416,13 +403,11 @@ impl HierarchyTable {
                 block: u32::try_from(block).unwrap_or(u32::MAX),
                 start: u32::try_from(start).unwrap_or(u32::MAX),
                 len: u32::try_from(len).unwrap_or(u32::MAX),
-                built_at: version,
             };
         }
         self.live_nodes = self.live_nodes.saturating_add(len);
         self.live_trees = self.live_trees.saturating_add(1);
         self.biggest = self.biggest.max(len);
-        self.built_at = self.built_at.max(version);
     }
 
     /// The block a segment of `len` nodes goes in: the first one with the room past its
