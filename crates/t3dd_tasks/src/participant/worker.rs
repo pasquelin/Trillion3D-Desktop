@@ -265,10 +265,10 @@ pub(crate) fn spawn_worker(
     slot.state
         .departure
         .store(super::STAYING, Ordering::Release);
-    // Born at rest, a worker of service; the mark is never read for one of frame.
-    slot.state
-        .resting
-        .store(family == Family::Service, Ordering::Release);
+    // Born at rest, a worker of service; a worker of frame has no mark, nothing reads it.
+    if family == Family::Service {
+        slot.state.resting.store(true, Ordering::Release);
+    }
     slot.state.occupant.store(occupant as u8, Ordering::Release);
     slot.state.thread_place.store(
         u64::try_from(enlisted.at).unwrap_or(0) + 1,
