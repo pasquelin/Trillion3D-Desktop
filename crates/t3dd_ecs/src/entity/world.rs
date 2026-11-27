@@ -189,23 +189,9 @@ pub(crate) struct WorldCells {
     /// The bytes the nodes of the step `trim` gave back, summed by their shares, since the
     /// world last read them (`World::take_trimmed_by_nodes`).
     pub(crate) trimmed_by_nodes: AtomicU64,
-    /// The times a change of structure took the columns of the archetype an entity leaves:
-    /// the cost a test reads (amendment 27 point 21).
-    #[cfg(test)]
-    pub(crate) column_holds: AtomicU64,
 }
 
 impl WorldCells {
-    /// Counts one taking of the columns of the archetype an entity leaves, for a test.
-    #[cfg(test)]
-    fn count_column_hold(&self) {
-        self.column_holds.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Nothing is counted outside the tests.
-    #[cfg(not(test))]
-    fn count_column_hold(&self) {}
-
     /// The table of the entities, exclusive.
     pub(crate) fn entities_mut(&self) -> Result<AtomicRefMut<'_, EntityTable>, EcsError> {
         self.entities.exclusive()
@@ -586,8 +572,6 @@ impl World {
             settings: AtomicRefCell::new(SettingsCopies::default()),
             settings_version: AtomicU64::new(0),
             trimmed_by_nodes: AtomicU64::new(0),
-            #[cfg(test)]
-            column_holds: AtomicU64::new(0),
         };
         let mut world = Self {
             cells: Arc::new(cells),
@@ -1068,7 +1052,9 @@ impl World {
         staged.clear();
         wanting.clear();
         inserting.clear();
-        hold_from(cells, &mut change, graph.get(location.archetype)?.columns())?;
+        // The columns the entity leaves, held once for its whole change: the move reads
+        // them without taking them again (`move_entity`).
+        change.hold(graph.get(location.archetype)?.columns())?;
         let mut walk = AddValues {
             cells,
             rules,
@@ -2241,7 +2227,8 @@ fn place_dense(
         had,
         staged,
     } = *insertion;
-    hold_from(cells, change, graph.get(location.archetype)?.columns())?;
+    // The columns the entity leaves, held once for its whole change (`move_entity`).
+    change.hold(graph.get(location.archetype)?.columns())?;
     if had {
         if decl.group_key {
             // A new value of the group key moves the row to the group of that value: a change
@@ -2356,7 +2343,8 @@ fn remove_dense(
     if !graph.get(location.archetype)?.has(key) {
         return Err(EcsError::NoComponent);
     }
-    hold_from(cells, change, graph.get(location.archetype)?.columns())?;
+    // The columns the entity leaves, held once for its whole change (`move_entity`).
+    change.hold(graph.get(location.archetype)?.columns())?;
     let to = step_archetype(
         cells,
         rules,
@@ -2374,17 +2362,6 @@ fn remove_dense(
         companion: None,
     };
     move_entity(cells, change, &graph, entity, location, target, moved)
-}
-
-/// Holds the columns `columns` of the archetype an entity leaves, once for its whole change:
-/// what the move then reads without taking them again (`move_entity`).
-fn hold_from(
-    cells: &WorldCells,
-    change: &mut Change<'_>,
-    columns: &[ComponentKey],
-) -> Result<(), EcsError> {
-    cells.count_column_hold();
-    change.hold(columns)
 }
 
 /// Moves `entity` from `location` to a row of the group `group` of `to` (the same archetype
@@ -3430,51 +3407,17 @@ mod tests {
         World::new(&registry.freeze()?, &EcsRules::with_rules(facts))
     }
 
-    /// The columns an entity leaves are taken once for its move, by the change that decides
-    /// it, never again by the move (docs/design/ecs.md amendment 27 point 21): a change of
-    /// group, an addition and a removal each take them once.
-    #[test]
-    fn a_move_takes_its_columns_once() -> Result<(), EcsError> {
-        let mut world = move_world()?;
-        let entity = world.create_now(&mut ReflectedValues(&[
-            (Spot::DECL, &Spot(1.0)),
-            (Team::DECL, &Team(1)),
-        ]))?;
-        let taken = |world: &World| world.cells.column_holds.load(Ordering::Relaxed);
-        let mut before = taken(&world);
-        world.insert_now(entity, Team(2))?;
-        assert_eq!(taken(&world) - before, 1, "a change of group");
-        before = taken(&world);
-        world.insert_now(entity, Weight(3))?;
-        assert_eq!(taken(&world) - before, 1, "an addition");
-        before = taken(&world);
-        let weight = world
-            .types()
-            .key_of::<Weight>()
-            .ok_or(EcsError::UnknownType)?;
-        world.remove_now(entity, weight)?;
-        assert_eq!(taken(&world) - before, 1, "a removal");
-        // The entity is whole after its three moves.
-        let team = world
-            .types()
-            .key_of::<Team>()
-            .ok_or(EcsError::UnknownType)?;
-        let read = world.read_reflected(entity, team)?;
-        assert_eq!(t3dd_reflect::value_as::<Team>(&*read), Some(&Team(2)));
-        let spot = world
-            .types()
-            .key_of::<Spot>()
-            .ok_or(EcsError::UnknownType)?;
-        let read = world.read_reflected(entity, spot)?;
-        assert_eq!(t3dd_reflect::value_as::<Spot>(&*read), Some(&Spot(1.0)));
-        Ok(())
+    /// The times the columns of the stores were taken, by any change: the one counter both
+    /// tests of a move read.
+    fn holds(world: &World) -> u64 {
+        world.cells.stores.column_holds.load(Ordering::Relaxed)
     }
 
-    /// A change of group takes the columns of its row once, by the change that decides it;
-    /// an addition and a removal take those of arrival once more, when the archetype changes
-    /// (docs/design/ecs.md amendment 27 point 22 (e)), at once and by several types.
+    /// The columns an entity leaves are taken once for its move, by the change that decides
+    /// it, never again by the move (docs/design/ecs.md amendment 27 point 21): an addition and
+    /// a removal each take those it leaves once and those of arrival once.
     #[test]
-    fn a_group_change_takes_its_columns_once() -> Result<(), EcsError> {
+    fn a_move_takes_its_columns_once() -> Result<(), EcsError> {
         let mut world = move_world()?;
         let entity = world.create_now(&mut ReflectedValues(&[
             (Spot::DECL, &Spot(1.0)),
@@ -3487,7 +3430,32 @@ mod tests {
         // The archetypes made first: what is counted is a move, not a new archetype.
         world.insert_now(entity, Weight(1))?;
         world.remove_now(entity, weight)?;
-        let holds = |world: &World| world.cells.stores.column_holds.load(Ordering::Relaxed);
+        let mut before = holds(&world);
+        world.insert_now(entity, Weight(3))?;
+        assert_eq!(holds(&world) - before, 2, "an addition");
+        before = holds(&world);
+        world.remove_now(entity, weight)?;
+        assert_eq!(holds(&world) - before, 2, "a removal");
+        // The entity is whole after its moves.
+        let spot = world
+            .types()
+            .key_of::<Spot>()
+            .ok_or(EcsError::UnknownType)?;
+        let read = world.read_reflected(entity, spot)?;
+        assert_eq!(t3dd_reflect::value_as::<Spot>(&*read), Some(&Spot(1.0)));
+        Ok(())
+    }
+
+    /// A change of group takes the columns of its row once, by the change that decides it,
+    /// and none of arrival: its archetype is the same (docs/design/ecs.md amendment 27 point
+    /// 22 (e)), by one type and by several.
+    #[test]
+    fn a_group_change_takes_its_columns_once() -> Result<(), EcsError> {
+        let mut world = move_world()?;
+        let entity = world.create_now(&mut ReflectedValues(&[
+            (Spot::DECL, &Spot(1.0)),
+            (Team::DECL, &Team(1)),
+        ]))?;
         let mut before = holds(&world);
         world.insert_now(entity, Team(2))?;
         assert_eq!(holds(&world) - before, 1, "a change of group");
@@ -3498,12 +3466,6 @@ mod tests {
             1,
             "a change of group of several types"
         );
-        before = holds(&world);
-        world.insert_now(entity, Weight(3))?;
-        assert_eq!(holds(&world) - before, 2, "an addition");
-        before = holds(&world);
-        world.remove_now(entity, weight)?;
-        assert_eq!(holds(&world) - before, 2, "a removal");
         let team = world
             .types()
             .key_of::<Team>()
