@@ -154,10 +154,15 @@ impl StepTemplate {
             }
         }
         check_passes_in_one_phase(systems, &families)?;
+        let index = OrderIndex::new(systems);
         for system in systems {
-            check_across_phases(system, systems)?;
+            check_across_phases(system, &index)?;
         }
         let mut layout = vec![FamilyNodes::default(); families.len()];
+        // The last node placed of each system, by its place in `systems`, and the places of the
+        // nodes that are not systems: what a constraint reads, never a walk of every node.
+        let mut last_node: Vec<Option<usize>> = vec![None; systems.len()];
+        let mut foreign: Vec<usize> = Vec::new();
         let mut written_ranks: Vec<u32> = Vec::new();
         let mut spec = GraphSpec::new(STEP_GRAPH_NAME, Vec::new());
         let mut gathered = GraphSystems::new(id, target.types);
@@ -167,24 +172,28 @@ impl StepTemplate {
             FRAME_MODULE,
             NodeKind::Milestone,
         ));
+        foreign.push(0);
         // Every phase but the boundary, which holds the template's node 1 alone.
         for phase in PhaseName::ALL
             .into_iter()
             .filter(|phase| *phase != PhaseName::Boundary)
         {
-            let units = order_of(phase, systems, &families)?;
+            let units = order_of(phase, &index, &families)?;
             let mut placing = Placing {
                 spec: &mut spec,
                 gathered: &mut gathered,
                 target,
-                systems,
+                index: &index,
                 families: &families,
                 layout: &mut layout,
                 written_ranks: &mut written_ranks,
+                last_node: &mut last_node,
+                foreign: &foreign,
             };
             for unit in &units {
                 placing.unit(unit)?;
             }
+            let first_foreign = spec.nodes.len();
             match phase {
                 PhaseName::Simulate => append_point(&mut spec, target, ApplyPoint::AfterSimulate),
                 PhaseName::React => append_point(&mut spec, target, ApplyPoint::AfterReact),
@@ -193,6 +202,7 @@ impl StepTemplate {
                 PhaseName::Publish => spec.nodes.append(&mut side_nodes),
                 PhaseName::Boundary | PhaseName::Send => {}
             }
+            foreign.extend(first_foreign..spec.nodes.len());
         }
         // A graph that breaks the rules of the classes is refused at its assembly; the world
         // checks it again when it is prepared for it, at each binding.
@@ -302,27 +312,86 @@ fn check_passes_in_one_phase(
 /// the phases contradicts: after a system of a later phase, or before one of an earlier phase.
 /// A constraint on a system the graph does not hold binds nothing; one on a module binds only
 /// the systems of its phase (`in_module_of_phase`), never refused here.
-fn check_across_phases(system: &StepSystem, systems: &[StepSystem]) -> Result<(), FrameError> {
+fn check_across_phases(system: &StepSystem, index: &OrderIndex<'_>) -> Result<(), FrameError> {
     let phase = PhaseName::of_system(system.decl.phase);
     for constraint in system.decl.order {
         let (other, must_follow) = match *constraint {
             SystemOrder::After(other) => (other, true),
             SystemOrder::Before(other) => (other, false),
         };
-        let Some(other) = systems.iter().find(|placed| placed.decl.name == other) else {
-            continue;
-        };
-        let other_phase = PhaseName::of_system(other.decl.phase);
-        let holds = if must_follow {
-            other_phase <= phase
-        } else {
-            other_phase >= phase
-        };
-        if !holds {
-            return Err(errors::order_cycle(system.decl.name));
+        for &place in index.named(other) {
+            let other_phase = PhaseName::of_system(index.systems[place].decl.phase);
+            let holds = if must_follow {
+                other_phase <= phase
+            } else {
+                other_phase >= phase
+            };
+            if !holds {
+                return Err(errors::order_cycle(system.decl.name));
+            }
         }
     }
     Ok(())
+}
+
+/// Where the constraints of order find the systems they name, made once per assembly: the
+/// places of the systems in `systems` sorted by name, and sorted by module, then phase, then
+/// place. A constraint costs a search in each and the systems it aims at, never a walk of the
+/// systems nor of the nodes placed.
+struct OrderIndex<'s> {
+    systems: &'s [StepSystem],
+    by_name: Vec<usize>,
+    by_module: Vec<usize>,
+}
+
+impl<'s> OrderIndex<'s> {
+    /// The index of `systems`; ties by place, so the same on every machine.
+    fn new(systems: &'s [StepSystem]) -> Self {
+        let mut by_name: Vec<usize> = (0..systems.len()).collect();
+        by_name.sort_unstable_by_key(|&place| (systems[place].decl.name, place));
+        let mut by_module: Vec<usize> = (0..systems.len()).collect();
+        by_module.sort_unstable_by_key(|&place| {
+            let decl = systems[place].decl;
+            (decl.module, PhaseName::of_system(decl.phase), place)
+        });
+        Self {
+            systems,
+            by_name,
+            by_module,
+        }
+    }
+
+    /// The places of the systems named `name`.
+    fn named(&self, name: &str) -> &[usize] {
+        let of = |place: &usize| self.systems[*place].decl.name;
+        let start = self.by_name.partition_point(|place| of(place) < name);
+        let end = self.by_name.partition_point(|place| of(place) <= name);
+        &self.by_name[start..end]
+    }
+
+    /// The places of the systems of `module` in `phase`, in their order.
+    fn of_module_in(&self, module: &str, phase: Option<PhaseName>) -> &[usize] {
+        let of = |place: &usize| {
+            let decl = self.systems[*place].decl;
+            (decl.module, PhaseName::of_system(decl.phase))
+        };
+        let start = self
+            .by_module
+            .partition_point(|place| of(place) < (module, phase));
+        let end = self
+            .by_module
+            .partition_point(|place| of(place) <= (module, phase));
+        &self.by_module[start..end]
+    }
+
+    /// The places a constraint that names `name` aims at in `phase`: the system of that name
+    /// (whatever its phase), and the systems of that module in the phase.
+    fn aimed(&self, name: &str, phase: Option<PhaseName>) -> impl Iterator<Item = usize> + '_ {
+        self.named(name)
+            .iter()
+            .chain(self.of_module_in(name, phase))
+            .copied()
+    }
 }
 
 /// Whether the constraint of `declaring` that names `module` aims at `other`: a name of one
@@ -359,8 +428,9 @@ fn on_world(node: &mut NodeSpec) {
 
 /// A unit of the order of a phase: a system, or a family of several passes, placed as one
 /// block, pass by pass, its members in the order their own constraints give.
-struct OrderUnit<'s> {
-    members: Vec<&'s StepSystem>,
+struct OrderUnit {
+    /// The places of its members in the systems of the step.
+    members: Vec<usize>,
     passes: u32,
 }
 
@@ -370,22 +440,26 @@ struct Placing<'p, 't> {
     spec: &'p mut GraphSpec,
     gathered: &'p mut GraphSystems,
     target: &'p StepTarget<'t>,
-    systems: &'p [StepSystem],
+    index: &'p OrderIndex<'p>,
     families: &'p Families,
     layout: &'p mut [FamilyNodes],
     written_ranks: &'p mut Vec<u32>,
+    /// The last node placed of each system, by its place.
+    last_node: &'p mut [Option<usize>],
+    /// The places of the nodes that are not systems, placed before.
+    foreign: &'p [usize],
 }
 
 impl Placing<'_, '_> {
     /// Places a unit: a system at its rank, or a family of several passes pass by pass — every
     /// node of a pass before those of the next, each after every node of the pass before
     /// (amendment 10 point 36, amendment 13 point 77).
-    fn unit(&mut self, unit: &OrderUnit<'_>) -> Result<(), FrameError> {
+    fn unit(&mut self, unit: &OrderUnit) -> Result<(), FrameError> {
         let mut before: Vec<usize> = Vec::new();
         for pass in 0..unit.passes {
             let mut this = Vec::new();
-            for system in &unit.members {
-                if let Some(at) = self.system(system, pass, &before)? {
+            for &place in &unit.members {
+                if let Some(at) = self.system(place, pass, &before)? {
                     this.push(at);
                 }
             }
@@ -394,14 +468,17 @@ impl Placing<'_, '_> {
         Ok(())
     }
 
-    /// Builds `system` for its pass `pass` at the next rank of the graph and places its node,
-    /// after the nodes at `after`; the place of its node, `None` when the graph leaves it out.
+    /// Builds the system at `place` for its pass `pass` at the next rank of the graph and
+    /// places its node, after the nodes at `after`; the place of its node, `None` when the graph
+    /// leaves it out.
     fn system(
         &mut self,
-        system: &StepSystem,
+        place: usize,
         pass: u32,
         after: &[usize],
     ) -> Result<Option<usize>, FrameError> {
+        let index = self.index;
+        let system = &index.systems[place];
         let at = self.spec.nodes.len();
         let rank = NodeRank(rank_of(at)?);
         let setup = SystemSetup::new(self.target.world, self.target.types, rank)
@@ -427,31 +504,36 @@ impl Placing<'_, '_> {
         // last node placed of the name: « after S » follows the last pass of S, and in a family
         // the member B of a pass follows the member A of the same pass. « After M », M a module,
         // follows every system of M placed in its phase; « before M » puts every system of M of
-        // its phase after it. Made once, at the assembly.
-        let spec = &*self.spec;
-        let placed_at = |name: &str| spec.nodes.iter().rposition(|placed| placed.name == name);
+        // its phase after it. Made once, at the assembly, each edge by one read of the last node
+        // of a system.
+        let phase = PhaseName::of_system(system.decl.phase);
+        let last = &*self.last_node;
         for constraint in system.decl.order {
             let SystemOrder::After(other) = *constraint else {
                 continue;
             };
-            if let Some(at) = placed_at(other) {
-                node.order.push(OrderConstraint::After(at));
+            if index.named(other).is_empty() {
+                // A node of the template by its name: the few nodes that are not systems.
+                let spec = &*self.spec;
+                if let Some(&at) = self.foreign.iter().rev().find(|&&at| {
+                    spec.nodes
+                        .get(at)
+                        .is_some_and(|placed| placed.name == other)
+                }) {
+                    node.order.push(OrderConstraint::After(at));
+                }
             }
-            for aimed in self
-                .systems
-                .iter()
-                .filter(|aimed| in_module_of_phase(other, system, aimed))
-            {
-                if let Some(at) = placed_at(aimed.decl.name) {
+            for aimed in index.aimed(other, phase) {
+                if let Some(at) = last[aimed] {
                     node.order.push(OrderConstraint::After(at));
                 }
             }
         }
-        for other in self.systems {
+        for (other_place, other) in index.systems.iter().enumerate() {
             let precedes = other.decl.order.iter().any(|constraint| {
                 matches!(*constraint, SystemOrder::Before(name) if aims(name, other, system))
             });
-            if precedes && let Some(at) = placed_at(other.decl.name) {
+            if precedes && let Some(at) = last[other_place] {
                 node.order.push(OrderConstraint::After(at));
             }
         }
@@ -481,6 +563,9 @@ impl Placing<'_, '_> {
             self.written_ranks.push(rank.0);
         }
         self.spec.nodes.push(node);
+        if let Some(last) = self.last_node.get_mut(place) {
+            *last = Some(at);
+        }
         Ok(Some(at))
     }
 }
@@ -492,21 +577,29 @@ impl Placing<'_, '_> {
 /// systems of the phase. A constraint on a system or a module the phase does not hold binds
 /// nothing; a cycle between units, or inside a family, is refused, and so is a system ordered
 /// against itself or its own module.
-fn order_of<'s>(
+fn order_of(
     phase: PhaseName,
-    systems: &'s [StepSystem],
+    index: &OrderIndex<'_>,
     families: &Families,
-) -> Result<Vec<OrderUnit<'s>>, FrameError> {
-    let members: Vec<&StepSystem> = systems
-        .iter()
-        .filter(|system| PhaseName::of_system(system.decl.phase) == Some(phase))
+) -> Result<Vec<OrderUnit>, FrameError> {
+    let systems = index.systems;
+    let phase = Some(phase);
+    // The places of the systems of the phase, in the order of the declarations, and the
+    // position of each among them.
+    let members: Vec<usize> = (0..systems.len())
+        .filter(|&place| PhaseName::of_system(systems[place].decl.phase) == phase)
         .collect();
+    let mut at: Vec<Option<usize>> = vec![None; systems.len()];
+    for (position, &place) in members.iter().enumerate() {
+        at[place] = Some(position);
+    }
     // The unit of each member: a family of several passes is one unit, in the order of its
     // first member.
-    let mut units: Vec<OrderUnit<'s>> = Vec::new();
+    let mut units: Vec<OrderUnit> = Vec::new();
     let mut unit_of: Vec<usize> = Vec::with_capacity(members.len());
     let mut family_of_unit: Vec<Option<&'static str>> = Vec::new();
-    for system in &members {
+    for &place in &members {
+        let system = &systems[place];
         let passes = passes_of(system, families);
         let family = system.decl.family.filter(|_| passes > 1);
         let found =
@@ -515,40 +608,36 @@ fn order_of<'s>(
             Some(unit) => {
                 unit_of.push(unit);
                 if let Some(unit) = units.get_mut(unit) {
-                    unit.members.push(system);
+                    unit.members.push(place);
                 }
             }
             None => {
                 unit_of.push(units.len());
                 units.push(OrderUnit {
-                    members: vec![system],
+                    members: vec![place],
                     passes,
                 });
                 family_of_unit.push(family);
             }
         }
     }
-    let at = |name: &str| members.iter().position(|member| member.decl.name == name);
     // `before[u]` holds the units `u` runs after; `inner[m]` the members of the same unit the
     // member `m` runs after.
     let mut before: Vec<Vec<usize>> = vec![Vec::new(); units.len()];
     let mut inner: Vec<Vec<usize>> = vec![Vec::new(); members.len()];
-    for (place, member) in members.iter().enumerate() {
+    for (position, &place) in members.iter().enumerate() {
+        let member = &systems[place];
         for constraint in member.decl.order {
             let (other, member_first) = match *constraint {
                 SystemOrder::After(other) => (other, false),
                 SystemOrder::Before(other) => (other, true),
             };
             // The system of that name, or every system of that module in the phase.
-            let aimed = members
-                .iter()
-                .enumerate()
-                .filter(|(_, aimed)| aims(other, member, aimed));
-            for (aimed, _) in aimed {
+            for aimed in index.aimed(other, phase).filter_map(|aimed| at[aimed]) {
                 let (first, then) = if member_first {
-                    (place, aimed)
+                    (position, aimed)
                 } else {
-                    (aimed, place)
+                    (aimed, position)
                 };
                 // A system after or before itself, or its own module: a cycle of one.
                 if first == then {
@@ -567,7 +656,7 @@ fn order_of<'s>(
         units
             .get(unit)
             .and_then(|unit| unit.members.first())
-            .map_or("", |system| system.decl.name)
+            .map_or("", |&place| systems[place].decl.name)
     };
     let order = topological(&before).map_err(|placed| {
         // A system that should sit between two members of a family of several passes: a unit
@@ -588,36 +677,36 @@ fn order_of<'s>(
         }
     })?;
     // The members of each unit in the order of their own constraints, ties by declaration.
-    let mut ordered: Vec<Option<OrderUnit<'s>>> = units.into_iter().map(Some).collect();
+    let mut ordered: Vec<Option<OrderUnit>> = units.into_iter().map(Some).collect();
     let mut result = Vec::with_capacity(ordered.len());
     for unit in order {
         let Some(mut unit) = ordered.get_mut(unit).and_then(Option::take) else {
             continue;
         };
         if unit.members.len() > 1 {
-            let local = |system: &StepSystem| {
-                unit.members
-                    .iter()
-                    .position(|member| member.decl.name == system.decl.name)
-            };
             let after: Vec<Vec<usize>> = unit
                 .members
                 .iter()
-                .map(|member| {
-                    let place = at(member.decl.name).unwrap_or(0);
-                    inner[place]
+                .map(|&place| {
+                    let position = at[place].unwrap_or(0);
+                    inner[position]
                         .iter()
-                        .filter_map(|&first| local(members[first]))
+                        .filter_map(|&first| {
+                            unit.members.iter().position(|&of| of == members[first])
+                        })
                         .collect()
                 })
                 .collect();
             let inside = topological(&after).map_err(|placed| {
-                let family = unit.members.first().and_then(|first| first.decl.family);
+                let family = unit
+                    .members
+                    .first()
+                    .and_then(|&first| systems[first].decl.family);
                 let stuck = on_cycle(&after, &placed);
                 let system = unit
                     .members
                     .get(stuck)
-                    .map_or("", |system| system.decl.name);
+                    .map_or("", |&place| systems[place].decl.name);
                 match family {
                     Some(family) => errors::order_cycle_in_family(family, system),
                     None => errors::order_cycle(system),
@@ -625,7 +714,7 @@ fn order_of<'s>(
             })?;
             unit.members = inside
                 .into_iter()
-                .filter_map(|place| unit.members.get(place).copied())
+                .filter_map(|position| unit.members.get(position).copied())
                 .collect();
         }
         result.push(unit);
