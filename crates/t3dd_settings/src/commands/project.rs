@@ -27,8 +27,8 @@ use crate::decl::{Selects, Source, TakesEffect, Writer};
 use crate::fact::FactValue;
 use crate::file::{FileEdit, FileSection};
 use crate::index::SettingKey;
-use crate::registry::types::Refusal;
 use crate::registry::SettingsRegistry;
+use crate::registry::types::Refusal;
 use crate::source::{ConditionTest, EntryValue, FileLayer, ProfileDef, SourceSnapshot};
 use crate::value::SettingValue;
 
