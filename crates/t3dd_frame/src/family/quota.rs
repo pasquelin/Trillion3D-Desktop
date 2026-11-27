@@ -29,6 +29,11 @@ use crate::settings::FrameFamilySettings;
 /// the family (amendment 12 point 70 (f)).
 const LEAST_QUOTA: u32 = 1;
 
+/// Fixed (format): why a system that takes `StepQuota` without being a member of a family is
+/// refused when it is built.
+const QUOTA_WANTS_A_FAMILY: &str =
+    "it takes a `StepQuota`, which only a member of a family takes (`family = \"…\"`)";
+
 /// Fixed (structure): no copy of a set of settings in the world at this step, kept in an atomic
 /// of node 1 beside the versions: the versions of a world never reach it.
 const NO_COPY: u64 = u64::MAX;
@@ -689,7 +694,10 @@ impl<'w> SystemNeed for StepQuota<'w> {
             .key_of::<FamilySteps>()
             .ok_or(EcsError::UnknownType)?;
         if need.family().is_none() {
-            return Err(EcsError::UnknownType);
+            return Err(EcsError::DeclarationRefused {
+                ty: need.system(),
+                reason: QUOTA_WANTS_A_FAMILY,
+            });
         }
         let rank = usize::try_from(need.rank().0).map_err(|_| EcsError::UnknownType)?;
         need.accesses()
@@ -740,10 +748,12 @@ mod tests {
     use core::num::NonZeroU32;
 
     use t3dd_base::{MonotonicClock, NameKey, Rate, TickIndex};
-    use t3dd_ecs::system;
+    use t3dd_ecs::{EcsError, SystemSetup, system};
+    use t3dd_tasks::NodeRank;
 
     use super::{
-        DueRule, FamilyNode, FamilyNodes, FamilySteps, LEAST_QUOTA, RateOpening, next_quota,
+        DueRule, FamilyNode, FamilyNodes, FamilySteps, LEAST_QUOTA, QUOTA_WANTS_A_FAMILY,
+        RateOpening, next_quota,
     };
 
     use crate::clock::{SimClock, SimInstant};
@@ -1028,6 +1038,30 @@ mod tests {
         let shares = shares_by_rank(&steps, ranks);
         assert_eq!(shares, vec![28, 28, 27]);
         assert_eq!(shares.iter().sum::<u32>(), quota);
+        Ok(())
+    }
+
+    /// A system that takes the quota without being a member of a family.
+    #[system(module = "frame_test")]
+    fn lonely(quota: StepQuota<'_>) {
+        quota.served(quota.units());
+    }
+
+    #[test]
+    fn step_quota_outside_a_family_says_it_wants_one() -> Result<(), Box<dyn std::error::Error>> {
+        let probe = world(0)?;
+        let setup = SystemSetup::new(probe.id(), probe.types(), NodeRank(1));
+        let Err(error) = LONELY.build_for(&setup) else {
+            return Err("a quota outside a family is refused".into());
+        };
+        assert_eq!(
+            error,
+            EcsError::DeclarationRefused {
+                ty: "frame_test.lonely",
+                reason: QUOTA_WANTS_A_FAMILY,
+            }
+        );
+        assert!(error.to_string().contains("family"), "{error}");
         Ok(())
     }
 }
