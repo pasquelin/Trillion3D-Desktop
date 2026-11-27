@@ -197,25 +197,21 @@ fn keyed_default_per_key_is_explained() -> Outcome {
     assert_eq!(value(&mut host, SLOW)?, declared);
     // The description says the default of the key, the module that gave it and, for its
     // origin, the constant that gives it; the other key keeps the reason of the declaration.
+    let constant = String::from("crate::host::FAST_LANE_WEIGHT");
+    let reason = String::from("a test.");
     assert_eq!(
         described(&mut host, FAST)?,
-        (
-            fast.clone(),
-            String::from("swift"),
-            String::from("crate::host::FAST_LANE_WEIGHT")
-        )
+        (fast.clone(), String::from("swift"), constant.clone())
     );
     assert_eq!(
         described(&mut host, SLOW)?,
-        (declared.clone(), String::new(), String::from("a test."))
+        (declared.clone(), String::new(), reason.clone())
     );
     // The schema and the manual drawn from it say the same origin, with its kind.
-    let constant = String::from("crate::host::FAST_LANE_WEIGHT");
     assert_eq!(
         schema_and_manual_origin(&mut host, FAST)?,
         (constant.clone(), String::from("constant"), constant)
     );
-    let reason = String::from("a test.");
     assert_eq!(
         schema_and_manual_origin(&mut host, SLOW)?,
         (reason.clone(), String::from("reasoning"), reason)
