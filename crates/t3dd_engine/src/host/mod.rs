@@ -76,66 +76,60 @@ impl HostState {
     pub fn sleeps(&self) -> u64 {
         self.sleeps.load(Ordering::Acquire)
     }
-
-    /// The lots that applied a change of a set.
-    pub fn changed_lots(&self) -> u64 {
-        self.changed_lots.load(Ordering::Acquire)
-    }
 }
 
 /// The state of the host, as the registry of commands holds it.
 pub struct HostStateHandle(pub(crate) Arc<HostState>);
 
-/// The scopes a launch grants (`--grant`), never `approve`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LaunchGrants {
-    /// The classes granted.
-    pub(crate) classes: [bool; Effect::ALL.len()],
-    /// Whether `admin` is granted.
-    pub(crate) admin: bool,
+/// The scopes a launch grants (`--grant`), never `approve`: a set of scopes of the commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaunchGrants(Grants);
+
+impl Default for LaunchGrants {
+    fn default() -> Self {
+        Self(Grants::NONE)
+    }
 }
 
 impl LaunchGrants {
-    /// `scopes` read from the launch: classes of effect and `admin`, by name, separated by
-    /// commas; `approve` is refused, with every unknown name.
+    /// `scopes` read from the launch: classes of effect by their names, and `admin`,
+    /// separated by commas; `approve` is refused, with every unknown name.
     pub(crate) fn read(scopes: &str) -> Result<Self, String> {
-        let mut grants = Self::default();
+        let mut grants = Grants::NONE;
         for scope in scopes
             .split(',')
             .map(str::trim)
             .filter(|scope| !scope.is_empty())
         {
-            if scope == "admin" {
-                grants.admin = true;
-                continue;
-            }
-            let rank = Effect::ALL
-                .iter()
-                .position(|effect| effect.as_str() == scope)
-                .ok_or_else(|| {
-                    format!(
-                        "`{scope}` is no scope a launch grants: the classes of effect and `admin`, never `approve`"
-                    )
-                })?;
-            grants.classes[rank] = true;
+            grants = match Effect::parse(scope) {
+                Some(effect) => grants.grant(effect),
+                None if scope == ADMIN_SCOPE => grants.grant_admin(),
+                None => {
+                    return Err(format!(
+                        "`{scope}` is no scope a launch grants: the classes of effect and `{ADMIN_SCOPE}`, never `approve`"
+                    ));
+                }
+            };
         }
-        Ok(grants)
+        Ok(Self(grants))
     }
 
     /// `base` with these scopes granted on top: a class granted here is out of confirmation.
     pub fn over(self, base: Grants) -> Grants {
-        let mut grants = base;
-        for (effect, granted) in Effect::ALL.into_iter().zip(self.classes) {
-            if granted {
-                grants = grants.grant(effect);
-            }
+        let granted = Effect::ALL
+            .into_iter()
+            .filter(|effect| self.0.grants(*effect))
+            .fold(base, Grants::grant);
+        if self.0.admin() {
+            granted.grant_admin().without_approve()
+        } else {
+            granted.without_approve()
         }
-        if self.admin {
-            grants = grants.grant_admin();
-        }
-        grants.without_approve()
     }
 }
+
+/// The name of the scope `admin`, as `--grant` takes it.
+const ADMIN_SCOPE: &str = "admin";
 
 /// Fixed (format): the number of the source of calls of the agent of the server, beside the
 /// source the facade keeps for the writes of the files of the player (`SAVES_SOURCE`).
