@@ -402,11 +402,6 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
                 }
                 family = now_family;
                 seeker = super::Seeker::new(place, slot.occupant());
-                // At rest in its family now: the mark of a worker of service, the one of frame
-                // without one.
-                slot.state
-                    .resting
-                    .store(family == Family::Service, Ordering::Release);
             }
             take_class(shared, start.thread_place, shared.tunables.class_of(family));
         }
