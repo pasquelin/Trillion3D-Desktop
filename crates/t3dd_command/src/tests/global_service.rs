@@ -2120,9 +2120,9 @@ fn preparations_due_past_the_deadline_come_first_at_the_next_pass() -> Outcome {
     host.runner.run_once(&host.registry);
     let newer = host.save(3, false)?;
     // Past its deadline, S2 applies the end, the one element of the pass: the preparation
-    // it made due and the newer call wait.
+    // it made due and the newer call wait, both left by the budget.
     let report = host.late_lot();
-    assert_eq!(report.deferred_by_budget, 1);
+    assert_eq!(report.deferred_by_budget, 2);
     assert!(
         host.registry
             .retry_carried
@@ -2131,11 +2131,12 @@ fn preparations_due_past_the_deadline_come_first_at_the_next_pass() -> Outcome {
     assert!(host.registry.global_work());
     assert_eq!(host.prepares()?, [1, 2]);
     // At the next pass, past its deadline too, the one that waited takes the tool first: the
-    // newer one waits at the head of the global queue, counted once.
+    // newer one waits at the head of the global queue; each counted once, the newer one and
+    // the retry the first pass left.
     let report = host.late_lot();
     assert_eq!(report.deferred_by_budget, 1);
     assert_eq!(host.prepares()?, [1, 2, 2]);
-    assert_eq!(deferred(&host.registry), 1);
+    assert_eq!(deferred(&host.registry), 2);
     let out = drain(&host.registry);
     assert_eq!(answer_of(&out, waiting)?.status, Status::Pending);
     assert!(answer_of(&out, newer).is_err());
@@ -2188,8 +2189,9 @@ fn newer_prepared_command_waits_for_a_retry_the_deadline_cut() -> Outcome {
         host.prepares()?,
         [1, SLOW_TO_PREPARE, 2, SLOW_TO_PREPARE, 2, 3]
     );
-    // Waiting at the head over two passes, the newer one is counted once.
-    assert_eq!(deferred(&host.registry), 1);
+    // Waiting at the head over two passes, the newer one is counted once, as is the retry
+    // the deadline cut.
+    assert_eq!(deferred(&host.registry), 2);
     let out = drain(&host.registry);
     assert_eq!(answer_of(&out, waiting)?.status, Status::Pending);
     assert!(answer_of(&out, newer).is_err());

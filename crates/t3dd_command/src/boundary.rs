@@ -2128,11 +2128,7 @@ impl<'w> ServicePass<'w> {
             if !self.may_begin() {
                 self.retry_due = true;
                 self.retry_left = todo - done;
-                // Counted when no place was left for their answers; a retry the deadline cuts
-                // is not counted, as before.
-                if self.refused_by_room {
-                    self.leave(LEFT_LATER, todo - done);
-                }
+                self.leave(LEFT_LATER, todo - done);
                 return true;
             }
             let Some(envelope) = registry.later.pop() else {
