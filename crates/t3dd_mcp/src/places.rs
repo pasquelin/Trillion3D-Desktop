@@ -126,22 +126,29 @@ impl Places {
         }
     }
 
-    /// Wakes every thread that waits, to look again whether its call was cancelled.
+    /// Wakes every thread and every task that waits, to look again whether its call was
+    /// cancelled.
     pub(crate) fn wake_threads(&self) {
         for waiter in &self.state().waiters {
             waiter.thread.notify_one();
+            #[cfg(feature = "rmcp")]
+            waiter.task.notify_one();
         }
     }
 
-    /// A place, the task awaiting in line for it. A task dropped while it waits leaves the
-    /// line, and gives back the place it was just handed.
+    /// A place, the task awaiting in line for it; `None` once `cancelled` holds (it is looked
+    /// at each time the task is woken: see [`Places::wake_threads`]). A task dropped while it
+    /// waits leaves the line, and gives back the place it was just handed.
     #[cfg(feature = "rmcp")]
-    pub(crate) async fn take(self: &Arc<Self>) -> Place {
+    pub(crate) async fn take_unless(
+        self: &Arc<Self>,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Place> {
         let waiter = {
             let mut state = self.state();
             if state.free > 0 && state.waiters.is_empty() {
                 state.free -= 1;
-                return Place(Arc::clone(self));
+                return Some(Place(Arc::clone(self)));
             }
             let waiter = Arc::new(Waiter::default());
             state.waiters.push_back(Arc::clone(&waiter));
@@ -158,7 +165,10 @@ impl Places {
             handed.as_mut().enable();
             if line.waiter.given.load(Ordering::Acquire) {
                 line.served = true;
-                return Place(Arc::clone(self));
+                return Some(Place(Arc::clone(self)));
+            }
+            if cancelled() {
+                return None;
             }
             handed.await;
         }
@@ -212,8 +222,8 @@ mod tests {
         let places = Places::new(1);
         let held = places.try_take();
         let mut context = Context::from_waker(Waker::noop());
-        let mut first = pin!(places.take());
-        let mut second = pin!(places.take());
+        let mut first = pin!(places.take_unless(|| false));
+        let mut second = pin!(places.take_unless(|| false));
         assert!(first.as_mut().poll(&mut context).is_pending());
         assert!(second.as_mut().poll(&mut context).is_pending());
         drop(held);
@@ -225,6 +235,29 @@ mod tests {
         };
         drop(place);
         assert!(second.as_mut().poll(&mut context).is_ready());
+    }
+
+    #[cfg(feature = "rmcp")]
+    #[test]
+    fn a_cancelled_task_leaves_the_line() {
+        let places = Places::new(1);
+        let held = places.try_take();
+        let cancelled = AtomicBool::new(false);
+        let mut context = Context::from_waker(Waker::noop());
+        let mut waiting = pin!(places.take_unless(|| cancelled.load(Ordering::Acquire)));
+        assert!(waiting.as_mut().poll(&mut context).is_pending());
+        // Cancelled and woken, it leaves without the place.
+        cancelled.store(true, Ordering::Release);
+        places.wake_threads();
+        assert!(matches!(
+            waiting.as_mut().poll(&mut context),
+            Poll::Ready(None)
+        ));
+        drop(held);
+        assert!(
+            places.try_take().is_some(),
+            "the place is free, nobody in line"
+        );
     }
 
     #[test]

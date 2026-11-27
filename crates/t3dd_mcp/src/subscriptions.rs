@@ -735,6 +735,16 @@ impl Subscriptions {
         }
     }
 
+    /// Whether a change of a list waits to be told to a stream acknowledged.
+    #[cfg(feature = "rmcp")]
+    pub(crate) fn has_notices(&self) -> bool {
+        self.open.iter().any(|open| {
+            open.acknowledged
+                && matches!(open.stream, Stream::Listen(_))
+                && (open.tell_resources || open.tell_tools)
+        })
+    }
+
     /// The changes of a list still to tell to the streams acknowledged, in `out`: a stream whose
     /// acknowledgment is not written yet is told after it.
     pub(crate) fn take_notices(&mut self, out: &mut Vec<Vec<u8>>) {
@@ -791,7 +801,7 @@ impl Subscription {
 }
 
 /// The notification that the list of resources changed.
-pub(crate) const RESOURCES_LIST_CHANGED: &str = "notifications/resources/list_changed";
+const RESOURCES_LIST_CHANGED: &str = "notifications/resources/list_changed";
 /// The notification that the list of tools changed.
 const TOOLS_LIST_CHANGED: &str = "notifications/tools/list_changed";
 

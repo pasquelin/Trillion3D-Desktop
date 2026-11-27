@@ -16,11 +16,11 @@ use crate::pages::Page;
 use crate::places::{Place, Places};
 use crate::server::{
     Changed, Completion, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_REQUEST, LIST_CHANGED,
-    METHOD_NOT_FOUND, McpServer, Opened, Outcome, PARSE_ERROR, PreparedCall, RpcError, answer,
-    answer_error, cancel_job, list_head, list_tail, progress_notification, request_revision,
-    served, watch, zero_waits,
+    METHOD_NOT_FOUND, McpServer, Opened, Outcome, PARSE_ERROR, PreparedCall, RESOURCES_CHANGED,
+    RpcError, answer, answer_error, cancel_job, list_head, list_tail, progress_notification,
+    request_revision, served, watch, zero_waits,
 };
-use crate::subscriptions::{RESOURCES_LIST_CHANGED, WatchPace, WatchRead};
+use crate::subscriptions::{WatchPace, WatchRead};
 
 /// One message the server writes: bytes already made, or the answer of a list whose page is
 /// written as it was serialized.
@@ -168,8 +168,7 @@ pub(crate) fn changed_lines(changed: Changed, latest: bool, lines: &mut Vec<Line
         lines.push(Line::Bytes(LIST_CHANGED.to_vec()));
     }
     if changed.resources {
-        let notice = json!({"jsonrpc": "2.0", "method": RESOURCES_LIST_CHANGED});
-        lines.push(Line::Bytes(notice.to_string().into_bytes()));
+        lines.push(Line::Bytes(RESOURCES_CHANGED.to_vec()));
     }
 }
 
@@ -266,15 +265,11 @@ fn tools_call(
     to_serve(server, id, call, lines)
 }
 
-/// The methods of the resources and of their subscriptions (amendment 32 point 18): served by
-/// [`resources`] on both servers, the server on `rmcp` handing them there.
-pub(crate) const RESOURCE_METHODS: &[&str] = &[
+/// The methods of the resources that read them: served over any transport.
+const READ_METHODS: &[&str] = &[
     "resources/list",
     "resources/templates/list",
     "resources/read",
-    "subscriptions/listen",
-    "resources/subscribe",
-    "resources/unsubscribe",
 ];
 
 /// The methods that open or end a subscription: served over a transport that streams alone.
@@ -284,7 +279,13 @@ pub(crate) const STREAM_METHODS: &[&str] = &[
     "resources/unsubscribe",
 ];
 
-/// The request `id` of `method`, one of [`RESOURCE_METHODS`], over a transport that `streams`
+/// Whether `method` is one of the resources and of their subscriptions (amendment 32 point 18):
+/// served by [`resources`] on both servers, the server on `rmcp` handing them there.
+pub(crate) fn of_resources(method: &str) -> bool {
+    READ_METHODS.contains(&method) || STREAM_METHODS.contains(&method)
+}
+
+/// The request `id` of `method`, one of [`of_resources`], over a transport that `streams`
 /// or not (HTTP), the catalogue read again as `refreshed` says: what the server writes now, and
 /// what it leaves to its loop (a call of the host). The notifications of a changed list come
 /// first; a catalogue the host gives unreadable stops a list alone.
@@ -432,7 +433,7 @@ fn handle_request(
             tools_list(server, id, params, refreshed, lines);
         }
         "tools/call" => return tools_call(server, id, params, lines),
-        method if RESOURCE_METHODS.contains(&method) => {
+        method if of_resources(method) => {
             let refreshed = server.refresh();
             return resources(server, id, method, params, refreshed, streams, lines);
         }
@@ -924,7 +925,7 @@ fn serve_loop(
             }
             Event::Watched(read, answered) => {
                 // A catalogue the host froze again meanwhile tells the streams that asked it.
-                let _unreadable = server.refresh();
+                let _unreadable = server.keep_fresh();
                 server.watched(&read, answered.as_deref(), &mut notices);
             }
             Event::TooLong => lines.push(too_long()),

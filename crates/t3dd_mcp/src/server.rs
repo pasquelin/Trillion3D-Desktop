@@ -215,6 +215,9 @@ pub struct McpServer {
     listings: u64,
     /// The lists of resources served so far: the number of the last one.
     resource_listings: u64,
+    /// What changed of the lists that the connection has not learned yet: kept, whoever read
+    /// the catalogue, until a request tells it.
+    unlearned: Changed,
     /// The subscriptions to the events, and their watch.
     subscriptions: Subscriptions,
     /// The calls that launched a job, oldest first: the identifier of the request and the job.
@@ -549,6 +552,7 @@ impl McpServer {
             page_builds: 0,
             listings: 0,
             resource_listings: 0,
+            unlearned: Changed::default(),
             subscriptions: Subscriptions::default(),
             followed: VecDeque::new(),
             forgotten: 0,
@@ -635,16 +639,32 @@ impl McpServer {
     }
 
     /// Reads the catalogue again when the host froze a new one, or the settings of its pages
-    /// changed, and serializes its pages. What changed for a client that saw the former one. A
+    /// changed, and serializes its pages ([`McpServer::keep_fresh`]): for a request, which
+    /// tells its client what changed since it last learned it ([`McpServer::take_unlearned`]),
+    /// whoever read the catalogue that changed it.
+    pub(crate) fn refresh(&mut self) -> Result<Changed, RpcError> {
+        self.keep_fresh()?;
+        Ok(self.take_unlearned())
+    }
+
+    /// Reads the catalogue again when the host froze a new one, or the settings of its pages
+    /// changed, and serializes its pages; what changed is kept until a request tells it. A
     /// catalogue the host gives unreadable is not read again until another one; the last good
     /// one stays. A server held under a lock reads the catalogue out of it
     /// ([`McpServer::to_read`], [`fetch`], [`McpServer::install`]).
-    pub(crate) fn refresh(&mut self) -> Result<Changed, RpcError> {
+    pub(crate) fn keep_fresh(&mut self) -> Result<(), RpcError> {
         let Some(to_read) = self.to_read() else {
-            return Ok(Changed::default());
+            return Ok(());
         };
         let fetched = fetch(self.host.as_ref(), to_read, &self.settings);
         self.install(fetched)
+    }
+
+    /// What changed of the lists since the connection last learned it (amendment 37 point 14
+    /// (c)), now told: a request of `2025-11-25` tells it on the connection; at `2026-07-28`, the
+    /// streams that asked it are told by their own way.
+    pub(crate) fn take_unlearned(&mut self) -> Changed {
+        std::mem::take(&mut self.unlearned)
     }
 
     /// Whether the catalogue of the host is the one served (or one found unreadable): the
@@ -692,10 +712,11 @@ impl McpServer {
 
     /// Serves the catalogue `fetched`, unless one of its generation is served already, its
     /// pages under the settings of the server. What changed for a client that saw the former
-    /// one: the list of tools when its number changed (a new generation, or new settings of the
-    /// list: never pages made again under a new freshness alone), the list of resources at each
-    /// new generation of the catalogue; each stream that asked it is told.
-    pub(crate) fn install(&mut self, fetched: Fetched) -> Result<Changed, RpcError> {
+    /// one is kept until a request tells it ([`McpServer::take_unlearned`]): the list of tools
+    /// when its number changed (a new generation, or new settings of the list: never pages made
+    /// again under a new freshness alone), the list of resources when its own did (a new
+    /// generation, or another size of a page); each stream that asked it is told.
+    pub(crate) fn install(&mut self, fetched: Fetched) -> Result<(), RpcError> {
         // Read out of the lock, it may be older than the host's now, or made under settings
         // of its pages applied since: never put in place, and read again by the next request
         // (amendment 30, F6).
@@ -704,7 +725,7 @@ impl McpServer {
             || !fetched.pages.are_of(&self.settings)
             || fetched.listing != self.listing_of(fetched.generation)
         {
-            return Ok(Changed::default());
+            return Ok(());
         }
         match fetched.built {
             Ok(mut catalogue) => {
@@ -720,14 +741,14 @@ impl McpServer {
                 if generation.is_some_and(|generation| generation != catalogue.generation) {
                     self.subscriptions.generation_changed();
                 }
-                let changed = Changed { tools, resources };
                 self.catalogue = Some(catalogue);
                 self.unreadable = None;
                 self.pages_stale = false;
                 self.page_builds += 1;
-                self.subscriptions
-                    .lists_changed(changed.tools, changed.resources);
-                Ok(changed)
+                self.unlearned.tools |= tools;
+                self.unlearned.resources |= resources;
+                self.subscriptions.lists_changed(tools, resources);
+                Ok(())
             }
             Err(why) => {
                 let error = RpcError::new(INTERNAL_ERROR, why.clone());
@@ -970,6 +991,12 @@ impl McpServer {
     /// topic told read again): the read that watches, waiting for its period, is to be woken.
     pub(crate) fn take_woken(&mut self) -> bool {
         self.subscriptions.take_woken()
+    }
+
+    /// Whether a change of a list waits to be told to a stream acknowledged.
+    #[cfg(feature = "rmcp")]
+    pub(crate) fn has_notices(&self) -> bool {
+        self.subscriptions.has_notices()
     }
 
     /// The server closes: each stream is answered `complete`, nothing kept of any subscription.
@@ -1575,7 +1602,10 @@ pub(crate) const fn list_tail(latest: bool) -> &'static [u8] {
     if latest { b"}" } else { b"}}" }
 }
 
-/// The bytes of the notification that the list of tools changed.
+/// The bytes of the notification that the list of resources changed, on the connection.
+pub(crate) const RESOURCES_CHANGED: &[u8] =
+    b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/list_changed\"}";
+/// The bytes of the notification that the list of tools changed, on the connection.
 pub(crate) const LIST_CHANGED: &[u8] =
     b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}";
 
@@ -1687,7 +1717,8 @@ pub(crate) mod tests {
         let newer = fetch(&host, first_read(&host), &settings);
         let mut server = McpServer::new(Box::new(host), settings);
         assert!(server.install(newer).is_ok());
-        assert!(matches!(server.install(older), Ok(changed) if changed == Changed::default()));
+        assert!(server.install(older).is_ok());
+        assert_eq!(server.take_unlearned(), Changed::default());
         assert_eq!(server.page_builds(), 1);
         assert!(server.fresh());
     }
@@ -1854,7 +1885,8 @@ pub(crate) mod tests {
         );
         // The pages served are stale; what was read before the change is not put in place.
         assert!(!server.fresh());
-        assert!(matches!(server.install(read), Ok(changed) if changed == Changed::default()));
+        assert!(server.install(read).is_ok());
+        assert_eq!(server.take_unlearned(), Changed::default());
         assert_eq!(server.page_builds(), 1);
         assert!(!server.fresh());
         Ok(())
