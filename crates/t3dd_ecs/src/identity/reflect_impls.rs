@@ -16,8 +16,8 @@ use crate::identity::{
     StableIdentity,
 };
 
-/// The version of the types of the socle written here: their shape has not changed since it
-/// was first given.
+/// Fixed (format): the version of the shape of the types of the socle written here, which
+/// has not changed since it was first given.
 const SOCLE_TYPE_VERSION: u32 = 1;
 
 /// Implements the reflection of a tuple of one field, read and written as that field (a

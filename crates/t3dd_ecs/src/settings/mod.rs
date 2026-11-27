@@ -15,7 +15,6 @@ mod commands;
 mod spatial;
 mod world;
 
-pub use crate::registry::rules::{RuleField, RuleFields, RulesApplied};
 pub use world::{
     EcsApplySettings, EcsArchetypeSettings, EcsAuthoritySettings, EcsChunkSettings,
     EcsDeferredSettings, EcsEntitySettings, EcsEventsSettings, EcsLogSettings, EcsSettings,

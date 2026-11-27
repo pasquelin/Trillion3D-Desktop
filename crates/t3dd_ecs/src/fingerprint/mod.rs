@@ -699,9 +699,9 @@ mod tests {
     use super::{CANONICAL_NAN_BITS, FingerprintForm, Tag};
     use crate::{
         BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet,
-        EcsError, EcsFacts, EcsRules, Role, StableIdentity, TypeRegistry, World,
+        EcsFacts, EcsRules, Role, StableIdentity, TypeRegistry, World,
     };
-    use t3dd_base::StableId;
+    use t3dd_base::{GIB, KIB, StableId};
     use t3dd_collections::ContentHash;
 
     /// A place, written by an author.
@@ -745,16 +745,16 @@ mod tests {
 
     /// A small world written in the test: three placed entities with an identity, a count on
     /// the second, the first destroyed.
-    fn small_world() -> Result<World, EcsError> {
+    fn small_world() -> Result<World, Box<dyn std::error::Error>> {
         let mut registry = TypeRegistry::new();
         registry.declare(&PIN_TYPES);
         let types = registry.freeze()?;
         let facts = EcsFacts {
-            l1d_bytes: Some(64 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 16 << 30,
+            l1d_bytes: Some(u32::try_from(64 * KIB)?),
+            page_bytes: u32::try_from(4 * KIB)?,
+            allowed_bytes: 16 * GIB,
             returns_to_system: true,
-            memory_budget_bytes: 8 << 30,
+            memory_budget_bytes: 8 * GIB,
             max_backlog_ticks: 16,
             step_nanos: 8_333_333,
         };
