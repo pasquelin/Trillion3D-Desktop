@@ -145,12 +145,25 @@ pub struct RefusedName {
     pub name: String,
 }
 
-/// What the pages of `tools/list` hold of the settings that change while a session stays open
-/// (`McpSettings::pages_in_session`): two settings that differ only in what changes in a
-/// session, and give the same, make the same pages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the pages of `tools/list` and `resources/list` hold of the settings that change while a
+/// session stays open (`McpSettings::pages_in_session`): two settings that differ only in what
+/// changes in a session, and give the same, make the same pages.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PagesInSession {
     list_ttl_ms: u64,
+    /// What makes the list itself: another value makes another list.
+    pub(crate) listing: Listing,
+}
+
+/// What the list of tools, and its cut into pages, hold of the settings that change while a
+/// session stays open: `mcp.exposure`, `mcp.pinned`, `mcp.domains`, `mcp.list_page_size`
+/// (amendment 33 point 12 (b)).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Listing {
+    exposure: Exposure,
+    pinned: SettingList<String>,
+    domains: SettingList<String>,
+    list_page_size: u32,
 }
 
 /// A value of a setting outside what its declaration admits: a number out of its range, a
@@ -187,11 +200,12 @@ impl std::fmt::Display for OutOfBounds {
 impl std::error::Error for OutOfBounds {}
 
 /// Fixed (structure): the threads of blocking the executor that serves MCP on `rmcp` holds
-/// besides one per call served at once, one for each of the three tasks of the server that
-/// block: the reading of the standard input, the writing on the standard output, and the
-/// reading of the catalogue with the `job.cancel` and the calls whose wait is set to zero
-/// (amendment 30, point 10).
-const FIXED_BLOCKING_THREADS: usize = 3;
+/// besides one per call served at once, one for each of the four tasks of the server that
+/// block: the reading of the standard input, the writing on the standard output, the reading of
+/// the catalogue with the `job.cancel` and the calls whose wait is set to zero (amendment 30,
+/// point 10), and the read that watches the topics of the open subscriptions (amendment 32
+/// point 18).
+const FIXED_BLOCKING_THREADS: usize = 4;
 
 /// The count of `variants`, in 32 bits, counted one by one so that no conversion cuts it: a list
 /// past what 32 bits count stops the build.
@@ -218,7 +232,7 @@ const CONFIRMED_CLASS_CHOICES: u32 = count_of(ConfirmedClass::TYPE_DESC.variants
 
 /// The name of `setting`, as its declaration gives it: the rank of a field of the set is its
 /// place among the settings of the declaration.
-const fn name_of(setting: SettingRef) -> &'static str {
+pub(crate) const fn name_of(setting: SettingRef) -> &'static str {
     setting.set.settings[setting.field.index()].name
 }
 
@@ -323,14 +337,14 @@ pub struct McpSettings {
     #[setting(default = Exposure::Search, machine = none,
               origin = "reasoning: an initial call bounded whatever the catalogue (§3.12.2)",
               sources = "project, user", writer = author,
-              takes_effect = reload(host, reason = "a new list made while a session is open needs the cursors of the pages before it refused, which they cannot be yet"))]
+              takes_effect = next_boundary)]
     exposure: Exposure,
 
     /// The tools always listed, by their names in the catalogue.
     #[setting(default = default_pinned(), machine = none,
               origin = "reasoning: the meta-tools of the mode search and the reads that orient an agent (§3.12.2); bounded, since the list is sent whole with each tools/list, and past that the mode search loses its point",
               sources = "project, user", writer = author,
-              takes_effect = reload(host, reason = "a new list made while a session is open needs the cursors of the pages before it refused, which they cannot be yet"))]
+              takes_effect = next_boundary)]
     #[reflect(length(0..=256))]
     pinned: SettingList<String>,
 
@@ -338,7 +352,7 @@ pub struct McpSettings {
     #[setting(default = SettingList::new(), machine = none,
               origin = "reasoning: the default mode, search, needs none; bounded, since a domain is the first segment of the name of a command and the catalogue holds about thirty",
               sources = "project, user", writer = author,
-              takes_effect = reload(host, reason = "a new list made while a session is open needs the cursors of the pages before it refused, which they cannot be yet"))]
+              takes_effect = next_boundary)]
     #[reflect(length(0..=64))]
     domains: SettingList<String>,
 
@@ -347,7 +361,7 @@ pub struct McpSettings {
     #[setting(default = 100, machine = none,
               origin = "reasoning: the page of command.list_limit, about 160 KiB of schemas, an answer that does not hold the one thread of the tool",
               sources = "project, user", writer = author,
-              takes_effect = reload(host, reason = "a new list made while a session is open needs the cursors of the pages before it refused, which they cannot be yet"))]
+              takes_effect = next_boundary)]
     list_page_size: u32,
 
     /// How long a list stays fresh.
@@ -365,6 +379,44 @@ pub struct McpSettings {
               sources = "user", writer = author,
               takes_effect = next_boundary)]
     text_mirror: TextMirror,
+
+    /// How long the read of the resource of a topic of events stays fresh (`ttlMs` of
+    /// `resources/read`).
+    #[reflect(range(0..=86400000), unit = "ms")]
+    #[setting(default = 0, machine = none,
+              origin = "reasoning: a page of events is not kept in a cache, the topic changes at each publication (amendment 32 point 18 (e))",
+              sources = "user", writer = author,
+              takes_effect = next_boundary)]
+    event_read_ttl_ms: u64,
+
+    /// How long one read that watches the topics of the open subscriptions waits for an event
+    /// before it is made again: a subscription opened, or a resource read, while it waits joins
+    /// the watch at its end at the latest; no event is lost meanwhile, only told then.
+    #[reflect(range(10..=60000), unit = "ms")]
+    #[setting(default = 1000, machine = none,
+              origin = "reasoning: one read of the host a second while nothing comes, and a subscription watched within a second of its opening when another one is watched already",
+              sources = "project, user, session", writer = author,
+              takes_effect = next_boundary)]
+    event_watch_ms: u32,
+
+    /// The subscriptions to the events a connection holds open at once: each
+    /// `subscriptions/listen`, and those of `resources/subscribe` together as one. One more is
+    /// refused (`command.limit_exceeded`).
+    #[reflect(range(1..=256), unit = "count(subscriptions)")]
+    #[setting(default = 16, machine = none,
+              origin = "reasoning: an agent follows a few streams at once, one per task; each is an entry of the server and one read watches them all, bounded so that a client never grows the table without end",
+              sources = "project, user, session", writer = author,
+              takes_effect = next_boundary)]
+    open_subscriptions: u32,
+
+    /// The resources one subscription names: the URIs of a `subscriptions/listen`, or those of
+    /// `resources/subscribe` together. More are refused (`command.limit_exceeded`).
+    #[reflect(range(1..=4096), unit = "count(resources)")]
+    #[setting(default = 64, machine = none,
+              origin = "reasoning: every topic of a project in one subscription, the fifteen of the foundation and those its modules add; each costs one flag and one number, bounded so that a request never grows the table without end",
+              sources = "project, user, session", writer = author,
+              takes_effect = next_boundary)]
+    subscription_uris: u32,
 
     /// The jobs a connection follows: the calls that launched a job, which a
     /// `notifications/cancelled` cancels. One more forgets the oldest followed job, without
@@ -578,15 +630,22 @@ impl McpSettings {
             .saturating_add(FIXED_BLOCKING_THREADS)
     }
 
-    /// The threads that call the host at once (amendment 33 points 5 and 8): one per call served
-    /// at once (`mcp.concurrent_calls`), and one for what holds no place (a call whose waits
-    /// were made waits of 0, a cancellation), so that it never waits behind a long wait. Named
-    /// once: the most threads of the group of calls of the plan B, and the places of the table
-    /// of the answers of `GateHost`.
-    pub fn call_threads(&self) -> usize {
+    /// The threads of the group of calls of the plan B (amendment 33 points 5 and 8): one per
+    /// call served at once (`mcp.concurrent_calls`), and one for what holds no place (a call
+    /// whose waits were made waits of 0, a cancellation), so that it never waits behind a long
+    /// wait.
+    pub(crate) fn group_threads(&self) -> usize {
         usize::try_from(self.concurrent_calls)
             .unwrap_or(usize::MAX)
             .saturating_add(1)
+    }
+
+    /// The threads that call the host at once: those of the group of calls of the plan B
+    /// (`McpSettings::group_threads`), and the one that watches the events of the
+    /// subscriptions (amendment 32 point 18), which may wait in the host as long as
+    /// `mcp.event_watch_ms`. Named once: the places of the table of the answers of `GateHost`.
+    pub fn call_threads(&self) -> usize {
+        self.group_threads().saturating_add(1)
     }
 
     /// `mcp.max_message_bytes`, refused out of the bounds of its declaration.
@@ -675,24 +734,86 @@ impl McpSettings {
         self.text_mirror
     }
 
-    /// What the pages of `tools/list` hold of the settings that change while a session stays
-    /// open ([`McpSettings::with_changed_in_session`]): the one place that knows it. Of two
-    /// settings that differ only in what changes in a session, pages made under one are those
-    /// of the other when both give the same.
+    /// `mcp.event_read_ttl_ms`, refused out of the bounds of its declaration.
+    pub fn with_event_read_ttl_ms(mut self, ttl_ms: u64) -> Result<Self, OutOfBounds> {
+        self.event_read_ttl_ms = within(Self::EVENT_READ_TTL_MS, ttl_ms)?;
+        Ok(self)
+    }
+
+    /// `mcp.event_read_ttl_ms`.
+    pub fn event_read_ttl_ms(&self) -> u64 {
+        self.event_read_ttl_ms
+    }
+
+    /// `mcp.event_watch_ms`, refused out of the bounds of its declaration.
+    pub fn with_event_watch_ms(mut self, wait_ms: u32) -> Result<Self, OutOfBounds> {
+        self.event_watch_ms = within_u32(Self::EVENT_WATCH_MS, wait_ms)?;
+        Ok(self)
+    }
+
+    /// `mcp.event_watch_ms`.
+    pub fn event_watch_ms(&self) -> u32 {
+        self.event_watch_ms
+    }
+
+    /// `mcp.open_subscriptions`, refused out of the bounds of its declaration.
+    pub fn with_open_subscriptions(mut self, count: u32) -> Result<Self, OutOfBounds> {
+        self.open_subscriptions = within_u32(Self::OPEN_SUBSCRIPTIONS, count)?;
+        Ok(self)
+    }
+
+    /// `mcp.open_subscriptions`.
+    pub fn open_subscriptions(&self) -> u32 {
+        self.open_subscriptions
+    }
+
+    /// `mcp.subscription_uris`, refused out of the bounds of its declaration.
+    pub fn with_subscription_uris(mut self, count: u32) -> Result<Self, OutOfBounds> {
+        self.subscription_uris = within_u32(Self::SUBSCRIPTION_URIS, count)?;
+        Ok(self)
+    }
+
+    /// `mcp.subscription_uris`.
+    pub fn subscription_uris(&self) -> u32 {
+        self.subscription_uris
+    }
+
+    /// What the pages of `tools/list` and `resources/list` hold of the settings that change
+    /// while a session stays open ([`McpSettings::with_changed_in_session`]): the one place
+    /// that knows it. Of two settings that differ only in what changes in a session, pages made
+    /// under one are those of the other when both give the same.
     pub(crate) fn pages_in_session(&self) -> PagesInSession {
         PagesInSession {
             list_ttl_ms: self.list_ttl_ms,
+            listing: Listing {
+                exposure: self.exposure,
+                pinned: self.pinned.clone(),
+                domains: self.domains.clone(),
+                list_page_size: self.list_page_size,
+            },
         }
     }
 
-    /// The settings that change while a session stays open (`McpServer::apply_settings`):
-    /// `mcp.list_ttl_ms` and `mcp.text_mirror`, declared to take effect at the next lot of the
-    /// host (when it publishes them), taken from `newer`; every other one as these hold it,
-    /// until the next launch of the host.
+    /// The settings that change while a session stays open (`McpServer::apply_settings`),
+    /// declared to take effect at the next lot of the host (when it publishes them), taken
+    /// from `newer`: the list of tools (`mcp.exposure`, `mcp.pinned`, `mcp.domains`,
+    /// `mcp.list_page_size`), the freshness of the lists and of a read of events
+    /// (`mcp.list_ttl_ms`, `mcp.event_read_ttl_ms`), the text block of a result
+    /// (`mcp.text_mirror`), the watch of the events and the bounds of the subscriptions
+    /// (`mcp.event_watch_ms`, `mcp.open_subscriptions`, `mcp.subscription_uris`); every other
+    /// one as these hold it, until the next launch of the host.
     pub(crate) fn with_changed_in_session(&self, newer: &McpSettings) -> McpSettings {
         McpSettings {
+            exposure: newer.exposure,
+            pinned: newer.pinned.clone(),
+            domains: newer.domains.clone(),
+            list_page_size: newer.list_page_size,
             list_ttl_ms: newer.list_ttl_ms,
             text_mirror: newer.text_mirror,
+            event_read_ttl_ms: newer.event_read_ttl_ms,
+            event_watch_ms: newer.event_watch_ms,
+            open_subscriptions: newer.open_subscriptions,
+            subscription_uris: newer.subscription_uris,
             ..self.clone()
         }
     }
@@ -775,8 +896,18 @@ mod tests {
     }
 
     /// The settings `McpSettings::with_changed_in_session` takes.
-    const CHANGED_IN_SESSION: [SettingRef; 2] =
-        [McpSettings::LIST_TTL_MS, McpSettings::TEXT_MIRROR];
+    const CHANGED_IN_SESSION: [SettingRef; 10] = [
+        McpSettings::EXPOSURE,
+        McpSettings::PINNED,
+        McpSettings::DOMAINS,
+        McpSettings::LIST_PAGE_SIZE,
+        McpSettings::LIST_TTL_MS,
+        McpSettings::TEXT_MIRROR,
+        McpSettings::EVENT_READ_TTL_MS,
+        McpSettings::EVENT_WATCH_MS,
+        McpSettings::OPEN_SUBSCRIPTIONS,
+        McpSettings::SUBSCRIPTION_URIS,
+    ];
 
     #[test]
     fn each_setting_takes_effect_as_the_server_reads_it() {
@@ -803,16 +934,18 @@ mod tests {
             .with_text_mirror(TextMirror::Summary)
             .with_list_ttl_ms(1)
             .and_then(|settings| settings.with_concurrent_calls(1))
+            .and_then(|settings| settings.with_open_subscriptions(1))
             .unwrap_or_default()
             .with_exposure(Exposure::All);
         let taken = McpSettings::default().with_changed_in_session(&newer);
         assert_eq!(taken.text_mirror(), TextMirror::Summary);
         assert_eq!(taken.list_ttl_ms(), 1);
+        assert_eq!(taken.exposure(), Exposure::All);
+        assert_eq!(taken.open_subscriptions(), 1);
         assert_eq!(
             taken.concurrent_calls(),
             McpSettings::default().concurrent_calls()
         );
-        assert_eq!(taken.exposure(), McpSettings::default().exposure());
     }
 
     #[test]
@@ -1018,6 +1151,10 @@ mod tests {
                 "mcp.list_page_size",
                 "mcp.list_ttl_ms",
                 "mcp.text_mirror",
+                "mcp.event_read_ttl_ms",
+                "mcp.event_watch_ms",
+                "mcp.open_subscriptions",
+                "mcp.subscription_uris",
                 "mcp.followed_jobs",
                 "mcp.concurrent_calls",
                 "mcp.max_message_bytes",
@@ -1099,6 +1236,9 @@ mod tests {
         );
         let (_, most) = bounds_of(McpSettings::LIST_TTL_MS);
         assert!(settings.clone().with_list_ttl_ms(most + 1).is_err());
+        let (_, most) = bounds_of(McpSettings::EVENT_READ_TTL_MS);
+        assert!(settings.clone().with_event_read_ttl_ms(most + 1).is_err());
+        assert!(settings.clone().with_event_read_ttl_ms(most).is_ok());
         let (least, most) = bounds_of(McpSettings::MAX_MESSAGE_BYTES);
         for refused in [least.checked_sub(1), most.checked_add(1)]
             .into_iter()
@@ -1106,7 +1246,7 @@ mod tests {
         {
             assert!(settings.clone().with_max_message_bytes(refused).is_err());
         }
-        let numbers: [(SettingRef, WithNumber); 4] = [
+        let numbers: [(SettingRef, WithNumber); 7] = [
             (McpSettings::FOLLOWED_JOBS, McpSettings::with_followed_jobs),
             (
                 McpSettings::CONCURRENT_CALLS,
@@ -1114,6 +1254,18 @@ mod tests {
             ),
             (McpSettings::PIPE_BYTES, McpSettings::with_pipe_bytes),
             (McpSettings::PENDING_LINES, McpSettings::with_pending_lines),
+            (
+                McpSettings::EVENT_WATCH_MS,
+                McpSettings::with_event_watch_ms,
+            ),
+            (
+                McpSettings::OPEN_SUBSCRIPTIONS,
+                McpSettings::with_open_subscriptions,
+            ),
+            (
+                McpSettings::SUBSCRIPTION_URIS,
+                McpSettings::with_subscription_uris,
+            ),
         ];
         for (setting, with) in numbers {
             let (least, most) = bounds_of(setting);

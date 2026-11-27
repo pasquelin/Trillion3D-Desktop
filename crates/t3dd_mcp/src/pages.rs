@@ -1,7 +1,8 @@
 //! The tools of the catalogue and the pages of `tools/list`, serialized once per generation
 //! of the catalogue, mode of exposure and scopes (docs/design/commandes.md §3.12.2; retained
 //! by `prep-commandes-mcp-liste`): a `tools/list` hands bytes already made, under `rmcp` as
-//! under the plan B.
+//! under the plan B. The topics of events, the resources of `resources/list` (amendment 32
+//! point 18), are paged so too.
 
 use std::sync::Arc;
 
@@ -9,7 +10,8 @@ use serde_json::{Map, Value, json};
 use t3dd_command::grammar::domain_of;
 use t3dd_command::{Effect, Grants, envelope_schema};
 
-use crate::settings::{Exposure, META_TOOLS, McpSettings};
+use crate::settings::{Exposure, META_TOOLS, McpSettings, PagesInSession};
+use crate::subscriptions::{EVENTS_MIME_TYPE, uri_of};
 
 /// One command of the catalogue, as the surface needs it after the list: its name, and the
 /// schema of its result (where the texts that come from data are marked).
@@ -18,20 +20,84 @@ pub(crate) struct CommandView {
     pub(crate) result_schema: Value,
 }
 
-/// The catalogue of one generation, read once: its commands in the order of names, and the
-/// pages of `tools/list` of the settings of the server.
-pub(crate) struct Catalogue {
-    pub(crate) generation: u64,
-    pub(crate) commands: Vec<CommandView>,
-    pages: Vec<Arc<[u8]>>,
+/// The two lists a server pages: each has its pages and its cursors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListKind {
+    /// `tools/list`.
+    Tools,
+    /// `resources/list`: the topics of events.
+    Resources,
 }
 
-/// A cursor this server did not give, or of another generation of the catalogue.
+impl ListKind {
+    /// What a cursor of this list writes between the number of its list and the rank of its
+    /// page: a cursor of one list is never one of the other.
+    const fn separator(self) -> char {
+        match self {
+            Self::Tools => '-',
+            Self::Resources => '~',
+        }
+    }
+
+    /// The member of a page that holds its items.
+    const fn items(self) -> &'static str {
+        match self {
+            Self::Tools => "tools",
+            Self::Resources => "resources",
+        }
+    }
+}
+
+/// One page of a list, serialized once: its items and its cursor, then its hints of cache
+/// (`ttlMs`, `cacheScope`), which a request of `2025-11-25` goes without (amendment 32 point 18
+/// (e)): the answer of either revision is a slice of the same bytes, never a copy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Page {
+    bytes: Arc<[u8]>,
+    /// Where its hints of cache start: `,"ttlMs":`, to its last brace.
+    hints: usize,
+}
+
+impl Page {
+    /// What the answer of a request of the revision `latest` writes of it after the head of the
+    /// answer: at `2026-07-28`, all of it but its first brace (the head opened the result); at
+    /// `2025-11-25`, all of it up to its hints of cache, the tail closing the result.
+    pub(crate) fn body(&self, latest: bool) -> &[u8] {
+        let body = if latest {
+            self.bytes.get(1..)
+        } else {
+            self.bytes.get(..self.hints)
+        };
+        body.unwrap_or_default()
+    }
+}
+
+/// The catalogue of one generation, read once: its commands in the order of names, the pages
+/// of `tools/list` of the settings of the server, and those of `resources/list` once the topics
+/// of events were listed.
+pub(crate) struct Catalogue {
+    pub(crate) generation: u64,
+    /// The number of the list these pages make, which their cursors carry: another generation,
+    /// or another value of the settings that make the list, makes another number (amendment 33
+    /// point 12 (b)); the same list made again under another freshness keeps its number.
+    pub(crate) listing: u64,
+    /// What the pages hold of the settings that change while a session stays open.
+    pub(crate) held: PagesInSession,
+    pub(crate) commands: Vec<CommandView>,
+    pages: Vec<Page>,
+    /// The pages of `resources/list`, once the host listed the topics of this generation: the
+    /// catalogue of the host does not hold them, and reading it never calls the host.
+    resource_pages: Option<Vec<Page>>,
+}
+
+/// A cursor this server did not give, or of another list.
 pub(crate) struct UnknownCursor;
 
 impl Catalogue {
-    /// Reads the catalogue `full` of `generation` and serializes the pages of `settings`.
+    /// Reads the catalogue `full` of `generation` and serializes the pages of `tools/list` of
+    /// `settings`, their cursors of the list `listing`.
     pub(crate) fn build(
+        listing: u64,
         generation: u64,
         full: &[u8],
         settings: &McpSettings,
@@ -66,26 +132,56 @@ impl Catalogue {
         views.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(Self {
             generation,
-            pages: pages_of(generation, tools, settings)?,
+            listing,
+            held: settings.pages_in_session(),
+            pages: pages_of(ListKind::Tools, listing, tools, settings)?,
+            resource_pages: None,
             commands: views,
         })
     }
 
-    /// The bytes of the page at `cursor` (the first one without), the result of `tools/list`.
-    pub(crate) fn page(&self, cursor: Option<&str>) -> Result<Arc<[u8]>, UnknownCursor> {
-        let index = match cursor {
-            None => 0,
-            Some(cursor) => {
-                let (generation, index) = cursor.split_once('-').ok_or(UnknownCursor)?;
-                let generation = u64::from_str_radix(generation, 16).map_err(|_| UnknownCursor)?;
-                let index: usize = index.parse().map_err(|_| UnknownCursor)?;
-                if generation != self.generation || index == 0 {
-                    return Err(UnknownCursor);
-                }
-                index
-            }
+    /// Serializes the pages of `resources/list` of the topics of events the host listed
+    /// (`listed`, the envelope of `event.list_topics`; no topic when it is not one), under the
+    /// settings its tools were paged with.
+    pub(crate) fn list_topics(&mut self, listed: &Value, settings: &McpSettings) {
+        let resources = resources_of(listed);
+        // Serialized from values made here: it cannot fail; an empty list if it ever did.
+        self.resource_pages = Some(
+            pages_of(ListKind::Resources, self.listing, resources, settings).unwrap_or_default(),
+        );
+    }
+
+    /// The rank of the page of the list `kind` at `cursor`: the first one without.
+    fn rank_of(&self, kind: ListKind, cursor: Option<&str>) -> Result<usize, UnknownCursor> {
+        let Some(cursor) = cursor else {
+            return Ok(0);
         };
-        self.pages.get(index).cloned().ok_or(UnknownCursor)
+        let (listing, rank) = cursor.split_once(kind.separator()).ok_or(UnknownCursor)?;
+        let listing = u64::from_str_radix(listing, 16).map_err(|_| UnknownCursor)?;
+        let rank: usize = rank.parse().map_err(|_| UnknownCursor)?;
+        if listing != self.listing || rank == 0 {
+            return Err(UnknownCursor);
+        }
+        Ok(rank)
+    }
+
+    /// The bytes of the page of `tools/list` at `cursor` (the first one without), its result.
+    pub(crate) fn tools_page(&self, cursor: Option<&str>) -> Result<Page, UnknownCursor> {
+        let rank = self.rank_of(ListKind::Tools, cursor)?;
+        self.pages.get(rank).cloned().ok_or(UnknownCursor)
+    }
+
+    /// The bytes of the page of `resources/list` at `cursor` (the first one without), its
+    /// result; `None` while the topics are not listed.
+    pub(crate) fn resources_page(
+        &self,
+        cursor: Option<&str>,
+    ) -> Result<Option<Page>, UnknownCursor> {
+        let rank = self.rank_of(ListKind::Resources, cursor)?;
+        match &self.resource_pages {
+            None => Ok(None),
+            Some(pages) => pages.get(rank).cloned().map(Some).ok_or(UnknownCursor),
+        }
     }
 
     /// The command named `name`.
@@ -95,6 +191,31 @@ impl Catalogue {
             .ok()
             .map(|index| &self.commands[index])
     }
+}
+
+/// The resource of each topic of events the envelope of `event.list_topics` (`listed`) names,
+/// in the order of their names: none when it is not that of a list of topics.
+fn resources_of(envelope: &Value) -> Vec<Value> {
+    let mut entries: Vec<(&str, &str)> = envelope["result"]["topics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|topic| {
+            Some((
+                topic["name"].as_str()?,
+                topic["summary"].as_str().unwrap_or_default(),
+            ))
+        })
+        .collect();
+    entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    entries.dedup_by(|a, b| a.0 == b.0);
+    entries
+        .iter()
+        .map(|(name, summary)| {
+            json!({"uri": uri_of(name), "name": name, "title": name, "description": summary,
+                   "mimeType": EVENTS_MIME_TYPE})
+        })
+        .collect()
 }
 
 /// Whether `name` is a tool of the list under `settings`. The list keeps the order of the
@@ -156,30 +277,39 @@ pub(crate) fn tool_of(command: &Value, grants: Grants, output: bool) -> Value {
     tool
 }
 
-/// The pages of `tools`: `mcp.list_page_size` tools each, in their order, the last without
-/// cursor; one empty page when there is no tool.
+/// The pages of `items` of the list `kind`: `mcp.list_page_size` items each, in their order, the
+/// last without cursor, each other with the cursor of the next page of the list `listing`; one
+/// empty page when there is no item.
 fn pages_of(
-    generation: u64,
-    tools: Vec<Value>,
+    kind: ListKind,
+    listing: u64,
+    items: Vec<Value>,
     settings: &McpSettings,
-) -> Result<Vec<Arc<[u8]>>, serde_json::Error> {
+) -> Result<Vec<Page>, serde_json::Error> {
     let size = usize::try_from(settings.list_page_size()).unwrap_or(usize::MAX);
-    let count = tools.len().div_ceil(size).max(1);
-    let mut tools = tools.into_iter();
+    let count = items.len().div_ceil(size).max(1);
+    let mut items = items.into_iter();
     let mut pages = Vec::with_capacity(count);
     for index in 0..count {
-        let mut page = Map::new();
-        page.insert("tools".to_owned(), tools.by_ref().take(size).collect());
+        // Written member by member, in this order: the hints of cache last, so that the page
+        // without them is a slice of it.
+        let mut bytes = format!("{{\"{}\":", kind.items()).into_bytes();
+        let page: Vec<Value> = items.by_ref().take(size).collect();
+        serde_json::to_writer(&mut bytes, &page)?;
         if index + 1 < count {
-            page.insert(
-                "nextCursor".to_owned(),
-                Value::from(format!("{generation:x}-{}", index + 1)),
-            );
+            bytes.extend_from_slice(b",\"nextCursor\":");
+            let cursor = format!("{listing:x}{}{}", kind.separator(), index + 1);
+            serde_json::to_writer(&mut bytes, &cursor)?;
         }
-        page.insert("ttlMs".to_owned(), Value::from(settings.list_ttl_ms()));
+        let hints = bytes.len();
+        bytes.extend_from_slice(b",\"ttlMs\":");
+        bytes.extend_from_slice(settings.list_ttl_ms().to_string().as_bytes());
         // The pages depend on the scopes of the connection: never shared with another.
-        page.insert("cacheScope".to_owned(), Value::from("private"));
-        pages.push(Arc::from(serde_json::to_vec(&Value::Object(page))?));
+        bytes.extend_from_slice(b",\"cacheScope\":\"private\"}");
+        pages.push(Page {
+            bytes: Arc::from(bytes),
+            hints,
+        });
     }
     Ok(pages)
 }
@@ -244,5 +374,50 @@ mod tests {
             assert!(!none.confirms(effect), "{effect:?}");
             assert!(!tool(effect, none).contains(confirms), "{effect:?}");
         }
+    }
+
+    #[test]
+    fn a_cursor_names_its_list_and_its_kind() -> Result<(), serde_json::Error> {
+        let settings = McpSettings::default()
+            .with_exposure(Exposure::All)
+            .with_list_page_size(1)
+            .unwrap_or_else(|error| panic!("{error}"));
+        let full = br#"{"commands": [{"name": "a.b.list"}, {"name": "a.c.list"}]}"#;
+        let listed = json!({"result": {"topics": [{"name": "job.progress"},
+                                                  {"name": "job.finished"}]}});
+        let listing = 3;
+        let mut catalogue = Catalogue::build(listing, 1, full, &settings)?;
+        // No page of resources before the topics are listed.
+        assert!(matches!(catalogue.resources_page(None), Ok(None)));
+        catalogue.list_topics(&listed, &settings);
+        let page = |kind: ListKind, cursor: Option<&str>| match kind {
+            ListKind::Tools => catalogue.tools_page(cursor).ok(),
+            ListKind::Resources => catalogue.resources_page(cursor).ok().flatten(),
+        };
+        let first = |kind: ListKind| -> Result<Value, serde_json::Error> {
+            let first = page(kind, None).unwrap_or_else(|| panic!("{kind:?}: a first page"));
+            serde_json::from_slice(&first.bytes)
+        };
+        // The topics in the order of their names.
+        assert_eq!(
+            first(ListKind::Resources)?["resources"][0]["uri"],
+            "t3dd://events/job.finished"
+        );
+        let next = |kind: ListKind| -> Result<String, serde_json::Error> {
+            Ok(first(kind)?["nextCursor"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned())
+        };
+        for kind in [ListKind::Tools, ListKind::Resources] {
+            assert!(page(kind, Some(&next(kind)?)).is_some(), "{kind:?}");
+        }
+        // A cursor of one list is never one of the other.
+        let tools = next(ListKind::Tools)?;
+        assert!(catalogue.resources_page(Some(&tools)).is_err());
+        // A cursor of the list before is refused.
+        let other = Catalogue::build(listing + 1, 1, full, &settings)?;
+        assert!(other.tools_page(Some(&tools)).is_err());
+        Ok(())
     }
 }

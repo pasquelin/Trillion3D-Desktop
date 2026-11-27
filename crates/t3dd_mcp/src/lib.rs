@@ -92,6 +92,7 @@ mod rmcp_server;
 mod server;
 mod settings;
 mod settings_inbox;
+mod subscriptions;
 
 pub use gate_host::GateHost;
 pub use host::{HostCall, McpHost, TraceContext};

@@ -608,6 +608,9 @@ pub enum Step {
     /// Something the test does between two messages, the session open (reload the registry,
     /// wait for what the server does in the background).
     Do(Work),
+    /// The next messages the server writes of itself, as many as said (the notifications of a
+    /// subscription), waited for.
+    Await(usize),
 }
 
 /// The messages `server` writes for each step, in order (the notifications before an answer);
@@ -640,6 +643,13 @@ pub fn steps(
                     Step::Do(work) => {
                         tokio::task::spawn_blocking(work).await??;
                         out.push(Vec::new());
+                    }
+                    Step::Await(count) => {
+                        let mut got = Vec::new();
+                        for _ in 0..count {
+                            got.push(client.next_message().await?);
+                        }
+                        out.push(got);
                     }
                 }
             }
@@ -742,6 +752,16 @@ fn plan_b_steps(
             Step::Do(work) => {
                 work()?;
                 out.push(Vec::new());
+            }
+            Step::Await(count) => {
+                let mut got = Vec::new();
+                for _ in 0..count {
+                    let line = written
+                        .recv_timeout(FACT_WAIT)
+                        .map_err(|_| "no message of the server in time")?;
+                    got.push(serde_json::from_slice(&line)?);
+                }
+                out.push(got);
             }
         }
     }

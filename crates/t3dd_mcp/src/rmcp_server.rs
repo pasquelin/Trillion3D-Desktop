@@ -4,7 +4,10 @@
 //! adapter reads each message first (at most `mcp.max_message_bytes`), answers `tools/list`
 //! from the pages itself, and hands every other message to `rmcp`, whose answers it writes
 //! back on the same output. Every call of the host is served out of `rmcp`'s thread, at most
-//! `mcp.concurrent_calls` at once.
+//! `mcp.concurrent_calls` at once. The resources and their subscriptions are served alike by
+//! the code of the plan B, the adapter handing it their requests (`RESOURCE_METHODS`): the
+//! same messages on both servers, the acknowledgment of a stream its first message, and the
+//! read that watches the events on a task of its own.
 
 use std::borrow::Cow;
 use std::future::{Future, poll_fn};
@@ -28,13 +31,18 @@ use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, mpsc};
+use tokio::task::JoinHandle;
 
 use crate::host::McpHost;
 use crate::places::{Place, Places};
-use crate::plan_b::{Line, Read, read_outcome, refusal, take_line, too_long, tools_list};
+use crate::plan_b::{
+    Line, RESOURCE_METHODS, Read, STREAM_METHODS, Work, changed_lines, ended, read_outcome,
+    refusal, resources, take_line, too_long, tools_list,
+};
 use crate::server::{
-    Completion, INSTRUCTIONS, INTERNAL_ERROR, McpServer, PROTOCOL_VERSIONS, RpcError, SERVER_NAME,
-    ToolOutcome, answer_error, call_failed, cancel_job, fetch, served, zero_waits,
+    Changed, Completion, INSTRUCTIONS, INTERNAL_ERROR, McpServer, Outcome, PROTOCOL_VERSIONS,
+    PreparedCall, RpcError, SERVER_NAME, answer_error, call_failed, cancel_job, capabilities,
+    fetch, request_revision, served, watch, zero_waits,
 };
 use crate::settings::McpSettings;
 
@@ -50,14 +58,37 @@ const VERSIONS: [ProtocolVersion; PROTOCOL_VERSIONS.len()] =
     [ProtocolVersion::V_2026_07_28, ProtocolVersion::V_2025_11_25];
 
 /// The handler `rmcp` calls: our server, shared with the router of `tools/list`, with the turn of
-/// the reading of its catalogue; and the places of the calls served at once
-/// (`mcp.concurrent_calls`).
+/// the reading of its catalogue; the places of the calls served at once
+/// (`mcp.concurrent_calls`); the writer of the output, for what it tells before an answer of
+/// `rmcp`; the watcher of the events, woken when a list it tells changed; and the capabilities
+/// of the server, made once.
 #[derive(Clone)]
 struct Adapter {
     server: Arc<Mutex<McpServer>>,
     reading: Arc<Reading>,
     places: Arc<Places>,
     serving: Arc<Serving>,
+    lines: mpsc::Sender<Line>,
+    kick: Arc<Kick>,
+    capabilities: Arc<ServerCapabilities>,
+}
+
+/// What wakes the task that watches the events: a request of the client, which a read waits for
+/// after one of a host that answers at once; or a change it has to tell.
+#[derive(Default)]
+struct Kick {
+    requested: AtomicBool,
+    woken: Notify,
+}
+
+impl Kick {
+    /// Wakes the watcher; `requested`: a request of the client came.
+    fn wake(&self, requested: bool) {
+        if requested {
+            self.requested.store(true, Ordering::Release);
+        }
+        self.woken.notify_one();
+    }
 }
 
 /// The turn of the reading of the catalogue of a server (amendment 33 point 13 (d)): one at a
@@ -133,19 +164,19 @@ fn lost() -> ErrorData {
 async fn refreshed(
     server: &Arc<Mutex<McpServer>>,
     reading: &Arc<Reading>,
-) -> Result<bool, RpcError> {
+) -> Result<Changed, RpcError> {
     // The turn goes with the reading itself, whatever becomes of the request that waits for it.
     let turn = Arc::clone(reading).lock_owned().await;
-    let (host, generation, settings) = {
+    let (host, to_read, settings) = {
         let server = lock(server);
-        let Some(generation) = server.stale_generation() else {
-            return Ok(false);
+        let Some(to_read) = server.to_read() else {
+            return Ok(Changed::default());
         };
-        (server.host(), generation, server.settings().clone())
+        (server.host(), to_read, server.settings().clone())
     };
     let server = Arc::clone(server);
     tokio::task::spawn_blocking(move || {
-        let fetched = fetch(host.as_ref(), generation, &settings);
+        let fetched = fetch(host.as_ref(), to_read, &settings);
         let installed = lock(&server).install(fetched);
         drop(turn);
         installed
@@ -176,19 +207,115 @@ async fn cancel_out_of_lock(host: Arc<dyn McpHost>, job: String) {
     let _cancelled = tokio::task::spawn_blocking(move || cancel_job(host.as_ref(), &job)).await;
 }
 
+/// Serves `call`, a read of the host the adapter took from a request of the resources (a
+/// resource read, the first read of a subscription), as the plan B serves it: in its place among
+/// the calls served at once, out of `rmcp`'s thread and of the lock; its messages go to the
+/// writer, and a subscription it opened is watched once its acknowledgment is written. Counted
+/// among what is served (`_serving`) until its end.
+async fn serve_ours(
+    server: Arc<Mutex<McpServer>>,
+    places: Arc<Places>,
+    call: Box<PreparedCall>,
+    lines: mpsc::Sender<Line>,
+    kick: Arc<Kick>,
+    _serving: InService,
+) {
+    let place = places.take().await;
+    let host = lock(&server).host();
+    let Ok((call, answered)) = tokio::task::spawn_blocking(move || {
+        let answered = served(host.as_ref(), &call, Some(place));
+        (call, answered)
+    })
+    .await
+    else {
+        return;
+    };
+    let mut out = Vec::new();
+    // A read of events launches no job: nothing to cancel.
+    let _no_job = ended(&mut lock(&server), &call, answered, &mut out);
+    for line in out {
+        if lines.send(line).await.is_err() {
+            return;
+        }
+    }
+    if let Some(number) = call.opened() {
+        lock(&server).answered(number);
+    }
+    // A subscription opened, or a resource read, changes what is watched.
+    kick.wake(false);
+}
+
+/// The task that watches the events of the subscriptions, as the plan B watches them: one read
+/// at a time, out of `rmcp`'s thread and of the lock; the notifications it makes, and the
+/// changes of a list to tell, go to the writer. Asleep while nothing is to watch, until `kick`;
+/// it ends once `stop` holds.
+async fn watch_events(
+    server: Arc<Mutex<McpServer>>,
+    reading: Arc<Reading>,
+    kick: Arc<Kick>,
+    lines: mpsc::Sender<Line>,
+    stop: Arc<AtomicBool>,
+) {
+    let mut out = Vec::new();
+    loop {
+        let requested = kick.requested.swap(false, Ordering::AcqRel);
+        let read = {
+            let mut server = lock(&server);
+            server.take_notices(&mut out);
+            if stop.load(Ordering::Acquire) {
+                None
+            } else {
+                server.next_watch(requested)
+            }
+        };
+        for notice in out.drain(..) {
+            if lines.send(Line::Bytes(notice)).await.is_err() {
+                return;
+            }
+        }
+        let Some(read) = read else {
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            kick.woken.notified().await;
+            continue;
+        };
+        let host = lock(&server).host();
+        let watched = tokio::task::spawn_blocking(move || {
+            let answered = watch(host.as_ref(), &read);
+            (read, answered)
+        })
+        .await;
+        let stale = {
+            let mut server = lock(&server);
+            match &watched {
+                Ok((read, answered)) => server.watched(read, answered.as_deref(), &mut out),
+                Err(_) => server.watch_lost(),
+            }
+            !server.fresh()
+        };
+        // A catalogue the host froze again meanwhile tells the streams that asked it.
+        if stale {
+            let _unreadable = refreshed(&server, &reading).await;
+        }
+    }
+}
+
 /// The answer of `rmcp` of `outcome`: the result of the tool, after its notification of
 /// progress, or the question of an elicitation.
 async fn response_of(
-    outcome: ToolOutcome,
+    outcome: Outcome,
     context: &RequestContext<RoleServer>,
 ) -> Result<CallToolResponse, ErrorData> {
     let answered = match outcome {
-        ToolOutcome::Answer(answered) => answered,
-        ToolOutcome::InputRequired(question) => {
+        Outcome::Answer(answered) => answered,
+        Outcome::InputRequired(question) => {
             let question: InputRequiredResult = serde_json::from_value(question)
                 .map_err(|error| error_of(RpcError::new(INTERNAL_ERROR, error.to_string())))?;
             return Ok(question.into());
         }
+        // A call of a tool answers neither: those are of the resources, served by the plan B.
+        Outcome::Result(_) | Outcome::Notice(_) | Outcome::Page(_) => return Err(lost()),
     };
     if let Some((token, done, total)) = &answered.progress
         && let Ok(token) = serde_json::from_value::<ProgressToken>(token.clone())
@@ -219,14 +346,9 @@ fn error_of(error: RpcError) -> ErrorData {
 
 impl ServerHandler for Adapter {
     fn get_info(&self) -> ServerConfig {
-        let mut info = InitializeResult::new(
-            ServerCapabilities::builder()
-                .enable_tools()
-                .enable_tool_list_changed()
-                .build(),
-        )
-        .with_server_info(Implementation::new(SERVER_NAME, env!("CARGO_PKG_VERSION")))
-        .with_instructions(INSTRUCTIONS);
+        let mut info = InitializeResult::new((*self.capabilities).clone())
+            .with_server_info(Implementation::new(SERVER_NAME, env!("CARGO_PKG_VERSION")))
+            .with_instructions(INSTRUCTIONS);
         info.protocol_version = ProtocolVersion::V_2025_11_25;
         info
     }
@@ -280,13 +402,22 @@ impl ServerHandler for Adapter {
             (stale, prepared, server.host())
         };
         // A catalogue the host gives unreadable does not stop a call.
-        let changed = stale
-            && refreshed(&self.server, &self.reading)
+        if stale {
+            let changed = refreshed(&self.server, &self.reading)
                 .await
-                .unwrap_or(false);
-        // Told before any refusal: a client learns its list changed whatever the call gives.
-        if changed {
-            let _untold = context.peer.notify_tool_list_changed().await;
+                .unwrap_or_default();
+            // Told before any refusal, as the plan B tells it: a client learns its list changed
+            // whatever the call gives; a stream that asked it is told by the watcher.
+            let mut told = Vec::new();
+            changed_lines(
+                changed,
+                request_revision(&params).unwrap_or_default(),
+                &mut told,
+            );
+            for line in told {
+                let _untold = self.lines.send(line).await;
+            }
+            self.kick.wake(false);
         }
         let mut call = prepared.map_err(error_of)?;
         // `rmcp` cancels the token of a request its client cancels before it tells
@@ -693,12 +824,22 @@ pub async fn serve_rmcp(
     // it runs beside the router, which hands it that request. A client that opens none (lists
     // and a discovery alone) ends without a session: `rmcp` then never served, which is no
     // failure; a failure of a session it served is one.
+    let kick = Arc::new(Kick::default());
+    // The capabilities of the plan B over standard input and output, as `rmcp` names them.
+    let advertised = serde_json::from_value::<ServerCapabilities>(capabilities(true))
+        .map_err(io::Error::other)?;
     let adapter = Adapter {
         server: Arc::clone(&server),
         reading: Arc::clone(&reading),
-        places,
+        places: Arc::clone(&places),
         serving: Arc::clone(&serving),
+        lines: lines.clone(),
+        kick: Arc::clone(&kick),
+        capabilities: Arc::new(advertised),
     };
+    // The task that watches the events, at the first subscription; told to stop at the end.
+    let mut watcher: Option<JoinHandle<()>> = None;
+    let stop = Arc::new(AtomicBool::new(false));
     // Lines as long as ours, its line break counted: `rmcp` drops none that we pass it.
     let transport = AsyncRwTransport::new_server(their_read, their_write)
         .with_max_line_length(max.saturating_add(1));
@@ -773,13 +914,63 @@ pub async fn serve_rmcp(
                             server.take_posted();
                             let fresh = server.fresh();
                             if fresh {
-                                tools_list(&server, &id, &params, Ok(false), &mut answered);
+                                let unchanged = Ok(Changed::default());
+                                tools_list(&server, &id, &params, unchanged, &mut answered);
                             }
                             fresh
                         };
                         if !served_now {
                             let refreshed = refreshed(&server, &reading).await;
                             tools_list(&lock(&server), &id, &params, refreshed, &mut answered);
+                        }
+                    }
+                }
+                Some(Peek {
+                    method: Some(method),
+                    id: Some(id),
+                }) if RESOURCE_METHODS.contains(&method.as_ref())
+                    && (id.is_string() || id.is_number()) =>
+                {
+                    // Served as the plan B serves them: the same messages on both servers.
+                    if let Ok(request) = serde_json::from_slice::<Value>(&message) {
+                        if watcher.is_none() && STREAM_METHODS.contains(&method.as_ref()) {
+                            watcher = Some(tokio::spawn(watch_events(
+                                Arc::clone(&server),
+                                Arc::clone(&reading),
+                                Arc::clone(&kick),
+                                lines.clone(),
+                                Arc::clone(&stop),
+                            )));
+                        }
+                        let stale = {
+                            let mut server = lock(&server);
+                            // A copy of the settings the host posted, applied first.
+                            server.take_posted();
+                            !server.fresh()
+                        };
+                        let refreshed = if stale {
+                            refreshed(&server, &reading).await
+                        } else {
+                            Ok(Changed::default())
+                        };
+                        let work = resources(
+                            &mut lock(&server),
+                            &request["id"],
+                            &method,
+                            &request["params"],
+                            refreshed,
+                            true,
+                            &mut answered,
+                        );
+                        if let Some(Work::Call(call)) = work {
+                            tokio::spawn(serve_ours(
+                                Arc::clone(&server),
+                                Arc::clone(&places),
+                                call,
+                                lines.clone(),
+                                Arc::clone(&kick),
+                                serving.enter(),
+                            ));
                         }
                     }
                 }
@@ -809,7 +1000,24 @@ pub async fn serve_rmcp(
                                 answered.push(refused);
                                 (false, false)
                             }
-                            BeforeSession::Dropped => (false, false),
+                            BeforeSession::Dropped => {
+                                // A cancellation before the session names a request of ours:
+                                // a read of the resources, or a stream.
+                                if peeked.as_ref().is_some_and(|peeked| {
+                                    peeked.method.as_deref() == Some("notifications/cancelled")
+                                }) && let Some((_, params)) = request_of(&message)
+                                {
+                                    let (job, host) = {
+                                        let mut server = lock(&server);
+                                        (server.cancel(&params["requestId"]), server.host())
+                                    };
+                                    if let Some(job) = job {
+                                        let _serving = serving.enter();
+                                        cancel_out_of_lock(host, job).await;
+                                    }
+                                }
+                                (false, false)
+                            }
                             BeforeSession::Handed { request, opens } => {
                                 session = opens;
                                 let tracked = request.is_some();
@@ -845,6 +1053,8 @@ pub async fn serve_rmcp(
                 return Err(io::Error::other("the writer of the output stopped"));
             }
         }
+        // A request of the client came: a host that answers a read at once is read now.
+        kick.wake(true);
     }
     // The input ended. `rmcp` answers the `ping` once it took every message before it; then
     // every call it handed over, and every cancellation, ends; only then does `rmcp` read the
@@ -879,6 +1089,22 @@ pub async fn serve_rmcp(
         (None, None) => Ok(Ok(())),
     };
     relayed.map_err(io::Error::other)??;
+    // Every read of the resources has ended, the acknowledgment of each stream written; the
+    // watcher stops, its read in flight answered; then each stream is answered, its end, and
+    // nothing of a subscription is kept.
+    serving.idle().await;
+    stop.store(true, Ordering::Release);
+    kick.wake(false);
+    if let Some(watching) = watcher {
+        watching.await.map_err(io::Error::other)?;
+    }
+    let mut ends = Vec::new();
+    lock(&server).close_subscriptions(&mut ends);
+    for end in ends {
+        if lines.send(Line::Bytes(end)).await.is_err() {
+            break;
+        }
+    }
     // Should `rmcp` have stopped of itself (a write it refused, the `ping` it never took, or
     // its end before the answer to the `ping`), the requests it left unanswered are answered
     // now; otherwise none is: a request its client cancelled gets no answer.
@@ -1046,7 +1272,7 @@ mod tests {
             let elsewhere = seen.looks_elsewhere.load(Ordering::Acquire);
             // The next request has the turn at once: it finds the catalogue fresh here, reads
             // nothing, and looks at nothing on a thread of blocking.
-            assert!(matches!(refreshed(&server, &reading).await, Ok(false)));
+            assert!(matches!(refreshed(&server, &reading).await, Ok(changed) if changed == Changed::default()));
             assert_eq!(seen.readings.load(Ordering::Acquire), 1);
             assert_eq!(seen.looks_elsewhere.load(Ordering::Acquire), elsewhere);
         });
