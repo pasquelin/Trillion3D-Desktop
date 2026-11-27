@@ -580,12 +580,12 @@ pub fn serve_lines(
 /// the server takes no call more, and leaves no client without an answer: the call that needed
 /// the thread, the calls waiting for a place, and every call read after that would reach the
 /// host, hear (`-32603`) that it takes no call more (a call the server refuses itself, of a
-/// tool it does not know or with wrong arguments, keeps its usual error); every other message is served as before (a request is answered, a
-/// line that is not JSON gets its error, a notification gets nothing), and the calls in flight
-/// end as before: answered, or, cancelled by their client, not answered and their job
-/// cancelled; a job to cancel whose thread does not start waits for one of the threads the
-/// group has. The error returned is that of the first thread that did not start. When the
-/// output fails, the server stops at the end of the input.
+/// tool it does not know or with wrong arguments, keeps its usual error); every other message
+/// is served as before (a request is answered, a line that is not JSON gets its error, a
+/// notification gets nothing), and the calls in flight end as before: answered, or, cancelled
+/// by their client, not answered and their job cancelled; a job to cancel whose thread does not
+/// start waits for one of the threads the group has. The error returned is that of the first
+/// thread that did not start. When the output fails, the server stops at the end of the input.
 pub fn serve_lines_on(
     server: &mut McpServer,
     input: Box<dyn BufRead + Send>,
