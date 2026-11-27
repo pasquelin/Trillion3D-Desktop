@@ -1,5 +1,7 @@
 use std::error::Error;
 
+use t3dd_base::MIB;
+
 use super::*;
 use crate::account::declare_account;
 use crate::settings::DirectMinBytes;
@@ -27,7 +29,7 @@ fn a_large_buffer_comes_from_the_system_and_goes_back() -> Outcome {
     let mut buffer = DirectBuffer::<u32>::with_policy(
         account,
         1 << 20,
-        &policy(DirectMinBytes::Bytes(1 << 20), HugePages::Off, true),
+        &policy(DirectMinBytes::Bytes(MIB), HugePages::Off, true),
     )?;
     assert!(buffer.is_direct());
     assert_eq!(buffer.len(), 1 << 20);
@@ -36,7 +38,7 @@ fn a_large_buffer_comes_from_the_system_and_goes_back() -> Outcome {
         *value = u32::try_from(at)?;
     }
     assert_eq!(buffer.as_slice().get(12_345), Some(&12_345));
-    assert!(account.stats().reserved_bytes >= 4 << 20);
+    assert!(account.stats().reserved_bytes >= 4 * MIB);
     let given = buffer.release();
     assert!(given >= 4 << 20);
     assert!(buffer.is_empty() && buffer.as_slice().is_empty());
@@ -62,7 +64,7 @@ fn never_puts_the_buffer_on_the_heap() -> Outcome {
     let small = DirectBuffer::<u8>::with_policy(
         account,
         16,
-        &policy(DirectMinBytes::Bytes(1 << 20), HugePages::Off, true),
+        &policy(DirectMinBytes::Bytes(MIB), HugePages::Off, true),
     )?;
     assert!(!small.is_direct());
     drop((buffer, small));

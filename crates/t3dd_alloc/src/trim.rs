@@ -290,12 +290,12 @@ mod tests {
     use crate::arena::WorkerArena;
     use crate::budget::DeviceClass;
     use crate::settings::{ArenaPolicy, ArenaRetention, MemoryRuleFacts};
-    use t3dd_base::{MIB, NanoDuration};
+    use t3dd_base::{GIB, MIB, NanoDuration};
 
     fn values() -> MemorySettingsValues {
         MemorySettingsValues::with_rules(&MemoryRuleFacts {
             page_bytes: 16_384,
-            allowed_bytes: 8 << 30,
+            allowed_bytes: 8 * GIB,
             device_class: DeviceClass::Desktop,
             os: std::env::consts::OS,
         })

@@ -391,7 +391,7 @@ impl<T> DerefMut for ScratchVec<'_, T> {
 mod tests {
     use super::*;
     use crate::account::{AccountsFull, declare_account};
-    use t3dd_base::NanoDuration;
+    use t3dd_base::{KIB, NanoDuration};
 
     fn keep(window: NanoDuration) -> ArenaPolicy {
         ArenaPolicy {
@@ -646,7 +646,7 @@ mod tests {
     fn a_dropped_arena_gives_its_tag_back() -> Result<(), AccountsFull> {
         let account = declare_account("test.arena.drop")?;
         let arena = WorkerArena::with_policy(account, 16 << 10, keep(NanoDuration(u64::MAX)));
-        assert!(account.stats().reserved_bytes >= 16 << 10);
+        assert!(account.stats().reserved_bytes >= 16 * KIB);
         assert_eq!(account.stats().blocks, 1);
         drop(arena);
         assert_eq!(

@@ -38,6 +38,8 @@ impl PressureProbe {
     }
 
     /// Normal and unreadable; the allowed memory, the fallback and its reason.
+    /// The origin of the allowed memory is the system's own: every caller reads
+    /// through `PressureProbe::read`, the one reading of a probe, which says it.
     pub(super) fn read_system(
         &mut self,
         _thresholds: &PressureThresholds,

@@ -1,5 +1,7 @@
 use std::error::Error;
 
+use t3dd_base::{GIB, KIB};
+
 use super::*;
 use crate::account::declare_account;
 
@@ -221,9 +223,9 @@ fn limits_from_sizing() -> Outcome {
     let sizing = PoolSizing {
         layout: PoolLayout::Blocks,
         overflow: PoolOverflow::GrowAndReport,
-        block_bytes: 64 << 10,
+        block_bytes: 64 * KIB,
         min_slots_per_block: 16,
-        max_bytes: 96 << 30,
+        max_bytes: 96 * GIB,
         initial_slots: 10_000,
     };
     let limits = PoolLimits::for_type::<[u64; 8]>(&sizing)?;
@@ -231,7 +233,7 @@ fn limits_from_sizing() -> Outcome {
     assert!(limits.slots_per_block.is_power_of_two());
     // The slots that fill 64 KiB, to the next power of two.
     let block = u64::from(limits.slots_per_block) * slot;
-    assert!((64 << 10..128 << 10).contains(&block), "{block}");
+    assert!((64 * KIB..128 * KIB).contains(&block), "{block}");
     assert!(u64::from(limits.initial_blocks) * u64::from(limits.slots_per_block) >= 10_000);
     assert!(u64::from(limits.max_blocks) * u64::from(limits.slots_per_block) <= 1 << 32);
     assert!(limits.max_blocks >= limits.initial_blocks);
@@ -245,9 +247,9 @@ fn a_ceiling_under_the_initial_blocks_is_refused_not_raised() -> Outcome {
     let sizing = PoolSizing {
         layout: PoolLayout::Blocks,
         overflow: PoolOverflow::GrowAndReport,
-        block_bytes: 64 << 10,
+        block_bytes: 64 * KIB,
         min_slots_per_block: 16,
-        max_bytes: 96 << 30,
+        max_bytes: 96 * GIB,
         initial_slots: 10_000,
     };
     let fits = PoolLimits::for_type::<[u64; 8]>(&sizing)?;

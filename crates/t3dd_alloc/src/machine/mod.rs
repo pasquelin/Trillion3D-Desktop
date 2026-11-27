@@ -447,7 +447,7 @@ mod tests {
 
     #[test]
     fn a_line_of_256_bytes_is_reported() {
-        let wide = MachineMemoryFacts::given(4096, 256, 1 << 31, 1 << 31);
+        let wide = MachineMemoryFacts::given(4096, 256, 2 * GIB, 2 * GIB);
         let warning = wide.cache_line_warning();
         assert_eq!(
             warning,
@@ -458,11 +458,11 @@ mod tests {
         );
         assert!(warning.is_some_and(|w| w.code() == codes::CACHE_LINE_LARGER));
         assert_eq!(
-            MachineMemoryFacts::given(4096, 64, 1 << 31, 1 << 31).cache_line_warning(),
+            MachineMemoryFacts::given(4096, 64, 2 * GIB, 2 * GIB).cache_line_warning(),
             None
         );
         assert_eq!(
-            MachineMemoryFacts::given(4096, 128, 1 << 31, 1 << 31).cache_line_warning(),
+            MachineMemoryFacts::given(4096, 128, 2 * GIB, 2 * GIB).cache_line_warning(),
             None
         );
     }
@@ -480,7 +480,7 @@ mod tests {
             (None, FactOrigin::Fallback { reason }) if !reason.is_empty()
         ));
         assert_eq!(cache_line_fact(Ok(256)), (Some(256), FactOrigin::Read));
-        let mut unread = MachineMemoryFacts::given(4096, 256, 1 << 31, 1 << 31);
+        let mut unread = MachineMemoryFacts::given(4096, 256, 2 * GIB, 2 * GIB);
         unread.cache_line_bytes = None;
         unread.how_read.cache_line = FactOrigin::Fallback { reason };
         assert_eq!(unread.cache_line_warning(), None);
