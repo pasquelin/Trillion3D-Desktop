@@ -185,6 +185,10 @@ pub struct PlayLimits {
     pub seq_sources_per_player: u32,
 }
 
+/// Setting bound (command.play.pending_capacity): the smallest table of dated actions of a
+/// track.
+pub const PLAY_PENDING_CAPACITY_LEAST: u32 = 16;
+
 /// Setting bound (command.play.pending_capacity): the largest table of dated actions of a
 /// track, where its rule stops.
 pub const PLAY_PENDING_CAPACITY_MOST: u32 = 1_048_576;
@@ -219,9 +223,15 @@ pub const PLAY_SEQ_SOURCES_PER_PLAYER_LEAST: u32 = 1;
 /// Setting bound (command.play.seq_sources_per_player): the most sources per player.
 pub const PLAY_SEQ_SOURCES_PER_PLAYER_MOST: u32 = 64;
 
+/// Setting bound (command.play.pair_queue_capacity): the smallest lane of a pair.
+pub const PLAY_PAIR_QUEUE_CAPACITY_LEAST: u32 = 16;
+
 /// Setting bound (command.play.pair_queue_capacity): the largest lane of a pair; its rule
 /// stops there.
 pub const PLAY_PAIR_QUEUE_CAPACITY_MOST: u32 = 1_048_576;
+
+/// Setting bound (command.play.log_capacity): no journal.
+pub const PLAY_LOG_CAPACITY_LEAST: u32 = 0;
 
 /// Setting bound (command.play.log_capacity): the largest journal of a track; its rule stops
 /// there.
@@ -230,8 +240,13 @@ pub const PLAY_LOG_CAPACITY_MOST: u32 = 1_048_576;
 impl PlayLimits {
     /// The rules of the settings: `max_per_tick` = ⌈max_per_second ÷ steps per second⌉, at
     /// least 1; the table of dated actions = that × players × steps in the lead.
+    ///
+    /// # Panics
+    ///
+    /// When `steps_per_second` is 0: a rate of steps is at least one a second
+    /// (`frame.sim.rate_hz`), and a host of no step is refused when its registry is built.
     pub fn with_rules(steps_per_second: u32) -> Self {
-        let rate = u64::from(steps_per_second.max(1));
+        let rate = u64::from(steps_per_second);
         let max_per_tick = u32::try_from(
             u64::from(defaults::PLAY_MAX_PER_SECOND)
                 .div_ceil(rate)
@@ -244,7 +259,7 @@ impl PlayLimits {
         Self {
             max_per_tick,
             max_lead_ms: defaults::PLAY_MAX_LEAD_MS,
-            late_policy: LatePolicy::ApplyNow,
+            late_policy: LatePolicy::default(),
             max_players: defaults::PLAY_MAX_PLAYERS,
             pending_capacity: u32::try_from(pending.min(u64::from(PLAY_PENDING_CAPACITY_MOST)))
                 .unwrap_or(PLAY_PENDING_CAPACITY_MOST),
@@ -382,7 +397,7 @@ impl PlayerTable {
     /// A table of `limits.max_players` players, every place reserved now.
     pub fn new(limits: &PlayLimits) -> Self {
         let capacity = usize::try_from(limits.max_players).unwrap_or(usize::MAX);
-        let per = usize::try_from(limits.seq_sources_per_player.max(1)).unwrap_or(1);
+        let per = usize::try_from(limits.seq_sources_per_player).unwrap_or(usize::MAX);
         Self {
             rows: Vec::with_capacity(capacity),
             windows: Vec::with_capacity(capacity.saturating_mul(per)),
@@ -610,11 +625,11 @@ const WORD_BITS: u32 = u64::BITS;
 
 impl PublishedPlayers {
     pub(crate) fn new(max_players: u32) -> Self {
-        let words = usize::try_from(max_players.div_ceil(WORD_BITS)).unwrap_or(1);
+        let words = usize::try_from(max_players.div_ceil(WORD_BITS)).unwrap_or(usize::MAX);
         Self {
             revision: core::sync::atomic::AtomicU64::new(u64::MAX),
             issued: core::sync::atomic::AtomicU32::new(0),
-            removed: (0..words.max(1))
+            removed: (0..words)
                 .map(|_| core::sync::atomic::AtomicU64::new(0))
                 .collect(),
         }

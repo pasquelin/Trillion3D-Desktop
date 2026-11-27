@@ -205,16 +205,16 @@ impl Confirmations {
         let mut table = ConfirmTable::default();
         table
             .places
-            .resize_with(usize::try_from(count.max(1)).unwrap_or(1), || None);
+            .resize_with(usize::try_from(count).unwrap_or(usize::MAX), || None);
         Self {
             table: std::sync::Mutex::new(table),
-            size: core::sync::atomic::AtomicU32::new(count.max(1)),
+            size: core::sync::atomic::AtomicU32::new(count),
         }
     }
 
     /// Whether the table must take the size `count`: one atomic read.
     pub(crate) fn needs_size(&self, count: u32) -> bool {
-        self.size.load(Ordering::Acquire) != count.max(1)
+        self.size.load(Ordering::Acquire) != count
     }
 
     /// Takes the expired calls out, for their callers to be told.
@@ -346,8 +346,8 @@ impl Confirmations {
         let Ok(mut table) = self.table.lock() else {
             return;
         };
-        self.size.store(count.max(1), Ordering::Release);
-        let count = usize::try_from(count.max(1)).unwrap_or(1);
+        self.size.store(count, Ordering::Release);
+        let count = usize::try_from(count).unwrap_or(usize::MAX);
         if table.places.len() == count {
             return;
         }

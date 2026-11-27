@@ -153,8 +153,8 @@ impl StorageBackend for Shared {
     ) -> Result<Option<StorageLock>, StorageError> {
         self.0.write_locked(path, bytes, sync)
     }
-    fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError> {
-        self.0.create_locked(path)
+    fn create_locked(&self, path: &StoragePath, attempts: u32) -> Result<StorageLock, StorageError> {
+        self.0.create_locked(path, attempts)
     }
     fn pending_names(&self) -> Option<&t3dd_command::persist::PendingNames> {
         self.0.pending_names()
@@ -494,7 +494,7 @@ impl Host {
                 commands: &mut self.main,
             },
         );
-        self.tick += 1;
+        // Node S2 runs for the step the boundary played, never the next one.
         t3dd_command::apply_global_writes(
             &self.commands,
             GlobalInput {
@@ -507,6 +507,7 @@ impl Host {
                 deadline: Nanos(u64::MAX),
             },
         );
+        self.tick += 1;
         let service = self.lent.service();
         if let Some(version) = service.close_pass(&self.commands) {
             service.give_back_version(version);

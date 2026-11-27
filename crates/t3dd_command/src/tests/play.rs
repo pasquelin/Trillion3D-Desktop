@@ -174,6 +174,53 @@ fn play_rate_limited_and_too_early() -> Outcome {
     Ok(())
 }
 
+/// A game action of a declared rate: 240 a second.
+static RATED_MOVE: CommandDecl = CommandDecl::new(
+    "gi.move",
+    "Move the player, at a declared rate.",
+    desc!(MoveArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Play(demo_move),
+)
+.examples(&[Example {
+    args: "{\"dx\":1}",
+    result: None,
+}])
+.plan(plan)
+.alloc_free()
+.play_input(240);
+
+static RATED_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&RATED_MOVE],
+    topics: &[],
+};
+
+#[test]
+fn play_rate_counts_at_the_rate_of_the_track() -> Outcome {
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&RATED_SET).map(|_| ())
+    })?;
+    let mut track = Track::open(&registry, MAIN)?;
+    // The host steps 120 times a second, this track 60: 240 moves a second are 4 a step.
+    track.budget.step_ns = 2 * STEP_NS;
+    let mut ui = interface();
+    for _ in 0..6 {
+        match registry.call(&mut ui, CallRequest::json("gi.move", "{\"dx\":1}")) {
+            CallTicket::Queued(_) => {}
+            CallTicket::Ready(envelope) => return Err(format!("{envelope:?}").into()),
+        }
+    }
+    track.step(&registry);
+    assert_eq!(track.world.value, 4, "the quota of the rate of the track");
+    let refused = drain(&registry)
+        .iter()
+        .filter(|envelope| envelope.error_code() == Some(codes::RATE_LIMITED))
+        .count();
+    assert_eq!(refused, 2);
+    Ok(())
+}
+
 #[test]
 fn play_late_applied_now() -> Outcome {
     let registry = registry()?;

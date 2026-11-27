@@ -623,7 +623,7 @@ fn approved_call_outlives_its_time_and_is_approved_once() -> Outcome {
     // A lifetime long enough for the approval to come well within it, on any machine.
     let mut short = settings();
     short.confirmation_ttl_ms = 200;
-    let registry = registry_with(&short, host(true), |_| Ok(()))?;
+    let registry = registry_past_bounds(&short, host(true), |_| Ok(()))?;
     let mut track = Track::open(&registry, MAIN)?;
     track.world.value = 7;
     let mut agent = CallSource::new(

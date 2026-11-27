@@ -13,7 +13,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
-use t3dd_base::{IdSource, NS_PER_MS, Nanos, PlayerId, TickIndex, TrackId};
+use t3dd_base::{IdSource, NS_PER_MS, NS_PER_SECOND, Nanos, PlayerId, TickIndex, TrackId};
 use t3dd_collections::{BoundedQueue, SequencedRing};
 use t3dd_reflect::{Reflect, Reflected};
 
@@ -375,7 +375,7 @@ impl Registry {
             deferred: VecDeque::with_capacity(capacity),
             again: VecDeque::with_capacity(capacity),
             dated: Vec::with_capacity(pending),
-            order: Vec::with_capacity(per_step.min(pending).max(1)),
+            order: Vec::with_capacity(per_step.min(pending)),
             capacity,
             record,
             ids: self.track_ids()?,
@@ -712,7 +712,8 @@ fn play_actions(
     commands
         .order
         .sort_unstable_by_key(|envelope| envelope.stamp.map(|stamp| stamp.order_key()));
-    let steps_per_second = u64::from(registry.host.steps_per_second.max(1));
+    // A step of the track: the quota of an action of a declared rate counts at its rate.
+    let step_ns = u128::from(budget.step_ns);
     let order = &mut commands.order;
     let admitted = crate::context::with_resource_mut::<PlayerTable, _>(&mut *world, |table| {
         for envelope in order.iter_mut() {
@@ -723,10 +724,16 @@ fn play_actions(
                 .command
                 .and_then(|id| registry.decl(id))
                 .map_or(0, |decl| decl.play_rate);
+            // ⌈rate × step ÷ second⌉, at least one action per step.
             let quota = if rate == 0 {
                 limits.max_per_tick
             } else {
-                u32::try_from(u64::from(rate).div_ceil(steps_per_second).max(1)).unwrap_or(u32::MAX)
+                u32::try_from(
+                    (u128::from(rate) * step_ns)
+                        .div_ceil(u128::from(NS_PER_SECOND))
+                        .max(1),
+                )
+                .unwrap_or(u32::MAX)
             };
             let late = stamp.target.as_tick().is_some_and(|aimed| aimed < tick);
             match table.admit(&stamp, tick, quota, late) {
@@ -1382,7 +1389,8 @@ pub struct GlobalInput<'w> {
     pub lent: &'w mut dyn WorldAccess,
     /// The history.
     pub steps: &'w mut dyn StepSink,
-    /// The step of the main track that accepted them.
+    /// The last step the main track played before this lot, whose boundary accepted the
+    /// newest of them: never the next one.
     pub tick: TickIndex,
     /// The envelopes left waiting by a full outbound queue.
     pub waiting: &'w mut VecDeque<Box<Envelope>>,

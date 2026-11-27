@@ -452,6 +452,27 @@ impl RegistryBuilder {
     /// Freezes the registry: names sorted, domains owned once, catalogue and search index
     /// built once.
     pub fn freeze(self) -> Result<Registry, RegistrationError> {
+        // The values of the settings come checked by the registry of settings; code without
+        // one may hand any: one out of its range is refused, never brought back into it.
+        if let Some(outside) = self.settings.out_of_range() {
+            return Err(refused(codes::DECLARATION_INVALID, outside));
+        }
+        self.freeze_past_bounds()
+    }
+
+    /// Freezes without checking the values of the settings against their ranges: the tests
+    /// that fill a table of a few places, smaller than any value a project may set, to see
+    /// it full. A host of no step is refused all the same.
+    pub(crate) fn freeze_past_bounds(self) -> Result<Registry, RegistrationError> {
+        // A host of no step per second: no track would ever step, and the delays that count
+        // in steps would divide by nothing.
+        if self.host.steps_per_second == 0 {
+            return Err(refused(
+                codes::DECLARATION_INVALID,
+                "`HostFacts::steps_per_second` is 0: a host steps at least once a second"
+                    .to_owned(),
+            ));
+        }
         let mut modules: Vec<ModuleState> = Vec::new();
         let mut domains: FastMap<&'static str, DomainOwner> = FastMap::default();
         let mut entries: Vec<(&'static CommandDecl, Option<u16>)> = Vec::new();
@@ -586,13 +607,13 @@ impl RegistryBuilder {
         let storage: Box<dyn StorageBackend> = self
             .storage
             .unwrap_or_else(|| Box::new(MemoryStorage::new()));
-        // Before the lock of the folder of checkpoints, the first lock it takes.
-        storage.set_lock_attempts(self.settings.persist_lock_attempts);
-        // The folder of its checkpoints, its lock created held now, before any job.
+        // The folder of its checkpoints, its lock created held now, before any job, with the
+        // attempts of `persist.lock_attempts`.
         let checkpoint_token = format!("{:032x}", crate::persist::fresh_token());
         let checkpoint_folders = std::sync::Mutex::new(crate::jobs::CheckpointFolders::at_freeze(
             storage.as_ref(),
             &checkpoint_token,
+            self.settings.persist_lock_attempts,
         ));
         let registry = Registry {
             commands,
@@ -916,43 +937,61 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
                 "a game action is of scope track, applied at the boundary, allocation-free and never undone",
             ));
         }
-        if has_path_argument(decl.args, 0) {
-            return Err(refused(
-                codes::PATH_IN_PLAY_INPUT,
-                format!(
-                    "the game action {} takes a path; a sound plays by a named event, never by a path",
-                    decl.name
-                ),
-            ));
+        match path_argument(decl.args, 0) {
+            Ok(false) => {}
+            Ok(true) => {
+                return Err(refused(
+                    codes::PATH_IN_PLAY_INPUT,
+                    format!(
+                        "the game action {} takes a path; a sound plays by a named event, never by a path",
+                        decl.name
+                    ),
+                ));
+            }
+            Err(TypesTooDeep) => {
+                return Err(invalid(&format!(
+                    "the arguments of a game action nest at most {} types deep",
+                    crate::schema::TYPE_DEPTH_MAX
+                )));
+            }
         }
     }
     Ok(())
 }
 
-/// Fixed (structure): the deepest the search for a path goes into nested types: a recursive
-/// type stops there.
-const PATH_SEARCH_DEPTH_MAX: usize = 32;
+/// Types nested deeper than `schema::TYPE_DEPTH_MAX`: the search for a path did not read
+/// them to their end.
+struct TypesTooDeep;
 
-/// Whether the arguments take a path: a field flagged `FieldFlags::PATH`, at any depth
-/// (in a nested structure, a variant, an item of a list or an optional value).
-fn has_path_argument(desc: &'static t3dd_reflect::TypeDesc, depth: usize) -> bool {
-    if depth > PATH_SEARCH_DEPTH_MAX {
-        return false;
+/// Whether the arguments take a path: a field flagged `FieldFlags::PATH`, at any depth (in a
+/// nested structure, a variant, an item of a list or an optional value); arguments nested
+/// deeper than the depth of the types are refused, never taken for free of paths.
+fn path_argument(
+    desc: &'static t3dd_reflect::TypeDesc,
+    depth: usize,
+) -> Result<bool, TypesTooDeep> {
+    if depth > crate::schema::TYPE_DEPTH_MAX {
+        return Err(TypesTooDeep);
     }
     // The first level, by the rule the macros of the commands check at compile time.
     if grammar::takes_path_at_first_level(desc) {
-        return true;
+        return Ok(true);
     }
-    let deeper =
-        |field: &'static t3dd_reflect::FieldDesc| has_path_argument(field.type_desc(), depth + 1);
-    desc.fields.iter().any(deeper)
-        || desc
-            .variants
+    let fields = desc.fields.iter().chain(
+        desc.variants
             .iter()
-            .any(|variant| variant.fields.iter().any(deeper))
-        || desc
-            .item()
-            .is_some_and(|item| item.flags.contains(t3dd_reflect::FieldFlags::PATH) || deeper(item))
+            .flat_map(|variant| variant.fields.iter()),
+    );
+    for field in fields {
+        if path_argument(field.type_desc(), depth + 1)? {
+            return Ok(true);
+        }
+    }
+    match desc.item() {
+        Some(item) if item.flags.contains(t3dd_reflect::FieldFlags::PATH) => Ok(true),
+        Some(item) => path_argument(item.type_desc(), depth + 1),
+        None => Ok(false),
+    }
 }
 
 impl Registry {
@@ -1088,9 +1127,6 @@ impl Registry {
         values: &CommandSettingsValues,
         changed: &CommandSettingsChanged,
     ) -> CommandSettingsChanged {
-        if changed.has(crate::settings::SettingField::PersistLockAttempts) {
-            self.storage.set_lock_attempts(values.persist_lock_attempts);
-        }
         self.live.apply(values, *changed)
     }
 

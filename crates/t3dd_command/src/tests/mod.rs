@@ -612,6 +612,20 @@ pub(crate) fn registry_with(
     builder.freeze()
 }
 
+/// A registry whose settings may be out of their ranges: a table of a few places, smaller
+/// than any value a project may set, to see it full.
+pub(crate) fn registry_past_bounds(
+    settings: &CommandSettingsValues,
+    host: HostFacts,
+    more: impl FnOnce(&mut RegistryBuilder) -> Result<(), crate::error::RegistrationError>,
+) -> Result<Registry, crate::error::RegistrationError> {
+    let mut builder = RegistryBuilder::new(DIRECTORY, settings, host);
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.add_set(&DEMO_SET_OF)?;
+    more(&mut builder)?;
+    builder.freeze_past_bounds()
+}
+
 /// A track of test: its world, what its boundary holds, its history.
 pub(crate) struct Track {
     pub(crate) id: TrackId,
@@ -869,8 +883,9 @@ impl crate::persist::StorageBackend for SharedStorage {
     fn create_locked(
         &self,
         path: &crate::persist::StoragePath,
+        attempts: u32,
     ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
-        self.0.create_locked(path)
+        self.0.create_locked(path, attempts)
     }
 }
 

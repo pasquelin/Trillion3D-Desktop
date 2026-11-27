@@ -253,10 +253,10 @@ fn storage_never_blocks_a_frame_thread() -> Outcome {
     Ok(())
 }
 
-/// A storage that keeps the value of `persist.lock_attempts` it was handed.
+/// A storage that keeps the attempts each lock it creates was given.
 struct AttemptsSeen {
     inner: SharedStorage,
-    attempts: Arc<core::sync::atomic::AtomicU32>,
+    attempts: Arc<Mutex<Vec<u32>>>,
 }
 
 impl crate::persist::StorageBackend for AttemptsSeen {
@@ -293,40 +293,83 @@ impl crate::persist::StorageBackend for AttemptsSeen {
     fn create_locked(
         &self,
         path: &StoragePath,
+        attempts: u32,
     ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
-        self.inner.create_locked(path)
-    }
-    fn set_lock_attempts(&self, attempts: u32) {
-        self.attempts
-            .store(attempts, core::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut seen) = self.attempts.lock() {
+            seen.push(attempts);
+        }
+        self.inner.create_locked(path, attempts)
     }
 }
 
 #[test]
-fn lock_attempts_reach_the_storage() -> Outcome {
-    use core::sync::atomic::Ordering;
-    let attempts = Arc::new(core::sync::atomic::AtomicU32::new(0));
-    let mut values = settings();
-    values.persist_lock_attempts = 9;
-    let mut builder = RegistryBuilder::new(DIRECTORY, &values, host(true));
-    builder.with_storage(Box::new(AttemptsSeen {
-        inner: SharedStorage(Arc::new(MemoryStorage::new())),
-        attempts: Arc::clone(&attempts),
-    }));
-    builder.add_set(&crate::commands::CORE_SET)?;
-    let registry = builder.freeze()?;
-    // Handed at the freeze, before the first lock the registry takes.
-    assert_eq!(attempts.load(Ordering::Relaxed), 9);
-    // A version that changes it hands it again; one that does not leaves it.
-    values.persist_lock_attempts = 2;
-    registry.apply_settings(&values, &crate::settings::CommandSettingsChanged::default());
-    assert_eq!(attempts.load(Ordering::Relaxed), 9);
-    registry.apply_settings(
-        &values,
-        &crate::settings::CommandSettingsChanged::default()
-            .with(crate::settings::SettingField::PersistLockAttempts),
+fn values_out_of_their_range_refused_at_the_freeze() -> Outcome {
+    // A value under its lower bound is refused with its range, never raised to it.
+    for (low, said) in [
+        (
+            CommandSettingsValues {
+                confirmation_max_pending: 0,
+                ..settings()
+            },
+            "`confirmation.max_pending` is 0, out of its range: 1 to 1024",
+        ),
+        (
+            CommandSettingsValues {
+                persist_backups_kept: 0,
+                ..settings()
+            },
+            "`persist.backups_kept` is 0, out of its range: 1 to 100",
+        ),
+        (
+            CommandSettingsValues {
+                job_checkpoint_kept: 0,
+                ..settings()
+            },
+            "`job.checkpoint_kept` is 0, out of its range: 1 to 1024",
+        ),
+    ] {
+        let refused = registry_with(&low, host(true), |_| Ok(())).err();
+        assert_eq!(
+            refused.as_ref().map(|error| error.code()),
+            Some(codes::DECLARATION_INVALID)
+        );
+        assert!(
+            refused.is_some_and(|error| error.to_string().contains(said)),
+            "{said}"
+        );
+    }
+    // A host of no step is refused, never stepped once a second.
+    let mut still = host(true);
+    still.steps_per_second = 0;
+    let refused = registry_with(&settings(), still, |_| Ok(())).err();
+    assert_eq!(
+        refused.map(|error| error.code()),
+        Some(codes::DECLARATION_INVALID)
     );
-    assert_eq!(attempts.load(Ordering::Relaxed), 2);
+    Ok(())
+}
+
+#[test]
+fn lock_attempts_reach_the_lock() -> Outcome {
+    for wanted in [9, crate::settings::defaults::PERSIST_LOCK_ATTEMPTS] {
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let mut values = settings();
+        values.persist_lock_attempts = wanted;
+        let mut builder = RegistryBuilder::new(DIRECTORY, &values, host(true));
+        builder.with_storage(Box::new(AttemptsSeen {
+            inner: SharedStorage(Arc::new(MemoryStorage::new())),
+            attempts: Arc::clone(&attempts),
+        }));
+        builder.add_set(&crate::commands::CORE_SET)?;
+        let _registry = builder.freeze()?;
+        // The one lock the registry creates, that of its folder of checkpoints at its
+        // freeze, takes the attempts set.
+        let seen = attempts
+            .lock()
+            .map(|seen| seen.clone())
+            .map_err(|_| "a lock")?;
+        assert_eq!(seen, [wanted]);
+    }
     Ok(())
 }
 
@@ -1272,7 +1315,7 @@ fn catalog_cache_by_fingerprint() -> Outcome {
 fn gesture_expires() -> Outcome {
     let mut short = settings();
     short.gesture_max_duration_ms = 1;
-    let registry = registry_with(&short, host(true), |_| Ok(()))?;
+    let registry = registry_past_bounds(&short, host(true), |_| Ok(()))?;
     let closed = topics(&registry, &["gesture.closed"])?;
     registry
         .subscribe(SourceId::live(1), &closed)
@@ -1981,7 +2024,7 @@ fn write_resumed_emitted() -> Outcome {
 fn history_max_bytes_bounds_each_history() -> Outcome {
     let mut small = settings();
     small.history_max_bytes = 32;
-    let registry = registry_with(&small, host(true), |_| Ok(()))?;
+    let registry = registry_past_bounds(&small, host(true), |_| Ok(()))?;
     let mut track = Track::open(&registry, MAIN)?;
     open_doc(&mut track, 0)?;
     let mut source = interface();
@@ -2852,6 +2895,36 @@ static LISTED_PATH_MOVE: CommandDecl = gi_move(desc!(ListedPathArgs));
 static NESTED_PATH_SET: CommandSet = gi_set(&[&NESTED_PATH_MOVE], &[]);
 static VARIANT_PATH_SET: CommandSet = gi_set(&[&VARIANT_PATH_MOVE], &[]);
 static LISTED_PATH_SET: CommandSet = gi_set(&[&LISTED_PATH_MOVE], &[]);
+
+/// Arguments that nest without end: a list of themselves.
+#[crate::command_args]
+#[reflect(name = "gi.deep_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeepArgs {
+    /// The arguments one level down.
+    pub deeper: Vec<DeepArgs>,
+}
+
+static DEEP_MOVE: CommandDecl = gi_move(desc!(DeepArgs));
+static DEEP_SET: CommandSet = gi_set(&[&DEEP_MOVE], &[]);
+
+#[test]
+fn play_input_nested_past_the_depth_of_types_refused() {
+    // Read to the depth of the types without an end in sight: refused, never taken for an
+    // action free of paths.
+    let refused = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&DEEP_SET).map(|_| ())
+    });
+    let error = refused.err();
+    assert_eq!(
+        error.as_ref().map(|error| error.code()),
+        Some(codes::DECLARATION_INVALID)
+    );
+    assert!(
+        error.is_some_and(|error| error.to_string().contains("types deep")),
+        "the depth of the types is said"
+    );
+}
 
 #[test]
 fn play_input_path_refused_below_the_first_level() {

@@ -140,7 +140,7 @@ pub(crate) struct JobTable {
 impl JobTable {
     pub(crate) fn new(count: u32) -> Self {
         Self {
-            slots: (0..count.max(1))
+            slots: (0..count)
                 .map(|_| JobSlot {
                     generation: AtomicU32::new(0),
                     state: AtomicU8::new(JobState::Free as u8),
@@ -909,12 +909,17 @@ struct Adopted {
 pub(crate) type ClaimHook = Box<dyn Fn() + Send + Sync>;
 
 impl CheckpointFolders {
-    /// The folders of a registry of token `token`: its own lock created held now.
-    pub(crate) fn at_freeze(storage: &dyn persist::StorageBackend, token: &str) -> Self {
+    /// The folders of a registry of token `token`: its own lock created held now, in at most
+    /// `lock_attempts` files made aside (`persist.lock_attempts`).
+    pub(crate) fn at_freeze(
+        storage: &dyn persist::StorageBackend,
+        token: &str,
+        lock_attempts: u32,
+    ) -> Self {
         Self {
             own: folder_lock_path(token)
                 .ok()
-                .and_then(|path| storage.create_locked(&path).ok()),
+                .and_then(|path| storage.create_locked(&path, lock_attempts).ok()),
             adopted: Vec::new(),
             resuming: Vec::new(),
             unerased: Vec::new(),
@@ -2265,8 +2270,7 @@ impl Registry {
         path: &StoragePath,
     ) -> Result<Vec<StoragePath>, CommandError> {
         let kept = usize::try_from(LiveSettings::get(&self.live.job_checkpoint_kept))
-            .unwrap_or(usize::MAX)
-            .max(1);
+            .unwrap_or(usize::MAX);
         let mut names: Vec<StoragePath> = names
             .iter()
             .filter(|name| name.ends_with(CHECKPOINT_SUFFIX) && *name != path.file_name())

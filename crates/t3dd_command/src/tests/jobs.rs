@@ -1637,8 +1637,9 @@ impl crate::persist::StorageBackend for VanishingReads {
     fn create_locked(
         &self,
         path: &crate::persist::StoragePath,
+        attempts: u32,
     ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
-        self.0.create_locked(path)
+        self.0.create_locked(path, attempts)
     }
 }
 
@@ -2094,8 +2095,9 @@ impl crate::persist::StorageBackend for Watching {
     fn create_locked(
         &self,
         path: &crate::persist::StoragePath,
+        attempts: u32,
     ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
-        self.inner.create_locked(path)
+        self.inner.create_locked(path, attempts)
     }
 }
 
@@ -2136,8 +2138,9 @@ impl crate::persist::StorageBackend for SharedWatching {
     fn create_locked(
         &self,
         path: &crate::persist::StoragePath,
+        attempts: u32,
     ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
-        self.0.create_locked(path)
+        self.0.create_locked(path, attempts)
     }
 }
 

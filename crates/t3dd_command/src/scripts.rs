@@ -410,6 +410,10 @@ pub struct ExportResult {
     /// the source of a call it lost, so the calls of other sources count too.
     #[reflect(range(0..=crate::commands::COUNTER_MAX))]
     pub lost_calls: u64,
+    /// The global calls of the source an export of another track than the main one leaves
+    /// aside: they count the steps of the main track, whose export holds them.
+    #[reflect(range(0..=crate::commands::COUNTER_MAX))]
+    pub global_calls_left: u64,
 }
 
 /// The check of the scopes of `session.export_script`: `observe`, and `persist` with a
@@ -442,8 +446,9 @@ pub(crate) fn export_script(
         )
     })?;
     let seed = (registry.host.session_seed, 0);
-    let (script, lost) = registry.export_script(source, track, seed, (args.from, args.to))?;
+    let (script, lost, left) = registry.export_script(source, track, seed, (args.from, args.to))?;
     result.lost_calls = lost;
+    result.global_calls_left = left;
     let Some(path) = &args.path else {
         result.script = script.to_text();
         return Ok(Applied::Done);

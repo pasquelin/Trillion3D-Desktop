@@ -323,13 +323,12 @@ pub trait StorageBackend: Send + Sync {
     ) -> Result<Option<StorageLock>, StorageError>;
     /// Creates the empty file `path` already held by the lock it gives back: there is no
     /// instant when it exists without being held (made aside, locked, then renamed onto its
-    /// name). An error when it exists already. Never waits.
-    fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError>;
-    /// Takes the value of `persist.lock_attempts`, from the registry at its freeze and at
-    /// each version of settings that changes it: the files `create_locked` makes aside, at
-    /// most, against a race between two writers, the next lock taken reading it. A backend
-    /// that makes nothing aside has nothing to keep.
-    fn set_lock_attempts(&self, _attempts: u32) {}
+    /// name). An error when it exists already. Never waits. A file made aside that another
+    /// writer takes first is made again, at most `attempts` times and at least once
+    /// (`persist.lock_attempts`, which the registry reads at the moment of the lock); a
+    /// backend that makes nothing aside has no use for it.
+    fn create_locked(&self, path: &StoragePath, attempts: u32)
+    -> Result<StorageLock, StorageError>;
     /// The names of the resume records this process knows, kept once listed: `pending/`
     /// is listed once per process. `None`: no memory, listed at each write.
     fn pending_names(&self) -> Option<&PendingNames> {
@@ -1420,7 +1419,7 @@ fn next_copy(
     let next = folder
         .join(&format!("{:0width$}", last + 1, width = COPY_DIGITS))
         .ok_or_else(|| bad_path(&path.to_text()))?;
-    let keep = usize::try_from(kept.max(1)).unwrap_or(1);
+    let keep = usize::try_from(kept).unwrap_or(usize::MAX);
     let drop_count = (existing.len() + 1).saturating_sub(keep);
     Ok((next, existing.into_iter().take(drop_count).collect()))
 }
@@ -2277,8 +2276,13 @@ impl StorageBackend for MemoryStorage {
         self.lock_file(path)
     }
 
-    fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError> {
-        // The file and its lock in one hold of the files: never seen unheld.
+    fn create_locked(
+        &self,
+        path: &StoragePath,
+        _attempts: u32,
+    ) -> Result<StorageLock, StorageError> {
+        // The file and its lock in one hold of the files: never seen unheld: nothing made
+        // aside, nothing to attempt again.
         let mut files = self.files.lock().map_err(|_| Self::poisoned(path))?;
         if files.contains_key(path) {
             return Err(StorageError::failed(path, "the file exists".to_owned()));
@@ -2313,7 +2317,6 @@ mod native {
     //! The files of the native platforms: `std::fs` in a blocking task, the synchronisation
     //! of `persist.sync` per platform (`File::sync_all` is a full flush on Apple systems).
 
-    use core::sync::atomic::{AtomicU32, Ordering};
     use std::fs::{self, File, OpenOptions};
     use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
@@ -2327,19 +2330,14 @@ mod native {
     pub struct NativeFiles {
         roots: Vec<(StorageRoot, PathBuf)>,
         pending: PendingNames,
-        /// `persist.lock_attempts`: the times a file made aside is made again when another
-        /// took it in the instant between its making and its lock.
-        lock_attempts: AtomicU32,
     }
 
     impl NativeFiles {
-        /// The folders of the roots; a root not given refuses its paths. Its files made aside
-        /// take the default of `persist.lock_attempts` until the registry hands its value.
+        /// The folders of the roots; a root not given refuses its paths.
         pub fn new(roots: Vec<(StorageRoot, PathBuf)>) -> Self {
             Self {
                 roots,
                 pending: PendingNames::default(),
-                lock_attempts: AtomicU32::new(crate::settings::defaults::PERSIST_LOCK_ATTEMPTS),
             }
         }
 
@@ -2401,10 +2399,6 @@ mod native {
     }
 
     impl StorageBackend for NativeFiles {
-        fn set_lock_attempts(&self, attempts: u32) {
-            self.lock_attempts.store(attempts, Ordering::Relaxed);
-        }
-
         fn begin(&self, op: StorageOp<'_>, _wake: StorageWake) -> StorageStart {
             StorageStart::Ready(self.run(op))
         }
@@ -2437,7 +2431,11 @@ mod native {
             }
         }
 
-        fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError> {
+        fn create_locked(
+            &self,
+            path: &StoragePath,
+            attempts: u32,
+        ) -> Result<StorageLock, StorageError> {
             let real = self.path(path)?;
             make_parent(&real)?;
             // Made aside under a name no one else draws, locked, then renamed onto its
@@ -2445,8 +2443,7 @@ mod native {
             // standard library opens a file with the right to rename it while open, on
             // every system. A file made aside that another takes before it is locked (one
             // that harvests what a death left) is left to it: another name is drawn, at most
-            // `persist.lock_attempts` times.
-            let attempts = self.lock_attempts.load(Ordering::Relaxed);
+            // `attempts` times (`persist.lock_attempts`).
             let (aside, file) = held_within(attempts, || {
                 let mut aside = real.clone().into_os_string();
                 aside.push(format!(".{:032x}.new", super::fresh_token()));
@@ -3553,9 +3550,13 @@ mod tests {
             self.note("locked write", path);
             self.inner.write_locked(path, bytes, sync)
         }
-        fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError> {
+        fn create_locked(
+            &self,
+            path: &StoragePath,
+            attempts: u32,
+        ) -> Result<StorageLock, StorageError> {
             self.note("created locked", path);
-            self.inner.create_locked(path)
+            self.inner.create_locked(path, attempts)
         }
     }
 

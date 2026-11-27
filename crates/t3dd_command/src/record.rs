@@ -481,14 +481,16 @@ impl Registry {
     /// main track, the global commands of the source (applied at node S2, read from the
     /// global record) are merged with the calls of the track in the order they applied: a
     /// boundary, then the passes of node S2 for the step it began, by their number, each in
-    /// its ranks.
+    /// its ranks. Another track does not take them, as they count the steps of the main
+    /// track: what it gives back with the script, after the calls lost, is how many global
+    /// calls of the source the global record keeps, left aside.
     pub fn export_script(
         &self,
         source: &CallSource,
         track: TrackId,
         seed: (SessionSeed, u64),
         steps: (Option<u64>, Option<u64>),
-    ) -> Result<(Script, u64), CommandError> {
+    ) -> Result<(Script, u64, u64), CommandError> {
         let mut script = Script {
             header: ScriptHeader {
                 api_level: crate::catalog::API_LEVEL,
@@ -500,10 +502,19 @@ impl Registry {
             lines: Vec::new(),
         };
         let page = self.calls_page(track, 0, usize::MAX);
-        let global = if track == crate::gate::MAIN_TRACK {
-            self.global_calls_page(0, usize::MAX)
+        let (global, left_aside) = if track == crate::gate::MAIN_TRACK {
+            (self.global_calls_page(0, usize::MAX), 0)
         } else {
-            CallsPage::empty(0)
+            let of_source = self
+                .global_calls_page(0, usize::MAX)
+                .calls
+                .iter()
+                .filter(|call| SourceId::from_word(call.source) == source.id())
+                .count();
+            (
+                CallsPage::empty(0),
+                u64::try_from(of_source).unwrap_or(u64::MAX),
+            )
         };
         let mut calls: Vec<&CallRecordEntry> = page.calls.iter().chain(&global.calls).collect();
         // The boundary of a track writes its calls with the pass 0, before the passes of node
@@ -557,7 +568,11 @@ impl Registry {
                 _ => page.missed,
             }
         };
-        Ok((script, lost(&page).saturating_add(lost(&global))))
+        Ok((
+            script,
+            lost(&page).saturating_add(lost(&global)),
+            left_aside,
+        ))
     }
 
     /// Validates a script before any execution: a command of an absent module, an unknown
