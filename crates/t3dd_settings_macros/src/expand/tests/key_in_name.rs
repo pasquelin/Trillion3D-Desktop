@@ -5,7 +5,7 @@
 use proc_macro2::TokenStream;
 use syn::{DeriveInput, Type, parse_quote};
 
-use super::{holds, refused, written};
+use super::{count, holds, refused, written};
 
 /// The set `FrameFamilyBudgets`, of one setting `budget_permille` of type `ty`, its attribute
 /// `#[setting(…)]` ending with `setting`, which gives its default.
@@ -139,8 +139,13 @@ fn name_on_a_setting_without_key_is_refused() -> Result<(), String> {
 
 #[test]
 fn keyed_name_outside_its_domain_is_refused() -> Result<(), String> {
-    // The `*` in place of the domain is outside it too.
-    for name in ["family.*.budget_permille", "*.budget_permille"] {
+    // The `*` in place of the domain is outside it too, and so is a domain that only starts
+    // like it.
+    for name in [
+        "family.*.budget_permille",
+        "*.budget_permille",
+        "frame_x.*.budget_permille",
+    ] {
         holds(
             &refusal_of(name)?,
             &format!(
@@ -202,12 +207,16 @@ fn keyed_former_name_and_replacement_may_hold_the_key_in_the_middle() -> Result<
             removed_in = "0.4"
         )
     )))?;
-    // Each segment but the `*` is checked at compile time.
+    // Each segment but the `*` is checked at compile time; the `*` never is, which would
+    // refuse every such name.
     for segment in ["family_budget", "former", "budget", "group"] {
         holds(
             &code,
             &format!(":: t3dd_reflect :: derive_support :: is_name_segment (\"{segment}\")"),
         )?;
+    }
+    if count(&code, "is_name_segment (\"*\")") != 0 {
+        return Err(format!("the `*` of a name is checked as a segment: {code}"));
     }
     holds(
         &code,
