@@ -135,6 +135,27 @@ pub(crate) mod errors {
         )
     }
 
+    /// The template of the refusal of a system ordered against its own module: a text built
+    /// off the frame, which names the system and the module whole.
+    static ORDER_OWN_MODULE: MessageTemplate = MessageTemplate::checked(
+        "{what}",
+        &["what"],
+        Some("order the system against the other systems of its module by their names"),
+        None,
+    );
+
+    /// The system `system` ordered after or before its own module `module`, which holds it.
+    /// Off the frame.
+    pub(crate) fn order_own_module(system: &'static str, module: &'static str) -> FrameError {
+        let text = format!(
+            "the constraints of order make a cycle: the system {system} runs after or before its own module {module}, which holds it"
+        );
+        EngineError::new(
+            codes::ORDER_CYCLE,
+            ErrorMessage::built(&ORDER_OWN_MODULE, text, Vec::new()),
+        )
+    }
+
     /// A system that must run between two members of the family `family` of several passes,
     /// or a cycle inside it, through `system`.
     pub(crate) fn order_cycle_in_family(family: &'static str, system: &'static str) -> FrameError {

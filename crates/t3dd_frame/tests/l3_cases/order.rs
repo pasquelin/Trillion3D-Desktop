@@ -389,7 +389,11 @@ fn system_ordered_against_its_own_module_is_refused() {
                 panic!("a system ordered against its own module is refused");
             };
             assert_eq!(error.code, codes::ORDER_CYCLE);
-            assert!(error.to_string().contains("trial_body.body_inward"));
+            let text = error.to_string();
+            assert!(
+                text.contains("trial_body.body_inward") && text.contains("own module trial_body"),
+                "{text}"
+            );
         }
     });
 }

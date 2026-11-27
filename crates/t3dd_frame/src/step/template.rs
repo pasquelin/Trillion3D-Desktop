@@ -672,7 +672,11 @@ fn order_of(
                 };
                 // A system after or before itself, or its own module: a cycle of one.
                 if first == then {
-                    return Err(errors::order_cycle(member.decl.name));
+                    return Err(if other == member.decl.name {
+                        errors::order_cycle(member.decl.name)
+                    } else {
+                        errors::order_own_module(member.decl.name, member.decl.module)
+                    });
                 }
                 let (first_unit, then_unit) = (unit_of[first], unit_of[then]);
                 if first_unit == then_unit {
