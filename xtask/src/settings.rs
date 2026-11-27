@@ -214,7 +214,8 @@ pub struct BenchSettings {
     pub cooldown_seconds: u32,
 
     /// Whether a compiler running is allowed beside a measure; the result says so (DEC-103).
-    #[setting(default = bench_runner::ALLOW_COMPILERS.default == bench_runner::ALLOWED,
+    #[setting(default = t3dd_base::same_text(bench_runner::ALLOW_COMPILERS.default.as_bytes(),
+                                                bench_runner::ALLOWED.as_bytes()),
               machine = none,
               origin = "reasoning: a compiler that runs beside a measure takes its cores (DEC-103)",
               sources = "project, session", writer = author)]
