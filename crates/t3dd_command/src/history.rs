@@ -427,8 +427,17 @@ pub struct HistoryStore {
 }
 
 impl HistoryStore {
-    /// An empty store under `bounds`.
+    /// An empty store under `bounds`. They come checked, each in the range of its setting
+    /// (`history.max_steps`, `history.max_bytes`: the registry of settings judges; checked
+    /// in a debug build).
     pub fn new(bounds: HistoryBounds) -> Self {
+        use crate::settings::bounds as b;
+        debug_assert!(
+            (b::HISTORY_MAX_STEPS_LEAST..=b::HISTORY_MAX_STEPS_MOST).contains(&bounds.max_steps)
+                && (b::HISTORY_MAX_BYTES_LEAST..=b::HISTORY_MAX_BYTES_MOST)
+                    .contains(&bounds.max_bytes),
+            "the bounds of a history out of their ranges: {bounds:?}"
+        );
         Self {
             documents: Vec::new(),
             bounds,

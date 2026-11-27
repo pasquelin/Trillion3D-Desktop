@@ -8,18 +8,18 @@
 
 use t3dd_reflect::{FieldDesc, FieldFlags, TypeDesc, TypeKind};
 
-/// The longest name of a command or a topic, in bytes: a contract of naming, checked by
-/// test; changing it is an amendment of the design.
+/// Fixed (format): the longest name of a command or a topic, in bytes: a contract of
+/// naming, checked by test; changing it is an amendment of the design.
 pub const NAME_MAX_BYTES: usize = 64;
 
-/// The longest `summary` of a command, in characters: a contract of the catalogue (the
-/// compact index and the first call of the `search` mode depend on it).
+/// Fixed (format): the longest `summary` of a command, in characters: a contract of the
+/// catalogue (the compact index and the first call of the `search` mode depend on it).
 pub const SUMMARY_MAX_CHARS: usize = 100;
 
-/// The most segments of a name: a domain, at most two subdomains, the verb.
+/// Fixed (format): the most segments of a name: a domain, at most two subdomains, the verb.
 pub const NAME_MAX_SEGMENTS: usize = 4;
 
-/// The fewest segments of a name: a domain, then a verb or an event.
+/// Fixed (format): the fewest segments of a name: a domain, then a verb or an event.
 pub const NAME_MIN_SEGMENTS: usize = 2;
 
 /// The closed list of verbs, each with one meaning. It grows only by amendment.
@@ -170,7 +170,7 @@ impl NameFault {
             Self::TooLong => format!("a name holds at most {NAME_MAX_BYTES} bytes"),
             Self::Segments => format!(
                 "a name is `domain.verb`, with at most {} subdomains between them",
-                NAME_MAX_SEGMENTS - 2
+                NAME_MAX_SEGMENTS - NAME_MIN_SEGMENTS
             ),
             Self::Segment => {
                 "each segment of a name is lower snake_case: `[a-z][a-z0-9_]*`".to_owned()
@@ -205,14 +205,14 @@ pub const fn is_verb_segment(segment: &str) -> bool {
 /// (docs/design/commandes.md §3.18.6, amendment 23 point 2).
 pub const GESTURE_PHASE_FIELD: &str = "phase";
 
-/// The variants of the argument `phase`, in their order: their ranks are what the boundary
-/// reads.
+/// Fixed (format): the variants of the argument `phase`, in their order: their ranks are
+/// what the boundary reads.
 pub const GESTURE_PHASES: [&str; 3] = ["begin", "update", "end"];
 
 /// The rank of `update` among `GESTURE_PHASES`; the boundary reads `begin` (rank 0) as it.
 pub const GESTURE_UPDATE: usize = 1;
 
-/// The rank of `end` among `GESTURE_PHASES`.
+/// Fixed (format): the rank of `end` among `GESTURE_PHASES`.
 pub const GESTURE_END: usize = 2;
 
 // The ranks the boundary reads are those of the variants, or the crate does not build.

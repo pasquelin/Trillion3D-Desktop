@@ -12,6 +12,7 @@
 //! and refuses when the hash of that graph or its modules differ from the mark.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::Path;
 
 use t3dd_base::{BuiltDetail, EngineError, MessageTemplate};
@@ -19,7 +20,7 @@ use t3dd_base::{BuiltDetail, EngineError, MessageTemplate};
 use crate::build_mark::BuildMarkText;
 use crate::changes::widenings;
 use crate::codes;
-use crate::error::{fail, path, read_optional_bytes, text, texts, with_detail};
+use crate::error::{fail, io_failed, path, read_optional_bytes, text, texts, with_detail};
 use crate::generate::joined;
 use crate::graph::{PackageIndex, ResolvedGraph};
 use crate::programs::{MetadataRequest, target_name};
@@ -81,7 +82,8 @@ static MISMATCH_TEMPLATE: MessageTemplate = MessageTemplate::checked(
 
 impl Project<'_> {
     /// `project.module.check`: refused, with everything that is wrong (the modules the list
-    /// lacks or holds in excess, the marks too wide, the domains owned twice) in the text
+    /// lacks or holds in excess, the entries the feature `t3dd-test` lacks to turn on the
+    /// explanations of the commands, the marks too wide, the domains owned twice) in the text
     /// and the details of one error, unless the generated list is the one the game needs
     /// now, every mark is wide enough, and each domain has one owner. Its code is the one
     /// of the first fix to make: the list, then the marks, then the catalogue. The tool and
@@ -153,6 +155,16 @@ impl Project<'_> {
                 ));
             }
         }
+        // A game made before a dependency offered the explanations of the commands:
+        // `project.module.generate` writes what its feature `t3dd-test` lacks.
+        let descriptions_missing = fresh.descriptions_missing();
+        if !descriptions_missing.is_empty() {
+            reasons.push(format!(
+                "the feature t3dd-test does not turn on the explanations of the commands: it \
+                 lacks {}",
+                descriptions_missing.join(", ")
+            ));
+        }
         if !widenings.is_empty() {
             reasons.push(format!(
                 "modules are kept in more outputs than modules they require: {}",
@@ -165,7 +177,7 @@ impl Project<'_> {
                 domains_owned_twice.join(", ")
             ));
         }
-        let (code, template) = if stale {
+        let (code, template) = if stale || !descriptions_missing.is_empty() {
             (codes::LIST_STALE, &STALE_TEMPLATE)
         } else if !widenings.is_empty() {
             (codes::ONLY_IN_WIDENS, &WIDENS_TEMPLATE)
@@ -181,6 +193,7 @@ impl Project<'_> {
                 ("reasons", text(reasons.join("; "))),
                 ("not_listed", texts(&not_listed)),
                 ("no_longer_linked", texts(&no_longer_linked)),
+                ("descriptions_missing", texts(&descriptions_missing)),
                 ("pairs", texts(&widenings)),
                 ("domains", texts(&domains_owned_twice)),
             ],
@@ -190,7 +203,32 @@ impl Project<'_> {
     /// `project.module.check_presence`: proves, on the binary at `binary`, which modules it
     /// links and with which options, against the graph Cargo resolves for its build mark.
     pub fn check_presence(&self, binary: &Path) -> Result<PresenceReport, EngineError> {
-        let mark = BuildMarkText::find_in_file(binary)?;
+        // The binary is closed once its mark is read, before any program runs.
+        let mark = {
+            let mut file =
+                std::fs::File::open(binary).map_err(|error| io_failed("read", binary, &error))?;
+            self.read_mark(binary, &mut file)?
+        };
+        self.check_presence_of_mark(binary, mark)
+    }
+
+    /// The one build mark of the binary at `binary`, read from `reader` by the blocks of
+    /// `project.presence.read_block_bytes`.
+    fn read_mark(
+        &self,
+        binary: &Path,
+        reader: &mut dyn Read,
+    ) -> Result<BuildMarkText, EngineError> {
+        BuildMarkText::find_in_reader(reader, binary, self.read_block_bytes())
+    }
+
+    /// [`Project::check_presence`], from `mark`, the build mark read in the binary at
+    /// `binary`.
+    fn check_presence_of_mark(
+        &self,
+        binary: &Path,
+        mark: BuildMarkText,
+    ) -> Result<PresenceReport, EngineError> {
         let Some(graph_hash) = mark.graph.filter(|_| mark.output.is_some()) else {
             return Err(fail(
                 codes::MARK_UNGENERATED,
@@ -297,6 +335,11 @@ impl Project<'_> {
         if !options_differ.is_empty() {
             reasons.push(format!("the options {} differ", options_differ.join(", ")));
         }
+        if graph.descriptions_on() != mark.command_texts {
+            reasons.push(String::from(
+                "the explanations of the commands differ from those of the mark",
+            ));
+        }
         if !reasons.is_empty() {
             return Err(fail(
                 codes::PRESENCE_MISMATCH,
@@ -322,5 +365,65 @@ impl Project<'_> {
             absent,
             mark,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::programs::RustTools;
+    use crate::settings::{PresenceSettings, ProjectSettings};
+
+    /// A reader of bytes that notes the largest read asked of it.
+    struct Noting<'b> {
+        bytes: &'b [u8],
+        largest: usize,
+    }
+
+    impl Read for Noting<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.largest = self.largest.max(buf.len());
+            self.bytes.read(buf)
+        }
+    }
+
+    #[test]
+    fn the_blocks_of_the_setting_are_those_check_presence_reads() -> Result<(), EngineError> {
+        let catalog = crate::catalog::tests::sample();
+        let tools = RustTools::default();
+        let least = crate::build_mark::LEAST_READ_BLOCK_BYTES;
+        let least_bytes = usize::try_from(least).unwrap_or(usize::MAX);
+        // A binary of several blocks without a mark: refused once it is read whole.
+        let binary = vec![0_u8; least_bytes * 8];
+        let mut largest = Vec::new();
+        for read_block_bytes in [least, least * 4] {
+            let settings = ProjectSettings {
+                presence: PresenceSettings { read_block_bytes },
+                ..ProjectSettings::default()
+            };
+            let project = Project::new(
+                PathBuf::from("game"),
+                PathBuf::from("engine"),
+                &catalog,
+                &tools,
+                "aarch64-apple-darwin",
+                &settings,
+            )?;
+            let mut reader = Noting {
+                bytes: &binary,
+                largest: 0,
+            };
+            let refused = project.read_mark(Path::new("binary"), &mut reader).err();
+            assert_eq!(refused.map(|error| error.code), Some(codes::MARK_ABSENT));
+            // Never more read at once than a block of the setting.
+            let block = usize::try_from(read_block_bytes).unwrap_or(usize::MAX);
+            assert!(reader.largest <= block, "{} past {block}", reader.largest);
+            largest.push(reader.largest);
+        }
+        // A larger block of the setting is read by larger reads.
+        assert!(largest[1] > largest[0], "{largest:?}");
+        Ok(())
     }
 }

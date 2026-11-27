@@ -96,7 +96,7 @@ pub struct DemoSettings {
 /// The settings of the files as `registry` runs them: the delay of the player's file, the
 /// queue of the entries.
 fn file_settings(registry: &SettingsRegistry) -> t3dd_settings::commands::FileSettings {
-    let Some(set) = registry.current(&t3dd_settings::commands::FILE_SET, None) else {
+    let Some(set) = registry.current(t3dd_settings::commands::FileSettings::DECL, None) else {
         panic!("the settings of the files are declared");
     };
     match t3dd_reflect::value_as::<t3dd_settings::commands::FileSettings>(set) {
@@ -1511,7 +1511,7 @@ fn file_limits_follow_their_settings() {
         },
         &mut out,
     );
-    let Some(set) = registry.current(&t3dd_settings::commands::FILE_SET, None) else {
+    let Some(set) = registry.current(t3dd_settings::commands::FileSettings::DECL, None) else {
         panic!("the settings of the files are declared");
     };
     let Some(files) = t3dd_reflect::value_as::<t3dd_settings::commands::FileSettings>(set) else {

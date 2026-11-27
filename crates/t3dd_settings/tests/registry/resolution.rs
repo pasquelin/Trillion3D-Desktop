@@ -11,8 +11,8 @@ use t3dd_settings::{
 
 use crate::sets::{key as name_key, name};
 use crate::{
-    builder, entry, file, freeze, key, names, origin, position, prepared, run, value, write,
-    write_in,
+    builder, entry, file, freeze, key, names, origin, position, prepared, run, swap_in, value,
+    write, write_in,
 };
 
 /// A profile of `selector`.
@@ -379,6 +379,54 @@ fn a_platform_applies_when_its_conditions_hold() {
         value(&make(64 << 30), "shadow.softness"),
         SettingValue::Float(0.5)
     );
+}
+
+#[test]
+fn name_only_platform_reported() {
+    // A platform whose conditions only name a machine (its model) is said at the freeze, by
+    // its name; one that describes the machine (its memory) is not.
+    let probe = names();
+    let mut project = ParsedSettingsFile::new(origin(FileLayer::Project, "settings/project.toml"));
+    project.platform_order = Some(vec![name_key("named"), name_key("described")]);
+    let platform = |name: &str, fact: &str, test: ConditionTest| {
+        let mut parsed = file(
+            &probe,
+            FileLayer::Platform(name_key(name)),
+            &format!("{name}.toml"),
+            &[("shadow.softness", SettingValue::Float(0.25))],
+        );
+        parsed.conditions = vec![FileCondition {
+            fact: Box::from(fact),
+            test,
+            at: position(0),
+        }];
+        parsed
+    };
+    let mut second = builder(HostProfile::Development);
+    second.add_source_file(project);
+    second.add_source_file(platform(
+        "named",
+        "cpu.model",
+        ConditionTest::Equals(FactValue::Text(Box::from("a chip"))),
+    ));
+    second.add_source_file(platform(
+        "described",
+        "memory.allowed_bytes",
+        ConditionTest::Within {
+            min: Some(1.0),
+            max: None,
+        },
+    ));
+    let Ok((_, report)) = second.freeze() else {
+        panic!("the registry freezes");
+    };
+    let named: Vec<&str> = report
+        .notes
+        .iter()
+        .filter(|note| note.code == codes::warnings::PLATFORM_MATCHES_BY_NAME_ONLY)
+        .map(|note| &*note.message)
+        .collect();
+    assert_eq!(named, ["named"]);
 }
 
 #[test]
@@ -820,6 +868,199 @@ fn reload_of_a_file_applies_without_restart() {
         matches!(&replies[..], [ReplyOutcome::Swapped(swap)] if swap.changed == 1 && swap.errors.is_empty())
     );
     assert!(version.is_some());
+    assert_eq!(
+        value(&registry, "shadow.softness"),
+        SettingValue::Float(0.25)
+    );
+}
+
+#[test]
+fn file_value_refused_by_its_set_check() {
+    // The check of the throttle wants the release under the slowdown. A file that sets both,
+    // the release past the slowdown: its line is refused at its place, the next source (the
+    // default) decides; the other line applies.
+    let probe = names();
+    let lines = [
+        ("task.throttle.slowdown_factor", SettingValue::Float(2.0)),
+        ("task.throttle.release_factor", SettingValue::Float(3.0)),
+    ];
+    let mut start = builder(HostProfile::Development);
+    start.add_source_file(file(
+        &probe,
+        FileLayer::Project,
+        "settings/project.toml",
+        &lines,
+    ));
+    let Ok((mut registry, report)) = start.freeze() else {
+        panic!("the registry freezes");
+    };
+    let refused: Vec<(&str, t3dd_base::ErrorCode, u32)> = report
+        .file_errors
+        .iter()
+        .map(|(path, error)| (&**path, error.code, error.at.line))
+        .collect();
+    assert_eq!(
+        refused,
+        [("settings/project.toml", codes::INVALID_COMBINATION, 2)]
+    );
+    assert_eq!(
+        value(&registry, "task.throttle.slowdown_factor"),
+        SettingValue::Float(2.0)
+    );
+    assert_eq!(
+        value(&registry, "task.throttle.release_factor"),
+        SettingValue::Float(1.1)
+    );
+    // The same file read again while the registry runs: refused the same, at its place.
+    let index = registry.decl_index().clone();
+    let again = file(&index, FileLayer::Project, "settings/project.toml", &lines);
+    assert_eq!(
+        swap_in(&mut registry, again),
+        [(codes::INVALID_COMBINATION, 2)]
+    );
+    assert_eq!(
+        value(&registry, "task.throttle.release_factor"),
+        SettingValue::Float(1.1)
+    );
+    // Two lines that hold together pass, judged together.
+    let together = file(
+        &index,
+        FileLayer::Project,
+        "settings/project.toml",
+        &[
+            ("task.throttle.slowdown_factor", SettingValue::Float(10.0)),
+            ("task.throttle.release_factor", SettingValue::Float(5.0)),
+        ],
+    );
+    assert_eq!(swap_in(&mut registry, together), []);
+    assert_eq!(
+        value(&registry, "task.throttle.release_factor"),
+        SettingValue::Float(5.0)
+    );
+}
+
+#[test]
+fn profile_value_refused_by_its_set_check() {
+    // The free profile `bench` asks a release past the slowdown: off, it gives nothing and
+    // nothing is judged; turned on by the session, the choice is the cause and is refused
+    // (`docs/design/reglages.md`, amendment 19, point 47 (a), (b)): the write answers the
+    // refusal, which names the selector, its profile, the settings in cause and why; the
+    // selector stays off, and the value stays in its profile.
+    let probe = names();
+    let mut parsed = ParsedSettingsFile::new(origin(
+        FileLayer::ProjectProfiles,
+        "settings/profiles/bench.toml",
+    ));
+    parsed.profiles = vec![profile(
+        &probe,
+        "render.bench",
+        "bench",
+        None,
+        &[("task.throttle.release_factor", SettingValue::Float(5.0))],
+    )];
+    let mut start = builder(HostProfile::Development);
+    start.add_source_file(parsed);
+    let Ok((mut registry, report)) = start.freeze() else {
+        panic!("the registry freezes");
+    };
+    assert!(report.file_errors.is_empty(), "{:?}", report.file_errors);
+    assert!(
+        !report
+            .notes
+            .iter()
+            .any(|note| note.code == codes::INVALID_COMBINATION),
+        "{:?}",
+        report.notes
+    );
+    let (replies, _, out) = run(
+        &mut registry,
+        vec![crate::set("render.bench", SettingValue::Bool(true))],
+        0,
+    );
+    let [ReplyOutcome::Written(Err(t3dd_settings::Refusal::Judged { refused }))] = &replies[..]
+    else {
+        panic!("the choice is refused: {replies:?}");
+    };
+    let [(path, error)] = &refused[..] else {
+        panic!("one line refused: {refused:?}");
+    };
+    // The line of a write is in no file.
+    assert_eq!(&**path, "");
+    assert_eq!(error.code, codes::INVALID_COMBINATION);
+    for said in [
+        "render.bench: the free profile bench it chooses breaks the check of task.throttle",
+        "the release factor must stay under the slowdown factor",
+        "in cause: task.throttle.slowdown_factor from default, \
+         task.throttle.release_factor from the free profile bench",
+    ] {
+        assert!(error.message.contains(said), "{said}: {}", error.message);
+    }
+    assert!(
+        !out.notes
+            .iter()
+            .any(|note| note.code == codes::INVALID_COMBINATION),
+        "{:?}",
+        out.notes
+    );
+    assert_eq!(value(&registry, "render.bench"), SettingValue::Bool(false));
+    assert_eq!(
+        value(&registry, "task.throttle.release_factor"),
+        SettingValue::Float(1.1)
+    );
+    // The profile keeps its value: with a slowdown of 10, the choice passes and gives it.
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![
+            crate::set("task.throttle.slowdown_factor", SettingValue::Float(10.0)),
+            crate::set("render.bench", SettingValue::Bool(true)),
+        ],
+        0,
+    );
+    assert!(
+        replies
+            .iter()
+            .all(|reply| matches!(reply, ReplyOutcome::Written(Ok(_)))),
+        "{replies:?}"
+    );
+    assert_eq!(
+        value(&registry, "task.throttle.release_factor"),
+        SettingValue::Float(5.0)
+    );
+}
+
+#[test]
+fn command_line_beats_reloaded_file() {
+    // The command line writes into the session: a file of the project read again later gives
+    // its value below it, and the value of the command line stays.
+    let mut start = builder(HostProfile::Development);
+    start.add_command_line(&[t3dd_settings::CommandLineSetting {
+        target: Box::from("shadow.softness"),
+        value: EntryValue::Value(SettingValue::Float(0.75)),
+        argument: 0,
+    }]);
+    let mut registry = freeze(start);
+    let index = registry.decl_index().clone();
+    let parsed = file(
+        &index,
+        FileLayer::Project,
+        "settings/project.toml",
+        &[("shadow.softness", SettingValue::Float(0.25))],
+    );
+    // The file is taken whole: no line of it refused.
+    assert_eq!(swap_in(&mut registry, parsed), []);
+    assert_eq!(
+        value(&registry, "shadow.softness"),
+        SettingValue::Float(0.75)
+    );
+    // The session cleared, the value of the file read again shows.
+    run(
+        &mut registry,
+        vec![SettingsEntry::Clear(ClearRequest {
+            what: ClearWhat::One(SettingTarget::Name(Box::from("shadow.softness"))),
+            source: Source::Session,
+        })],
+        0,
+    );
     assert_eq!(
         value(&registry, "shadow.softness"),
         SettingValue::Float(0.25)

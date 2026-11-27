@@ -20,7 +20,7 @@ fn save_delay_ms(host: &mut Host) -> Result<u32, Box<dyn std::error::Error>> {
         .lent
         .service()
         .registry()
-        .current(&t3dd_settings::commands::FILE_SET, None)
+        .current(t3dd_settings::commands::FileSettings::DECL, None)
         .ok_or("the settings of the files")?;
     Ok(
         t3dd_reflect::value_as::<t3dd_settings::commands::FileSettings>(set)
@@ -471,6 +471,8 @@ fn the_service_stops_its_writes_without_a_place() -> Outcome {
     let delay = u64::from(save_delay_ms(&mut host)?) * NS_PER_MS;
     let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"5"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
+    t3dd_journal::drain();
+    let before = t3dd_journal::newest_sequence();
     host.now = Nanos(host.now.0 + delay);
     host.settle();
     let [save] = *host.lent.service().user_saves() else {
@@ -479,7 +481,62 @@ fn the_service_stops_its_writes_without_a_place() -> Outcome {
     assert!(!save.writing);
     assert_eq!(save.due, Nanos(u64::MAX));
     assert!(host.lent.service().next_due().is_none());
+    // The journal says the stop, and why, once: a second change stops again without a word.
+    let stopped = "the files of the player are not written, and not tried again until they \
+                   change: the place of the files of the player is not published";
+    assert_eq!(said_after(before, stopped), 1);
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    host.now = Nanos(host.now.0 + delay);
+    host.settle();
+    // A mark written after the second stop: once it is read, all that came before it is too,
+    // and the stop is still said once.
+    let mark = "the second stop is behind this line";
+    t3dd_journal::journal!(info, "setting", "{}", mark);
+    assert_eq!(said_after(before, mark), 1);
+    assert_eq!(said_after(before, stopped), 1);
     Ok(())
+}
+
+/// How many times the journal says `text` on the channel of the settings after `before`: it
+/// is emptied and read again until the count holds, a bounded number of times (an empty
+/// holds only what came before its instant).
+fn said_after(before: u64, text: &str) -> usize {
+    let filter = t3dd_journal::JournalFilter {
+        channel: Some("setting"),
+        ..t3dd_journal::JournalFilter::ALL
+    };
+    let mut count = 0;
+    for _ in 0..JOURNAL_TRIES {
+        t3dd_journal::drain();
+        let mut said = Said(Vec::new());
+        t3dd_journal::read_after(before, &filter, &mut said);
+        count = said.0.iter().filter(|message| *message == text).count();
+        if count > 0 {
+            return count;
+        }
+        std::thread::sleep(JOURNAL_WAIT);
+    }
+    count
+}
+
+/// How many times a test empties and reads the journal before it gives up.
+const JOURNAL_TRIES: u32 = 200;
+
+/// How long it waits between two.
+const JOURNAL_WAIT: std::time::Duration = std::time::Duration::from_millis(5);
+
+/// The messages of the records a read of the journal gives.
+struct Said(Vec<String>);
+
+impl t3dd_journal::JournalSink for Said {
+    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+        let mut message = String::new();
+        if entry.write_message(&mut message).is_ok() {
+            self.0.push(message);
+        }
+    }
+    fn gap(&mut self, _gap: &t3dd_journal::JournalGap) {}
 }
 
 #[test]

@@ -7,11 +7,14 @@
 
 /// The commands and topics of the foundation this crate owns.
 pub use declared::SET as CORE_SET;
-pub(crate) use declared::{COUNTER_MAX, NODE1_READS, event_page, track_of};
+pub(crate) use declared::{
+    COUNTER_MAX, NAME_ARG_MAX_BYTES, NODE1_READS, PATH_ARG_MAX_BYTES, ScriptArgs, TRACK_ARG_MAX,
+    event_page, track_of,
+};
 /// The results the tests of the crate read.
 #[cfg(test)]
 pub(crate) use declared::{
-    CallList, EventPage, GestureList, HistoryPage, JobList, ListResult, PlayerList,
+    CallList, EventPage, GestureList, HistoryPage, JobList, ListResult, PlayerList, ScriptErrors,
 };
 pub use declared::{JobReport, NoArgs, NoResult};
 
@@ -40,6 +43,42 @@ mod declared {
     /// limit the schema and the reader know, so that a counter is a JSON number. The one bound
     /// of every such field, `#[reflect(range(0..=COUNTER_MAX))]`.
     pub(crate) const COUNTER_MAX: i64 = t3dd_reflect::EXACT_JSON_INTEGER;
+
+    /// Fixed (format): the longest name given in an argument (a command, the label of a
+    /// gesture), `grammar::NAME_MAX_BYTES` in the width of a bound of length; the assertion
+    /// makes the cast exact, at compile time.
+    pub(crate) const NAME_ARG_MAX_BYTES: u32 = {
+        assert!(crate::grammar::NAME_MAX_BYTES <= u32::MAX as usize);
+        crate::grammar::NAME_MAX_BYTES as u32
+    };
+
+    /// Fixed (format): the greatest number of a track given in an argument, that of a
+    /// `TrackId` (16 bits).
+    pub(crate) const TRACK_ARG_MAX: u32 = u16::MAX as u32;
+
+    /// Fixed (format): the longest logical path `root:relative` given in an argument, a limit
+    /// of the protocol.
+    pub(crate) const PATH_ARG_MAX_BYTES: u32 = 4096;
+
+    /// Fixed (format): the longest query of `command.search`, in common words, a limit of the
+    /// protocol.
+    const QUERY_ARG_MAX_BYTES: u32 = 1024;
+
+    /// Fixed (format): the longest job given in an argument: `<index>v<generation>`, or the
+    /// path of a checkpoint (`<token>/<command>/<name>.ckpt`).
+    const JOB_ARG_MAX_BYTES: u32 = 256;
+
+    /// Fixed (format): the longest name of a state of a job, `cancelled` and `resumable`
+    /// with room.
+    const JOB_STATE_ARG_MAX_BYTES: u32 = 16;
+
+    /// Fixed (format): the longest token of a confirmation, the 16 hexadecimal digits of a
+    /// token of 64 bits, with room.
+    const TOKEN_ARG_MAX_BYTES: u32 = 32;
+
+    /// Fixed (format): the longest session handle of a document, `<index>v<generation>`,
+    /// with room.
+    const HANDLE_ARG_MAX_BYTES: u32 = 32;
 
     /// The track named by a number, or the main one.
     pub(crate) fn track_of(track: Option<u32>) -> TrackId {
@@ -212,7 +251,7 @@ mod declared {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct SearchArgs {
         /// What the command does, in common words.
-        #[reflect(length(1..=1024))]
+        #[reflect(length(1..=QUERY_ARG_MAX_BYTES))]
         pub query: String,
         /// The hits at most; `command.list_limit` when 0.
         pub limit: u32,
@@ -281,7 +320,7 @@ mod declared {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct NameArgs {
         /// The name.
-        #[reflect(length(1..=64))]
+        #[reflect(length(1..=NAME_ARG_MAX_BYTES))]
         pub name: String,
     }
 
@@ -548,7 +587,7 @@ mod declared {
         pub scope: CallsScope,
         /// The track; the main one when absent. Refused with the global record
         /// (`scope = global`).
-        #[reflect(range(0..=65_535))]
+        #[reflect(range(0..=TRACK_ARG_MAX))]
         pub track: Option<u32>,
         /// The calls after this number of the record (`next` of a previous page).
         #[reflect(range(0..=COUNTER_MAX))]
@@ -654,13 +693,17 @@ mod declared {
         Ok(Applied::Done)
     }
 
-    /// A script, given whole.
+    /// A script, given whole or named by its path, as `script.run` takes it.
     #[crate::command_args]
     #[reflect(name = "script.args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct ScriptArgs {
-        /// The script, `t3dd.script.v1`.
+        /// The script, `t3dd.script.v1`; or empty, and `path` names it.
         pub script: String,
+        /// A logical path `root:relative` of the script, when `script` is empty: read in a
+        /// job, with the class `persist`, as `script.run` reads one.
+        #[reflect(length(0..=PATH_ARG_MAX_BYTES), path)]
+        pub path: String,
     }
 
     /// The errors of a script, by line.
@@ -679,13 +722,30 @@ mod declared {
         effect = observe,
         phase = immediate,
         example(args = "{\"script\":\"\"}"),
+        checked_by = crate::scripts::check_validate,
     )]
     fn script_validate(
         args: &ScriptArgs,
         out: &mut ScriptErrors,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
-        let script = crate::record::Script::parse(&args.script)?;
+        let read;
+        let text = if args.script.is_empty() {
+            if args.path.is_empty() {
+                return Err(built(
+                    codes::INVALID_ARGUMENTS,
+                    "script.validate takes a script or a path".to_owned(),
+                ));
+            }
+            let path = crate::scripts::script_path(&args.path)?;
+            // On the caller's thread there are no files: the call goes on as a job, which
+            // reads the script.
+            read = crate::scripts::read_script(ctx.site.files()?, &path)?;
+            read.as_str()
+        } else {
+            args.script.as_str()
+        };
+        let script = crate::record::Script::parse(text)?;
         let errors = ctx.registry().validate_script(&script);
         out.errors = errors
             .into_iter()
@@ -700,7 +760,7 @@ mod declared {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct JobArgs {
         /// The job, `<index>v<generation>`, or a checkpoint `<command>/<file>` to resume.
-        #[reflect(length(1..=256))]
+        #[reflect(length(1..=JOB_ARG_MAX_BYTES))]
         pub id: String,
         /// How long to wait, in milliseconds, at most `job.wait_max_ms`.
         pub wait_ms: u32,
@@ -780,7 +840,7 @@ mod declared {
                 report: true,
             };
             if !registry.register_wait(source, invocation, deadline, on) {
-                return Err(registry.busy());
+                return Err(registry.busy(ctx.site.track));
             }
             return Ok(Applied::Pending);
         }
@@ -914,7 +974,7 @@ mod declared {
         pub resumable: bool,
         /// Only the jobs in this state (`running`, `paused`, `finishing`, `finished`,
         /// `failed`, `cancelled`; for checkpoints, `resumable` or `stale`).
-        #[reflect(length(1..=16))]
+        #[reflect(length(1..=JOB_STATE_ARG_MAX_BYTES))]
         pub state: Option<String>,
         /// The rank to start at, from a previous page.
         pub cursor: u32,
@@ -1141,7 +1201,7 @@ mod declared {
                 limit,
             };
             if !registry.register_wait(source, invocation, deadline, on) {
-                return Err(registry.busy());
+                return Err(registry.busy(ctx.site.track));
             }
             return Ok(Applied::Pending);
         }
@@ -1226,6 +1286,19 @@ mod declared {
         // Bound to its connection, which gives it back at its end.
         let source = ctx.site.source.as_deref_mut().ok_or_else(no_source)?;
         let subscription = registry.subscribe(source.id(), &topics).ok_or_else(|| {
+            // Its reason, read on the refusal only: a ring of no place, or the topic full.
+            let ring = LiveSettings::get(&registry.live.event_ring_capacity);
+            if crate::registry::capacity(ring).is_none() {
+                return built(
+                    codes::UNAVAILABLE,
+                    crate::settings::out_of_range_text(
+                        "event.ring_capacity",
+                        ring,
+                        crate::settings::bounds::EVENT_RING_CAPACITY_LEAST,
+                        crate::settings::bounds::EVENT_RING_CAPACITY_MOST,
+                    ),
+                );
+            }
             CommandError::new(
                 codes::LIMIT_EXCEEDED,
                 t3dd_base::message!("too many subscriptions on this topic"),
@@ -1276,7 +1349,7 @@ mod declared {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct TokenArgs {
         /// The token, hexadecimal.
-        #[reflect(length(1..=32))]
+        #[reflect(length(1..=TOKEN_ARG_MAX_BYTES))]
         pub token: String,
     }
 
@@ -1409,7 +1482,7 @@ mod declared {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct HistoryArgs {
         /// The document, by its session handle.
-        #[reflect(length(1..=32))]
+        #[reflect(length(1..=HANDLE_ARG_MAX_BYTES))]
         pub document: String,
         /// A step: with `cascade`, undo down to it; alone, the selective path (blocked).
         #[reflect(range(0..=COUNTER_MAX))]
@@ -1736,7 +1809,7 @@ mod declared {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct GestureArgs {
         /// The label of the gesture (`gesture.open`).
-        #[reflect(length(0..=64))]
+        #[reflect(length(0..=NAME_ARG_MAX_BYTES))]
         pub label: String,
         /// The document (`gesture.open`).
         pub document: Option<String>,
@@ -1828,11 +1901,15 @@ mod declared {
         plan_by_name(args)
     }
 
+    /// Fixed (format): the words of the payload of the topics a command of the foundation
+    /// emits (`gesture.closed`, `play.player.added`, `play.player.removed`).
+    const SITE_EVENT_WORDS: usize = 3;
+
     /// Emits a topic of the core at the track, step and invocation of the call.
     fn emit_at(
         site: &crate::context::CallSite<'_>,
         topic: crate::events::CoreTopic,
-        words: [u64; 3],
+        words: [u64; SITE_EVENT_WORDS],
     ) {
         site.registry
             .emit_core(topic, site.track, site.tick, site.invocation, words);
@@ -1861,10 +1938,10 @@ mod declared {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct GestureListArgs {
         /// Only the gestures on this document.
-        #[reflect(length(1..=32))]
+        #[reflect(length(1..=HANDLE_ARG_MAX_BYTES))]
         pub document: Option<String>,
         /// The track; the main one when absent.
-        #[reflect(range(0..=65_535))]
+        #[reflect(range(0..=TRACK_ARG_MAX))]
         pub track: Option<u32>,
     }
 
@@ -1895,7 +1972,7 @@ mod declared {
                         .document
                         .map_or_else(|| "-".to_owned(), |document| document.to_string()),
                     gesture.source,
-                    now.saturating_sub(gesture.opened_ns) / crate::settings::NS_PER_MS,
+                    now.saturating_sub(gesture.opened_ns) / t3dd_base::NS_PER_MS,
                     gesture
                         .command
                         .and_then(|id| registry.decl(id))
@@ -1912,7 +1989,7 @@ mod declared {
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct BackupArgs {
         /// The path, `root:relative`.
-        #[reflect(length(1..=4096), path)]
+        #[reflect(length(1..=PATH_ARG_MAX_BYTES), path)]
         pub path: String,
         /// The copy, 1 for the most recent; 0 for the most recent too.
         pub copy: u32,
@@ -2103,7 +2180,7 @@ mod declared {
         /// The player.
         pub player: u32,
         /// The track; the main one when absent.
-        #[reflect(range(0..=65_535))]
+        #[reflect(range(0..=TRACK_ARG_MAX))]
         pub track: Option<u32>,
     }
 
@@ -2330,6 +2407,14 @@ mod declared {
     #[event_topic(name = "job.finished")]
     type JobFinished = WordsPayload;
 
+    /// A job paused: it keeps its progress, and runs again at `job.resume`.
+    #[event_topic(name = "job.paused")]
+    type JobPaused = WordsPayload;
+
+    /// A paused job runs again, from the progress it kept.
+    #[event_topic(name = "job.resumed")]
+    type JobResumed = WordsPayload;
+
     /// The history of a document changed.
     #[event_topic(name = "history.changed")]
     type HistoryChanged = WordsPayload;
@@ -2481,8 +2566,8 @@ mod declared {
         "the names of command.call and command.run_batch differ from those of batch.rs",
     );
 
-    /// The names of the reads that node 1 plays, not node 2: they read the history, which node 1
-    /// holds. Taken from their declarations, written once.
+    /// Fixed (structure): the names of the reads that node 1 plays, not node 2: they read the
+    /// history, which node 1 holds. Taken from their declarations, written once.
     pub(crate) const NODE1_READS: [&str; 2] =
         [HistoryListCommand::REF.name, HistoryGetCommand::REF.name];
 

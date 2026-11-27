@@ -23,17 +23,18 @@ pub enum LotKind {
 }
 
 impl LotKind {
-    /// Every kind, in the order of their slots.
+    /// Fixed (structure): every kind, in the order of their slots, which is the order of
+    /// their declaration: the steps, the service and the image.
     pub const ALL: [LotKind; 3] = [LotKind::Step, LotKind::Service, LotKind::Image];
 
-    /// The rank of the kind among `ALL`.
+    /// The kinds of lots a track runs, the steps and the service: those ranked before the
+    /// image, the kind of a stage. A track's counts of lots are kept by them.
+    pub const TRACK_KINDS: usize = LotKind::Image.rank();
+
+    /// The rank of the kind among `ALL`: its place in the declaration.
     #[inline]
     pub const fn rank(self) -> usize {
-        match self {
-            LotKind::Step => 0,
-            LotKind::Service => 1,
-            LotKind::Image => 2,
-        }
+        self as usize
     }
 }
 
@@ -55,8 +56,9 @@ impl core::fmt::Debug for LotKinds {
 impl LotKinds {
     /// No kind.
     pub(crate) const NONE: LotKinds = LotKinds(0);
-    /// Every kind.
-    pub(crate) const ALL: LotKinds = LotKinds(0b111);
+    /// Every kind: one bit for each of `LotKind::ALL` (from an eighth kind, the shift would
+    /// overflow a byte and stop the compilation).
+    pub(crate) const ALL: LotKinds = LotKinds((1 << LotKind::ALL.len()) - 1);
 
     /// The set with `kind` too.
     #[inline]
@@ -90,7 +92,7 @@ pub(crate) struct Returned {
 pub struct FrameCompletionPort {
     returned: BoundedQueue<Returned>,
     wake: WakeHandle,
-    hooks: [OnceLock<RunEndHook>; 3],
+    hooks: [OnceLock<RunEndHook>; LotKind::ALL.len()],
     wake_on_return: AtomicU8,
     lost: AtomicU64,
 }
@@ -102,7 +104,7 @@ impl FrameCompletionPort {
         Self {
             returned: BoundedQueue::new(capacity),
             wake,
-            hooks: [OnceLock::new(), OnceLock::new(), OnceLock::new()],
+            hooks: [const { OnceLock::new() }; LotKind::ALL.len()],
             wake_on_return: AtomicU8::new(0),
             lost: AtomicU64::new(0),
         }
@@ -243,6 +245,15 @@ mod tests {
         }
         assert_eq!(format!("{images:?}"), "{Image}");
         assert_eq!(format!("{:?}", LotKinds::ALL), "{Step, Service, Image}");
+    }
+
+    /// The rank of each kind is its place in `LotKind::ALL`, the slot of its hook and of its
+    /// counts.
+    #[test]
+    fn each_kind_ranks_at_its_place() {
+        for (place, kind) in LotKind::ALL.into_iter().enumerate() {
+            assert_eq!(kind.rank(), place);
+        }
     }
 
     /// The port wakes the conductor by the kinds it was last given: an image that did not ask

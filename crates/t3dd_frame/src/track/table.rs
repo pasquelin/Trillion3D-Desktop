@@ -9,9 +9,15 @@ use super::group::{GroupId, TrackGroup};
 use super::{FrameError, TrackRole, TrackSpec, TrackState, errors};
 use crate::clock::{ClockSettings, LotPlan, TrackClock};
 
-/// The most tracks a table holds: as many as there are identifiers of a track, the limit
-/// of `frame.tracks.limit` (1 to 65 535, §9).
+/// The most tracks a table holds: as many as there are identifiers of a track, the upper
+/// bound of `frame.tracks.limit`, which its declaration reads from the same width.
 const TRACK_IDS: usize = u16::MAX as usize;
+
+// The upper bound the declaration of `frame.tracks.limit` reads is this one: a width of an
+// identifier that changed, or an identifier kept aside, stops the compilation. A `u16`
+// always fits a `usize`.
+const _: () =
+    assert!(TRACK_IDS == *crate::settings::FrameTracksSettings::LIMIT_RANGE.end() as usize);
 
 /// A simulation track, as the frame loop keeps it between two lots: its name and role, its
 /// state, its clock, its dated queue, and its group. Its world, its slots and its graphs
@@ -111,10 +117,14 @@ impl TrackTable {
     /// An empty table with room for `initial` tracks, holding at most `limit`, itself at
     /// most `u16::MAX`: every place then has an identifier.
     pub fn new(initial: usize, limit: usize) -> Self {
+        debug_assert!(
+            limit <= TRACK_IDS,
+            "a limit past the identifiers of a track: frame.tracks.limit arrives checked against its bounds"
+        );
         Self {
             tracks: Vec::with_capacity(initial),
             live: 0,
-            limit: limit.min(TRACK_IDS),
+            limit,
             groups: Vec::new(),
             growths: 0,
         }
@@ -231,7 +241,11 @@ impl TrackTable {
     /// `frame.tracks.limit` changes, while the table runs: a lower limit removes no track,
     /// it refuses the next ones. At most `u16::MAX`.
     pub fn set_limit(&mut self, limit: usize) {
-        self.limit = limit.min(TRACK_IDS);
+        debug_assert!(
+            limit <= TRACK_IDS,
+            "a limit past the identifiers of a track: frame.tracks.limit arrives checked against its bounds"
+        );
+        self.limit = limit;
     }
 
     /// Groups `group.tracks`: each must be in the table (`frame.unknown_track`), named once

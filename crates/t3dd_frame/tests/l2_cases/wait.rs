@@ -4,19 +4,20 @@
 use core::time::Duration;
 use std::time::Instant;
 
-use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
+use t3dd_base::{MonotonicClock, NS_PER_MS, NanoDuration, Nanos};
 use t3dd_frame::conductor::{
     ConductorWaiter, FrameSettings, HelperSleep, HelperSleepWaiter, ParkWaiter, WaitMethod,
     WakeCause,
 };
+use t3dd_frame::settings::FrameWaitSettings;
 use t3dd_tasks::Scheduler;
 
-use crate::l2_common::{MS, config, one_level, wait_for, within};
+use crate::l2_common::{MS, config, one_level, wait_for, wakes, within};
 
 /// A waiter of `helpers` helpers on `scheduler`, at the slice of the defaults.
 fn helpers(scheduler: &Scheduler, helpers: u32, window: usize) -> HelperSleepWaiter {
     let slice = FrameSettings::default().helper_slice();
-    match HelperSleepWaiter::new(scheduler, helpers, slice, window) {
+    match HelperSleepWaiter::new(scheduler, helpers, slice, wakes(window)) {
         Ok(waiter) => waiter,
         Err(error) => panic!("{error}"),
     }
@@ -35,6 +36,64 @@ const WAKES: u32 = 10_000;
 #[cfg(windows)]
 const WAKES: u32 = 200;
 
+/// A wait with helpers and no helper is refused: it would never wake. No helper used to be
+/// raised to one in silence (`frame.md` amendment 11 point 51 (f)).
+#[test]
+fn helper_sleep_waiter_refuses_no_helper() {
+    within(|| {
+        let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("{error}"),
+        };
+        let slice = FrameSettings::default().helper_slice();
+        let Err(error) = HelperSleepWaiter::new(&scheduler, 0, slice, wakes(16)) else {
+            panic!("a wait with no helper is refused");
+        };
+        assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
+    });
+}
+
+/// A slice of the helpers outside the bounds of `frame.wait.helper_slice_ms`, on either side,
+/// is refused, its key, its value as given and its bounds cited, and both bounds are taken: a
+/// slice of no time used to be raised to a nanosecond in silence (`frame.md` amendment 11
+/// points 52 (a) and 53 (a)).
+#[test]
+fn helper_sleep_waiter_refuses_a_slice_outside_its_bounds() {
+    within(|| {
+        let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("{error}"),
+        };
+        let slices = FrameWaitSettings::HELPER_SLICE_MS_RANGE;
+        let shortest = NanoDuration(u64::from(*slices.start()) * NS_PER_MS);
+        let under = NanoDuration(shortest.0 - 1);
+        let Err(error) = HelperSleepWaiter::new(&scheduler, 1, under, wakes(16)) else {
+            panic!("a slice under its bounds is refused");
+        };
+        assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
+        let text = error.to_string();
+        assert!(text.contains("frame.wait.helper_slice_ms"), "{text}");
+        assert!(
+            text.contains(&format!("{} to {}", slices.start(), slices.end())),
+            "{text}"
+        );
+        // The value as given, never rounded down to the bound's unit.
+        let given = under.0 as f64 / NS_PER_MS as f64;
+        assert!(text.contains(&format!("is {given},")), "{text}");
+        let longest = NanoDuration(u64::from(*slices.end()) * NS_PER_MS);
+        let over = NanoDuration(longest.0 + 1);
+        let Err(error) = HelperSleepWaiter::new(&scheduler, 1, over, wakes(16)) else {
+            panic!("a slice above its bounds is refused");
+        };
+        assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
+        for slice in [shortest, longest] {
+            if let Err(error) = HelperSleepWaiter::new(&scheduler, 1, slice, wakes(16)) {
+                panic!("a bound is taken: {error}");
+            }
+        }
+    });
+}
+
 #[test]
 fn waiter_precision_is_reported() {
     within(|| {
@@ -44,7 +103,7 @@ fn waiter_precision_is_reported() {
         };
         let clock = scheduler.clock();
         let window = usize::try_from(WAKES).unwrap_or(usize::MAX);
-        let mut waiter = ParkWaiter::new(clock, NanoDuration(0), window);
+        let mut waiter = ParkWaiter::new(clock, NanoDuration(0), wakes(window));
         assert_eq!(waiter.precision().samples, 0);
         // Only the waits that slept count: one whose deadline passed before it began, or
         // woken before, measures nothing.
@@ -63,7 +122,7 @@ fn waiter_precision_is_reported() {
             "a park is never early, and never exactly on time"
         );
         // A margin of spin is said as such.
-        let spinning = ParkWaiter::new(clock, NanoDuration(MS), 16);
+        let spinning = ParkWaiter::new(clock, NanoDuration(MS), wakes(16));
         assert_eq!(spinning.precision().method, WaitMethod::ParkThenSpin);
     });
 }
@@ -78,7 +137,7 @@ fn a_deadline_already_past_measures_nothing() {
             Err(error) => panic!("{error}"),
         };
         let clock = scheduler.clock();
-        let park = ParkWaiter::new(clock, NanoDuration(0), 16);
+        let park = ParkWaiter::new(clock, NanoDuration(0), wakes(16));
         let helper = helpers(&scheduler, 2, 16);
         let waiters: [Box<dyn ConductorWaiter>; 2] = [Box::new(park), Box::new(helper)];
         for mut waiter in waiters {
@@ -148,7 +207,7 @@ fn wake_before_wait_returns_at_once() {
         let clock = scheduler.clock();
         let helper = helpers(&scheduler, 2, 16);
         let waiters: [Box<dyn ConductorWaiter>; 2] = [
-            Box::new(ParkWaiter::new(clock, NanoDuration(0), 16)),
+            Box::new(ParkWaiter::new(clock, NanoDuration(0), wakes(16))),
             Box::new(helper),
         ];
         for mut waiter in waiters {
@@ -177,11 +236,16 @@ fn helper_sleep_waiter_without_a_free_helper_keeps_its_deadline() {
         let clock = scheduler.clock();
         // One helper, whose slices are long: once busy, it stays so a while.
         let slice = NanoDuration(1_000 * MS);
-        let mut waiter =
-            match HelperSleepWaiter::with_sleep(&scheduler, 1, HelperSleep::Slices, slice, 16) {
-                Ok(waiter) => waiter,
-                Err(error) => panic!("{error}"),
-            };
+        let mut waiter = match HelperSleepWaiter::with_sleep(
+            &scheduler,
+            1,
+            HelperSleep::Slices,
+            slice,
+            wakes(16),
+        ) {
+            Ok(waiter) => waiter,
+            Err(error) => panic!("{error}"),
+        };
         // The one helper is free, and serves a short wait.
         wait_for("the helper free", || waiter.helpers_idle() == 1);
         wait_to(&mut waiter, clock, Nanos(clock.now().0 + 5 * MS));
@@ -224,11 +288,16 @@ fn sliced_helpers_keep_time_and_end_within_a_slice() {
         };
         let clock = scheduler.clock();
         let slice = NanoDuration(20 * MS);
-        let mut waiter =
-            match HelperSleepWaiter::with_sleep(&scheduler, 1, HelperSleep::Slices, slice, 16) {
-                Ok(waiter) => waiter,
-                Err(error) => panic!("{error}"),
-            };
+        let mut waiter = match HelperSleepWaiter::with_sleep(
+            &scheduler,
+            1,
+            HelperSleep::Slices,
+            slice,
+            wakes(16),
+        ) {
+            Ok(waiter) => waiter,
+            Err(error) => panic!("{error}"),
+        };
         // On time across several slices, served by the helper.
         wait_for("the helper free", || waiter.helpers_idle() == 1);
         wait_to(&mut waiter, clock, Nanos(clock.now().0 + 70 * MS));

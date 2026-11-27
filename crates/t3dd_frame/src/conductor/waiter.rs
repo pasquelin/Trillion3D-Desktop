@@ -1,11 +1,12 @@
 //! How the conductor sleeps and how it is woken (`docs/design/frame.md` §3.5, §3.16 point 7):
 //! the handle that wakes it, the waiters, and the precision of their wakes.
 
+use core::num::NonZeroUsize;
 use std::sync::Arc;
 use std::task::{Wake, Waker};
 use std::thread::Thread;
 
-use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
+use t3dd_base::{MonotonicClock, NanoDuration, Nanos, PERMILLE};
 
 /// Why the conductor's wait returned.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -153,14 +154,20 @@ pub trait ConductorWaiter: Send {
     fn precision(&self) -> WaitPrecision;
 }
 
-/// The classes of the lateness of a wake: four per power of two, so that a class covers at
-/// most a quarter of its value. A resolution of the measure, not a behaviour: the centiles it
-/// gives are rounded up to the top of their class, and the range covers every `u64`.
+/// Fixed (format): the classes of the lateness of a wake, four per power of two, so that a
+/// class covers at most a quarter of its value: the resolution `WaitPrecision` reports, not
+/// a behaviour. The centiles it gives are rounded up to the top of their class, and the
+/// range covers every `u64`.
 const CLASSES_PER_OCTAVE_BITS: u32 = 2;
 /// The classes of an octave: four.
 const CLASSES_PER_OCTAVE: u64 = 1 << CLASSES_PER_OCTAVE_BITS;
 /// The classes of the lateness: four below four nanoseconds, then four per octave.
 const CLASSES: usize = (u64::BITS as usize + 1) << CLASSES_PER_OCTAVE_BITS;
+
+/// Fixed (format): the centile `WaitPrecision::p99_ns` reports, 99 %, in thousandths.
+const P99_PERMILLE: u64 = 990;
+/// Fixed (format): the centile `WaitPrecision::p999_ns` reports, 99.9 %, in thousandths.
+const P999_PERMILLE: u64 = 999;
 
 /// The class of `value`: its octave, then its two bits below the leading one.
 #[inline]
@@ -208,11 +215,10 @@ pub(crate) struct LatenessWindow {
 }
 
 impl LatenessWindow {
-    /// A window of `window` wakes, at least one: `frame.wait.precision_window`.
-    pub(crate) fn new(window: usize) -> Self {
-        let window = window.max(1);
+    /// A window of `window` wakes, never none, by its type: `frame.wait.precision_window`.
+    pub(crate) fn new(window: NonZeroUsize) -> Self {
         Self {
-            values: vec![0; window],
+            values: vec![0; window.get()],
             next: 0,
             filled: 0,
             counts: [0; CLASSES],
@@ -260,7 +266,7 @@ impl LatenessWindow {
         if filled == 0 {
             return 0;
         }
-        let rank = (filled * permille).div_ceil(1_000).max(1);
+        let rank = (filled * permille).div_ceil(PERMILLE).max(1);
         let mut seen = 0_u64;
         for (class, count) in self.counts.iter().enumerate() {
             seen += u64::from(*count);
@@ -275,8 +281,8 @@ impl LatenessWindow {
     /// 99.9, in thousandths.
     pub(crate) fn precision(&self, method: WaitMethod) -> WaitPrecision {
         WaitPrecision {
-            p99_ns: self.centile(990),
-            p999_ns: self.centile(999),
+            p99_ns: self.centile(P99_PERMILLE),
+            p999_ns: self.centile(P999_PERMILLE),
             method,
             samples: u32::try_from(self.filled).unwrap_or(u32::MAX),
         }
@@ -299,8 +305,14 @@ pub struct ParkWaiter {
 impl ParkWaiter {
     /// A waiter for the calling thread, which must be the conductor's: `clock` is the
     /// engine's, `spin_margin` the value of `frame.wait.spin_margin_us`, `window` the wakes
-    /// its precision is measured over.
-    pub fn new(clock: MonotonicClock, spin_margin: NanoDuration, window: usize) -> Self {
+    /// its precision is measured over, never none, by its type:
+    ///
+    /// ```compile_fail,E0308
+    /// let clock = t3dd_base::MonotonicClock::start();
+    /// let waiter =
+    ///     t3dd_frame::conductor::ParkWaiter::new(clock, t3dd_base::NanoDuration(0), 0);
+    /// ```
+    pub fn new(clock: MonotonicClock, spin_margin: NanoDuration, window: NonZeroUsize) -> Self {
         Self {
             clock,
             handle: WakeHandle::of_current_thread(),
@@ -380,7 +392,10 @@ mod tests {
 
     #[test]
     fn window_forgets_its_oldest() {
-        let mut window = LatenessWindow::new(100);
+        let Some(wakes) = NonZeroUsize::new(100) else {
+            panic!("a window of wakes");
+        };
+        let mut window = LatenessWindow::new(wakes);
         for _ in 0..100 {
             window.record(1_000_000);
         }

@@ -151,15 +151,17 @@ fn service_lot(
     main: &mut Track,
     lent: &mut TestWorld,
     waiting: &mut VecDeque<Box<Envelope>>,
-    record: &mut t3dd_collections::SequencedRing<crate::record::CallRecordEntry>,
+    record: Option<&mut t3dd_collections::SequencedRing<crate::record::CallRecordEntry>>,
 ) -> BoundaryReport {
+    // Node S2 runs for the step the boundary played, never the next one.
+    let played = TickIndex(main.tick);
     main.step(registry);
     crate::boundary::apply_global_writes(
         registry,
         crate::boundary::GlobalInput {
             lent,
             steps: &mut main.history,
-            tick: TickIndex(main.tick),
+            tick: played,
             waiting,
             ids: &mut main.commands.ids,
             record,
@@ -250,12 +252,13 @@ fn second_state_of_a_type_refused() -> Outcome {
 fn global_observe_runs_at_service_with_lent_state() -> Outcome {
     let registry = gi_registry(None)?;
     let mut main = Track::open(&registry, MAIN)?;
-    let mut lent = TestWorld::new(&main.limits, 16);
+    let mut lent = TestWorld::new(&main.limits, LEAST_INBOUND_PLACES);
     lent.value = 11;
     let mut waiting = VecDeque::new();
     let mut source = interface();
     let read = queued(registry.call(&mut source, CallRequest::json("gi.get", "{}")))?;
     // The boundary of the main track hands it to the service lot: no read of a track.
+    let played = TickIndex(main.tick);
     let report = main.step(&registry);
     assert_eq!((report.global, report.reads), (1, 0));
     assert!(drain(&registry).is_empty());
@@ -264,10 +267,10 @@ fn global_observe_runs_at_service_with_lent_state() -> Outcome {
         crate::boundary::GlobalInput {
             lent: &mut lent,
             steps: &mut main.history,
-            tick: TickIndex(main.tick),
+            tick: played,
             waiting: &mut waiting,
             ids: &mut main.commands.ids,
-            record: &mut registry.open_global_record(),
+            record: registry.open_global_record().as_mut(),
             deadline: t3dd_base::Nanos(u64::MAX),
         },
     );
@@ -288,7 +291,7 @@ fn global_observe_runs_at_service_with_lent_state() -> Outcome {
 fn global_dry_run_planned_at_service() -> Outcome {
     let registry = gi_registry(None)?;
     let mut main = Track::open(&registry, MAIN)?;
-    let mut lent = TestWorld::new(&main.limits, 16);
+    let mut lent = TestWorld::new(&main.limits, LEAST_INBOUND_PLACES);
     let mut waiting = VecDeque::new();
     let mut source = interface();
     // Queued in its rank: after the write before it, before the write after it.
@@ -303,7 +306,7 @@ fn global_dry_run_planned_at_service() -> Outcome {
         &mut main,
         &mut lent,
         &mut waiting,
-        &mut registry.open_global_record(),
+        registry.open_global_record().as_mut(),
     );
     assert_eq!(report.applied, 3);
     let out = drain(&registry);
@@ -335,7 +338,7 @@ fn global_dry_run_planned_at_service() -> Outcome {
 fn global_order_kept_across_classes() -> Outcome {
     let registry = gi_registry(None)?;
     let mut main = Track::open(&registry, MAIN)?;
-    let mut lent = TestWorld::new(&main.limits, 16);
+    let mut lent = TestWorld::new(&main.limits, LEAST_INBOUND_PLACES);
     let mut waiting = VecDeque::new();
     let mut source = interface();
     // A source granted every class: a loss waits for no person here.
@@ -355,7 +358,7 @@ fn global_order_kept_across_classes() -> Outcome {
         &mut main,
         &mut lent,
         &mut waiting,
-        &mut registry.open_global_record(),
+        registry.open_global_record().as_mut(),
     );
     assert_eq!(report.applied, 6);
     let out = drain(&registry);
@@ -763,7 +766,7 @@ struct Prepared3 {
     waiting: VecDeque<Box<Envelope>>,
     source: CallSource,
     /// The record of the global commands, opened once.
-    record: t3dd_collections::SequencedRing<crate::record::CallRecordEntry>,
+    record: Option<t3dd_collections::SequencedRing<crate::record::CallRecordEntry>>,
 }
 
 impl Prepared3 {
@@ -780,7 +783,7 @@ impl Prepared3 {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let storage = std::sync::Arc::new(MemoryStorage::new());
         let shared = SharedStorage(std::sync::Arc::clone(&storage));
-        let registry = registry_with(settings, host(true), |builder| {
+        let registry = registry_past_bounds(settings, host(true), |builder| {
             builder.with_storage(Box::new(shared));
             builder.add_set(&GI_WRITE_SET)
         })?;
@@ -789,7 +792,7 @@ impl Prepared3 {
             registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
         }
         let main = Track::open(&registry, MAIN)?;
-        let mut lent = TestWorld::new(&main.limits, 16);
+        let mut lent = TestWorld::new(&main.limits, LEAST_INBOUND_PLACES);
         lent.resources.push(Box::new(ToolSlot {
             tool: Some(7),
             poses: Vec::new(),
@@ -833,22 +836,23 @@ impl Prepared3 {
             &mut self.main,
             &mut self.lent,
             &mut self.waiting,
-            &mut self.record,
+            self.record.as_mut(),
         )
     }
 
     /// One lot of service whose budget is spent before node S2 begins.
     fn late_lot(&mut self) -> BoundaryReport {
+        let played = TickIndex(self.main.tick);
         self.main.step(&self.registry);
         crate::boundary::apply_global_writes(
             &self.registry,
             crate::boundary::GlobalInput {
                 lent: &mut self.lent,
                 steps: &mut self.main.history,
-                tick: TickIndex(self.main.tick),
+                tick: played,
                 waiting: &mut self.waiting,
                 ids: &mut self.main.commands.ids,
-                record: &mut self.record,
+                record: self.record.as_mut(),
                 deadline: t3dd_base::Nanos(0),
             },
         )
@@ -1356,15 +1360,18 @@ fn deadline_before_the_job_starts_names_no_job() -> Outcome {
 fn refused_at_the_gate_leaves_no_wait() -> Outcome {
     let mut host = Prepared3::with(
         &settings_with(|values| {
-            values.inbound_capacity = 1;
-            values.max_waiting_calls = 1;
+            values.inbound_capacity = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+            values.max_waiting_calls = crate::settings::bounds::MAX_WAITING_CALLS_LEAST;
         }),
         true,
         &WITNESSES_DROPPED,
     )?;
-    // The queue of the main track is full: the waiting call is refused at once.
-    host.save(1, false)?;
-    let request = CallRequest::json("gi.save", "{\"value\":2}").wait(60_000);
+    // The queue of the main track is full, at its least places: the waiting call is refused
+    // at once.
+    for value in 0..crate::settings::bounds::INBOUND_CAPACITY_LEAST {
+        host.save(i64::from(value), false)?;
+    }
+    let request = CallRequest::json("gi.save", "{\"value\":-1}").wait(60_000);
     let refused = host
         .registry
         .call(&mut host.source, request)
@@ -2045,7 +2052,7 @@ fn runner_refusal_after_the_pending_ends_the_call() -> Outcome {
     assert_eq!(answers, [(Status::Pending, true), (Status::Failed, false)]);
     // The tool is back, the end saw the failure, the place is free.
     assert_eq!(host.slot()?, (Some(7), vec![(5, JobState::Failed, false)]));
-    let place = host.registry.reserve_job().map_err(|_| "a place")?;
+    let place = host.registry.reserve_job(MAIN).map_err(|_| "a place")?;
     host.registry.free_reserved_place(place);
     // A caller that follows the job hears the failure alone, and the state handed on is
     // let go once.
@@ -2061,7 +2068,7 @@ fn runner_refusal_after_the_pending_ends_the_call() -> Outcome {
         WITNESSES_DROPPED_REFUSED.load(core::sync::atomic::Ordering::SeqCst),
         before + 1
     );
-    let place = host.registry.reserve_job().map_err(|_| "a place")?;
+    let place = host.registry.reserve_job(MAIN).map_err(|_| "a place")?;
     host.registry.free_reserved_place(place);
     Ok(())
 }
@@ -2084,7 +2091,7 @@ fn start_held_keeps_its_one_place_and_gives_it_back() -> Outcome {
     host.lot();
     // Held, its place counts: no other job starts meanwhile.
     assert_eq!(host.registry.held_starts.len(), 1);
-    assert!(host.registry.reserve_job().is_err());
+    assert!(host.registry.reserve_job(MAIN).is_err());
     host.registry.take_outbound().ok_or("the filler")?;
     assert!(conduct(&mut host));
     host.runner.run_once(&host.registry);
@@ -2214,6 +2221,7 @@ fn newer_prepared_command_waits_for_a_retry_the_deadline_cut() -> Outcome {
     // retry before the newer one prepares its first command: the retry is cut there.
     host.runner.run_once(&host.registry);
     let newer = host.save(3, false)?;
+    let played = TickIndex(host.main.tick);
     host.main.step(&host.registry);
     let deadline = t3dd_base::Nanos(host.registry.clock.now().0 + SLOW_PASS_BUDGET_NS);
     host.lent
@@ -2225,10 +2233,10 @@ fn newer_prepared_command_waits_for_a_retry_the_deadline_cut() -> Outcome {
         crate::boundary::GlobalInput {
             lent: &mut host.lent,
             steps: &mut host.main.history,
-            tick: TickIndex(host.main.tick),
+            tick: played,
             waiting: &mut host.waiting,
             ids: &mut host.main.commands.ids,
-            record: &mut host.record,
+            record: host.record.as_mut(),
             deadline,
         },
     );
@@ -2519,6 +2527,41 @@ fn room_made_falls_when_nothing_waits() -> Outcome {
 }
 
 #[test]
+fn no_global_record_at_a_capacity_of_zero() -> Outcome {
+    let mut host = Prepared3::with(
+        &settings_with(|values| {
+            values.session_calls_capacity = crate::settings::bounds::SESSION_CALLS_CAPACITY_LEAST;
+        }),
+        true,
+        &WITNESSES_DROPPED,
+    )?;
+    // No ring: nothing is made for a record that keeps nothing, nor lent to node S2.
+    assert!(host.record.is_none());
+    assert!(host.registry.open_global_record().is_none());
+    host.save(0, false)?;
+    let report = host.lot();
+    // The global command applied, and nothing of it is read.
+    assert_eq!(report.applied, 1, "{report:?}");
+    assert!(
+        host.registry
+            .global_calls_page(0, usize::MAX)
+            .calls
+            .is_empty()
+    );
+    let global = host
+        .registry
+        .call(
+            &mut host.source,
+            CallRequest::json("session.list_calls", r#"{"scope":"global"}"#),
+        )
+        .ready()
+        .and_then(|envelope| envelope.result_as::<crate::commands::CallList>().cloned())
+        .ok_or("a page")?;
+    assert!(global.calls.is_empty());
+    Ok(())
+}
+
+#[test]
 fn list_calls_reads_the_global_record() -> Outcome {
     let mut host = Prepared3::new()?;
     let answered = host.save(0, false)?;
@@ -2547,5 +2590,180 @@ fn list_calls_reads_the_global_record() -> Outcome {
             .iter()
             .all(|call| call.invocation != answered.to_string() && call.pass == 0)
     );
+    Ok(())
+}
+
+/// A session on the main track and the global commands of the module `gi`: the boundary of
+/// a step, then node S2 for the step it began (`GlobalInput::tick`), the record of the
+/// global commands kept across the lots.
+struct GlobalSession {
+    registry: Registry,
+    main: Track,
+    lent: TestWorld,
+    waiting: VecDeque<Box<Envelope>>,
+    record: Option<t3dd_collections::SequencedRing<crate::record::CallRecordEntry>>,
+}
+
+/// What a replay gives: each line with its status and its result, then the values of the
+/// track and of what the lot lends.
+type Replayed = (Vec<(usize, Status, serde_json::Value)>, i64, i64);
+
+impl GlobalSession {
+    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let registry = gi_registry(None)?;
+        let main = Track::open(&registry, MAIN)?;
+        let lent = TestWorld::new(&main.limits, LEAST_INBOUND_PLACES);
+        let record = registry.open_global_record();
+        Ok(Self {
+            registry,
+            main,
+            lent,
+            waiting: VecDeque::new(),
+            record,
+        })
+    }
+
+    /// One lot of service: the boundary of the next step, then node S2 for that step; the
+    /// answers given back.
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied"
+    )]
+    fn lot(&mut self) -> Vec<Box<Envelope>> {
+        service_lot(
+            &self.registry,
+            &mut self.main,
+            &mut self.lent,
+            &mut self.waiting,
+            self.record.as_mut(),
+        );
+        drain(&self.registry)
+    }
+
+    /// Replays `script` from its first step until it is done.
+    fn replay(
+        &mut self,
+        script: crate::record::Script,
+    ) -> Result<Replayed, Box<dyn std::error::Error>> {
+        let mut run =
+            crate::record::ScriptRun::new(script, 1, crate::endpoint::Grants::interface(), true);
+        for _ in 0..32 {
+            if run.is_done() {
+                break;
+            }
+            let _checkpoint = run.submit_due(&self.registry, TickIndex(self.main.tick));
+            for envelope in self.lot() {
+                run.collect(&self.registry, &envelope);
+            }
+        }
+        assert!(
+            run.is_done() && run.stopped().is_none(),
+            "{:?}",
+            run.stopped()
+        );
+        let mut results = Vec::new();
+        for line in run.results() {
+            let envelope: serde_json::Value = serde_json::from_str(&line.envelope)?;
+            results.push((line.line, line.status, envelope["result"].clone()));
+        }
+        Ok((results, self.main.world.value, self.lent.value))
+    }
+}
+
+#[test]
+fn exported_session_with_global_calls_replays_alike() -> Outcome {
+    let mut session = GlobalSession::new()?;
+    let mut source = interface();
+    // Two calls of the track and a global call (a value the whole host shares, as a setting)
+    // accepted at the same boundary, then a call of the track again three steps later. The
+    // global call, of the rank 0 of its pass, applies after the second call of the track.
+    for (calls, then) in [
+        (
+            &[
+                ("demo.set", "{\"value\":3}"),
+                ("gi.set", "{\"value\":7}"),
+                ("demo.set", "{\"value\":5}"),
+            ][..],
+            2,
+        ),
+        (&[("demo.set", "{\"value\":4}")][..], 0),
+    ] {
+        let mut invocations = Vec::new();
+        for (name, args) in calls {
+            invocations.push(queued(
+                session
+                    .registry
+                    .call(&mut source, CallRequest::json(name, args)),
+            )?);
+        }
+        let answers = session.lot();
+        for invocation in invocations {
+            assert_eq!(answer_of(&answers, invocation)?.status, Status::Done);
+        }
+        for _ in 0..then {
+            session.lot();
+        }
+    }
+    let (text, lost) = session
+        .registry
+        .call(
+            &mut source,
+            CallRequest::json("session.export_script", "{}"),
+        )
+        .ready()
+        .and_then(|envelope| {
+            envelope
+                .result_as::<crate::scripts::ExportResult>()
+                .map(|result| (result.script.clone(), result.lost_calls))
+        })
+        .ok_or("a script")?;
+    assert_eq!(lost, 0);
+    let script = crate::record::Script::parse(&text)?;
+    // The global call is in the script at the step of the boundary that accepted it, after
+    // the calls that boundary applied: the pass of node S2 orders it, not its rank.
+    let lines: Vec<(String, Option<u64>)> = script
+        .lines
+        .iter()
+        .filter_map(|line| match line {
+            crate::record::ScriptLine::Call(call) => Some((call.name.clone(), call.tick)),
+            crate::record::ScriptLine::Checkpoint(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("demo.set".to_owned(), Some(0)),
+            ("demo.set".to_owned(), Some(0)),
+            ("gi.set".to_owned(), Some(0)),
+            ("demo.set".to_owned(), Some(3)),
+        ]
+    );
+    // The export of another track leaves the global call aside, and says so.
+    let left = session
+        .registry
+        .call(
+            &mut source,
+            CallRequest::json("session.export_script", "{\"track\":1}"),
+        )
+        .ready()
+        .and_then(|envelope| {
+            envelope
+                .result_as::<crate::scripts::ExportResult>()
+                .map(|result| result.global_calls_left)
+        })
+        .ok_or("a script")?;
+    assert_eq!(left, 1);
+    // Replayed twice, on two hosts born alike: the same results, the same state as the
+    // session that was exported.
+    let first = GlobalSession::new()?.replay(script.clone())?;
+    let second = GlobalSession::new()?.replay(script)?;
+    assert_eq!(first, second);
+    assert_eq!(
+        (first.1, first.2),
+        (session.main.world.value, session.lent.value)
+    );
+    assert_eq!((first.1, first.2), (4, 7));
+    assert_eq!(first.0.len(), lines.len());
+    assert!(first.0.iter().all(|(_, status, _)| *status == Status::Done));
     Ok(())
 }

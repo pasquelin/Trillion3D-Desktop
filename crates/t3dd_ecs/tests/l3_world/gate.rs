@@ -239,7 +239,8 @@ fn reader_reads_the_rules_to_their_end() -> Result<(), Box<dyn std::error::Error
             .iter()
             .any(|signature| words(signature).take(4).any(|word| word == name))
     };
-    // The public items, after the constants (`1 << 24` among them), to the last method.
+    // The public items, after the constants (bounds read from declarations, a subtraction), to
+    // the last method.
     for name in [
         "EcsFacts",
         "EcsRules",
@@ -251,9 +252,11 @@ fn reader_reads_the_rules_to_their_end() -> Result<(), Box<dyn std::error::Error
     }
     // The defaults and bounds stay inside the crate: no public signature names them.
     for name in [
-        "DEFAULT_ENTITY_MAX",
-        "LOG_MAX_BYTES_MAX",
+        "ENTITY_MAX_MAX",
+        "L1D_UNKNOWN_BYTES",
+        "LOG_RETAINED_TICKS_MAX",
         "chunk_target_bytes_rule",
+        "log_max_bytes_rule",
     ] {
         assert!(!named(name), "`{name}` read as public");
     }

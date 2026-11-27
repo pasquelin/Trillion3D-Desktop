@@ -23,6 +23,41 @@ Writing to a weaker source is never refused because a stronger one is set: the v
 masked, and the answer names what masks it. It takes effect as soon as the stronger value is
 removed.
 
+Some settings only make sense together (a least value below a greatest one, for instance): the
+module checks them as a whole, every time one of them changes, at the start of the program and
+when a world or a user profile comes in, on the values they will hold once the change is in. A
+combination the check refuses never stays in effect when a line can mend it: one line at a time
+leaves, until the check passes. The line that leaves is one of the settings the refusal names,
+or one that a named setting's rule reads when that setting holds the value its rule gives;
+never a right line of a setting out of cause: the one the change just brought, the last written
+in its file, else the one of the strongest source, the last written in it. A value given by
+default alone never leaves: when only defaults, or a fact of the device a rule reads, are in
+cause, the start of the program says so once, a world or a profile that comes in says so with
+its refusals, and while it runs a note says so at the end of the change, once while it lasts.
+
+When the change chooses another profile (a level, a free choice) and that profile breaks the
+check, the choice itself is refused: the former profile stays, and the refused one keeps its
+values for a later choice. A value imposed on a world by the one that decides for it wins over
+the lines under it, which leave when they contradict it; when no line is left to leave and the
+check still refuses, the values imposed on the settings of that set or on those in cause (what
+the refusal names, and what the rules of the named settings read) are refused instead, as if
+they had not been imposed: every value imposed before comes back for them, or none, every line
+that left in the change that brought the imposition comes back, and the sets are checked again
+with the values imposed that stay. The note of the change names each value that leaves, and
+what comes back.
+
+A write whose value leaves answers `setting.invalid_combination`, not `Done`. The refusals of a
+write, a clear, a file read, or a world or profile that comes in are said in the answer of that
+change, with `setting.invalid_combination` and, for a line read from a file, the file, the
+line and the column of that line, which may be another file than the one read; a
+value of a profile names the file of its profile, and a line a command wrote, or one an earlier
+import put in the session, names no file. When a command gives a
+source up on its own (the session after a save to the project, the starting values of a new user
+profile), what it refuses is in its answer when the answer has a place for it, and a note of
+the change otherwise. The refusals of a fact of the device that changes, or of a value imposed,
+are notes of the change that applied them. A line that holds for every world but breaks the
+check in one of them leaves for all, and the refusal names that world.
+
 Each setting says which sources it accepts. In a shipped game, only the settings declared for
 the player can be changed, and only through the user and session sources.
 
@@ -74,7 +109,11 @@ restored.
 
 - `--set name=value` sets a value in the session; `name@world=value` aims at one world.
 - `--settings-file path.toml` or `path.json` reads a file into the session.
-- `--fact name=value` replaces a fact of the machine, to try another kind of machine.
+- `--fact name=value` replaces a fact of the machine, to try another kind of machine;
+  `name=null` takes it away. The levels of the cores, `cpu.levels`, are written as an array of
+  objects, each with `name`, `available`, `max`, `l1d_bytes`, `l2_bytes` and `cores_per_l2`:
+  `--fact 'cpu.levels=[{"name": "big", "available": 4, "max": 4, "l1d_bytes": 65536,
+  "l2_bytes": 4194304, "cores_per_l2": 4}]'`.
 
 ## User profiles
 
@@ -102,8 +141,10 @@ each command; `setting.describe` gives everything about one setting.
 
 **A value is written as on the command line**: JSON when it is JSON (`4`, `true`, `"fast"`,
 `[1, 2]`), a plain text otherwise (`fast`, `24000/1001`), and `auto` for the rule of a default
-that follows the machine. Answers give values back in the same form, as the player's file
-writes them, so an answer can be given back to a command or written in a file as it is.
+that follows the machine. The empty value of a setting that may hold nothing is written
+`null` in a command and in the player's file, and `{}` in a file of the author; `auto` is not
+the empty value. Answers give values back in the same form, as the player's file writes them,
+so an answer can be given back to a command or written in a file as it is.
 
 ```
 t3dd call setting.set --args '{"name": "setting.list_page_size", "value": "50"}'
@@ -189,6 +230,8 @@ of the registry itself. Each module adds its own.
 | `setting.profile_limit_policy` | one of `"clamp"`, `"refuse"` | `"clamp"` | — | global | project, session | author | reload of the settings files |
 | `setting.queue_capacity` | integer 16 to 65536 | `1024` | entries | global | project, session | author | restart of the program |
 | `setting.schema_directive` | boolean | `true` | — | global | project | author | next step |
+| `setting.schema_path` | text, 1 to 4096 characters | `".t3dd/schema/settings.schema.json"` | — | global | project, session | author | next step |
+| `setting.search_page_size` | integer 1 to 10000 | `100` | entries | global | project, user, session | player | restart of the program |
 | `setting.strict_files` | boolean | `false` | — | global | project, session | author | reload of the settings files |
 | `setting.suggestion_max_distance` | integer 0 to 8 | `2` | edits | global | user, session | player | next step |
 | `setting.suggestions` | integer 0 to 16 | `3` | names | global | user, session | player | next step |
@@ -205,13 +248,15 @@ of the registry itself. Each module adds its own.
 - `setting.file_max_bytes`: The largest settings file, checked before its text is parsed. Why this default: a file of the player holds some hundreds of settings, tens of kibibytes; 16 MiB is past any file of settings and keeps a task from parsing without end.
 - `setting.file_max_depth`: How deep objects and lists may nest in a settings file, checked before any value is read. Why this default: the depth serde_json accepts by default, 128, with which the commands read their arguments.
 - `setting.freeze_warn_ms`: Past this time, the journal names the slow steps of building the settings registry. A warning threshold, not a budget. Why this default: what a person perceives as immediate.
-- `setting.list_page_size`: How many entries a page of `setting.list` and `setting.search` holds when a call gives no limit. Why this default: a page an agent reads in one call without filling its context.
+- `setting.list_page_size`: How many entries a page of `setting.list`, of `setting.get` by prefix and of `setting.export` holds when a call gives no limit; `setting.search` has its own, `setting.search_page_size`. Why this default: a page an agent reads in one call without filling its context.
 - `setting.max_list_items`: The longest list a setting holds; a longer list is data, not a setting. Why this default: past a thousand items a list is data, not a setting.
 - `setting.max_profile_depth`: The longest chain of parents of a profile. Why this default: past eight parents an author no longer reads a chain.
 - `setting.max_text_bytes`: The longest text a setting holds; a longer text is data, not a setting. Why this default: PATH_MAX of Linux, 4096 bytes: the longest path of the systems aimed at.
 - `setting.profile_limit_policy`: What happens to a profile value beyond a device limit: brought to the limit with a warning, or refused. Why this default: a profile written for a big machine stays usable on a small one, and says so.
 - `setting.queue_capacity`: How many entries (facts, reloads) may wait for the settings task between two service batches; past it, a caller is told to try again. Why this default: a first choice, to be measured.
 - `setting.schema_directive`: Whether an author's file (TOML) the engine writes names its schema on its first line, so that any TOML editor colours, completes and checks it. The player's file, in JSON, has no such line. Why this default: one line of comment gives the schema to any editor of TOML.
+- `setting.schema_path`: The schema an author's file (TOML) names on its first line, and where `setting.schema.generate` writes it when a call names no path: a path of the project, relative, without a control character, folders separated by `/` alone, none empty nor `.` nor `..`, its greatest length counted in bytes too, since its text is written after `#:schema` at the head of every new file of the author. Why this default: one schema for every file of the author, kept in the folder the engine keeps in the project, apart from the files it describes.
+- `setting.search_page_size`: How many hits a page of `setting.search` holds when a call gives no limit. The index of the search is made once, when the registry freezes: a new value applies at the next start of the host. Why this default: the page of setting.list, which it replaces for the search.
 - `setting.strict_files`: Whether a wrong line in a settings file stops the start. Off for a game, which starts with the other lines; the CI turns it on with `--set`. Why this default: a game must not refuse to start for one wrong line; the CI must refuse it.
 - `setting.suggestion_max_distance`: How many edits of one letter still make a name a typo of another. Why this default: one forgotten letter and one swap of two neighbours.
 - `setting.suggestions`: How many names close to an unknown name an answer proposes, at most. Why this default: enough for a typo and a rename, read at a glance.
