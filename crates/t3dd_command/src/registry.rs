@@ -285,7 +285,8 @@ pub struct Registry {
     pub(crate) overflow: std::sync::Mutex<std::collections::VecDeque<Box<Envelope>>>,
     /// How many envelopes wait in `overflow`: the endpoint takes its lock only then.
     pub(crate) overflowed: AtomicUsize,
-    /// Jobs asleep until a step of the main track: woken by its boundary.
+    /// Jobs asleep until a step of a track (a script waiting for its next line): woken by the
+    /// beginning of the boundary of that step.
     pub(crate) sleepers: BoundedQueue<(crate::ids::JobId, TrackId, u64)>,
     /// The jobs the runner refused to take again, waiting for the service to end them:
     /// a place per job.
@@ -342,13 +343,15 @@ pub trait OutboundWaker: Send + Sync {
 /// When it goes: after a call the gate deposits in the queue of a track, whichever it is (a
 /// global command enters the queue of the main track), never after a deposit refused; after
 /// an end of a job that enters the queue of its track, or the global queue, or, that queue
-/// full, the ends node S2 serves first; when a boundary ends with calls left that the next
-/// lot goes on with; and when room was made for what node S2 or a boundary keeps waiting for
-/// it. The call is in its queue before the wake goes.
+/// full, the list of the ends from the workers; when a boundary, node 2 or a pass of node S2
+/// ends with something left that the next lot goes on with; and when room was made for what
+/// node S2, a boundary or node 2 keeps waiting for it. The call is in its queue before the
+/// wake goes.
 /// The registry gathers the wakes itself: for each track, what enters the queues its
 /// boundary reads calls `wake` once at most between two reads, however many deposits come
 /// between, so that a burst or a batch of commands costs one wake, never one per command; a
-/// room made wakes once for each boundary that asked for it.
+/// take of an envelope wakes once at most, for every boundary and node 2 that asked for room
+/// before it (one flag for all the tracks: the lot that wake brings serves each).
 ///
 /// The contract of `wake`: it is called from any thread (the caller of the gate, the worker
 /// that ends a job, the service lot, the entry point that takes an envelope); it takes no
@@ -1583,9 +1586,10 @@ impl Registry {
             || (!self.held_starts.is_empty() && !self.outbound.is_full())
     }
 
-    /// The entry point took an envelope from the outbound queue: when node S2 or the boundary
-    /// of a track left something that waits for room there, it has work, and the service is
-    /// woken: once until node S2 runs, once for each boundary that asked.
+    /// The entry point took an envelope from the outbound queue: when node S2, the boundary or
+    /// node 2 of a track left something that waits for room there, it has work, and the
+    /// service is woken: once until node S2 runs; once for all the boundaries and nodes 2 that
+    /// asked since the last take that woke for them (one flag for every track).
     pub(crate) fn outbound_room_made(&self) {
         // Against the end of a pass of node S2 and the end of a boundary of a track, which
         // write what they want then read the room: one of the two sees the other.

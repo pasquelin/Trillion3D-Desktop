@@ -1489,7 +1489,10 @@ impl Registry {
 
     /// The end of a job whose command applies it at a boundary: its envelope goes, with
     /// what the job made, into the queue of its track as an internal continuation; the job
-    /// is finished only once applied. A full queue is tried again at the next step.
+    /// is finished only once applied. The global queue full, the end goes to the list of the
+    /// ends from the workers, which node S2 takes at its next pass; the queue of its track
+    /// full, the job sleeps among the ends waiting for room of that track, and the end of its
+    /// boundary wakes it once its read made room.
     fn post_job_end(&self, slot: &JobSlot, task: JobTask) -> JobPoll {
         let JobTask {
             decl,
@@ -2774,8 +2777,9 @@ impl Registry {
         taken
     }
 
-    /// Puts `job` asleep until the step `tick` of the main track; `false` when the table of
-    /// sleepers is full (the job is then taken again at once).
+    /// Puts `job` asleep until the step `tick` of `track`, woken by the beginning of that
+    /// boundary; `false` when the table of sleepers is full (the job is then taken again at
+    /// once).
     pub(crate) fn sleep_until(
         &self,
         job: JobId,
