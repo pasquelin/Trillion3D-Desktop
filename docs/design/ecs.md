@@ -5593,6 +5593,14 @@ Réglages ajoutés au §9 (`machine = none`, portée moteur, projet) :
 | `reflect.pattern.kept_on_stack` | entier, build | 4 | 1 à 64 | motifs | build (`T3DD_REFLECT_PATTERN_KEPT_ON_STACK`) |
 | `reflect.pattern.stack_room_bytes` | entier, build | 64 Kio (amendement 25 points 14 et 16 : les défauts des trois capacités tiennent 55 720 octets, copies d'un build sans optimisation comprises ; une capacité relevée demande de relever aussi cette place, la compilation le dit) | 16 Kio à 512 Kio (sous la plus petite pile que le moteur ne règle pas : 1 Mio) | octets | build (`T3DD_REFLECT_PATTERN_STACK_ROOM_BYTES`) |
 
+**Amendement 26 (2026-11-27, validé par DEC-233)** : ce que l'arrêt de l'auteur de `frame-L3` demande à ce design (`frame.md` amendement 12). Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | (arrêt de l'auteur de `frame-L3`, point 2) **la part du stockage implémente `WorldRead`** : `impl t3dd_command::WorldRead for StorageShare` (`with_resource` par les cellules de la part, emprunt partagé contrôlé, rendu à la fin de la fermeture ; `as_any` rend la part), à côté de l'implémentation de `World` (`src/resource/access.rs`). `StorageReadView` n'est plus écrite : pendant le nœud 2 de la frontière rien n'écrit (le nœud 1 le précède, les systèmes le suivent), une vue qui garderait ses emprunts n'a rien à protéger et demanderait un rangement de gardes. `ecs-L8` écrit sur la part les lectures que ses commandes appellent (`entity.get`, `component.get`, `world.*` en lecture), par `as_any` vers `World` ou vers `StorageShare`. Lot : `ecs-L8a` (neuf), avant `frame-L3b` ; il ne dépend que d'`ecs-L6a` (fusionné) | §3.16, §4, §14 |
+| 2 | (arrêt de l'auteur de `frame-L3`, point 7) **l'ensemble que lit `written_in` est celui des nœuds qui peuvent écrire, pas celui des nœuds lancés** : le compilateur du graphe le fait une fois, à l'assemblage ; le résultat est le même (une version de type ne monte que sur une vraie écriture), et aucun nœud n'écrit d'état partagé pendant le pas. « Rempli des nœuds lancés » se lit ainsi | §3.9, §4 |
+| 3 | (précise l'amendement 25 point 34 (c)) le mode d'autorité en attente se lit par `World::authority_check_waiting(&self) -> Option<AuthorityCheck>`, un champ, sans construire l'état du monde ; `world.status` le montre par cette même fonction. Écrit par `levee-ecs-b` avant sa fusion | §4 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

@@ -4538,6 +4538,14 @@ impl GateHost {
 impl McpHost for GateHost { /* generation, catalog, call */ }
 ```
 
+**Amendement 34 (2026-11-27, validé par DEC-233)** : ce que l'arrêt de l'auteur de `frame-L3` demande à ce design (`frame.md` amendement 12) : la frontière vue par la boucle. Lot : `commandes-L12`. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | (arrêt de l'auteur de `frame-L3`, point 3) **le crochet de frontière vit ici** : `BoundaryHook` (`before_input`, `after_input`, `player_change`) et `ChangeRoute` (`Here`, `DatedForGroup`) passent de `frame.md` §4 à `src/play.rs` ; `BoundaryInput` gagne `hook: Option<&mut dyn BoundaryHook>`. `play_actions` appelle `before_input` avant chaque action admise, dans l'ordre des estampilles (son refus échoue l'appel avec son erreur) et `after_input` après ; avant `play.player.add` et `play.player.remove`, la frontière appelle `player_change` : `Here` applique, `DatedForGroup` n'applique pas et laisse le changement au crochet. Sans crochet : un test d'`Option` par action, rien sans action. Lot : `commandes-L12` | §3.16, §4 |
+| 2 | (arrêt de l'auteur de `frame-L3`, point 4) **le puits des commandes envoyées par les systèmes** : `TrackCommands::sent_calls<'a>(&'a mut self, registry: &'a Registry, tick, track, documents: &'a mut dyn StepSink) -> SentCalls<'a>`, qui implémente `SentCommandSink` sur la source d'identités, le rang et le relevé de la piste. Il ouvre la frontière : le rang repart de zéro ; `apply_surface_writes` ne le remet à zéro que si aucun puits n'a ouvert cette frontière (un drapeau), si bien que (a), (a′) et (b) se suivent dans un seul ordre `(piste, pas, rang)`. Lot : `commandes-L12` | §3.7.1, §4, §5 |
+| 3 | (même arrêt, S2 de `frame.md` amendement 7 point 9) **les commandes globales ont leur état à elles** : `Registry::open_global(&self) -> Option<GlobalCommands>`, qui réserve la table d'attente (capacité `command.inbound_capacity`) et prend sa tranche de la source de session comme une piste ; `GlobalCommands::input(&mut self, lent, documents, tick, record, deadline) -> GlobalInput` remplit `waiting` et `ids` ; `GlobalInput` ne change pas. `BoundaryReads::pending_len(&self) -> u32` est publique (plan du nœud 2, `frame.md` amendement 12 point 56). Lot : `commandes-L12` | §4 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
