@@ -207,6 +207,15 @@ impl std::error::Error for OutOfBounds {}
 /// point 18).
 const FIXED_BLOCKING_THREADS: usize = 4;
 
+/// Fixed (structure): the threads of the group of calls of the plan B besides one per call
+/// served at once: one, for what holds no place (a call whose waits were made waits of 0, a
+/// cancellation).
+const PLACELESS_THREADS: usize = 1;
+
+/// Fixed (structure): the threads that watch the events of the subscriptions of a connection:
+/// one, which makes their one read at a time (amendment 32 point 18, amendment 37 point 4 (b)).
+const WATCH_THREADS: usize = 1;
+
 /// The count of `variants`, in 32 bits, counted one by one so that no conversion cuts it: a list
 /// past what 32 bits count stops the build.
 const fn count_of(variants: &[VariantDesc]) -> u32 {
@@ -389,9 +398,12 @@ pub struct McpSettings {
               takes_effect = next_boundary)]
     event_read_ttl_ms: u64,
 
-    /// How long one read that watches the topics of the open subscriptions waits for an event
-    /// before it is made again: a subscription opened, or a resource read, while it waits joins
-    /// the watch at its end at the latest; no event is lost meanwhile, only told then.
+    /// The period of the read that watches the topics of the open subscriptions: how long it
+    /// waits for an event in a host that holds a wait, and, after a read that brought nothing,
+    /// the least time from its start to the next one, whatever the host does (amendment 37 point
+    /// 2): a host that answers at once is read once a period, never in a loop. A subscription
+    /// opened, or a resource read, while a read waits joins the watch at its end at the latest;
+    /// no event is lost meanwhile, only told then.
     #[reflect(range(10..=60000), unit = "ms")]
     #[setting(default = 1000, machine = none,
               origin = "reasoning: one read of the host a second while nothing comes, and a subscription watched within a second of its opening when another one is watched already",
@@ -622,8 +634,9 @@ impl McpSettings {
     /// The threads of blocking of the executor that serves MCP on `rmcp` (amendment 30, point
     /// 10): one per call served at once (`mcp.concurrent_calls`), one for the reading of the
     /// standard input, one for its writing on the standard output, one for the reading of the
-    /// catalogue and the `job.cancel`. The tool builds its executor `current_thread` with this
-    /// many (`max_blocking_threads`), as the tests do.
+    /// catalogue and the `job.cancel`, one for the read that watches the events of the
+    /// subscriptions. The tool builds its executor `current_thread` with this many
+    /// (`max_blocking_threads`), as the tests do.
     pub fn blocking_threads(&self) -> usize {
         usize::try_from(self.concurrent_calls)
             .unwrap_or(usize::MAX)
@@ -637,7 +650,7 @@ impl McpSettings {
     pub(crate) fn group_threads(&self) -> usize {
         usize::try_from(self.concurrent_calls)
             .unwrap_or(usize::MAX)
-            .saturating_add(1)
+            .saturating_add(PLACELESS_THREADS)
     }
 
     /// The threads that call the host at once: those of the group of calls of the plan B
@@ -645,7 +658,7 @@ impl McpSettings {
     /// subscriptions (amendment 32 point 18), which may wait in the host as long as
     /// `mcp.event_watch_ms`. Named once: the places of the table of the answers of `GateHost`.
     pub fn call_threads(&self) -> usize {
-        self.group_threads().saturating_add(1)
+        self.group_threads().saturating_add(WATCH_THREADS)
     }
 
     /// `mcp.max_message_bytes`, refused out of the bounds of its declaration.
