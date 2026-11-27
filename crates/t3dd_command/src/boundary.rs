@@ -2028,9 +2028,10 @@ impl<'w> ServicePass<'w> {
         true
     }
 
-    /// `count` elements stay at the head of `list`, for the reason the last refusal gave.
-    /// Only the last call of the pass for a list says what it leaves: a later call that
-    /// serves them takes it back. They are counted at the end of the pass (`count_left`).
+    /// `count` elements stay at the head of `list` (the global queue, the ends in slices, the
+    /// commands waiting for a retry), for the reason the last refusal gave. Only the last
+    /// call of the pass for a list says what it leaves: a later call that serves them takes
+    /// it back. They are counted at the end of the pass (`count_left`).
     fn leave(&mut self, list: usize, count: usize) {
         let left = &mut self.left[list];
         left.left = Some(count);
@@ -2113,21 +2114,16 @@ impl<'w> ServicePass<'w> {
         self.left[list].counted = self.left[list].counted.saturating_sub(1);
     }
 
-    /// Each start still held at the end of the pass waits for a place, whether a call left it
-    /// or it was held after the last call (prepared by the retry that ends the pass, or held
-    /// again when its `pending` found no place): the list is left whole, for want of a place
-    /// unless the last call left it by the budget, after which nothing begins in the pass. An
-    /// empty list costs one look.
+    /// Each start still held at the end of the pass waits, whether a call of `restart_held`
+    /// left it or it was held after the last call (prepared by the retry that ends the pass,
+    /// or held again when its `pending` found no place): the list is left whole, for the
+    /// reason the last call gave: for want of a place unless it stopped at the budget, after
+    /// which nothing begins in the pass. An empty list costs one look.
     fn leave_held_whole(&mut self) {
         let held = self.registry.held_starts.len();
-        if held == 0 {
-            return;
+        if held > 0 {
+            self.left[LEFT_HELD].left = Some(held);
         }
-        let left = &mut self.left[LEFT_HELD];
-        if left.left.is_none() {
-            left.by_room = true;
-        }
-        left.left = Some(held);
     }
 
     /// Counts what the pass leaves at the head of each list at its end, each element once
@@ -2340,19 +2336,19 @@ impl<'w> ServicePass<'w> {
     /// queue, while it has room: a read of the room before each, nothing made again. The
     /// outbound queue full, or past the deadline, those still held wait for the next pass and
     /// are counted, each once; a start whose `pending` finds no room after all is held again
-    /// behind the others, still counted. A call that tried each start leaves none at the head
-    /// itself: what is still held at the end of the pass is counted then (`count_left`).
+    /// behind the others, still counted. Each call says only why what it leaves waits: the
+    /// end of the pass counts what is still held then (`count_left`).
     pub(crate) fn restart_held(&mut self) {
         let registry = self.registry;
         for _ in 0..registry.held_starts.len() {
             if registry.outbound.is_full() {
                 // Left for want of a place for their `pending`.
                 self.refused_by_room = true;
-                self.leave(LEFT_HELD, registry.held_starts.len());
+                self.left[LEFT_HELD].by_room = true;
                 return;
             }
             if !self.may_begin() {
-                self.leave(LEFT_HELD, registry.held_starts.len());
+                self.left[LEFT_HELD].by_room = self.refused_by_room;
                 return;
             }
             let Some(held) = registry.held_starts.pop() else {
@@ -2364,8 +2360,9 @@ impl<'w> ServicePass<'w> {
                 self.one_mark_less(LEFT_HELD);
             }
         }
-        // Each start held was tried: those held again are behind, none waits at the head.
-        self.left[LEFT_HELD].left = None;
+        // Each start held was tried: those still held were held again, or after this call,
+        // for want of a place.
+        self.left[LEFT_HELD].by_room = true;
     }
 
     /// Puts the `pending` of a prepared job out, then spawns the job: its final answer can
