@@ -38,8 +38,12 @@
 
 set -u
 
+# The status the script exits with for a command line it does not understand: `xtask` reads it
+# by its constant `SCRIPT_USAGE_STATUS`, which a test compares with this line.
+usage_status=2
+
 root="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$root" || exit 2
+cd "$root" || exit "$usage_status"
 
 # Warnings are refused by Cargo itself (`build.warnings`), for every compiler it drives
 # on the workspace's own crates (rustc, clippy and rustdoc) and, since Cargo 1.100 (the
@@ -388,7 +392,7 @@ else
         if ! step "$argument" describe >/dev/null; then
             printf 'unknown step `%s`. Steps: %s %s\n' "$argument" "$default_steps" \
                 "$on_demand_steps" >&2
-            exit 2
+            exit "$usage_status"
         fi
         requested="$requested $argument"
     done

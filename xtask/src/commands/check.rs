@@ -31,9 +31,13 @@ const PASSED_MARK: &str = ": passed";
 /// What ends the line of a step that failed.
 const FAILED_MARK: &str = ": FAILED";
 
-/// The exit status of the script for a command line it does not understand (an unknown step):
-/// the status of the terminal of the commands for a call not understood, the tool's own.
-const SCRIPT_USAGE_STATUS: u8 = crate::error::EXIT_USAGE;
+/// Fixed (format): the exit status of the script for a command line it does not understand (an
+/// unknown step), its own, written by its line `usage_status=`.
+const SCRIPT_USAGE_STATUS: u8 = 2;
+
+/// What opens the line of the script that writes its status for a command line it does not
+/// understand.
+const SCRIPT_USAGE_LINE: &str = "usage_status=";
 
 /// The value of the setting `dev.check.shell` that asks the tool to find the shell itself: the
 /// first [`SHELL_PROGRAM`] of the `PATH`. Its default (docs/design/workspace.md, amendment 14,
@@ -642,6 +646,22 @@ pub mod commands {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The status the tool reads for a command line the script does not understand is the one
+    /// the script writes.
+    #[test]
+    fn the_usage_status_is_the_one_the_script_writes() -> Result<()> {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(CHECK_SCRIPT);
+        let text = std::fs::read_to_string(&script).map_err(Error::io("read", &script))?;
+        let written = text
+            .lines()
+            .find_map(|line| line.strip_prefix(SCRIPT_USAGE_LINE))
+            .and_then(|status| status.trim().parse::<u8>().ok());
+        assert_eq!(written, Some(SCRIPT_USAGE_STATUS));
+        Ok(())
+    }
 
     /// The lines of the script give one entry per step that ended, its tail kept.
     #[test]
