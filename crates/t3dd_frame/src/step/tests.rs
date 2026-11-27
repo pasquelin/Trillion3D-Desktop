@@ -543,3 +543,59 @@ fn written_set_holds_only_system_ranks() -> Outcome {
     }
     Ok(())
 }
+
+#[test]
+fn full_returns_fail_the_boundary() -> Outcome {
+    let (scheduler, mut me, port, keep) = scheduler()?;
+    let track = TrackId::from_raw(0);
+    let mut world = world(1)?;
+    let mut versions = Versions::new()?;
+    versions.born(&mut world, track)?;
+    let systems = [StepSystem {
+        decl: &LOOK,
+        presence: None,
+    }];
+    let bound = StepTemplate::ordinary()
+        .assemble(&StepTarget::of(&world), &systems)?
+        .compile(&scheduler, None)?
+        .bind(&mut world)
+        .map_err(|refused| refused.error.to_string())?;
+    let slot = scheduler.reserve_graph_slot()?;
+    if scheduler.install_graph(slot, bound).is_err() {
+        return Err("the graph was not installed".into());
+    }
+    let rate = Rate::whole(120);
+    let mut lot = TrackLot::new(
+        track,
+        world,
+        RateAnchor::at_birth(rate),
+        SimStep::of_rate(rate),
+        8,
+    );
+    lot.slot = Some(FrameSlot::new(track, 64));
+    arm(&mut lot, TickIndex(0), 1);
+    // The list of returns full, and a version due at the step.
+    while lot.returns.free() > 0 {
+        let delta = versions.next(track)?;
+        if lot.returns.push(delta).is_err() {
+            return Err("the list of returns took the buffer".into());
+        }
+    }
+    let due = versions.next(track)?;
+    if lot.mailbox.push(due, TickIndex(0)).is_err() {
+        return Err("the mailbox took the buffer".into());
+    }
+    let back = play(&mut me, port, &keep, slot, VersionBase(0), Box::new(lot))?;
+    // Node 1 fails, never puts the version off; nothing was applied, the step never opened.
+    assert!(
+        matches!(back.outcome, RunOutcome::Failed { code, .. } if code == super::codes::RETURNS_FULL),
+        "{:?}",
+        back.outcome
+    );
+    let mut input = back.input;
+    let lot = lot_in(&mut *input)?;
+    assert!(lot.world.step().is_none());
+    assert_eq!(lot.queue.len(), 1);
+    scheduler.release_graph_slot(slot)?;
+    Ok(())
+}

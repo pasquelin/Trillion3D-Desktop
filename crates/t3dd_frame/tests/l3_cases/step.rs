@@ -7,15 +7,19 @@ use t3dd_ecs::query::{QueryState, RowsChanged};
 use t3dd_ecs::{Component, EcsError, Query, ReflectedValues, World, system};
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::step::{
-    SideNodes, StepGraph, StepSystem, StepTarget, StepTemplate, StepVariant, codes,
+    ActionFeed, ActionSource, SideNodes, StepGraph, StepSystem, StepTarget, StepTemplate,
+    StepVariant, codes,
 };
 use t3dd_frame::track::{FrameError, TrackState};
 use t3dd_settings::{FieldIndex, PublishTarget, SettingValue};
-use t3dd_tasks::{ExclusiveOutcome, ModulePresence, NodeKind, NodeSpec};
+use t3dd_tasks::{ExclusiveOutcome, ModulePresence, NodeKind, NodeSpec, TaskFault};
+
+use core::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use super::trial::{
-    BREAK, BREAKER, BROKE, FIRST, Mark, SECOND, SENDER, STRAY, THIRD, add_track, assemble, core,
-    order, ran, trial_world,
+    BREAK, BREAKER, BROKE, FIRST, Mark, SECOND, SENDER, STRAY, THIRD, TestSettings, add_track,
+    add_track_of, assemble, core, order, ran, trial_world,
 };
 use crate::l2_common::settings::{TRIAL_TRACK_SET, TrialSettings};
 use crate::l2_common::{Excl, MODULE, Rig, STEP_120, locked, wait_for, within};
@@ -326,5 +330,125 @@ fn order_across_phases_that_cannot_hold_is_refused() {
         // After a system of an earlier phase: the order of the phases holds it.
         let held = try_assemble(&world, &[core(&FIRST), core(&SECOND), core(&THIRD)]);
         assert!(held.is_ok());
+    });
+}
+
+/// The steps the source of the actions of the tests fed.
+static FED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// A source of actions that writes each step it feeds.
+struct Feeder;
+
+impl ActionFeed for Feeder {
+    fn feed(&self, _world: &mut World, tick: TickIndex) -> Result<(), TaskFault> {
+        locked(&FED).push(tick.0);
+        Ok(())
+    }
+}
+
+#[test]
+fn lot_without_step_feeds_no_action() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let variant = StepVariant {
+            actions: ActionSource::Provided(Box::new(Feeder)),
+            ..StepVariant::default()
+        };
+        let service = super::trial::idle(&rig);
+        let (track, _) = add_track_of(
+            &mut rig,
+            "l3.fed",
+            StepTemplate::new(variant),
+            &[core(&SECOND)],
+            true,
+            service,
+        );
+        // Paused: a version of the settings waits, which a lot of no step applies; that lot
+        // feeds nothing.
+        let mut settings = TestSettings::new(&[("trial", &TRIAL_TRACK_SET)]);
+        settings.born(&mut rig, track, "fed");
+        settings.write(
+            &mut rig,
+            track,
+            "trial.track.weight@fed",
+            SettingValue::Unsigned(7),
+        );
+        let start = rig.conductor.time();
+        for step in 0..3 {
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        let Some(lot) = rig.conductor.track_lot(track) else {
+            panic!("the track is home");
+        };
+        let mut weight = SettingValue::Empty;
+        let _ = lot.world.with_settings(&TRIAL_TRACK_SET, &mut |copy, _| {
+            weight = copy.read(t3dd_settings::FieldIndex(0));
+        });
+        assert_eq!(weight, SettingValue::Unsigned(7), "a lot of no step ran");
+        assert!(locked(&FED).is_empty());
+        // Running: each step opened is fed once, at its own step.
+        let later = Nanos(start.0 + 3 * STEP_120);
+        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
+            sim.resume(later);
+        }
+        rig.settle(later);
+        rig.settle(Nanos(later.0 + STEP_120));
+        let fed = locked(&FED).clone();
+        assert!(!fed.is_empty());
+        assert_eq!(fed, ran_steps(&rig, track));
+    });
+}
+
+/// The steps a track played, from 0.
+fn ran_steps(rig: &Rig, track: t3dd_base::TrackId) -> Vec<u64> {
+    (0..rig.conductor.track_steps(track).unwrap_or(0)).collect()
+}
+
+/// While set, the side node of the test ends the run inside the step.
+static END_INSIDE: AtomicBool = AtomicBool::new(false);
+
+#[test]
+fn ended_in_an_open_step_comes_back_out_of_it() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let side = NodeSpec::new(
+            "trial.ender",
+            MODULE,
+            NodeKind::Exclusive(Box::new(Excl(Box::new(|_, _| {
+                if END_INSIDE.swap(false, Ordering::AcqRel) {
+                    Ok(ExclusiveOutcome::EndRun)
+                } else {
+                    Ok(ExclusiveOutcome::Continue)
+                }
+            })))),
+        );
+        let variant = StepVariant {
+            side_nodes: SideNodes(vec![side]),
+            ..StepVariant::default()
+        };
+        let service = super::trial::idle(&rig);
+        let (track, _) = add_track_of(
+            &mut rig,
+            "l3.ended",
+            StepTemplate::new(variant),
+            &[core(&SECOND)],
+            false,
+            service,
+        );
+        END_INSIDE.store(true, Ordering::Release);
+        let start = rig.conductor.time();
+        rig.settle(start);
+        // The run ended inside its step: the hook left the step, the track paused as after a
+        // failure.
+        let Some(lot) = rig.conductor.track_lot(track) else {
+            panic!("the track came back");
+        };
+        assert!(lot.world.step().is_none());
+        assert!(lot.world.storage_binding().is_ok());
+        assert!(matches!(
+            rig.conductor.tracks().get(track).map(|sim| sim.state),
+            Some(TrackState::Paused { .. })
+        ));
+        assert_eq!(rig.conductor.status().stage_failed[0], 1);
     });
 }

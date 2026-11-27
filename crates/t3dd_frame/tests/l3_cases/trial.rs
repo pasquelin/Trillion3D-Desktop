@@ -19,7 +19,7 @@ use t3dd_frame::step::{
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
     PublishTarget, PublishedCopies, SettingSetDecl, SettingValue, SettingsBatch, SettingsEntry,
-    SettingsRegistry, VersionOut,
+    SettingsRegistry, TrackDelta, VersionOut,
 };
 use t3dd_tasks::BoundGraph;
 
@@ -212,7 +212,19 @@ pub fn add_track_of(
     paused: bool,
     service: ServiceGraph,
 ) -> (TrackId, WorldId) {
-    let mut world = trial_world();
+    add_track_in(rig, name, template, systems, paused, service, trial_world())
+}
+
+/// Adds a track as `add_track_of` does, of the world `world`.
+pub fn add_track_in(
+    rig: &mut Rig,
+    name: &str,
+    template: StepTemplate,
+    systems: &[StepSystem],
+    paused: bool,
+    service: ServiceGraph,
+    mut world: World,
+) -> (TrackId, WorldId) {
     let id = world.id();
     let step = bound_step(rig, &mut world, template, systems);
     let graphs = TrackGraphs {
@@ -289,8 +301,8 @@ impl TestSettings {
         self.publish(rig, track, name, entry);
     }
 
-    /// Applies `entry`, and puts the buffer of `track` in its mailbox, dated at its next step.
-    fn publish(&mut self, rig: &mut Rig, track: TrackId, name: &str, entry: SettingsEntry) {
+    /// Applies `entry`: the buffer of its version for `track`.
+    fn delta(&mut self, track: TrackId, name: &str, entry: SettingsEntry) -> TrackDelta {
         self.invocation += 1;
         self.batch.push(self.invocation, entry);
         let Some(mut version) = self.registry.apply_batch(&mut self.batch, &mut self.out) else {
@@ -300,6 +312,12 @@ impl TestSettings {
             panic!("a buffer for the track");
         };
         self.batch.give_back_version(version);
+        delta
+    }
+
+    /// Applies `entry`, and puts the buffer of `track` in its mailbox, dated at its next step.
+    fn publish(&mut self, rig: &mut Rig, track: TrackId, name: &str, entry: SettingsEntry) {
+        let delta = self.delta(track, name, entry);
         let at = rig
             .conductor
             .tracks()
