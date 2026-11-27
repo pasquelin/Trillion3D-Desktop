@@ -1058,8 +1058,10 @@ pub(crate) fn save_to_file(
         // `setting.save {to: user}` poses at S2 (`player.rs`), never here.
         SaveTarget::User => return Err(crate::commands::session::internal()),
     };
+    let keys = session_keys(service.registry(), args)?;
     // The platform named, for a platform file: a name it cannot be is refused before any
-    // value is judged (`docs/design/reglages.md`, amendment 19, point 58 (e)).
+    // value is judged (`docs/design/reglages.md`, amendment 19, point 58 (e)), after the
+    // settings named, as before.
     let platform = match args.to {
         SaveTarget::Platform => {
             let platform = args.platform.as_deref().ok_or_else(|| {
@@ -1073,7 +1075,6 @@ pub(crate) fn save_to_file(
         _ => None,
     };
     let posed = Posed::InFile(platform);
-    let keys = session_keys(service.registry(), args)?;
     let mut entries = Vec::with_capacity(keys.len());
     let mut moved = Vec::with_capacity(keys.len());
     for key in &keys {

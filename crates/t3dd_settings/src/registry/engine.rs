@@ -654,64 +654,99 @@ impl SettingsRegistry {
             .collect();
         judged.sort_unstable();
         let mut tried: Vec<(SettingKey, Resolved)> = Vec::new();
+        // The common resolutions a context replaces, while it is judged, by its own.
+        let mut set_aside: Vec<(usize, Resolved)> = Vec::new();
         for run in judged.chunk_by(|(set, _), (other, _)| set == other) {
-            let Some(&(set, _)) = run.first() else {
+            let Some((set, first)) = run
+                .first()
+                .and_then(|&(set, at)| Some((set, entries.get(at)?.0)))
+            else {
                 continue;
             };
-            for ctx in core::iter::once(Ctx::Common).chain(self.copying_contexts(set)) {
+            // Each value resolved once, in common (`docs/design/reglages.md`, amendment 19,
+            // point 57 (a)).
+            let mut released = core::mem::take(&mut self.leaving);
+            tried.extend(run.iter().filter_map(|&(_, at)| {
+                let (key, entry) = entries.get(at)?;
+                let place = with_auto(posed, entry);
+                let after = self.resolve_tried(
+                    *key,
+                    Ctx::Common,
+                    (place, candidate_of(entry)),
+                    &mut released,
+                );
+                Some((*key, after))
+            }));
+            self.leaving = released;
+            let mut judgment = self.judge_tried((set, Ctx::Common), (posed, &tried));
+            for ctx in self.copying_contexts(set) {
+                if judgment.is_err() {
+                    break;
+                }
                 if !self.caught_up(ctx) {
                     continue;
                 }
+                // A setting with a value per context resolves again there; the others read
+                // their common value in it, already resolved.
                 let mut released = core::mem::take(&mut self.leaving);
-                tried.extend(run.iter().filter_map(|&(_, at)| {
-                    let (key, entry) = entries.get(at)?;
+                for (rank, (key, after)) in tried.iter_mut().enumerate() {
                     let at_ctx = self.ctx_for(*key, ctx);
+                    let Some((_, entry)) = run
+                        .get(rank)
+                        .and_then(|&(_, at)| entries.get(at))
+                        .filter(|_| at_ctx != Ctx::Common)
+                    else {
+                        continue;
+                    };
                     let place = with_auto(posed, entry);
-                    let after = self.resolve_tried(
+                    let in_context = self.resolve_tried(
                         *key,
                         at_ctx,
                         (place, candidate_of(entry)),
                         &mut released,
                     );
-                    Some((*key, after))
-                }));
+                    set_aside.push((rank, core::mem::replace(after, in_context)));
+                }
                 self.leaving = released;
-                let judgment = self.judge_tried((set, ctx), (posed, &tried));
-                let refused_by = judgment
-                    .as_ref()
-                    .err()
-                    .and_then(|refusal| self.refused_by(set, &tried, refusal));
-                for (_, after) in tried.drain(..) {
-                    self.release_value(after.value);
+                judgment = self.judge_tried((set, ctx), (posed, &tried));
+                for (rank, common) in set_aside.drain(..) {
+                    if let Some((_, after)) = tried.get_mut(rank) {
+                        let in_context = core::mem::replace(after, common);
+                        self.release_value(in_context.value);
+                    }
                 }
-                if let (Err(refusal), Some(key)) = (judgment, refused_by) {
-                    return Err((key, refusal));
-                }
+            }
+            let refused_by = judgment
+                .as_ref()
+                .err()
+                .map(|refusal| self.refused_by(&tried, refusal, first));
+            for (_, after) in tried.drain(..) {
+                self.release_value(after.value);
+            }
+            if let (Err(refusal), Some(key)) = (judgment, refused_by) {
+                return Err((key, refusal));
             }
         }
         Ok(())
     }
 
-    /// The setting a refusal of the check of `set` is said of: the first of `tried` the check
-    /// names, else the first of `tried`.
+    /// The setting a refusal of the check of a set is said of: the first of `tried`, the values
+    /// of that set, the check names, else `first`, the first of them.
     #[cfg(feature = "author-files")]
     fn refused_by(
         &self,
-        set: usize,
         tried: &[(SettingKey, Resolved)],
         refusal: &Refusal,
-    ) -> Option<SettingKey> {
-        let first = tried.first().map(|(key, _)| *key);
+        first: SettingKey,
+    ) -> SettingKey {
         let Refusal::InvalidCombination { error } = refusal else {
             return first;
         };
         tried
             .iter()
             .map(|(key, _)| *key)
-            .find(|&key| {
-                self.info(key).is_some_and(|info| info.set == set) && self.named_by(key, error)
-            })
-            .or(first)
+            .find(|&key| self.named_by(key, error))
+            .unwrap_or(first)
     }
 
     /// The contexts beside the common one where a common value of `set` is judged too, by the
@@ -725,10 +760,10 @@ impl SettingsRegistry {
                     .zip(crate::registry::scope_rank(scope))
                     .and_then(|(scoped, rank)| scoped.get(rank).copied())
                     .unwrap_or(false);
-                // A scope the set does not copy gives no context.
-                self.contexts_of_scope(if copied { scope } else { Scope::Global })
+                copied.then(|| self.contexts_of_scope(scope))
             })
             .into_iter()
+            .flatten()
             .flatten()
     }
 
@@ -4743,26 +4778,44 @@ fn dry_run_steps(
         return Ok(after);
     }
     let tried = [(key, after)];
-    support.judge((set, ctx), (at, &tried), released)?;
-    let [(_, after)] = tried;
-    if ctx != Ctx::Common {
-        return Ok(after);
-    }
-    for context in support.registry().copying_contexts(set) {
-        let at_ctx = support.registry().ctx_for(key, context);
-        let in_context =
-            support
-                .registry()
-                .resolve_tried(key, at_ctx, (at, candidate_of(entry)), released);
-        let tried = [(key, in_context)];
-        let judged = support.judge((set, context), (at, &tried), released);
-        let [(_, in_context)] = tried;
-        if !in_context.value.is_scalar() {
-            released.push(in_context.value);
+    let mut judged = support.judge((set, ctx), (at, &tried), released);
+    if ctx == Ctx::Common {
+        for context in support.registry().copying_contexts(set) {
+            if judged.is_err() {
+                break;
+            }
+            let at_ctx = support.registry().ctx_for(key, context);
+            // A setting without a value per context reads its common value there: resolved
+            // once, judged in each context (`docs/design/reglages.md`, amendment 19, point 57
+            // (a)).
+            if at_ctx == Ctx::Common {
+                judged = support.judge((set, context), (at, &tried), released);
+                continue;
+            }
+            let in_context =
+                support
+                    .registry()
+                    .resolve_tried(key, at_ctx, (at, candidate_of(entry)), released);
+            let in_context = [(key, in_context)];
+            judged = support.judge((set, context), (at, &in_context), released);
+            let [(_, in_context)] = in_context;
+            if !in_context.value.is_scalar() {
+                released.push(in_context.value);
+            }
         }
-        judged?;
     }
-    Ok(after)
+    let [(_, after)] = tried;
+    match judged {
+        Ok(()) => Ok(after),
+        Err(refusal) => {
+            // Nothing freed in the frame: the value it would read back leaves with the others
+            // (point 58 (d)).
+            if !after.value.is_scalar() {
+                released.push(after.value);
+            }
+            Err(refusal)
+        }
+    }
 }
 
 /// A clear removes entries of the session or of the user only.
