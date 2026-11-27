@@ -393,3 +393,24 @@ fn system_ordered_against_its_own_module_is_refused() {
         }
     });
 }
+
+#[system(module = "trial_solid", family = "trial_order")]
+fn solid(_quota: StepQuota<'_>) {}
+
+#[system(module = "trial", after = "trial_solid")]
+fn after_solid(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|_| {})
+}
+
+#[test]
+fn after_a_module_with_a_substep_family_follows_its_last_pass() {
+    within(|| {
+        // Declared first, after a module whose system is a family of two passes: it follows
+        // the last pass, by an edge.
+        let graph = assembled(&[core(&AFTER_SOLID), core(&SOLID)]);
+        let last_pass = place(&graph, "trial_solid.solid", 1);
+        let after = place(&graph, "trial.after_solid", 0);
+        assert!(after > last_pass);
+        assert!(follows(&graph, after, last_pass));
+    });
+}
