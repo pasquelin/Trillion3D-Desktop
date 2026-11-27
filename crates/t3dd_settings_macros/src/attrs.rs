@@ -191,6 +191,8 @@ pub(crate) struct SettingAttrs {
     pub(crate) group: Option<GroupAttr>,
     pub(crate) selects: Option<SelectsAttr>,
     pub(crate) keys: Option<LitStr>,
+    /// The full name of a setting per key, where its `*` places the key.
+    pub(crate) name: Option<LitStr>,
     pub(crate) rebuilds: Option<Vec<LitStr>>,
     pub(crate) since: Option<LitStr>,
     pub(crate) renamed_from: Option<Vec<LitStr>>,
@@ -613,6 +615,8 @@ impl SettingAttrs {
             set_once(&mut self.selects, selects_value(meta)?, meta)
         } else if path.is_ident("keys") {
             set_once(&mut self.keys, text_value(meta)?, meta)
+        } else if path.is_ident("name") {
+            set_once(&mut self.name, text_value(meta)?, meta)
         } else if path.is_ident("rebuilds") {
             set_once(&mut self.rebuilds, text_list(meta.value()?)?, meta)
         } else if path.is_ident("since") {
@@ -627,8 +631,8 @@ impl SettingAttrs {
         } else {
             Err(meta.error(
                 "a setting takes `default`, `machine`, `origin`, `sources`, `writer`, `scope`, \
-                 `simulation`, `takes_effect`, `group`, `selects`, `keys`, `rebuilds`, `since`, \
-                 `renamed_from`, `deprecated` and `only_in`",
+                 `simulation`, `takes_effect`, `group`, `selects`, `keys`, `name`, `rebuilds`, \
+                 `since`, `renamed_from`, `deprecated` and `only_in`",
             ))
         }
     }

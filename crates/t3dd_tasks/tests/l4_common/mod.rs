@@ -3,7 +3,6 @@
 
 use core::time::Duration;
 use std::sync::mpsc;
-use std::time::Instant;
 
 use t3dd_tasks::SchedulerConfig;
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
@@ -28,23 +27,13 @@ pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T
     }
 }
 
-/// The pause between two tries of `until`.
-const POLL: Duration = Duration::from_millis(1);
-
 /// The bound of a wait for a condition: shorter than `LIMIT`, so that a condition never met
 /// fails with its own message.
 pub const UNTIL_LIMIT: Duration = Duration::from_secs(60);
 
-/// Waits until `done`, a millisecond between two tries, at most `UNTIL_LIMIT`: whether it came.
-pub fn until(mut done: impl FnMut() -> bool) -> bool {
-    let started = Instant::now();
-    while !done() {
-        if started.elapsed() > UNTIL_LIMIT {
-            return false;
-        }
-        std::thread::sleep(POLL);
-    }
-    true
+/// Waits until `done`, at most `UNTIL_LIMIT` (`poll`): whether it came.
+pub fn until(done: impl FnMut() -> bool) -> bool {
+    crate::poll::until_within(UNTIL_LIMIT, done)
 }
 
 /// A machine of `cores` cores of one level, given rather than read.

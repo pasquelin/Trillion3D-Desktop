@@ -10,6 +10,7 @@ mod context;
 mod error;
 mod perf_hint;
 mod post;
+mod rest;
 mod scheduler;
 mod take;
 mod throttle;
@@ -149,6 +150,12 @@ pub(crate) struct SlotState {
     pub(crate) departure: AtomicU8,
     /// The band of the task it runs, plus one; 0 when it runs none.
     pub(crate) running: AtomicU8,
+    /// Whether its worker of service is at rest — not begun, outside its loop, looking for
+    /// work, asleep, woken and not at work yet: it runs no task before it takes this mark off
+    /// and reads the stop again, so the stop does not wait for it (amendment 26 point 17).
+    /// Posed at its birth and each time it goes to rest, taken off when it goes back to work;
+    /// a worker of frame never writes it.
+    pub(crate) resting: AtomicBool,
     /// Its domain of cache, when it knows it.
     pub(crate) domain: AtomicU32,
     /// The id given to the performance hint (`OsThreadId`).
@@ -157,15 +164,29 @@ pub(crate) struct SlotState {
     /// the tests only.
     #[cfg(test)]
     pub(crate) arena_sequence: AtomicU64,
+    /// Tests only: its worker of service is held at its rest while this is set, woken and not
+    /// at work yet, as a loaded machine keeps it off the cores there.
+    #[cfg(test)]
+    pub(crate) hold_at_rest: AtomicBool,
+    /// Tests only: its worker is held at its rest now.
+    #[cfg(test)]
+    pub(crate) held_at_rest: AtomicBool,
+    /// Tests only: its worker of service is held as it wakes from a sleep where it kept time,
+    /// before it takes what was due, while this is set.
+    #[cfg(test)]
+    pub(crate) hold_after_sleep: AtomicBool,
+    /// Tests only: its worker is held as it wakes now.
+    #[cfg(test)]
+    pub(crate) held_after_sleep: AtomicBool,
     /// Its place in the list of threads, plus one; 0 when none.
     pub(crate) thread_place: AtomicU64,
     /// Its rank in its family: which units `task.pin_workers` gives it.
     pub(crate) rank: AtomicU32,
 }
 
-/// A worker that stays.
+/// Fixed (structure): a worker that stays, in the word of its departure.
 pub(crate) const STAYING: u8 = 0;
-/// A worker asked to leave, which has not decided yet: a growth may keep it.
+/// Fixed (structure): a worker asked to leave, which has not decided yet: a growth may keep it.
 pub(crate) const ASKED_TO_LEAVE: u8 = 1;
 /// Fixed (structure): a worker that decided to leave: its place is freed when it has.
 pub(crate) const LEAVING: u8 = 2;
@@ -226,10 +247,19 @@ impl ParticipantSlot {
                 occupant: AtomicU8::new(Occupant::Free as u8),
                 departure: AtomicU8::new(STAYING),
                 running: AtomicU8::new(0),
+                resting: AtomicBool::new(false),
                 domain: AtomicU32::new(NO_DOMAIN),
                 os_id: AtomicU64::new(0),
                 #[cfg(test)]
                 arena_sequence: AtomicU64::new(0),
+                #[cfg(test)]
+                hold_at_rest: AtomicBool::new(false),
+                #[cfg(test)]
+                held_at_rest: AtomicBool::new(false),
+                #[cfg(test)]
+                hold_after_sleep: AtomicBool::new(false),
+                #[cfg(test)]
+                held_after_sleep: AtomicBool::new(false),
                 thread_place: AtomicU64::new(0),
                 rank: AtomicU32::new(0),
             }),
