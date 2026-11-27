@@ -237,6 +237,9 @@ pub struct Description {
     /// Its module.
     #[reflect(trusted)]
     pub module: String,
+    /// The module that gives this key its default; empty when the declaration gives it.
+    #[reflect(trusted)]
+    pub default_module: String,
     /// Whether its module is on.
     pub module_on: bool,
     /// The version that brought it.
