@@ -8,18 +8,21 @@ use std::sync::Arc;
 use t3dd_base::{Nanos, TickIndex, TrackId};
 use t3dd_ecs::{EcsError, World, system};
 use t3dd_frame::conductor::{FrameSettings, SettingsMailbox};
-use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::service::codes::MAIN_SERVICE_MISSING;
+use t3dd_frame::service::{ServiceGraph, ServiceTemplate};
 use t3dd_frame::settings::FrameReloadSettings;
 use t3dd_frame::step::StepSystem;
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{FieldIndex, SettingValue, SettingsEntry};
+use t3dd_tasks::ExclusiveOutcome;
 
 use super::commands::{test_commands, test_settings_service};
 use super::trial::{SECOND, add_served_track, core, install_copies, service_graph};
 use crate::l2_common::facts::{registry_of, session_write};
 use crate::l2_common::settings::{TRIAL_OUTPUT_SET, TRIAL_TRACK_SET, key};
-use crate::l2_common::{Lift, Rig, STEP_120, wait_for, within};
+use crate::l2_common::{
+    Lift, Rig, STEP_120, graph_of, idle_service, locked, lot, wait_for, within,
+};
 
 /// A settings service of the sets of the tests.
 fn settings() -> SettingsService {
@@ -371,5 +374,77 @@ fn global_version_dated_for_each_track() {
             });
         assert!(matches!(read, Ok(true)));
         assert_eq!(pause, SettingValue::Unsigned(5));
+    });
+}
+
+/// The graph of service a test node of service gives its track to install at the return of its
+/// lot, by track.
+static NEXT_GRAPHS: std::sync::Mutex<Vec<(TrackId, ServiceGraph)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// A graph of service of the tests whose node gives its track the graph `NEXT_GRAPHS` holds for
+/// it, as a lot of service that compiled a new graph would.
+fn giving_graph(rig: &Rig, main: bool) -> ServiceGraph {
+    let graph = graph_of(&rig.scheduler, "test.giving_service", |_, input| {
+        let lot = lot(input);
+        let track = lot.track();
+        let mut held = locked(&NEXT_GRAPHS);
+        if let Some(at) = held.iter().position(|(of, _)| *of == track) {
+            let (_, graph) = held.swap_remove(at);
+            lot.service.next_service_graph = Some(graph);
+        }
+        Ok(ExclusiveOutcome::Finish)
+    });
+    ServiceGraph { graph, main }
+}
+
+#[test]
+fn service_graph_installed_at_the_return() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let service = giving_graph(&rig, true);
+        let (main, _) =
+            add_served_track(&mut rig, "l3.giving_main", &[core(&SECOND)], false, service);
+        let service = giving_graph(&rig, false);
+        let (other, _) = add_served_track(
+            &mut rig,
+            "l3.giving_other",
+            &[core(&SECOND)],
+            false,
+            service,
+        );
+        assert_eq!(rig.conductor.main_track(), Some(main));
+        assert!(rig.conductor.set_main_track(other).is_err());
+        let refused_before = rig.conductor.status().service_graphs_refused;
+        // The main track is given a graph that is not the main one: refused, the one before
+        // stays and the count says it.
+        let idle = ServiceGraph {
+            graph: idle_service(&rig.scheduler),
+            main: false,
+        };
+        locked(&NEXT_GRAPHS).push((main, idle));
+        let start = rig.conductor.time();
+        rig.ask_service(main);
+        rig.settle(start);
+        assert!(locked(&NEXT_GRAPHS).is_empty(), "the lot of service ran");
+        assert_eq!(
+            rig.conductor.status().service_graphs_refused,
+            refused_before + 1
+        );
+        assert!(rig.conductor.set_main_track(main).is_ok());
+        // The other track is given a main graph: installed, it may then be the main track.
+        let given = ServiceGraph {
+            graph: idle_service(&rig.scheduler),
+            main: true,
+        };
+        locked(&NEXT_GRAPHS).push((other, given));
+        rig.ask_service(other);
+        rig.settle(start);
+        assert!(locked(&NEXT_GRAPHS).is_empty(), "the lot of service ran");
+        assert_eq!(
+            rig.conductor.status().service_graphs_refused,
+            refused_before + 1
+        );
+        assert!(rig.conductor.set_main_track(other).is_ok());
     });
 }
