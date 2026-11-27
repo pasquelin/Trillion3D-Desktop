@@ -54,7 +54,7 @@ pub struct EcsRules {
     /// `ecs.chunk.target_bytes`: the target size of a chunk, in bytes, where it comes from
     /// said by its form: `None` leaves it to the rule, which the world runs on its facts, on
     /// `chunk_l1_fraction` and on the first-level cache read or, unread, on
-    /// `chunk_unread_l1d_bytes` (`with_rules`, `bounded`): what a host gives when the registry
+    /// `chunk_unread_l1d_bytes` (`with_rules`, `chunk_target`): what a host gives when the registry
     /// says the value it resolved is the rule's (its provenance), so that a fallback is said as
     /// one; `Some` a size given, an author's (`from_settings`).
     pub chunk_target_bytes: Option<u32>,
@@ -304,11 +304,22 @@ fn whole(setting: SettingRef, value: u64, range: &RangeInclusive<u64>) -> Result
     if range.contains(&value) {
         Ok(())
     } else {
-        Err(EcsError::RulesOutOfRange {
-            setting: name_of(setting),
-            min: BoundValue(t3dd_base::noise::real(*range.start())),
-            max: BoundValue(t3dd_base::noise::real(*range.end())),
-        })
+        Err(out_of_range(setting, value, range))
+    }
+}
+
+/// The refusal of the whole `value` of `setting`, out of `range`: the setting, the value and
+/// the range, formed on the refusal only.
+pub(crate) fn out_of_range(
+    setting: SettingRef,
+    value: u64,
+    range: &RangeInclusive<u64>,
+) -> EcsError {
+    EcsError::RulesOutOfRange {
+        setting: name_of(setting),
+        value: BoundValue(t3dd_base::noise::real(value)),
+        min: BoundValue(t3dd_base::noise::real(*range.start())),
+        max: BoundValue(t3dd_base::noise::real(*range.end())),
     }
 }
 
@@ -328,6 +339,7 @@ fn real(setting: SettingRef, value: f64, range: &RangeInclusive<f64>) -> Result<
     } else {
         Err(EcsError::RulesOutOfRange {
             setting: name_of(setting),
+            value: BoundValue(value),
             min: BoundValue(*range.start()),
             max: BoundValue(*range.end()),
         })
@@ -880,63 +892,68 @@ mod tests {
             let mut rules = base;
             change(&mut rules);
             match rules.check() {
-                Err(EcsError::RulesOutOfRange { setting, min, max }) => {
-                    Some((setting, min.0, max.0))
-                }
+                Err(EcsError::RulesOutOfRange {
+                    setting,
+                    value,
+                    min,
+                    max,
+                }) => Some((setting, value, min, max)),
                 _ => None,
             }
         };
         let page = f64::from(*EcsChunkSettings::TARGET_BYTES_RANGE.start());
-        /// A change of the rules, and the setting and range of its refusal.
-        type Case = (fn(&mut EcsRules), (&'static str, f64, f64));
+        /// A change of the rules, and the setting, the value received and the range of its
+        /// refusal.
+        type Case = (fn(&mut EcsRules), (&'static str, f64, f64, f64));
         let cases: [Case; 12] = [
             (
                 |r| r.chunk_target_bytes = Some(1),
-                ("ecs.chunk.target_bytes", page, f64::from(1024 * KIB)),
+                ("ecs.chunk.target_bytes", 1.0, page, f64::from(1024 * KIB)),
             ),
             (
                 |r| r.entity_max = 3,
-                ("ecs.entity.max", 1024.0, 4_294_901_759.0),
+                ("ecs.entity.max", 3.0, 1024.0, 4_294_901_759.0),
             ),
             (
                 |r| r.chunk_min_rows = 0,
-                ("ecs.chunk.min_rows", 1.0, 65_536.0),
+                ("ecs.chunk.min_rows", 0.0, 1.0, 65_536.0),
             ),
             (
                 |r| r.chunk_l1_fraction = 100.0,
-                ("ecs.chunk.l1_fraction", 0.125, 4.0),
+                ("ecs.chunk.l1_fraction", 100.0, 0.125, 4.0),
             ),
             (
                 |r| r.apply_batch_budget_fraction = f64::NAN,
-                ("ecs.apply.batch_budget_fraction", 0.01, 1.0),
+                ("ecs.apply.batch_budget_fraction", f64::NAN, 0.01, 1.0),
             ),
             (
                 |r| r.world_batch_rows_per_step = 0,
-                ("ecs.apply.world_batch_rows_per_step", 1.0, 1_048_576.0),
+                ("ecs.apply.world_batch_rows_per_step", 0.0, 1.0, 1_048_576.0),
             ),
             (
                 |r| r.world_batch_bytes_per_step = u64::MAX,
                 (
                     "ecs.apply.world_batch_bytes_per_step",
+                    t3dd_base::noise::real(u64::MAX),
                     4096.0,
                     1_073_741_824.0,
                 ),
             ),
             (
                 |r| r.log_max_bytes = 0,
-                ("ecs.log.max_bytes", 1_048_576.0, 4_294_967_296.0),
+                ("ecs.log.max_bytes", 0.0, 1_048_576.0, 4_294_967_296.0),
             ),
             (
                 |r| r.log_retained_ticks = Some(1),
-                ("ecs.log.retained_ticks", 2.0, 65_536.0),
+                ("ecs.log.retained_ticks", 1.0, 2.0, 65_536.0),
             ),
             (
                 |r| r.archetype_warn_tail_fraction = 0.0,
-                ("ecs.archetype.warn_tail_fraction", 0.05, 1.0),
+                ("ecs.archetype.warn_tail_fraction", 0.0, 0.05, 1.0),
             ),
             (
                 |r| r.events_retention_steps = 99,
-                ("ecs.events.retention_steps", 1.0, 16.0),
+                ("ecs.events.retention_steps", 99.0, 1.0, 16.0),
             ),
             // The fewest rows above the most: refused with the range the most leaves them.
             (
@@ -944,10 +961,11 @@ mod tests {
                     r.chunk_min_rows = 4096;
                     r.chunk_max_rows = 1024;
                 },
-                ("ecs.chunk.min_rows", 1.0, 1024.0),
+                ("ecs.chunk.min_rows", 4096.0, 1.0, 1024.0),
             ),
         ];
-        for (change, expected) in cases {
+        for (change, (setting, value, min, max)) in cases {
+            let expected = (setting, BoundValue(value), BoundValue(min), BoundValue(max));
             assert_eq!(refused(change), Some(expected), "{expected:?}");
         }
         // The bounds themselves are taken, and a size under the page read within its range.

@@ -407,13 +407,13 @@ pub struct EcsAuthoritySettings {
 
 /// The marks of a type that does not say its own, in this build: the build setting
 /// `ecs.change.default_tracking`, a choice of the build (the option `row-tracking-default` of
-/// the crate gives `Rows`; without it, its default, `Chunks`). Every declaration starts from it
-/// (`ComponentDecl::of`), so that `#[derive(Component)]` takes it too; the role of a type or a
-/// built option still sets `Rows` where it imposes it.
+/// the crate gives `Rows`; without it, the default its declaration writes, `Chunks`). Every
+/// declaration starts from it (`ComponentDecl::of`), so that `#[derive(Component)]` takes it
+/// too; the role of a type or a built option still sets `Rows` where it imposes it.
 pub const DEFAULT_TRACKING: Tracking = if cfg!(feature = "row-tracking-default") {
     Tracking::Rows
 } else {
-    Tracking::Chunks
+    EcsChangeSettings::DEFAULT_TRACKING_DEFAULT
 };
 
 /// The settings of the domain `ecs.change`: the detection of the changes.
@@ -1603,22 +1603,76 @@ mod tests {
         Ok(())
     }
 
-    /// Applying rules to a world that runs allocates nothing (amendment 25 point 2).
+    /// Applying rules to a world that runs allocates nothing, when the window of its log does
+    /// not grow (amendment 25 points 2 and 33 (a)): here it narrows, by the rules then by the
+    /// facts.
     #[test]
     fn rules_applied_allocate_nothing() -> Outcome {
         let made = EcsSettings::default();
         let mut world = world_of(&made)?;
         let mut running = made.clone();
         running.chunk.spare_per_column = 2;
-        running.log.retained_ticks = Some(64);
+        running.log.retained_ticks = Some(*EcsLogSettings::RETAINED_TICKS_RANGE.start());
         let rules = EcsRules::from_settings(&running, facts());
+        assert!(rules.log_window() < world.log_window);
         let mut applied = Ok(RulesApplied::default());
         let allocations =
             allocation_counter::measure(|| applied = world.apply_rules(&rules)).count_total;
         assert!(applied?.now.contains(RuleField::ChunkSparePerColumn));
-        let steps = allocation_counter::measure(|| _ = world.apply_step_facts(NanoDuration(1), 4))
-            .count_total;
+        let mut auto = world_of(&made)?;
+        let fewer = auto.rules().facts.max_backlog_ticks / 2;
+        let mut stepped = Ok(RulesApplied::default());
+        let steps = allocation_counter::measure(|| {
+            stepped = auto.apply_step_facts(NanoDuration(1), fewer);
+        })
+        .count_total;
+        assert!(stepped?.now.contains(RuleField::Facts));
         assert_eq!((allocations, steps), (0, 0));
+        Ok(())
+    }
+
+    /// The allocations of `steps` steps opened and closed in `world`, measured.
+    fn allocations_of_steps(world: &mut World, steps: u32) -> Result<u64, EcsError> {
+        let mut closed = Ok(());
+        let allocations = allocation_counter::measure(|| {
+            for _ in 0..steps {
+                if closed.is_ok() {
+                    closed = close_a_step(world);
+                }
+            }
+        })
+        .count_total;
+        closed.map(|()| allocations)
+    }
+
+    /// A window of the log grown while the world runs, by its rules then by the facts of the
+    /// track, has its room made at the boundary where it is taken: two whole windows of steps
+    /// open after it without one allocation (amendment 25 point 33 (a)).
+    #[test]
+    fn a_window_grown_while_running_opens_its_steps_without_allocating() -> Outcome {
+        let made = EcsSettings::default();
+        // By the rules: the window written, twice the one the world runs with.
+        let mut world = world_of(&made)?;
+        let first = world.log_window;
+        allocations_of_steps(&mut world, first.saturating_mul(2))?;
+        let mut running = made.clone();
+        running.log.retained_ticks = Some(first.saturating_mul(2));
+        world.apply_rules(&EcsRules::from_settings(&running, facts()))?;
+        let grown = world.log_window;
+        assert_eq!(grown, first.saturating_mul(2));
+        assert_eq!(
+            allocations_of_steps(&mut world, grown.saturating_mul(2))?,
+            0
+        );
+        // By the facts: the window `auto`, on a backlog doubled.
+        let mut auto = world_of(&made)?;
+        allocations_of_steps(&mut auto, first.saturating_mul(2))?;
+        let step = NanoDuration(auto.rules().facts.step_nanos);
+        let backlog = auto.rules().facts.max_backlog_ticks.saturating_mul(2);
+        auto.apply_step_facts(step, backlog)?;
+        let grown = auto.log_window;
+        assert_eq!(grown, first.saturating_mul(2));
+        assert_eq!(allocations_of_steps(&mut auto, grown.saturating_mul(2))?, 0);
         Ok(())
     }
 
@@ -1669,7 +1723,7 @@ mod tests {
         );
         let half = before.facts.step_nanos / 2;
         let backlog = before.facts.max_backlog_ticks * 2;
-        let applied = world.apply_step_facts(NanoDuration(half), backlog);
+        let applied = world.apply_step_facts(NanoDuration(half), backlog)?;
         assert!(applied.now.contains(RuleField::Facts));
         assert_eq!(world.rules().facts.step_nanos, half);
         assert_eq!(

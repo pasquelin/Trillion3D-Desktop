@@ -25,6 +25,7 @@ use t3dd_alloc::MemoryAccount;
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::observer::StructureRecord;
 use crate::registry::error::EcsError;
+use crate::registry::rules::out_of_range;
 use crate::settings::EcsLogSettings;
 
 /// The memory account of the structure log: the room of its ring of records.
@@ -163,8 +164,10 @@ impl StructureLog {
     /// steps finished, of the step under way and of the one that opens before the oldest goes,
     /// one of the boundary before each and one after the last; never past the segments
     /// `max_bytes` holds. A room that grows is reserved now (a room refused grows later, as
-    /// before); one that shrinks is given back by the next `trim`. Out of a frame.
-    fn reserve_window(&mut self, retained_ticks: u32, max_bytes: u64) {
+    /// before); one that shrinks is given back by the next `trim`. Out of a frame: when the
+    /// world is made, when a reader asks, and when the world takes rules that move the window
+    /// (`World::apply_rules`, `World::apply_step_facts`).
+    pub(crate) fn reserve_window(&mut self, retained_ticks: u32, max_bytes: u64) {
         let steps = self
             .window(retained_ticks)
             .saturating_add(STEPS_PAST_WINDOW);
@@ -223,25 +226,33 @@ impl StructureLog {
         usize::try_from(retained_ticks.max(asked).max(1)).unwrap_or(usize::MAX)
     }
 
-    /// A reader asks for a window of `ticks` steps finished at least, at most the bound of
-    /// `ecs.log.retained_ticks`; 0 withdraws its request. The room of the table follows the
-    /// window then, the rule of the world `rule_ticks` and the readers living, up or down,
-    /// bounded by `max_bytes`: out of a frame.
+    /// A reader asks for a window of `ticks` steps finished at least; 0 withdraws its request.
+    /// Longer than the bound of `ecs.log.retained_ticks`, it is refused with that setting, the
+    /// value and the range, its request before left in place: a window brought back in silence
+    /// would let it believe it has steps the log does not keep (docs/design/ecs.md amendment
+    /// 25 point 33 (c)). The room of the table follows the window then, the rule of the world
+    /// `rule_ticks` and the readers living, up or down, bounded by `max_bytes`: out of a frame.
     pub(crate) fn require_window(
         &mut self,
         reader: LogReaderId,
         ticks: u32,
         rule_ticks: u32,
         max_bytes: u64,
-    ) {
-        self.windows.retain(|(asked, _)| *asked != reader);
-        if ticks > 0 {
-            self.windows.push((
-                reader,
-                ticks.min(*EcsLogSettings::RETAINED_TICKS_RANGE.end()),
+    ) -> Result<(), EcsError> {
+        let range = EcsLogSettings::RETAINED_TICKS_RANGE;
+        if ticks > *range.end() {
+            return Err(out_of_range(
+                EcsLogSettings::RETAINED_TICKS,
+                u64::from(ticks),
+                &(u64::from(*range.start())..=u64::from(*range.end())),
             ));
         }
+        self.windows.retain(|(asked, _)| *asked != reader);
+        if ticks > 0 {
+            self.windows.push((reader, ticks));
+        }
         self.reserve_window(rule_ticks, max_bytes);
+        Ok(())
     }
 
     /// Makes room for `records` records more than those already made room for, without an
@@ -539,6 +550,7 @@ mod tests {
     use super::*;
     use crate::entity::EntityHandle;
     use crate::entity::observer::StructureKind;
+    use crate::registry::error::BoundValue;
 
     /// The fewest steps the log keeps, the lower bound of `ecs.log.retained_ticks`.
     const FEWEST_STEPS: u32 = *EcsLogSettings::RETAINED_TICKS_RANGE.start();
@@ -655,15 +667,40 @@ mod tests {
         Ok(())
     }
 
+    /// A window asked past the bound of `ecs.log.retained_ticks` is refused with the setting,
+    /// the value and the range, the request before left in place; the bound itself is taken
+    /// (amendment 25 point 33 (c)).
     #[test]
-    fn a_window_asked_is_bounded_by_the_rule() -> Result<(), t3dd_alloc::AccountsFull> {
+    fn a_window_asked_past_the_bound_is_refused() -> Result<(), t3dd_alloc::AccountsFull> {
         let mut log = log("test.ecs.log.window")?;
-        log.require_window(LogReaderId("test.reader"), u32::MAX, FEWEST_STEPS, u64::MAX);
-        let max = usize::try_from(MOST_STEPS).unwrap_or(usize::MAX);
-        let min = usize::try_from(FEWEST_STEPS).unwrap_or(usize::MAX);
-        assert_eq!(log.window(FEWEST_STEPS), max);
-        log.require_window(LogReaderId("test.reader"), 0, FEWEST_STEPS, u64::MAX);
-        assert_eq!(log.window(FEWEST_STEPS), min);
+        let reader = LogReaderId("test.reader");
+        let asked = FEWEST_STEPS.saturating_mul(8);
+        assert_eq!(
+            log.require_window(reader, asked, FEWEST_STEPS, u64::MAX),
+            Ok(())
+        );
+        let past = MOST_STEPS.saturating_add(1);
+        assert_eq!(
+            log.require_window(reader, past, FEWEST_STEPS, u64::MAX),
+            Err(EcsError::RulesOutOfRange {
+                setting: "ecs.log.retained_ticks",
+                value: BoundValue(f64::from(past)),
+                min: BoundValue(f64::from(FEWEST_STEPS)),
+                max: BoundValue(f64::from(MOST_STEPS)),
+            })
+        );
+        let ticks = |ticks: u32| usize::try_from(ticks).unwrap_or(usize::MAX);
+        assert_eq!(log.window(FEWEST_STEPS), ticks(asked));
+        assert_eq!(
+            log.require_window(reader, MOST_STEPS, FEWEST_STEPS, u64::MAX),
+            Ok(())
+        );
+        assert_eq!(log.window(FEWEST_STEPS), ticks(MOST_STEPS));
+        assert_eq!(
+            log.require_window(reader, 0, FEWEST_STEPS, u64::MAX),
+            Ok(())
+        );
+        assert_eq!(log.window(FEWEST_STEPS), ticks(FEWEST_STEPS));
         Ok(())
     }
 
@@ -675,14 +712,20 @@ mod tests {
         let wide = FEWEST_STEPS.saturating_mul(64);
         // A reader widens the window, and the steps fill it, none of them gone yet: the table
         // holds them in one run.
-        log.require_window(reader, wide, FEWEST_STEPS, u64::MAX);
+        assert_eq!(
+            log.require_window(reader, wide, FEWEST_STEPS, u64::MAX),
+            Ok(())
+        );
         for base in 1..=u64::from(wide) {
             log.open_step(base, FEWEST_STEPS, u64::MAX);
         }
         // The reader withdraws, then a trim: the table keeps room for the next step and the
         // segment of the boundary before it, made out of the measure by a change at the
         // boundary.
-        log.require_window(reader, 0, FEWEST_STEPS, u64::MAX);
+        assert_eq!(
+            log.require_window(reader, 0, FEWEST_STEPS, u64::MAX),
+            Ok(())
+        );
         log.trim();
         log.append(u64::from(wide), &[record()], Some(u64::MAX));
         let next = u64::from(wide).saturating_add(1);
@@ -707,11 +750,14 @@ mod tests {
         );
         // A reader asks for the widest window: the room stops at the bound and the segment
         // of the step that opens past it, as the steps can never hold more.
-        log.require_window(
-            LogReaderId("test.reader"),
-            u32::MAX,
-            FEWEST_STEPS,
-            max_bytes,
+        assert_eq!(
+            log.require_window(
+                LogReaderId("test.reader"),
+                MOST_STEPS,
+                FEWEST_STEPS,
+                max_bytes,
+            ),
+            Ok(())
         );
         assert!(log.held() >= max_bytes);
         assert!(log.held() <= max_bytes.saturating_add(segment));

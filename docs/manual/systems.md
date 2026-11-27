@@ -259,9 +259,16 @@ to it (`ecs.bind_wrong_value`; the refusal of the preparation names both modes).
 binding, each node of a system compares the mode it was built for, an exclusive one too, and so
 does the point of application of the graph: `apply_nodes` takes the mode the graph is built
 for, and its node of plan compares it once with the world's when it binds. A graph whose every
-system is left out, without any node of system, is refused all the same. After changing the
-mode, build the graph again and prepare the world for it. A `TestWorld` does it for you: when the mode of its
-world changes, it builds its systems again, each then running as at its first run.
+system is left out, without any node of system, is refused all the same.
+
+To change the mode, release the graph bound to the world first: `World::set_authority_check`
+is refused while a graph is bound (`ecs.binding_open`). Then set the mode, build the graph
+again and prepare the world for it. A mode received through the settings
+(`ecs.authority.check`) while a graph is bound waits, shown by `world.status`
+(`rules_waiting`): the world takes it at the next application of its rules made with no graph
+bound (`World::apply_rules`). A `TestWorld` does all this for you: when its mode changes, it
+lets go of the nodes it keeps bound, then builds its systems again, each then running as at
+its first run.
 
 ### Classes of state: `cosmetic` and `derived`
 

@@ -249,16 +249,18 @@ pub mod codes {
     t3dd_base::error_code!(
         /// The rules a world is made with, or that it is given while it runs
         /// (`World::apply_rules`), hold a value out of the range its setting declares, a real
-        /// that is not a number, or a least count of rows of a chunk above the most: refused
-        /// with the setting and its range, never brought back within it; the world is left as
-        /// it was.
+        /// that is not a number, or a least count of rows of a chunk above the most; or a
+        /// reader of the structure log asks for a window past the bound of
+        /// `ecs.log.retained_ticks`: refused with the setting, the value received and the
+        /// range, never brought back within it; the world is left as it was.
         pub RULES_OUT_OF_RANGE = "ecs.rules_out_of_range"
     );
     t3dd_base::error_code!(
         /// A warning, never a refusal: the rows left empty in the last chunks of the
-        /// archetypes passed `ecs.archetype.warn_tail_fraction` of the chunks that hold rows,
-        /// said once each time they pass it upward, with the archetypes that fragment, their
-        /// types and the type of the key of their groups.
+        /// archetypes passed `ecs.archetype.warn_tail_fraction` of the chunks that hold rows and
+        /// reached `ecs.archetype.warn_tail_min_bytes`, said once each time they pass upward, in
+        /// one line: the bytes left empty, the bytes of the chunks used, the share and the
+        /// floor; `world.archetype.list` gives each archetype.
         pub ARCHETYPE_TAIL_FRAGMENTED = "ecs.archetype_tail_fragmented"
     );
 }
@@ -504,10 +506,13 @@ pub enum EcsError {
         /// The stable name of the type.
         ty: &'static str,
     },
-    /// `ecs.rules_out_of_range`: a value of the rules out of the range of its setting.
+    /// `ecs.rules_out_of_range`: a value of the rules, or a window a reader of the log asks
+    /// for, out of the range of its setting.
     RulesOutOfRange {
         /// The name of the setting.
         setting: &'static str,
+        /// The value received, of the form of the bounds.
+        value: BoundValue,
         /// The least value it takes.
         min: BoundValue,
         /// The greatest value it takes.
@@ -746,9 +751,14 @@ impl fmt::Display for EcsError {
                 f,
                 "the type `{ty}` belongs to the interface and is declared `predicted`: the interface lives out of the photo of the world; take `predicted` off it, or move the type out of the module `{UI_MODULE}`"
             ),
-            Self::RulesOutOfRange { setting, min, max } => write!(
+            Self::RulesOutOfRange {
+                setting,
+                value,
+                min,
+                max,
+            } => write!(
                 f,
-                "the setting `{setting}` takes a value from {min} to {max}: the rules of the world are refused, the world left as it was"
+                "the setting `{setting}` takes a value from {min} to {max}, not {value}: refused, the world left as it was"
             ),
             Self::AuthorityWhileBound => f.write_str(
                 "the mode of authority does not change while a graph is bound to the world: release the graph, set the mode, then prepare the world for a graph built again",
@@ -848,6 +858,7 @@ mod tests {
             EcsError::UiTypePredicted { ty: "ui.b" },
             EcsError::RulesOutOfRange {
                 setting: "ecs.chunk.min_rows",
+                value: BoundValue(0.0),
                 min: BoundValue(1.0),
                 max: BoundValue(64.0),
             },
@@ -901,14 +912,15 @@ mod tests {
         }
         // The mode set at once while a graph is bound, under the code of a binding open.
         assert_eq!(EcsError::AuthorityWhileBound.code(), codes::BINDING_OPEN);
-        // A refusal of the rules names the setting and its range.
+        // A refusal of the rules names the setting, the value received and the range.
         let said = EcsError::RulesOutOfRange {
             setting: "ecs.chunk.min_rows",
+            value: BoundValue(65.0),
             min: BoundValue(1.0),
             max: BoundValue(64.0),
         }
         .to_string();
-        for part in ["ecs.chunk.min_rows", "1", "64"] {
+        for part in ["ecs.chunk.min_rows", "65", "1", "64"] {
             assert!(said.contains(part), "{said}");
         }
         // The writers that do not say what they touch, under the codes of the writes of their

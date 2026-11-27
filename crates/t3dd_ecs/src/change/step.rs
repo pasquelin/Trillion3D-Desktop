@@ -667,16 +667,17 @@ impl World {
 
     /// A reader of the structure log asks it to keep `ticks` steps finished at least (the
     /// replication, the rollback): the window kept is the greatest of
-    /// `ecs.log.retained_ticks` and of the requests, each request at most the bound of that
-    /// rule (65 536 steps), always under `ecs.log.max_bytes`. 0 withdraws the request.
+    /// `ecs.log.retained_ticks` and of the requests, always under `ecs.log.max_bytes`. 0
+    /// withdraws the request. A request past the bound of `ecs.log.retained_ticks` is refused
+    /// (`ecs.rules_out_of_range`: the setting, the value, the range), the request of the reader
+    /// before left in place; who wants the longest reads the bound of the declaration.
     pub fn require_log_window(&mut self, reader: LogReaderId, ticks: u32) -> Result<(), EcsError> {
         self.cells.log.exclusive()?.require_window(
             reader,
             ticks,
             self.log_window,
             self.rules.log_max_bytes,
-        );
-        Ok(())
+        )
     }
 
     /// Makes room in the structure log for `records` records more, so that writing them

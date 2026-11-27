@@ -1396,6 +1396,8 @@ impl World {
         // At the next step: a batch of the game is cut at the same steps everywhere.
         taken.world_batch_rows_per_step = self.rules.world_batch_rows_per_step;
         taken.world_batch_bytes_per_step = self.rules.world_batch_bytes_per_step;
+        // First, the one thing that may fail: the room of the log, the world left whole.
+        self.follow_log_window(&taken)?;
         self.batch_bounds_waiting = !applied.next_step.is_empty();
         // The mode of authority, while a graph is bound, waits: the graph was built for the
         // mode it binds with.
@@ -1413,15 +1415,36 @@ impl World {
 
     /// The step period and the backlog the track now runs at (its rate changed at the
     /// service lot): the budget of the batches of a service and the window `auto` of the log
-    /// follow at once. Nothing allocated.
-    pub fn apply_step_facts(&mut self, step: NanoDuration, max_backlog_ticks: u32) -> RulesApplied {
+    /// follow at once. Nothing allocated, but the room of a window of the log that grows,
+    /// made here, at the boundary (`follow_log_window`).
+    pub fn apply_step_facts(
+        &mut self,
+        step: NanoDuration,
+        max_backlog_ticks: u32,
+    ) -> Result<RulesApplied, EcsError> {
         let mut rules = self.rules;
         rules.facts.step_nanos = step.0;
         rules.facts.max_backlog_ticks = max_backlog_ticks;
+        self.follow_log_window(&rules)?;
         let applied = RulesApplied::between(&self.rules, &rules);
         self.given.facts = rules.facts;
         self.take_rules(rules);
-        applied
+        Ok(applied)
+    }
+
+    /// Gives the log the room of the window `rules` keep (their rule and the readers living),
+    /// when that window or `ecs.log.max_bytes` moves (docs/design/ecs.md amendment 25 point
+    /// 33 (a)): a room that grows is made now, at the boundary, so that no step opened after
+    /// allocates; one that shrinks is given back by the next trim. Nothing when neither moves.
+    fn follow_log_window(&self, rules: &EcsRules) -> Result<(), EcsError> {
+        let window = rules.log_window();
+        if window != self.log_window || rules.log_max_bytes != self.rules.log_max_bytes {
+            self.cells
+                .log
+                .exclusive()?
+                .reserve_window(window, rules.log_max_bytes);
+        }
+        Ok(())
     }
 
     /// The rules `rules` become the world's: the window of its log, and the two values a
