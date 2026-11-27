@@ -1230,6 +1230,23 @@ fn a_type_declared_twice_is_refused_at_the_freeze() -> Outcome {
     Ok(())
 }
 
+/// The spot declared by hand without its companion: a declaration the registry does not hold.
+static SPOT_BY_HAND: t3dd_ecs::ComponentDecl = t3dd_ecs::ComponentDecl::of_cloneable::<Spot>();
+
+#[test]
+fn a_bundle_by_hand_is_born_by_the_registry() -> Outcome {
+    let (mut world, _, _) = world()?;
+    // A creation at once that names the spot by its declaration written by hand: the
+    // registry's declaration rules, and the mark comes with it.
+    let made = world.create_now(&mut ReflectedValues(&[(&SPOT_BY_HAND, &Spot(1))]))?;
+    assert_eq!(read::<Mark>(&world, made)?, Mark(MARK_AT_START));
+    // So does an insertion of several types.
+    let plain = world.create_now(&mut ReflectedValues(&[(Plain::DECL, &Plain(1))]))?;
+    world.insert_all_now(plain, &mut ReflectedValues(&[(&SPOT_BY_HAND, &Spot(2))]))?;
+    assert_eq!(read::<Mark>(&world, plain)?, Mark(MARK_AT_START));
+    Ok(())
+}
+
 /// The twin with a companion, then kept by entity outside the archetypes: a declaration
 /// written by hand that the builder of the companion cannot see.
 static KEYED_WITH_COMPANION: ComponentSet = ComponentSet {

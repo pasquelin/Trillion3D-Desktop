@@ -2475,17 +2475,20 @@ struct StageValues<'a, 's> {
 }
 
 impl StageValues<'_, '_> {
-    /// Stages one value. Its flags and its function of the group come from the declaration
-    /// the bundle names: the registry refuses two declarations of one type at its freeze, so
-    /// the key found by the type is all a value reads of the registry (docs/design/ecs.md
+    /// Stages one value. Its flags and its function of the group come from the registry's
+    /// declaration of its type, found with its key by one search, never from the declaration
+    /// the bundle names: a bundle written by hand cannot slip in another (docs/design/ecs.md
     /// amendment 27 points 21 and 22 (f)).
     fn stage(
         &mut self,
-        decl: &'static ComponentDecl,
+        named: &'static ComponentDecl,
         value: BundleValue<'_>,
     ) -> Result<(), EcsError> {
         let cells = self.cells;
-        let key = cells.types.key_of_decl(decl).ok_or(EcsError::UnknownType)?;
+        let (key, decl) = cells
+            .types
+            .found_by_decl(named)
+            .ok_or(EcsError::UnknownType)?;
         if self.seen.capacity() <= key.index() {
             return Err(EcsError::UnknownType);
         }
@@ -2677,14 +2680,18 @@ struct AddValues<'a, 's> {
 }
 
 impl AddValues<'_, '_> {
-    /// Takes one value, read by the declaration the bundle names (as `StageValues::stage`).
+    /// Takes one value, read by the registry's declaration of its type (as
+    /// `StageValues::stage`).
     fn add(
         &mut self,
-        decl: &'static ComponentDecl,
+        named: &'static ComponentDecl,
         value: BundleValue<'_>,
     ) -> Result<(), EcsError> {
         let cells = self.cells;
-        let key = cells.types.key_of_decl(decl).ok_or(EcsError::UnknownType)?;
+        let (key, decl) = cells
+            .types
+            .found_by_decl(named)
+            .ok_or(EcsError::UnknownType)?;
         if self.seen.capacity() <= key.index() {
             return Err(EcsError::UnknownType);
         }

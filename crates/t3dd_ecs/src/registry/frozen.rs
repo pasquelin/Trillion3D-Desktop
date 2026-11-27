@@ -230,17 +230,20 @@ impl TypeRegistry {
                 .map_or("", |entry| entry.decl.desc.stable_name)
         });
         let names = names_and_aliases(&entries)?;
-        // One declaration per type: what a creation or an insertion reads of a type is the
-        // declaration its bundle names, never the registry's again (amendment 27 point 22 (f)).
-        // Two declarations under one stable name are refused above; a second under another
-        // name is refused here.
-        let mut by_type: FastMap<TypeId, ComponentKey> = FastMap::default();
+        // One declaration per type, found with its key by one search (amendment 27 point
+        // 22 (f)): two declarations under one stable name are refused above; a second under
+        // another name is refused here.
+        let mut by_type: FastMap<TypeId, (ComponentKey, &'static ComponentDecl)> =
+            FastMap::default();
         for (key, entry) in entries
             .iter()
             .enumerate()
             .filter_map(|(at, entry)| Some((ComponentKey(u16::try_from(at).ok()?), entry)))
         {
-            if by_type.insert((entry.decl.ops().type_id)(), key).is_some() {
+            if by_type
+                .insert((entry.decl.ops().type_id)(), (key, entry.decl))
+                .is_some()
+            {
                 return Err(EcsError::DeclarationRefused {
                     ty: entry.decl.desc.stable_name,
                     reason: "its type is already declared under another stable name: one type, one declaration",
@@ -398,7 +401,8 @@ pub struct FrozenTypes {
     by_name: Vec<ComponentKey>,
     /// Every stable name and former name to its key: one read for `type_by_name`.
     names: FastMap<&'static str, ComponentKey>,
-    by_type: FastMap<TypeId, ComponentKey>,
+    /// Every type to its key and the registry's declaration of it: both in one search.
+    by_type: FastMap<TypeId, (ComponentKey, &'static ComponentDecl)>,
     modules: Vec<&'static str>,
     /// The resources, by key.
     resources: FrozenResources,
@@ -441,11 +445,20 @@ impl FrozenTypes {
 
     /// The key of `T` in this build.
     pub fn key_of<T: Component>(&self) -> Option<ComponentKey> {
-        self.by_type.get(&TypeId::of::<T>()).copied()
+        self.by_type.get(&TypeId::of::<T>()).map(|&(key, _)| key)
     }
 
     /// The key of the type that `decl` declares, in this build.
     pub fn key_of_decl(&self, decl: &ComponentDecl) -> Option<ComponentKey> {
+        self.found_by_decl(decl).map(|(key, _)| key)
+    }
+
+    /// The key of the type that `decl` declares and the registry's declaration of it, found
+    /// by one search: what a creation reads, whatever declaration its bundle names.
+    pub(crate) fn found_by_decl(
+        &self,
+        decl: &ComponentDecl,
+    ) -> Option<(ComponentKey, &'static ComponentDecl)> {
         self.by_type.get(&(decl.ops().type_id)()).copied()
     }
 
