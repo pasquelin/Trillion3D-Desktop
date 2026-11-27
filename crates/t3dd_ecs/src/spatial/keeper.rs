@@ -3,8 +3,9 @@
 //! of each application of changes of structure it reads the records that touch the hierarchy —
 //! an entity created with a `ParentLink`, a link given or taken off, an entity of a tree
 //! destroyed, a derived type of a tree taken off — and builds the trees they touch again, at a
-//! cost in their size, once: never at each step. A world without a tree, none of whose
-//! archetypes ever held a `ParentLink`, leaves an application at once (point 6).
+//! cost in their size, once: never at each step. A world without a tree nor a row of
+//! `ParentLink` leaves an application at once (point 6, point 20 (g)), once it made the room of
+//! the lists of the plan of the propagation for the world as it grew (point 20 (f)).
 //!
 //! - **A link given** attaches the entity among the children of its parent at the place asked
 //!   (`World::set_parent_now`), last by default: the order of the children is the order of
@@ -31,9 +32,9 @@ use t3dd_collections::FastMap;
 use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, StructureKind, StructureObserver, StructureRecord};
 use crate::entity::world::World;
-use crate::registry::ComponentKey;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
+use crate::registry::{ArchetypeId, ComponentKey};
 use crate::spatial::links::ChildPlace;
 use crate::spatial::placement::{
     GlobalPlacement, HierarchyDepth, HierarchyLinks, ParentLink, Placement,
@@ -100,6 +101,8 @@ struct Forest {
     next: Vec<u32>,
     previous: Vec<u32>,
     gone: Vec<bool>,
+    /// Whether the link of the node is to be taken off.
+    unlink: Vec<bool>,
     by_index: FastMap<u32, u32>,
 }
 
@@ -113,6 +116,7 @@ impl Forest {
         self.next.clear();
         self.previous.clear();
         self.gone.clear();
+        self.unlink.clear();
         self.by_index.clear();
     }
 
@@ -132,6 +136,7 @@ impl Forest {
         self.next.push(NONE);
         self.previous.push(NONE);
         self.gone.push(false);
+        self.unlink.push(false);
         self.by_index.insert(entity.raw().index(), node);
         node
     }
@@ -300,8 +305,9 @@ pub(crate) struct HierarchyKeeper {
     asks: Vec<(Ask, EntityHandle)>,
     forest: Forest,
     loaded: Vec<u32>,
-    /// The links to take off: refused, or of a child whose parent was destroyed.
-    unlink: Vec<EntityHandle>,
+    /// The nodes whose link may be taken off: refused, or of a child whose parent was
+    /// destroyed; their flag in the forest says whether it still is.
+    unlink: Vec<u32>,
     /// The nodes of the trees built again, tree after tree, and where each tree ends.
     built: Vec<Built>,
     trees: Vec<usize>,
@@ -319,8 +325,8 @@ pub(crate) struct HierarchyKeeper {
     placing: Option<(EntityHandle, ChildPlace)>,
     /// The archetypes of the world already looked at for a `ParentLink`.
     archetypes_seen: usize,
-    /// Whether an archetype of the world ever held a `ParentLink`.
-    linked: bool,
+    /// The archetypes of the world that hold a `ParentLink`.
+    linked: Vec<ArchetypeId>,
 }
 
 impl StructureObserver for HierarchyKeeper {
@@ -337,18 +343,43 @@ impl StructureObserver for HierarchyKeeper {
 }
 
 impl HierarchyKeeper {
-    /// Whether the application can touch no tree: no tree in the table, and no archetype of
-    /// the world ever held a `ParentLink`. Only the archetypes made since the last call are
-    /// looked at.
-    fn nothing_to_keep(&mut self, world: &World, keys: SpatialKeys) -> Result<bool, EcsError> {
-        if !self.linked {
-            let archetypes = world.cells.archetypes()?;
-            for (_, archetype) in archetypes.iter().skip(self.archetypes_seen) {
-                self.linked |= archetype.has(keys.parent);
+    /// Makes the room of the lists of the plan of the propagation for the world as this
+    /// application left it, and brings the archetypes that hold a `ParentLink` up to date: a
+    /// walk of the archetypes, whose number of chunks the storage holds. Whether the
+    /// application can touch no tree: no tree in the table, and no row of `ParentLink`
+    /// (docs/design/ecs.md amendment 27 point 20 (g)), read on the few archetypes that hold one.
+    fn reserve_and_look(&mut self, world: &World, keys: SpatialKeys) -> Result<bool, EcsError> {
+        let archetypes = world.cells.archetypes()?;
+        for (id, archetype) in archetypes.iter().skip(self.archetypes_seen) {
+            if archetype.has(keys.parent) {
+                self.linked.push(id);
             }
-            self.archetypes_seen = archetypes.len();
         }
-        Ok(!self.linked && world.resource::<HierarchyTable>()?.is_empty())
+        self.archetypes_seen = archetypes.len();
+        let mut alone_chunks = 0_usize;
+        let mut node_chunks = 0_usize;
+        for (id, archetype) in archetypes.iter() {
+            if !archetype.has(keys.global) {
+                continue;
+            }
+            if archetype.has(keys.links) {
+                node_chunks = node_chunks.saturating_add(world.cells.stores.chunk_count(id)?);
+            } else if archetype.has(keys.placement) {
+                alone_chunks = alone_chunks.saturating_add(world.cells.stores.chunk_count(id)?);
+            }
+        }
+        let table = world.resource::<HierarchyTable>()?;
+        table.reserve_plan(alone_chunks, node_chunks, archetypes.len());
+        if !table.is_empty() {
+            return Ok(false);
+        }
+        let layouts = world.cells.stores.read_layouts()?;
+        for &archetype in &self.linked {
+            if layouts.rows(archetype)? > 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Follows the records of one application.
@@ -356,7 +387,7 @@ impl HierarchyKeeper {
         let Some(keys) = SpatialKeys::of(world.types()) else {
             return Ok(());
         };
-        if self.nothing_to_keep(world, keys)? || !self.gather(world, records, keys)? {
+        if self.reserve_and_look(world, keys)? || !self.gather(world, records, keys)? {
             return Ok(());
         }
         self.forest.clear();
@@ -417,7 +448,7 @@ impl HierarchyKeeper {
                     if !self.attach(world, keys, node, entity) {
                         refused += 1;
                         self.forest.cut(node);
-                        self.unlink.push(entity);
+                        self.mark_unlink(node);
                     }
                 }
             }
@@ -527,9 +558,7 @@ impl HierarchyKeeper {
         while child != NONE {
             let next = get(&self.forest.next, child);
             self.forest.cut(child);
-            if let Some(&entity) = self.forest.entity.get(at(child)) {
-                self.unlink.push(entity);
-            }
+            self.mark_unlink(child);
             child = next;
         }
         if let Some(gone) = self.forest.gone.get_mut(at(node)) {
@@ -591,8 +620,20 @@ impl HierarchyKeeper {
         self.forest.tie_at(node, parent, place);
         // A child of a parent destroyed earlier in the application, attached again: its new
         // link stays.
-        self.unlink.retain(|&kept| kept != entity);
+        if let Some(flag) = self.forest.unlink.get_mut(at(node)) {
+            *flag = false;
+        }
         true
+    }
+
+    /// Marks that the link of `node` is to be taken off, once.
+    fn mark_unlink(&mut self, node: u32) {
+        if let Some(flag) = self.forest.unlink.get_mut(at(node))
+            && !*flag
+        {
+            *flag = true;
+            self.unlink.push(node);
+        }
     }
 
     /// Walks each tree of the forest from its root, parents before children, into `built` and
@@ -683,7 +724,13 @@ impl HierarchyKeeper {
     /// the hierarchy and the depths written or given, `GlobalPlacement` given where missing,
     /// the links and the depths taken from the entities that leave every tree.
     fn write(&mut self, world: &mut World, keys: SpatialKeys) -> Result<(), EcsError> {
-        for &entity in &self.unlink {
+        for &node in &self.unlink {
+            if !get_bool(&self.forest.unlink, node) {
+                continue;
+            }
+            let Some(&entity) = self.forest.entity.get(at(node)) else {
+                continue;
+            };
             if world.contains(entity) && world.has(entity, keys.parent)? {
                 world.remove_now(entity, keys.parent)?;
             }

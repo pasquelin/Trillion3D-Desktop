@@ -268,12 +268,12 @@ fn the_table_grows_by_blocks() -> Result<(), EcsError> {
         );
         assert_eq!(world.hierarchy_status()?.blocks, 2);
     }
-    // The small trees taken apart, then as many made again: the blocks compacted take them,
-    // no block is added.
+    // The small trees taken apart, then twice as many made again: the two blocks compacted
+    // take them, the first one too (beside the first tree, still in it); no block is added.
     for &child in &children {
         world.set_parent_now(child, None, crate::spatial::ChildPlace::Last)?;
     }
-    for at in 0..per_block / 2 {
+    for at in 0..per_block - 1 {
         let root = spawn(
             &mut world,
             local(f64::from(u32::try_from(at).unwrap_or(0)), 0.0),
@@ -553,5 +553,102 @@ fn the_plans_of_the_passes_share_one_decision() -> Result<(), EcsError> {
     // One decision per step, by depths, in four passes each.
     assert_eq!(after.level_runs - before.level_runs, 6);
     assert_eq!(after.depth_passes - before.depth_passes, 6 * 4);
+    Ok(())
+}
+
+/// One step where `moved` are placed anew, out of the measure, then the plan of the
+/// propagation and its tasks, one block each, measured: their allocations, and their blocks.
+fn measured_step(
+    world: &mut World,
+    share: &StorageShare,
+    state: &mut PropagationState,
+    moved: &[EntityHandle],
+    turn: u16,
+) -> Result<(u64, u32), EcsError> {
+    let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
+    let step = one_version(world.version().0.saturating_add(1));
+    world.open_step(step)?;
+    for entity in moved {
+        let placement = local(f64::from(turn), f32::from(turn % 200) / 100.0);
+        write_row(
+            &world.cells,
+            keys.placement,
+            *entity,
+            placement,
+            step.start.0,
+        )?;
+    }
+    world
+        .cells
+        .stores
+        .raise_type_version(keys.placement, step.start.0);
+    let table = share.resource_read::<HierarchyTable>()?;
+    let mut outcome: Result<u32, EcsError> = Ok(0);
+    let allocations = allocation_counter::measure(|| {
+        outcome = (|| {
+            let mut plan = NeedPlan {
+                share,
+                version: step.start,
+                work: None,
+            };
+            Propagation::plan(state, &mut plan)?;
+            let blocks = plan.work.map_or(0, |work| work.blocks);
+            for block in 0..blocks {
+                Propagation::for_blocks(state, share, step.start, block..block + 1).run(&table)?;
+            }
+            Ok(blocks)
+        })();
+    })
+    .count_total;
+    let blocks = outcome?;
+    drop(table);
+    let mut ran = NodeSet::with_capacity(1);
+    ran.insert(NodeRank(0));
+    world.written_in(step, &ran);
+    Ok((allocations, blocks))
+}
+
+/// A world that grows between two steps: entities alone made by hundreds, some of them in an
+/// archetype the plan never saw, then all moved. The keeper made the room of the lists of the
+/// plan at the application that made them: the plan and the tasks allocate nothing.
+#[test]
+fn a_growing_world_allocates_nothing_at_the_plan() -> Result<(), EcsError> {
+    let mut world = world(1024)?;
+    world.set_propagation_costs(IN_SERIES)?;
+    let mut made = forest(&mut world)?;
+    let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
+    let share = share_of(&world)?;
+    let mut state = PropagationState::for_keys(keys);
+    for turn in 0..3 {
+        measured_step(&mut world, &share, &mut state, &made, turn)?;
+    }
+    for round in 0..3_u16 {
+        let before = world.hierarchy_status()?;
+        for at in 0..400_u32 {
+            made.push(spawn(&mut world, local(f64::from(at), 0.5), None)?);
+        }
+        // Entities alone of an archetype not seen yet: a depth without links.
+        for at in 0..50_u32 {
+            let depth = crate::spatial::placement::HierarchyDepth::new(round);
+            made.push(world.create_now(&mut ReflectedValues(&[
+                (Placement::DECL, &local(f64::from(at), 0.7)),
+                (GlobalPlacement::DECL, &GlobalPlacement::default()),
+                (crate::spatial::placement::HierarchyDepth::DECL, &depth),
+            ]))?);
+        }
+        let (allocations, blocks) = measured_step(
+            &mut world,
+            &share,
+            &mut state,
+            &made,
+            round.saturating_add(10),
+        )?;
+        assert_eq!(allocations, 0, "round {round}");
+        // Every chunk of entities alone moved, and the trees.
+        assert!(blocks > 10, "{blocks}");
+        let after = world.hierarchy_status()?;
+        assert!(after.lone_computed - before.lone_computed >= 750);
+        assert!(all_exact(&world, keys, &made)?);
+    }
     Ok(())
 }

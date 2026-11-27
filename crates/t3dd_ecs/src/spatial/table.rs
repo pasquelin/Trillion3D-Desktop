@@ -16,7 +16,7 @@
 //! by the table of the entities when it moved since; it is never wrong, only slower until the
 //! tree is built again (amendment 27 point 12: `ecs-L7c` follows the moves).
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::MemoryAccount;
@@ -223,7 +223,9 @@ pub struct HierarchyTable {
     /// The account of the memory of the table.
     account: MemoryAccount,
     /// The bytes the account holds for the table now.
-    counted: usize,
+    counted: AtomicUsize,
+    /// The first block that may have room past its nodes: those before it are full.
+    first_room: usize,
 }
 
 /// The description of `HierarchyTable`: an opaque value.
@@ -262,7 +264,8 @@ impl HierarchyTable {
             held: HeldRoom::default(),
             depths: Vec::new(),
             account,
-            counted: 0,
+            counted: AtomicUsize::new(0),
+            first_room: 0,
         }
     }
 
@@ -419,12 +422,21 @@ impl HierarchyTable {
     /// by node takes a new block only when it doubles, and the blocks it leaves take the trees
     /// that come after. Out of a step: a walk of the blocks.
     fn block_for(&mut self, len: usize) -> usize {
+        let has_room = |block: &TableBlock| block.room > block.nodes.len();
+        while self
+            .blocks
+            .get(self.first_room)
+            .is_some_and(|block| !has_room(block))
+        {
+            self.first_room = self.first_room.saturating_add(1);
+        }
         if let Some(found) = self
             .blocks
             .iter()
+            .skip(self.first_room)
             .position(|block| block.room.saturating_sub(block.nodes.len()) >= len)
         {
-            return found;
+            return found.saturating_add(self.first_room);
         }
         let room = if len > self.nodes_per_block {
             len.checked_next_power_of_two().unwrap_or(len)
@@ -478,24 +490,58 @@ impl HierarchyTable {
         }
         found.nodes.truncate(to);
         found.dead = 0;
+        self.first_room = self.first_room.min(index(block));
     }
 
-    /// Brings the memory account up to the room of the table.
-    fn recount(&mut self) {
-        let room = self
-            .bits
-            .saturating_mul(size_of::<TreeNode>())
-            .saturating_add(self.trees.capacity().saturating_mul(size_of::<Tree>()));
-        if room == self.counted {
+    /// Brings the memory account up to the room of the table and of the work of the
+    /// propagation: the blocks, the trees, the slots of the keeper, the counts by depth, the set
+    /// of the dirty nodes, the room of a subtree and of the chunks kept per depth, and the lists
+    /// of the plan (docs/design/ecs.md §6.2).
+    pub(crate) fn recount(&self) {
+        let bytes = |count: usize, each: usize| count.saturating_mul(each);
+        let slot_bytes = size_of::<u32>().saturating_add(size_of::<(u32, u32)>());
+        let mut room = bytes(self.bits, size_of::<TreeNode>())
+            .saturating_add(bytes(self.blocks.capacity(), size_of::<TableBlock>()))
+            .saturating_add(bytes(self.trees.capacity(), size_of::<Tree>()))
+            .saturating_add(bytes(self.free_trees.capacity(), size_of::<u32>()))
+            .saturating_add(bytes(self.slots.capacity(), slot_bytes))
+            .saturating_add(bytes(self.depth_counts.capacity(), size_of::<u32>()))
+            .saturating_add(bytes(self.depths.capacity(), size_of::<u16>()));
+        if let Ok(segment) = self.segment.try_borrow() {
+            room = room.saturating_add(bytes(
+                segment.capacity(),
+                size_of::<(GlobalPlacement, u16)>(),
+            ));
+        }
+        room = room.saturating_add(self.held.room_bytes());
+        if let Ok(step) = self.step.try_borrow() {
+            room = room.saturating_add(step.room_bytes());
+        }
+        let counted = self.counted.swap(room, Ordering::Relaxed);
+        if room == counted {
             return;
         }
-        if self.counted > 0 {
-            self.account.block_given_back(self.counted);
+        if counted > 0 {
+            self.account.block_given_back(counted);
         }
         if room > 0 {
             self.account.block_taken(room);
         }
-        self.counted = room;
+    }
+
+    /// Makes the room of the lists of the plan of the propagation, out of a step: the chunks
+    /// of entities alone `alone_chunks`, the chunks of nodes of trees `node_chunks`, the
+    /// archetypes `archetypes`; so that a world which grows between two steps does not allocate
+    /// at the plan (docs/design/ecs.md amendment 27 point 20 (f)). Through a shared borrow: the
+    /// table is not written, and does not wake the propagation.
+    pub(crate) fn reserve_plan(&self, alone_chunks: usize, node_chunks: usize, archetypes: usize) {
+        let grew = self
+            .step
+            .try_borrow_mut()
+            .is_ok_and(|mut step| step.reserve(alone_chunks, node_chunks, archetypes));
+        if grew {
+            self.recount();
+        }
     }
 
     /// Makes the room of the work of the propagation, out of a step: the set of the dirty
@@ -518,6 +564,7 @@ impl HierarchyTable {
         {
             held.reserve(depths);
         }
+        self.recount();
     }
 
     /// The nodes of the live trees.
@@ -580,8 +627,9 @@ pub(crate) fn index(value: u32) -> usize {
 impl Drop for HierarchyTable {
     /// The memory of the table goes back to the account with it.
     fn drop(&mut self) {
-        if self.counted > 0 {
-            self.account.block_given_back(self.counted);
+        let counted = *self.counted.get_mut();
+        if counted > 0 {
+            self.account.block_given_back(counted);
         }
     }
 }

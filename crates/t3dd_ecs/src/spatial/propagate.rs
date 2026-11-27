@@ -184,6 +184,53 @@ pub(crate) struct StepWork {
 }
 
 impl StepWork {
+    /// Makes the room of the lists of the plan: `alone_chunks` chunks of entities alone,
+    /// `node_chunks` chunks of nodes of trees, `archetypes` archetypes. Whether a list grew.
+    pub(crate) fn reserve(
+        &mut self,
+        alone_chunks: usize,
+        node_chunks: usize,
+        archetypes: usize,
+    ) -> bool {
+        let mut grew = false;
+        let mut room = |capacity: usize, len: usize, wanted: usize| {
+            let short = capacity < wanted;
+            grew |= short;
+            short.then(|| wanted.saturating_sub(len))
+        };
+        if let Some(more) = room(self.lone.capacity(), self.lone.len(), alone_chunks) {
+            self.lone.reserve(more);
+        }
+        if let Some(more) = room(
+            self.depth_chunks.capacity(),
+            self.depth_chunks.len(),
+            node_chunks,
+        ) {
+            self.depth_chunks.reserve(more);
+        }
+        if let Some(more) = room(self.alone.capacity(), self.alone.len(), archetypes) {
+            self.alone.reserve(more);
+        }
+        if let Some(more) = room(self.nodes.capacity(), self.nodes.len(), archetypes) {
+            self.nodes.reserve(more);
+        }
+        grew
+    }
+
+    /// The bytes of the room of the work of the plan.
+    pub(crate) fn room_bytes(&self) -> usize {
+        let chunk = size_of::<(ArchetypeId, BlockIndex)>();
+        let bits = self.dirty.capacity() / u8::BITS as usize;
+        bits.saturating_add(self.lone.capacity().saturating_mul(chunk))
+            .saturating_add(self.depth_chunks.capacity().saturating_mul(chunk))
+            .saturating_add(
+                self.alone
+                    .capacity()
+                    .saturating_add(self.nodes.capacity())
+                    .saturating_mul(size_of::<ArchetypeId>()),
+            )
+    }
+
     /// The room of the set of the dirty nodes, in bits.
     #[cfg(test)]
     pub(crate) fn dirty_room(&self) -> usize {
@@ -283,6 +330,16 @@ pub(crate) struct DepthHeld<'a> {
 /// chunk between two tasks, its memory reserved by the keeper to the deepest depth plus one.
 #[derive(Default)]
 pub(crate) struct HeldRoom(pub(crate) AtomicRefCell<Vec<DepthHeld<'static>>>);
+
+impl HeldRoom {
+    /// The bytes of its room.
+    pub(crate) fn room_bytes(&self) -> usize {
+        self.0.try_borrow().map_or(0, |list| {
+            list.capacity()
+                .saturating_mul(size_of::<DepthHeld<'static>>())
+        })
+    }
+}
 
 impl core::fmt::Debug for HeldRoom {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
