@@ -307,7 +307,7 @@ pub struct Host {
     tick: u64,
     waiting: VecDeque<Box<Envelope>>,
     ids: IdSource,
-    record: SequencedRing<CallRecordEntry>,
+    record: Option<SequencedRing<CallRecordEntry>>,
     /// The envelopes answered so far, not yet read by the test.
     pub answers: Vec<Envelope>,
     pub now: Nanos,
@@ -425,7 +425,7 @@ impl Host {
         players.add(true);
         let world = MainWorld {
             resources: vec![
-                Box::new(BoundaryReads::new(settings.inbound_capacity)),
+                Box::new(BoundaryReads::new(main.inbound_places())),
                 Box::new(players),
                 Box::new(OpenDocuments::default()),
             ],
@@ -507,7 +507,7 @@ impl Host {
                 tick: TickIndex(self.tick),
                 waiting: &mut self.waiting,
                 ids: &mut self.ids,
-                record: &mut self.record,
+                record: self.record.as_mut(),
                 deadline: Nanos(u64::MAX),
             },
         );

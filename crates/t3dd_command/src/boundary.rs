@@ -35,6 +35,7 @@ use crate::play::{Admission, DateKind, PlayLimits, PlayStamp, PlayerTable, Stamp
 use crate::record::CallRecordEntry;
 use crate::registry::{Registry, capacity};
 use crate::settings::{BoundaryBudget, LiveSettings};
+use core::num::NonZeroUsize;
 
 /// The reads of a step, ranged by node 1 for node 2: a resource of the world of each track
 /// (wrapped by the ECS in a resource of the foundation).
@@ -44,19 +45,22 @@ pub struct BoundaryReads {
 }
 
 impl BoundaryReads {
-    /// The table of reads of a track, reserved when the track is born, `inbound_capacity`
-    /// places (`command.inbound_capacity`). It comes checked, in the range of its setting
-    /// (the registry of settings judges; checked in a debug build).
-    pub fn new(inbound_capacity: u32) -> Self {
+    /// The table of reads of a track, reserved when the track is born: the places of its
+    /// inbound queue (`command.inbound_capacity`), as the opening of the track converted
+    /// them (`TrackCommands::inbound_places`). They come checked, in the range of the
+    /// setting (the registry of settings judges; checked in a debug build).
+    pub fn new(inbound_places: NonZeroUsize) -> Self {
         debug_assert!(
-            (crate::settings::bounds::INBOUND_CAPACITY_LEAST
-                ..=crate::settings::bounds::INBOUND_CAPACITY_MOST)
-                .contains(&inbound_capacity),
-            "`command.inbound_capacity` out of its range: {inbound_capacity}"
+            u32::try_from(inbound_places.get()).is_ok_and(|places| {
+                (crate::settings::bounds::INBOUND_CAPACITY_LEAST
+                    ..=crate::settings::bounds::INBOUND_CAPACITY_MOST)
+                    .contains(&places)
+            }),
+            "`command.inbound_capacity` out of its range: {inbound_places}"
         );
         Self {
-            pending: BoundedQueue::new(capacity(inbound_capacity)),
-            finished: BoundedQueue::new(capacity(inbound_capacity)),
+            pending: BoundedQueue::new(inbound_places),
+            finished: BoundedQueue::new(inbound_places),
         }
     }
 }
@@ -264,7 +268,8 @@ pub struct TrackCommands {
         reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
     )]
     order: Vec<Box<Envelope>>,
-    capacity: usize,
+    /// The places of its inbound queue, converted when the track opened.
+    capacity: NonZeroUsize,
     /// The ring of its record; none at `session.calls_capacity` 0, which records nothing.
     pub(crate) record: Option<SequencedRing<CallRecordEntry>>,
     pub(crate) ids: IdSource,
@@ -284,6 +289,12 @@ impl TrackCommands {
     /// The number of calls accepted and not yet applied.
     pub fn deferred(&self) -> usize {
         self.deferred.len()
+    }
+
+    /// The places of the inbound queue of the track, converted when it opened: what its table
+    /// of reads (`BoundaryReads::new`) is sized by.
+    pub fn inbound_places(&self) -> NonZeroUsize {
+        self.capacity
     }
 
     /// The number of game actions waiting for their date.
@@ -373,8 +384,21 @@ impl Registry {
         limits: &PlayLimits,
     ) -> Result<TrackCommands, CommandError> {
         limits.checked()?;
+        // The places of its queues, converted once here, where the track opens: a value of
+        // 0 is refused with its range, never raised to one place.
+        let places = capacity(LiveSettings::get(&self.live.inbound_capacity)).ok_or_else(|| {
+            built(
+                codes::INVALID_ARGUMENTS,
+                crate::settings::out_of_range_text(
+                    "command.inbound_capacity",
+                    0,
+                    crate::settings::bounds::INBOUND_CAPACITY_LEAST,
+                    crate::settings::bounds::INBOUND_CAPACITY_MOST,
+                ),
+            )
+        })?;
         let inbound = self
-            .open_inbound(track, limits)
+            .open_inbound(track, limits, places)
             .ok_or_else(|| crate::gate::unknown_track(track))?;
         inbound.next_tick.store(0, Ordering::Release);
         inbound.players.forget();
@@ -394,13 +418,10 @@ impl Registry {
         // Its record, reserved now; the readers of the session read it from its birth. At
         // `session.calls_capacity` 0, no record: no ring, nothing to read.
         let record =
-            crate::registry::record_capacity(LiveSettings::get(&self.live.session_calls_capacity))
-                .map(SequencedRing::new);
+            capacity(LiveSettings::get(&self.live.session_calls_capacity)).map(SequencedRing::new);
         if let Ok(mut reader) = inbound.record.lock() {
             *reader = record.as_ref().map(SequencedRing::reader);
         }
-        let capacity = usize::try_from(LiveSettings::get(&self.live.inbound_capacity))
-            .map_err(|_| crate::gate::internal())?;
         let pending =
             usize::try_from(limits.pending_capacity).map_err(|_| crate::gate::internal())?;
         let per_step = usize::try_from(limits.max_per_tick.saturating_mul(limits.max_players))
@@ -412,12 +433,12 @@ impl Registry {
             )
         })?;
         Ok(TrackCommands {
-            waiting: VecDeque::with_capacity(capacity + pending),
-            deferred: VecDeque::with_capacity(capacity),
-            again: VecDeque::with_capacity(capacity),
+            waiting: VecDeque::with_capacity(places.get() + pending),
+            deferred: VecDeque::with_capacity(places.get()),
+            again: VecDeque::with_capacity(places.get()),
             dated: Vec::with_capacity(pending),
             order: Vec::with_capacity(per_step.min(pending)),
-            capacity,
+            capacity: places,
             record,
             ids,
             gestures: GestureTable::new(crate::settings::bounds::GESTURE_MAX_OPEN_MOST),
@@ -535,7 +556,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     while let Some(envelope) = commands.again.pop_back() {
         commands.deferred.push_front(envelope);
     }
-    while commands.waiting.len() + commands.deferred.len() + in_flight < commands.capacity {
+    while commands.waiting.len() + commands.deferred.len() + in_flight < commands.capacity.get() {
         let Some(envelope) = inbound.inbound.pop() else {
             break;
         };
@@ -1430,8 +1451,9 @@ pub struct GlobalInput<'w> {
     /// The source of identities of the service lot: what the end of a global job creates.
     pub ids: &'w mut IdSource,
     /// The ring of the record of the global commands (`Registry::open_global_record`): one
-    /// entry per call applied, its rank counted in the pass.
-    pub record: &'w mut SequencedRing<CallRecordEntry>,
+    /// entry per call applied, its rank counted in the pass; none at
+    /// `session.calls_capacity` 0, which records nothing.
+    pub record: Option<&'w mut SequencedRing<CallRecordEntry>>,
     /// The end of the budget of the lot, on the registry's clock. The first element of a pass
     /// always begins, the budget spent or not, so that each pass moves on; what is not begun
     /// by then after it stays for the next pass, in its order, nothing lost.
@@ -1639,8 +1661,8 @@ struct ServicePass<'w> {
     /// How many commands at the head of `later` a retry the deadline cut has still to
     /// prepare again; 0 for a retry of the whole list.
     retry_left: usize,
-    /// The record of the global commands.
-    record: &'w mut SequencedRing<CallRecordEntry>,
+    /// The record of the global commands; none without a record.
+    record: Option<&'w mut SequencedRing<CallRecordEntry>>,
     /// The end of the budget of the lot.
     deadline: Nanos,
     /// The number of this pass, from 1: in each entry of the record.
@@ -1709,9 +1731,12 @@ impl ServicePass<'_> {
         }
         let rank = self.rank;
         self.rank += 1;
-        let mut entry = CallRecordEntry::of(self.registry, envelope, self.tick, rank);
-        entry.pass = self.number;
-        self.record.push(entry);
+        // Without a record (`session.calls_capacity` 0), nothing written.
+        if let Some(record) = self.record.as_deref_mut() {
+            let mut entry = CallRecordEntry::of(self.registry, envelope, self.tick, rank);
+            entry.pass = self.number;
+            record.push(entry);
+        }
         self.registry.emit_core(
             CoreTopic::Applied,
             crate::gate::MAIN_TRACK,

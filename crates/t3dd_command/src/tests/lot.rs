@@ -303,6 +303,59 @@ impl crate::persist::StorageBackend for AttemptsSeen {
 }
 
 #[test]
+fn capacities_of_zero_never_raised_to_one_place() -> Outcome {
+    use crate::settings::bounds as b;
+    // Past the bounds, a table of no place is refused where it is converted, at the freeze,
+    // with its key and its range, never made of one place.
+    for (zero, said) in [
+        (
+            CommandSettingsValues {
+                outbound_capacity: 0,
+                ..settings()
+            },
+            format!(
+                "`command.outbound_capacity` is 0, out of its range: {} to {}",
+                b::OUTBOUND_CAPACITY_LEAST,
+                b::OUTBOUND_CAPACITY_MOST
+            ),
+        ),
+        (
+            CommandSettingsValues {
+                job_max_running: 0,
+                ..settings()
+            },
+            format!(
+                "`job.max_running` is 0, out of its range: {} to {}",
+                b::JOB_MAX_RUNNING_LEAST,
+                b::JOB_MAX_RUNNING_MOST
+            ),
+        ),
+    ] {
+        let refused = registry_past_bounds(&zero, host(true), |_| Ok(())).err();
+        assert!(
+            refused.is_some_and(|error| error.to_string().contains(&said)),
+            "{said}"
+        );
+    }
+    // A ring of events of no place: the subscription is refused where it converts it.
+    let registry = registry_past_bounds(
+        &CommandSettingsValues {
+            event_ring_capacity: 0,
+            ..settings()
+        },
+        host(true),
+        |_| Ok(()),
+    )?;
+    let topic = registry.topic("job.paused").ok_or("job.paused")?;
+    assert!(
+        registry
+            .subscribe(crate::ids::SourceId::live(1), &[topic])
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
 fn values_out_of_their_range_refused_at_the_freeze() -> Outcome {
     // A value under its lower bound is refused with its range, never raised to it.
     for (low, said) in [
@@ -1772,7 +1825,7 @@ fn global_job_end_applied_in_the_service_lot() -> Outcome {
                 tick: TickIndex(0),
                 waiting: &mut waiting,
                 ids: &mut track.commands.ids,
-                record: &mut registry.open_global_record(),
+                record: registry.open_global_record().as_mut(),
                 deadline: t3dd_base::Nanos(u64::MAX),
             },
         );

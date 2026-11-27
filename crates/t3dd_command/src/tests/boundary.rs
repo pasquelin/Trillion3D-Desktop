@@ -277,7 +277,7 @@ fn tracks_boundaries_share_nothing() -> Outcome {
         (Some(0), Some(0))
     );
     assert_eq!((first.world.value, second.world.value), (1, 2));
-    let mut lent = TestWorld::new(&first.limits, 16);
+    let mut lent = TestWorld::new(&first.limits, LEAST_INBOUND_PLACES);
     let report = crate::boundary::apply_global_writes(
         &registry,
         crate::boundary::GlobalInput {
@@ -286,7 +286,7 @@ fn tracks_boundaries_share_nothing() -> Outcome {
             tick: TickIndex(1),
             waiting: &mut waiting,
             ids: &mut first.commands.ids,
-            record: &mut registry.open_global_record(),
+            record: registry.open_global_record().as_mut(),
             deadline: t3dd_base::Nanos(u64::MAX),
         },
     );

@@ -180,7 +180,7 @@ fn system_cannot_send_setting_command() -> Outcome {
         registry: &host.commands,
         history: t3dd_command::HistoryStore::new(t3dd_command::HistoryBounds {
             max_steps: 10,
-            max_bytes: 1 << 16,
+            max_bytes: t3dd_command::settings::bounds::HISTORY_MAX_BYTES_LEAST,
         }),
         ids: t3dd_base::IdSource::new(t3dd_base::SessionSeed(4), 1)?,
         outcomes: Vec::new(),
@@ -233,7 +233,7 @@ fn untyped_setting_command_from_system_refused() -> Outcome {
         registry: &host.commands,
         history: t3dd_command::HistoryStore::new(t3dd_command::HistoryBounds {
             max_steps: 10,
-            max_bytes: 1 << 16,
+            max_bytes: t3dd_command::settings::bounds::HISTORY_MAX_BYTES_LEAST,
         }),
         ids: t3dd_base::IdSource::new(t3dd_base::SessionSeed(3), 1)?,
         outcomes: Vec::new(),

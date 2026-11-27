@@ -591,11 +591,32 @@ impl RegistryBuilder {
                 }
             }
         }
-        let outbound_capacity = capacity(self.settings.outbound_capacity);
+        use crate::settings::bounds as b;
+        let outbound_places = places_at_freeze(
+            "command.outbound_capacity",
+            self.settings.outbound_capacity,
+            b::OUTBOUND_CAPACITY_LEAST,
+            b::OUTBOUND_CAPACITY_MOST,
+        )?;
+        let inbound_places = places_at_freeze(
+            "command.inbound_capacity",
+            self.settings.inbound_capacity,
+            b::INBOUND_CAPACITY_LEAST,
+            b::INBOUND_CAPACITY_MOST,
+        )?;
+        let running_places = places_at_freeze(
+            "job.max_running",
+            self.settings.job_max_running,
+            b::JOB_MAX_RUNNING_LEAST,
+            b::JOB_MAX_RUNNING_MOST,
+        )?;
         let job_slots = self
             .settings
             .job_max_running
             .saturating_add(self.settings.job_finished_kept);
+        // The places of the jobs running and of the ends kept, as the table of jobs.
+        let slot_places = running_places
+            .saturating_add(usize::try_from(self.settings.job_finished_kept).unwrap_or(usize::MAX));
         let node1_reads = crate::commands::NODE1_READS.map(|name| by_name.get(name).copied());
         let by_decl = commands
             .iter()
@@ -630,10 +651,10 @@ impl RegistryBuilder {
             host: self.host,
             generation,
             tracks: TrackSlots::new(),
-            outbound: BoundedQueue::new(outbound_capacity),
-            global_queue: BoundedQueue::new(capacity(self.settings.inbound_capacity)),
-            later: BoundedQueue::new(capacity(self.settings.inbound_capacity)),
-            held_starts: BoundedQueue::new(capacity(job_slots)),
+            outbound: BoundedQueue::new(outbound_places),
+            global_queue: BoundedQueue::new(inbound_places),
+            later: BoundedQueue::new(inbound_places),
+            held_starts: BoundedQueue::new(slot_places),
             room_wanted: AtomicBool::new(false),
             room_made: AtomicBool::new(false),
             retry_carried: AtomicBool::new(false),
@@ -643,9 +664,9 @@ impl RegistryBuilder {
             left_counted: Default::default(),
             service_waker: OnceLock::new(),
             global_record: std::sync::Mutex::new(None),
-            poses: BoundedQueue::new(capacity(job_slots)),
-            sleepers: BoundedQueue::new(capacity(self.settings.job_max_running)),
-            refused: BoundedQueue::new(capacity(self.settings.job_max_running)),
+            poses: BoundedQueue::new(slot_places),
+            sleepers: BoundedQueue::new(running_places),
+            refused: BoundedQueue::new(running_places),
             overflow: std::sync::Mutex::new(std::collections::VecDeque::new()),
             overflowed: AtomicUsize::new(0),
             waker: OnceLock::new(),
@@ -715,15 +736,30 @@ impl Registry {
     }
 }
 
-/// The places of a ring of the record of the calls, `session.calls_capacity`: none at 0,
-/// which records nothing; never raised to one.
-pub(crate) fn record_capacity(count: u32) -> Option<NonZeroUsize> {
+/// `count` places, in the type that excludes none: `None` at 0, never raised to one. Run
+/// once, at the gate that judges the range of the setting (the freeze, the opening of a
+/// track, a subscription), which turns `None` into its refusal; past the gate the places
+/// travel in this type. The record of the calls (`session.calls_capacity`) takes `None` as
+/// no record.
+pub(crate) fn capacity(count: u32) -> Option<NonZeroUsize> {
     NonZeroUsize::new(usize::try_from(count).ok()?)
 }
 
-/// A capacity of at least one.
-pub(crate) fn capacity(count: u32) -> NonZeroUsize {
-    NonZeroUsize::new(usize::try_from(count).unwrap_or(1)).unwrap_or(NonZeroUsize::MIN)
+/// The places of a table of the setting `key`, converted at the freeze: a count of 0 is
+/// refused with the key and its range (the freeze judged the ranges before; only a freeze
+/// past the bounds meets it here).
+fn places_at_freeze(
+    key: &str,
+    count: u32,
+    least: u32,
+    most: u32,
+) -> Result<NonZeroUsize, RegistrationError> {
+    capacity(count).ok_or_else(|| {
+        refused(
+            codes::DECLARATION_INVALID,
+            crate::settings::out_of_range_text(key, count, least, most),
+        )
+    })
 }
 
 /// The refusal of a reserved domain taken by another module.
@@ -1196,12 +1232,12 @@ impl Registry {
         &self,
         track: TrackId,
         limits: &PlayLimits,
+        places: NonZeroUsize,
     ) -> Option<&TrackInbound> {
-        let inbound_capacity = LiveSettings::get(&self.live.inbound_capacity);
         let inbound = self
             .tracks
             .get_or_init(usize::from(track.to_raw()), || TrackInbound {
-                inbound: BoundedQueue::new(capacity(inbound_capacity)),
+                inbound: BoundedQueue::new(places),
                 open: AtomicBool::new(false),
                 players: PublishedPlayers::new(limits.max_players),
                 gestures: crate::boundary::PublishedGestures::new(),
@@ -1335,13 +1371,13 @@ impl Registry {
     /// Opens the ring of the record of the global commands, `session.calls_capacity` places,
     /// and keeps its reader for the commands of the session that read the record (as for the
     /// ring of a track): the frame takes it once, at its start, and lends it to node S2 by
-    /// `GlobalInput::record`. Opened again, the reader follows the new ring.
-    pub fn open_global_record(&self) -> SequencedRing<CallRecordEntry> {
-        let record = SequencedRing::new(capacity(LiveSettings::get(
-            &self.live.session_calls_capacity,
-        )));
+    /// `GlobalInput::record`. Opened again, the reader follows the new ring. At
+    /// `session.calls_capacity` 0, no record: no ring, nothing to read, `None`.
+    pub fn open_global_record(&self) -> Option<SequencedRing<CallRecordEntry>> {
+        let record =
+            capacity(LiveSettings::get(&self.live.session_calls_capacity)).map(SequencedRing::new);
         if let Ok(mut reader) = self.global_record.lock() {
-            *reader = Some(record.reader());
+            *reader = record.as_ref().map(SequencedRing::reader);
         }
         record
     }

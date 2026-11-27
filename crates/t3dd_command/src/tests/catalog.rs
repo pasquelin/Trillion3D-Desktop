@@ -336,12 +336,12 @@ fn commands_from_systems_run_on_the_world() -> Outcome {
     impl crate::decl::SystemSendable for Move {}
     let registry = registry()?;
     let limits = PlayLimits::with_rules(STEPS_NONZERO);
-    let mut world = TestWorld::new(&limits, 16);
+    let mut world = TestWorld::new(&limits, LEAST_INBOUND_PLACES);
     let mut sink = Sink {
         registry: &registry,
         history: HistoryStore::new(HistoryBounds {
-            max_steps: 1,
-            max_bytes: 1,
+            max_steps: crate::settings::bounds::HISTORY_MAX_STEPS_LEAST,
+            max_bytes: crate::settings::bounds::HISTORY_MAX_BYTES_LEAST,
         }),
         ids: t3dd_base::IdSource::new(t3dd_base::SessionSeed(1), 0)?,
         recorded: Vec::new(),
@@ -389,7 +389,7 @@ fn play_log_replays_the_actions_of_a_step() -> Outcome {
         )
     );
     let limits = PlayLimits::with_rules(STEPS_NONZERO);
-    let mut world = TestWorld::new(&limits, 16);
+    let mut world = TestWorld::new(&limits, LEAST_INBOUND_PLACES);
     let report =
         crate::play_log::replay_logged_inputs(&registry, &mut log, TickIndex(3), &mut world);
     assert_eq!((report.replayed, world.value), (1, 2));
@@ -512,7 +512,7 @@ fn play_log_replays_by_declaration_after_a_reload() -> Outcome {
     })?;
     assert_ne!(after.find("demo.move"), Some(id));
     let limits = PlayLimits::with_rules(STEPS_NONZERO);
-    let mut world = TestWorld::new(&limits, 16);
+    let mut world = TestWorld::new(&limits, LEAST_INBOUND_PLACES);
     let report = crate::play_log::replay_logged_inputs(&after, &mut log, TickIndex(2), &mut world);
     assert_eq!((report.replayed, world.value), (1, 3));
     Ok(())

@@ -5,6 +5,7 @@
 //! writer, readers without a lock). A full queue counts the record lost, and a reader that
 //! comes late learns of the gap, never a silence.
 
+use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
@@ -93,7 +94,9 @@ impl FixedRecord for EventRecord {
 pub(crate) struct TopicState {
     pub(crate) decl: &'static TopicDecl,
     subscribers: AtomicU32,
-    queue: OnceLock<BoundedQueue<EventRecord>>,
+    /// Its queue, made at its first subscriber, with the places of its ring, converted by
+    /// that subscription (`event.ring_capacity`).
+    queue: OnceLock<(BoundedQueue<EventRecord>, NonZeroUsize)>,
     lost: AtomicU64,
     reader: OnceLock<RingReader<EventRecord>>,
     /// The global number of the newest record its ring let go, 0 before any: a reader
@@ -503,7 +506,7 @@ impl Registry {
         if state.subscribers.load(Ordering::Acquire) == 0 {
             return false;
         }
-        let Some(queue) = state.queue.get() else {
+        let Some((queue, _)) = state.queue.get() else {
             return false;
         };
         let record = EventRecord {
@@ -526,7 +529,9 @@ impl Registry {
     /// `event.max_subscriptions` already.
     pub fn subscribe(&self, source: SourceId, topics: &[TopicId]) -> Option<SubscriptionId> {
         let max = LiveSettings::get(&self.live.event_max_subscriptions);
-        let ring = LiveSettings::get(&self.live.event_ring_capacity);
+        // The places of the queue and of the ring of a topic, converted once here: 0 refuses
+        // the subscription, never raised to one place.
+        let places = capacity(LiveSettings::get(&self.live.event_ring_capacity))?;
         let mut table = self.events.subscriptions.lock().ok()?;
         for topic in topics {
             let state = self.events.topics.get(usize::from(topic.0))?;
@@ -541,7 +546,7 @@ impl Registry {
             if let Some(state) = self.events.topics.get(usize::from(topic.0)) {
                 state
                     .queue
-                    .get_or_init(|| BoundedQueue::new(capacity(ring)));
+                    .get_or_init(|| (BoundedQueue::new(places), places));
                 state.subscribers.fetch_add(1, Ordering::AcqRel);
                 // From now on: what came before is not this subscription's, its losses
                 // neither.
@@ -746,16 +751,15 @@ impl Registry {
     /// Empties the queues into the rings, numbering each record: the sorter's work, off the
     /// frame.
     pub fn sort_events(&self, sorter: &mut EventSorter) -> u64 {
-        let ring_capacity = LiveSettings::get(&self.live.event_ring_capacity);
         let mut sorted = 0;
         for (rank, state) in self.events.topics.iter().enumerate() {
-            let Some(queue) = state.queue.get() else {
+            let Some((queue, places)) = state.queue.get() else {
                 continue;
             };
             let ring = &mut sorter.rings[rank];
             let mut push = |mut record: EventRecord, next: &mut u64| {
                 let ring = ring.get_or_insert_with(|| {
-                    let ring = SequencedRing::new(capacity(ring_capacity));
+                    let ring = SequencedRing::new(*places);
                     // Set once: the ring of a topic is made at its first record.
                     let _made = state.reader.set(ring.reader()).is_ok();
                     ring
