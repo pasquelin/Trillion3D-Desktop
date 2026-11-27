@@ -1194,11 +1194,16 @@ fn keyed_former_name_holds_its_key_once() -> Result<(), String> {
             }
         }
     };
-    holds(
-        &refused(&keyed("kit.former_level", "kit.level_max"))?,
-        "the former name `kit.former_level` of the setting per key `kit.level.*` does not hold \
-         one `*`, a whole segment, wherever it is (first, in the middle or last)",
-    )?;
+    // No `*`, two, or one inside a segment: each refused with the same rule.
+    for former in ["kit.former_level", "kit.*.former.*", "kit.former_*"] {
+        holds(
+            &refused(&keyed(former, "kit.level_max"))?,
+            &format!(
+                "the former name `{former}` of the setting per key `kit.level.*` does not hold \
+                 one `*`, a whole segment, wherever it is (first, in the middle or last)"
+            ),
+        )?;
+    }
     // With its `.*`, accepted; a replacement need not end with it (a setting per key may be
     // replaced by a single setting), and may (by another setting per key).
     written(&keyed("kit.former_level.*", "kit.level_max")).map(drop)?;
