@@ -121,9 +121,8 @@ struct BatchNative {
 // programming guide, read): the command buffer, its pass descriptor and its open encoder are owned
 // by one batch, which one worker encodes, then moves whole to the submission, or by one pool, which
 // one worker owns. P174 — not verified (Apple's rule on an allocator used from several threads is
-// not read, `metal-pont-L1`): the allocator moves with them, and only their owner calls it, at
-// the opening of a batch. They move between threads; nothing shares them by reference, so no
-// `Sync`.
+// not read, `metal-pont-L1`): the allocator moves with them, and only their owner calls it, at the
+// opening of a batch. They move between threads; nothing shares them by reference, so no `Sync`.
 unsafe impl Send for BatchNative {}
 
 /// What a pool shares with the parts of its batches: whether one of its batches is open, and the
@@ -540,8 +539,11 @@ impl BatchNative {
                 // SAFETY: P53 — both ranges are inside their buffers and aligned (checked by
                 // `copy_buffer` and `read_back`); P55 — in one buffer they do not overlap; P56 —
                 // the uses are present; P68 — both buffers are live slots of this device, read in
-                // the batch's open guard, so alive until the GPU is done (invariant 1); the
-                // hazards between commands are the engine's cuts (resources are not tracked).
+                // the batch's open guard, so alive until the GPU is done (invariant 1). Not held in
+                // this lot: the order between two commands of one batch that touch the same
+                // resource (no resource is tracked, and the cuts that order them, F16j and P139,
+                // come with the lot amendment 2 of the design names). Two such commands may
+                // overlap: a wrong image, never an access outside these ranges.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
                         source,
@@ -553,7 +555,12 @@ impl BatchNative {
                 }
             }
             CopyEncoder::Metal3(encoder) => {
-                // SAFETY: as above (P53, P55, P56, P68), on the blit encoder of Metal 3.
+                // SAFETY: P53, P55, P56, P68 — held as for the copy of Metal 4 just above, by the
+                // same checks, on the blit encoder of Metal 3. Not held in this lot: the order
+                // between two commands of one batch that touch the same resource (no resource is
+                // tracked, and the cuts that order them, F16j and P139, come with the lot amendment
+                // 2 of the design names). Two such commands may overlap: a wrong image, never an
+                // access outside these ranges.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
                         source,
@@ -584,8 +591,12 @@ impl BatchNative {
             CopyEncoder::Metal4(encoder) => {
                 // SAFETY: P53 — the size is the texture's own, slice and level its only ones; the
                 // destination range holds the packed rows (checked by `read_back`); P56 — the
-                // texture has the use; P68 — the texture is a live slot read in the open guard,
-                // the destination buffer the device's readback ring, alive with the device.
+                // texture has the use; P68 — the texture is a live slot read in the open guard, the
+                // destination buffer the device's readback ring, alive with its slots, which the
+                // batch holds. Not held in this lot: the order between two commands of one batch
+                // that touch the same resource (no resource is tracked, and the cuts that order
+                // them, F16j and P139, come with the lot amendment 2 of the design names). Two such
+                // commands may overlap: a wrong image, never an access outside these ranges.
                 unsafe {
                     encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
                         source, ONLY_SLICE, ONLY_LEVEL, ORIGIN, size, destination,
@@ -594,7 +605,12 @@ impl BatchNative {
                 }
             }
             CopyEncoder::Metal3(encoder) => {
-                // SAFETY: as above (P53, P56, P68), on the blit encoder of Metal 3.
+                // SAFETY: P53, P56, P68 — held as for the copy of Metal 4 just above, by the same
+                // checks, on the blit encoder of Metal 3. Not held in this lot: the order between
+                // two commands of one batch that touch the same resource (no resource is tracked,
+                // and the cuts that order them, F16j and P139, come with the lot amendment 2 of the
+                // design names). Two such commands may overlap: a wrong image, never an access
+                // outside these ranges.
                 unsafe {
                     encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
                         source, ONLY_SLICE, ONLY_LEVEL, ORIGIN, size, destination,
@@ -620,9 +636,13 @@ impl BatchNative {
         let size = texture_size(texture);
         match self.copy_encoder()? {
             CopyEncoder::Metal4(encoder) => {
-                // SAFETY: P53 — the source range holds every row of the texture at the given
-                // pitch, and the size is the texture's own (checked by `copy_buffer_to_texture`);
-                // P56 — the uses are present; P68 — both are live slots read in the open guard.
+                // SAFETY: P53 — the source range holds every row of the texture at the given pitch,
+                // and the size is the texture's own (checked by `copy_buffer_to_texture`); P56 —
+                // the uses are present; P68 — both are live slots read in the open guard. Not held
+                // in this lot: the order between two commands of one batch that touch the same
+                // resource (no resource is tracked, and the cuts that order them, F16j and P139,
+                // come with the lot amendment 2 of the design names). Two such commands may
+                // overlap: a wrong image, never an access outside these ranges.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
                         source, source_offset, bytes_per_row, bytes_per_image, size,
@@ -631,7 +651,12 @@ impl BatchNative {
                 }
             }
             CopyEncoder::Metal3(encoder) => {
-                // SAFETY: as above (P53, P56, P68), on the blit encoder of Metal 3.
+                // SAFETY: P53, P56, P68 — held as for the copy of Metal 4 just above, by the same
+                // checks, on the blit encoder of Metal 3. Not held in this lot: the order between
+                // two commands of one batch that touch the same resource (no resource is tracked,
+                // and the cuts that order them, F16j and P139, come with the lot amendment 2 of the
+                // design names). Two such commands may overlap: a wrong image, never an access
+                // outside these ranges.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
                         source, source_offset, bytes_per_row, bytes_per_image, size,
@@ -1030,8 +1055,12 @@ impl BridgeDevice {
         Ok(match self.queue_object(queue)? {
             QueueObject::Metal4(queue) => {
                 let pass = MTL4RenderPassDescriptor::new();
-                // SAFETY: P40 — the first colour attachment exists on every device: the index is
-                // inside the array.
+                // SAFETY: the index of an attachment has no line of the audit yet (P40 speaks of
+                // the targets of a pass; amendment 2 of the design adds it). The index is
+                // `CLEARED_ATTACHMENT`, the first: the array of the colour attachments of a pass
+                // descriptor has an entry at every index below the largest count of colour
+                // attachments, which is above one on every family of the floor (recalled, not read
+                // again in this lot), so the first is inside it.
                 let attachment = unsafe {
                     pass.colorAttachments()
                         .objectAtIndexedSubscript(CLEARED_ATTACHMENT)
@@ -1052,7 +1081,12 @@ impl BridgeDevice {
             }
             QueueObject::Metal3(queue) => {
                 let pass = MTLRenderPassDescriptor::new();
-                // SAFETY: P40 — the first colour attachment exists on every device.
+                // SAFETY: the index of an attachment has no line of the audit yet (P40 speaks of
+                // the targets of a pass; amendment 2 of the design adds it). The index is
+                // `CLEARED_ATTACHMENT`, the first: the array of the colour attachments of a pass
+                // descriptor has an entry at every index below the largest count of colour
+                // attachments, which is above one on every family of the floor (recalled, not read
+                // again in this lot), so the first is inside it.
                 let attachment = unsafe {
                     pass.colorAttachments()
                         .objectAtIndexedSubscript(CLEARED_ATTACHMENT)
@@ -1122,8 +1156,8 @@ fn commit_one(
 ) {
     let mut buffers = [NonNull::from(buffer)];
     let count = buffers.len();
-    // SAFETY: P72 — the command buffer is ended, of this device, and committed once: its batch
-    // is consumed by `submit`; the pointer is to an array of `count` command buffers, alive for
-    // the call (the batch holds the buffer); P75 — the caller holds the queue's token.
+    // SAFETY: P72 — the command buffer is ended, of this device, and committed once: its batch is
+    // consumed by `submit`; the pointer is to an array of `count` command buffers, alive for the
+    // call (the batch holds the buffer); P75 — the caller holds the queue's token.
     unsafe { queue.commit_count(NonNull::from(&mut buffers).cast(), count) };
 }

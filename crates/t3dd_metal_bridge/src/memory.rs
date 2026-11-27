@@ -73,8 +73,10 @@ impl MemoryKind {
         }
     }
 
-    /// The options of a resource of this kind. No resource is tracked by the driver: the
-    /// order between encoders is given by the engine's cuts (§3.9, EX-15).
+    /// The options of a resource of this kind. No resource is tracked by the driver: the order
+    /// between two commands that touch it is the engine's, by the cuts of §3.9 (EX-15), which
+    /// come with the lot amendment 2 of the design names (F16j, P139); until then, nothing in a
+    /// batch orders them.
     pub(crate) fn options(self) -> MTLResourceOptions {
         let storage = match self.storage_mode() {
             MTLStorageMode::Private => MTLResourceOptions::StorageModePrivate,

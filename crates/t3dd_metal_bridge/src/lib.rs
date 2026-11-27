@@ -35,7 +35,8 @@
 //!
 //! **Every `unsafe` of the crate** is a native call of the audit (its `// SAFETY:` names the line
 //! P of the audit it rests on and what holds it), or a mark `Send` or `Sync` of the `unsafe` of
-//! structure (P171 to P176, P179), on a wrapper of ours, as small as can be. The table of the
+//! structure (P171 to P176; P174, the allocator of Metal 4, held by the mark P173 of the parts of a
+//! batch, which own it), on a wrapper of ours, as small as can be. The table of the
 //! native objects holds none (`arc-swap`).
 
 #[cfg(any(
