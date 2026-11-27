@@ -860,37 +860,23 @@ fn range_bound(expr: &Expr, ty: &Type, number: &str) -> Option<TokenStream> {
             let written = syn::LitFloat::new(written.base10_digits(), written.span());
             quote!(#written)
         }),
-        // A written integer negated holds once negated, at the end of its type too
-        // (`range(-128..=127)` for an `i8`; point 48 (b)): written as it is, never checked
-        // again as the positive integer it negates.
         Expr::Unary(syn::ExprUnary {
             op: syn::UnOp::Neg(_),
             expr: inner,
             ..
-        }) if !float
-            && matches!(
-                &**inner,
-                Expr::Lit(syn::ExprLit {
-                    lit: syn::Lit::Int(_),
-                    ..
-                })
-            ) =>
-        {
-            let Expr::Lit(syn::ExprLit {
+        }) => match &**inner {
+            // A written integer negated holds once negated, at the end of its type too
+            // (`range(-128..=127)` for an `i8`; point 48 (b)): written as it is, never checked
+            // again as the positive integer it negates.
+            Expr::Lit(syn::ExprLit {
                 lit: syn::Lit::Int(int),
                 ..
-            }) = &**inner
-            else {
-                return None;
-            };
-            let int = unsuffixed_int(int);
-            Some(quote!(-#int))
-        }
-        Expr::Unary(syn::ExprUnary {
-            op: syn::UnOp::Neg(_),
-            expr: inner,
-            ..
-        }) => range_bound(inner, ty, number).map(|bound| quote!(-#bound)),
+            }) if !float => {
+                let int = unsuffixed_int(int);
+                Some(quote!(-#int))
+            }
+            _ => range_bound(inner, ty, number).map(|bound| quote!(-#bound)),
+        },
         Expr::Path(_) => Some(quote!((#expr) as #ty)),
         Expr::Paren(paren) => range_bound(&paren.expr, ty, number),
         Expr::Group(group) => range_bound(&group.expr, ty, number),

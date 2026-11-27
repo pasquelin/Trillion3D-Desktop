@@ -2,16 +2,15 @@
 //! switch of profile, a color space a project names, files swapped in), and a world applies
 //! its buffer at step 1c without allocating, a changed list included, with fake worlds.
 
-use t3dd_base::{ColorSpace, HostProfile, TrackId};
-use t3dd_settings::{
-    Address, ClearRequest, ClearWhat, EntryValue, FileLayer, ParsedSettingsFile, ProfileDef,
-    PublishTarget, PublishedCopies, SettingRef, SettingTarget, SettingType, SettingValue,
-    SettingsBatch, SettingsEntry, SettingsPublisher, SettingsRegistry, Source, SourceSnapshot,
-    VersionOut, WriteRequest, prepare_source,
-};
-
+use t3dd_base::{ColorSpace, HostProfile, ModuleName, TickIndex, TrackId};
 use t3dd_reflect::Reflect;
-use t3dd_settings::{CombinationError, SettingSetValue, Settings};
+use t3dd_settings::{
+    Address, ClearRequest, ClearWhat, CombinationError, EntryValue, FileLayer, ImposedValues,
+    ParsedSettingsFile, ProfileDef, PublishTarget, PublishedCopies, SettingRef, SettingSetValue,
+    SettingTarget, SettingType, SettingValue, Settings, SettingsBatch, SettingsEntry,
+    SettingsPublisher, SettingsRegistry, Source, SourceSnapshot, VersionOut, WriteRequest,
+    prepare_source,
+};
 
 use crate::sets::{FRAME_SET, LEVEL_SET, SHADOW_SET, THROTTLE_SET, key as name_key, name};
 use crate::{builder, entry, file, freeze, key, names, origin, position, under};
@@ -160,7 +159,7 @@ fn settings_task_allocates_nothing_in_steady_state() {
         })
         .collect();
     let mut second = builder(HostProfile::Development);
-    if let Err(error) = second.add_set(t3dd_base::ModuleName("stride"), StrideSettings::DECL) {
+    if let Err(error) = second.add_set(ModuleName("stride"), StrideSettings::DECL) {
         panic!("the stride is declared: {error}");
     }
     let stride = key(second.decl_index(), "stride.rate");
@@ -271,9 +270,9 @@ fn settings_task_allocates_nothing_in_steady_state() {
         // A stride its authority imposes on the main world, which the check of its set admits:
         // posed off the task, applied and judged in it (`docs/design/reglages.md`, amendment
         // 19, point 50 (a)).
-        let mut imposed = t3dd_settings::ImposedValues::new(tracks[1]);
+        let mut imposed = ImposedValues::new(tracks[1]);
         imposed.push(stride, SettingValue::Unsigned(2 + parity));
-        if let Err(error) = registry.impose(tracks[0], &imposed, t3dd_base::TickIndex(step)) {
+        if let Err(error) = registry.impose(tracks[0], &imposed, TickIndex(step)) {
             panic!("imposed: {error}");
         }
         let (task, step_1c) = apply(&mut registry, &tracks, &mut worlds, batch, out);
