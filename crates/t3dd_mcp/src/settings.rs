@@ -894,11 +894,32 @@ mod tests {
                 refused.to_string().contains(&format!("`{wrong}`")),
                 "{refused}"
             );
+            // Refused by the judgment of its series, in its form (`docs/design/reglages.md`,
+            // amendment 19, points 47 (b) and 56 (c)): its code, the line written, the setting
+            // and the reason.
             let through = written(&mut registry, name, texts(wrong, 1));
-            let Some(Refusal::InvalidCombination { error }) = through else {
+            let Some(refusal @ Refusal::Judged { refused }) = &through else {
                 panic!("{name}: `{wrong}` is refused by the registry: {through:?}");
             };
-            assert_eq!((error.settings, error.reason), (&[name][..], form));
+            assert_eq!(
+                refusal.code(),
+                Some(t3dd_settings::codes::INVALID_COMBINATION)
+            );
+            let [(path, error)] = refused.as_slice() else {
+                panic!("{name}: the line written alone is refused: {refused:?}");
+            };
+            assert!(path.is_empty(), "{name}: a line of no file: {path}");
+            assert_eq!(error.code, t3dd_settings::codes::INVALID_COMBINATION);
+            let t3dd_settings::Lookup::Found { key, .. } = registry.decl_index().lookup(name)
+            else {
+                panic!("{name} is declared");
+            };
+            assert_eq!(error.key, Some(key), "{name}");
+            assert_eq!(
+                &*error.message,
+                format!("{name}: {form}"),
+                "{name}: {wrong}"
+            );
         }
     }
 
