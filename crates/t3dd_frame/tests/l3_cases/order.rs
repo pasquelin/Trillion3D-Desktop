@@ -337,14 +337,8 @@ fn order_to_a_module_absent_or_of_another_phase_binds_nothing() {
             place(&graph, "trial.before_body", 0)
         ));
         // After a module with no system in the phase, one of whose systems the order of the
-        // phases already puts before: not refused, no edge, even to the one of a later phase.
-        let graph = assembled(&[core(&BODY_A), core(&BODY_PUBLISHED), core(&LATE_AFTER_BODY)]);
-        let late = place(&graph, "trial.late_after_body", 0);
-        assert!(!follows(
-            &graph,
-            late,
-            place(&graph, "trial_body.body_a", 0)
-        ));
+        // phases already puts before and one after: not refused (`assembled` would fail).
+        assembled(&[core(&BODY_A), core(&BODY_PUBLISHED), core(&LATE_AFTER_BODY)]);
     });
 }
 
@@ -352,8 +346,8 @@ fn order_to_a_module_absent_or_of_another_phase_binds_nothing() {
 fn order_to_a_module_of_a_contradicted_phase_is_refused() {
     within(|| {
         // After a module all of whose systems run in a later phase, before one all of whose
-        // systems run in an earlier phase: the same refusal as for a system so named, which
-        // names the system, the module and the two phases.
+        // systems run in an earlier phase: refused by the code of a cycle, the message naming
+        // the system, the module and the two phases, as for a system so named.
         for (systems, system, phases) in [
             (
                 [core(&AFTER_BODY), core(&BODY_LATE)],

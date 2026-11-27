@@ -354,7 +354,12 @@ fn check_across_phases(system: &StepSystem, index: &OrderIndex<'_>) -> Result<()
         };
         for &place in index.named(other) {
             if !holds(phase_of(place)) {
-                return Err(errors::order_cycle(system.decl.name));
+                return Err(errors::order_against_phases(
+                    system.decl.name,
+                    &errors::Against::System(other),
+                    must_follow,
+                    (phase, phase_of(place)),
+                ));
             }
         }
         let of_module = index.of_module(other);
@@ -369,9 +374,9 @@ fn check_across_phases(system: &StepSystem, index: &OrderIndex<'_>) -> Result<()
                 of_module.last()
             };
             let module_phase = nearest.and_then(|&place| phase_of(place));
-            return Err(errors::order_against_module(
+            return Err(errors::order_against_phases(
                 system.decl.name,
-                other,
+                &errors::Against::Module(other),
                 must_follow,
                 (phase, module_phase),
             ));
@@ -590,7 +595,8 @@ impl Placing<'_, '_> {
             let SystemOrder::After(other) = *constraint else {
                 continue;
             };
-            if index.named(other).is_empty() {
+            let named = index.named(other);
+            if named.is_empty() {
                 // A node of the template by its name: the few nodes that are not systems.
                 let spec = &*self.spec;
                 if let Some(&at) = self.foreign.iter().rev().find(|&&at| {
@@ -601,7 +607,7 @@ impl Placing<'_, '_> {
                     node.order.push(OrderConstraint::After(at));
                 }
             }
-            for aimed in index.aimed(other, phase) {
+            for &aimed in named.iter().chain(index.of_module_in(other, phase)) {
                 if let Some(at) = last[aimed] {
                     node.order.push(OrderConstraint::After(at));
                 }

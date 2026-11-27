@@ -340,8 +340,14 @@ fn early(_world: &mut World) -> Result<(), EcsError> {
 fn order_across_phases_that_cannot_hold_is_refused() {
     within(|| {
         let world = trial_world();
-        let refused = try_assemble(&world, &[core(&THIRD), core(&EARLY)]);
-        assert!(matches!(refused, Err(error) if error.code == codes::ORDER_CYCLE));
+        let Err(error) = try_assemble(&world, &[core(&THIRD), core(&EARLY)]) else {
+            panic!("an order the phases contradict is refused");
+        };
+        // The system, the system it names and the two phases.
+        assert_eq!(error.code, codes::ORDER_CYCLE);
+        let text = error.to_string();
+        let said = ["trial.early", "trial.third", "simulate", "react"];
+        assert!(said.iter().all(|name| text.contains(name)), "{text}");
         // After a system of an earlier phase: the order of the phases holds it.
         let held = try_assemble(&world, &[core(&FIRST), core(&SECOND), core(&THIRD)]);
         assert!(held.is_ok());

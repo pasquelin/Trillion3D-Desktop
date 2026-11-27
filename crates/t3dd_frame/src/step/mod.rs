@@ -100,21 +100,30 @@ pub(crate) mod errors {
         )
     }
 
-    /// The template of the refusal of a constraint on a module whose phases the order of the
-    /// phases contradicts: a text built off the frame, which names four things.
-    static ORDER_AGAINST_MODULE: MessageTemplate = MessageTemplate::checked(
+    /// The template of the refusal of a constraint the order of the phases contradicts: a text
+    /// built off the frame, which names four things.
+    static ORDER_AGAINST_PHASES: MessageTemplate = MessageTemplate::checked(
         "{what}",
         &["what"],
-        Some("remove the constraint, or declare the system in a phase of the module"),
+        Some("remove the constraint, or declare the system in a phase the order allows"),
         None,
     );
 
+    /// What a constraint the order of the phases contradicts aims at.
+    pub(crate) enum Against {
+        /// A system, by its name.
+        System(&'static str),
+        /// A module none of whose systems runs in the phase of the constraint, and all in
+        /// phases the order contradicts.
+        Module(&'static str),
+    }
+
     /// The constraint of `system`, of the phase `phases.0`, to run after (`after`) or before
-    /// the module `module`, none of whose systems runs in that phase, and all in phases the
-    /// order of the phases contradicts, the nearest `phases.1`. Off the frame.
-    pub(crate) fn order_against_module(
+    /// what `against` names, of the phase `phases.1` (for a module, the nearest of its phases),
+    /// which the order of the phases contradicts. Off the frame.
+    pub(crate) fn order_against_phases(
         system: &'static str,
-        module: &'static str,
+        against: &Against,
         after: bool,
         phases: (Option<PhaseName>, Option<PhaseName>),
     ) -> FrameError {
@@ -124,12 +133,18 @@ pub(crate) mod errors {
         } else {
             ("before", "earlier")
         };
+        let other = name(phases.1);
+        let target = match against {
+            Against::System(target) => format!("the system {target}, of the {side} phase {other}"),
+            Against::Module(module) => format!(
+                "the module {module}, whose systems all run in {side} phases (the nearest: {other})"
+            ),
+        };
         let text = format!(
-            "the constraints of order make a cycle: the system {system}, of the phase {phase}, runs {way} the module {module}, whose systems all run in {side} phases ({other}): the order of the phases says the opposite",
+            "the constraints of order make a cycle: the system {system}, of the phase {phase}, runs {way} {target}: the order of the phases says the opposite",
             phase = name(phases.0),
-            other = name(phases.1),
         );
-        built(codes::ORDER_CYCLE, &ORDER_AGAINST_MODULE, text)
+        built(codes::ORDER_CYCLE, &ORDER_AGAINST_PHASES, text)
     }
 
     /// The template of the refusal of a system ordered against its own module: a text built
