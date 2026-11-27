@@ -564,4 +564,93 @@ mod tests {
             );
         }
     }
+
+    /// A companion of trial, in the archetype.
+    #[derive(Clone, Copy, Debug, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "pair.glow")]
+    struct Glow(u32);
+
+    impl Component for Glow {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of::<Glow>();
+    }
+
+    /// A type kept by entity, outside the archetype.
+    #[derive(Clone, Copy, Debug, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "pair.note")]
+    struct Note(u32);
+
+    impl Component for Note {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of::<Note>().with_storage(Storage::Keyed);
+    }
+
+    /// A key that groups rows.
+    #[derive(Clone, Copy, Debug, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "pair.lane")]
+    struct Lane(u16);
+
+    impl GroupKey for Lane {
+        fn group_value(&self) -> u128 {
+            u128::from(self.0)
+        }
+    }
+
+    impl Component for Lane {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of::<Lane>().with_group_key::<Lane>();
+    }
+
+    /// A type that has a companion of its own.
+    #[derive(Clone, Copy, Debug, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "pair.spark")]
+    struct Spark(u32);
+
+    impl Component for Spark {
+        const DECL: &'static ComponentDecl = &ComponentDecl::of::<Spark>().with_companion::<Glow>();
+    }
+
+    /// A companion in the archetype is taken, its starting value given through it; what the
+    /// rules of a companion refuse panics where the declaration is made (a constant: there, the
+    /// build fails), each with what it breaks (docs/design/ecs.md amendment 27 point 15).
+    #[test]
+    fn the_rules_of_a_companion_hold_where_it_is_declared() {
+        let decl = ComponentDecl::of::<f32>().with_companion::<Glow>();
+        assert_eq!(
+            decl.companion.map(|companion| companion.desc.stable_name),
+            Some("pair.glow")
+        );
+        let mut given = None;
+        let made = decl.ops().companion_value.map(|value| {
+            value(&mut |value| {
+                if let BundleValue::Moved(value) = value {
+                    given = value.downcast_mut::<Option<Glow>>().and_then(Option::take);
+                }
+                Ok(1)
+            })
+        });
+        assert_eq!(made, Some(Ok(1)));
+        assert_eq!(given.map(|glow| glow.0), Some(0));
+        let refused = |make: fn() -> ComponentDecl| {
+            std::panic::catch_unwind(make)
+                .err()
+                .and_then(|panic| panic.downcast_ref::<&str>().copied())
+        };
+        assert_eq!(
+            refused(|| ComponentDecl::of::<f32>().with_companion::<Note>()),
+            Some("a companion lives in the archetype: dense, not a link")
+        );
+        assert_eq!(
+            refused(|| ComponentDecl::of::<f32>().with_companion::<Lane>()),
+            Some("a companion is never a group key: the group of a row comes from a value given")
+        );
+        assert_eq!(
+            refused(|| ComponentDecl::of::<f32>().with_companion::<Spark>()),
+            Some("a companion has no companion of its own")
+        );
+        assert_eq!(
+            refused(|| ComponentDecl::of::<f32>()
+                .with_storage(Storage::Keyed)
+                .with_companion::<Glow>()),
+            Some("a type with a companion lives in the archetype: dense, not a link")
+        );
+    }
 }
