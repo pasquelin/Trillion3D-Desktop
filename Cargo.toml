@@ -217,6 +217,10 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
     "MTL4RenderCommandEncoder",
     "MTL4RenderPass",
 ] }
+# The blocks of Objective-C, for `t3dd_metal_bridge` alone (docs/design/gpu.md §10, amendment
+# 1, point 20): the block of the notifications of the shared events, made once per queue
+# (§3.11). The version `objc2-metal` 0.3.2 pulls in; default features off, `std` restated.
+block2 = { version = "0.6.2", default-features = false, features = ["std"] }
 # The presentation layer of Metal only (docs/design/gpu.md §10): the layer, its device and
 # its drawables (`objc2-metal`), and its size in pixels (`objc2-core-foundation`).
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
