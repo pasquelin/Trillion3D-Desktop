@@ -1,17 +1,10 @@
 //! Catching up and dropping time: how many steps a lot holds, how much lag a track
 //! tolerates before it drops time, and the plan of a lot (`docs/design/frame.md` §3.6).
 
-use t3dd_base::{Rate, TickIndex};
+use t3dd_base::{MS_PER_SECOND, Rate, TickIndex};
 
 use super::anchor::{RateAnchor, SimClock, SimInstant, SimStep, tick_start};
-
-/// Milliseconds in a second: a unit, for the durations of the settings given in
-/// milliseconds.
-const MS_PER_SECOND: u64 = 1_000;
-
-/// The lots of catching up a track may lag before it drops time: the `auto` rule of
-/// `frame.sim.max_backlog_ticks`, two lots (§3.6, §9). A rule of the design, written once.
-const BACKLOG_LOTS: u32 = 2;
+use crate::settings::FrameSimSettings;
 
 /// The bounds of catching up of a track, in steps, as they run: they change only when the
 /// ring of frame slots is reloaded (`reload(resource("frame_slots"))`, at the track's
@@ -31,14 +24,14 @@ pub struct CatchupLimits {
 }
 
 impl CatchupLimits {
-    /// The limits that follow `max_ticks_per_job`, as the registry gives it, its bounds
-    /// applied: `BACKLOG_LOTS` lots of lag tolerated, as many steps pending — the `auto`
-    /// rules of `frame.sim.max_backlog_ticks` and `frame.pipeline.max_pending_ticks`. With
-    /// `max_ticks_per_job` itself `auto` (`ticks_per_job_for_span`) and the default span of
-    /// 67 ms, about 133 ms of lag at 60, 120 and 240 per second; at most about 133 ms at
+    /// The limits that follow `max_ticks_per_job`: `backlog_lots` lots of lag tolerated
+    /// (`frame.sim.backlog_lots`), as many steps pending — the `auto` rules of
+    /// `frame.sim.max_backlog_ticks` and `frame.pipeline.max_pending_ticks`. With
+    /// `max_ticks_per_job` itself `auto` (`ticks_per_job_for_span`) and the default span and
+    /// lots, about 133 ms of lag at 60, 120 and 240 per second; at most about 133 ms at
     /// another rate, the steps rounded down (83 ms at 24000/1001: one step per lot).
-    pub fn derived(max_ticks_per_job: u32) -> Self {
-        let backlog = backlog_for_job(max_ticks_per_job);
+    pub fn derived(max_ticks_per_job: u32, backlog_lots: u32) -> Self {
+        let backlog = backlog_for_job(max_ticks_per_job, backlog_lots);
         Self {
             max_ticks_per_job,
             max_backlog_ticks: backlog,
@@ -48,20 +41,23 @@ impl CatchupLimits {
 }
 
 /// The `auto` rule of `frame.sim.max_ticks_per_job`: the steps that cover `span_ms` at
-/// `rate`, `⌊span_ms × num / (1000 × den)⌋`, at least one — 4 at 60 per second, 8 at 120,
-/// 16 at 240 with 67 ms. The same real time is caught up per lot at any rate (DEC-116).
-/// The upper bound of the setting is applied by the registry, which brings a derived
-/// default within its bounds.
+/// `rate`, `⌊span_ms × num / (1000 × den)⌋`, within the bounds the setting declares
+/// (`FrameSimSettings::MAX_TICKS_PER_JOB_RANGE`) — 4 at 60 per second, 8 at 120, 16 at 240
+/// with 67 ms. The same real time is caught up per lot at any rate (DEC-116), up to the upper
+/// bound, which the fastest rates reach.
 pub fn ticks_per_job_for_span(rate: Rate, span_ms: u32) -> u32 {
+    let bounds = FrameSimSettings::MAX_TICKS_PER_JOB_RANGE;
     let steps =
         u64::from(span_ms) * u64::from(rate.num()) / (MS_PER_SECOND * u64::from(rate.den()));
-    u32::try_from(steps).unwrap_or(u32::MAX).max(1)
+    u32::try_from(steps)
+        .unwrap_or(u32::MAX)
+        .clamp(*bounds.start(), *bounds.end())
 }
 
 /// The `auto` rule of `frame.sim.max_backlog_ticks`, and through it of
-/// `frame.pipeline.max_pending_ticks`: two lots of `job` steps.
-pub fn backlog_for_job(job: u32) -> u32 {
-    job.saturating_mul(BACKLOG_LOTS)
+/// `frame.pipeline.max_pending_ticks`: `lots` lots of `job` steps (`frame.sim.backlog_lots`).
+fn backlog_for_job(job: u32, lots: u32) -> u32 {
+    job.saturating_mul(lots)
 }
 
 /// Why time was dropped: the cause `frame.time_dropped` carries.
@@ -197,9 +193,37 @@ mod tests {
             1
         );
         assert_eq!(ticks_per_job_for_span(Rate::whole(1), 1), 1);
-        let limits = CatchupLimits::derived(ticks_per_job_for_span(Rate::whole(120), 67));
-        assert_eq!(limits.max_backlog_ticks, 16);
-        assert_eq!(limits.max_pending_ticks, 16);
+        let limits = CatchupLimits::derived(
+            ticks_per_job_for_span(Rate::whole(120), 67),
+            FrameSimSettings::BACKLOG_LOTS_DEFAULT,
+        );
+        let backlog = 8 * FrameSimSettings::BACKLOG_LOTS_DEFAULT;
+        assert_eq!(limits.max_backlog_ticks, backlog);
+        assert_eq!(limits.max_pending_ticks, backlog);
+    }
+
+    /// The rule `auto` of `frame.sim.max_ticks_per_job` keeps within the bounds of the
+    /// setting: 67 steps at 1 000 per second with a span of 67 ms, brought to the upper bound
+    /// (amendment 11 point 39); under the bound, the rule is left as it is.
+    #[test]
+    fn ticks_per_job_capped_at_1000_hz() {
+        // The span of the case the design names, which the rule takes past the bound.
+        const SPAN_MS: u32 = 67;
+        let most = *FrameSimSettings::MAX_TICKS_PER_JOB_RANGE.end();
+        assert_eq!(ticks_per_job_for_span(Rate::whole(1_000), SPAN_MS), most);
+        assert_eq!(ticks_per_job_for_span(Rate::whole(120), SPAN_MS), 8);
+    }
+
+    /// The lag tolerated is `frame.sim.backlog_lots` lots: three lots of 8 steps are 24.
+    #[test]
+    fn backlog_follows_its_lots() {
+        let limits = CatchupLimits::derived(8, 3);
+        assert_eq!(limits.max_backlog_ticks, 24);
+        assert_eq!(limits.max_pending_ticks, 24);
+        assert_eq!(
+            backlog_for_job(8, FrameSimSettings::BACKLOG_LOTS_DEFAULT),
+            8 * FrameSimSettings::BACKLOG_LOTS_DEFAULT
+        );
     }
 
     #[test]

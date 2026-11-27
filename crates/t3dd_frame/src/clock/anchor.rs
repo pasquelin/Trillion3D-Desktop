@@ -2,11 +2,18 @@
 //! step its systems read, and the exact integer conversions between an instant and a step
 //! (`docs/design/frame.md` §3.3).
 
-use t3dd_base::{Rate, TickIndex};
+use t3dd_base::{NS_PER_SECOND, Rate, TickIndex};
 
-/// Nanoseconds in a second: a physical constant, the one the design keeps written
-/// (`frame.md` §9, "constantes gardées en dur").
-pub(crate) const NS_PER_SECOND: u64 = 1_000_000_000;
+/// Fixed (math): the factor that turns the quotient rounded down, `⌊a / b⌋`, into the
+/// quotient to the nearest, `⌊(2a + b) / 2b⌋`, a half rounded up.
+const NEAREST_SCALE: u128 = 2;
+
+/// `above / below` to the nearest, a half rounded up; `below` is never zero, and both are
+/// below 2¹²⁶, which every caller's 64-bit products are.
+#[inline]
+pub(crate) const fn nearest_quotient(above: u128, below: u128) -> u128 {
+    (NEAREST_SCALE * above + below) / (NEAREST_SCALE * below)
+}
 
 /// An instant of the simulated time of a track, in nanoseconds since its birth. Always
 /// computed from a step index and the rate anchor, never summed: it never drifts.
@@ -115,8 +122,8 @@ impl SimStep {
     pub fn of_rate(rate: Rate) -> Self {
         let num = u128::from(rate.num());
         let scaled = u128::from(NS_PER_SECOND) * u128::from(rate.den());
-        // To the nearest: ⌊(2 × scaled + num) / (2 × num)⌋; below 2⁶³, since `scaled` is.
-        let duration_ns = u64::try_from((2 * scaled + num) / (2 * num)).unwrap_or(u64::MAX);
+        // To the nearest; below 2⁶³, since `scaled` is.
+        let duration_ns = u64::try_from(nearest_quotient(scaled, num)).unwrap_or(u64::MAX);
         let seconds_f64 = f64::from(rate.den()) / f64::from(rate.num());
         Self {
             duration_ns,

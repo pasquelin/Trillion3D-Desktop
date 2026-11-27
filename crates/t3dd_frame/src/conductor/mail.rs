@@ -12,6 +12,12 @@ use std::collections::VecDeque;
 use t3dd_base::{Nanos, TickIndex};
 use t3dd_settings::{PublishTarget, TrackDelta};
 
+/// Fixed (structure): the places of a list of returns for each place of a mailbox, the
+/// double buffer of `frame.md` amendment 7 point 3: one mailbox filling while the buffers of
+/// the one before are on their way back, so that the list is never full. Its half is the
+/// back-pressure: a list more than half full holds the main track's service lot back.
+pub(crate) const RETURNS_PER_MAILBOX_SLOT: usize = 2;
+
 /// Room for `total` values in all in `values` (`frame.md` amendment 9, point 4): the one rule
 /// of every reservation of the conductor, made when a track or a stage is added, off the
 /// steady state. `reserve_exact` counts from the length, so the room asked is what lacks.
@@ -38,7 +44,13 @@ pub struct ServiceDue(pub Option<Nanos>);
 
 /// The mailbox of a track or an output stage: a ring of `frame.settings.mailbox_slots`
 /// buffers, each with the first step not planned when its version was born. It leaves with
-/// each lot of its owner; node 1 of a step lot (the root node of an image) empties it.
+/// each lot of its owner; node 1 of a step lot (the root node of an image) empties it. Only
+/// the conductor makes one, of the places it checked: a mailbox of no place, always full,
+/// would hold the service back for ever.
+///
+/// ```compile_fail,E0624
+/// let mailbox = t3dd_frame::conductor::SettingsMailbox::new(0);
+/// ```
 #[derive(Debug)]
 pub struct SettingsMailbox {
     slots: VecDeque<(TrackDelta, TickIndex)>,
@@ -46,9 +58,9 @@ pub struct SettingsMailbox {
 }
 
 impl SettingsMailbox {
-    /// A mailbox of `capacity` places, at least one, reserved now.
-    pub fn new(capacity: usize) -> Self {
-        let capacity = capacity.max(1);
+    /// A mailbox of `capacity` places, reserved now: `frame.settings.mailbox_slots`, which
+    /// arrives checked against its bounds (`FrameSettings::check`); nothing is raised here.
+    pub(crate) fn new(capacity: usize) -> Self {
         Self {
             slots: VecDeque::with_capacity(capacity),
             capacity,
@@ -102,7 +114,13 @@ impl SettingsMailbox {
 /// The buffers a track or a stage applied, on their way back to the settings service: a list
 /// of twice the places of a mailbox, reserved at the birth of its owner. It leaves with each
 /// lot; the conductor exchanges it for an empty one when it launches a service lot of the
-/// main track, whose node S1 gives the buffers back to the service.
+/// main track, whose node S1 gives the buffers back to the service. Only the conductor makes
+/// one, of the places it checked: a list of no place would refuse every buffer, and never
+/// hold the service back.
+///
+/// ```compile_fail,E0624
+/// let returns = t3dd_frame::conductor::SettingsReturns::new(0);
+/// ```
 #[derive(Debug)]
 pub struct SettingsReturns {
     applied: Vec<TrackDelta>,
@@ -110,9 +128,9 @@ pub struct SettingsReturns {
 }
 
 impl SettingsReturns {
-    /// A list of `capacity` places, at least one, reserved now.
-    pub fn new(capacity: usize) -> Self {
-        let capacity = capacity.max(1);
+    /// A list of `capacity` places, reserved now: `RETURNS_PER_MAILBOX_SLOT` times the places
+    /// of a mailbox, checked with them; nothing is raised here.
+    pub(crate) fn new(capacity: usize) -> Self {
         Self {
             applied: Vec::with_capacity(capacity),
             capacity,
@@ -157,7 +175,7 @@ impl SettingsReturns {
     /// track's service lot; one that left with such a list holds that lot back.
     #[inline]
     pub fn over_half(&self) -> bool {
-        self.applied.len() * 2 > self.capacity
+        self.applied.len() * RETURNS_PER_MAILBOX_SLOT > self.capacity
     }
 
     /// Its places.
@@ -265,5 +283,24 @@ impl SettingsRoute {
                 at += 1;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mailbox and a list of returns hold the places asked, never more: the value arrives
+    /// checked, and is no longer raised to one (amendment 11 point 41).
+    #[test]
+    fn mailbox_and_returns_hold_the_places_asked() {
+        assert_eq!(SettingsMailbox::new(0).capacity(), 0);
+        assert!(SettingsMailbox::new(0).is_full());
+        assert_eq!(SettingsReturns::new(0).capacity(), 0);
+        assert_eq!(SettingsMailbox::new(8).capacity(), 8);
+        assert_eq!(
+            SettingsReturns::new(8 * RETURNS_PER_MAILBOX_SLOT).capacity(),
+            8 * RETURNS_PER_MAILBOX_SLOT
+        );
     }
 }
