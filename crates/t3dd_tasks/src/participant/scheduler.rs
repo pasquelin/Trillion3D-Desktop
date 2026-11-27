@@ -2194,16 +2194,12 @@ mod tests {
         run: count_after_the_stop,
     };
 
-    /// The calls a sink of the performance hint received.
-    #[derive(Default)]
-    struct Calls(AtomicU64);
-
-    /// A sink that counts its calls.
-    struct CountingSink(Arc<Calls>);
+    /// A sink that counts the calls it received.
+    struct CountingSink(Arc<AtomicU64>);
 
     impl CountingSink {
         fn called(&self) {
-            self.0.0.fetch_add(1, Ordering::AcqRel);
+            self.0.fetch_add(1, Ordering::AcqRel);
         }
     }
 
@@ -2290,10 +2286,10 @@ mod tests {
     /// the stop left at its rest, with a sink waiting for it, leaves without calling it.
     #[test]
     fn a_worker_left_by_the_stop_never_serves_the_probe() {
-        let calls = Arc::new(Calls::default());
+        let calls = Arc::new(AtomicU64::new(0));
         stopped_while_held_at_rest(Box::new(CountingSink(Arc::clone(&calls))), false);
         assert_eq!(
-            calls.0.load(Ordering::Acquire),
+            calls.load(Ordering::Acquire),
             0,
             "a worker of service the stop did not wait for called the sink"
         );
