@@ -113,6 +113,13 @@ impl Wake for JournalWaker {
 /// journal is one.
 static DRAIN_POSTED: AtomicBool = AtomicBool::new(false);
 
+/// Forgets a drain posted by a host of the process before this one: queued to a scheduler
+/// that stopped, it never runs. At worst, with another host still running, two drains are
+/// posted, and the second returns at once.
+pub(crate) fn forget_posted_drain() {
+    DRAIN_POSTED.store(false, Ordering::Release);
+}
+
 /// The drain of the journal, a task of the band `Service`: the records of every ring moved to
 /// the history and the file. Records written while it drained are drained by it too, unless a
 /// lot posted a drain meanwhile.

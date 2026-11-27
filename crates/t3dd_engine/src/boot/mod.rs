@@ -52,7 +52,7 @@ use self::folders::read_user_folders;
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
 use crate::service_only::{
     JournalWaker, Lent, LoopWaker, RegistryWaker, SAVES_SOURCE, ServiceOnlyLoop, ServiceOnlyWorld,
-    lot_rate,
+    forget_posted_drain, lot_rate,
 };
 use crate::settings::apply::{ChangedParts, SocleInForce};
 use crate::settings::boundary::BOUNDARY_READER;
@@ -724,6 +724,7 @@ pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
     socle.apply_commands(service.registry(), &commands);
     let energy = EnergyFollower::started(&scheduler, service.registry().facts(), machine.energy);
     steps.push(BootStep::CommandValuesApplied);
+    forget_posted_drain();
     let waker = Arc::new(LoopWaker::new(Arc::clone(&state)));
     commands.set_service_waker(Box::new(RegistryWaker(Arc::clone(&waker))));
     // The journal wakes the loop asleep. Once in a process: a second host of the same process
