@@ -61,7 +61,8 @@ fn tasks_of_every_band_run_on_the_workers() {
         let status = scheduler.status();
         assert_eq!(status.live_workers, 4);
         assert!(status.counters.iter().sum::<u64>() > 0);
-        assert_eq!(scheduler.stop().workers_left, 0);
+        // Every worker of frame left; the worker of service, if asleep, leaves on its own.
+        assert!(scheduler.stop().workers_left <= counts.service);
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
@@ -421,16 +422,18 @@ fn a_scheduler_stops_from_another_thread_than_its_start() {
             Some(0),
             "the drop did not end"
         );
-        // And stopped by `stop`, on yet another thread.
+        // And stopped by `stop`, on yet another thread: every worker of frame left.
         let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
+        let service = scheduler.worker_counts().service;
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = sender.send(scheduler.stop().workers_left);
         });
-        assert_eq!(
-            receiver.recv_timeout(LIMIT / 2).ok(),
-            Some(0),
-            "the stop did not end"
+        let left = receiver.recv_timeout(LIMIT / 2).ok();
+        assert!(left.is_some(), "the stop did not end");
+        assert!(
+            left <= Some(service),
+            "a worker of frame was left: {left:?}"
         );
         Ok::<(), TaskError>(())
     })

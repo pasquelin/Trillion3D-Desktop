@@ -34,7 +34,7 @@ use crate::counters::Counter;
 use crate::fixed::{BoxedBody, PooledTask, Posted, TaskKind, TaskPayload, TaskPool, TaskTraits};
 use crate::job::{JobRunner, JobSpawner, JobStatus};
 use crate::lane::{Lane, LaneReading, LaneSpec};
-use crate::queue::{Band, GlobalQueues, ParticipantMask, Shelf};
+use crate::queue::{Band, GlobalQueues, ParticipantMask, Shelf, Within};
 use crate::sleep::{
     Sleep, calibrate_as_pinger, notify, prewake, refresh_spin, wake_all, wake_one_after_write,
 };
@@ -1435,8 +1435,12 @@ impl Scheduler {
             .map_or(0, |slot| slot.queues[0].capacity())
     }
 
-    /// Stops the workers: each finishes its task and leaves; the call waits for them when
-    /// the calling thread may block. The tasks still queued are dropped with the scheduler.
+    /// Stops the workers: each finishes its task and leaves. When the calling thread may
+    /// block, the call waits for every task under way and for every worker of frame to leave;
+    /// it does not wait for a worker of service asleep, or not begun, which a loaded machine
+    /// may keep off the cores for long: it leaves at the first core it gets, having run
+    /// nothing more (amendment 26 point 17), and `StopReport::workers_left` counts it. The
+    /// tasks still queued are dropped with the last holder of the scheduler's state.
     pub fn stop(mut self) -> StopReport {
         self.stop_workers()
     }
@@ -1447,20 +1451,65 @@ impl Scheduler {
         if !self.stopped {
             self.stopped = true;
             begin_waiting(shared);
-            shared.stopping.store(true, Ordering::Release);
+            shared.stopping.store(true, Ordering::SeqCst);
             shared.gate_open.store(true, Ordering::Release);
+            // The stop written, then what the workers show: before the wakes below, which
+            // empty the sets of sleepers.
+            core::sync::atomic::fence(Ordering::SeqCst);
+            let unwaited = unwaited_workers(shared);
             wake_all(shared);
             for place in 0..shared.worker_places {
                 super::unpark_participant(shared, place);
             }
             if shared.provider.caller_may_block() {
-                park_until(|| shared.live_workers.load(Ordering::Acquire) == 0);
+                park_until(|| waited_workers_gone(shared, &unwaited));
             }
+            // Nobody waits any more: a worker of service that leaves later wakes no one.
+            shared.waiter_waits.store(false, Ordering::SeqCst);
         }
         StopReport {
             workers_left: shared.live_workers.load(Ordering::Acquire),
         }
     }
+}
+
+/// The workers the stop does not wait for, by place (amendment 26 point 17): those of service
+/// asleep, or whose thread has not begun. Read once the stop is written, after a barrier: a
+/// worker seen asleep, or not begun, looks at the stop after it leaves the sleepers or
+/// begins, in the same total order, so it sees the stop and leaves without running a task.
+/// Off the frame: one walk of the sets of sleepers and of the places.
+fn unwaited_workers(shared: &Shared) -> Vec<bool> {
+    let mut unwaited = vec![false; shared.worker_places];
+    for sleepers in &shared.sleep.sleepers {
+        sleepers.each_from(0, usize::MAX, Within::All, |place| {
+            if let Some(asleep) = unwaited.get_mut(place) {
+                *asleep = true;
+            }
+            true
+        });
+    }
+    for (slot, mark) in shared.slots.iter().zip(unwaited.iter_mut()) {
+        let not_begun = !slot.state.entered.load(Ordering::Acquire);
+        *mark = slot.occupant() == Occupant::ServiceWorker && (*mark || not_begun);
+    }
+    unwaited
+}
+
+/// Whether every worker the stop waits for left: its place given back.
+fn waited_workers_gone(shared: &Shared, unwaited: &[bool]) -> bool {
+    shared
+        .slots
+        .iter()
+        .zip(unwaited)
+        .all(|(slot, unwaited)| *unwaited || !holds_worker(slot))
+}
+
+/// Whether `slot` holds a worker.
+fn holds_worker(slot: &ParticipantSlot) -> bool {
+    matches!(
+        slot.occupant(),
+        Occupant::FrameWorker | Occupant::ServiceWorker
+    )
 }
 
 impl Drop for Scheduler {
@@ -1513,8 +1562,8 @@ mod tests {
     use t3dd_base::NanoDuration;
     use t3dd_topology::ThreadClass;
 
-    use super::{Scheduler, perf_hint_wake_at, searchers_of};
-    use crate::participant::{Count, Family, SchedulerConfig, given_machine, lock};
+    use super::{Scheduler, perf_hint_wake_at, searchers_of, unwaited_workers};
+    use crate::participant::{Count, Family, Occupant, SchedulerConfig, given_machine, lock};
     use crate::threads::{DedicatedRole, NoThreads};
 
     /// A scheduler of `config` without any thread of its own, on one fast core.
@@ -1883,6 +1932,49 @@ mod tests {
             assert!(
                 started.elapsed() < core::time::Duration::from_secs(60),
                 "a worker never took the new policy at its rest"
+            );
+            std::thread::sleep(core::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Amendment 26 point 17: the stop does not wait for a worker of service asleep, and
+    /// always for a worker of frame, asleep or not; a worker not begun is the provider's test
+    /// (`stop_never_waits_for_workers_of_service_kept_off_the_cores`).
+    #[test]
+    fn the_stop_waits_for_no_worker_of_service_asleep() {
+        let mut config = alone();
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(1);
+        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+            panic!("no topology");
+        };
+        let scheduler = match Scheduler::start(&config, &topology) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("no scheduler: {error}"),
+        };
+        let shared = &scheduler.shared;
+        let place_of = |occupant: Occupant| {
+            (0..shared.worker_places).find(|place| shared.slots[*place].occupant() == occupant)
+        };
+        let (Some(frame), Some(service)) = (
+            place_of(Occupant::FrameWorker),
+            place_of(Occupant::ServiceWorker),
+        ) else {
+            panic!("a worker of each family");
+        };
+        // Both asleep: the one of service only is left to leave on its own.
+        let started = std::time::Instant::now();
+        loop {
+            let status = scheduler.status();
+            if status.asleep.iter().sum::<u32>() == 2 {
+                let unwaited = unwaited_workers(shared);
+                if unwaited.get(service) == Some(&true) && unwaited.get(frame) == Some(&false) {
+                    break;
+                }
+            }
+            assert!(
+                started.elapsed() < core::time::Duration::from_secs(60),
+                "the worker of service asleep is waited for, or the one of frame is not"
             );
             std::thread::sleep(core::time::Duration::from_millis(1));
         }

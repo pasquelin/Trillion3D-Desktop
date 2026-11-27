@@ -264,6 +264,7 @@ pub(crate) fn spawn_worker(
     slot.state
         .departure
         .store(super::STAYING, Ordering::Release);
+    slot.state.entered.store(false, Ordering::Release);
     slot.state.occupant.store(occupant as u8, Ordering::Release);
     slot.state.thread_place.store(
         u64::try_from(enlisted.at).unwrap_or(0) + 1,
@@ -295,6 +296,14 @@ pub(crate) fn spawn_worker(
 fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let place = start.place;
     let slot = &shared.slots[place];
+    // Its thread began, then its first look at the stop, both in the total order of the stop,
+    // which writes the stop before it reads this mark (`Scheduler::stop`): a worker the stop
+    // saw not begun sees the stop here and leaves, having run nothing (amendment 26 point 17).
+    slot.state.entered.store(true, Ordering::SeqCst);
+    if shared.stopping.load(Ordering::SeqCst) {
+        leave(shared, place, start.thread_place);
+        return;
+    }
     put_cell(&slot.thread, Some(std::thread::current()));
     slot.state
         .os_id
@@ -477,6 +486,13 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         }
         // It left the role of keeper; whether it hands it over is decided when it finds work.
         left_keeper = rest.kept_time;
+        // Out of the set of sleepers, then a look at the stop, both in the total order of the
+        // stop: a worker the stop saw asleep sees the stop here, and leaves without running
+        // what was due nor anything else — the stop did not wait for it (amendment 26 point
+        // 17). One read per sleep, never per task.
+        if shared.stopping.load(Ordering::SeqCst) {
+            break;
+        }
         if let Some((kind, payload)) = rest.due {
             // Its own pose of the next deadline wakes nobody: it sees it when it sleeps again,
             // or hands the role over when it takes work (amendment 22 point 1).
