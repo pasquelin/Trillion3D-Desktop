@@ -98,6 +98,52 @@ impl ApplyReport {
     }
 }
 
+/// The entities that changed place in the application being made, for the observers of the
+/// structure that ask for them (docs/design/ecs.md amendment 27 point 12): moved to another
+/// archetype or group, or into the row of an entity that left. Written only once an observer
+/// asked: a world where none asks writes no entry, and pays one test of a flag per move.
+#[derive(Default)]
+pub(crate) struct MovedEntities {
+    asked: bool,
+    entities: Vec<EntityHandle>,
+}
+
+impl MovedEntities {
+    /// An observer asks for the list: from now on each move writes its entity.
+    pub(crate) fn ask(&mut self) {
+        self.asked = true;
+    }
+
+    /// `entity` changed place, written when an observer asks.
+    pub(crate) fn note(&mut self, entity: EntityHandle) {
+        if self.asked {
+            self.entities.push(entity);
+        }
+    }
+
+    /// Whether no entity is written.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entities.is_empty()
+    }
+
+    /// The entities written, taken out with their room, for the observers to read.
+    pub(crate) fn take(&mut self) -> Vec<EntityHandle> {
+        core::mem::take(&mut self.entities)
+    }
+
+    /// The list `entities` given back, emptied, its room kept.
+    pub(crate) fn give_back(&mut self, mut entities: Vec<EntityHandle>) {
+        entities.clear();
+        self.entities = entities;
+    }
+
+    /// The room of the list: what a test reads to know that no entry was ever written.
+    #[cfg(test)]
+    pub(crate) fn room(&self) -> usize {
+        self.entities.capacity()
+    }
+}
+
 /// The counters of the deferred changes a world keeps for `world.status`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct ApplyCounters {
@@ -117,6 +163,9 @@ pub(crate) struct ApplyState {
     touched_set: BitSet,
     /// The records of the application, for the log and the observers.
     pub(crate) records: Vec<StructureRecord>,
+    /// The entities that changed place, for the observers that ask (amendment 27 point 12):
+    /// filled by the plan and by the changes made at once.
+    pub(crate) moved: MovedEntities,
     /// The entities an operation in bulk aims at, taken before any of them changes.
     list: Vec<EntityHandle>,
     /// The archetypes of the list, with the end of their entities in it.
@@ -155,6 +204,7 @@ impl ApplyState {
         self.touched_set.clear();
         self.doomed.clear();
         self.records.clear();
+        self.moved.entities.clear();
         self.applied.clear();
         self.planned = false;
         self.report = ApplyReport::default();
@@ -178,6 +228,7 @@ impl ApplyState {
         let lists = [
             bytes(&self.touched),
             bytes(&self.records),
+            bytes(&self.moved.entities),
             bytes(&self.list),
             bytes(&self.spans),
             bytes(&self.cascade),
@@ -208,6 +259,7 @@ impl ApplyState {
         self.touched = Vec::new();
         self.touched_set = BitSet::default();
         self.records = Vec::new();
+        self.moved.entities = Vec::new();
         self.list = Vec::new();
         self.spans = Vec::new();
         self.cascade = Vec::new();
@@ -495,6 +547,9 @@ impl World {
         self.apply.report.records = u32::try_from(records.len()).unwrap_or(u32::MAX);
         if !records.is_empty() {
             self.notify(&records, AppliedFrom::StepPoint);
+        } else {
+            // A change of group alone writes no record: its moves are said all the same.
+            self.notify_moves();
         }
         records.clear();
         self.apply.records = records;
@@ -1735,6 +1790,7 @@ impl Planner<'_> {
         self.change.touch(self.graph.get(to)?.by_name());
         self.entities
             .relocate(entity, Location { archetype: to, row })?;
+        self.st.moved.note(entity);
         if let Some(moved) = moved {
             self.entities.relocate(
                 moved.entity,
@@ -1743,6 +1799,7 @@ impl Planner<'_> {
                     row: moved.to,
                 },
             )?;
+            self.st.moved.note(moved.entity);
         }
         Ok(())
     }
@@ -2109,6 +2166,7 @@ impl Planner<'_> {
                         row: moved.to,
                     },
                 )?;
+                self.st.moved.note(moved.entity);
             }
         }
         self.change.touch(self.graph.get(archetype)?.by_name());
@@ -2375,10 +2433,12 @@ impl Planner<'_> {
             )?;
         }
         let entities_table = &mut self.entities;
+        let moved_list = &mut self.st.moved;
         let mut result = Ok(());
         self.change.rows_in_order(to, &mut |entity, row| {
             if result.is_ok() {
                 result = entities_table.relocate(entity, Location { archetype: to, row });
+                moved_list.note(entity);
             }
         })?;
         result?;
@@ -2516,6 +2576,7 @@ mod tests {
         state.ops.push(Vec::with_capacity(N));
         state.touched.reserve(N);
         state.records.reserve(N);
+        state.moved.entities.reserve(N);
         state.list.reserve(N);
         state.spans.reserve(N);
         state.cascade.reserve(N);
@@ -2533,7 +2594,7 @@ mod tests {
             * (size_of::<StoreOp>()
                 + key
                 + size_of::<StructureRecord>()
-                + handle
+                + 2 * handle
                 + size_of::<(ArchetypeId, usize, bool)>()
                 + 3 * handle
                 + 2 * key

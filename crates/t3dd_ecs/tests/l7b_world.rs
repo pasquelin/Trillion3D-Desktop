@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_ecs::deferred::SystemId;
 use t3dd_ecs::{
-    AppliedFrom, Component, ComponentSet, EcsError, EntityHandle, FrozenTypes, GroupKey,
-    ReflectedValues, StructureKind, StructureObserver, StructureRecord, TypeRegistry, World,
-    WriterId, component_set,
+    AppliedFrom, Component, ComponentSet, EcsError, EntityHandle, EntityPlace, FrozenTypes,
+    GroupKey, ReflectedValues, StructureKind, StructureObserver, StructureRecord, TypeRegistry,
+    World, WriterId, component_set,
 };
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_tasks::NodeRank;
@@ -189,5 +189,167 @@ fn a_replacement_by_the_writer_records_replace_when_its_bits_change() -> Outcome
     assert_eq!(read::<Anchor>(&world, second)?, Anchor(6));
     assert_eq!(read::<Plain>(&world, first)?, Plain(9));
     assert_eq!(read::<KeyedAnchor>(&world, second)?, KeyedAnchor(7));
+    Ok(())
+}
+
+/// The entities an observer that asks was given as having changed place.
+type MovedLog = Arc<Mutex<Vec<EntityHandle>>>;
+
+/// An observer that asks for the entities that changed place and keeps them; when `nudge`
+/// names an entity, it adds a plain value to it at each application it sees, a move it makes
+/// itself.
+struct Moves {
+    moved: MovedLog,
+    nudge: Option<EntityHandle>,
+}
+
+impl StructureObserver for Moves {
+    fn applied(&mut self, world: &mut World, _records: &[StructureRecord], _from: &AppliedFrom) {
+        if let Some(entity) = self.nudge.take() {
+            let made = world.insert_now(entity, Plain(77));
+            assert_eq!(made, Ok(()));
+        }
+    }
+
+    fn asks_moves(&self) -> bool {
+        true
+    }
+
+    fn moved(&mut self, _world: &World, entities: &[EntityHandle]) {
+        assert!(!entities.is_empty());
+        self.moved
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(entities);
+    }
+}
+
+/// Where an entity is in the storage: its archetype, its chunk and its row in it. Its rank in
+/// the archetype is left out: the rows of a later group take other ranks when a row of an
+/// earlier group leaves, without moving.
+type Place = (t3dd_ecs::ArchetypeId, t3dd_ecs::BlockIndex, u32);
+
+/// A change made at once to a world.
+type Change<'a> = dyn FnMut(&mut World) -> Result<(), EcsError> + 'a;
+
+/// Where each of `entities` is, `None` for one that is not live.
+fn places(world: &World, entities: &[EntityHandle]) -> Vec<Option<Place>> {
+    entities
+        .iter()
+        .map(|&entity| {
+            world.place(entity).ok().map(
+                |EntityPlace {
+                     archetype,
+                     block,
+                     row_in_block,
+                     ..
+                 }| { (archetype, block, row_in_block) },
+            )
+        })
+        .collect()
+}
+
+/// Checks that every entity of `entities` live before and after whose place changed between
+/// `before` and now was given as moved, and empties what was given.
+fn every_move_given(
+    world: &World,
+    entities: &[EntityHandle],
+    before: &[Option<Place>],
+    moved: &MovedLog,
+    what: &str,
+) -> usize {
+    let given = core::mem::take(&mut *moved.lock().unwrap_or_else(PoisonError::into_inner));
+    let now = places(world, entities);
+    let mut changed = 0;
+    for ((&entity, was), is) in entities.iter().zip(before).zip(&now) {
+        if let (Some(was), Some(is)) = (was, is)
+            && was != is
+        {
+            changed += 1;
+            assert!(
+                given.contains(&entity),
+                "{what}: {entity:?} moved, not given"
+            );
+        }
+    }
+    changed
+}
+
+#[test]
+fn an_observer_that_asks_receives_every_move() -> Outcome {
+    let (mut world, _, writer) = world()?;
+    let moved: MovedLog = Arc::new(Mutex::new(Vec::new()));
+    world.add_structure_observer(Box::new(Moves {
+        moved: Arc::clone(&moved),
+        nudge: None,
+    }));
+    let mut made = Vec::new();
+    for at in 0..12_u16 {
+        made.push(world.create_now(&mut ReflectedValues(&[
+            (Anchor::DECL, &Anchor(u32::from(at))),
+            (Band::DECL, &Band(at % 2)),
+        ]))?);
+    }
+    // A creation moves nobody.
+    assert_eq!(
+        every_move_given(&world, &made, &places(&world, &made), &moved, "made"),
+        0
+    );
+    let plain = world.types().key_of::<Plain>().ok_or("plain")?;
+    let mut seen = 0;
+    // At once: an addition moves the entity and the last of its group into its row; a change
+    // of group alone (no record) moves it too; a removal; a destruction moves the last row.
+    let first = made.first().copied().ok_or("made")?;
+    let steps: [(&str, &mut Change<'_>); 4] = [
+        ("added", &mut |world| world.insert_now(first, Plain(1))),
+        ("regrouped", &mut |world| world.insert_now(first, Band(5))),
+        ("removed", &mut |world| world.remove_now(first, plain)),
+        ("destroyed", &mut |world| world.destroy_now(first)),
+    ];
+    for (what, step) in steps {
+        let before = places(&world, &made);
+        step(&mut world)?;
+        seen += every_move_given(&world, &made, &before, &moved, what);
+    }
+    // By the writer: additions, changes of group and a destruction, given at the application.
+    let before = places(&world, &made);
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        for (&entity, at) in made.iter().zip(0_u16..).skip(1) {
+            deferred.insert(entity, Band(at % 3 + 7));
+            if at % 3 == 0 {
+                deferred.insert(entity, Plain(u32::from(at)));
+            }
+        }
+        if let Some(&third) = made.get(2) {
+            deferred.destroy(third);
+        }
+    })?;
+    world.write_queued_now()?;
+    seen += every_move_given(&world, &made, &before, &moved, "deferred");
+    assert!(seen > 10, "{seen} moves seen");
+    Ok(())
+}
+
+#[test]
+fn the_moves_an_observer_makes_are_given_with_the_application() -> Outcome {
+    let (mut world, _, _) = world()?;
+    let mut made = Vec::new();
+    for at in 0..4_u32 {
+        made.push(world.create_now(&mut ReflectedValues(&[(Anchor::DECL, &Anchor(at))]))?);
+    }
+    let nudged = made.first().copied().ok_or("made")?;
+    let moved: MovedLog = Arc::new(Mutex::new(Vec::new()));
+    world.add_structure_observer(Box::new(Moves {
+        moved: Arc::clone(&moved),
+        nudge: Some(nudged),
+    }));
+    let before = places(&world, &made);
+    // The change destroys the last entity, which moves nobody; the observer then adds a value
+    // to the first, which moves it and the last left into its row.
+    let last = made.last().copied().ok_or("made")?;
+    world.destroy_now(last)?;
+    let changed = every_move_given(&world, &made, &before, &moved, "nudged");
+    assert_eq!(changed, 2);
     Ok(())
 }

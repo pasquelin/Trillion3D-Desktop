@@ -32,7 +32,7 @@ use crate::deferred::AuthorityCheck;
 use crate::deferred::batch::BatchCounters;
 use crate::deferred::hooks::Hooks;
 use crate::deferred::lanes::DeferredCells;
-use crate::deferred::plan::ApplyState;
+use crate::deferred::plan::{ApplyState, MovedEntities};
 use crate::deferred::values::references_by_key;
 use crate::entity::EntityHandle;
 use crate::entity::bundle::{BundleVisitor, ComponentBundle};
@@ -265,7 +265,7 @@ pub struct World {
     /// The steps the structure log keeps: the window of the rules applied, the value written
     /// or the rule `auto` on the backlog of the track (`EcsRules::log_window`).
     pub(crate) log_window: u32,
-    observers: Vec<Box<dyn StructureObserver>>,
+    observers: Vec<Registered>,
     /// The versions of the step open, if one is: shares are refused inside one.
     pub(crate) step: Option<VersionRange>,
     /// The current version: what a change made at once is marked at.
@@ -305,6 +305,13 @@ pub struct World {
     pub(crate) tail_fragmented: bool,
     /// The times it went from false to true, each said once in the journal.
     pub(crate) tail_fragmented_warnings: u64,
+}
+
+/// An observer of the structure, with what it asked when it was registered.
+struct Registered {
+    observer: Box<dyn StructureObserver>,
+    /// Whether it receives the entities that changed place.
+    asks_moves: bool,
 }
 
 /// Where an entity is: its archetype, its chunk and its row in the chunk.
@@ -608,12 +615,22 @@ impl World {
     }
 
     /// Registers an observer of the structure, called after the observers already registered.
+    /// Whether it asks for the entities that changed place (`StructureObserver::asks_moves`) is
+    /// read here, once: from then on, each move of an entity writes it in the list it is given.
     pub fn add_structure_observer(&mut self, observer: Box<dyn StructureObserver>) {
-        self.observers.push(observer);
+        let asks_moves = observer.asks_moves();
+        if asks_moves {
+            self.apply.moved.ask();
+        }
+        self.observers.push(Registered {
+            observer,
+            asks_moves,
+        });
     }
 
     /// Writes the records of one application into the structure log, at the current version,
-    /// then calls the observers with them.
+    /// then calls the observers with them; then gives the observers that ask the entities that
+    /// changed place, those their own changes moved included.
     pub(crate) fn notify(&mut self, records: &[StructureRecord], from: AppliedFrom) {
         // Out of a step, the bound of the log holds record by record: a world that never steps
         // keeps a bounded log.
@@ -632,11 +649,41 @@ impl World {
             return;
         }
         let mut observers = mem::take(&mut self.observers);
-        for observer in &mut observers {
-            observer.applied(self, records, &from);
+        for registered in &mut observers {
+            registered.observer.applied(self, records, &from);
         }
+        self.give_moves(&mut observers);
         observers.append(&mut self.observers);
         self.observers = observers;
+    }
+
+    /// Gives the observers that ask the entities that changed place in a change that writes no
+    /// record (a change of group alone). Nothing when none moved, or while the observers are
+    /// called: what they move is given with the application they follow.
+    pub(crate) fn notify_moves(&mut self) {
+        if self.apply.moved.is_empty() || self.observers.is_empty() {
+            return;
+        }
+        let mut observers = mem::take(&mut self.observers);
+        self.give_moves(&mut observers);
+        observers.append(&mut self.observers);
+        self.observers = observers;
+    }
+
+    /// The entities that changed place, given to each observer of `observers` that asks, then
+    /// emptied, their room kept (docs/design/ecs.md amendment 27 point 12).
+    fn give_moves(&mut self, observers: &mut [Registered]) {
+        if self.apply.moved.is_empty() {
+            return;
+        }
+        let moved = self.apply.moved.take();
+        for registered in observers
+            .iter_mut()
+            .filter(|registered| registered.asks_moves)
+        {
+            registered.observer.moved(self, &moved);
+        }
+        self.apply.moved.give_back(moved);
     }
 
     /// The binding of the storage, taken out of a step, in the service batch, when a graph is
@@ -888,6 +935,7 @@ impl World {
                         decl,
                     },
                     source,
+                    &mut self.apply.moved,
                 )?,
             };
             if let Some(id) = identity {
@@ -898,11 +946,13 @@ impl World {
             }
             done
         };
-        if let Some(kind) = done {
-            self.notify(
+        match done {
+            Some(kind) => self.notify(
                 &[StructureRecord::new(entity, Some(key), kind, 0)],
                 AppliedFrom::Immediate,
-            );
+            ),
+            // A change of group alone, which writes no record.
+            None => self.notify_moves(),
         }
         Ok(())
     }
@@ -931,9 +981,17 @@ impl World {
                     }
                     change.touch(&[key]);
                 }
-                Storage::Dense => {
-                    remove_dense(cells, &self.rules, &mut change, entity, location, key)?
-                }
+                Storage::Dense => remove_dense(
+                    cells,
+                    &self.rules,
+                    &mut change,
+                    Removal {
+                        entity,
+                        location,
+                        key,
+                    },
+                    &mut self.apply.moved,
+                )?,
             }
             if let Some(previous) = previous_identity {
                 cells.index_mut()?.remove(previous, entity);
@@ -995,6 +1053,7 @@ impl World {
             sources,
             doomed,
             version,
+            apply,
             ..
         } = self;
         let cells: &WorldCells = cells;
@@ -1031,16 +1090,13 @@ impl World {
             let location = cells.entities()?.locate(doomed)?;
             change.hold(archetypes.get(location.archetype)?.columns())?;
         }
+        let mut lists = Leaving {
+            sources,
+            records,
+            moved: &mut apply.moved,
+        };
         for &doomed in cascade.iter() {
-            destroy_one(
-                cells,
-                &mut change,
-                &archetypes,
-                sources,
-                doomed,
-                records,
-                None,
-            )?;
+            destroy_one(cells, &mut change, &archetypes, &mut lists, doomed, None)?;
         }
         Ok(())
     }
@@ -1059,11 +1115,17 @@ impl World {
             cells,
             sources,
             version,
+            apply,
             ..
         } = self;
         let cells: &WorldCells = cells;
         let mut change = cells.stores.begin_change(*version)?;
         let archetypes = cells.archetypes()?;
+        let mut lists = Leaving {
+            sources,
+            records,
+            moved: &mut apply.moved,
+        };
         let mut held = None;
         for at in 0..all.count() {
             let entity = all.entity(at).ok_or(EcsError::NoSuchRow)?;
@@ -1077,9 +1139,8 @@ impl World {
                 cells,
                 &mut change,
                 &archetypes,
-                sources,
+                &mut lists,
                 entity,
-                records,
                 Some(target),
             )?;
             all.left(cells)?;
@@ -1608,19 +1669,31 @@ impl World {
     }
 }
 
-/// Destroys one entity of a cascade held by `change`: its records written into `records`. Of
-/// the stores outside the archetype, only the keyed stores and the stores of links are read,
-/// never the other types; each in shared mode, and borrowed to write only when the entity is
-/// in it.
+/// The lists a destruction writes: the sources of a target (kept between two), the records,
+/// and the entities that changed place.
+struct Leaving<'a> {
+    sources: &'a mut Vec<EntityHandle>,
+    records: &'a mut Vec<StructureRecord>,
+    moved: &'a mut MovedEntities,
+}
+
+/// Destroys one entity of a cascade held by `change`: its records written into the records of
+/// `lists`, the entity that takes its row into its moves. Of the stores outside the archetype,
+/// only the keyed stores and the stores of links are read, never the other types; each in
+/// shared mode, and borrowed to write only when the entity is in it.
 fn destroy_one(
     cells: &WorldCells,
     change: &mut Change<'_>,
     archetypes: &ArchetypeGraph,
-    sources: &mut Vec<EntityHandle>,
+    lists: &mut Leaving<'_>,
     entity: EntityHandle,
-    records: &mut Vec<StructureRecord>,
     mut target: Option<&mut dyn RowTarget>,
 ) -> Result<(), EcsError> {
+    let Leaving {
+        sources,
+        records,
+        moved: moved_list,
+    } = lists;
     let location = cells.entities()?.locate(entity)?;
     let archetype = archetypes.get(location.archetype)?;
     let columns = archetype.columns();
@@ -1716,6 +1789,7 @@ fn destroy_one(
                 row: moved.to,
             },
         )?;
+        moved_list.note(moved.entity);
     }
     entities.release(entity)
 }
@@ -1895,6 +1969,7 @@ fn insert_dense(
     change: &mut Change<'_>,
     given: Given<'_>,
     source: BundleValue<'_>,
+    moved: &mut MovedEntities,
 ) -> Result<Option<StructureKind>, EcsError> {
     let Given {
         location,
@@ -1924,7 +1999,7 @@ fn insert_dense(
         had,
         staged: has_store.then_some(key),
     };
-    let placed = place_dense(cells, rules, change, &mut graph, &insertion);
+    let placed = place_dense(cells, rules, change, &mut graph, &insertion, moved);
     if placed.is_err() && has_store {
         // The value waits no more: dropped with the refusal.
         change.unstage(key)?;
@@ -1962,6 +2037,7 @@ fn place_dense(
     change: &mut Change<'_>,
     graph: &mut ArchetypeGraph,
     insertion: &Insertion<'_>,
+    moved: &mut MovedEntities,
 ) -> Result<bool, EcsError> {
     let Insertion {
         given:
@@ -1988,7 +2064,7 @@ fn place_dense(
                     group,
                     staged,
                 };
-                move_entity(cells, change, graph, entity, location, target)?;
+                move_entity(cells, change, graph, entity, location, target, moved)?;
                 return Ok(false);
             }
         }
@@ -2006,7 +2082,7 @@ fn place_dense(
         Some((key, decl)),
     )?;
     let target = Target { to, group, staged };
-    move_entity(cells, change, graph, entity, location, target)?;
+    move_entity(cells, change, graph, entity, location, target, moved)?;
     Ok(true)
 }
 
@@ -2031,15 +2107,27 @@ struct Target {
     staged: Option<ComponentKey>,
 }
 
+/// What `remove_now` read of the component it takes off: the entity, where it lives, the type.
+#[derive(Clone, Copy)]
+struct Removal {
+    entity: EntityHandle,
+    location: Location,
+    key: ComponentKey,
+}
+
 /// Removes the dense type `key` from `entity`: the entity moves to the archetype without it.
 fn remove_dense(
     cells: &WorldCells,
     rules: &EcsRules,
     change: &mut Change<'_>,
-    entity: EntityHandle,
-    location: Location,
-    key: ComponentKey,
+    removal: Removal,
+    moved: &mut MovedEntities,
 ) -> Result<(), EcsError> {
+    let Removal {
+        entity,
+        location,
+        key,
+    } = removal;
     let mut graph = cells.archetypes_mut()?;
     if !graph.get(location.archetype)?.has(key) {
         return Err(EcsError::NoComponent);
@@ -2060,7 +2148,7 @@ fn remove_dense(
         group,
         staged: None,
     };
-    move_entity(cells, change, &graph, entity, location, target)
+    move_entity(cells, change, &graph, entity, location, target, moved)
 }
 
 /// Holds the columns `columns` of the archetype an entity leaves, once for its whole change:
@@ -2090,6 +2178,7 @@ fn move_entity(
     entity: EntityHandle,
     location: Location,
     target: Target,
+    moved_list: &mut MovedEntities,
 ) -> Result<(), EcsError> {
     let Target { to, group, staged } = target;
     let from_archetype = graph.get(location.archetype)?;
@@ -2125,6 +2214,7 @@ fn move_entity(
             row: to_row,
         },
     )?;
+    moved_list.note(entity);
     if let Some(moved) = moved {
         entities.relocate(
             moved.entity,
@@ -2133,6 +2223,7 @@ fn move_entity(
                 row: moved.to,
             },
         )?;
+        moved_list.note(moved.entity);
     }
     Ok(())
 }
@@ -2762,6 +2853,64 @@ mod tests {
             .ok_or(EcsError::UnknownType)?;
         let read = world.read_reflected(entity, spot)?;
         assert_eq!(t3dd_reflect::value_as::<Spot>(&*read), Some(&Spot(1.0)));
+        Ok(())
+    }
+
+    /// An observer that sees the applications, and asks nothing more.
+    struct Silent;
+
+    impl crate::StructureObserver for Silent {
+        fn applied(
+            &mut self,
+            _world: &mut World,
+            _records: &[crate::StructureRecord],
+            _from: &crate::AppliedFrom,
+        ) {
+        }
+    }
+
+    /// No observer asks for the entities that changed place: none is ever written, whatever
+    /// moves — additions, removals, changes of group, destructions that move the last row, at
+    /// once and by the deferred writer (docs/design/ecs.md amendment 27 point 12).
+    #[test]
+    fn no_observer_asks_no_moves() -> Result<(), EcsError> {
+        let mut world = move_world()?;
+        world.add_structure_observer(Box::new(Silent));
+        world.set_lanes(1)?;
+        let writer = world.add_writer(crate::deferred::SystemId(t3dd_tasks::NodeRank(1)))?;
+        let weight = world
+            .types()
+            .key_of::<Weight>()
+            .ok_or(EcsError::UnknownType)?;
+        let mut made = Vec::new();
+        for at in 0..8_u16 {
+            made.push(world.create_now(&mut ReflectedValues(&[
+                (Spot::DECL, &Spot(f32::from(at))),
+                (Team::DECL, &Team(at % 2)),
+            ]))?);
+        }
+        for (&entity, at) in made.iter().zip(0_u16..) {
+            world.insert_now(entity, Weight(u32::from(at)))?;
+            world.insert_now(entity, Team(at % 3))?;
+            if at % 2 == 0 {
+                world.remove_now(entity, weight)?;
+            }
+        }
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            for (&entity, at) in made.iter().zip(0_u16..) {
+                deferred.insert(entity, Team(at % 4));
+                deferred.insert(entity, Weight(7));
+            }
+            if let Some(&first) = made.first() {
+                deferred.destroy(first);
+            }
+        })?;
+        world.write_queued_now()?;
+        if let Some(&second) = made.get(1) {
+            world.destroy_now(second)?;
+        }
+        assert_eq!(world.apply.moved.room(), 0);
         Ok(())
     }
 }

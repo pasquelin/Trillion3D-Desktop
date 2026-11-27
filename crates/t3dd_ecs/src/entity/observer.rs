@@ -144,4 +144,20 @@ pub enum AppliedFrom {
 pub trait StructureObserver: Send + Sync {
     /// The changes of one application.
     fn applied(&mut self, world: &mut World, records: &[StructureRecord], from: &AppliedFrom);
+
+    /// Whether the observer asks for the entities that changed place in each application
+    /// (docs/design/ecs.md amendment 27 point 12): read once, when it is registered. No by
+    /// default: a world where no observer asks writes no entry, whatever moves.
+    fn asks_moves(&self) -> bool {
+        false
+    }
+
+    /// The entities that changed place in the application just observed, to an observer that
+    /// asks (`asks_moves`), after every observer received its records: moved to another
+    /// archetype or another group, or into the row an entity left; the moves the observers
+    /// made while they were called included. An entity may come more than once, and one
+    /// destroyed later in the same application comes too (it is no longer live): its place is
+    /// read in the world. Called after a change that moved entities without a record too (a
+    /// change of group alone), never with an empty list.
+    fn moved(&mut self, _world: &World, _entities: &[EntityHandle]) {}
 }
