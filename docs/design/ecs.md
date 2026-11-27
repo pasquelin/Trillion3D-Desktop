@@ -5569,6 +5569,9 @@ impl World {
     /// The step period and backlog the track now runs at (its rate changed at the service lot).
     pub fn apply_step_facts(&mut self, step: NanoDuration, max_backlog_ticks: u32)
         -> Result<RulesApplied, EcsError>; // point 33 (a): the room of the log, grown at the boundary, may be refused
+    /// The mode of authority received by the settings that waits for no graph to be bound: one
+    /// field read, the status of the world never built (point 34 (c)).
+    pub fn authority_check_waiting(&self) -> Option<AuthorityCheck>;
 }
 pub struct RulesApplied { pub now: RuleFields, pub next_step: RuleFields,
                           pub new_archetypes: RuleFields, pub at_reload: RuleFields,
