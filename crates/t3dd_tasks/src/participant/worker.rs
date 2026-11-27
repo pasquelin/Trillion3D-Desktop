@@ -386,6 +386,8 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         // Nothing found: it goes to rest. Once per rest, never per task.
         if family == Family::Service {
             rests(shared, slot);
+            #[cfg(test)]
+            tests::hold_at_rest(slot);
         }
         if shared.counting() {
             slot.counters.add(Counter::EmptySearches, 1);
@@ -436,6 +438,11 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         // The measure of the ratio of the levels, when one runs and this worker has a place
         // in it it has not taken yet; a measure past its deadline is closed by who sees it.
         if let Some(epoch) = shared.throttle.place_for(shared, joined_epoch) {
+            // A measure is work: a worker of service goes back to work first, and one the
+            // stop left leaves without taking a place in it.
+            if family == Family::Service && leaves_rest_into_stop(shared, slot) {
+                break;
+            }
             // The keeper of time that came back hands the role over before the measure,
             // which lasts until its own deadline (amendment 24 point 3).
             if core::mem::take(&mut left_keeper) && family == Family::Service {
@@ -443,16 +450,19 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             }
             joined_epoch = epoch;
             shared.throttle.join_measure(shared, epoch);
-            if family == Family::Service && leaves_rest_into_stop(shared, slot) {
-                break;
-            }
             continue;
         }
         shared.throttle.close_if_due(shared);
-        if family == Family::Service {
-            // A worker of service at rest is the keeper of time and the owner of the
-            // performance hint.
+        // A worker of service at rest is the keeper of time and the owner of the performance
+        // hint. Serving it calls the sink of the application: work, so it goes back to work
+        // first — one the stop left leaves without calling anything — then to rest again.
+        // Only when something waits for the sink, never per task.
+        if family == Family::Service && perf_hint_pending(shared) {
+            if leaves_rest_into_stop(shared, slot) {
+                break;
+            }
             serve_perf_hint(shared);
+            rests(shared, slot);
         }
         let spin_for =
             NanoDuration(shared.tunables.spin_ns[family.index()].load(Ordering::Relaxed));
@@ -828,6 +838,17 @@ pub(super) mod tests {
         name: "test.hold",
         run: hold,
     };
+
+    /// Tests only: holds the worker of `slot` at its rest while the test asks it — at most
+    /// `LIMIT`, so that a test that fails never leaves it hanging.
+    pub(super) fn hold_at_rest(slot: &crate::participant::ParticipantSlot) {
+        let _ = until(|| {
+            let held = slot.state.hold_at_rest.load(Ordering::Acquire);
+            slot.state.held_at_rest.store(held, Ordering::Release);
+            !held
+        });
+        slot.state.held_at_rest.store(false, Ordering::Release);
+    }
 
     /// Waits until `done`, a pause between two looks, at most `LIMIT`: whether it came. The
     /// one wait of the tests of the participants.

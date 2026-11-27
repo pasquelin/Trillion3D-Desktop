@@ -164,6 +164,13 @@ pub(crate) struct SlotState {
     /// the tests only.
     #[cfg(test)]
     pub(crate) arena_sequence: AtomicU64,
+    /// Tests only: its worker of service is held at its rest while this is set, woken and not
+    /// at work yet, as a loaded machine keeps it off the cores there.
+    #[cfg(test)]
+    pub(crate) hold_at_rest: AtomicBool,
+    /// Tests only: its worker is held at its rest now.
+    #[cfg(test)]
+    pub(crate) held_at_rest: AtomicBool,
     /// Its place in the list of threads, plus one; 0 when none.
     pub(crate) thread_place: AtomicU64,
     /// Its rank in its family: which units `task.pin_workers` gives it.
@@ -238,6 +245,10 @@ impl ParticipantSlot {
                 os_id: AtomicU64::new(0),
                 #[cfg(test)]
                 arena_sequence: AtomicU64::new(0),
+                #[cfg(test)]
+                hold_at_rest: AtomicBool::new(false),
+                #[cfg(test)]
+                held_at_rest: AtomicBool::new(false),
                 thread_place: AtomicU64::new(0),
                 rank: AtomicU32::new(0),
             }),

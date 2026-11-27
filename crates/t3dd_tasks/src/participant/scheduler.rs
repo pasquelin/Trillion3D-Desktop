@@ -1444,7 +1444,8 @@ impl Scheduler {
     /// block, the call waits for every task under way and for every worker of frame to leave;
     /// it does not wait for a worker of service at rest — asleep, not begun, or woken and not
     /// at work yet — which a loaded machine may keep off the cores for long: it leaves at the
-    /// first core it gets, having run nothing more (amendment 26 point 17), and
+    /// first core it gets, having run nothing more — no task, no deadline it kept, no call to
+    /// the sink of the performance hint, no measure (amendment 26 point 17) — and
     /// `StopReport::workers_left` counts it. The tasks still queued are dropped with the last
     /// holder of the scheduler's state.
     pub fn stop(mut self) -> StopReport {
@@ -1559,15 +1560,21 @@ pub(crate) fn set_current_timer_slack(_ns: Option<NonZeroU64>) -> Result<(), Tas
 #[cfg(test)]
 mod tests {
     use core::num::NonZeroUsize;
-    use core::sync::atomic::Ordering;
+    use core::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
 
     use t3dd_alloc::settings::ArenaRetention;
     use t3dd_base::NanoDuration;
     use t3dd_topology::ThreadClass;
 
     use super::{Scheduler, look_at_workers, perf_hint_wake_at, searchers_of};
+    use crate::fixed::{TaskKind, TaskPayload};
     use crate::participant::worker::tests::until;
-    use crate::participant::{Count, Family, Occupant, SchedulerConfig, given_machine, lock};
+    use crate::participant::{
+        Count, Family, NoPerfHint, Occupant, OsThreadId, PerfHintSink, PerfHintState,
+        SchedulerConfig, TaskContext, given_machine, lock,
+    };
+    use crate::queue::Band;
     use crate::threads::{DedicatedRole, NoThreads};
 
     /// A scheduler of `config` without any thread of its own, on one fast core.
@@ -2162,5 +2169,122 @@ mod tests {
         // One place exactly, a hair under one in reals: one place, as the check takes it.
         let places = NonZeroUsize::new(49).unwrap_or(NonZeroUsize::MIN);
         assert_eq!(perf_hint_wake_at(places, 1.0 / 49.0), 1);
+    }
+
+    /// The tasks a worker of service ran after a stop that did not wait for it: never one.
+    static RAN_AFTER_THE_STOP: AtomicU64 = AtomicU64::new(0);
+
+    fn count_after_the_stop(_: &TaskContext<'_>, _: TaskPayload) {
+        RAN_AFTER_THE_STOP.fetch_add(1, Ordering::AcqRel);
+    }
+
+    static COUNT_AFTER_THE_STOP: TaskKind = TaskKind {
+        name: "test.count_after_the_stop",
+        run: count_after_the_stop,
+    };
+
+    /// The calls a sink of the performance hint received.
+    #[derive(Default)]
+    struct Calls(AtomicU64);
+
+    /// A sink that counts its calls.
+    struct CountingSink(Arc<Calls>);
+
+    impl CountingSink {
+        fn called(&self) {
+            self.0.0.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    impl PerfHintSink for CountingSink {
+        fn open(&mut self, _threads: &[OsThreadId], _target_ns: u64) -> PerfHintState {
+            self.called();
+            PerfHintState::Active
+        }
+
+        fn report_actual(&mut self, _work_ns: u64) {
+            self.called();
+        }
+
+        fn set_target(&mut self, _target_ns: u64) {
+            self.called();
+        }
+
+        fn close(&mut self) {
+            self.called();
+        }
+    }
+
+    /// A worker of service alone — nobody else takes the work of its band — woken by the
+    /// sink `sink` plugged, then held at its rest, and the stop: it returns at once and counts
+    /// the worker; let go, the worker leaves. What it ran after the stop is the test's to say.
+    fn stopped_while_held_at_rest(sink: Box<dyn PerfHintSink>, posts_a_task: bool) {
+        let mut config = alone();
+        config.service_workers = Count::Set(1);
+        config.initial_frame_period = Some(IMAGE_PERIOD);
+        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+            panic!("no topology");
+        };
+        let scheduler = match Scheduler::start(&config, &topology) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("no scheduler: {error}"),
+        };
+        let shared = Arc::clone(&scheduler.shared);
+        let Some(place) = (0..shared.worker_places)
+            .find(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
+        else {
+            panic!("no worker of service");
+        };
+        let slot = &shared.slots[place];
+        slot.state.hold_at_rest.store(true, Ordering::Release);
+        // The sink plugged wakes the worker: back at rest, it is held there.
+        scheduler.set_perf_hint(sink);
+        assert!(
+            until(|| slot.state.held_at_rest.load(Ordering::Acquire)),
+            "the worker of service never came to its rest"
+        );
+        if posts_a_task {
+            assert!(
+                scheduler
+                    .spawn_fixed(&COUNT_AFTER_THE_STOP, TaskPayload::default(), Band::Service)
+                    .is_ok()
+            );
+        }
+        let report = scheduler.stop();
+        slot.state.hold_at_rest.store(false, Ordering::Release);
+        assert_eq!(
+            report.workers_left, 1,
+            "the worker of service at rest is counted"
+        );
+        assert!(
+            until(|| slot.occupant() == Occupant::Free),
+            "the worker of service let go after the stop never left"
+        );
+    }
+
+    /// Amendment 26 point 17: a worker of service woken, then kept off the cores before its
+    /// work, is at rest: the stop does not wait for it and counts it; let go, it leaves
+    /// without running the task that waits for it.
+    #[test]
+    fn stop_never_waits_for_a_worker_of_service_woken_and_kept_off_the_cores() {
+        stopped_while_held_at_rest(Box::new(NoPerfHint), true);
+        assert_eq!(
+            RAN_AFTER_THE_STOP.load(Ordering::Acquire),
+            0,
+            "a worker of service the stop did not wait for ran a task"
+        );
+    }
+
+    /// Amendment 26 point 17 (d): serving the sink of the performance hint is work: a worker
+    /// the stop left at its rest, with a sink waiting for it, leaves without calling it.
+    #[test]
+    fn a_worker_left_by_the_stop_never_serves_the_probe() {
+        let calls = Arc::new(Calls::default());
+        stopped_while_held_at_rest(Box::new(CountingSink(Arc::clone(&calls))), false);
+        assert_eq!(
+            calls.0.load(Ordering::Acquire),
+            0,
+            "a worker of service the stop did not wait for called the sink"
+        );
     }
 }
