@@ -137,8 +137,7 @@ impl World {
                     own_changed |= EcsSettings::SETS
                         .iter()
                         .any(|own| core::ptr::eq(*own, copy.decl()));
-                    for (&(socle, _), changed) in SOCLE_SETTINGS.iter().zip(&mut *socle_changed)
-                    {
+                    for (&(socle, _), changed) in SOCLE_SETTINGS.iter().zip(&mut *socle_changed) {
                         *changed |= core::ptr::eq(socle, copy.decl());
                     }
                     if let Some(version) = versions.get_mut(at) {
