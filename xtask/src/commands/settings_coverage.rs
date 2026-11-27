@@ -108,7 +108,7 @@ pub mod commands {
     /// coverage is not whole.
     #[command(name = "dev.settings_coverage.check", effect = persist, phase = immediate,
               scope = global, errors(INCOMPLETE, PROJECT_FILE_INVALID),
-              example(args = r#"{"game": "examples/p1-simulation"}"#))]
+              example(args = r#"{"report_dir": "/tmp/coverage/<date>/"}"#))]
     pub fn check(
         args: &CoverageArgs,
         result: &mut CoverageReport,

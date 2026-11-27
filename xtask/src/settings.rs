@@ -33,6 +33,18 @@ pub const PROJECT_FILE: &str = "settings/project.toml";
 /// The module that declares the settings of the tooling, by its domain.
 const MODULE: ModuleName = ModuleName("dev");
 
+/// Fixed (standard): the most bytes of a path a setting of the tool takes, the longest path a
+/// POSIX system accepts (`PATH_MAX`).
+pub const PATH_MOST_BYTES: u32 = 4096;
+
+/// Fixed (format): the greatest whole number a JSON number holds exactly, 2^53 - 1: the bound
+/// of a literal admitted, which a JSON argument gives.
+pub const JSON_EXACT_MOST: i64 = 9_007_199_254_740_991;
+
+/// Fixed (format): the least whole number a JSON number holds exactly, the opposite of
+/// [`JSON_EXACT_MOST`].
+pub const JSON_EXACT_LEAST: i64 = -JSON_EXACT_MOST;
+
 t3dd_base::error_code!(
     /// The project file of the repository, `settings/project.toml`, does not read, or one of
     /// its entries is refused: the message names its line.
@@ -51,7 +63,7 @@ pub struct HardcodedSettings {
     /// The numeric literals the check admits anywhere in the code of the engine: a count that
     /// starts, a step of an index; never a value of behaviour. Each one added is discussed and
     /// traced, through the project file.
-    #[reflect(range(-9_007_199_254_740_991..=9_007_199_254_740_991), length(0..=16), unit = "none")]
+    #[reflect(range(JSON_EXACT_LEAST..=JSON_EXACT_MOST), length(0..=16), unit = "none")]
     #[setting(default = SettingList::of(&[0_i64, 1]), machine = none,
               origin = "reasoning: the two literals that carry no choice, an empty count, one item, the first index (docs/design/reglages.md §3.15)",
               sources = "project, session", writer = author)]
@@ -74,7 +86,7 @@ pub struct HardcodedSettings {
 pub struct SettingsCoverageSettings {
     /// The folder of the dated report of the coverage, relative to the root of the
     /// repository, outside what git sees; `<date>` stands for the date of the call.
-    #[reflect(length(1..=4096), path)]
+    #[reflect(length(1..=PATH_MOST_BYTES), path)]
     #[setting(default = String::from("bench/resultats/brut/settings-coverage/<date>/"),
               machine = none,
               origin = "reasoning: ignored by git; the report of the work package copies it (docs/design/workspace.md §15.4)",
@@ -90,7 +102,7 @@ pub struct CrateGraphSettings {
     /// The games of the workspace whose resolved graph is checked, relative to its root. A
     /// merge never takes a value typed for one call: the project alone gives one.
     #[reflect(length(0..=64), path)]
-    #[setting(default = SettingList::of(&[String::from("examples/p1-simulation")]),
+    #[setting(default = SettingList::of(&[String::from(crate::settings_coverage::DEFAULT_GAME)]),
               machine = none,
               origin = "reasoning: the one game of the workspace in P1 (docs/design/workspace.md §15.12)",
               sources = "project", writer = author)]
@@ -110,7 +122,7 @@ pub struct BuildTimeSettings {
 
     /// The folder of the files of a series, relative to the root of the repository, outside
     /// what git sees; `<date>` stands for the date of the series.
-    #[reflect(length(1..=4096), path)]
+    #[reflect(length(1..=PATH_MOST_BYTES), path)]
     #[setting(default = String::from("bench/resultats/brut/temps-de-build/<date>/"),
               machine = none,
               origin = "reasoning: ignored by git, so that no measure copies them (docs/design/workspace.md §15.5)",
@@ -261,7 +273,7 @@ pub struct ConformitySettings {
     /// How many threads read the files: one per core the machine has when 0; 1 while a bench
     /// holds the machine. Never more threads than batches of files.
     #[reflect(range(0..=u32::MAX), unit = "count(threads)")]
-    #[setting(default = 0, machine = none,
+    #[setting(default = conformity_check::DEFAULT_THREADS as u32, machine = none,
               origin = "reasoning: 0 is the rule, one thread per core read on the machine (docs/design/workspace.md, amendment 15, point 11)",
               sources = "project, session", writer = author)]
     pub threads: u32,
@@ -275,7 +287,7 @@ pub struct CheckSettings {
     /// The bash that runs `tools/check.sh`: `auto`, the first `bash` of the `PATH`, found by
     /// the tool and run by its whole path; a name without a folder, looked for the same way; or
     /// the path of a program. Never the launcher of the Linux subsystem of Windows.
-    #[reflect(length(1..=4096))]
+    #[reflect(length(1..=PATH_MOST_BYTES))]
     #[setting(default = String::from(crate::commands::check::SHELL_AUTO), machine = none,
               origin = "reasoning: the bash the system gives, as the continuous integration runs it (docs/design/workspace.md, amendment 14, points 10 and 11)",
               sources = "project, session", writer = author)]
@@ -560,7 +572,13 @@ mod tests {
         let graph: CrateGraphSettings = resolved.set();
         assert_eq!(
             super::texts(&graph.game_workspaces),
-            ["examples/p1-simulation"]
+            [crate::settings_coverage::DEFAULT_GAME]
+        );
+        // The threads of the conformity check: the default of the check, written once there.
+        let conformity: super::ConformitySettings = resolved.set();
+        assert_eq!(
+            usize::try_from(conformity.threads).ok(),
+            Some(conformity_check::DEFAULT_THREADS)
         );
         Ok(())
     }

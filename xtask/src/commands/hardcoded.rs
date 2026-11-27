@@ -15,7 +15,7 @@ use crate::settings::{self, HardcodedSettings, Resolved, Session};
 pub struct HardcodedArgs {
     /// The literals admitted (the setting `dev.hardcoded.allowed_literals`): the value of the
     /// project, or `[0, 1]`, when absent. Each one a whole number a JSON number holds exactly.
-    #[reflect(range(-9_007_199_254_740_991..=9_007_199_254_740_991), unit = "none")]
+    #[reflect(range(crate::settings::JSON_EXACT_LEAST..=crate::settings::JSON_EXACT_MOST), unit = "none")]
     pub allowed_literals: Option<Vec<i64>>,
     /// The paths read, relative to the root of the repository, `*` standing for any text within
     /// one part (the setting `dev.hardcoded.paths`): the value of the project, or
