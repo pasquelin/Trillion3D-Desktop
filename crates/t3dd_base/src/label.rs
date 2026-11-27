@@ -105,14 +105,14 @@ pub const fn same_text(a: &[u8], b: &[u8]) -> bool {
 
 /// Fixed (format): the fewest segments of a name of the engine joined by dots, its domain
 /// and one more (`memory.pool_full`, `scene.diff.window`).
-pub(crate) const DOTTED_NAME_MIN_SEGMENTS: usize = 2;
+pub const DOTTED_NAME_MIN_SEGMENTS: usize = 2;
 
 /// Whether `text` is a name of the engine made of segments joined by single dots, each
 /// `[a-z][a-z0-9_]*`, at least `DOTTED_NAME_MIN_SEGMENTS` of them: the grammar of an error
 /// code and of the key of a build setting, in one place. The length is not checked here:
 /// the key of a build setting adds `NAME_MAX_BYTES` on its own, and an error code has no
 /// bound on its length.
-pub(crate) const fn is_dotted_name(text: &str) -> bool {
+pub const fn is_dotted_name(text: &str) -> bool {
     let mut rest = text.as_bytes();
     let mut segments = 0;
     loop {

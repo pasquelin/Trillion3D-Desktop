@@ -8,7 +8,7 @@ use syn::parse::ParseStream;
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, Lit, LitBool, LitFloat, LitInt, LitStr, Token};
 
-use crate::pattern::{PatternError, pattern_is_supported};
+use crate::pattern::{PATTERN_ROOM_TEXT, PATTERN_TOO_BIG_TEXT, PatternError, pattern_is_supported};
 
 /// The name of the attribute the derivation reads.
 const ATTRIBUTE: &str = "reflect";
@@ -46,7 +46,7 @@ pub(crate) enum Display {
 }
 
 impl Display {
-    /// Every form, with its word.
+    /// Fixed (structure): every form, one per variant, with its word.
     const WORDS: [(&'static str, Display); 5] = [
         ("color", Self::Color),
         ("angle", Self::Angle),
@@ -342,8 +342,10 @@ fn pattern_value(meta: &ParseNestedMeta) -> syn::Result<LitStr> {
         )),
         Err(PatternError::TooComplex) => Err(syn::Error::new(
             pattern.span(),
-            "this pattern is too big for the checker once its repetitions are unrolled \
-             (ecs.reflect_pattern_too_complex)",
+            format!(
+                "this pattern {PATTERN_TOO_BIG_TEXT}{PATTERN_ROOM_TEXT} \
+                 (ecs.reflect_pattern_too_complex)"
+            ),
         )),
     }
 }

@@ -514,3 +514,33 @@ fn bounds_named_by_constants_are_checked_at_compile_time() -> Result<(), String>
     )?;
     Ok(())
 }
+
+#[test]
+fn a_pattern_too_big_names_the_settings_to_raise() -> Result<(), String> {
+    use crate::pattern::{PATTERN_INTERVAL_CAPACITY, PATTERN_PROGRAM_CAPACITY};
+    // More instructions than any room the build settings admit.
+    let input: DeriveInput = parse_quote! {
+        #[reflect(name = "demo.code")]
+        struct Code {
+            #[reflect(pattern = "a{70000}")]
+            text: String,
+        }
+    };
+    let text = refused(&input)?;
+    holds(&text, "ecs.reflect_pattern_too_complex")?;
+    holds(
+        &text,
+        &format!(
+            "{PATTERN_PROGRAM_CAPACITY} instructions (the build setting \
+             reflect.pattern.program_capacity, T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY)"
+        ),
+    )?;
+    holds(
+        &text,
+        &format!(
+            "{PATTERN_INTERVAL_CAPACITY} intervals (reflect.pattern.interval_capacity, \
+             T3DD_REFLECT_PATTERN_INTERVAL_CAPACITY)"
+        ),
+    )?;
+    holds(&text, "more than 32767 instructions")
+}

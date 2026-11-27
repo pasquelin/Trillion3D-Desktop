@@ -85,8 +85,9 @@ const KNOWN_NAME_FORM: &str = "a name the engine already knows";
 /// What a rate given as an integer must be.
 const WHOLE_RATE_FORM: &str = "a whole rate from 1 to 4294967295 images per second";
 
-/// The greatest integer a 32-bit float keeps exactly: 2²⁴.
-const EXACT_F32_INTEGER: u64 = 1 << 24;
+/// Fixed (standard): the greatest integer a 32-bit float keeps exactly (IEEE 754), every one
+/// below it with it: 2²⁴, two to the digits of its significand.
+const EXACT_F32_INTEGER: u64 = 1 << f32::MANTISSA_DIGITS;
 
 /// Where a value lies in the text read: byte offsets, `start` included, `end` excluded.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -393,7 +394,7 @@ enum Shape {
     /// The three coordinates of a world position, written once all are read: at the path,
     /// or added at the end of the list at `append`.
     Position {
-        values: [f64; 3],
+        values: [f64; t3dd_math::AXES],
         count: usize,
         ranges: Ranges,
         peel: u32,
@@ -1395,7 +1396,7 @@ impl<'a> ReflectReader<'a> {
             }
             ValueKind::WorldPosition if event == ValueEvent::ListStart => {
                 Ok(Some(Shape::Position {
-                    values: [0.0; 3],
+                    values: [0.0; t3dd_math::AXES],
                     count: 0,
                     ranges: slot.ranges(),
                     peel: slot.peel,
