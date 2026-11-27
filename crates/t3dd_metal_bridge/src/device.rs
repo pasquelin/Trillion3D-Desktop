@@ -25,8 +25,10 @@
 //! audit).
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::time::Duration;
 use std::sync::Arc;
+use std::time::Instant;
 
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
@@ -35,7 +37,7 @@ use objc2_metal::{MTLCopyAllDevices, MTLDevice, MTLGPUFamily, MTLResidencySet};
 
 use crate::BridgeError;
 use crate::epoch::Epochs;
-use crate::event::{QueueEvents, Watcher};
+use crate::event::{QueueEvents, WatchHold, Watcher};
 use crate::memory::{
     self, BindTable, BufferDesc, HeapCreator, HeapDesc, MemoryLimits, NativeObject, NewHeap,
     TextureDesc, ViewDesc,
@@ -255,8 +257,22 @@ pub struct OpenOptions {
     pub api: ApiPath,
     /// The number of native queues.
     pub queues: NonZeroUsize,
-    /// The slots of the table of the native objects.
-    pub objects: usize,
+    /// The largest numbers of buffers, textures, pipelines, acceleration structures and heaps
+    /// (`gpu.objects.max_buffers`, `.max_textures`, `.max_pipelines`, `.max_accels`,
+    /// `.max_heaps`): the table of the native objects holds their sum. A view counts with its
+    /// resource.
+    pub max_buffers: usize,
+    /// See `max_buffers`.
+    pub max_textures: usize,
+    /// See `max_buffers`; no pipeline is made in this lot.
+    pub max_pipelines: usize,
+    /// See `max_buffers`; no acceleration structure is made in this lot.
+    pub max_accels: usize,
+    /// See `max_buffers`.
+    pub max_heaps: usize,
+    /// How long the destruction of the device waits, once, for the GPU to reach every value
+    /// submitted (`gpu.device.close_wait_ms`, F3).
+    pub close_wait: Duration,
     /// The entries of the ring of snapshots of the epochs.
     pub snapshots: NonZeroUsize,
     /// The cases of the table of resources.
@@ -313,7 +329,8 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
         .collect::<Result<Box<[_]>, _>>()?;
     let events = QueueEvents::new(&device, options.queues.get())?;
     let epochs = Epochs::new(id, options.queues.get(), options.snapshots)?;
-    let table = NativeTable::new(Arc::clone(&epochs), options.objects)?;
+    let counts = ObjectCounts::new(options);
+    let table = NativeTable::new(Arc::clone(&epochs), counts.capacity()?)?;
     let bind = BindTable::new(&device, options.table_cases, &limits)?;
     // The step of the slots: their bytes rounded up to `READBACK_SLOT_ALIGNMENT`, so that any
     // format admitted copies into any slot (P53).
@@ -343,6 +360,7 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
         }),
     );
     let watcher = Watcher::new(id, &events);
+    let watch = watcher.hold();
     Ok(OpenedDevice {
         device: BridgeDevice {
             id,
@@ -356,6 +374,9 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
             readback,
             bind,
             limits,
+            counts,
+            close_wait: options.close_wait,
+            watch,
         },
         service: ServicePoint::new(id, residency),
         watcher,
@@ -377,6 +398,84 @@ pub struct BridgeDevice {
     readback: Arc<ReadbackSlots>,
     bind: BindTable,
     limits: MemoryLimits,
+    counts: ObjectCounts,
+    close_wait: Duration,
+    /// What it holds of its watcher, for its destruction.
+    watch: WatchHold,
+}
+
+/// A kind of object counted against its limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ObjectKind {
+    Buffer,
+    Texture,
+    Heap,
+}
+
+/// The objects of each kind alive, against their limits (`gpu.objects.*`).
+#[derive(Debug)]
+pub(crate) struct ObjectCounts {
+    alive: [AtomicUsize; KINDS_COUNTED],
+    limits: [usize; KINDS_COUNTED],
+    /// The limits of the kinds no object of this lot is made of, which the table holds room for.
+    others: [usize; KINDS_ONLY_RESERVED],
+}
+
+/// Fixed (structure): the kinds this lot counts: buffers, textures, heaps.
+const KINDS_COUNTED: usize = 3;
+
+/// Fixed (structure): the kinds the table holds room for, made by `metal-pont-L2`: pipelines,
+/// acceleration structures.
+const KINDS_ONLY_RESERVED: usize = 2;
+
+impl ObjectCounts {
+    fn new(options: &OpenOptions) -> Self {
+        Self {
+            alive: [
+                AtomicUsize::new(0),
+                AtomicUsize::new(0),
+                AtomicUsize::new(0),
+            ],
+            limits: [options.max_buffers, options.max_textures, options.max_heaps],
+            others: [options.max_pipelines, options.max_accels],
+        }
+    }
+
+    /// The slots of the table: the sum of the five limits.
+    fn capacity(&self) -> Result<usize, BridgeError> {
+        self.limits
+            .iter()
+            .chain(self.others.iter())
+            .try_fold(0usize, |sum, limit| sum.checked_add(*limit))
+            .ok_or(BridgeError::InvalidDescription)
+    }
+
+    /// Counts one more object of `kind`, refused at its limit (`gpu.table_full`). One
+    /// compare-and-swap, off the image.
+    pub(crate) fn take(&self, kind: ObjectKind) -> Result<(), BridgeError> {
+        let index = kind as usize;
+        self.alive[index]
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |alive| {
+                (alive < self.limits[index]).then_some(alive + 1)
+            })
+            .map(|_| ())
+            .map_err(|_| BridgeError::TableFull)
+    }
+
+    /// One object of `kind` less: given back, or never made.
+    pub(crate) fn give(&self, kind: ObjectKind) {
+        self.alive[kind as usize].fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Objects kept until the end of the process by destructions of devices while the GPU worked
+/// (F3): `gpu.device.closed` says it.
+static KEPT_AT_CLOSE: AtomicU64 = AtomicU64::new(0);
+
+/// The native objects the destructions of devices kept until the end of the process, because
+/// the GPU had not reached every value submitted within `close_wait` (F3, P4).
+pub fn kept_at_close() -> u64 {
+    KEPT_AT_CLOSE.load(Ordering::Relaxed)
 }
 
 impl BridgeDevice {
@@ -451,12 +550,24 @@ impl BridgeDevice {
         &self.bind
     }
 
-    /// Whether the GPU reached the last value submitted on every queue: nothing is in flight.
-    fn all_done(&self) -> bool {
+    /// The one wait of the destruction: whether every queue reaches the last value submitted on
+    /// it by `deadline`, each awaited on its event for what remains of the time (P80: bounded).
+    fn wait_all_done(&self, deadline: Instant) -> bool {
         (0..self.timelines.count()).all(|index| {
             let queue = NativeQueue::from_index(index);
-            self.events.completed(queue) >= self.timelines.submitted(queue)
+            let submitted = self.timelines.submitted(queue);
+            if self.events.completed(queue) >= submitted {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            let milliseconds = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+            self.events.wait_for(queue, submitted, milliseconds)
         })
+    }
+
+    /// The counts of the objects of each kind, against their limits.
+    pub(crate) fn object_counts(&self) -> &ObjectCounts {
+        &self.counts
     }
 
     /// The largest side of a 2D texture on this device (P9, P53).
@@ -476,26 +587,44 @@ impl BridgeDevice {
     /// of the residency set, then given back once the set is committed without it.
     fn publish(
         &self,
+        kind: ObjectKind,
         holds: Option<NativeSlot>,
         make: impl FnOnce() -> Result<NativeObject, BridgeError>,
     ) -> Result<NativeSlot, BridgeError> {
-        let reservation = self.table.reserve(holds)?;
-        let object = make()?;
-        let resident = object.own_allocation().is_some();
-        Ok(reservation.publish(Arc::new(object), resident, resident))
+        self.counted(kind, || {
+            let reservation = self.table.reserve(holds)?;
+            let object = make()?;
+            let resident = object.own_allocation().is_some();
+            Ok(reservation.publish(Arc::new(object), resident, resident))
+        })
+    }
+
+    /// Makes an object of `kind` counted against its limit: the count is given back if the
+    /// making fails.
+    fn counted<R>(
+        &self,
+        kind: ObjectKind,
+        make: impl FnOnce() -> Result<R, BridgeError>,
+    ) -> Result<R, BridgeError> {
+        self.counts.take(kind)?;
+        let made = make();
+        if made.is_err() {
+            self.counts.give(kind);
+        }
+        made
     }
 
     /// Creates a buffer of its own allocation (F6; P9, P12): its description compared with the
     /// device's limits first. Off the image: the `Arc` of the slot is allocated here.
     pub fn create_buffer(&self, desc: &BufferDesc) -> Result<NativeSlot, BridgeError> {
-        self.publish(None, || {
+        self.publish(ObjectKind::Buffer, None, || {
             memory::new_buffer(&self.native, desc, &self.limits).map(NativeObject::Buffer)
         })
     }
 
     /// Creates a 2D texture of its own allocation (F6; P9).
     pub fn create_texture(&self, desc: &TextureDesc) -> Result<NativeSlot, BridgeError> {
-        self.publish(None, || {
+        self.publish(ObjectKind::Texture, None, || {
             memory::new_texture(&self.native, desc, &self.limits).map(NativeObject::Texture)
         })
     }
@@ -504,13 +633,15 @@ impl BridgeDevice {
     /// so and gives its [`HeapCreator`]. Its anchor takes a slot of the table, which holds no
     /// object, only the count of the resources placed in it.
     pub fn create_heap(&self, desc: &HeapDesc) -> Result<NewHeap, BridgeError> {
-        let reservation = self.table.reserve(None)?;
-        let heap = memory::new_heap(&self.native, desc)?;
-        let anchor = reservation.publish(Arc::new(NativeObject::HeapAnchor), false, false);
-        Ok(NewHeap {
-            heap,
-            anchor,
-            desc: *desc,
+        self.counted(ObjectKind::Heap, || {
+            let reservation = self.table.reserve(None)?;
+            let heap = memory::new_heap(&self.native, desc)?;
+            let anchor = reservation.publish(Arc::new(NativeObject::HeapAnchor), false, false);
+            Ok(NewHeap {
+                heap,
+                anchor,
+                desc: *desc,
+            })
         })
     }
 
@@ -523,7 +654,7 @@ impl BridgeDevice {
         offset: u64,
     ) -> Result<NativeSlot, BridgeError> {
         let anchor = creator.anchor;
-        self.publish(Some(anchor), || {
+        self.publish(ObjectKind::Buffer, Some(anchor), || {
             memory::place_buffer(&self.native, creator, desc, offset, &self.limits)
                 .map(NativeObject::Buffer)
         })
@@ -537,7 +668,7 @@ impl BridgeDevice {
         offset: u64,
     ) -> Result<NativeSlot, BridgeError> {
         let anchor = creator.anchor;
-        self.publish(Some(anchor), || {
+        self.publish(ObjectKind::Texture, Some(anchor), || {
             memory::place_texture(&self.native, creator, desc, offset, &self.limits)
                 .map(NativeObject::Texture)
         })
@@ -552,7 +683,9 @@ impl BridgeDevice {
         let reservation = self.table.reserve(Some(desc.resource))?;
         let view = self.table.with_object(desc.resource.rank(), |resource| {
             let resource = resource.ok_or(BridgeError::NotLive)?;
-            memory::new_view(resource, desc, &self.bind)
+            // A view counts with its resource.
+            let kind = resource.kind().ok_or(BridgeError::UsageMismatch)?;
+            self.counted(kind, || memory::new_view(resource, desc, &self.bind))
         })?;
         Ok(reservation.publish(Arc::new(view), true, false))
     }
@@ -582,23 +715,32 @@ impl BridgeDevice {
 }
 
 impl Drop for BridgeDevice {
-    /// Destroys the device (F3, P4): once the GPU reached every value submitted on every queue,
-    /// every object goes. If it did not (a device destroyed while the GPU works), what the GPU may
-    /// still read or write (the objects of the table, the readback slots, the table of
-    /// resources, the events and the queues) is kept until the end of the process, never given
-    /// back under it. One message per queue to its event. The bounded wait of the end that P4
-    /// asks first waits for its setting, which §9 of the design does not have.
+    /// Destroys the device (F3, P4), in this order: (1) the watcher arms nothing more; (2) one
+    /// wait, at most `close_wait`, that every queue reaches the last value submitted on it, and
+    /// that every notification armed ran its block (the values armed pass none submitted);
+    /// (3) reached: everything is given back, the listener and the blocks a dead watcher gave
+    /// back after the rest of what this body touches. Not reached (a GPU that does not finish):
+    /// what the GPU may still read or write, the listener and the blocks included, is kept until
+    /// the end of the process, and counted ([`kept_at_close`]). The loss of the device, after
+    /// which nothing would be awaited, is read by `metal-pont-L2` (F4).
     fn drop(&mut self) {
-        if self.all_done() {
+        self.watch.stop_arming();
+        let deadline = Instant::now() + self.close_wait;
+        let done = self.wait_all_done(deadline) && self.watch.notifications_done_by(deadline);
+        if done {
+            self.watch.release_returned(false);
             return;
         }
-        self.table.keep_all();
-        self.readback.keep_memory();
-        self.bind.keep();
-        self.events.keep();
+        let mut kept = self.table.keep_all();
+        kept += self.readback.keep_memory();
+        kept += self.bind.keep();
+        kept += self.events.keep();
         for queue in self.queues.iter() {
             queue.keep();
+            kept += 1;
         }
+        kept += self.watch.release_returned(true);
+        KEPT_AT_CLOSE.fetch_add(u64::try_from(kept).unwrap_or(u64::MAX), Ordering::Relaxed);
     }
 }
 
@@ -684,7 +826,12 @@ mod tests {
         OpenOptions {
             api,
             queues: NonZeroUsize::new(2).must(),
-            objects: 64,
+            max_buffers: 32,
+            max_textures: 16,
+            max_pipelines: 0,
+            max_accels: 0,
+            max_heaps: 16,
+            close_wait: FAULT_DELAY,
             snapshots: NonZeroUsize::new(8).must(),
             table_cases: 16,
             readback_slots: 4,
@@ -1424,14 +1571,78 @@ mod tests {
         }
     }
 
-    /// `destroy_while_in_flight_keeps_objects` (P4): a device destroyed while the GPU runs a batch
-    /// that copies its buffers keeps them until the end of the process; destroyed once the GPU is
-    /// done, it gives them back. On each path of the machine.
+    /// The five limits `gpu.objects.*` are taken separately: a kind at its limit refuses one more
+    /// (`gpu.table_full`), the other kinds do not, and an object given back makes room.
     #[test]
-    fn destroy_while_in_flight_keeps_objects() {
+    fn objects_are_counted_by_kind() {
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        let mut opened = open(
+            adapter.registry_id,
+            &OpenOptions {
+                max_buffers: 1,
+                ..options(ApiPath::Metal3)
+            },
+        )
+        .must();
+        let usage = BufferUsage::COPY_SOURCE;
+        let first = buffer(&opened.device, MemoryKind::Device, usage);
+        let desc = BufferDesc {
+            bytes: 256,
+            kind: MemoryKind::Device,
+            usage,
+        };
+        assert_eq!(
+            opened.device.create_buffer(&desc).err(),
+            Some(BridgeError::TableFull)
+        );
+        let texture = target(&opened.device, TextureUsage::RENDER_TARGET);
+        opened.service.service(&opened.device).must();
+        opened.device.retire(first).must();
+        settle(&mut opened);
+        release_fully(&mut opened, first);
+        assert!(opened.device.create_buffer(&desc).is_ok());
+        assert!(opened.device.retire(texture).is_ok());
+    }
+
+    /// How a test ends the work it held on the GPU when its device is destroyed.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum AtClose {
+        /// The GPU is done before the destruction.
+        Done,
+        /// The GPU is held, then let go during the destruction's one wait.
+        LetGoDuringTheWait,
+        /// The GPU is held past the wait, which lasts nothing.
+        HeldPastTheWait,
+    }
+
+    /// `device_dropped_with_work_in_flight_frees_nothing_early` (F3, P4): a device destroyed while
+    /// the GPU runs a batch that copies its buffers waits once for the end: done before, or
+    /// during the wait, the buffers are given back; held past the wait, they are kept until the
+    /// end of the process, and counted. The thread that lets the GPU go does it once it sees the
+    /// watcher refused (step 1 of the destruction): no delay decides. On each path.
+    #[test]
+    fn device_dropped_with_work_in_flight_frees_nothing_early() {
         for api in paths() {
-            for in_flight in [false, true] {
-                let mut opened = open_on(api);
+            for at_close in [
+                AtClose::Done,
+                AtClose::LetGoDuringTheWait,
+                AtClose::HeldPastTheWait,
+            ] {
+                let close_wait = if at_close == AtClose::HeldPastTheWait {
+                    Duration::ZERO
+                } else {
+                    FAULT_DELAY
+                };
+                let mut opened = open(
+                    adapter().must().registry_id,
+                    &OpenOptions {
+                        close_wait,
+                        ..options(api)
+                    },
+                )
+                .must();
                 let usage = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
                 // Placed buffers: no residency set names them, so only the table holds them.
                 let heap = opened
@@ -1463,7 +1674,7 @@ mod tests {
                 let queue = device.queue(0).must();
                 let mut pool = device.create_pool(queue, 1, 1).must();
                 let mut batch = device.open_batch(&mut pool, BatchKind::Frame, &[]).must();
-                let held = in_flight.then(|| batch.hold_on_gpu(device));
+                let held = (at_close != AtClose::Done).then(|| batch.hold_on_gpu(device));
                 batch
                     .copy_buffer(
                         device,
@@ -1477,20 +1688,48 @@ mod tests {
                     )
                     .must();
                 let submitted = device.submit(batch).must();
-                if !in_flight {
+                if at_close == AtClose::Done {
                     wait_done(&opened, queue, submitted.value);
                 }
                 drop((submitted, pool));
-                drop(opened);
-                if in_flight {
+                let kept_before = kept_at_close();
+                let OpenedDevice {
+                    device, watcher, ..
+                } = opened;
+                let letting_go = (at_close == AtClose::LetGoDuringTheWait).then(|| {
+                    let held = held.clone().must();
+                    std::thread::spawn(move || {
+                        // Until the watcher is refused; the delay only bounds a failure.
+                        let start = std::time::Instant::now();
+                        let mut stopped = false;
+                        while !stopped && start.elapsed() < FAULT_DELAY {
+                            stopped = watcher.arm(queue, 0) == Err(BridgeError::NotLive);
+                            std::thread::yield_now();
+                        }
+                        held.setSignaledValue(1);
+                        stopped
+                    })
+                });
+                drop(device);
+                if let Some(thread) = letting_go {
+                    assert!(
+                        thread.join().must(),
+                        "{api:?}: the watcher was never stopped"
+                    );
+                }
+                if at_close == AtClose::HeldPastTheWait {
                     // The heap stays with the objects kept, which the GPU still reads.
                     let _kept: &mut HeapCreator = Box::leak(Box::new(creator));
                     assert!(watched.load().is_some(), "{api:?}");
+                    assert!(kept_at_close() > kept_before, "{api:?}");
+                    if let Some(held) = held {
+                        held.setSignaledValue(1);
+                        // The command buffer of Metal 3 does not retain the event it waits on,
+                        // and the device that would await it is gone: the event is kept.
+                        let _kept = objc2::rc::Retained::into_raw(held);
+                    }
                 } else {
                     assert_gone(&watched, api);
-                }
-                if let Some(held) = held {
-                    held.setSignaledValue(1);
                 }
             }
         }
@@ -1511,8 +1750,9 @@ mod tests {
                 let batch = device.open_batch(&mut pool, BatchKind::Frame, &[]).must();
                 let held = in_flight.then(|| batch.hold_on_gpu(device));
                 let submitted = device.submit(batch).must();
+                let value = submitted.value;
                 if !in_flight {
-                    wait_done(&opened, queue, submitted.value);
+                    wait_done(&opened, queue, value);
                 }
                 let watched = submitted.spent.watch();
                 if through_pool {
@@ -1528,8 +1768,11 @@ mod tests {
                         assert_gone(object, api);
                     }
                 }
-                if let Some(held) = held {
+                if let Some(held) = &held {
                     held.setSignaledValue(1);
+                    // The event lives until the GPU is done with the wait on it: the command
+                    // buffer of Metal 3 does not retain it.
+                    wait_done(&opened, queue, value);
                 }
             }
         }
@@ -1577,20 +1820,30 @@ mod tests {
         assert_eq!(opened.service.commits(), commits + 1);
     }
 
-    /// `watcher_outlives_its_notifications` (P81): a watcher whose notifications all ran lets its
-    /// blocks go when it dies; one that dies with a notification still armed keeps its listener
-    /// and every block, which Metal may still call.
+    /// `watcher_outlives_its_armed_notifications` (P81): a watcher whose notifications all ran
+    /// lets its blocks go when it dies; one that dies with a notification still armed gives its
+    /// listener and blocks to the device; the device gives them back after its one wait if
+    /// nothing is in flight any more, and keeps them otherwise (a wait that lasts nothing, here).
     #[test]
-    fn watcher_outlives_its_notifications() {
+    fn watcher_outlives_its_armed_notifications() {
         for reached in [true, false] {
-            let Some(opened) = metal3() else {
+            let Some(adapter) = adapter() else {
                 return;
             };
+            let opened = open(
+                adapter.registry_id,
+                &OpenOptions {
+                    close_wait: Duration::ZERO,
+                    ..options(ApiPath::Metal3)
+                },
+            )
+            .must();
             let OpenedDevice {
                 device, watcher, ..
             } = opened;
             let queue = device.queue(0).must();
             let shared = watcher.shared_count();
+            let blocks = device.queue_count();
             // A value reached at once, or one never submitted.
             let value = if reached { 0 } else { u64::MAX };
             watcher.arm(queue, value).must();
@@ -1603,11 +1856,14 @@ mod tests {
             } else {
                 assert_eq!(watcher.in_flight(), 1);
             }
-            let blocks = device.queue_count();
             drop(watcher);
-            // Held by the test alone, or also by every block kept.
-            let holders = if reached { 1 } else { 1 + blocks };
-            assert_eq!(Arc::strong_count(&shared), holders);
+            // The test and the device; and every block given back to the device.
+            let given = if reached { 2 } else { 2 + blocks };
+            assert_eq!(Arc::strong_count(&shared), given);
+            drop(device);
+            // The test alone; or also every block kept.
+            let kept = if reached { 1 } else { 1 + blocks };
+            assert_eq!(Arc::strong_count(&shared), kept);
         }
     }
 

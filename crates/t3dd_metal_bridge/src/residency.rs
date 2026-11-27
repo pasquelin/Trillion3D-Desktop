@@ -16,7 +16,7 @@ use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLAllocation, MTLDevice, MTLResidencySet, MTLResidencySetDescriptor};
 
 use crate::BridgeError;
-use crate::device::{BridgeDevice, DeviceId};
+use crate::device::{BridgeDevice, DeviceId, ObjectKind};
 use crate::epoch::{ServiceBusy, ServiceReport};
 use crate::memory::{self, HeapCreator, NativeObject, NewHeap};
 use crate::table::{NativeSlot, NotYet, ReleaseRefusal, ReleaseStep};
@@ -158,7 +158,11 @@ impl ServicePoint {
                 epochs.reached() >= point
             }
         };
+        let counts = device.object_counts();
         let step = table.release(slot, &reached, &mut |_, object| {
+            if let Some(kind) = object.as_deref().and_then(NativeObject::kind) {
+                counts.give(kind);
+            }
             memory::give_back(object, bind);
         })?;
         match step {
@@ -241,6 +245,7 @@ impl ServicePoint {
                 self.residency.0.removeAllocation(allocation);
                 self.residency.0.commit();
                 drop(heap);
+                device.object_counts().give(ObjectKind::Heap);
                 Ok(())
             }
             Err(refusal) => Err((refusal, heap)),

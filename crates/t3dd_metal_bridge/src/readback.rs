@@ -163,10 +163,11 @@ impl ReadbackSlots {
     }
 
     /// Keeps the buffer of the slots until the end of the process (P4).
-    pub(crate) fn keep_memory(&self) {
-        if let Some(memory) = &self.memory {
+    pub(crate) fn keep_memory(&self) -> usize {
+        self.memory.as_ref().map_or(0, |memory| {
             keep_forever(&memory.buffer.0);
-        }
+            1
+        })
     }
 
     /// The offset of `slot` in the buffer of the slots, and its room in bytes.

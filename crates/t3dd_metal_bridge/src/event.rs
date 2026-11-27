@@ -21,6 +21,8 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::time::Instant;
 
 use arc_swap::ArcSwapOption;
 use std::thread::Thread;
@@ -77,10 +79,18 @@ impl QueueEvents {
     }
 
     /// Keeps every event until the end of the process (P4).
-    pub(crate) fn keep(&self) {
+    pub(crate) fn keep(&self) -> usize {
         for event in self.events.iter() {
             keep_forever(event);
         }
+        self.events.len()
+    }
+
+    /// Waits at most `milliseconds` for the event of `queue` to reach `value` (P80: bounded);
+    /// whether it did. Off the image: the destruction of the device.
+    pub(crate) fn wait_for(&self, queue: NativeQueue, value: u64, milliseconds: u64) -> bool {
+        self.event(queue)
+            .is_some_and(|event| event.waitUntilSignaledValue_timeoutMS(value, milliseconds))
     }
 
     fn all_retained(&self) -> Box<[Retained<ProtocolObject<dyn MTLSharedEvent>>]> {
@@ -111,6 +121,80 @@ struct WakeShared {
     sleeper: ArcSwapOption<Thread>,
     /// The notifications armed whose block has not ended yet.
     in_flight: AtomicU64,
+    /// Raised by the destruction of the device: nothing is armed any more (F3, step 1).
+    stopped: AtomicBool,
+    /// The listener and the blocks of a watcher that died with a notification in flight, given
+    /// back to the device, which gives them back after its one wait, or keeps them. A lock taken
+    /// only by the death of the watcher and of the device, never on the path of an image.
+    returned: Mutex<Option<WatchParts>>,
+}
+
+/// The listener and the blocks of a watcher.
+#[derive(Debug)]
+struct WatchParts {
+    /// `objc2-metal` marks it `Send` and `Sync`.
+    listener: Retained<MTLSharedEventListener>,
+    blocks: Box<[NotifyBlock]>,
+}
+
+impl WatchParts {
+    /// Keeps them until the end of the process: Metal may still call them. Gives the count of
+    /// what is kept.
+    fn keep(&self) -> usize {
+        keep_forever(&self.listener);
+        for block in self.blocks.iter() {
+            let _kept: *mut block2::Block<NotifyFn> = RcBlock::into_raw(RcBlock::clone(&block.0));
+        }
+        1 + self.blocks.len()
+    }
+}
+
+impl core::fmt::Debug for NotifyBlock {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str("NotifyBlock")
+    }
+}
+
+/// What the device holds of its watcher, for its destruction (F3, P81).
+#[derive(Debug)]
+pub(crate) struct WatchHold(Arc<WakeShared>);
+
+impl WatchHold {
+    /// Step 1 of the destruction: the watcher arms nothing more. `SeqCst`, against the count of
+    /// the arming: either the arming sees the stop, or the wait below sees its count.
+    pub(crate) fn stop_arming(&self) {
+        self.0.stopped.store(true, Ordering::SeqCst);
+    }
+
+    /// Part of the one wait of the destruction: whether every notification armed ran its block
+    /// by `deadline`. Polls the count, yielding, until then; never past it.
+    pub(crate) fn notifications_done_by(&self, deadline: Instant) -> bool {
+        loop {
+            if self.0.in_flight.load(Ordering::SeqCst) == 0 {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    /// The listener and the blocks a watcher gave back, given back in turn once the wait is
+    /// over (nothing in flight), or kept (`keep`). Gives the count of what is kept.
+    pub(crate) fn release_returned(&self, keep: bool) -> usize {
+        let Ok(mut returned) = self.0.returned.lock() else {
+            return 0;
+        };
+        match returned.take() {
+            Some(parts) if keep => parts.keep(),
+            Some(parts) => {
+                drop(parts);
+                0
+            }
+            None => 0,
+        }
+    }
 }
 
 /// The watcher of a device: it arms the notifications of the queues and sleeps until one comes.
@@ -118,8 +202,8 @@ struct WakeShared {
 pub struct Watcher {
     device: DeviceId,
     events: Box<[Retained<ProtocolObject<dyn MTLSharedEvent>>]>,
-    listener: Retained<MTLSharedEventListener>,
-    blocks: Box<[NotifyBlock]>,
+    /// Its listener and blocks; taken out only by its death.
+    parts: Option<WatchParts>,
     shared: Arc<WakeShared>,
 }
 
@@ -151,6 +235,8 @@ impl Watcher {
                 .collect(),
             sleeper: ArcSwapOption::empty(),
             in_flight: AtomicU64::new(0),
+            stopped: AtomicBool::new(false),
+            returned: Mutex::new(None),
         });
         let blocks = (0..events.events.len())
             .map(|queue| {
@@ -175,10 +261,17 @@ impl Watcher {
         Self {
             device,
             events: events.all_retained(),
-            listener: MTLSharedEventListener::new(),
-            blocks,
+            parts: Some(WatchParts {
+                listener: MTLSharedEventListener::new(),
+                blocks,
+            }),
             shared,
         }
+    }
+
+    /// What the device holds of its watcher.
+    pub(crate) fn hold(&self) -> WatchHold {
+        WatchHold(Arc::clone(&self.shared))
     }
 
     /// The device of the watcher.
@@ -216,19 +309,31 @@ impl Watcher {
             .events
             .get(queue.index())
             .ok_or(BridgeError::UnknownQueue)?;
-        let block = self
-            .blocks
-            .get(queue.index())
-            .ok_or(BridgeError::UnknownQueue)?;
-        // Counted before the arming, so that the block's taking back never comes first.
-        self.shared.in_flight.fetch_add(1, Ordering::Relaxed);
+        let (Some(parts), Some(block)) = (
+            self.parts.as_ref(),
+            self.parts
+                .as_ref()
+                .and_then(|parts| parts.blocks.get(queue.index())),
+        ) else {
+            return Err(BridgeError::UnknownQueue);
+        };
+        // Counted before the arming, so that the block's taking back never comes first; `SeqCst`
+        // against the stop of the destruction (`WatchHold::stop_arming`).
+        self.shared.in_flight.fetch_add(1, Ordering::SeqCst);
+        if self.shared.stopped.load(Ordering::SeqCst) {
+            self.shared.in_flight.fetch_sub(1, Ordering::SeqCst);
+            // The device is destroyed: nothing is armed any more (F3).
+            return Err(BridgeError::NotLive);
+        }
         // SAFETY: P81 — the listener and the block live as long as a notification can call
-        // them: the watcher owns them, and counts each arming until its block ends; a watcher that
-        // dies with one still in flight keeps them until the end of the process (its `Drop`).
-        // Whether Metal also takes its own count of them is not read (`metal-pont-L1`); nothing
-        // here rests on it. The pointer is the block's, of the type Metal takes.
+        // them: the watcher owns them and counts each arming until its block ends; a watcher that
+        // dies with one in flight gives them to the device, which gives them back only after its
+        // one wait saw none in flight, or keeps them until the end of the process. The fiche of
+        // `notify(_:atValue:block:)` says neither that Metal copies the block nor that it retains
+        // the listener: nothing here rests on it. The pointer is the block's, of the type Metal
+        // takes.
         unsafe {
-            event.notifyListener_atValue_block(&self.listener, value, RcBlock::as_ptr(&block.0))
+            event.notifyListener_atValue_block(&parts.listener, value, RcBlock::as_ptr(&block.0))
         };
         Ok(())
     }
@@ -285,16 +390,26 @@ impl Watcher {
 }
 
 impl Drop for Watcher {
-    /// The watcher dies after the last notification it armed (P81): with one still in flight, its
-    /// listener and its blocks are kept until the end of the process, never given back under
-    /// Metal. One atomic read.
+    /// The watcher gives its listener and its blocks back only after the last notification it
+    /// armed (P81): with one still in flight, they go back to the device, which gives them back
+    /// after its one wait, or keeps them; once the device is gone, they are kept until the end of
+    /// the process. Never a wait here. One atomic read.
     fn drop(&mut self) {
+        let Some(parts) = self.parts.take() else {
+            return;
+        };
         if self.shared.in_flight.load(Ordering::Acquire) == 0 {
             return;
         }
-        keep_forever(&self.listener);
-        for block in self.blocks.iter() {
-            let _kept: *mut block2::Block<NotifyFn> = RcBlock::into_raw(RcBlock::clone(&block.0));
+        if self.shared.stopped.load(Ordering::SeqCst) {
+            parts.keep();
+            return;
+        }
+        match self.shared.returned.lock() {
+            Ok(mut returned) => *returned = Some(parts),
+            Err(_) => {
+                parts.keep();
+            }
         }
     }
 }

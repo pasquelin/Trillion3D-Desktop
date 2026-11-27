@@ -756,7 +756,8 @@ impl NativeBatch {
 
     /// Makes the batch wait, on the GPU, for the value 1 of a new event that the test signals
     /// from the processor (`setSignaledValue`): until then, the batch is in flight and not done,
-    /// whatever the load of the machine.
+    /// whatever the load of the machine. The test keeps the event until the GPU is done: the
+    /// command buffer of Metal 3 does not retain it.
     #[cfg(test)]
     pub(crate) fn hold_on_gpu(
         &self,

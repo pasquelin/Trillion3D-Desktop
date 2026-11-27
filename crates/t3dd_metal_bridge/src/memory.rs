@@ -27,6 +27,7 @@ use objc2_metal::{
     MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
 };
 
+use crate::device::ObjectKind;
 use crate::table::NativeSlot;
 use crate::{BridgeError, keep_forever};
 
@@ -37,6 +38,10 @@ pub(crate) const CASE_BYTES: usize = size_of::<u64>();
 /// Fixed (structure): the side, in texels, of the neutral texture whose identifier an empty case
 /// holds: the smallest texture there is.
 const NEUTRAL_TEXTURE_SIDE: usize = 1;
+
+/// Fixed (structure): the native objects a table of resources keeps: its buffer, its neutral
+/// texture.
+const KEPT_BY_A_BIND_TABLE: usize = 2;
 
 /// The kind of memory of a resource (`docs/design/gpu.md` §3.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,6 +370,15 @@ pub(crate) enum NativeObject {
 }
 
 impl NativeObject {
+    /// The kind it is counted as against its limit: a view counts with its resource.
+    pub(crate) fn kind(&self) -> Option<ObjectKind> {
+        match self {
+            Self::Buffer(_) | Self::BufferView { .. } => Some(ObjectKind::Buffer),
+            Self::Texture(_) | Self::TextureView { .. } => Some(ObjectKind::Texture),
+            Self::HeapAnchor => Some(ObjectKind::Heap),
+        }
+    }
+
     /// The case of a view.
     pub(crate) fn case(&self) -> Option<u32> {
         match self {
@@ -710,9 +724,10 @@ impl BindTable {
     }
 
     /// Keeps the buffer of the cases and the neutral texture until the end of the process (P4).
-    pub(crate) fn keep(&self) {
+    pub(crate) fn keep(&self) -> usize {
         keep_forever(&self.buffer.0);
         keep_forever(&self.neutral_object.0);
+        KEPT_BY_A_BIND_TABLE
     }
 
     /// The allocation of the buffer of the cases, for the residency set.

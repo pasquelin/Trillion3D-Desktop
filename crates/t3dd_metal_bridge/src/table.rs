@@ -326,14 +326,17 @@ impl<T> NativeTable<T> {
     }
 
     /// Keeps every object of the table until the end of the process: a count of each is taken
-    /// and never given back. For the destruction of a device while the GPU works (P4); never on
+    /// and never given back. Gives how many. For the destruction of a device while the GPU works (P4); never on
     /// the path of an image.
-    pub(crate) fn keep_all(&self) {
+    pub(crate) fn keep_all(&self) -> usize {
+        let mut kept = 0;
         for object in self.objects.iter() {
             if let Some(object) = object.load_full() {
                 let _kept: *const T = Arc::into_raw(object);
+                kept += 1;
             }
         }
+        kept
     }
 
     /// Whether the slot of rank `rank` is live: published, and not retiring.

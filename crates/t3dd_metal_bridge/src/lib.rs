@@ -113,7 +113,7 @@ mod table;
 ))]
 pub use device::{
     AdapterInfo, AppleFamily, BridgeDevice, DeviceId, FloorVerdict, OpenOptions, OpenedDevice,
-    adapters, open,
+    adapters, kept_at_close, open,
 };
 #[cfg(any(
     target_os = "macos",
