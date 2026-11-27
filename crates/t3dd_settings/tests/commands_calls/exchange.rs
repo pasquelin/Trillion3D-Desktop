@@ -137,9 +137,10 @@ fn get_with_facts_previews_what_machine_check_gives() -> Outcome {
     let get = host.run("setting.get", r#"{"names":["calls.workers"]}"#);
     let before = get.result_as::<GetResult>().ok_or("a state")?.clone();
     assert_eq!(host.spawned("setting.get"), 0);
-    // The facts of the largest synthetic machine, given as on the command line; its levels of
-    // cores are left out: the text a fact shows is not the form `--fact` reads for them (an
-    // array of objects), and no setting here reads them.
+    // The facts of the largest synthetic machine, given as on the command line, by the text
+    // `Display` shows; its levels of cores are left out: that text is not the form `--fact`
+    // reads for them (an array of objects, which `setting.fact.list` gives), and no setting
+    // here reads them.
     let machine = synthetic_machines()
         .into_iter()
         .max_by_key(|machine| match machine.facts.get("cpu.allowed_units") {
