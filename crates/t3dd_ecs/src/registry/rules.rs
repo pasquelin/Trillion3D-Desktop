@@ -546,10 +546,17 @@ impl RulesApplied {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::{GIB, MIB};
+
     use super::*;
     use crate::settings::EcsDeferredSettings;
 
-    const KIB: u32 = 1024;
+    /// The unit of the foundation in the width of the sizes of a chunk.
+    const KIB: u32 = {
+        let kib = t3dd_base::KIB;
+        assert!(kib <= u32::MAX as u64);
+        kib as u32
+    };
 
     /// The rule of the chunks at the declared defaults of its settings.
     fn chunk_rule(fraction: f64, l1d: Option<u32>, page: u32) -> u32 {
@@ -597,14 +604,13 @@ mod tests {
 
     #[test]
     fn log_rules() {
-        let gib = 1024 * 1024 * 1024_u64;
-        let mib = 1024 * 1024_u64;
+        let (gib, mib) = (GIB, MIB);
         assert_eq!(log_rule(16 * gib), 16 * mib);
         assert_eq!(log_rule(0), mib);
         assert_eq!(log_rule(u64::MAX), 256 * mib);
         // The share to the byte, as the integer rule it replaces gave it.
         for allowed in [3 * gib + 12_345, 100 * gib - 1, 2 * gib + 1023] {
-            assert_eq!(log_rule(allowed), allowed / 1024);
+            assert_eq!(log_rule(allowed), allowed / t3dd_base::KIB);
         }
         assert_eq!(log_retained_ticks_rule(16, 2), 32);
         assert_eq!(log_retained_ticks_rule(0, 2), LOG_RETAINED_TICKS_MIN);
@@ -614,8 +620,7 @@ mod tests {
     /// Each factor of the rules of the log changes what the rule gives.
     #[test]
     fn the_factors_of_the_log_rules_change_them() {
-        let gib = 1024 * 1024 * 1024_u64;
-        let mib = 1024 * 1024_u64;
+        let (gib, mib) = (GIB, MIB);
         // A sixteenth of 16 GiB, under a cap raised to 4 GiB.
         assert_eq!(log_max_bytes_rule(16 * gib, 0.0625, mib, 4 * gib), gib);
         // The floor raised: a small machine keeps more.
@@ -672,8 +677,8 @@ mod tests {
         assert_eq!(rules.entity_block_entries, 16_384);
         assert_eq!(rules.apply_batch_budget_fraction, 0.125);
         assert_eq!(rules.world_batch_rows_per_step, 16_384);
-        assert_eq!(rules.world_batch_bytes_per_step, 2 * 1024 * 1024);
-        assert_eq!(rules.log_max_bytes, 16 * 1024 * 1024);
+        assert_eq!(rules.world_batch_bytes_per_step, 2 * MIB);
+        assert_eq!(rules.log_max_bytes, 16 * MIB);
         assert_eq!(rules.log_retained_ticks, 32);
         assert_eq!(rules.log_retained_backlog_factor, 2);
         assert_eq!(rules.archetype_warn_tail_fraction, 0.25);
@@ -708,9 +713,9 @@ mod tests {
         assert_eq!(bounds(&EcsEventsSettings::RETENTION_STEPS_RANGE), (1, 16));
         assert_eq!(
             EcsApplySettings::WORLD_BATCH_BYTES_PER_STEP_RANGE,
-            4 * 1024..=1024 * 1024 * 1024
+            4 * t3dd_base::KIB..=GIB
         );
-        assert_eq!(EcsLogSettings::MAX_BYTES_RANGE, 1024 * 1024..=4 << 30);
+        assert_eq!(EcsLogSettings::MAX_BYTES_RANGE, MIB..=4 * GIB);
         assert_eq!(EcsChunkSettings::L1_FRACTION_RANGE, 0.125..=4.0);
         assert_eq!(EcsApplySettings::BATCH_BUDGET_FRACTION_RANGE, 0.01..=1.0);
         assert_eq!(EcsArchetypeSettings::WARN_TAIL_FRACTION_RANGE, 0.05..=1.0);

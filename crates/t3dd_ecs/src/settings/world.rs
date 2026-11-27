@@ -30,8 +30,9 @@ pub const REFERENCE_DEPTH_DEFAULT: u64 = 16;
 /// Setting bound (ecs.deferred.reference_depth): the shallowest walk, one level.
 pub const REFERENCE_DEPTH_LEAST: u64 = 1;
 
-/// Setting bound (ecs.deferred.reference_depth): the deepest walk. The walk keeps no type it
-/// has seen, so its cost is bounded by this depth (docs/design/ecs.md amendment 25 point 23).
+/// Setting bound (ecs.deferred.reference_depth): the deepest walk. The walk answers each
+/// description once, so its cost grows with the count of distinct types; this depth bounds
+/// its stack only (docs/design/ecs.md amendment 25 points 23 and 27).
 pub const REFERENCE_DEPTH_MOST: u64 = 32;
 
 /// The build setting `ecs.deferred.reference_depth`, read once, at compile time.
@@ -147,7 +148,8 @@ pub const LOG_BYTES_MOST: u64 = 4_294_967_296;
 pub struct EcsChunkSettings {
     /// The target size of a chunk: the greatest power of two at or below `l1_fraction` times
     /// the first-level data cache of the level of the frame workers, between one page and
-    /// 1 MiB. 64 KiB on a cache of 128 KiB, 16 KiB on one of 32 or 48 KiB.
+    /// 1 MiB. 64 KiB on a cache of 128 KiB, 16 KiB on one of 32 or 48 KiB. Taken by the
+    /// archetypes created after it changes; the others keep their chunks.
     #[reflect(range(t3dd_alloc::FALLBACK_PAGE_BYTES..=1_048_576), unit = "bytes")]
     #[setting(default = derived(chunk_target_bytes_setting_rule,
                                 reads = ["cpu.levels", "memory.page_bytes", "ecs.chunk.l1_fraction", "ecs.chunk.unread_l1d_bytes"]),
@@ -157,6 +159,7 @@ pub struct EcsChunkSettings {
 
     /// The share of the first-level data cache a chunk aims at: a share of the cache, not a
     /// size, which leaves room in that cache for the other columns and the stack of the system.
+    /// Taken by the archetypes created after it changes.
     #[reflect(range(0.125..=4.0), unit = "ratio")]
     #[setting(default = 0.5, machine = none,
               origin = "to_measure: second round of prep-ecs, B1 (no gap out of the noise between 1/8 and 2 in the first round, bench/resultats/P1/prep-ecs.json)",
@@ -165,7 +168,7 @@ pub struct EcsChunkSettings {
 
     /// The fewest rows of a chunk: at least one whole 64-bit word of switch bits, which the
     /// walk of the enabled runs reads at once; its header then weighs about 2 % of a chunk of
-    /// 32-byte rows.
+    /// 32-byte rows. Taken by the archetypes created after it changes.
     #[reflect(range(1..=65_536), unit = "count(rows)")]
     #[setting(default = 64, machine = none,
               origin = "reasoning: a ratio of sizes of a format, one word of switch bits per chunk",
@@ -173,7 +176,7 @@ pub struct EcsChunkSettings {
     pub min_rows: u32,
 
     /// The most rows of a chunk: past it, a chunk of an archetype of tiny components becomes a
-    /// unit of work too big to share.
+    /// unit of work too big to share. Taken by the archetypes created after it changes.
     #[reflect(range(64..=1_048_576), unit = "count(rows)")]
     #[setting(default = 16_384, machine = none,
               origin = "reasoning: a bound in rows, which the rule in bytes rarely reaches",
@@ -191,7 +194,8 @@ pub struct EcsChunkSettings {
 
     /// The first-level data cache the rule of the target size takes when the system does not
     /// say it: the most common size on x86-64 and Arm cores, and no more than half that of
-    /// Apple chips. A wrong guess costs speed only, never a result.
+    /// Apple chips. A wrong guess costs speed only, never a result. Taken by the archetypes
+    /// created after it changes.
     #[reflect(range(4_096..=1_048_576), unit = "bytes")]
     #[setting(default = 32_768, machine = none,
               origin = "reasoning: the most common first-level data cache of the cores aimed at, the former fallback of the rule (§9)",
@@ -265,7 +269,7 @@ pub struct EcsLogSettings {
     #[setting(default = derived(log_max_bytes_setting_rule,
                                 reads = ["memory.allowed_bytes", "ecs.log.memory_fraction", "ecs.log.derived_floor_bytes", "ecs.log.derived_cap_bytes"]),
               origin = "fact: memory.allowed_bytes",
-              sources = "project", writer = author)]
+              sources = "project, platform", writer = author)]
     pub max_bytes: u64,
 
     /// The steps the structure log keeps; empty, the rule `auto`, which the world applies on
@@ -359,9 +363,8 @@ pub struct EcsEventsSettings {
 #[reflect(name = "ecs.authority_settings", version = 1, default)]
 #[settings(domain = "ecs.authority", group = none)]
 pub struct EcsAuthoritySettings {
-    /// Whether the world refuses what aims at an entity whose authority is on another
-    /// machine: off for a world that is the authority; the network sets it on a world whose
-    /// authority is elsewhere (`World::set_authority_check`).
+    /// The mode of authority of a world: `off` for a world that is the authority, `remote`
+    /// for a world whose authority is on another machine.
     #[setting(default = AuthorityCheck::Off, machine = none,
               origin = "reasoning: a world that is the authority has nothing to refuse",
               scope = track, sources = "session", writer = author,
@@ -425,11 +428,12 @@ impl EcsSettings {
 #[cfg(test)]
 mod tests {
     use t3dd_alloc::{TrimReport, TrimScope};
-    use t3dd_base::{HostKind, HostProfile, KIB, MIB, ModuleName, NameKey};
+    use t3dd_base::{GIB, HostKind, HostProfile, KIB, MIB, ModuleName, NameKey};
     use t3dd_collections::ContentHash;
     use t3dd_settings::{
-        Address, CpuLevel, EntryValue, FactSet, FactValue, FileLayer, FileOrigin, FilePosition,
-        Lookup, ParsedSettingsFile, SettingsBuilder, SettingsError, SettingsRegistry,
+        Address, CpuLevel, DefaultRule, EntryValue, FactSet, FactValue, FileLayer, FileOrigin,
+        FilePosition, Lookup, ParsedSettingsFile, SettingRef, SettingsBuilder, SettingsError,
+        SettingsRegistry,
     };
 
     use super::*;
@@ -439,6 +443,12 @@ mod tests {
     };
 
     type Outcome = Result<(), Box<dyn std::error::Error>>;
+
+    /// The unit of the foundation in the width of the sizes of a chunk.
+    const KIB_32: u32 = {
+        assert!(KIB <= u32::MAX as u64);
+        KIB as u32
+    };
 
     /// A spark: one float, a row of four bytes.
     #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
@@ -595,7 +605,7 @@ mod tests {
         ));
         // On a machine that tells nothing: the least page, the cache unread, the floor of the
         // log, the fewest steps kept.
-        assert_eq!(defaults.chunk.target_bytes, 16 * 1024);
+        assert_eq!(defaults.chunk.target_bytes, 16 * KIB_32);
         assert_eq!(defaults.log.max_bytes, MIB);
         assert_eq!(defaults.log.retained_ticks, None);
         assert_eq!(defaults.authority.check, AuthorityCheck::Off);
@@ -620,7 +630,7 @@ mod tests {
                 ])),
             )
             .with("memory.page_bytes", FactValue::Unsigned(16 * KIB))
-            .with("memory.allowed_bytes", FactValue::Unsigned(16 << 30));
+            .with("memory.allowed_bytes", FactValue::Unsigned(16 * GIB));
         let machine = registry(facts)?;
         // One half of the cache of the fastest level; 1/1 024 of 16 GiB.
         assert_eq!(
@@ -671,13 +681,92 @@ mod tests {
                 Ok(EcsRules::from_settings(&settings, facts()))
             };
         let by_rule = resolved(&registry(machine_facts()?)?)?;
-        assert_eq!(by_rule.chunk_target(), 64 * 1024);
+        assert_eq!(by_rule.chunk_target(), 64 * KIB_32);
         let written = registry_with(
             machine_facts()?,
             &[("ecs.chunk.target_bytes", SettingValue::Unsigned(8 * KIB))],
         )?;
-        assert_eq!(resolved(&written)?.chunk_target(), 8 * 1024);
+        assert_eq!(resolved(&written)?.chunk_target(), 8 * KIB_32);
         Ok(())
+    }
+
+    /// Each setting that only a rule of the machine reads, set in a source, moves what the
+    /// registry derives (amendment 25 point 25).
+    #[test]
+    fn the_settings_the_rules_read_move_what_the_registry_derives() -> Outcome {
+        let derived = |facts: FactSet, line: (&str, SettingValue), name: &str| {
+            registry_with(facts, &[line]).map(|registry| value(&registry, name))
+        };
+        let target = "ecs.chunk.target_bytes";
+        // A quarter of the cache of 128 KiB, instead of one half.
+        assert_eq!(
+            derived(
+                machine_facts()?,
+                (L1_FRACTION, SettingValue::Float(0.25)),
+                target
+            )?,
+            Some(SettingValue::Unsigned(32 * KIB))
+        );
+        // The cache unread taken at 128 KiB, instead of 32 KiB.
+        assert_eq!(
+            derived(
+                FactSet::new(),
+                (UNREAD_L1D, SettingValue::Unsigned(128 * KIB)),
+                target
+            )?,
+            Some(SettingValue::Unsigned(64 * KIB))
+        );
+        // 16 GiB allowed: 16 MiB at the defaults; each factor set moves it.
+        let allowed = || FactSet::new().with(ALLOWED, FactValue::Unsigned(16 * GIB));
+        let log = "ecs.log.max_bytes";
+        assert_eq!(
+            value(&registry(allowed())?, log),
+            Some(SettingValue::Unsigned(16 * MIB))
+        );
+        for (line, bytes) in [
+            (
+                (MEMORY_FRACTION, SettingValue::Float(0.001953125)),
+                32 * MIB,
+            ),
+            ((DERIVED_FLOOR, SettingValue::Unsigned(64 * MIB)), 64 * MIB),
+            ((DERIVED_CAP, SettingValue::Unsigned(8 * MIB)), 8 * MIB),
+        ] {
+            let set = line.0;
+            assert_eq!(
+                derived(allowed(), line, log)?,
+                Some(SettingValue::Unsigned(bytes)),
+                "{set}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The names the two rules read are those their declarations give, and each is in the list
+    /// the derived setting says it reads: a name written wrong in one of the two would bring
+    /// the rule back to its default without a sound.
+    #[test]
+    fn the_rules_read_what_their_declarations_list() {
+        let name = |setting: SettingRef| setting.decl().map(|decl| decl.name);
+        let reads = |setting: SettingRef| match setting.decl().map(|decl| &decl.default) {
+            Some(DefaultRule::Derived { reads, .. }) => *reads,
+            _ => &[],
+        };
+        let target = reads(EcsChunkSettings::TARGET_BYTES);
+        let log = reads(EcsLogSettings::MAX_BYTES);
+        for (read, setting, list) in [
+            (L1_FRACTION, EcsChunkSettings::L1_FRACTION, target),
+            (UNREAD_L1D, EcsChunkSettings::UNREAD_L1D_BYTES, target),
+            (MEMORY_FRACTION, EcsLogSettings::MEMORY_FRACTION, log),
+            (DERIVED_FLOOR, EcsLogSettings::DERIVED_FLOOR_BYTES, log),
+            (DERIVED_CAP, EcsLogSettings::DERIVED_CAP_BYTES, log),
+        ] {
+            assert_eq!(name(setting), Some(read));
+            assert!(list.contains(&read), "{read}");
+        }
+        assert!(target.contains(&LEVELS) && target.contains(&PAGE));
+        assert!(log.contains(&ALLOWED));
+        // Nothing listed that the rules do not read.
+        assert_eq!((target.len(), log.len()), (4, 4));
     }
 
     #[test]
@@ -732,11 +821,11 @@ mod tests {
     /// The facts of a machine of a cache of 128 KiB, of pages of 4 KiB.
     fn facts() -> EcsFacts {
         EcsFacts {
-            l1d_bytes: Some(128 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 16 << 30,
+            l1d_bytes: Some(128 * KIB_32),
+            page_bytes: 4 * KIB_32,
+            allowed_bytes: 16 * GIB,
             returns_to_system: true,
-            memory_budget_bytes: 8 << 30,
+            memory_budget_bytes: 8 * GIB,
             max_backlog_ticks: 16,
             step_nanos: 8_333_333,
         }
@@ -757,10 +846,16 @@ mod tests {
     #[test]
     fn a_world_follows_its_settings() -> Outcome {
         let mut settings = EcsSettings::default();
-        settings.chunk.target_bytes = 32 * 1024;
-        assert_eq!(world_of(&settings)?.status()?.chunk_target_bytes, 32 * 1024);
-        settings.chunk.target_bytes = 8 * 1024;
-        assert_eq!(world_of(&settings)?.status()?.chunk_target_bytes, 8 * 1024);
+        settings.chunk.target_bytes = 32 * KIB_32;
+        assert_eq!(
+            world_of(&settings)?.status()?.chunk_target_bytes,
+            32 * KIB_32
+        );
+        settings.chunk.target_bytes = 8 * KIB_32;
+        assert_eq!(
+            world_of(&settings)?.status()?.chunk_target_bytes,
+            8 * KIB_32
+        );
         settings.entity.max = *EcsEntitySettings::MAX_RANGE.start();
         let mut world = world_of(&settings)?;
         for _ in 0..settings.entity.max {
@@ -812,7 +907,7 @@ mod tests {
             "{small_blocks} > {large_blocks}"
         );
         let mut settings = EcsSettings::default();
-        settings.chunk.target_bytes = 4 * 1024;
+        settings.chunk.target_bytes = 4 * KIB_32;
         settings.chunk.min_rows = 64;
         settings.chunk.spare_per_column = 0;
         let none_kept = bytes_kept_by_trim(&settings)?;
