@@ -480,6 +480,9 @@ pub struct StatusReport {
     pub global_queue_slots: u64,
     /// The places of participants: workers and attached threads.
     pub participant_places: u64,
+    /// The cost of one wake calibrated at start, in nanoseconds; none before the calibration
+    /// gave it.
+    pub wake_cost_ns: Option<u64>,
     /// The tasks that wait in the inboxes of the attached threads.
     pub inbox_waiting: u64,
     /// The units the threads that occupy a core during the frame hold (`cpu.occupied_units`).
@@ -554,6 +557,7 @@ pub(crate) fn status_of(scheduler: &Scheduler) -> StatusReport {
         pool_capacity: wide(status.pool_capacity),
         global_queue_slots: wide(status.global_queue_slots),
         participant_places: wide(status.participant_places),
+        wake_cost_ns: scheduler.wake_cost().map(|cost| cost.0),
         inbox_waiting: wide(status.inbox_waiting),
         occupied_units: status.occupied_units,
         perf_hint: status.perf_hint.name().to_owned(),

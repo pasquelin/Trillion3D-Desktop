@@ -1115,6 +1115,14 @@ impl Scheduler {
         }
     }
 
+    /// The cost of one wake, calibrated at start: the value the wait before sleeping already
+    /// uses, one atomic read. `None` while the calibration has not given it (none read
+    /// before it ran, and none with fewer than two workers to throw the ball).
+    pub fn wake_cost(&self) -> Option<NanoDuration> {
+        let cost = self.shared.sleep.wake_cost();
+        (cost.0 > 0).then_some(cost)
+    }
+
     /// The places of participants: what a `WorkerLocal` holds one cell for.
     pub fn participant_slots(&self) -> usize {
         self.shared.participant_count()
@@ -1562,6 +1570,24 @@ mod tests {
         assert!(tunables.batch_budget_ns.load(Ordering::Relaxed) > 0);
         assert!(tunables.step_budget_ns.load(Ordering::Relaxed) > 0);
         assert!(spin(Family::Frame) > 0);
+    }
+
+    /// Amendment 27 point 5: the cost of a wake is none before the calibration gives it, then
+    /// the value it gave, read from outside and in `task.status`.
+    #[test]
+    fn the_wake_cost_is_read_once_calibrated() {
+        let scheduler = quiet(&alone());
+        // No worker: no calibration ran.
+        assert_eq!(scheduler.wake_cost(), None);
+        assert_eq!(crate::diagnostics::status_of(&scheduler).wake_cost_ns, None);
+        // The value a calibration gives, posed as it would pose it.
+        let calibrated = NanoDuration(7_000);
+        scheduler.shared.sleep.pose_wake_cost(calibrated);
+        assert_eq!(scheduler.wake_cost(), Some(calibrated));
+        assert_eq!(
+            crate::diagnostics::status_of(&scheduler).wake_cost_ns,
+            Some(calibrated.0)
+        );
     }
 
     /// Amendment 26 point 10: each role of a dedicated thread is made with its own class.
