@@ -5,7 +5,7 @@
 use std::any::{Any, TypeId};
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, BufRead, Read};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::ThreadId;
@@ -1250,6 +1250,18 @@ fn no_line_written_is_a_request() -> Outcome {
     Ok(())
 }
 
+/// What the tests of a cancelled call rest on: the least `mcp.concurrent_calls` read is the
+/// least admitted, one call served at once.
+#[test]
+fn the_least_concurrent_calls_read_is_the_least_admitted() -> Outcome {
+    let least = u32::try_from(least_unsigned(McpSettings::CONCURRENT_CALLS)?)?;
+    assert!(McpSettings::default().with_concurrent_calls(least).is_ok());
+    if let Some(fewer) = least.checked_sub(1) {
+        assert!(McpSettings::default().with_concurrent_calls(fewer).is_err());
+    }
+    Ok(())
+}
+
 #[test]
 fn a_cancelled_call_gets_nothing_and_its_place_comes_back_with_its_envelope() -> Outcome {
     let (registry, mut boundary) = registry()?;
@@ -1321,27 +1333,25 @@ fn the_end_of_the_input_during_a_call_returns_after_its_answer() -> Outcome {
 /// Threads of a host that start the first threads asked, as many as it was given, and refuse
 /// every other one.
 struct ThreadsUpTo {
-    left: Mutex<usize>,
+    left: AtomicUsize,
 }
 
 impl ThreadsUpTo {
     /// The first `threads` threads asked start.
     fn new(threads: usize) -> Self {
         Self {
-            left: Mutex::new(threads),
+            left: AtomicUsize::new(threads),
         }
     }
 }
 
 impl ServeThreads for ThreadsUpTo {
     fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
-        {
-            let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(fewer) = left.checked_sub(1) else {
-                return Err(io::Error::other("no thread more for this host"));
-            };
-            *left = fewer;
-        }
+        self.left
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+                left.checked_sub(1)
+            })
+            .map_err(|_| io::Error::other("no thread more for this host"))?;
         StdThreads.spawn(name, body)
     }
 }
@@ -1379,20 +1389,29 @@ fn a_thread_that_does_not_start_leaves_no_request_unanswered() -> Outcome {
     Ok(())
 }
 
-/// The envelope of a job launched, `1v1`.
-const JOB_LAUNCHED: &[u8] =
-    br#"{"format": "t3dd.result.v1", "status": "pending", "result": null, "job": "1v1"}"#;
-
 /// The envelope of a command done.
 const DONE: &[u8] = br#"{"format": "t3dd.result.v1", "status": "done", "result": {}}"#;
 
-/// A host whose `bake.run` answers at once a job it launched (`1v1`); whose `bake.hold` says it
-/// is inside, waits for the word of the test, then answers the same; which tells the test the
-/// arguments of each `job.cancel`; and which answers any other command at once.
+/// A host whose `bake.run` answers at once a job it launched, numbered as they come (`1v1`,
+/// `2v1`…); whose `bake.hold` says it is inside, waits for the word of the test, then answers a
+/// job it launched the same way; which tells the test the arguments of each `job.cancel`; and
+/// which answers any other command at once.
 struct HeldThenJob {
     inside: Sender<()>,
     word: Mutex<Receiver<()>>,
     cancels: Sender<String>,
+    launched: AtomicU32,
+}
+
+impl HeldThenJob {
+    /// The envelope of the next job launched.
+    fn launch(&self) -> Vec<u8> {
+        let job = self.launched.fetch_add(1, Ordering::AcqRel) + 1;
+        json!({"format": "t3dd.result.v1", "status": "pending", "result": null,
+               "job": format!("{job}v1")})
+        .to_string()
+        .into_bytes()
+    }
 }
 
 impl McpHost for HeldThenJob {
@@ -1414,9 +1433,9 @@ impl McpHost for HeldThenJob {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .recv_timeout(FACT_WAIT);
-                JOB_LAUNCHED.to_vec()
+                self.launch()
             }
-            "bake.run" => JOB_LAUNCHED.to_vec(),
+            "bake.run" => self.launch(),
             "job.cancel" => {
                 let _told = self.cancels.send(call.args.to_owned());
                 DONE.to_vec()
@@ -1437,6 +1456,7 @@ fn served_on_one_thread_of_calls() -> (Serving, Receiver<()>, Sender<()>, Receiv
         inside,
         word: Mutex::new(word_heard),
         cancels,
+        launched: AtomicU32::new(0),
     };
     let server = McpServer::new(Box::new(host), McpSettings::default());
     let serving = Serving::open(server, Arc::new(ThreadsUpTo::new(2)), None);
@@ -1482,30 +1502,43 @@ fn a_server_that_takes_no_call_more_serves_every_other_message() -> Outcome {
     for line in refused.iter().chain(&served).chain(&rest) {
         assert_ne!(line["id"], 1, "an answer to a cancelled call: {line}");
     }
+    // No other job cancelled.
+    assert_eq!(
+        cancelled.try_iter().collect::<Vec<_>>(),
+        Vec::<String>::new()
+    );
     Ok(())
 }
 
 #[test]
 fn a_cancellation_that_needs_a_thread_more_waits_for_the_thread_there_is() -> Outcome {
     let (serving, inside_told, word, cancelled) = served_on_one_thread_of_calls();
-    // A job launched, its call answered; then a call held on the one thread of calls.
+    // Two jobs launched (`1v1`, `2v1`), their calls answered; then a call held on the one
+    // thread of calls, which will launch a third.
     serving.send(&call(1, "bake.run", json!({})))?;
     serving.until_answer(1)?;
-    serving.send(&call(2, "bake.hold", json!({})))?;
+    serving.send(&call(2, "bake.run", json!({})))?;
+    serving.until_answer(2)?;
+    serving.send(&call(3, "bake.hold", json!({})))?;
     inside_told.recv_timeout(FACT_WAIT)?;
     // The client cancels the job of the first call: a thread more would cancel it, which does
     // not start. The server takes no call more.
     serving.send(&cancel(1))?;
-    serving.send(&call(3, "session.info", json!({})))?;
-    let after = serving.until_answer(3)?;
+    serving.send(&call(4, "session.info", json!({})))?;
+    let after = serving.until_answer(4)?;
     assert!(no_call_more(after.last())?, "{after:?}");
     // The one thread of calls is held: nothing cancelled yet.
     assert!(cancelled.try_recv().is_err());
-    // Let go, the call held is answered, and the same thread cancels the job.
+    // Let go, the call held is answered, and the same thread cancels the job of the first
+    // call, and no other.
     word.send(())?;
-    serving.until_answer(2)?;
+    serving.until_answer(3)?;
     assert_eq!(cancelled.recv_timeout(FACT_WAIT)?, r#"{"id":"1v1"}"#);
     ended_with_an_error(serving)?;
+    assert_eq!(
+        cancelled.try_iter().collect::<Vec<_>>(),
+        Vec::<String>::new()
+    );
     Ok(())
 }
 
@@ -1520,11 +1553,11 @@ fn gate_host_close_answers_the_calls_waiting_for_a_place() -> Outcome {
         &threads,
     )?;
     // Every place of the table taken by a call that waits for its envelope (the router not
-    // started), and more calls waiting for a place than the close gives places back: each
-    // place given back wakes one of them, which finds the gate closed and wakes no other; only
-    // the wake of the close itself reaches the rest.
+    // started), and at least two calls more waiting for a place than the close gives places
+    // back: each place given back wakes one of them, which finds the gate closed and wakes no
+    // other; the wake of the close itself must reach all the rest, one call would not do.
     let places = u32::try_from(McpSettings::default().call_threads())?;
-    let callers: Vec<_> = (0..=2 * places)
+    let callers: Vec<_> = (0..=2 * places + 1)
         .map(|value| {
             let gate = gate.clone();
             std::thread::spawn(move || {
