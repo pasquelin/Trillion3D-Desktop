@@ -398,15 +398,15 @@ fn nothing_changes_nothing_is_done() {
     }
 }
 
-/// A label that a check refuses for one word: a text in a set with a check.
+/// A label of each world that a check refuses for one word: a text in a set with a check.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "label.settings", version = 1, default)]
 #[settings(domain = "label", group = none, check = label_valid)]
 pub struct LabelSettings {
-    /// The label.
+    /// The label of each world.
     #[reflect(length(1..=64))]
     #[setting(default = String::from("kept"), machine = none, origin = "reasoning: a test",
-              sources = "project, session", writer = player)]
+              scope = track, sources = "project, scene, session", writer = player)]
     pub text: String,
 }
 
@@ -426,16 +426,19 @@ fn label_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 
 #[test]
 fn a_dry_run_of_a_text_copies_only_what_it_resolves_and_frees_nothing_in_the_task() {
-    // A dry run of a text, in a pass, that the check of its set refuses, and one it admits.
-    // Each copies only what it resolves, the value it would read back; the check takes the
-    // value tried and gives it back, never copies it. Neither frees anything in the task: what
-    // they copy leaves with the values released, freed off the frame
-    // (`docs/design/reglages.md`, amendment 19, points 57 (a) and 58 (d)).
+    // A dry run of a text of each world written in common, in a pass, that the check of its set
+    // refuses in common, and one it admits, judged in common and then in a world born, by its
+    // own resolution there. Each copies only what it resolves: the value it would read back, and
+    // the one of the world; the check takes the value tried and gives it back, never copies
+    // it. Neither frees anything in the task: what they copy leaves with the values released,
+    // freed off the frame (`docs/design/reglages.md`, amendment 19, points 57 (a) and 58 (d)).
     let mut start = builder(HostProfile::Development);
     if let Err(error) = start.add_set(ModuleName("label"), LabelSettings::DECL) {
         panic!("the label is declared: {error}");
     }
     let mut registry = freeze(start);
+    let born = registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
+    assert!(born.refused().is_empty(), "{:?}", born.refused());
     let mut batch = SettingsBatch::new();
     let mut out = VersionOut::new();
     // What the task allocates and frees for a dry run of `text`, and whether it is refused.
@@ -474,8 +477,9 @@ fn a_dry_run_of_a_text_copies_only_what_it_resolves_and_frees_nothing_in_the_tas
         if round > 1 {
             assert_eq!(
                 (admitted.0, refused.0),
-                (1, 1),
-                "round {round}: a dry run of a text copies its resolution, nothing else"
+                (2, 1),
+                "round {round}: a dry run of a text copies its resolution in common, and in the \
+                 world when it gets there, nothing else"
             );
             assert_eq!(
                 (admitted.1, refused.1),
