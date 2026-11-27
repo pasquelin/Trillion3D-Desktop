@@ -6,7 +6,6 @@ use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, mpsc};
-use std::time::Instant;
 
 use t3dd_tasks::SchedulerConfig;
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
@@ -59,21 +58,14 @@ pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T
     }
 }
 
-/// The pause between two tries of `until`: the test leaves the cores to what it waits for.
-const POLL: Duration = Duration::from_millis(1);
-
-/// Waits until `done`, a millisecond between two tries, at most `LIMIT`: whether it came.
-/// A wait that came is a step of the test.
-pub fn until(mut done: impl FnMut() -> bool) -> bool {
-    let started = Instant::now();
-    while !done() {
-        if started.elapsed() > LIMIT {
-            return false;
-        }
-        std::thread::sleep(POLL);
+/// Waits until `done`, at most `LIMIT` (`poll`): whether it came. A wait that came is a step
+/// of the test.
+pub fn until(done: impl FnMut() -> bool) -> bool {
+    let came = crate::poll::until_within(LIMIT, done);
+    if came {
+        progressed();
     }
-    progressed();
-    true
+    came
 }
 
 /// A machine given rather than read: one level per `(label, cores)`.
