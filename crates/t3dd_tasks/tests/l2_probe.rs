@@ -6,20 +6,22 @@
 //! measure of no length ends at once and leaves no worker turning idle. Every test ends
 //! within a bound of time, or fails.
 
+mod kept_off;
 mod l2_common;
 mod probe_nudge;
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
+use kept_off::KeptOff;
 use l2_common::{LIMIT, levels, one_level, quiet_config, until, within};
 use t3dd_base::{NS_PER_MS, NanoDuration};
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Count, Counter, NativeThreads, Scheduler, SchedulerConfig,
-    SchedulerStatus, TaskContext, TaskError, TaskKind, TaskPayload, TaskThrottleSettings,
-    TaskTraits, ThreadProvider, ThrottleConfig,
+    AttachedRole, Band, CoreOccupancy, Count, Counter, Scheduler, SchedulerConfig, SchedulerStatus,
+    TaskContext, TaskError, TaskKind, TaskPayload, TaskThrottleSettings, TaskTraits,
+    ThrottleConfig,
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
@@ -337,53 +339,6 @@ fn level_remeasure_waits_for_nothing_in_flight() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// A provider of threads whose workers of service start late, as a loaded machine keeps a
-/// thread of a low class off the cores (amendment 17 point 1): kept off until the test
-/// lets them go.
-struct LateService(Arc<KeptOff>);
-
-/// What the test and the provider share: the workers of service kept off, and whether they
-/// may go.
-#[derive(Default)]
-struct KeptOff {
-    count: AtomicU64,
-    released: AtomicBool,
-}
-
-impl ThreadProvider for LateService {
-    fn spawn(
-        &self,
-        name: &str,
-        stack_bytes: usize,
-        body: Box<dyn FnOnce() + Send>,
-    ) -> Result<(), TaskError> {
-        let kept = name
-            .starts_with("t3dd-service")
-            .then(|| Arc::clone(&self.0));
-        if let Some(kept) = &kept {
-            kept.count.fetch_add(1, Ordering::AcqRel);
-        }
-        NativeThreads.spawn(
-            name,
-            stack_bytes,
-            Box::new(move || {
-                if let Some(kept) = kept {
-                    let _ = until(|| kept.released.load(Ordering::Acquire));
-                }
-                body();
-            }),
-        )
-    }
-
-    fn max_threads(&self) -> u32 {
-        NativeThreads.max_threads()
-    }
-
-    fn caller_may_block(&self) -> bool {
-        NativeThreads.caller_may_block()
-    }
-}
-
 #[test]
 fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
     within(|| {
@@ -393,22 +348,28 @@ fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
             ..standard_service(SchedulerConfig::default())
         };
         config.throttle.level_calibration = NanoDuration(100_000_000);
-        let kept_off = Arc::new(KeptOff::default());
+        let kept_off = KeptOff::default();
         // The workers of service are let go only once the start returned: a start that waited
         // for them would never return.
         let scheduler = Scheduler::start_with(
             &config,
             &levels(&[("Performance", 2), ("Efficiency", 2)]),
-            Box::new(LateService(Arc::clone(&kept_off))),
+            Box::new(kept_off.clone()),
         );
-        kept_off.released.store(true, Ordering::Release);
+        kept_off.release();
         let scheduler = scheduler?;
         assert!(
-            kept_off.count.load(Ordering::Acquire) >= 1,
+            kept_off.kept() >= 1,
             "no worker of service was kept off the cores"
         );
         // The measure at start is read all the same, by the starting thread.
         assert!(scheduler.status().calibration.level.ended.is_some());
+        // Let go, every one of them leaves once the scheduler stops.
+        drop(scheduler);
+        assert!(
+            until(|| kept_off.left() == kept_off.kept()),
+            "a worker of service let go never left"
+        );
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

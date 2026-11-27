@@ -164,7 +164,9 @@ pub struct ApplyReport {
 /// What `Scheduler::stop` left.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct StopReport {
-    /// The workers still alive when it returned: 0 when it could wait for them.
+    /// The workers that had not left when it returned: those of service asleep or not begun,
+    /// which it does not wait for (amendment 26 point 17), and every worker when the calling
+    /// thread may not block. Each leaves on its own, at the first core it gets.
     pub workers_left: u32,
 }
 
@@ -1468,7 +1470,7 @@ impl Scheduler {
             shared.waiter_waits.store(false, Ordering::SeqCst);
         }
         StopReport {
-            workers_left: shared.live_workers.load(Ordering::Acquire),
+            workers_left: workers_in_place(shared),
         }
     }
 }
@@ -1502,6 +1504,17 @@ fn waited_workers_gone(shared: &Shared, unwaited: &[bool]) -> bool {
         .iter()
         .zip(unwaited)
         .all(|(slot, unwaited)| *unwaited || !holds_worker(slot))
+}
+
+/// The workers whose place is not given back yet.
+fn workers_in_place(shared: &Shared) -> u32 {
+    let held = shared
+        .slots
+        .iter()
+        .take(shared.worker_places)
+        .filter(|slot| holds_worker(slot))
+        .count();
+    u32::try_from(held).unwrap_or(u32::MAX)
 }
 
 /// Whether `slot` holds a worker.
