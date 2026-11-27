@@ -356,14 +356,11 @@ impl Answers {
     /// Whether the router's thread, held at its start, is let go to serve: asleep until the
     /// gate is made or refused.
     fn released(&self) -> bool {
-        let mut life = self.life();
-        while *life == Life::Held {
-            life = self
-                .router
-                .life_wake
-                .wait(life)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
+        let life = self
+            .router
+            .life_wake
+            .wait_while(self.life(), |life| *life == Life::Held)
+            .unwrap_or_else(PoisonError::into_inner);
         *life == Life::Released
     }
 
@@ -384,14 +381,12 @@ impl Answers {
 
     /// Asleep until the router's thread ended.
     fn router_ended(&self) {
-        let mut life = self.life();
-        while *life != Life::Ended {
-            life = self
-                .router
+        drop(
+            self.router
                 .life_wake
-                .wait(life)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
+                .wait_while(self.life(), |life| *life != Life::Ended)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
     }
 
     /// The router, on its thread: a round at each wake, asleep between two, until the gate

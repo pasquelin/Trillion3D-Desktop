@@ -937,12 +937,11 @@ impl Serving {
 
     /// Writes `message`, one line.
     fn send(&self, message: &Value) -> Outcome {
-        self.send_line(message.to_string().as_bytes())
+        self.send_line(message.to_string().into_bytes())
     }
 
     /// Writes `line` as it is, then its line break.
-    fn send_line(&self, line: &[u8]) -> Outcome {
-        let mut line = line.to_vec();
+    fn send_line(&self, mut line: Vec<u8>) -> Outcome {
         line.push(b'\n');
         self.feed
             .as_ref()
@@ -976,13 +975,20 @@ impl Serving {
     /// Waits for the server to return: whether the input was dropped by then, and every line
     /// written that the test had not read.
     fn returned(self) -> Result<(bool, Vec<Value>), Box<dyn std::error::Error>> {
-        let dropped = joined(self.serving, "the end of the server")??;
+        let (returned, rest) = self.outcome()?;
+        Ok((returned?, rest))
+    }
+
+    /// Waits for the server to return: what it returned, and every line written that the test
+    /// had not read.
+    fn outcome(self) -> Result<(io::Result<bool>, Vec<Value>), Box<dyn std::error::Error>> {
+        let returned = joined(self.serving, "the end of the server")?;
         let rest = self
             .written
             .try_iter()
             .map(|line| serde_json::from_slice(&line))
             .collect::<Result<_, _>>()?;
-        Ok((dropped, rest))
+        Ok((returned, rest))
     }
 }
 
@@ -1055,7 +1061,7 @@ impl McpHost for Recorded {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(std::thread::current().id());
-        br#"{"format": "t3dd.result.v1", "status": "done", "result": {}}"#.to_vec()
+        DONE.to_vec()
     }
 }
 
@@ -1356,7 +1362,7 @@ fn no_call_more(answer: Option<&Value>) -> Result<bool, String> {
 fn a_thread_that_does_not_start_leaves_no_request_unanswered() -> Outcome {
     let (server, _callers, _alive) = recorded_server();
     // The reader starts; the thread the first call needs does not.
-    let mut serving = Serving::open(server, Arc::new(ThreadsUpTo::new(1)), None);
+    let serving = Serving::open(server, Arc::new(ThreadsUpTo::new(1)), None);
     serving.send(&call(1, "session.info", json!({})))?;
     let refused = serving.until_answer(1)?;
     // The call that needed the thread hears that the server takes no call more, and so does
@@ -1372,9 +1378,7 @@ fn a_thread_that_does_not_start_leaves_no_request_unanswered() -> Outcome {
     );
     assert!(no_call_more(after.last())?, "{after:?}");
     // At the end of its input, the server returns the error of the thread, none left behind.
-    serving.end();
-    let returned = joined(serving.serving, "the end of the server")?;
-    assert!(returned.is_err(), "{returned:?}");
+    ended_with_an_error(serving)?;
     Ok(())
 }
 
@@ -1453,17 +1457,11 @@ fn served_on_one_thread_of_calls() -> (Serving, Receiver<()>, Sender<()>, Receiv
 /// the test had not read.
 fn ended_with_an_error(mut serving: Serving) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
     serving.end();
-    let Serving {
-        written, serving, ..
-    } = serving;
-    let returned = joined(serving, "the end of the server")?;
+    let (returned, rest) = serving.outcome()?;
     if returned.is_ok() {
         return Err("the server returned no error".into());
     }
-    Ok(written
-        .try_iter()
-        .map(|line| serde_json::from_slice(&line))
-        .collect::<Result<_, _>>()?)
+    Ok(rest)
 }
 
 #[test]
@@ -1478,7 +1476,7 @@ fn a_server_that_takes_no_call_more_serves_every_other_message() -> Outcome {
     // Then the client cancels the call in flight, and writes a line that is not JSON, a
     // notification and a request: each served as before.
     serving.send(&cancel(1))?;
-    serving.send_line(b"not JSON")?;
+    serving.send_line(b"not JSON".to_vec())?;
     serving.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
     serving.send(&request(3, "ping", json!({})))?;
     let served = serving.until_answer(3)?;
