@@ -1379,10 +1379,10 @@ impl World {
     /// refused inside a step (`StepOpen`); judged first by the function that judges those of
     /// `World::new` (`EcsRules::check`, `ecs.rules_out_of_range`), the world left whole on a
     /// refusal, a room of the log the memory refuses (`Full`) and a cell of the world borrowed
-    /// elsewhere (`Busy`) included; then each field taken at
-    /// the moment its declaration says (docs/design/ecs.md amendment 25 points 2 and 31):
-    /// at once (the reserve of the columns, the budget of a batch of a service, the log and
-    /// its window, the threshold of the fragmentation, the facts); at the next step (the bounds
+    /// elsewhere (`Busy`) included; then each field taken at the moment its declaration says
+    /// (docs/design/ecs.md amendment 25 points 2 and 31): at once (the reserve of the columns,
+    /// the budget of a batch of a service, the log and its window, the threshold of the
+    /// fragmentation, the facts); at the next step (the bounds
     /// of the batches of the game); for the archetypes made from now on (the size of their
     /// chunks); kept and said pending until a new world (the table of the entities, the
     /// queues of the events); and the mode of authority, taken now when no graph is bound to

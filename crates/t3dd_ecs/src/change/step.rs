@@ -666,12 +666,12 @@ impl World {
     }
 
     /// A reader of the structure log asks it to keep `ticks` steps finished at least (the
-    /// replication, the rollback): the window kept is the greatest of
-    /// `ecs.log.retained_ticks` and of the requests, always under `ecs.log.max_bytes`. 0
-    /// withdraws the request. A request past the bound of `ecs.log.retained_ticks` is refused
-    /// (`ecs.rules_out_of_range`: the setting, the value, the range), the request of the reader
-    /// before left in place; who wants the longest reads the bound of the declaration. A call
-    /// of the boundary: refused inside a step (`StepOpen`), so that the room of the log never
+    /// replication, the rollback): the window kept is the greatest of `ecs.log.retained_ticks` and
+    /// of the requests, always under `ecs.log.max_bytes`. 0 withdraws the request. A request past
+    /// the bound of `ecs.log.retained_ticks` is refused (`WindowOutOfRange`, under
+    /// `ecs.rules_out_of_range`: the setting, the value, the range of a request), the request of
+    /// the reader before left in place; who wants the longest reads the bound of the declaration. A
+    /// call of the boundary: refused inside a step (`StepOpen`), so that the room of the log never
     /// grows in one (docs/design/ecs.md amendment 25 point 34 (a)).
     pub fn require_log_window(&mut self, reader: LogReaderId, ticks: u32) -> Result<(), EcsError> {
         if self.step.is_some() {

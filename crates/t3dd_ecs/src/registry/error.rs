@@ -774,7 +774,7 @@ impl fmt::Display for EcsError {
                 max,
             } => write!(
                 f,
-                "the setting `{setting}` takes a value from {min} to {max}, not {value}: refused, the world left as it was"
+                "the value {value} of `{setting}` is out of the range admitted for it here, from {min} to {max}: refused, the world left as it was"
             ),
             Self::WindowOutOfRange {
                 setting,
@@ -958,7 +958,15 @@ mod tests {
             max: BoundValue(64.0),
         }
         .to_string();
-        for part in ["ecs.chunk.min_rows", "65", "1", "64"] {
+        for part in [
+            "ecs.chunk.min_rows",
+            "65",
+            "1",
+            "64",
+            // True also when the range is the one another setting leaves it (the fewest rows
+            // of a chunk at most the most).
+            "the range admitted for it here",
+        ] {
             assert!(said.contains(part), "{said}");
         }
         // The writers that do not say what they touch, under the codes of the writes of their

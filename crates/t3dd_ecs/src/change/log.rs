@@ -242,11 +242,12 @@ impl StructureLog {
     }
 
     /// A reader asks for a window of `ticks` steps finished at least; 0 withdraws its request.
-    /// Longer than the bound of `ecs.log.retained_ticks`, it is refused with that setting, the
-    /// value and the range, its request before left in place: a window brought back in silence
-    /// would let it believe it has steps the log does not keep (docs/design/ecs.md amendment
-    /// 25 point 33 (c)). The room of the table follows the window then, the rule of the world
-    /// `rule_ticks` and the readers living, up or down, bounded by `max_bytes`: out of a frame.
+    /// Longer than the bound of `ecs.log.retained_ticks`, it is refused (`WindowOutOfRange`) with
+    /// that setting, the value and the range of a request, its request before left in place: a
+    /// window brought back in silence would let it believe it has steps the log does not keep
+    /// (docs/design/ecs.md amendment 25 point 33 (c)). The room of the table follows the window
+    /// then, the rule of the world `rule_ticks` and the readers living, up or down, bounded by
+    /// `max_bytes`: out of a frame.
     pub(crate) fn require_window(
         &mut self,
         reader: LogReaderId,
