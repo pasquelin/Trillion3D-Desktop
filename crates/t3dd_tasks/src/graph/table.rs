@@ -388,10 +388,11 @@ pub(crate) struct GraphRuntime {
     known_codes: Box<[(ErrorCode, u32)]>,
 }
 
-/// The segment and the place within it of slot `index`, for a first segment of `initial`.
+/// The segment and the place within it of slot `index`, for a first segment of `initial`,
+/// never 0: `task.graphs.initial` starts at 2, refused below at start.
 #[inline]
 fn locate(index: u32, initial: u32) -> (usize, usize) {
-    let initial = u64::from(initial.max(1));
+    let initial = u64::from(initial);
     let step = u64::from(index) / initial + 1;
     let segment = step.ilog2();
     let first = initial * ((1_u64 << segment) - 1);
@@ -404,7 +405,7 @@ fn locate(index: u32, initial: u32) -> (usize, usize) {
 /// The slots of segment `segment`.
 #[inline]
 fn segment_size(segment: usize, initial: u32) -> usize {
-    (initial.max(1) as usize) << segment
+    (initial as usize) << segment
 }
 
 impl GraphRuntime {

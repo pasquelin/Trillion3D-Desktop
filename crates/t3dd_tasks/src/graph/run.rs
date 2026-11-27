@@ -1380,12 +1380,9 @@ impl<'a> Exec<'a> {
         let every = self.state.run.timed.load(Ordering::Relaxed);
         let timed = every || {
             *self.sampler = self.sampler.wrapping_add(1);
-            self.sampler.is_multiple_of(
-                self.tunables
-                    .cost_sample_period
-                    .load(Ordering::Relaxed)
-                    .max(1),
-            )
+            // `task.cost_sample_period` as it is: 0 is refused at start and at `apply`.
+            self.sampler
+                .is_multiple_of(self.tunables.cost_sample_period.load(Ordering::Relaxed))
         };
         // A zone per batch, named after its node (§3.17): nothing without instrumentation.
         // What it allocates is the scheduler's, outside every window of the probe.
