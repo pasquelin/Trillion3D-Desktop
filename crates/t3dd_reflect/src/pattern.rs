@@ -682,16 +682,15 @@ mod tests {
     /// A room too small for the patterns, in a test.
     const SMALL_ROOM: u64 = 1000;
 
-    /// `PATTERN_STACK_BYTES`, as the refusal writes it.
-    fn stack_bytes() -> u64 {
-        u64::try_from(PATTERN_STACK_BYTES).unwrap_or(u64::MAX)
-    }
+    /// `PATTERN_STACK_BYTES`, as the refusal writes it. Widening cast: exact, a `usize` is at
+    /// most 64 bits.
+    const STACK_BYTES: u64 = PATTERN_STACK_BYTES as u64;
 
     #[test]
     fn patterns_that_outgrow_their_room_are_refused() {
-        check_stack_room::<STACK_REFUSAL_BYTES>(stack_bytes(), stack_bytes());
+        check_stack_room::<STACK_REFUSAL_BYTES>(STACK_BYTES, STACK_BYTES);
         assert_eq!(
-            stack_refusal::<STACK_REFUSAL_BYTES>(stack_bytes(), SMALL_ROOM).as_str(),
+            stack_refusal::<STACK_REFUSAL_BYTES>(STACK_BYTES, SMALL_ROOM).as_str(),
             format!(
                 "the check of a pattern holds {PATTERN_STACK_BYTES} bytes of stack with \
                  reflect.pattern.program_capacity {PATTERN_PROGRAM_CAPACITY}, \
@@ -708,7 +707,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "bytes of stack with reflect.pattern.program_capacity")]
     fn patterns_that_outgrow_their_room_stop() {
-        check_stack_room::<STACK_REFUSAL_BYTES>(stack_bytes(), stack_bytes() - 1);
+        check_stack_room::<STACK_REFUSAL_BYTES>(STACK_BYTES, STACK_BYTES - 1);
     }
 
     #[test]

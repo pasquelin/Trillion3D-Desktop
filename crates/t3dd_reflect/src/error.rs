@@ -4,7 +4,7 @@ use core::fmt;
 
 use t3dd_base::{ErrorCode, HasErrorCode};
 
-use crate::pattern_syntax::{PATTERN_ROOM_TEXT, Refusal};
+use crate::pattern_syntax::{PATTERN_ROOM_TEXT, PATTERN_TOO_BIG_TEXT, Refusal};
 
 /// The codes of the reflection, in the domain `ecs` that owns it: a closed list, and `ALL`
 /// holds it.
@@ -148,16 +148,18 @@ impl HasErrorCode for ReflectError {
     }
 }
 
-/// The opening of the reason of a pattern too big, before the room of a compiled pattern.
-const TOO_COMPLEX_OPENING: &str =
-    "the pattern of the field is too big for the checker once its repetitions are unrolled: ";
+/// The opening of the reason of a pattern too big: what it names, before what the refusal says
+/// of it.
+const TOO_COMPLEX_OPENING: &str = "the pattern of the field ";
 
-/// The reason of a pattern too big: its opening, then the room this build holds and the build
-/// settings that raise it, the sentence of the derivation.
-const TOO_COMPLEX: Refusal<{ TOO_COMPLEX_OPENING.len() + PATTERN_ROOM_TEXT.len() }> =
-    Refusal::new()
-        .text(TOO_COMPLEX_OPENING)
-        .text(PATTERN_ROOM_TEXT);
+/// The reason of a pattern too big: its opening, what the refusal says of it, then the room
+/// this build holds and the build settings that raise it, the sentence of the derivation.
+const TOO_COMPLEX: Refusal<
+    { TOO_COMPLEX_OPENING.len() + PATTERN_TOO_BIG_TEXT.len() + PATTERN_ROOM_TEXT.len() },
+> = Refusal::new()
+    .text(TOO_COMPLEX_OPENING)
+    .text(PATTERN_TOO_BIG_TEXT)
+    .text(PATTERN_ROOM_TEXT);
 
 impl ReflectError {
     /// What went wrong, in a sentence without the field.

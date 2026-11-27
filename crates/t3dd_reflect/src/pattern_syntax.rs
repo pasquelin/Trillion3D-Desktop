@@ -27,7 +27,7 @@ pub const DEFAULT_PATTERN_PROGRAM_CAPACITY: u64 = 256;
 pub const PATTERN_PROGRAM_CAPACITY_MIN: u64 = 16;
 
 /// Fixed (structure): the most instructions a compiled pattern can name: an instruction is
-/// reached by an index of 16 bits. A loop longer than [`PATTERN_LOOP_MOST`] instructions is
+/// reached by an index of 16 bits. A loop longer than `PATTERN_LOOP_MOST` instructions is
 /// refused as too complex, whatever the room.
 pub const PATTERN_INDEX_LIMIT: u64 = 1 << u16::BITS;
 
@@ -174,6 +174,11 @@ const ROOM: Refusal<ROOM_BYTES> = Refusal::new()
     .text(ROOM_LOOP)
     .number(PATTERN_LOOP_MOST)
     .text(ROOM_CLOSING);
+
+/// What the refusal of a pattern too big says of it, after naming it and before the room of a
+/// compiled pattern: the one text of that refusal, by the derivation and by a check.
+pub(crate) const PATTERN_TOO_BIG_TEXT: &str =
+    "is too big for the checker once its repetitions are unrolled: ";
 
 /// The room of a compiled pattern, in a sentence: the two capacities this build holds, the build
 /// settings that raise them, and the loop no room admits. The one text of the refusal of a
