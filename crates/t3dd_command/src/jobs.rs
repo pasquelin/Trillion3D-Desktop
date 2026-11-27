@@ -1534,13 +1534,14 @@ impl Registry {
                 JobPoll::Parked
             }
             Err(mut envelope) => {
-                // The global queue full: the end joins the ends node S2 serves first, which
-                // hold a place per job, and the service is asked for it. Sleeping until the
-                // next boundary of the main track would not do: that boundary comes before
-                // node S2 empties the queue, and on a host at rest nothing else would come.
+                // The global queue full: the end joins the list of the ends of the workers,
+                // which holds a place per job and node S2 takes at its next pass, and the
+                // service is asked for it. Sleeping until the next boundary of the main track
+                // would not do: that boundary comes before node S2 empties the queue, and on
+                // a host at rest nothing else would come.
                 if decl.scope == crate::decl::Scope::Global {
                     envelope.counted = false;
-                    match self.poses.push(envelope) {
+                    match self.ends_from_workers.push(envelope) {
                         Ok(()) => {
                             self.wake();
                             self.wake_service();

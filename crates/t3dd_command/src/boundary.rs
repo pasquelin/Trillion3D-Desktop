@@ -1747,6 +1747,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     );
     // A retry the last deadline cut goes on first: it takes the first element of the pass.
     pass.retry_due_ones();
+    registry.take_ends_from_workers();
     // The ends applied in several slices go on first, each once per pass.
     let mut left = registry.poses.len();
     while left > 0 {

@@ -232,12 +232,17 @@ pub struct Registry {
     /// each holds one.
     pub(crate) held_starts: BoundedQueue<crate::jobs::HeldStart>,
     /// The ends of global jobs applied in several slices, going on at the next pass of node
-    /// S2, and the ends that found the global queue full, served first at that pass: a place
-    /// per job of the table, so that one is never lost to a full global queue, nor waits for
-    /// a lot nobody asks for. Served before the global queue, an end may thus be applied
-    /// before calls older than it: the order between the end of a job and a call is not
-    /// promised, only the order of the calls among themselves.
+    /// S2, served first at that pass: a place per job of the table, so that one is never lost
+    /// to a full global queue. Filled and emptied by node S2 alone, which counts what waits
+    /// in it by a mark on each element.
     pub(crate) poses: BoundedQueue<Box<Envelope>>,
+    /// The ends of global jobs that found the global queue full, put here by their workers:
+    /// a place per job of the table, so that none waits for a lot nobody asks for. Node S2
+    /// takes them all at the beginning of each pass, behind the ends it serves first
+    /// (`take_ends_from_workers`), and never turns this list. Served before the global queue,
+    /// an end may be applied before calls older than it: the order between the end of a job
+    /// and a call is not promised, only the order of the calls among themselves.
+    pub(crate) ends_from_workers: BoundedQueue<Box<Envelope>>,
     /// Node S2 left something that waits for room in the outbound queue (a start held, an
     /// envelope in its waiting table): written at the end of each of its passes, read by the
     /// entry point when it takes an envelope.
@@ -726,6 +731,7 @@ impl RegistryBuilder {
             service_waker: OnceLock::new(),
             global_record: std::sync::Mutex::new(None),
             poses: BoundedQueue::new(slot_places),
+            ends_from_workers: BoundedQueue::new(slot_places),
             sleepers: BoundedQueue::new(running_places),
             refused: BoundedQueue::new(running_places),
             overflow: std::sync::Mutex::new(std::collections::VecDeque::new()),
@@ -1528,6 +1534,28 @@ impl Registry {
         }
     }
 
+    /// A pass of node S2 begins: the ends of global jobs its workers left for want of room
+    /// in the global queue go behind the ends it serves first, unmarked, so that its list of
+    /// those stays its own, filled and emptied by itself, and its count of what waits in it
+    /// exact. A place per job in each: the move never finds that list full. Nothing left by
+    /// a worker: one look at the list.
+    pub(crate) fn take_ends_from_workers(&self) {
+        if self.ends_from_workers.is_empty() {
+            return;
+        }
+        for _ in 0..self.ends_from_workers.len() {
+            let Some(envelope) = self.ends_from_workers.pop() else {
+                break;
+            };
+            if let Err(back) = self.poses.push(envelope) {
+                // Never: a place per job. Left for the next pass, in its list.
+                if self.ends_from_workers.push(back).is_err() {
+                    return;
+                }
+            }
+        }
+    }
+
     /// A pass of node S2 ends: what the budget of its lot cut (the global queue, the ends in
     /// slices, the starts held, a retry of the commands that wait for what a job holds, each
     /// left at the head of its list and counted under the budget) goes on at the next lot,
@@ -1549,6 +1577,7 @@ impl Registry {
         !self.global_queue.is_empty()
             || !self.global_front.is_empty()
             || !self.poses.is_empty()
+            || !self.ends_from_workers.is_empty()
             || self.retry_carried.load(Ordering::Acquire)
             || self.room_made.load(Ordering::Acquire)
             || (!self.held_starts.is_empty() && !self.outbound.is_full())
