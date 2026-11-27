@@ -37,6 +37,8 @@ struct Attrs {
     family: Option<LitStr>,
     touches: Option<Vec<Path>>,
     destroys_with: Option<Vec<Path>>,
+    /// The key of the setting of the count of passes.
+    passes: Option<LitStr>,
 }
 
 /// Reads `(A, B, …)`, the paths of types, refused twice; `()` is admitted and names no type.
@@ -95,11 +97,13 @@ impl Attrs {
                 types(&mut attrs.touches, &meta)
             } else if meta.path.is_ident("destroys_with") {
                 types(&mut attrs.destroys_with, &meta)
+            } else if meta.path.is_ident("passes") {
+                once(&mut attrs.passes, &meta)
             } else {
                 Err(meta.error(
                     "a system takes `module`, `name`, `phase`, `after`, `before`, `exclusive`, \
-                     `always`, `predicted`, `cosmetic`, `derived`, `family`, `touches` and \
-                     `destroys_with`",
+                     `always`, `predicted`, `cosmetic`, `derived`, `family`, `touches`, \
+                     `destroys_with` and `passes`",
                 ))
             }
         });
@@ -145,6 +149,7 @@ impl Attrs {
                            the family, or make it a parallel system";
             return Err(both(exclusive, family.span(), message));
         }
+        self.check_passes()?;
         if let Some(family) = &self.family
             && !is_segment(&family.value())
         {
@@ -152,6 +157,42 @@ impl Attrs {
                 family.span(),
                 "the name of a family is a name key (`base.name_key_invalid`): one segment \
                  `[a-z][a-z0-9_]*`, without a dot (`npc_decide`, never `npc.decide`)",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Attrs {
+    /// A system in passes (`ecs.passes_refused`): never exclusive nor in a family, its key a
+    /// key of setting; the setting itself is judged when the graph is compiled.
+    fn check_passes(&self) -> syn::Result<()> {
+        let Some(passes) = &self.passes else {
+            return Ok(());
+        };
+        if let Some(exclusive) = self.exclusive {
+            return Err(both(
+                exclusive,
+                passes.span(),
+                "an exclusive system is a barrier, one node: never in passes \
+                 (`ecs.passes_refused`); make it a parallel system, or take `passes` off",
+            ));
+        }
+        if let Some(family) = &self.family {
+            return Err(both(
+                family.span(),
+                passes.span(),
+                "a member of a family is cut by the passes of its family, with their budget: \
+                 never in passes of its own (`ecs.passes_refused`); take it out of the family, \
+                 or take `passes` off",
+            ));
+        }
+        if !t3dd_base::is_dotted_name(&passes.value()) {
+            return Err(syn::Error::new(
+                passes.span(),
+                "`passes` names the key of a setting (`ecs.passes_refused`): segments \
+                 `[a-z][a-z0-9_]*` joined by dots, a module and a name at least \
+                 (`ecs.spatial.depth_passes`)",
             ));
         }
         Ok(())
@@ -341,6 +382,10 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     );
     let touches = declared_types(attrs.touches.as_deref());
     let destroys_with = declared_types(attrs.destroys_with.as_deref());
+    let passes = attrs.passes.as_ref().map_or_else(
+        || quote!(::core::option::Option::None),
+        |passes| quote!(::core::option::Option::Some(#passes)),
+    );
     let decl_doc = format!("The declaration of the system `{name}`.");
     Ok(quote! {
         #function
@@ -369,6 +414,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
                 family: #family,
                 touches: #touches,
                 destroys_with: #destroys_with,
+                passes: #passes,
             }
         };
     })

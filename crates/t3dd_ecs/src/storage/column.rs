@@ -22,7 +22,7 @@ use crate::registry::ArchetypeId;
 use crate::registry::decl::BundleValue;
 use crate::registry::detached::{DetachedColumn, DetachedVec, taken_value, value_from_source};
 use crate::registry::error::{BorrowNow, EcsError};
-use crate::storage::{Row, as_index};
+use crate::storage::{Row, Switches, as_index};
 
 /// Bits of a word of switches.
 const SWITCH_WORD_BITS: u32 = u64::BITS;
@@ -64,8 +64,14 @@ impl ChunkMeta {
             .is_some_and(|bits| bits & (1 << bit) != 0)
     }
 
-    /// Sets the switch of `offset`; returns whether it changed.
-    fn set_switch(&mut self, offset: u32, on: bool) -> bool {
+    /// The marks of the chunk, to write.
+    pub(crate) fn marks_mut(&mut self) -> &mut ChunkMarks {
+        &mut self.marks
+    }
+
+    /// Sets the switch of `offset`; returns whether it changed. Nothing for a type without a
+    /// switch (no word).
+    pub(crate) fn set_switch(&mut self, offset: u32, on: bool) -> bool {
         let (word, bit) = switch_place(offset);
         let Some(bits) = self.switches.get_mut(word) else {
             return false;
@@ -102,9 +108,9 @@ impl<T> Chunk<T> {
         &self.meta
     }
 
-    /// The rows and the marks, to write both.
-    pub(super) fn parts_mut(&mut self) -> (&mut [T], &mut ChunkMarks) {
-        (&mut self.rows, &mut self.meta.marks)
+    /// The rows, and the marks and the switches beside them, to write both.
+    pub(super) fn parts_mut(&mut self) -> (&mut [T], &mut ChunkMeta) {
+        (&mut self.rows, &mut self.meta)
     }
 
     /// The bytes the chunk holds: what its memory account counts while it holds them.
@@ -168,6 +174,10 @@ pub(super) struct DenseStore<T> {
     column_of_archetype: Vec<u32>,
     columns: Vec<Column<T>>,
     switched: bool,
+    /// Whether a row is born with its switch on: what the declaration of the type says, read
+    /// once, when the store is made (docs/design/ecs.md amendment 27 point 22 (a)). Never for
+    /// a type without a switch.
+    born_on: bool,
     /// Whether the type is marked by row.
     by_row: bool,
     /// The memory account the chunks are counted in, one block each.
@@ -179,13 +189,14 @@ pub(super) struct DenseStore<T> {
 }
 
 impl<T: Reflected> DenseStore<T> {
-    /// An empty store: no column, no allocation; its chunks counted in `account`; its rows
-    /// marked one by one when `by_row`.
-    pub(super) fn new(switched: bool, by_row: bool, account: MemoryAccount) -> Self {
+    /// An empty store: no column, no allocation; its switches as `switches` says; its chunks
+    /// counted in `account`; its rows marked one by one when `by_row`.
+    pub(super) fn new(switches: Switches, by_row: bool, account: MemoryAccount) -> Self {
         Self {
             column_of_archetype: Vec::new(),
             columns: Vec::new(),
-            switched,
+            switched: !matches!(switches, Switches::Without),
+            born_on: matches!(switches, Switches::BornOn),
             by_row,
             account,
             staged: None,
@@ -193,7 +204,8 @@ impl<T: Reflected> DenseStore<T> {
     }
 
     /// Pushes `value` at `row`, the next row of its chunk, changed at `version`; its switch
-    /// on.
+    /// on when the type is born so, off otherwise (the bit of a row that left is cleared): one
+    /// test per birth.
     fn push_at(
         &mut self,
         archetype: ArchetypeId,
@@ -201,7 +213,7 @@ impl<T: Reflected> DenseStore<T> {
         version: u64,
         value: T,
     ) -> Result<(), EcsError> {
-        let switched = self.switched;
+        let born_on = self.born_on;
         let (chunk, offset, column_version) = self.chunk_mut(archetype, row)?;
         if as_index(offset) != chunk.rows.len() {
             return Err(EcsError::NoSuchRow);
@@ -211,7 +223,7 @@ impl<T: Reflected> DenseStore<T> {
         }
         chunk.rows.push(value);
         chunk.meta.marks.push(version);
-        if switched {
+        if born_on {
             chunk.meta.set_switch(offset, true);
         }
         raise(column_version, version);
@@ -934,7 +946,7 @@ mod tests {
         let account = t3dd_alloc::declare_account("test.ecs.chunks")
             .map_err(|_| EcsError::NoMemoryAccount)?;
         let archetype = ArchetypeId(0);
-        let mut store = DenseStore::<MachineId>::new(true, false, account);
+        let mut store = DenseStore::<MachineId>::new(Switches::BornOn, false, account);
         store.add_column(archetype, 6);
         store.ensure_chunk(archetype, 0);
         store.ensure_chunk(archetype, 2);
@@ -981,7 +993,7 @@ mod tests {
         let account = t3dd_alloc::declare_account("test.ecs.chunks.by_row")
             .map_err(|_| EcsError::NoMemoryAccount)?;
         let archetype = ArchetypeId(0);
-        let mut store = DenseStore::<MachineId>::new(false, true, account);
+        let mut store = DenseStore::<MachineId>::new(Switches::Without, true, account);
         store.add_column(archetype, 6);
         store.ensure_chunk(archetype, 0);
         let table = store
@@ -1005,7 +1017,7 @@ mod tests {
         let account =
             t3dd_alloc::declare_account("test.ecs.marks").map_err(|_| EcsError::NoMemoryAccount)?;
         let (from, to) = (ArchetypeId(0), ArchetypeId(1));
-        let mut store = DenseStore::<MachineId>::new(false, true, account);
+        let mut store = DenseStore::<MachineId>::new(Switches::Without, true, account);
         store.add_column(from, 6);
         store.add_column(to, 6);
         store.ensure_chunk(from, 0);
