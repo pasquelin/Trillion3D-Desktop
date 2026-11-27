@@ -874,12 +874,14 @@ pub(crate) fn selector_list(service: &SettingsService) -> SelectorList {
                 })
                 .map(|ctx| target_text(registry.target_of(ctx)))
                 .collect();
-            // What the level of its group chooses for it: `auto`, its derived default.
+            // What the level of its group chooses for it: `auto`, its derived default. The
+            // values a rule leaves go between two selectors.
             let level = match registry.level_choice(key) {
                 Some(EntryValue::Value(value)) => Some(value.clone()),
                 Some(EntryValue::Auto) => Some(registry.derive(key, Ctx::Common, &mut released).0),
                 None => None,
             };
+            released.clear();
             let name = String::from(registry.name(key));
             if matches!(info.decl.selects, Some(Selects::Group(_)))
                 && level.as_ref().is_some_and(|level| *level != common.value)

@@ -20,7 +20,7 @@ use crate::codes;
 use crate::commands::answer::{
     ValueTexts, catalog, failure, no_service, position_text, read_value, settings_file_error,
 };
-use crate::commands::edit::{AuthorWork, FileChange, FileWork, path_fits, storage_path};
+use crate::commands::edit::{AuthorWork, FileChange, FileWork, project_path_fits, storage_path};
 use crate::commands::forms::{
     CheckResult, ConflictRow, DiffArgs, DiffResult, DiffSide, ExportArgs, ExportInclude,
     ExportResult, Exported, FileWritten, Finding, GetArgs, GetResult, ImportArgs, ImportResult,
@@ -1658,7 +1658,7 @@ pub(crate) fn schema_generate_prepare(
             })
             .map_err(|_| no_service())?,
     };
-    path_fits(&path)?;
+    project_path_fits(&path)?;
     Ok(Prepared::Job(Box::new(SchemaPlace(path))))
 }
 

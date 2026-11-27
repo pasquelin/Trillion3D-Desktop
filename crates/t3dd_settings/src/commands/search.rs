@@ -11,17 +11,17 @@
 use serde_json::{Map, Value};
 use t3dd_command::settings::SearchSettings;
 use t3dd_command::{FIELDS, SearchIndex};
-use t3dd_reflect::value_as;
+use t3dd_reflect::{Reflect, ReflectError, check_bounds, resolve, value_as};
 
 use crate::commands::catalog::{SettingsCatalog, first_sentence};
 use crate::commands::declared::FileSettings;
 use crate::commands::forms::{CoverageResult, CoverageRow, SearchHit, SearchResult};
-use t3dd_reflect::{NumericRange, Reflected, ValueKind};
-
-use crate::decl::{DefaultOrigin, DefaultRule, GroupName, MachineRule, SettingTexts, TakesEffect};
+use crate::decl::{
+    DefaultOrigin, DefaultRule, GroupName, MachineRule, SettingSetValue, SettingTexts, TakesEffect,
+};
 use crate::index::SettingKey;
-use crate::registry::kind::{ScalarKind, SettingKind, Shape};
-use crate::registry::{Ctx, SettingsRegistry};
+use crate::registry::kind::ScalarKind;
+use crate::registry::{Ctx, SettingsRegistry, write_at};
 use crate::value::SettingValue;
 
 /// What the search keeps of one setting: its texts, drawn from the full schema (the schema
@@ -41,7 +41,9 @@ pub struct SettingsSearch {
     entries: Vec<Entry>,
     /// `setting.search_page_size` at the freeze: the hits of a search that gives no `limit`.
     page_size: u32,
-    coverage: CoverageResult,
+    /// The coverage of the declarations for a host in development; none for a shipped game,
+    /// which never computes it (`docs/design/reglages.md`, amendment 19, point 41 (b)).
+    coverage: Option<CoverageResult>,
     /// Every key, in the order of the names: what `setting.list`, `setting.get {prefix}` and
     /// `setting.export` walk, never sorted again.
     by_name: Vec<SettingKey>,
@@ -110,7 +112,7 @@ impl SettingsSearch {
             index: SearchIndex::build(&documents, settings),
             entries,
             page_size,
-            coverage: coverage(registry),
+            coverage: (!crate::commands::answer::shipped(registry)).then(|| coverage(registry)),
             by_name,
         }
     }
@@ -149,21 +151,30 @@ impl SettingsSearch {
             .map_or("", |entry| &entry.description)
     }
 
-    /// The report of the coverage of the declarations (C-9), made at the freeze: what
-    /// `setting.coverage.check` gives.
-    pub fn coverage(&self) -> &CoverageResult {
-        &self.coverage
+    /// The report of the coverage of the declarations (C-9), made at the freeze of a host in
+    /// development: what `setting.coverage.check` gives; none in a shipped game.
+    pub fn coverage(&self) -> Option<&CoverageResult> {
+        self.coverage.as_ref()
+    }
+
+    /// The report of the coverage of the declarations of `registry`, computed now: what the
+    /// test of the coverage reads on each host and each machine.
+    pub fn coverage_of(registry: &SettingsRegistry) -> CoverageResult {
+        coverage(registry)
     }
 }
 
 /// The coverage of the declarations of `registry` (C-9), on its machine and for its host:
-/// what each setting lacks, its declaration and its default (within its bounds and its
-/// length); the defaults still to measure; the `machine = none` whose origin is a measure on
-/// the machine of measure, to read again (DEC-105); the constants the declarations name for a
-/// default or a bound, which only the join of `dev.settings_coverage.check` to the listing of
-/// the code verifies (`docs/design/reglages.md`, amendment 19, points 16 and 18). The test
-/// `settings_coverage` freezes a registry per profile of host and per synthetic machine, and
-/// reads this result on each.
+/// what each declaration lacks, its declaration and its default (within its bounds, its
+/// length and its pattern, a derived one within its bounds without being brought there); the
+/// defaults still to measure; the `machine = none` whose origin is a measure on the machine
+/// of measure, to read again (DEC-105); the constants the declarations name for a default or a
+/// bound, which only the join of `dev.settings_coverage.check` to the listing of the code
+/// verifies (`docs/design/reglages.md`, amendment 19, points 16, 18 and 41 (c)); the checks of
+/// a set that named a setting it does not hold (point 43 (b)). One line per declaration: the
+/// settings per key of one field share theirs, read at the first key. Computed when asked,
+/// never at the freeze of a shipped game (point 41 (b)): the test `settings_coverage` calls it
+/// on a registry per profile of host and per synthetic machine.
 fn coverage(registry: &SettingsRegistry) -> CoverageResult {
     let index = registry.decl_index();
     let mut result = CoverageResult {
@@ -171,24 +182,24 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
         ..CoverageResult::default()
     };
     let mut released = Vec::new();
+    // A copy of each set, its defaults put in one by one for the reflection to check.
+    let mut copies: Vec<Option<Box<dyn SettingSetValue>>> = Vec::new();
     for key in (0..index.len()).filter_map(crate::registry::key_at) {
-        let name = index.name(key);
+        // The settings per key of one field share one declaration, read at the first key: one
+        // pass over the settings, each read once, linear in their count.
+        if index.key_slot(key).is_some_and(|slot| slot != 0) {
+            continue;
+        }
         let (Some(decl), Some((set, field))) = (index.decl(key), index.location(key)) else {
             continue;
         };
         let mut lacks = declaration_lacks(registry, key);
-        lacks.extend(default_lacks(registry, key, &mut released));
+        lacks.extend(default_lacks(registry, key, &mut copies, &mut released));
         if !lacks.is_empty() {
             result.incomplete.push(CoverageRow {
-                name: String::from(name),
+                name: String::from(decl.name),
                 lacks: lacks.into_iter().map(String::from).collect(),
             });
-        }
-        // What the declaration says, once per declaration: the settings per key of one field
-        // share it, and only the first key of the field reads it; any other setting has its
-        // own. One pass over the settings, each read once: linear in their count.
-        if index.key_slot(key).is_some_and(|slot| slot != 0) {
-            continue;
         }
         match (decl.origin, decl.machine) {
             (DefaultOrigin::ToMeasure(text), _) => {
@@ -205,10 +216,10 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
             .current(set, None)
             .and_then(|value| value.texts().get(field.index()));
         if let Some(texts) = texts {
-            for (kind, text) in named_constants(texts) {
+            for (kind, constant) in named_constants(texts) {
                 result
                     .named_constants
-                    .push(format!("{} ({kind}) <- {text}", decl.name));
+                    .push(format!("{} ({kind}) <- {constant}", decl.name));
             }
         }
     }
@@ -226,16 +237,18 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
 /// amendment 19, point 43 (b)).
 const MISNAMED_CHECK: &str = "a check that names the settings of its set by their full names";
 
-/// What a constant of a default is called in `named_constants`, as the listing of
-/// the code calls it (`Setting default (<key>):`).
+/// What a constant of a default is called in `named_constants`, as the listing of the code
+/// calls it (`Setting default (<key>):`).
 const DEFAULT_KIND: &str = "default";
 
 /// What a constant of a bound is called, likewise (`Setting bound (<key>):`).
 const BOUND_KIND: &str = "bound";
 
 /// The constants the texts of a declaration name, each with what it gives: `default`, or
-/// `bound` for a bound of its range or of its length. A text names a constant when it is a
-/// path whose last segment is written in capitals (`t3dd_journal::RING_RECORDS_DEFAULT`).
+/// `bound` for a bound of its range or of its length. A constant is a path whose last segment
+/// is written in capitals, alone or anywhere in an expression: under a sign, a conversion, an
+/// operator or a constructor (`Some(t3dd_kit::MOST)`, `MOST_BIAS as i16`, `-OFFSET`,
+/// `RING_RECORDS * 2`; amendment 19, points 41 (c) and 42 (c)).
 fn named_constants(texts: &SettingTexts) -> impl Iterator<Item = (&'static str, &'static str)> {
     let bounds = [texts.range, texts.length]
         .into_iter()
@@ -246,13 +259,20 @@ fn named_constants(texts: &SettingTexts) -> impl Iterator<Item = (&'static str, 
         .iter()
         .map(|text| (DEFAULT_KIND, *text))
         .chain(bounds.map(|text| (BOUND_KIND, text)))
-        .filter(|(_, text)| names_a_constant(text))
+        .flat_map(|(kind, text)| constants_in(text).map(move |constant| (kind, constant)))
+}
+
+/// The constants named in `text`: each path of names joined by `::` whose last segment is in
+/// capitals, with a letter in it.
+fn constants_in(text: &'static str) -> impl Iterator<Item = &'static str> {
+    text.split(|letter: char| !(letter.is_ascii_alphanumeric() || letter == '_' || letter == ':'))
+        .map(|path| path.trim_matches(':'))
+        .filter(|path| names_a_constant(path))
 }
 
 /// Whether `text` is the path of a constant: segments of a name joined by `::`, the last in
 /// capitals, with a letter in it.
 fn names_a_constant(text: &str) -> bool {
-    let text = text.strip_prefix("::").unwrap_or(text);
     let (path, last) = text.rsplit_once("::").unwrap_or(("", text));
     let word = |segment: &str| {
         !segment.is_empty()
@@ -267,87 +287,70 @@ fn names_a_constant(text: &str) -> bool {
         && !last.chars().any(|c| c.is_ascii_lowercase())
 }
 
-/// What the default of `key`, on the machine and for the host of `registry`, lacks: to lie
-/// within its bounds and its length. A derived default is the value of its rule, which the
-/// freeze reports when it falls out of its bounds (`setting.derived_out_of_bounds`).
+/// What a derived default lacks that the rule brought within its bounds on this machine.
+const DERIVED_WITHIN: &str = "a derived default within its bounds on this machine";
+
+/// What the default of `key`, on the machine and for the host of `registry`, lacks: to be one
+/// the reflection admits, within its bounds, its length and its pattern, by the one check of
+/// the reflection (`t3dd_reflect::check_bounds`, amendment 19, point 41 (c)), on a copy of its
+/// set kept in `copies`; a derived default, not to be brought within its bounds. A fixed
+/// default is read where the registry holds it, never copied.
 fn default_lacks(
     registry: &SettingsRegistry,
     key: SettingKey,
+    copies: &mut Vec<Option<Box<dyn SettingSetValue>>>,
     released: &mut Vec<SettingValue>,
 ) -> Vec<&'static str> {
     let mut lacks = Vec::new();
-    let (Some(kind), Some(leaf)) = (registry.kind(key), registry.field_desc(key)) else {
+    let Some(info) = registry.info(key) else {
         return lacks;
     };
-    let (value, _) = registry.derive(key, Ctx::Common, released);
-    if let Some(range) = leaf.range {
-        match within(&value, kind, range) {
-            Some(true) => {}
-            Some(false) => lacks.push("a default within its bounds"),
-            None => lacks.push("bounds of the kind of its value"),
+    let derived;
+    let value = if info.decl.default.is_derived() {
+        let (value, brought_within) = registry.derive(key, Ctx::Common, released);
+        if brought_within {
+            lacks.push(DERIVED_WITHIN);
         }
-    }
-    let length = match (&value, kind.shape) {
-        (SettingValue::Text(text), Shape::One | Shape::Optional) => Some(text.chars().count()),
-        (SettingValue::List(items), Shape::List) => Some(items.len()),
-        _ => None,
+        derived = value;
+        &derived
+    } else {
+        &info.declared
     };
-    if let (Some(length), Some(bounds)) = (length, leaf.length)
-        && !(bounds.min..=bounds.max).contains(&u32::try_from(length).unwrap_or(u32::MAX))
-    {
-        lacks.push("a default within its length");
+    if copies.len() <= info.set {
+        copies.resize_with(info.set + 1, || None);
+    }
+    let copy = match copies.get_mut(info.set) {
+        Some(Some(copy)) => Some(copy),
+        Some(slot) => {
+            *slot = registry.set_copy(info.set);
+            slot.as_mut()
+        }
+        None => None,
+    };
+    let Some(copy) = copy else {
+        return lacks;
+    };
+    let checked = write_at(&mut **copy, info.field, info.key_slot, value)
+        .map_err(|_| ReflectError::TypeMismatch)
+        .and_then(|()| {
+            let reflected: &dyn Reflect = &**copy;
+            resolve(reflected, &info.path).and_then(|leaf| check_bounds(info.leaf, leaf))
+        });
+    match checked {
+        Ok(()) => {}
+        Err(ReflectError::OutOfRange) => lacks.push("a default within its bounds"),
+        Err(ReflectError::TooLong | ReflectError::TooShort) => {
+            lacks.push("a default within its length");
+        }
+        Err(
+            ReflectError::PatternMismatch
+            | ReflectError::PatternUnsupported
+            | ReflectError::PatternTooComplex,
+        ) => lacks.push("a default that matches its pattern"),
+        Err(_) => lacks.push("a default of the kind of its setting"),
     }
     released.clear();
     lacks
-}
-
-/// Whether `value`, of `kind`, lies within `range`, as the registry bounds it: a float of 32
-/// bits or the lane of a vector against the range narrowed to what such a float holds, a
-/// number of another kind than its bounds by its value, the empty value only for an optional
-/// setting. `None` for a value no bounds apply to, which the coverage reports instead of
-/// passing over it.
-fn within(value: &SettingValue, kind: SettingKind, range: NumericRange) -> Option<bool> {
-    let narrow = match kind.scalar {
-        ScalarKind::Float { bits } => {
-            matches!(<f32 as Reflected>::VALUE_KIND, ValueKind::Float { bits: single } if single == bits)
-        }
-        ScalarKind::Vector { .. } => true,
-        _ => false,
-    };
-    let range = if narrow {
-        range.narrowed_to_f32()
-    } else {
-        range
-    };
-    match value {
-        SettingValue::Empty => Some(kind.shape == Shape::Optional),
-        SettingValue::Signed(value) => Some(range.contains_signed(*value)),
-        SettingValue::Unsigned(value) => Some(range.contains_unsigned(*value)),
-        SettingValue::Float(value) => Some(range.contains_float(*value)),
-        // The lanes a vector uses, each within the bounds.
-        SettingValue::Vector(lanes) => {
-            let ScalarKind::Vector { lanes: used } = kind.scalar else {
-                return None;
-            };
-            Some(
-                lanes
-                    .iter()
-                    .take(usize::from(used))
-                    .all(|lane| range.contains_float(f64::from(*lane))),
-            )
-        }
-        SettingValue::List(items) => {
-            let item = SettingKind {
-                shape: Shape::One,
-                ..kind
-            };
-            items
-                .iter()
-                .map(|value| within(value, item, range))
-                .try_fold(true, |all, one| one.map(|one| all && one))
-        }
-        _ => None,
-    }
 }
 
 /// What the declaration of `key` lacks for the coverage of the settings (C-9), the same on
@@ -577,23 +580,33 @@ mod tests {
     }
 
     #[test]
-    fn texts_name_a_constant_only_as_a_path_in_capitals() {
-        for named in [
-            "PAGE_SIZE_MAX",
-            "t3dd_journal::RING_RECORDS",
-            "::core::u8::MAX",
-        ] {
-            assert!(names_a_constant(named), "{named}");
-        }
-        for not in [
-            "4_096",
-            "true",
-            "ProfileLimitPolicy::Clamp",
-            "16<<20",
-            "-1",
-            "1.0/2.0",
-        ] {
-            assert!(!names_a_constant(not), "{not}");
+    fn constants_are_named_alone_or_inside_an_expression() {
+        let cases: [(&'static str, &[&str]); 16] = [
+            ("PAGE_SIZE_MAX", &["PAGE_SIZE_MAX"]),
+            (
+                "t3dd_journal::RING_RECORDS",
+                &["t3dd_journal::RING_RECORDS"],
+            ),
+            ("::core::u8::MAX", &["core::u8::MAX"]),
+            ("Some(t3dd_kit::MOST)", &["t3dd_kit::MOST"]),
+            ("MOST_BIAS as i16", &["MOST_BIAS"]),
+            ("-OFFSET", &["OFFSET"]),
+            ("RING_RECORDS*2", &["RING_RECORDS"]),
+            ("String::from(NAME_DEFAULT)", &["NAME_DEFAULT"]),
+            (
+                "crate::commands::forms::PATH_BYTES as u32",
+                &["crate::commands::forms::PATH_BYTES"],
+            ),
+            ("16*MIB", &["MIB"]),
+            ("4_096", &[]),
+            ("true", &[]),
+            ("ProfileLimitPolicy::Clamp", &[]),
+            ("16<<20", &[]),
+            ("-1", &[]),
+            ("1.0/2.0", &[]),
+        ];
+        for (text, constants) in cases {
+            assert_eq!(constants_in(text).collect::<Vec<_>>(), constants, "{text}");
         }
         let texts = SettingTexts {
             default: &["MOST"],
@@ -607,81 +620,5 @@ mod tests {
             named_constants(&texts).collect::<Vec<_>>(),
             [("default", "MOST"), ("bound", "crate::MOST")]
         );
-    }
-
-    #[test]
-    fn coverage_reads_every_kind() {
-        // The kinds of values the check bounds: a pair it does not know is reported, never
-        // passed.
-        let unsigned = SettingKind {
-            scalar: ScalarKind::Int {
-                bits: 32,
-                signed: false,
-            },
-            shape: Shape::One,
-        };
-        let range = NumericRange::Unsigned { min: 1, max: 4 };
-        assert_eq!(
-            within(&SettingValue::Unsigned(2), unsigned, range),
-            Some(true)
-        );
-        assert_eq!(
-            within(&SettingValue::Unsigned(9), unsigned, range),
-            Some(false)
-        );
-        // A number of another kind than its bounds, by its value, as the registry reads it.
-        assert_eq!(
-            within(&SettingValue::Float(2.0), unsigned, range),
-            Some(true)
-        );
-        assert_eq!(
-            within(&SettingValue::Float(9.0), unsigned, range),
-            Some(false)
-        );
-        assert_eq!(
-            within(&SettingValue::Text(Box::from("2")), unsigned, range),
-            None
-        );
-        // The empty value only for an optional setting.
-        assert_eq!(within(&SettingValue::Empty, unsigned, range), Some(false));
-        let optional = SettingKind {
-            shape: Shape::Optional,
-            ..unsigned
-        };
-        assert_eq!(within(&SettingValue::Empty, optional, range), Some(true));
-        // A float of 32 bits against the bounds as such a float holds them: the value of 0.1
-        // in 32 bits lies past 0.1 in 64.
-        let narrow = SettingKind {
-            scalar: ScalarKind::Float { bits: 32 },
-            shape: Shape::One,
-        };
-        let tenth = NumericRange::Float { min: 0.0, max: 0.1 };
-        assert_eq!(
-            within(&SettingValue::Float(f64::from(0.1_f32)), narrow, tenth),
-            Some(true)
-        );
-        let vector = SettingKind {
-            scalar: ScalarKind::Vector { lanes: 3 },
-            shape: Shape::One,
-        };
-        let unit = NumericRange::Float { min: 0.0, max: 1.0 };
-        // The fourth lane is unused: out of the bounds, it is not read.
-        assert_eq!(
-            within(&SettingValue::Vector([0.5, 0.5, 0.5, 7.0]), vector, unit),
-            Some(true)
-        );
-        assert_eq!(
-            within(&SettingValue::Vector([0.5, 1.5, 0.5, 0.0]), vector, unit),
-            Some(false)
-        );
-        let list = SettingKind {
-            shape: Shape::List,
-            ..unsigned
-        };
-        let items = SettingValue::List(Box::new([
-            SettingValue::Unsigned(1),
-            SettingValue::Unsigned(5),
-        ]));
-        assert_eq!(within(&items, list, range), Some(false));
     }
 }

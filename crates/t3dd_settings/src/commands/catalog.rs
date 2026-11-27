@@ -426,9 +426,6 @@ fn cap(schema: &mut Value, (text, items): (u32, u32)) {
     }
 }
 
-/// The most images per second a rate holds: one per nanosecond, the rule of `Rate`.
-const RATE_WHOLE_MAX: u64 = 1_000_000_000;
-
 /// A 32-bit unsigned term of a rate, above zero, in canonical decimal (no leading zero).
 const RATE_TERM: &str = "(?:[1-9][0-9]{0,8}|[1-3][0-9]{9}|4[01][0-9]{8}|42[0-8][0-9]{7}|429[0-3][0-9]{6}|4294[0-8][0-9]{5}|42949[0-5][0-9]{4}|429496[0-6][0-9]{3}|4294967[01][0-9]{2}|42949672[0-8][0-9]|429496729[0-5])";
 
@@ -449,7 +446,7 @@ fn refine(schema: &mut Value, scalar: ScalarKind) {
     {
         let mut rate = json!({
             "anyOf": [
-                {"type": "integer", "minimum": 1, "maximum": RATE_WHOLE_MAX},
+                {"type": "integer", "minimum": 1, "maximum": t3dd_base::Rate::WHOLE_MAX},
                 {"type": "string", "pattern": format!("^{RATE_TERM}(?:/{RATE_TERM})?$")}
             ],
             "x-t3dd-kind": "rate"

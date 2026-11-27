@@ -106,6 +106,8 @@ pub struct SettingsService {
     listened: Listened,
     now: Nanos,
     open: bool,
+    /// Whether the journal said that the settings of the player are not written: once.
+    unkept_said: bool,
     /// The defaults of the settings of the files, read when their set is not declared.
     defaults: FileSettings,
     /// The facts a call simulates (`setting.fact.simulate`), each with the value of the
@@ -133,6 +135,7 @@ impl SettingsService {
             listened: Listened::default(),
             now: Nanos(0),
             open: false,
+            unkept_said: false,
             defaults: FileSettings::default(),
             simulated: Vec::new(),
         }
@@ -576,26 +579,37 @@ impl SettingsService {
     /// change of the profile; the journal says it, and the failed answer of that call, in the
     /// record of the calls, says why (`docs/design/reglages.md`, amendment 18, point 4;
     /// amendment 19, point 21).
+    ///
+    /// Said once in the life of the service, with its true cause, and only when a write did
+    /// stop (`docs/design/reglages.md`, amendment 19, point 41 (d)): a shipped game on a system
+    /// without a folder of configuration keeps no setting of the player, whatever changes.
     pub fn stall_user_save(&mut self, profile: Option<UserProfileId>) {
-        if let Some(save) = self.users.iter_mut().find(|save| save.profile == profile) {
-            save.writing = false;
-            save.due = Nanos(u64::MAX);
+        let Some(save) = self.users.iter_mut().find(|save| save.profile == profile) else {
+            return;
+        };
+        save.writing = false;
+        save.due = Nanos(u64::MAX);
+        if self.unkept_said {
+            return;
         }
-        match profile {
-            Some(profile) => t3dd_journal::journal!(
+        self.unkept_said = true;
+        if crate::commands::answer::shipped(&self.registry)
+            && self.file_settings().user_file.is_empty()
+        {
+            t3dd_journal::journal!(
                 warn,
                 "setting",
-                "the file of the user profile {} is not written, and not tried again until it \
-                 changes: the place of the files of the player is not published",
-                profile.0.as_str()
-            ),
-            None => t3dd_journal::journal!(
-                warn,
-                "setting",
-                "the file of the player is not written, and not tried again until it changes: \
-                 the place of the files of the player is not published"
-            ),
+                "the settings of the player are not kept: this system gives no folder of \
+                 configuration"
+            );
+            return;
         }
+        t3dd_journal::journal!(
+            warn,
+            "setting",
+            "the files of the player are not written, and not tried again until they change: \
+             the place of the files of the player is not published"
+        );
     }
 
     /// The source by which the service calls `setting.user.save`: its own calls are those

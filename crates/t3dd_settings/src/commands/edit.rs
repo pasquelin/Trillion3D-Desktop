@@ -34,7 +34,7 @@ use t3dd_base::{ErrorCode, NameKey};
 use t3dd_collections::ContentHash;
 use t3dd_command::{
     Applied, CommandError, ControlCtx, EditCtx, FileWrite, InvocationId, JobCtx, JobState, JobStep,
-    Prepared, StoragePath,
+    Prepared, StoragePath, StorageRoot,
 };
 
 use crate::address::UserProfileId;
@@ -311,6 +311,41 @@ pub(crate) fn path_fits(text: &str) -> Result<(), CommandError> {
     }
     Ok(())
 }
+
+/// Refuses `text` when it is no path of the project (`project_path_refusal`), with the bound
+/// of its length when it is too long.
+pub(crate) fn project_path_fits(text: &str) -> Result<(), CommandError> {
+    path_fits(text)?;
+    match project_path_refusal(text) {
+        Some(reason) => Err(failure(
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            format!("{text}: {reason}"),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Why `text` is no path of the project a setting or a call may name, if it is not: longer
+/// than a path of the engine, empty, absolute, climbing out of the project, or with a control
+/// character. The one check of a path of the project: `setting.schema_path` at its write, the
+/// `path` of `setting.schema.generate` at its call (`docs/design/reglages.md`, amendment 19,
+/// point 41 (a)).
+pub(crate) fn project_path_refusal(text: &str) -> Option<&'static str> {
+    if text.len() > PATH_BYTES {
+        return Some(PATH_TOO_LONG);
+    }
+    if text.starts_with('/') || StoragePath::new(StorageRoot::Project, text).is_none() {
+        return Some(PATH_NOT_OF_THE_PROJECT);
+    }
+    None
+}
+
+/// Why a path is refused: its length.
+const PATH_TOO_LONG: &str = "a path holds the bytes of a path of the engine at most";
+
+/// Why a path is refused: its form.
+const PATH_NOT_OF_THE_PROJECT: &str = "a path of the project is relative, not empty, never \
+                                       climbs out of the project, and holds no control character";
 
 /// A name of a platform or a profile, as a call gives it.
 pub(crate) fn name_key(text: &str) -> Result<NameKey, CommandError> {

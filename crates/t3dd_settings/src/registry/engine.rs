@@ -1016,6 +1016,12 @@ impl SettingsRegistry {
         }
     }
 
+    /// A copy of the running values of the set of rank `set`, for a check that writes in it
+    /// (the coverage of the declarations).
+    pub(crate) fn set_copy(&self, set: usize) -> Option<Box<dyn crate::decl::SettingSetValue>> {
+        self.sets.get(set).map(|state| state.reference.clone_set())
+    }
+
     /// The sets whose check, refusing, named a setting they do not hold: a fault of their
     /// declaration (`docs/design/reglages.md`, amendment 19, point 43 (b)).
     pub(crate) fn misnamed_checks(

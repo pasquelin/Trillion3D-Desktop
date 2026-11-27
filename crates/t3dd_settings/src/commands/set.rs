@@ -287,7 +287,20 @@ pub mod commands {
         _args: &t3dd_command::NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<CoverageResult, CommandError> {
-        Ok(published_search(ctx.registry())?.coverage().clone())
+        // Computed at the freeze of a host in development only (`docs/design/reglages.md`,
+        // amendment 19, point 41 (b)).
+        published_search(ctx.registry())?
+            .coverage()
+            .cloned()
+            .ok_or_else(|| {
+                failure(
+                    t3dd_command::codes::UNSUPPORTED_IN_MODE,
+                    String::from(
+                        "the coverage of the declarations is computed for a host in development, \
+                         never in a shipped game",
+                    ),
+                )
+            })
     }
 
     /// Write the schema of the settings in the project, for the editors of TOML.
@@ -311,9 +324,18 @@ pub mod commands {
     #[plan]
     fn schema_generate_plan(
         args: &SchemaGenerateArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        file_plan(match args.path.as_deref() {
+        // Without a path, the path of `setting.schema_path` the call will read, when the plan
+        // can read it (`docs/design/reglages.md`, amendment 19, point 41 (e)).
+        let path = match args.path.as_deref() {
+            Some(path) => Some(String::from(path)),
+            None => read_service(ctx, |service| {
+                Ok(service.file_settings().schema_path.clone())
+            })
+            .ok(),
+        };
+        file_plan(match path {
             Some(path) => format!("writes the schema at {path}"),
             None => String::from("writes the schema at the path of setting.schema_path"),
         })
