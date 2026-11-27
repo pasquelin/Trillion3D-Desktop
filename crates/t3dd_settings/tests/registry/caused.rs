@@ -15,7 +15,7 @@ use t3dd_settings::{
 use crate::sets::{key as name_key, name};
 use crate::{
     builder, entry, file, freeze, in_world, key, noted_refusals, origin, position, prepared,
-    refusals, run, set, swap_held, under, value,
+    refusals, run, set, swap_held, under, value, write_in,
 };
 
 /// The first set: `x` under `y`.
@@ -546,8 +546,8 @@ fn a_common_change_judges_a_set_once_per_context() {
         CW_CHECKS.load(Ordering::Relaxed) - before,
         usize::from(worlds) + 1
     );
-    // A write of one world judges the set in that world alone: the check of its admission,
-    // then its judgment, once.
+    // A write of one world judges the set in that world alone, once: its judgment is its one
+    // check, none at its admission (`docs/design/reglages.md`, amendment 19, point 55 (a)).
     let before = CW_CHECKS.load(Ordering::Relaxed);
     let (replies, _, _) = run(
         &mut registry,
@@ -558,7 +558,7 @@ fn a_common_change_judges_a_set_once_per_context() {
         matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
         "{replies:?}"
     );
-    assert_eq!(CW_CHECKS.load(Ordering::Relaxed) - before, 2);
+    assert_eq!(CW_CHECKS.load(Ordering::Relaxed) - before, 1);
 }
 
 // ----- a write, an authority, a check that names no field ------------------------------------
@@ -616,6 +616,315 @@ fn dx_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
         set.read(DxSettings::TOP.field).as_unsigned(),
         &["dx.x", "dx.base", "dx.top"],
     )
+}
+
+#[test]
+fn a_dry_run_of_an_auto_is_judged_as_its_value() {
+    // The base is 4 and the count 6, both of the session; `auto` would give the base the
+    // value of its rule, 12, over the top of 10. The write refuses it; its dry run too, outside
+    // the task and inside a pass (`docs/design/reglages.md`, amendment 19, point 58 (a)).
+    let mut registry = freeze(with(&[("dx", DxSettings::DECL)]));
+    for (name, held) in [("dx.base", 4), ("dx.x", 6)] {
+        let (replies, _, _) = run(
+            &mut registry,
+            vec![set(name, SettingValue::Unsigned(held))],
+            0,
+        );
+        assert!(
+            matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
+            "{name}: {replies:?}"
+        );
+    }
+    let auto = t3dd_settings::WriteRequest {
+        target: t3dd_settings::SettingTarget::Name(Box::from("dx.base")),
+        value: t3dd_settings::EntryValue::Auto,
+        source: t3dd_settings::Source::Session,
+        dry_run: true,
+    };
+    let outside = registry.try_write(&auto);
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::Write(auto.clone())],
+        0,
+    );
+    let [t3dd_settings::ReplyOutcome::Written(inside)] = &replies[..] else {
+        panic!("a dry run answers a write: {replies:?}");
+    };
+    for tried in [&outside, inside] {
+        let Err(t3dd_settings::Refusal::InvalidCombination { error }) = tried else {
+            panic!("the rule gives a base over the top: {tried:?}");
+        };
+        assert!(error.settings.contains(&"dx.base"), "{error:?}");
+    }
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::Write(
+            t3dd_settings::WriteRequest {
+                dry_run: false,
+                ..auto
+            },
+        )],
+        0,
+    );
+    assert!(
+        matches!(
+            &replies[..],
+            [t3dd_settings::ReplyOutcome::Written(Err(
+                t3dd_settings::Refusal::Judged { .. }
+            ))]
+        ),
+        "the write is refused as its dry run: {replies:?}"
+    );
+    assert_eq!(value(&registry, "dx.base"), SettingValue::Unsigned(4));
+}
+
+/// A count, a base derived from it, and a top that waits for the reload of its module.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "qx.settings", version = 1, default)]
+#[settings(domain = "qx", group = none, check = qx_valid)]
+pub struct QxSettings {
+    /// The count written.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test",
+              sources = "project, user, session", writer = player)]
+    pub x: u32,
+    /// Twice the count.
+    #[reflect(range(0..=128), unit = "none")]
+    #[setting(default = derived(twice_qx, reads = ["qx.x"]), origin = "reasoning: a test",
+              sources = "project, user, session", writer = player)]
+    pub base: u32,
+    /// The top, taken at the reload.
+    #[reflect(range(0..=128), unit = "none")]
+    #[setting(default = 10, machine = none, origin = "reasoning: a test",
+              sources = "project, user, session", writer = player,
+              takes_effect = reload(module, reason = "a test of a value that waits"))]
+    pub top: u32,
+}
+
+/// Twice the count of `qx`.
+fn twice_qx(view: &FactView<'_>) -> SettingValue {
+    twice_setting(view, "qx.x")
+}
+
+/// The base under the top.
+fn qx_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    under(
+        set.read(QxSettings::BASE.field).as_unsigned(),
+        set.read(QxSettings::TOP.field).as_unsigned(),
+        &["qx.x", "qx.base", "qx.top"],
+    )
+}
+
+/// A registry with `qx`, whose top of 3 runs and a top of 10 waits for its reload, the base
+/// of 2 and the count of 3 posed by the session.
+fn qx_waiting() -> SettingsRegistry {
+    let mut registry = freeze(with(&[("qx", QxSettings::DECL)]));
+    let reload = || {
+        t3dd_settings::SettingsEntry::Reloaded(t3dd_settings::Reloaded {
+            target: t3dd_settings::ReloadTarget::Module,
+            module: Some(ModuleName("qx")),
+            track: None,
+        })
+    };
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![set("qx.top", SettingValue::Unsigned(3)), reload()],
+        0,
+    );
+    assert!(
+        matches!(
+            &replies[..],
+            [
+                t3dd_settings::ReplyOutcome::Written(Ok(_)),
+                t3dd_settings::ReplyOutcome::Reloaded { applied: 1 },
+            ]
+        ),
+        "{replies:?}"
+    );
+    for (name, held) in [("qx.top", 10), ("qx.base", 2), ("qx.x", 3)] {
+        let (replies, _, _) = run(
+            &mut registry,
+            vec![set(name, SettingValue::Unsigned(held))],
+            0,
+        );
+        assert!(
+            matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
+            "{name}: {replies:?}"
+        );
+    }
+    registry
+}
+
+/// The dry runs of `auto` for the base of `qx` written in `source`: outside the task, then in a
+/// pass.
+fn qx_auto_dry_runs(
+    registry: &mut SettingsRegistry,
+    source: t3dd_settings::Source,
+) -> [Result<t3dd_settings::WriteOutcome, t3dd_settings::Refusal>; 2] {
+    let auto = t3dd_settings::WriteRequest {
+        target: t3dd_settings::SettingTarget::Name(Box::from("qx.base")),
+        value: t3dd_settings::EntryValue::Auto,
+        source,
+        dry_run: true,
+    };
+    let outside = registry.try_write(&auto);
+    let (replies, _, _) = run(registry, vec![t3dd_settings::SettingsEntry::Write(auto)], 0);
+    match replies.into_iter().next() {
+        Some(t3dd_settings::ReplyOutcome::Written(inside)) => [outside, inside],
+        other => panic!("a dry run answers a write: {other:?}"),
+    }
+}
+
+#[test]
+fn a_dry_run_of_an_auto_right_on_the_resolved_values_is_admitted() {
+    // `auto` gives the base 6: over the top of 3 that runs, under the top of 10 that waits. The
+    // write is judged on the resolved values and admitted; its dry run too, outside the task
+    // and inside a pass (`docs/design/reglages.md`, amendment 19, point 58 (a)).
+    let mut registry = qx_waiting();
+    for tried in qx_auto_dry_runs(&mut registry, t3dd_settings::Source::Session) {
+        let Ok(outcome) = tried else {
+            panic!("admitted: {tried:?}");
+        };
+        assert_eq!(outcome.status, t3dd_settings::WriteStatus::Done);
+        assert_eq!(outcome.value, SettingValue::Unsigned(6));
+        assert!(outcome.masked_by.is_none(), "{outcome:?}");
+    }
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![write_in(
+            t3dd_settings::Source::Session,
+            "qx.base",
+            t3dd_settings::EntryValue::Auto,
+        )],
+        0,
+    );
+    let [t3dd_settings::ReplyOutcome::Written(Ok(written))] = &replies[..] else {
+        panic!("the write is admitted as its dry run: {replies:?}");
+    };
+    assert!(written.refused.is_empty(), "{written:?}");
+    assert_eq!(value(&registry, "qx.base"), SettingValue::Unsigned(6));
+}
+
+#[test]
+fn a_dry_run_of_a_masked_auto_is_done_and_masked() {
+    // The player's `auto` for the base would give it 6, over the top of 3 that runs; the base
+    // of 2 of the session masks it. The write is answered done and masked by the session; its
+    // dry run too, outside the task and inside a pass, as the write (`docs/design/reglages.md`,
+    // amendment 19, point 58 (a)).
+    let mut registry = qx_waiting();
+    for tried in qx_auto_dry_runs(&mut registry, t3dd_settings::Source::User) {
+        let Ok(outcome) = tried else {
+            panic!("done, masked: {tried:?}");
+        };
+        assert_eq!(outcome.status, t3dd_settings::WriteStatus::Done);
+        let Some((position, masking)) = &outcome.masked_by else {
+            panic!("masked: {outcome:?}");
+        };
+        assert_eq!(
+            (position.source(), masking),
+            (t3dd_settings::Source::Session, &SettingValue::Unsigned(2))
+        );
+    }
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![write_in(
+            t3dd_settings::Source::User,
+            "qx.base",
+            t3dd_settings::EntryValue::Auto,
+        )],
+        0,
+    );
+    let [t3dd_settings::ReplyOutcome::Written(Ok(written))] = &replies[..] else {
+        panic!("the write is done as its dry run: {replies:?}");
+    };
+    assert!(written.masked_by.is_some(), "{written:?}");
+}
+
+/// A cap common to every world, and a rate per world under it.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "gx.settings", version = 1, default)]
+#[settings(domain = "gx", group = none, check = gx_valid)]
+pub struct GxSettings {
+    /// The cap, one value for every world.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 8, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub cap: u32,
+    /// The rate of each world.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, scene, session", writer = player)]
+    pub rate: u32,
+}
+
+/// The rate under the cap.
+fn gx_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    under(
+        set.read(GxSettings::RATE.field).as_unsigned(),
+        set.read(GxSettings::CAP.field).as_unsigned(),
+        &["gx.rate", "gx.cap"],
+    )
+}
+
+#[test]
+fn a_dry_run_of_a_global_field_is_judged_in_each_world() {
+    // The scene of `main` gives its rate 5. A cap of 4, a field common to every world, is
+    // right in common (over the rate of 1) but not in `main`: the write is refused, and its
+    // dry run too, outside the task and inside a pass, judged in `main` with its own rate; a
+    // cap of 6 is admitted by both (`docs/design/reglages.md`, amendment 19, points 57 (a) and
+    // 58 (b)).
+    let mut registry = freeze(with(&[("gx", GxSettings::DECL)]));
+    let main = TrackId::from_raw(0);
+    let scene = file(
+        registry.decl_index(),
+        FileLayer::Scene(main),
+        "scenes/main.toml",
+        &[("gx.rate", SettingValue::Unsigned(5))],
+    );
+    let born = registry.track_born(main, Some(name_key("main")), Some(*prepared(scene)));
+    assert!(born.refused().is_empty(), "{:?}", born.refused());
+    for tried in crate::dry_runs(
+        &mut registry,
+        t3dd_settings::Source::Session,
+        "gx.cap",
+        SettingValue::Unsigned(4),
+    ) {
+        let Err(t3dd_settings::Refusal::InvalidCombination { error }) = tried else {
+            panic!("refused in main: {tried:?}");
+        };
+        assert!(error.settings.contains(&"gx.cap"), "{error:?}");
+    }
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![set("gx.cap", SettingValue::Unsigned(4))],
+        0,
+    );
+    assert!(
+        matches!(
+            &replies[..],
+            [t3dd_settings::ReplyOutcome::Written(Err(
+                t3dd_settings::Refusal::Judged { .. }
+            ))]
+        ),
+        "the write is refused as its dry run: {replies:?}"
+    );
+    for tried in crate::dry_runs(
+        &mut registry,
+        t3dd_settings::Source::Session,
+        "gx.cap",
+        SettingValue::Unsigned(6),
+    ) {
+        assert!(tried.is_ok(), "admitted in main: {tried:?}");
+    }
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![set("gx.cap", SettingValue::Unsigned(6))],
+        0,
+    );
+    assert!(
+        matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
+        "the write is admitted as its dry run: {replies:?}"
+    );
 }
 
 #[test]
@@ -768,6 +1077,82 @@ fn a_write_against_a_value_that_waits_is_refused() {
         value(&registry, "rx.high"),
         SettingValue::Unsigned(u64::from(RxSettings::HIGH_DEFAULT))
     );
+}
+
+#[test]
+fn a_write_right_with_a_waiting_value_is_not_refused() {
+    // The low bound of 8 runs; a low bound of 2 waits for its reload. A high bound of 5 is
+    // right on the structure the write resolves (2 under 5), though not against the value that
+    // runs (8): the write is judged on the resolved structure alone, and passes
+    // (`docs/design/reglages.md`, amendment 19, point 55 (a)).
+    let mut registry = freeze(with(&[("rx", RxSettings::DECL)]));
+    let reload = || {
+        t3dd_settings::SettingsEntry::Reloaded(t3dd_settings::Reloaded {
+            target: t3dd_settings::ReloadTarget::Module,
+            module: Some(ModuleName("rx")),
+            track: None,
+        })
+    };
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![
+            set("rx.high", SettingValue::Unsigned(10)),
+            set("rx.low", SettingValue::Unsigned(8)),
+            reload(),
+        ],
+        0,
+    );
+    assert!(
+        matches!(
+            &replies[..],
+            [
+                t3dd_settings::ReplyOutcome::Written(Ok(_)),
+                t3dd_settings::ReplyOutcome::Written(Ok(_)),
+                t3dd_settings::ReplyOutcome::Reloaded { applied: 1 },
+            ]
+        ),
+        "{replies:?}"
+    );
+    let low = key(&registry, "rx.low");
+    assert_eq!(
+        registry.running(low, t3dd_settings::Address::Common),
+        Some(&SettingValue::Unsigned(8))
+    );
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![set("rx.low", SettingValue::Unsigned(2))],
+        0,
+    );
+    let [t3dd_settings::ReplyOutcome::Written(Ok(written))] = &replies[..] else {
+        panic!("the low bound is written: {replies:?}");
+    };
+    assert!(written.pending.is_some(), "{written:?}");
+    // Its dry run answers as the write, outside the task and inside a pass (point 56 (a)).
+    for tried in crate::dry_runs(
+        &mut registry,
+        t3dd_settings::Source::Session,
+        "rx.high",
+        SettingValue::Unsigned(5),
+    ) {
+        let Ok(outcome) = tried else {
+            panic!("the dry run admits it: {tried:?}");
+        };
+        assert_eq!(outcome.status, t3dd_settings::WriteStatus::Done);
+        assert_eq!(outcome.value, SettingValue::Unsigned(5));
+    }
+    let (replies, version, _) = run(
+        &mut registry,
+        vec![set("rx.high", SettingValue::Unsigned(5))],
+        0,
+    );
+    let [t3dd_settings::ReplyOutcome::Written(Ok(written))] = &replies[..] else {
+        panic!("a write right on the resolved structure is admitted: {replies:?}");
+    };
+    assert_eq!(written.status, t3dd_settings::WriteStatus::Done);
+    assert!(written.refused.is_empty(), "{written:?}");
+    assert!(version.is_some());
+    assert_eq!(value(&registry, "rx.high"), SettingValue::Unsigned(5));
+    assert_eq!(value(&registry, "rx.low"), SettingValue::Unsigned(2));
 }
 
 /// A pace an authority imposes on a world, under a cap of the world.
@@ -1593,6 +1978,45 @@ fn two_impositions_before_the_pass_come_back_to_the_one_in_force() {
     let (rate, cap) = pace_of_main(&registry);
     assert_eq!((rate, cap), (Some(UNDER_THE_CAP), Some(SESSION_CAP)));
     assert!(under(rate, cap, &[]).is_ok());
+}
+
+/// A registry with `lean`, whose session poses a pace of `main` over the default cap: the
+/// check names the cap alone, which holds its default, so no line mends it. The notes of that
+/// write, what such a set says.
+fn leaning() -> (SettingsRegistry, Vec<String>) {
+    let mut registry = capped_with(&[("lean", LeanSettings::DECL)]);
+    let (replies, _, out) = run(
+        &mut registry,
+        vec![set("lean.rate@main", SettingValue::Unsigned(OVER_THE_CAP))],
+        0,
+    );
+    assert!(
+        matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
+        "{replies:?}"
+    );
+    let noted = noted_refusals(&out).into_iter().map(String::from).collect();
+    (registry, noted)
+}
+
+#[test]
+fn a_world_that_leaves_its_authority_keeps_nothing_of_it() {
+    // A pace in force is imposed; another one is imposed, and the world leaves its pair before
+    // the next pass. The pace of the session comes back, over the default cap, and no line
+    // mends `lean`: no value imposed before may come back to a world without an authority, and
+    // the series says what a registry where nothing was imposed says, its state the same
+    // (`docs/design/reglages.md`, amendment 19, point 55 (g)).
+    let (mut registry, unmended) = leaning();
+    assert_eq!(unmended.len(), 1, "{unmended:?}");
+    impose_on_main(&mut registry, &[("lean.rate", UNDER_THE_CAP)]);
+    let (_, _, out) = run(&mut registry, vec![], 0);
+    assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
+    assert_eq!(lean_of_main(&registry).0, Some(UNDER_THE_CAP));
+    impose_on_main(&mut registry, &[("lean.rate", UNDER_THE_CAP + 1)]);
+    registry.release_imposed(TrackId::from_raw(0));
+    let (_, _, out) = run(&mut registry, vec![], 0);
+    assert_eq!(noted_refusals(&out), unmended);
+    assert_eq!(lean_of_main(&registry).0, Some(OVER_THE_CAP));
+    same_state(&registry, &leaning().0);
 }
 
 #[test]

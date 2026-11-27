@@ -5,6 +5,8 @@
 //! quoted. Its meaning is the reader of the reflection's, as for a file; an argument the
 //! engine does not own is left to its host.
 
+use core::fmt::Write as _;
+
 use t3dd_base::{ErrorCode, NameKey};
 use t3dd_reflect::{TextSpan, ValueEvent};
 
@@ -12,6 +14,7 @@ use crate::codes;
 use crate::fact::{CpuLevel, FactValue};
 use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
+use crate::file::text::{FLOAT_64_BITS, Plain, json_string, json_value};
 use crate::file::{AUTO, exact_fact_integer, unknown_name_message};
 use crate::index::{DeclIndex, Lookup};
 use crate::own::RegistrySettings;
@@ -345,6 +348,64 @@ pub(crate) fn read_fact(
     Ok((Box::from(name), value))
 }
 
+/// The text of `value` that `read_fact` reads back to the same value, after `--fact name=`
+/// (`docs/design/reglages.md`, amendment 19, points 55 (b) and 56 (d)): `null` for a fact
+/// absent, as it is read; a boolean, a count, a real that reads back as a real, a text quoted
+/// in JSON (a text that looks like a number stays a text); the levels of cores, an array of
+/// objects with every key of a level. A real that is no number (infinite, not a number) has
+/// no such text: it is shown as Rust writes it, which reads back as a text.
+pub(crate) fn fact_text(value: &FactValue) -> String {
+    let mut out = String::new();
+    match value {
+        FactValue::Absent => json_value(&Plain::Null, &mut out),
+        FactValue::Bool(value) => json_value(&Plain::Bool(*value), &mut out),
+        FactValue::Unsigned(value) => json_value(&Plain::Unsigned(*value), &mut out),
+        FactValue::Float(value) if value.is_finite() => {
+            json_value(&Plain::Float(*value, FLOAT_64_BITS), &mut out);
+        }
+        FactValue::Float(value) => {
+            // Writing into a `String` cannot fail.
+            let _ = write!(out, "{value}");
+        }
+        FactValue::Text(text) => json_string(text, &mut out),
+        FactValue::Levels(levels) => {
+            let [
+                name_key,
+                available_key,
+                max_key,
+                l1d_key,
+                l2_key,
+                per_l2_key,
+            ] = LEVEL_KEY_NAMES;
+            out.push('[');
+            for (at, level) in levels.iter().enumerate() {
+                if at > 0 {
+                    out.push_str(", ");
+                }
+                out.push('{');
+                json_string(name_key, &mut out);
+                out.push_str(": ");
+                json_string(level.name.as_str(), &mut out);
+                for (key, number) in [
+                    (available_key, u64::from(level.available)),
+                    (max_key, u64::from(level.max)),
+                    (l1d_key, level.l1d_bytes),
+                    (l2_key, level.l2_bytes),
+                    (per_l2_key, u64::from(level.cores_per_l2)),
+                ] {
+                    out.push_str(", ");
+                    json_string(key, &mut out);
+                    out.push_str(": ");
+                    json_value(&Plain::Unsigned(number), &mut out);
+                }
+                out.push('}');
+            }
+            out.push(']');
+        }
+    }
+    out
+}
+
 /// The value of `cpu.levels`: an array of levels, or `null`; why not otherwise, by the rank
 /// of the level and its key.
 fn read_levels(text: &str) -> Result<FactValue, String> {
@@ -597,6 +658,50 @@ mod tests {
                 read_fact(past, 4).map_err(|error| (error.code, error.argument)),
                 Err((codes::OUT_OF_RANGE, 4)),
                 "{past}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fact_written_reads_back() {
+        // Every kind of fact, written by its writer, read back by its reader, the same: a fact
+        // absent, a text that looks like a number or holds what JSON escapes, a real that is
+        // a whole number, the levels of cores with every key; a text with a backslash, an accent
+        // that combines, a line break and quotes.
+        let Ok(big) = NameKey::new("big") else {
+            panic!("a valid level name");
+        };
+        let levels = FactValue::Levels(Box::new([CpuLevel {
+            name: big,
+            available: 3,
+            max: 4,
+            l1d_bytes: 65_536,
+            l2_bytes: 4_194_304,
+            cores_per_l2: 2,
+        }]));
+        for (name, value) in [
+            ("cpu.level_ratio", FactValue::Absent),
+            (LEVELS_FACT, FactValue::Absent),
+            (LEVELS_FACT, levels),
+            ("power.low_power_mode", FactValue::Bool(true)),
+            (
+                "cpu.allowed_units",
+                FactValue::Unsigned(9_007_199_254_740_992),
+            ),
+            ("cpu.quota", FactValue::Float(1.0)),
+            ("cpu.quota", FactValue::Float(0.1)),
+            ("os", FactValue::Text(Box::from("8"))),
+            ("os", FactValue::Text(Box::from("null"))),
+            (
+                "os.user_config_dir",
+                FactValue::Text(Box::from("a\\b\\Zoe\u{308}\n\"x\"")),
+            ),
+        ] {
+            let given = format!("{name}={}", fact_text(&value));
+            assert_eq!(
+                read_fact(&given, 0),
+                Ok((Box::from(name), value)),
+                "{given}"
             );
         }
     }

@@ -103,9 +103,7 @@ impl TrackDelta {
     /// go to `released`, to be freed off the frame.
     pub(crate) fn drain_values(&mut self, released: &mut Vec<SettingValue>) {
         for entry in self.entries.drain(..) {
-            if !entry.value.is_scalar() {
-                released.push(entry.value);
-            }
+            crate::registry::release_into(entry.value, released);
         }
         self.runs.clear();
     }

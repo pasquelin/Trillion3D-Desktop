@@ -191,6 +191,10 @@ fn settings_task_allocates_nothing_in_steady_state() {
         set: &THROTTLE_SET,
         field: t3dd_settings::FieldIndex(2),
     };
+    let release = SettingRef {
+        set: &THROTTLE_SET,
+        field: t3dd_settings::FieldIndex(1),
+    };
     let steps = SettingRef {
         set: &crate::kit::KIT_SET,
         field: t3dd_settings::FieldIndex(3),
@@ -237,6 +241,28 @@ fn settings_task_allocates_nothing_in_steady_state() {
             step,
             scalar_write(workers, Address::Common, SettingValue::Unsigned(3 + parity)),
         );
+        // A dry run of a scalar in a set with a check, judged in place in the task
+        // (`docs/design/reglages.md`, amendment 19, point 57 (a)): under the slowdown, admitted.
+        let SettingsEntry::Write(mut tried) = scalar_write(
+            release,
+            Address::Common,
+            SettingValue::Float(1.3 + 0.05 * parity as f64),
+        ) else {
+            panic!("a write");
+        };
+        tried.dry_run = true;
+        batch.push(step, SettingsEntry::Write(tried));
+        // A dry run of a common value of a set with fields per world, judged in place in the
+        // common context and in each world (point 58 (b)): over the strides, admitted.
+        let SettingsEntry::Write(mut tried) = scalar_write(
+            StrideSettings::CAP,
+            Address::Common,
+            SettingValue::Unsigned(10 + parity),
+        ) else {
+            panic!("a write");
+        };
+        tried.dry_run = true;
+        batch.push(step, SettingsEntry::Write(tried));
         // A switch of profile, a color space a project names, a clear by constant.
         let odd = usize::from(parity == 1);
         batch.push(
@@ -280,12 +306,12 @@ fn settings_task_allocates_nothing_in_steady_state() {
             assert_eq!(
                 (task.count_total, task.count_current),
                 (0, 0),
-                "round {step}: the task allocates and frees nothing for scalars, clears, \
-                 profiles, color spaces, files and a value imposed"
+                "round {step}: the task allocates and frees nothing for scalars, two dry runs, \
+                 clears, profiles, color spaces, files and a value imposed"
             );
             assert_eq!(step_1c, 0, "round {step}: step 1c allocates nothing");
         }
-        assert_eq!(out.replies.len(), 9);
+        assert_eq!(out.replies.len(), 11);
         assert!(all_done(out), "{:?}", out.replies);
         // The profile chosen reached the main world: low gives two cascades, high three.
         let Some(shadow) = worlds[0].get(&SHADOW_SET) else {
@@ -369,5 +395,155 @@ fn nothing_changes_nothing_is_done() {
         .count_total;
         assert_eq!(count, 0);
         assert!(out.replies.is_empty() && out.events.is_empty() && out.changed_sets.is_empty());
+    }
+}
+
+/// A label of each world that a check refuses for one word: a text in a set with a check.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "label.settings", version = 1, default)]
+#[settings(domain = "label", group = none, check = label_valid)]
+pub struct LabelSettings {
+    /// The label of each world.
+    #[reflect(length(1..=64))]
+    #[setting(default = String::from("kept"), machine = none, origin = "reasoning: a test",
+              scope = track, sources = "project, scene, session", writer = player)]
+    pub text: String,
+}
+
+/// The word the check of the label refuses.
+const REFUSED_LABEL: &str = "refused";
+
+/// The label is never the word refused; read in place, as a check reads a text, without a copy.
+fn label_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    match t3dd_reflect::value_as::<LabelSettings>(set) {
+        Some(label) if label.text.as_str() == REFUSED_LABEL => Err(CombinationError {
+            settings: &["label.text"],
+            reason: "the label is not the word refused",
+        }),
+        _ => Ok(()),
+    }
+}
+
+#[test]
+fn a_dry_run_of_a_text_copies_only_what_it_resolves_and_frees_nothing_in_the_task() {
+    // A dry run of a text of each world written in common, in a pass, that the check of its set
+    // refuses in common, and one it admits, judged in common and then in a world born, by its
+    // own resolution there. Each copies only what it resolves: the value it would read back, and
+    // the one of the world; the check takes the value tried and gives it back, never copies
+    // it. Neither frees anything in the task: what they copy leaves with the values released,
+    // freed off the frame (`docs/design/reglages.md`, amendment 19, points 57 (a) and 58 (d)).
+    let mut start = builder(HostProfile::Development);
+    if let Err(error) = start.add_set(ModuleName("label"), LabelSettings::DECL) {
+        panic!("the label is declared: {error}");
+    }
+    let mut registry = freeze(start);
+    let born = registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
+    assert!(born.refused().is_empty(), "{:?}", born.refused());
+    let mut batch = SettingsBatch::new();
+    let mut out = VersionOut::new();
+    // What the task allocates and frees for a dry run of `text`, and whether it is refused.
+    let mut counted = |round: u64, text: &str| {
+        batch.push(
+            round,
+            SettingsEntry::Write(WriteRequest {
+                target: SettingTarget::Ref(LabelSettings::TEXT, Address::Common),
+                value: EntryValue::Value(SettingValue::Text(Box::from(text))),
+                source: Source::Session,
+                dry_run: true,
+            }),
+        );
+        let task = allocation_counter::measure(|| {
+            registry.apply_batch(&mut batch, &mut out);
+        });
+        let refused = match &out.replies[..] {
+            [
+                t3dd_settings::SettingsReply {
+                    outcome: t3dd_settings::ReplyOutcome::Written(outcome),
+                    ..
+                },
+            ] => outcome.is_err(),
+            other => panic!("one dry run: {other:?}"),
+        };
+        out.free_released();
+        // What is freed: the allocations made, less those still held.
+        let freed = i128::from(task.count_total) - i128::from(task.count_current);
+        (task.count_total, freed, refused)
+    };
+    // The first rounds make the buffers; the later ones reuse them.
+    for round in 0..4 {
+        let admitted = counted(round, "fine");
+        let refused = counted(round, REFUSED_LABEL);
+        assert_eq!((admitted.2, refused.2), (false, true));
+        if round > 1 {
+            assert_eq!(
+                (admitted.0, refused.0),
+                (2, 1),
+                "round {round}: a dry run of a text copies its resolution in common, and in the \
+                 world when it gets there, nothing else"
+            );
+            assert_eq!(
+                (admitted.1, refused.1),
+                (0, 0),
+                "round {round}: a dry run of a text, admitted or refused, frees nothing in the task"
+            );
+        }
+    }
+}
+
+/// A count whose rule gives a text, of another kind, when its switch is on: a fault of the
+/// rule, whose value the registry refuses for the declared default.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "odd.settings", version = 1, default)]
+#[settings(domain = "odd", group = none)]
+pub struct OddSettings {
+    /// The switch the rule reads.
+    #[setting(default = false, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub flip: bool,
+    /// The count its rule derives.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = derived(odd_count, reads = ["odd.flip"]), origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub count: u32,
+}
+
+/// One when the switch is off; a text, of another kind, when it is on.
+fn odd_count(view: &t3dd_settings::FactView<'_>) -> SettingValue {
+    match view.setting("odd.flip") {
+        Some(SettingValue::Bool(true)) => SettingValue::Text(Box::from("odd")),
+        _ => SettingValue::Unsigned(1),
+    }
+}
+
+#[test]
+fn a_rule_of_another_kind_frees_nothing_in_the_task() {
+    // Each round turns the switch, so the task derives the count again; on, its rule gives a
+    // text the registry refuses for the declared default: the text leaves with the values
+    // released, freed off the frame, never in the task.
+    let mut start = builder(HostProfile::Development);
+    if let Err(error) = start.add_set(ModuleName("odd"), OddSettings::DECL) {
+        panic!("the set is declared: {error}");
+    }
+    let mut registry = freeze(start);
+    let mut batch = SettingsBatch::new();
+    let mut out = VersionOut::new();
+    // The first rounds make the buffers; the later ones reuse them.
+    for round in 0..6 {
+        batch.push(
+            round,
+            scalar_write(
+                OddSettings::FLIP,
+                Address::Common,
+                SettingValue::Bool(round % 2 == 0),
+            ),
+        );
+        let task = allocation_counter::measure(|| {
+            registry.apply_batch(&mut batch, &mut out);
+        });
+        out.free_released();
+        if round > 2 {
+            let freed = i128::from(task.count_total) - i128::from(task.count_current);
+            assert_eq!(freed, 0, "round {round}: nothing freed in the task");
+        }
     }
 }
