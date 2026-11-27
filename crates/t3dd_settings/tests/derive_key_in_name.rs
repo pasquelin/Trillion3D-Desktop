@@ -3,13 +3,14 @@
 //! has its name, read from a file, found by a former name, read by a rule through the family
 //! of its prefix, read and written by rank.
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
-use t3dd_collections::ContentHash;
+mod derive_common;
+
+use derive_common::{registry_with_file, value};
+use t3dd_base::NameKey;
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    Address, DeclaredKey, EntryValue, FactView, FieldIndex, FileLayer, FileOrigin, FilePosition,
-    KeyedSetting, Lookup, ParsedSettingsFile, SettingSetValue, SettingValue, Settings,
-    SettingsBuilder, SettingsRegistry,
+    DeclaredKey, FactView, FieldIndex, KeyedSetting, Lookup, SettingSetValue, SettingValue,
+    Settings,
 };
 
 /// The keys of `demo_families`.
@@ -54,51 +55,18 @@ pub struct FamilyBudgets {
     pub total_budget_permille: u32,
 }
 
-/// A registry of a development host with the budgets, the families `physics` and `npc`, and a
-/// project file that sets `values`, each by the name written.
-fn registry_with_file(values: &[(&str, SettingValue)]) -> SettingsRegistry {
-    let families: Vec<DeclaredKey> = FAMILIES
+/// The set of keys of the families.
+const FAMILY_KEYS: &str = "demo_families";
+
+/// The families `physics` and `npc`, each without a default of its own.
+fn families() -> Vec<DeclaredKey> {
+    FAMILIES
         .iter()
         .map(|text| match NameKey::new(text) {
             Ok(key) => DeclaredKey::plain(key),
             Err(error) => panic!("{text} is a key: {error:?}"),
         })
-        .collect();
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.declare_keys("demo_families", &families);
-    if let Err(error) = builder.add_set(ModuleName("demo"), FamilyBudgets::DECL) {
-        panic!("the derived set is taken: {error}");
-    }
-    let path = "settings/project.toml";
-    let mut parsed = ParsedSettingsFile::new(FileOrigin {
-        layer: FileLayer::Project,
-        path: Box::from(path),
-        content: ContentHash::of(path.as_bytes()),
-    });
-    for (line, (name, value)) in (1..).zip(values) {
-        parsed.push_value(
-            builder.decl_index(),
-            name,
-            EntryValue::Value(value.clone()),
-            FilePosition { line, column: 1 },
-        );
-    }
-    builder.add_source_file(parsed);
-    match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
-}
-
-/// The effective common value of `name`.
-fn value(registry: &SettingsRegistry, name: &str) -> SettingValue {
-    let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
-        panic!("{name} is declared");
-    };
-    match registry.effective(key, Address::Common) {
-        Some(value) => value.clone(),
-        None => panic!("{name} has a value"),
-    }
+        .collect()
 }
 
 #[test]
@@ -120,13 +88,17 @@ fn keyed_name_with_the_key_in_the_middle() {
     assert_eq!(FamilyBudgets::BUDGET_PERMILLE.field, FieldIndex(0));
     // Each key takes the place of the `*`: read from a file by that name, or by the former
     // name whose key was at the end.
-    let registry = registry_with_file(&[
-        (
-            "demo.family.npc.budget_permille",
-            SettingValue::Unsigned(400),
-        ),
-        ("demo.family_budget.physics", SettingValue::Unsigned(600)),
-    ]);
+    let registry = registry_with_file(
+        ("demo", FamilyBudgets::DECL),
+        (FAMILY_KEYS, &families()),
+        &[
+            (
+                "demo.family.npc.budget_permille",
+                SettingValue::Unsigned(400),
+            ),
+            ("demo.family_budget.physics", SettingValue::Unsigned(600)),
+        ],
+    );
     assert_eq!(
         value(&registry, "demo.family.npc.budget_permille"),
         SettingValue::Unsigned(400)
