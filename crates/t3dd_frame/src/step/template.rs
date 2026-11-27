@@ -6,6 +6,9 @@
 //! (`StepTarget`): the identity of a world (reserved for a track being born), its frozen types
 //! and its mode of authority.
 
+use core::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 use t3dd_base::{
     EngineError, ErrorCode, HasErrorCode, ModuleName, MonotonicClock, TrackId, message,
 };
@@ -281,29 +284,46 @@ fn passes_of(system: &StepSystem, families: &Families) -> u32 {
 /// Refuses a family of several passes whose members declare several phases: its passes follow
 /// each other with no point of application between them, and two phases would put one there
 /// (amendment 13 point 74). A family of one pass may span phases.
+/// One walk of the systems: for each family of several passes, its first member and the first
+/// member after it of another phase. The family said is the one whose first member comes
+/// first, with that other member, as a walk from each member over those after it would say.
 fn check_passes_in_one_phase(
     systems: &[StepSystem],
     families: &Families,
 ) -> Result<(), FrameError> {
+    let phase_of = |place: usize| PhaseName::of_system(systems[place].decl.phase);
+    let mut seen: Vec<Option<(usize, Option<usize>)>> = vec![None; families.len()];
     for (place, system) in systems.iter().enumerate() {
-        let Some(family) = system
+        let Some(at) = system
             .decl
             .family
             .filter(|_| passes_of(system, families) > 1)
+            .and_then(|family| families.position(family))
         else {
             continue;
         };
-        let phase = PhaseName::of_system(system.decl.phase);
-        let other = systems.iter().skip(place + 1).find(|other| {
-            other.decl.family == Some(family) && PhaseName::of_system(other.decl.phase) != phase
-        });
-        if let Some(other) = other {
-            return Err(errors::family_across_phases(
-                family,
-                system.decl.name,
-                other.decl.name,
-            ));
+        match seen.get_mut(at) {
+            Some(Some((first, other))) => {
+                if other.is_none() && phase_of(place) != phase_of(*first) {
+                    *other = Some(place);
+                }
+            }
+            Some(entry) => *entry = Some((place, None)),
+            None => {}
         }
+    }
+    let earliest = seen
+        .iter()
+        .flatten()
+        .filter_map(|&(first, other)| Some((first, other?)))
+        .min();
+    if let Some((first, other)) = earliest {
+        let (system, other) = (systems[first].decl, systems[other].decl);
+        return Err(errors::family_across_phases(
+            system.family.unwrap_or(""),
+            system.name,
+            other.name,
+        ));
     }
     Ok(())
 }
@@ -803,22 +823,56 @@ fn on_cycle(before: &[Vec<usize>], placed: &[bool]) -> usize {
 
 /// The order of `count` items where `before[i]` holds the items `i` comes after: each item
 /// after those it follows, ties broken by the smallest place first; when they make a cycle,
-/// which items were placed.
+/// which items were placed. The items ready wait in a file, smallest place first: each step
+/// takes the smallest item whose items before are all placed, as a walk of every item would,
+/// at the cost of the file and of one count per constraint.
 fn topological(before: &[Vec<usize>]) -> Result<Vec<usize>, Vec<bool>> {
     let count = before.len();
+    // How many items before each is not placed yet (a constraint written twice counts twice,
+    // and is met twice), and the items that wait for each, item by item.
+    let mut waiting: Vec<usize> = before.iter().map(Vec::len).collect();
+    let mut start = vec![0; count + 1];
+    for of in before {
+        for &first in of {
+            if let Some(at) = start.get_mut(first + 1) {
+                *at += 1;
+            }
+        }
+    }
+    for item in 0..count {
+        start[item + 1] += start[item];
+    }
+    let mut fill = start.clone();
+    let mut then = vec![0; start[count]];
+    for (item, of) in before.iter().enumerate() {
+        for &first in of {
+            if let Some(at) = fill.get_mut(first) {
+                then[*at] = item;
+                *at += 1;
+            }
+        }
+    }
+    let mut ready: BinaryHeap<Reverse<usize>> = (0..count)
+        .filter(|&item| waiting[item] == 0)
+        .map(Reverse)
+        .collect();
     let mut placed = vec![false; count];
     let mut order = Vec::with_capacity(count);
-    while order.len() < count {
-        let next = (0..count).find(|&candidate| {
-            !placed[candidate] && before[candidate].iter().all(|&first| placed[first])
-        });
-        let Some(next) = next else {
-            return Err(placed);
-        };
+    while let Some(Reverse(next)) = ready.pop() {
         placed[next] = true;
         order.push(next);
+        for &item in &then[start[next]..start[next + 1]] {
+            waiting[item] -= 1;
+            if waiting[item] == 0 {
+                ready.push(Reverse(item));
+            }
+        }
     }
-    Ok(order)
+    if order.len() < count {
+        Err(placed)
+    } else {
+        Ok(order)
+    }
 }
 
 /// The graph of a step, assembled: its spec, the systems it holds, their families and where
@@ -967,5 +1021,73 @@ impl CompiledStep {
             error: errors::of_code(code, "the world"),
             step: self,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::topological;
+
+    /// The order of the items, as the walk of every item at each step gave it before the file
+    /// of the items ready: kept here only, to show the file gives the same order.
+    fn topological_by_walk(before: &[Vec<usize>]) -> Result<Vec<usize>, Vec<bool>> {
+        let count = before.len();
+        let mut placed = vec![false; count];
+        let mut order = Vec::with_capacity(count);
+        while order.len() < count {
+            let next = (0..count).find(|&candidate| {
+                !placed[candidate] && before[candidate].iter().all(|&first| placed[first])
+            });
+            let Some(next) = next else {
+                return Err(placed);
+            };
+            placed[next] = true;
+            order.push(next);
+        }
+        Ok(order)
+    }
+
+    /// A generator of numbers, the same on every machine.
+    struct Draw(u64);
+
+    impl Draw {
+        /// A number below `bound`.
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            usize::try_from(self.0 >> 33).unwrap_or(0) % bound.max(1)
+        }
+    }
+
+    #[test]
+    fn ready_file_orders_as_the_walk_did() {
+        let mut draw = Draw(0x5e7);
+        for graph in 0..400 {
+            let count = if graph == 0 { 1_000 } else { draw.below(80) };
+            // Half of the graphs without a cycle: each item after items of an order drawn once.
+            let acyclic = graph % 2 == 0;
+            let mut rank: Vec<usize> = (0..count).collect();
+            for at in (1..count).rev() {
+                rank.swap(at, draw.below(at + 1));
+            }
+            let before: Vec<Vec<usize>> = (0..count)
+                .map(|item| {
+                    let edges = draw.below(4);
+                    (0..edges)
+                        .filter_map(|_| {
+                            let first = draw.below(count);
+                            (!acyclic || rank[first] < rank[item]).then_some(first)
+                        })
+                        .collect()
+                })
+                .collect();
+            assert_eq!(
+                topological(&before),
+                topological_by_walk(&before),
+                "graph {graph}"
+            );
+        }
     }
 }
