@@ -1063,6 +1063,8 @@ impl StepGraph {
         if let Some((track, hook)) = hook {
             hook.validate_graph(track, &self.spec)?;
         }
+        let lanes = u32::try_from(scheduler.participant_slots())
+            .map_err(|_| errors::of_code(t3dd_ecs::codes::FULL, "the lanes of the participants"))?;
         let graph = scheduler
             .compile_graph(self.spec)
             .map_err(|error| errors::of_code(error.code(), "the scheduler"))?;
@@ -1072,6 +1074,7 @@ impl StepGraph {
             families: self.families,
             layout: self.layout,
             clock: scheduler.clock(),
+            lanes,
         })
     }
 }
@@ -1084,6 +1087,9 @@ pub struct CompiledStep {
     families: Families,
     layout: Vec<FamilyNodes>,
     clock: MonotonicClock,
+    /// The places of the participants of the scheduler: the lanes each writer of deferred
+    /// changes of the world holds, one per participant that may run a task of a system.
+    lanes: u32,
 }
 
 /// A binding of the graph of a step refused: why, and the compiled graph, to try again at the
@@ -1096,15 +1102,19 @@ pub struct StepBindRefused {
 }
 
 impl CompiledStep {
-    /// Prepares `world` for the graph (`World::prepare_systems`), then binds it on a binding
-    /// of its storage (`World::storage_binding`), which is given back once bound; the clock of
-    /// the step is placed in a world that declares it. Out of a step.
+    /// Prepares `world` for the graph — a lane of deferred changes for each participant of the
+    /// scheduler (`World::set_lanes`), then its systems (`World::prepare_systems`) — then binds
+    /// it on a binding of its storage (`World::storage_binding`), which is given back once
+    /// bound; the clock of the step is placed in a world that declares it. Out of a step.
     ///
     /// # Errors
     ///
     /// The world refused to be prepared or bound, or a node refused its binding: the graph
     /// comes back with the error.
     pub fn bind(self, world: &mut World) -> Result<BoundGraph, Box<StepBindRefused>> {
+        if let Err(error) = world.set_lanes(self.lanes) {
+            return Err(self.refused_by_world(error.code()));
+        }
         if let Err(error) = world.prepare_systems(STEP_GRAPH, &self.systems) {
             return Err(self.refused_by_world(error.code()));
         }
@@ -1133,6 +1143,7 @@ impl CompiledStep {
             families,
             layout,
             clock,
+            lanes,
         } = self;
         match graph.bind(&mut binding) {
             Ok(bound) => Ok(bound),
@@ -1148,6 +1159,7 @@ impl CompiledStep {
                     families,
                     layout,
                     clock,
+                    lanes,
                 },
             })),
         }
