@@ -8,7 +8,7 @@ use std::process::Command;
 
 mod common;
 
-use common::RULES;
+use common::values::{DESIGN_RULES as RULES, SAME_LEVEL_RATIO as SAME_LEVEL};
 use t3dd_topology::{
     AbsentFact, CpuTopology, LevelDescription, TopologyDescription, TopologyFact, TopologyReader,
     TopologySource, plan_workers, read_energy_state, read_topology,
@@ -17,9 +17,6 @@ use t3dd_topology::{
 /// A line and a page as the memory of the engine would give them; the rule reads neither.
 const LINE: u32 = 128;
 const PAGE: u32 = 16_384;
-
-/// The ratio of one level the design declares (`task.topology.same_level_ratio`).
-const SAME_LEVEL: f64 = 0.9;
 
 /// The topology of this machine.
 fn this_machine() -> CpuTopology {

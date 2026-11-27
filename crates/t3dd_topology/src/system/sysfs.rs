@@ -1091,8 +1091,8 @@ mod tests {
     use super::*;
     use crate::topology::CpuTopology;
 
-    /// The ratio of one level the design declares (`task.topology.same_level_ratio`).
-    const SAME_LEVEL: f64 = 0.9;
+    /// The ratio of one level, the value of the tests (`fixture::values`).
+    const SAME_LEVEL: f64 = crate::fixture::values::SAME_LEVEL_RATIO;
 
     /// A cache of a sample.
     fn cache(level: &str, kind: &str, size: &str, shared: &str) -> SysfsCache {

@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::RULES;
+use common::values::DESIGN_RULES as RULES;
 use t3dd_topology::{
     AbsentFact, CpuQuota, CpuTopology, DomainDescription, LevelDescription, Placement, SystemKind,
     TopologyDescription, TopologyFact, UnitSet, WorkerPlan, WorkerRules, placement_rule,

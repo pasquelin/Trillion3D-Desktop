@@ -7,6 +7,10 @@
 /// `l5_common`.
 #[path = "l5_common/bound.rs"]
 mod bound;
+/// The values of the tests of the topology, which the crate under the scheduler writes once
+/// and this program keeps equal to the declarations.
+#[path = "../../t3dd_topology/src/fixture/values.rs"]
+mod topology_values;
 
 use t3dd_base::{HostKind, HostProfile, NameKey, NanoDuration};
 use t3dd_collections::ContentHash;
@@ -21,7 +25,9 @@ use t3dd_tasks::{
     TaskRuleSettings, TaskSettingSets, TaskSettings, TaskThrottleSettings, TaskTopologySettings,
     ThrottleConfig, declare_sets, probe_age_rule_ms, service_class_rule,
 };
-use t3dd_topology::{CpuTopology, LevelDescription, SystemKind, TopologyDescription, plan_workers};
+use t3dd_topology::{
+    CpuTopology, LevelDescription, SystemKind, TopologyDescription, WorkerRules, plan_workers,
+};
 
 /// A registry of `profile` with every set `task.*` and `facts`.
 fn registry(profile: HostProfile, facts: FactSet) -> SettingsRegistry {
@@ -644,6 +650,24 @@ fn the_combinations_of_the_new_settings_are_checked() {
     assert!(check(TaskThrottleSettings::DECL, &throttle).is_err());
     throttle.calibration_runs = 3;
     assert!(check(TaskThrottleSettings::DECL, &throttle).is_ok());
+}
+
+/// Amendment 26 point 22 (d): the one table of the values of the tests of `t3dd_topology`,
+/// which cannot read the declarations above it, is the declared defaults.
+#[test]
+fn the_values_of_the_tests_of_the_topology_are_the_defaults() {
+    assert_eq!(
+        topology_values::DESIGN_RULES,
+        TaskRuleSettings::default().rules()
+    );
+    assert_eq!(
+        topology_values::SAME_LEVEL_RATIO,
+        TaskTopologySettings::SAME_LEVEL_RATIO_DEFAULT
+    );
+    assert_eq!(
+        topology_values::CALIBRATION_RUNS,
+        TaskThrottleSettings::CALIBRATION_RUNS_DEFAULT
+    );
 }
 
 /// The facts of a machine of one level of `units` units.

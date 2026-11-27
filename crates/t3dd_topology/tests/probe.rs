@@ -6,6 +6,8 @@
 //! as many groups as levels, one participant per core; absent, the probe is blocked, and a
 //! ratio posed by the project unblocks it.
 
+mod common;
+
 use core::cell::Cell;
 
 use t3dd_base::noise::{NOISE_IQRS, NoiseRule, ONE_STEP_FACTOR};
@@ -19,12 +21,12 @@ use t3dd_topology::{
 };
 
 /// The rule of the length the design declares: a hundred steps of the clock, from 256
-/// iterations to 1 048 576, five runs a length.
+/// iterations to 1 048 576, the runs a length of the tests (`common::values`).
 const LENGTH_RULE: ProbeLengthRule = ProbeLengthRule {
     min_resolution_multiple: 100,
     least_iterations: 256,
     most_iterations: 1_048_576,
-    calibration_runs: 5,
+    calibration_runs: common::values::CALIBRATION_RUNS,
 };
 
 /// The rule of the noise at the defaults of its settings (DEC-103), which live in the
