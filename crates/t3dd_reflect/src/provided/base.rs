@@ -155,8 +155,10 @@ const TIMECODE_FORMAT_FIELDS: &[FieldDesc] = &[
     FieldDesc::of::<bool>("drop_frame"),
 ];
 
-/// The starting format of a time code: whole images at one rate, no dropped numbers; only
-/// what a list or an optional value makes an item with, before its value is read.
+/// Fixed (format): the starting format of a time code, 24 whole images per second and no
+/// dropped numbers: what a list or an optional value makes an item with before its value is
+/// read, so what a format written without its rate reads (the reader takes an absent field as
+/// its starting value). Changing it would change the meaning of documents already written.
 const STARTING_TIMECODE_FORMAT: TimecodeFormat = TimecodeFormat {
     rate: Rate::new_const(24, 1),
     drop_frame: false,
@@ -260,8 +262,8 @@ impl Reflect for NameKey {
     }
 }
 
-/// The variants of `PhotometricUnit`, named by the text of each unit, in the order of
-/// `PhotometricUnit::ALL`.
+/// Fixed (structure): the variants of `PhotometricUnit`, named by the text of each unit, at its
+/// rank in `PhotometricUnit::ALL`.
 const PHOTOMETRIC_UNIT_VARIANTS: &[VariantDesc] = &[
     VariantDesc::unit(PhotometricUnit::ALL[0].as_str()),
     VariantDesc::unit(PhotometricUnit::ALL[1].as_str()),
@@ -338,19 +340,19 @@ const COLOR_SPACE_NAMED_FIELDS: &[FieldDesc] = &[FieldDesc::of::<NameKey>("0")];
 /// The rank of the variant `named`, after the known spaces.
 const COLOR_SPACE_NAMED: usize = ColorSpace::KNOWN.len();
 
-/// The variants of `ColorSpace`: each known space, named by its text, in the order of
-/// `ColorSpace::KNOWN`; then `named`, a space a project declares, by its key.
+/// Fixed (structure): the variants of `ColorSpace`: each known space, named by its text, at
+/// its rank in `ColorSpace::KNOWN`; then `named`, a space a project declares, by its key.
 const COLOR_SPACE_VARIANTS: &[VariantDesc] = &[
-    known_space(0),
-    known_space(1),
-    known_space(2),
-    known_space(3),
-    known_space(4),
-    known_space(5),
-    known_space(6),
-    known_space(7),
-    known_space(8),
-    known_space(9),
+    known_space(ColorSpace::KNOWN[0]),
+    known_space(ColorSpace::KNOWN[1]),
+    known_space(ColorSpace::KNOWN[2]),
+    known_space(ColorSpace::KNOWN[3]),
+    known_space(ColorSpace::KNOWN[4]),
+    known_space(ColorSpace::KNOWN[5]),
+    known_space(ColorSpace::KNOWN[6]),
+    known_space(ColorSpace::KNOWN[7]),
+    known_space(ColorSpace::KNOWN[8]),
+    known_space(ColorSpace::KNOWN[9]),
     VariantDesc::with_ranked("named", COLOR_SPACE_NAMED_FIELDS),
 ];
 
@@ -358,9 +360,9 @@ const COLOR_SPACE_VARIANTS: &[VariantDesc] = &[
 // compilation here.
 const _: () = assert!(COLOR_SPACE_VARIANTS.len() == COLOR_SPACE_NAMED + 1);
 
-/// The variant of the known space at `rank`.
-const fn known_space(rank: usize) -> VariantDesc {
-    match ColorSpace::KNOWN[rank].known_text() {
+/// The variant of the known space `space`.
+const fn known_space(space: ColorSpace) -> VariantDesc {
+    match space.known_text() {
         Some(text) => VariantDesc::unit(text),
         None => panic!("every space of `ColorSpace::KNOWN` has a text"),
     }
