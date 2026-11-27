@@ -699,6 +699,7 @@ macro_rules! by_hand {
             family: None,
             touches: $touches,
             destroys_with: $destroys,
+            passes: None,
         };
 
         /// What the declaration by hand of the same name is.
@@ -767,6 +768,7 @@ pub static TIDY: SystemDecl = SystemDecl {
     family: Some("duel_tidy"),
     touches: None,
     destroys_with: None,
+    passes: None,
 };
 
 /// The build of `TIDY`.

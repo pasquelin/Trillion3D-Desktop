@@ -11,8 +11,9 @@ use t3dd_base::{
     TimecodeFormat, TrackId,
 };
 
+use crate::decl::{CommandId, PlayArgs};
 use crate::error::CommandError;
-use crate::ids::{CallOrigin, SourceId};
+use crate::ids::{CallOrigin, InvocationId, SourceId};
 use crate::settings::defaults;
 
 /// The name a time base registered under: an audio clock, a source of time codes, a
@@ -664,6 +665,33 @@ pub enum PlayerChange {
     Add,
     /// That player removed.
     Remove(PlayerId),
+}
+
+/// Where a change of the players of a world is applied, as the hook of its boundary says.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChangeRoute {
+    /// At this boundary, in this world.
+    Here,
+    /// Not here: the hook dates the change for every world of its group, at the same step in
+    /// each, under the invocation of the call that asked for it; that call is answered
+    /// `pending` without touching this world, and ends when the dated change applies.
+    DatedForGroup,
+}
+
+/// Called by node 1 around each game action it applies and before each change of the
+/// players of its world (`BoundaryInput::hook`): a pair of tracks copies its actions and
+/// dates its changes of players there, a journal keeps the actions. Without a hook, the
+/// boundary reads one `Option` per game action and per call of a surface, nothing more.
+pub trait BoundaryHook: Send {
+    /// Before an admitted action is applied, in the order of the stamps; a refusal fails its
+    /// call with the error given, and the action is applied nowhere.
+    fn before_input(&mut self, stamp: &PlayStamp, command: CommandId) -> Result<(), CommandError>;
+    /// After the action is applied, its handler having succeeded: not called for an action
+    /// refused or failed.
+    fn after_input(&mut self, stamp: &PlayStamp, command: CommandId, args: &dyn PlayArgs);
+    /// Before `play.player.add` or `play.player.remove` is applied, for the call `call`:
+    /// where it applies.
+    fn player_change(&mut self, call: InvocationId, change: &PlayerChange) -> ChangeRoute;
 }
 
 /// The players a track publishes for the first sorting of a binding, read without a lock:

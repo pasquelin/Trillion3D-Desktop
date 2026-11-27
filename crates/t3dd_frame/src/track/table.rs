@@ -55,6 +55,14 @@ impl SimTrack {
         }
     }
 
+    /// The same track, its dated queue reserved for `capacity` entries: the queue node 1 fills
+    /// while the lot of the track is out, which never grows in a step (amendment 13 point 79).
+    #[must_use]
+    pub fn with_queue_capacity(mut self, capacity: usize) -> Self {
+        self.queue = DatedQueue::with_capacity(capacity);
+        self
+    }
+
     /// The group of the track, if any.
     #[inline]
     pub fn group(&self) -> Option<GroupId> {

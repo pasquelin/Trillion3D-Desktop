@@ -63,9 +63,10 @@ struct Deadline {
     payload: TaskPayload,
 }
 
-/// What the ball of the calibration says: nothing thrown.
+/// Fixed (structure): what the ball of the calibration says: nothing thrown, the state it
+/// starts in.
 const BALL_IDLE: u32 = 0;
-/// The pinger threw it.
+/// Fixed (structure): the pinger threw it.
 const BALL_PING: u32 = 1;
 /// Fixed (structure): the ponger sent it back.
 const BALL_PONG: u32 = 2;

@@ -143,7 +143,8 @@ pub enum BuildSettingFault {
     Outside(u64),
     /// The number is past 64 bits, so above the most value.
     Above,
-    /// The most value, read in a width of `bits` bits (`value_u32`, `value_usize`), does
+    /// The most value, read in a width of `bits` bits (`value_u16`, `value_u32`,
+    /// `value_usize`), does
     /// not fit it, whatever the value the build gave: never `declare`'s, only a narrower
     /// reading's.
     PastWidth {
@@ -251,6 +252,24 @@ impl BuildSetting {
     #[inline]
     pub const fn value(&self) -> u64 {
         self.value
+    }
+
+    /// The value, in 16 bits, for a crate that keeps it in a `u16`. The width is judged on
+    /// the most value the setting admits, not on the value the build gave: once the most
+    /// value fits, every permitted value reads.
+    ///
+    /// # Panics
+    ///
+    /// When the most value does not fit 16 bits, whatever the value, with the key, the
+    /// variable, the width and the bound in the message; in a constant, at compile time.
+    /// Never cut in silence.
+    pub const fn value_u16(&self) -> u16 {
+        // Widening casts: exact.
+        if self.most as u128 > u16::MAX as u128 {
+            self.past_width(u16::BITS)
+        }
+        // The value is at most `most`, checked above: the cast is exact.
+        self.value as u16
     }
 
     /// The value, in 32 bits, for a crate that keeps it in a `u32`. The width is judged on
@@ -518,7 +537,7 @@ impl BuildSettingMessage {
 /// assert_eq!(EXAMPLE_WINDOW, 64);
 /// ```
 ///
-/// `value_u32` reads it in 32 bits the same way, and `value` in 64.
+/// `value_u16` and `value_u32` read it in 16 and 32 bits the same way, and `value` in 64.
 ///
 /// A reading narrower than the most value the setting admits does not compile, whatever
 /// the value the build gives:
@@ -677,6 +696,31 @@ mod tests {
         const IN_32_BITS: u32 = READ.value_u32();
         const IN_A_USIZE: usize = READ.value_usize();
         assert_eq!((IN_32_BITS, IN_A_USIZE), (64, 64));
+    }
+
+    /// A setting whose most value fits 16 bits is read in them, the same value, at either
+    /// bound, in a constant too.
+    #[test]
+    fn a_setting_whose_bound_fits_16_bits_is_read_in_them() {
+        let widest_u16 = (u64::MIN, u64::from(u16::MAX));
+        let least = BuildSetting::read(KEY, VARIABLE, Some("0"), 64, widest_u16);
+        assert_eq!(least.value_u16(), u16::MIN);
+        let most = BuildSetting::read(KEY, VARIABLE, Some("65535"), 64, widest_u16);
+        assert_eq!(most.value_u16(), u16::MAX);
+        const READ: BuildSetting = BuildSetting::read(KEY, VARIABLE, None, 64, BOUNDS);
+        const IN_16_BITS: u16 = READ.value_u16();
+        assert_eq!(IN_16_BITS, 64);
+    }
+
+    /// A setting whose most value is past 16 bits is never read in 16 bits, even when the
+    /// value the build gave fits: the reading stops, with the key, the variable, the width
+    /// and the bound in the message.
+    #[test]
+    #[should_panic(
+        expected = "the build setting `scene.test.window` (`T3DD_SCENE_TEST_WINDOW`) takes a whole number from 1 to 65536: it is read in 16 bits, which do not hold its most value, 65536"
+    )]
+    fn a_setting_whose_bound_is_past_16_bits_is_refused_in_16_bits() {
+        BuildSetting::read(KEY, VARIABLE, None, 64, (1, u64::from(u16::MAX) + 1)).value_u16();
     }
 
     /// On a target of 64 bits, a setting whose most value is past 32 bits is read in a

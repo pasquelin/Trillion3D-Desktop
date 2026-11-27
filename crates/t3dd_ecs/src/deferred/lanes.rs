@@ -350,9 +350,9 @@ pub(crate) struct BlockSpan {
 
 /// The state of the round of a writer.
 pub(crate) mod round {
-    /// No record waits.
+    /// Fixed (structure): no record waits, the state a round starts in.
     pub(crate) const IDLE: u32 = 0;
-    /// Its records wait for the next point of application.
+    /// Fixed (structure): its records wait for the next point of application.
     pub(crate) const WRITTEN: u32 = 1;
     /// Fixed (structure): its records are applied; the commands it sent wait for the boundary.
     /// The third of the three states of a round, after `IDLE` and `WRITTEN`.

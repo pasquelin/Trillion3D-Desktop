@@ -110,7 +110,9 @@ P0 ─► P1 ─► P2 ─► P3 ─► P3b ─► P3c ─► P3d ─► P4 ─�
 L'ordre est séquentiel : jamais deux chantiers enchaînés sans validation. À l'intérieur
 d'un chantier, en revanche, beaucoup se parallélise. **Une exception, décidée par le
 mainteneur (DEC-240)** : les designs de P2 s'écrivent pendant la fin de P1, sur une neuvième
-place d'agent ; aucun code de P2 avant la validation de son design.
+place d'agent ; aucun code de P2 avant la validation de son design. **Seconde exception
+(DEC-242)** : le code des seules crates-frontière de `gpu.md` part dès ce design validé,
+sur deux places de plus ; le reste du code de P2 attend la porte de P1.
 
 Ce qu'un chantier doit préparer pour un chantier ultérieur :
 

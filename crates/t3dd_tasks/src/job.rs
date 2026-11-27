@@ -146,18 +146,18 @@ pub struct JobStatus {
     pub last_overran: Option<&'static str>,
 }
 
-/// A place free.
+/// Fixed (structure): a place free, the state a place starts in.
 const FREE: u64 = 0;
-/// A place whose token is posted, or kept in a list of resumes.
+/// Fixed (structure): a place whose token is posted, or kept in a list of resumes.
 const QUEUED: u64 = 1;
 /// Fixed (structure): a place whose step runs.
 const RUNNING: u64 = 2;
 /// Fixed (structure): a place paused for energy, in the list of the pauses.
 const PAUSED: u64 = 3;
 
-/// The stored value of the priority `Interactive`.
+/// Fixed (structure): the stored value of the priority `Interactive`.
 const INTERACTIVE_CODE: u8 = 0;
-/// The stored value of the priority `Normal`.
+/// Fixed (structure): the stored value of the priority `Normal`.
 const NORMAL_CODE: u8 = 1;
 /// Fixed (structure): the stored value of the priority `Background`.
 const BACKGROUND_CODE: u8 = 2;
@@ -209,9 +209,9 @@ pub(crate) fn energy_reading(shared: &Shared) -> (Option<bool>, Option<ThermalLe
     (low_power, thermal_of(table.thermal.load(Ordering::Relaxed)))
 }
 
-/// The stored value of an absent thermal fact.
+/// Fixed (structure): the stored value of an absent thermal fact, below every level.
 const THERMAL_ABSENT: u8 = 0;
-/// The stored value of the level `cool`.
+/// Fixed (structure): the stored value of the level `cool`.
 const THERMAL_COOL: u8 = 1;
 /// Fixed (structure): the stored value of the level `warm`.
 const THERMAL_WARM: u8 = 2;
@@ -298,9 +298,9 @@ impl JobPlace {
     }
 }
 
-/// The place of the list of resumes of the band `Service`.
+/// Fixed (structure): the place of the list of resumes of the band `Service`.
 const SERVICE_RESUMES: usize = 0;
-/// The place of the list of resumes of the band `Deferred`.
+/// Fixed (structure): the place of the list of resumes of the band `Deferred`.
 const DEFERRED_RESUMES: usize = 1;
 /// Fixed (structure): the place of the list of resumes of the shelf of steps.
 const STEP_RESUMES: usize = 2;
@@ -798,7 +798,7 @@ fn hot(table: &JobTable) -> bool {
 
 /// Fixed (structure): the fact `power.low_power_mode` on.
 const LOW_POWER_ON: u8 = 2;
-/// The fact `power.low_power_mode` off.
+/// Fixed (structure): the fact `power.low_power_mode` off.
 const LOW_POWER_OFF: u8 = 1;
 
 /// Computes the flag of the pause again; lowered, every place paused is resumed.
