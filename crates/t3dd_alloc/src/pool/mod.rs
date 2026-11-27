@@ -205,11 +205,21 @@ impl<T> Pool<T> {
         size_of::<Slot<T>>()
     }
 
-    /// Takes new limits at the owner's `settings_changed`: never under the blocks the pool
-    /// holds, never past the handle space; a flat pool keeps `refuse`. A pool that turns
-    /// to `refuse` takes back the blocks it gave back, so that it keeps the capacity it
-    /// had: it may not grow in a frame afterwards. Off the frame: that may allocate.
-    pub fn set_limits(&mut self, max_blocks: u32, overflow: PoolOverflow) {
+    /// Takes new limits at the owner's `settings_changed`. The ceiling of blocks is kept at
+    /// least at the blocks the pool holds and at most at the handle space (the rule of the
+    /// pool, not a correction of a setting). A flat pool asked to `grow_and_report` is
+    /// refused (`memory.pool_layout_needs_refuse`), as `Pool::new` refuses it, its limits
+    /// unchanged: a flat pool never grows. A pool that turns to `refuse` takes back the
+    /// blocks it gave back, so that it keeps the capacity it had: it may not grow in a frame
+    /// afterwards. Off the frame: that may allocate.
+    pub fn set_limits(
+        &mut self,
+        max_blocks: u32,
+        overflow: PoolOverflow,
+    ) -> Result<(), PoolLimitsError> {
+        if self.limits.layout == PoolLayout::Flat && overflow == PoolOverflow::GrowAndReport {
+            return Err(PoolLimitsError::LayoutNeedsRefuse);
+        }
         let held = match &self.storage {
             Storage::Blocks(store) => store.block_count(),
             Storage::Flat(_) => self.limits.initial_blocks,
@@ -217,15 +227,13 @@ impl<T> Pool<T> {
         let handle_blocks = u32::try_from(HANDLE_SPACE / u64::from(self.limits.slots_per_block))
             .unwrap_or(u32::MAX);
         self.limits.max_blocks = max_blocks.max(held).min(handle_blocks);
-        self.limits.overflow = match self.limits.layout {
-            PoolLayout::Flat => PoolOverflow::Refuse,
-            PoolLayout::Blocks => overflow,
-        };
+        self.limits.overflow = overflow;
         if self.limits.overflow == PoolOverflow::Refuse
             && let Storage::Blocks(store) = &mut self.storage
         {
             store.take_back_all(self.account);
         }
+        Ok(())
     }
 
     /// Inserts `value`. Without allocation while a block has room; else, under

@@ -152,6 +152,8 @@ impl PressureProbe {
     /// made at each call; the group's `memory.stat` is read only when the group has a
     /// limit and no pressure file answers. Allocates a little, on the service thread, at
     /// the pressure interval.
+    /// The origin of the allowed memory is the system's own: every caller reads
+    /// through `PressureProbe::read`, the one reading of a probe, which says it.
     pub(super) fn read_system(
         &mut self,
         thresholds: &PressureThresholds,

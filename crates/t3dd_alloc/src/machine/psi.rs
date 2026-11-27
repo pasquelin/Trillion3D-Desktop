@@ -213,6 +213,8 @@ pub(crate) fn working_free_bytes(
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::MIB;
+
     use super::*;
 
     #[test]
@@ -234,16 +236,15 @@ mod tests {
             memory_stat_value("inactive_file x\n", "inactive_file"),
             None
         );
-        // A 1 GiB group using 900 MiB, 600 MiB of it inactive file cache: 700 MiB for work,
+        // A 1 GiB group using 900 MiB, 600 MiB of it inactive file cache: 724 MiB for work,
         // not the 124 MiB its usage alone would say.
-        let mib = 1 << 20;
         assert_eq!(
-            working_free_bytes(124 * mib, 600 * mib, 1024 * mib),
-            724 * mib
+            working_free_bytes(124 * MIB, 600 * MIB, 1024 * MIB),
+            724 * MIB
         );
         assert_eq!(
-            working_free_bytes(1000 * mib, 600 * mib, 1024 * mib),
-            1024 * mib
+            working_free_bytes(1000 * MIB, 600 * MIB, 1024 * MIB),
+            1024 * MIB
         );
     }
 

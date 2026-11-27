@@ -96,6 +96,8 @@ impl PressureProbe {
 
     /// The pressure and the allowed memory now. Allocates a little, on the service
     /// thread, at the pressure interval.
+    /// The origin of the allowed memory is the system's own: every caller reads
+    /// through `PressureProbe::read`, the one reading of a probe, which says it.
     pub(super) fn read_system(
         &mut self,
         _thresholds: &PressureThresholds,

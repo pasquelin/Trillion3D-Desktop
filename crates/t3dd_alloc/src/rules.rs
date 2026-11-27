@@ -297,7 +297,7 @@ mod tests {
         assert_eq!(slots, 16);
         assert_eq!(u64::from(slots) * 4100, 65_600);
         // A slot larger than the block: the minimum count.
-        assert_eq!(pool_slots_per_block(1 << 20, 64 << 10, 16), 16);
+        assert_eq!(pool_slots_per_block(1 << 20, 64 * KIB, 16), 16);
         // Never past what a 32-bit index names.
         assert_eq!(pool_slots_per_block(1, u64::MAX, 16), 1 << 31);
     }
