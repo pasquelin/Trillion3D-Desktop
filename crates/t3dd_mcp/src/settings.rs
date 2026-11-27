@@ -145,6 +145,13 @@ pub struct RefusedName {
     pub name: String,
 }
 
+/// What the pages of `tools/list` hold of the settings that change while a session stays open
+/// (`McpSettings::pages_in_session`): two settings that give the same make the same pages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PagesInSession {
+    list_ttl_ms: u64,
+}
+
 /// A value of a setting outside what its declaration admits: a number out of its range, a
 /// list longer than its length, a name outside its form.
 #[derive(Clone, Debug, PartialEq)]
@@ -665,6 +672,15 @@ impl McpSettings {
     /// `mcp.text_mirror`.
     pub fn text_mirror(&self) -> TextMirror {
         self.text_mirror
+    }
+
+    /// What the pages of `tools/list` hold of the settings that change while a session stays
+    /// open ([`McpSettings::with_changed_in_session`]): the one place that knows it. Pages made
+    /// under settings that give the same are the pages of the others.
+    pub(crate) fn pages_in_session(&self) -> PagesInSession {
+        PagesInSession {
+            list_ttl_ms: self.list_ttl_ms,
+        }
     }
 
     /// The settings that change while a session stays open (`McpServer::apply_settings`):

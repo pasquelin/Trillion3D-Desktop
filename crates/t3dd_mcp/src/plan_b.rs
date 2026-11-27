@@ -578,8 +578,9 @@ pub fn serve_lines(
 /// none is left running. A thread that does not start is an error of input and output, returned
 /// at the end of the input (the reading thread is not interrupted without `unsafe`). Meanwhile
 /// the server takes no call more, and leaves no client without an answer: the call that needed
-/// the thread, the calls waiting for a place, and every call read after, hear (`-32603`) that
-/// it takes no call more; every other message is served as before (a request is answered, a
+/// the thread, the calls waiting for a place, and every call read after that would reach the
+/// host, hear (`-32603`) that it takes no call more (a call the server refuses itself, of a
+/// tool it does not know or with wrong arguments, keeps its usual error); every other message is served as before (a request is answered, a
 /// line that is not JSON gets its error, a notification gets nothing), and the calls in flight
 /// end as before: answered, or, cancelled by their client, not answered and their job
 /// cancelled; a job to cancel whose thread does not start waits for one of the threads the

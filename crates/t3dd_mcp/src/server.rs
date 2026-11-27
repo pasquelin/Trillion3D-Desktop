@@ -15,7 +15,7 @@ use crate::host::{HostCall, McpHost, TraceContext};
 use crate::pages::{Catalogue, UnknownCursor};
 use crate::places::Places;
 use crate::result::{Bounded, ToolAnswer, mirror};
-use crate::settings::{McpSettings, TextMirror};
+use crate::settings::{McpSettings, PagesInSession, TextMirror};
 use crate::settings_inbox::{Posted, SettingsInbox};
 
 /// The revision of MCP this server aims at: sessionless, `server/discover`, metadata in each
@@ -478,7 +478,7 @@ impl McpServer {
         if applied == self.settings {
             return;
         }
-        let pages_change = applied.list_ttl_ms() != self.settings.list_ttl_ms();
+        let pages_change = applied.pages_in_session() != self.settings.pages_in_session();
         self.settings = applied;
         if pages_change && self.catalogue.is_some() {
             self.pages_stale = true;
@@ -527,12 +527,12 @@ impl McpServer {
     /// pages under the settings of the server. Whether the list changed for a client that saw
     /// the former one: a new generation, never pages made again under new settings.
     pub(crate) fn install(&mut self, fetched: Fetched) -> Result<bool, RpcError> {
-        // Read out of the lock, it may be older than the host's now, or made under a
-        // `mcp.list_ttl_ms` applied since (the one setting of its pages that changes in a
-        // session): never put in place, and read again by the next request (amendment 30, F6).
+        // Read out of the lock, it may be older than the host's now, or made under settings
+        // of its pages applied since: never put in place, and read again by the next request
+        // (amendment 30, F6).
         if !self.stale(fetched.generation)
             || self.host.generation() != fetched.generation
-            || fetched.list_ttl_ms != self.settings.list_ttl_ms()
+            || fetched.pages != self.settings.pages_in_session()
         {
             return Ok(false);
         }
@@ -824,9 +824,8 @@ fn launched_job(answered: &[u8]) -> Option<String> {
 /// lock reads out of it.
 pub(crate) struct Fetched {
     generation: u64,
-    /// The `mcp.list_ttl_ms` its pages were made under: of the settings of its pages, the one
-    /// that changes while a session stays open (`McpServer::apply_settings`).
-    list_ttl_ms: u64,
+    /// What its pages hold of the settings that change while a session stays open.
+    pages: PagesInSession,
     built: Result<Catalogue, String>,
 }
 
@@ -837,7 +836,7 @@ pub(crate) fn fetch(host: &dyn McpHost, generation: u64, settings: &McpSettings)
     let full = host.catalog();
     Fetched {
         generation,
-        list_ttl_ms: settings.list_ttl_ms(),
+        pages: settings.pages_in_session(),
         built: Catalogue::build(generation, &full, settings)
             .map_err(|error| format!("the catalogue of the host is unreadable: {error}")),
     }
@@ -1132,8 +1131,11 @@ pub(crate) mod tests {
                 .clone()
                 .with_list_ttl_ms(settings.list_ttl_ms() / 2)?,
         );
+        // The pages served are stale; what was read before the change is not put in place.
+        assert!(!server.fresh());
         assert!(matches!(server.install(read), Ok(false)));
         assert_eq!(server.page_builds(), 1);
+        assert!(!server.fresh());
         Ok(())
     }
 

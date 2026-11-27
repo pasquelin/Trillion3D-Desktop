@@ -594,16 +594,18 @@ impl GateHost {
         self.gate.answers.unclaimed.load(Ordering::Relaxed)
     }
 
-    /// The rounds the router ended: the first, and one per wake (by the registry, by the end of
-    /// a deposit that held an envelope, by a call that gave back the source the router found
-    /// held, by the close); none at rest. A round is counted once it is over.
+    /// The rounds the router ended: the first, then one for the wakes that came since the
+    /// last round began (by the registry, by the end of a deposit that held an envelope, by a
+    /// call that gave back the source the router found held, by the close): wakes that come
+    /// during a round make one round more between them; none at rest. A round is counted once
+    /// it is over.
     pub fn router_rounds(&self) -> u64 {
         self.gate.answers.router.rounds.load(Ordering::Acquire)
     }
 
-    /// The times the router fell asleep, no wake waiting: once after its first round, and once
-    /// after each wake it served; written by the router alone, never by a call (amendment 33
-    /// point 13 (e)).
+    /// The times the router fell asleep: once each time a round ends with no wake waiting
+    /// (wakes that came during a round give one more round first, and one sleep after it);
+    /// written by the router alone, never by a call (amendment 33 point 13 (e)).
     pub fn router_sleeps(&self) -> u64 {
         self.gate.answers.router.sleeps.load(Ordering::Acquire)
     }
