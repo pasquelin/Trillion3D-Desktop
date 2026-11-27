@@ -26,7 +26,8 @@ pub enum Template {
 }
 
 impl Template {
-    /// Every template, in the order a manual lists its protocols.
+    /// Fixed (structure): every template, `cli`, `http` and `sse`, in the order a manual lists
+    /// its protocols.
     pub const ALL: [Self; 3] = [Self::Cli, Self::Http, Self::Sse];
 
     /// The protocol type of the template, as UTCP names it (`call_template_type`).

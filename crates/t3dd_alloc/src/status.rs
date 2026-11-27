@@ -50,7 +50,7 @@ mod tests {
 
     #[test]
     fn the_status_reads_the_resident_memory() {
-        let facts = read_machine_memory_facts();
+        let facts = read_machine_memory_facts(crate::settings::DEFAULT_UNREAD_TOTAL_BYTES);
         let status = memory_status(&facts);
         assert!(
             status.resident_bytes.is_some_and(|resident| resident > 0),

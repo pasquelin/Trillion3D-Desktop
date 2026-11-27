@@ -16,9 +16,9 @@ use t3dd_base::{ErrorCode, HasErrorCode};
 use crate::cache::CacheAligned;
 use crate::codes;
 
-/// Slots of one page of the tag table: the table is made of pages created on demand, so
-/// that 65536 possible tags cost nothing until they are declared. An internal layout, not
-/// a limit.
+/// Fixed (structure): slots of one page of the tag table, the table being made of pages
+/// created on demand, so that 65536 possible tags cost nothing until they are declared. An
+/// internal layout of the 16 bits of a tag, not a limit.
 const TAGS_PER_PAGE: usize = 256;
 
 /// Pages of the tag table: the 16 bits of a tag, split into a page and a slot.
