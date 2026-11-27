@@ -62,11 +62,13 @@ thread_local! {
 }
 
 /// An attachment of this thread takes `spins` turns; the turns the thread had are kept, to
-/// be given back by `give_back_spins` with the name this returns.
+/// be given back by `give_back_spins` with the name this returns. As `give_back_spins`, where
+/// the thread already destroyed its list, nothing is kept, and nothing panics.
 pub(crate) fn attach_spins(spins: u32) -> u64 {
     let name = ATTACHMENTS.get();
     ATTACHMENTS.set(name.wrapping_add(1));
-    ATTACHED_TURNS.with_borrow_mut(|attached| attached.push((name, SPINS_BEFORE_YIELD.get())));
+    let _ = ATTACHED_TURNS
+        .try_with(|attached| attached.borrow_mut().push((name, SPINS_BEFORE_YIELD.get())));
     SPINS_BEFORE_YIELD.set(spins);
     name
 }
