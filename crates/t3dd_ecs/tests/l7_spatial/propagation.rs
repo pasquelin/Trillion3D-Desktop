@@ -724,3 +724,36 @@ fn siblings_read_their_parent_once() -> Outcome {
     all_exact(&mut world, &tree)?;
     Ok(())
 }
+
+/// A node and its child under a root, two steps, then the `Placement` of the node taken off:
+/// at the next step the node is at the place of its parent and its child under it, exact, in
+/// both forms (docs/design/ecs.md amendment 31 point 1).
+#[test]
+fn a_placement_removed_from_a_node_is_seen() -> Outcome {
+    for costs in [DIRTY_TREES, LEVELS] {
+        let mut world = world()?;
+        world.set_propagation_costs(costs)?;
+        let root = spawn(&mut world, placement([10.0, 0.0, 0.0], 0.3, [2.0; 3]), None)?;
+        let node = spawn(
+            &mut world,
+            placement([1.0, 2.0, 3.0], 0.5, [1.0; 3]),
+            Some(root),
+        )?;
+        let child = spawn(
+            &mut world,
+            placement([0.0, 1.0, 0.0], 0.2, [1.0; 3]),
+            Some(node),
+        )?;
+        world.run(&PROPAGATE)?;
+        world.run(&PROPAGATE)?;
+        let key = world
+            .types()
+            .key_of::<Placement>()
+            .ok_or(EcsError::UnknownType)?;
+        world.remove_now(node, key)?;
+        world.run(&PROPAGATE)?;
+        all_exact(&mut world, &[root, node, child])?;
+        assert!(global(&mut world, node)?.same_bits(&global(&mut world, root)?));
+    }
+    Ok(())
+}

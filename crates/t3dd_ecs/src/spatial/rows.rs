@@ -82,6 +82,26 @@ pub(crate) fn write_at<T: Component + SameBits>(
     Ok(true)
 }
 
+/// Marks the row at `at` of the type `key` (of `T`), which its archetype holds, as written at
+/// `version`, its value unchanged: what makes a row an input that changed.
+pub(crate) fn mark_at<T: Component>(
+    cells: &WorldCells,
+    key: ComponentKey,
+    at: ChunkRow,
+    version: u64,
+) -> Result<(), EcsError> {
+    let store = cells.stores.borrow_store(key)?;
+    let mut chunk = store.chunk_mut::<T>(at.archetype, at.block)?;
+    let (rows, marks) = chunk.parts_mut();
+    if at.offset >= rows.len() {
+        return Err(EcsError::NoSuchRow);
+    }
+    marks.mark(at.offset, version);
+    chunk.raise_column_version(version);
+    cells.stores.raise_type_version(key, version);
+    Ok(())
+}
+
 /// The value of the type `key` (of `T`) of `entity`; `None` when it has none. `Stale` for an
 /// entity that is not live.
 pub(crate) fn read_row<T: Component + Copy>(

@@ -47,7 +47,9 @@ use crate::spatial::links::ChildPlace;
 use crate::spatial::placement::{
     GlobalPlacement, HierarchyDepth, HierarchyLinks, ParentLink, Placement,
 };
-use crate::spatial::rows::{ChunkRow, read_at, read_held, read_row, row_at, write_at, write_row};
+use crate::spatial::rows::{
+    ChunkRow, mark_at, read_at, read_held, read_row, row_at, write_at, write_row,
+};
 use crate::spatial::table::{HierarchyTable, NONE, NodeEntry, Slot, UNPLACED, index};
 
 /// The keys of the types of the module `spatial` in a build, read at each call.
@@ -84,6 +86,9 @@ const CANDIDATE: u8 = 1 << 2;
 const GONE: u8 = 1 << 3;
 /// Fixed (format): a mark: it left every tree.
 const LEFT: u8 = 1 << 4;
+/// Fixed (format): a mark: its `Placement` was taken off; its row is made an input that
+/// changed, so that it and its subtree are computed again.
+const DIRTY: u8 = 1 << 5;
 
 /// One record that touches the hierarchy, with what the keeper read of the world for it.
 #[derive(Clone, Copy, Debug)]
@@ -102,6 +107,9 @@ enum Ask {
     Gone(EntityHandle),
     /// A derived type of a node was taken off: its row is written again.
     Repair(EntityHandle),
+    /// The `Placement` of a node was taken off (docs/design/ecs.md amendment 31 point 1): the
+    /// row moved, its versions kept, so nothing says it changed; the keeper says it.
+    Dirty(EntityHandle),
 }
 
 /// A write of the world the keeper makes, from its list, once the table took its new state.
@@ -115,6 +123,8 @@ enum WorldWrite {
         links: HierarchyLinks,
         depth: u16,
         parent: Option<EntityHandle>,
+        /// Whether its row is to be marked changed though nothing of it is written.
+        dirty: bool,
     },
     /// An entity that left every tree: its links and its depth taken off, its global placement
     /// its own (or the neutral one) at once.
@@ -396,6 +406,11 @@ fn gather(
                     && table.number_of(entity, &[]).is_some() =>
             {
                 Some(Ask::Repair(entity))
+            }
+            (StructureKind::Remove, Some(key))
+                if key == keys.placement && table.number_of(entity, &[]).is_some() =>
+            {
+                Some(Ask::Dirty(entity))
             }
             (StructureKind::Destroy, _) => table
                 .number_of(entity, &[])
@@ -747,6 +762,12 @@ impl Edit<'_> {
                     self.touch(node);
                 }
             }
+            Ask::Dirty(entity) => {
+                if let Some(node) = self.number_of(entity) {
+                    self.touch(node);
+                    self.mark(node, DIRTY);
+                }
+            }
         }
     }
 
@@ -1068,6 +1089,7 @@ impl Edit<'_> {
                 links,
                 depth: slot.depth,
                 parent: entity_of(entry.parent),
+                dirty: self.flags(node) & DIRTY != 0,
             });
         }
         self.work.order = order;
@@ -1249,6 +1271,7 @@ fn write_one(
             links,
             depth,
             parent,
+            dirty,
         } => {
             let Some((location, place, holds)) = node_row(&world.cells, entity, keys, probe)?
             else {
@@ -1274,13 +1297,19 @@ fn write_one(
             } else {
                 None
             };
+            let depth = HierarchyDepth::new(depth);
+            if dirty && held == Some(depth) {
+                // Its depth is an input of its row: marked, it makes the row and its subtree
+                // computed again in both forms. A depth given or changed below is marked.
+                mark_at::<HierarchyDepth>(&world.cells, keys.depth, place, version)?;
+                *written = written.saturating_add(1);
+            }
             let mut moved = false;
             if !has_links {
                 world.insert_now(entity, links)?;
                 moved = true;
                 *written = written.saturating_add(1);
             }
-            let depth = HierarchyDepth::new(depth);
             if held != Some(depth) {
                 // A depth changed moves the row to the group of its depth, at once.
                 world.insert_now(entity, depth)?;
