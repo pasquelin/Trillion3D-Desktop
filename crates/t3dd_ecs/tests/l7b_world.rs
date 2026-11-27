@@ -1229,3 +1229,30 @@ fn a_type_declared_twice_is_refused_at_the_freeze() -> Outcome {
     ));
     Ok(())
 }
+
+/// The twin with a companion, then kept by entity outside the archetypes: a declaration
+/// written by hand that the builder of the companion cannot see.
+static KEYED_WITH_COMPANION: ComponentSet = ComponentSet {
+    module: "hold",
+    components: &[&t3dd_ecs::ComponentDecl::of::<Twin>()
+        .with_companion::<Mark>()
+        .with_storage(t3dd_ecs::Storage::Keyed)],
+};
+
+#[test]
+fn a_companion_outside_the_archetype_is_refused() -> Outcome {
+    let mut registry = TypeRegistry::new();
+    registry.declare(&HOLD);
+    registry.declare(&KEYED_WITH_COMPANION);
+    let refused = World::new(&registry.freeze()?, &machine::rules_with_chunk(4096, 1))
+        .err()
+        .ok_or("a companion it would never give")?;
+    assert!(matches!(
+        refused,
+        EcsError::DeclarationRefused {
+            ty: "hold.twin",
+            ..
+        }
+    ));
+    Ok(())
+}

@@ -491,8 +491,16 @@ impl World {
             if decl.replace_recorded && decl.has_column() {
                 replace_recorded.push(key);
             }
-            // A companion outside this build would never be given: refused with its type.
+            // A companion outside this build would never be given, nor one of a type kept out
+            // of the archetypes (a declaration written by hand that changes its storage after
+            // naming it): refused with its type.
             let companion = match decl.companion {
+                Some(_) if !decl.in_archetype() => {
+                    return Err(EcsError::DeclarationRefused {
+                        ty: decl.desc.stable_name,
+                        reason: "a type with a companion lives in the archetype: dense, not a link",
+                    });
+                }
                 Some(companion) => Some(types.key_of_decl(companion).ok_or(
                     EcsError::DeclarationRefused {
                         ty: decl.desc.stable_name,
