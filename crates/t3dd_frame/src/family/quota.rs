@@ -29,15 +29,9 @@ use crate::settings::FrameFamilySettings;
 /// the family (amendment 12 point 70 (f)).
 const LEAST_QUOTA: u32 = 1;
 
-/// Fixed (structure): the version a reading of the settings of the families has never seen:
-/// the versions of a world never reach it.
-const NEVER_SEEN: u64 = u64::MAX;
-
-/// Fixed (structure): no value of a setting `n` waits for node 1.
-const NOTHING_PENDING: u64 = u64::MAX;
-
-/// Fixed (structure): the setting `n` of a family could not be read from its copy.
-const UNREADABLE: u64 = u64::MAX - 1;
+/// Fixed (structure): no copy of a set of settings in the world at this step, kept in an atomic
+/// of node 1 beside the versions: the versions of a world never reach it.
+const NO_COPY: u64 = u64::MAX;
 
 /// The units of a step whose budget is `budget_ns`, for units of a mean duration `mean_ns`:
 /// as many as the budget holds, at least `LEAST_QUOTA`; `LEAST_QUOTA` while no duration was
@@ -176,6 +170,8 @@ struct FamilyState {
     passes: NonZeroU32,
     /// The passes, the budget or the nominal step changed: what follows them is computed again.
     stale: bool,
+    /// The version of the copy of the setting `n` the passes were read from.
+    passes_seen: Option<u64>,
     budget_ns: u64,
     sub_step_ns: u64,
     quota: u32,
@@ -205,6 +201,7 @@ impl FamilyState {
         let served = core::mem::take(self.reports.served.get_mut());
         let spent = core::mem::take(self.reports.spent_ns.get_mut());
         let mut quota_stale = self.stale;
+        let active_before = self.active;
         if served > 0 {
             let sample = spent as f64 / served as f64;
             self.mean_ns = if self.mean_ns > 0.0 {
@@ -228,7 +225,9 @@ impl FamilyState {
             // One unit at least for each node that plays: a pass is never left out.
             let quota = next_quota(self.budget_ns, self.mean_ns)
                 .max(self.active.saturating_mul(LEAST_QUOTA));
-            if quota != self.quota || served == 0 {
+            // The share follows the quota and the nodes that play: a change of the passes
+            // shares it again even when the quota stays (amendment 13 point 76).
+            if quota != self.quota || self.active != active_before || served == 0 {
                 self.quota = quota;
                 if let (Some(share), Some(extra)) = (
                     quota.checked_div(self.active),
@@ -264,6 +263,8 @@ pub struct FamilySteps {
     opened: bool,
     step_ns: Option<u64>,
     weight: f64,
+    /// The version of the copy of `frame.family.*` the weight was read from.
+    weight_seen: Option<u64>,
     families: Vec<FamilyState>,
     /// The place of the node of each rank of the graph that is in a family, made with the
     /// state: what the gate of a node reads, never a search.
@@ -307,6 +308,7 @@ impl FamilySteps {
             opened: false,
             step_ns: None,
             weight: FrameFamilySettings::default().quota_weight,
+            weight_seen: None,
             families: families
                 .iter()
                 .zip(nodes)
@@ -316,6 +318,7 @@ impl FamilySteps {
                     open: true,
                     passes: family.cadence.pass_bound(),
                     stale: true,
+                    passes_seen: None,
                     budget_ns: 0,
                     sub_step_ns: 0,
                     quota: 0,
@@ -329,7 +332,12 @@ impl FamilySteps {
                         | FamilyCadence::SubSteps(_) => None,
                     },
                     rate: match family.cadence {
-                        FamilyCadence::Rate(rate) => Some(RateOpening::after(rate, 0)),
+                        // Computed at the first step, which follows no step.
+                        FamilyCadence::Rate(rate) => Some(RateOpening {
+                            rate,
+                            index: 0,
+                            at_ns: 0,
+                        }),
                         FamilyCadence::EveryStep
                         | FamilyCadence::OneIn(_)
                         | FamilyCadence::SubSteps(_) => None,
@@ -340,13 +348,25 @@ impl FamilySteps {
                 .collect(),
             places,
         };
-        if let Some(weight) = read_weight(world) {
-            steps.weight = weight;
+        // The copies that exist already, read once here; the first step reads them again only
+        // if they moved since (amendment 13 point 76).
+        if let Some(version) = copy_version(world, FrameFamilySettings::DECL) {
+            steps.weight_seen = Some(version);
+            if let Some(weight) = read_weight(world) {
+                steps.weight = weight;
+            }
         }
         for at in 0..steps.families.len() {
-            if let Some(passes) = steps.families.get(at).and_then(|state| state.family.passes) {
-                let value = read_copy(world, passes.set, passes.read);
-                steps.set_passes(at, Some(value));
+            let Some(passes) = steps.families.get(at).and_then(|state| state.family.passes) else {
+                continue;
+            };
+            let Some(version) = copy_version(world, passes.set) else {
+                continue;
+            };
+            let value = read_copy(world, passes.set, passes.read);
+            steps.set_passes(at, Some(value));
+            if let Some(state) = steps.families.get_mut(at) {
+                state.passes_seen = Some(version);
             }
         }
         steps
@@ -446,27 +466,26 @@ impl FamilySteps {
     }
 }
 
-/// What node 1 reads of the settings of the families, and the versions of their copies it saw:
-/// made with the graph, it compares one version per set at each step, reads a copy only when
-/// its version moved, and borrows the state of the families once per step.
+/// What node 1 reads of the settings of the families: made with the graph, it compares one
+/// version per set at each step with the version the state of the families last read, under one
+/// borrow of that state, and reads a copy only when its version moved (then borrows the state
+/// once more, off the steady state).
 pub(crate) struct FamilyReads {
-    weight_seen: AtomicU64,
     passes: Vec<PassesRead>,
 }
 
-/// The reading of the setting `n` of one family of sub-steps.
+/// The reading of the setting `n` of one family of sub-steps, and the version of its copy at
+/// this step: node 1 notes it before it borrows the state of the families.
 struct PassesRead {
     family: usize,
     read: FamilyPasses,
-    seen: AtomicU64,
-    pending: AtomicU64,
+    version: AtomicU64,
 }
 
 impl FamilyReads {
     /// The readings of `families`.
     pub(crate) fn of(families: &Families) -> Self {
         Self {
-            weight_seen: AtomicU64::new(NEVER_SEEN),
             passes: families
                 .iter()
                 .enumerate()
@@ -474,68 +493,86 @@ impl FamilyReads {
                     Some(PassesRead {
                         family,
                         read: declared.passes?,
-                        seen: AtomicU64::new(NEVER_SEEN),
-                        pending: AtomicU64::new(NOTHING_PENDING),
+                        version: AtomicU64::new(NO_COPY),
                     })
                 })
                 .collect(),
         }
     }
 
-    /// Node 1 opens the step of `clock`, of `step_ns` nanoseconds, in `world`: the settings
-    /// whose copy moved are read, then the state of the families is borrowed once. No
-    /// allocation.
+    /// Node 1 opens the step of `clock`, of `step_ns` nanoseconds, in `world`: the versions of
+    /// the copies are compared with those the state of the families read, under one borrow;
+    /// a copy that moved is read, then the state is borrowed again. No allocation.
     pub(crate) fn open(&self, world: &mut World, clock: SimClock, step_ns: u64) {
-        let weight = if moved(&self.weight_seen, world, FrameFamilySettings::DECL) {
-            read_weight(world)
-        } else {
-            None
-        };
-        let mut pending = false;
+        let weight_now = copy_version(world, FrameFamilySettings::DECL);
         for passes in &self.passes {
-            if moved(&passes.seen, world, passes.read.set) {
-                let value = read_copy(world, passes.read.set, passes.read.read);
-                let code = match value {
-                    Some(value) => u64::from(value),
-                    None => UNREADABLE,
-                };
-                passes.pending.store(code, Ordering::Relaxed);
-                pending = true;
-            }
+            let now = copy_version(world, passes.read.set).unwrap_or(NO_COPY);
+            passes.version.store(now, Ordering::Relaxed);
         }
         let Ok(mut steps) = world.resource_mut::<FamilySteps>() else {
             return;
         };
-        if let Some(weight) = weight {
-            steps.weight = weight;
+        let weight_moved = weight_now.is_some() && weight_now != steps.weight_seen;
+        let passes_moved = self.passes.iter().any(|passes| {
+            let now = passes.version.load(Ordering::Relaxed);
+            now != NO_COPY
+                && steps
+                    .families
+                    .get(passes.family)
+                    .is_some_and(|state| state.passes_seen != Some(now))
+        });
+        if !weight_moved && !passes_moved {
+            steps.begin_step(clock, step_ns);
+            return;
         }
-        if pending {
-            for passes in &self.passes {
-                match passes.pending.swap(NOTHING_PENDING, Ordering::Relaxed) {
-                    NOTHING_PENDING => {}
-                    UNREADABLE => steps.set_passes(passes.family, Some(None)),
-                    value => {
-                        let value = u32::try_from(value).ok();
-                        steps.set_passes(passes.family, Some(value));
-                    }
+        drop(steps);
+        let weight = if weight_moved {
+            read_weight(world)
+        } else {
+            None
+        };
+        let Ok(mut steps) = world.resource_mut::<FamilySteps>() else {
+            return;
+        };
+        if weight_moved {
+            steps.weight_seen = weight_now;
+            if let Some(weight) = weight {
+                steps.weight = weight;
+            }
+        }
+        drop(steps);
+        for passes in &self.passes {
+            let now = passes.version.load(Ordering::Relaxed);
+            let seen = world.resource::<FamilySteps>().ok().and_then(|steps| {
+                steps
+                    .families
+                    .get(passes.family)
+                    .map(|state| state.passes_seen)
+            });
+            if now == NO_COPY || seen == Some(Some(now)) {
+                continue;
+            }
+            let value = read_copy(world, passes.read.set, passes.read.read);
+            if let Ok(mut steps) = world.resource_mut::<FamilySteps>() {
+                steps.set_passes(passes.family, Some(value));
+                if let Some(state) = steps.families.get_mut(passes.family) {
+                    state.passes_seen = Some(now);
                 }
             }
         }
-        steps.begin_step(clock, step_ns);
+        if let Ok(mut steps) = world.resource_mut::<FamilySteps>() {
+            steps.begin_step(clock, step_ns);
+        }
     }
 }
 
-/// Whether the copy of `set` in `world` moved since `seen`, which then follows it. Node 1 alone
-/// writes `seen`: a step where nothing moved costs a load, never a read-modify-write.
-fn moved(seen: &AtomicU64, world: &World, set: &'static SettingSetDecl) -> bool {
-    let Some(version) = world.settings_version(set).ok().flatten() else {
-        return false;
-    };
-    if seen.load(Ordering::Relaxed) == version.0 {
-        return false;
-    }
-    seen.store(version.0, Ordering::Relaxed);
-    true
+/// The version of the copy of `set` in `world`; `None` when the world has no copy of it.
+fn copy_version(world: &World, set: &'static SettingSetDecl) -> Option<u64> {
+    world
+        .settings_version(set)
+        .ok()
+        .flatten()
+        .map(|version| version.0)
 }
 
 /// `frame.family.quota_weight` in the copy of `world`.
@@ -785,6 +822,46 @@ mod tests {
         assert_eq!(shares.iter().sum::<u32>(), 83);
         assert_eq!(next_quota(833_333, 10_000.0), 83);
         assert_eq!(next_quota(833_333, 1e9), LEAST_QUOTA);
+        Ok(())
+    }
+
+    #[test]
+    fn changed_passes_redo_the_share() -> Result<(), Box<dyn std::error::Error>> {
+        let families = one(
+            "physics_solve",
+            FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(2)),
+        )?;
+        // Two systems, three passes compiled.
+        let nodes = [layout(3, 2, 3)];
+        let mut steps = FamilySteps::new(&families, &nodes, MonotonicClock::start(), &world(0)?);
+        let shares = |steps: &FamilySteps| -> Vec<u32> {
+            (3..9_usize)
+                .map(|rank| {
+                    steps.place(rank).map_or(0, |place| {
+                        steps
+                            .families
+                            .first()
+                            .map_or(0, |state| state.share_of(place.slot))
+                    })
+                })
+                .collect()
+        };
+        // The same report at each step: the quota stays at 83 units.
+        report(&mut steps, 10, 100_000);
+        steps.begin_step(clock(0), STEP_NS);
+        report(&mut steps, 10, 100_000);
+        steps.begin_step(clock(1), STEP_NS);
+        assert_eq!(shares(&steps).iter().sum::<u32>(), 83);
+        // n lowered to 2 after the share was made: the four nodes left share the whole quota.
+        steps.set_passes(0, Some(Some(2)));
+        report(&mut steps, 10, 100_000);
+        steps.begin_step(clock(2), STEP_NS);
+        assert_eq!(shares(&steps), vec![21, 21, 21, 20, 0, 0]);
+        // n raised back to 3: the six nodes share it, never more.
+        steps.set_passes(0, Some(Some(3)));
+        report(&mut steps, 10, 100_000);
+        steps.begin_step(clock(3), STEP_NS);
+        assert_eq!(shares(&steps), vec![14, 14, 14, 14, 14, 13]);
         Ok(())
     }
 
