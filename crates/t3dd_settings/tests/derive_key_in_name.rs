@@ -7,9 +7,9 @@ use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::ContentHash;
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    Address, EntryValue, FactView, FieldIndex, FileLayer, FileOrigin, FilePosition, KeyedSetting,
-    Lookup, ParsedSettingsFile, SettingSetValue, SettingValue, Settings, SettingsBuilder,
-    SettingsRegistry,
+    Address, DeclaredKey, EntryValue, FactView, FieldIndex, FileLayer, FileOrigin, FilePosition,
+    KeyedSetting, Lookup, ParsedSettingsFile, SettingSetValue, SettingValue, Settings,
+    SettingsBuilder, SettingsRegistry,
 };
 
 /// The keys of `demo_families`.
@@ -57,10 +57,10 @@ pub struct FamilyBudgets {
 /// A registry of a development host with the budgets, the families `physics` and `npc`, and a
 /// project file that sets `values`, each by the name written.
 fn registry_with_file(values: &[(&str, SettingValue)]) -> SettingsRegistry {
-    let families: Vec<NameKey> = FAMILIES
+    let families: Vec<DeclaredKey> = FAMILIES
         .iter()
         .map(|text| match NameKey::new(text) {
-            Ok(key) => key,
+            Ok(key) => DeclaredKey::plain(key),
             Err(error) => panic!("{text} is a key: {error:?}"),
         })
         .collect();
