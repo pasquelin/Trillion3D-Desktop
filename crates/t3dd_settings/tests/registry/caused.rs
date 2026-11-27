@@ -823,11 +823,7 @@ const UNDER_THE_CAP: u64 = 3;
 
 /// Imposes a pace of `rate` on `main`, to apply at the next drain.
 fn impose_rate(registry: &mut SettingsRegistry, rate: u64) {
-    let mut values = t3dd_settings::ImposedValues::new(TrackId::from_raw(1));
-    values.push(key(registry, "pace.rate"), SettingValue::Unsigned(rate));
-    if let Err(error) = registry.impose(TrackId::from_raw(0), &values, t3dd_base::TickIndex(0)) {
-        panic!("imposed: {error}");
-    }
+    impose_on_main(registry, &[("pace.rate", rate)]);
 }
 
 /// Imposes a pace over the cap of the session on `main`.
@@ -837,16 +833,31 @@ fn impose_over_the_cap(registry: &mut SettingsRegistry) {
 
 /// The pace and the cap of the world `main`, read back.
 fn pace_of_main(registry: &SettingsRegistry) -> (Option<u64>, Option<u64>) {
+    two_of_main(registry, "pace.rate", "pace.cap")
+}
+
+/// The settings `first` and `second` of the world `main`, read back.
+fn two_of_main(
+    registry: &SettingsRegistry,
+    first: &str,
+    second: &str,
+) -> (Option<u64>, Option<u64>) {
     let read = |name: &str| in_world(registry, name, "main").as_unsigned();
-    (read("pace.rate"), read("pace.cap"))
+    (read(first), read(second))
 }
 
 /// The refusal of an imposition that leaves, said in its series.
 fn imposition_refused() -> String {
+    imposition_left("pace.rate", OVER_THE_CAP, "pace.settings")
+}
+
+/// The refusal of the value `value` imposed on `setting` in `main`, which breaks the check of
+/// `set` and leaves.
+fn imposition_left(setting: &str, value: u64, set: &str) -> String {
     format!(
-        "pace.rate: the value imposed by its authority ({OVER_THE_CAP}) breaks the check of \
-         pace.settings: the low bound must stay under the high bound; the imposition leaves, the \
-         values imposed before come back in the world main"
+        "{setting}: the value imposed by its authority ({value}) breaks the check of {set}: the \
+         low bound must stay under the high bound; the imposition leaves, the values imposed \
+         before come back in the world main"
     )
 }
 
@@ -1382,8 +1393,7 @@ fn gait_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 
 /// The stride and the limit of the world `main`.
 fn gait_of_main(registry: &SettingsRegistry) -> (Option<u64>, Option<u64>) {
-    let read = |name: &str| in_world(registry, name, "main").as_unsigned();
-    (read("gait.stride"), read("gait.limit"))
+    two_of_main(registry, "gait.stride", "gait.limit")
 }
 
 #[test]
@@ -1393,26 +1403,17 @@ fn a_value_imposed_a_derived_default_reads_leaves() {
     // leaves (point 53 (a)).
     let mut registry = capped_with(&[("gait", GaitSettings::DECL)]);
     const { assert!(UNDER_THE_CAP < SESSION_CAP) };
-    assert!(twice_u64(UNDER_THE_CAP) >= u64::from(GaitSettings::LIMIT_DEFAULT));
+    assert!(TWICE * UNDER_THE_CAP >= u64::from(GaitSettings::LIMIT_DEFAULT));
     impose_rate(&mut registry, UNDER_THE_CAP);
     let (_, _, out) = run(&mut registry, vec![], 0);
     assert_eq!(
         noted_refusals(&out),
-        [format!(
-            "pace.rate: the value imposed by its authority ({UNDER_THE_CAP}) breaks the check of \
-             gait.settings: the low bound must stay under the high bound; the imposition leaves, \
-             the values imposed before come back in the world main"
-        )]
+        [imposition_left("pace.rate", UNDER_THE_CAP, "gait.settings")]
     );
     let (rate, cap) = pace_of_main(&registry);
     assert_eq!(rate, Some(u64::from(PaceSettings::RATE_DEFAULT)));
     let (stride, limit) = gait_of_main(&registry);
     assert!(under(rate, cap, &[]).is_ok() && under(stride, limit, &[]).is_ok());
-}
-
-/// Twice a count.
-fn twice_u64(count: u64) -> u64 {
-    TWICE * count
 }
 
 /// A pace and a cap both imposed by the authority; the check names the cap alone.
@@ -1454,17 +1455,12 @@ fn impose_on_main(registry: &mut SettingsRegistry, values: &[(&str, u64)]) {
 
 /// The pace and the cap of `lean` in the world `main`.
 fn lean_of_main(registry: &SettingsRegistry) -> (Option<u64>, Option<u64>) {
-    let read = |name: &str| in_world(registry, name, "main").as_unsigned();
-    (read("lean.rate"), read("lean.cap"))
+    two_of_main(registry, "lean.rate", "lean.cap")
 }
 
-/// The refusal of the imposition of `lean` that leaves, for the value `rate`.
-fn lean_refused(rate: u64) -> String {
-    format!(
-        "lean.rate: the value imposed by its authority ({rate}) breaks the check of \
-         lean.settings: the low bound must stay under the high bound; the imposition leaves, the \
-         values imposed before come back in the world main"
-    )
+/// The refusal of the pace imposed on `lean`, over its cap, that leaves.
+fn lean_refused() -> String {
+    imposition_left("lean.rate", OVER_THE_CAP, "lean.settings")
 }
 
 #[test]
@@ -1474,7 +1470,7 @@ fn a_value_imposed_on_a_field_the_refusal_does_not_name_leaves() {
     let mut registry = capped_with(&[("lean", LeanSettings::DECL)]);
     impose_on_main(&mut registry, &[("lean.rate", OVER_THE_CAP)]);
     let (_, _, out) = run(&mut registry, vec![], 0);
-    assert_eq!(noted_refusals(&out), [lean_refused(OVER_THE_CAP)]);
+    assert_eq!(noted_refusals(&out), [lean_refused()]);
     let (rate, cap) = lean_of_main(&registry);
     assert_eq!(
         (rate, cap),
@@ -1500,7 +1496,7 @@ fn every_key_of_the_former_imposition_comes_back() {
     assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
     impose_on_main(&mut registry, &[("lean.rate", OVER_THE_CAP)]);
     let (_, _, out) = run(&mut registry, vec![], 0);
-    assert_eq!(noted_refusals(&out), [lean_refused(OVER_THE_CAP)]);
+    assert_eq!(noted_refusals(&out), [lean_refused()]);
     let (rate, cap) = lean_of_main(&registry);
     assert_eq!((rate, cap), (Some(UNDER_THE_CAP), Some(former_cap)));
     assert!(under(rate, cap, &[]).is_ok());
@@ -1517,7 +1513,7 @@ fn of_two_sets_imposed_together_only_the_one_that_breaks_leaves() {
         &[("pace.rate", UNDER_THE_CAP), ("lean.rate", OVER_THE_CAP)],
     );
     let (_, _, out) = run(&mut registry, vec![], 0);
-    assert_eq!(noted_refusals(&out), [lean_refused(OVER_THE_CAP)]);
+    assert_eq!(noted_refusals(&out), [lean_refused()]);
     let (pace, pace_cap) = pace_of_main(&registry);
     assert_eq!((pace, pace_cap), (Some(UNDER_THE_CAP), Some(SESSION_CAP)));
     let (lean, lean_cap) = lean_of_main(&registry);

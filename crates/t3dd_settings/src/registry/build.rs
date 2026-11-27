@@ -1047,7 +1047,7 @@ impl SettingsRegistry {
         }
         self.refresh_own();
         report.file_errors.append(&mut self.judging.errors);
-        while let Some((_, _, type_name)) = self.next_unmended() {
+        while let Some((_, type_name)) = self.next_unmended() {
             report.notes.push(Note {
                 code: codes::INVALID_COMBINATION,
                 key: None,

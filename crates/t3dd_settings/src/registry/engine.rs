@@ -639,14 +639,14 @@ impl SettingsRegistry {
     /// The sets no line mends at the end of a series, still refused and not said since they
     /// were last found right, each once (`docs/design/reglages.md`, amendment 19, point 53
     /// (d)); the list empties.
-    pub(crate) fn next_unmended(&mut self) -> Option<(usize, Ctx, &'static str)> {
+    pub(crate) fn next_unmended(&mut self) -> Option<(Ctx, &'static str)> {
         while let Some((set, ctx)) = self.judging.declared.pop() {
             if self.judging.said.contains(&(set, ctx)) {
                 continue;
             }
             self.judging.said.push((set, ctx));
             if let Some(state) = self.sets.get(set) {
-                return Some((set, ctx, state.decl.type_name));
+                return Some((ctx, state.decl.type_name));
             }
         }
         None
@@ -2943,7 +2943,7 @@ impl SettingsRegistry {
         // A set still refused at the end of the series that no line mends (its defaults, a
         // fact its rules read): a note of the series, never silence, once while it lasts
         // (points 51 (a), 53 (d)).
-        while let Some((_, ctx, type_name)) = self.next_unmended() {
+        while let Some((ctx, type_name)) = self.next_unmended() {
             let message = self.unmended_message(type_name, ctx);
             out.notes.push(Note {
                 code: codes::INVALID_COMBINATION,
@@ -3874,7 +3874,7 @@ impl SettingsRegistry {
             self.judging.own_only = false;
             // A set no line of the world mends is said with the refusals of the birth (point 53
             // (c)).
-            while let Some((_, at_ctx, type_name)) = self.next_unmended() {
+            while let Some((at_ctx, type_name)) = self.next_unmended() {
                 let message = format!(
                     "{type_name}: its check refuses in {}, and no line of its own can leave",
                     self.context_text(at_ctx)
@@ -4482,7 +4482,7 @@ pub(crate) struct JudgeScratch {
     /// The lines kept, to come back if the imposition they left for leaves itself.
     withdrawn: Vec<Withdrawn>,
     /// The sets refused in a context that no line mends, in the series.
-    pub(crate) declared: Vec<(usize, Ctx)>,
+    declared: Vec<(usize, Ctx)>,
     /// The same, said since they were last found right: said once while they last.
     said: Vec<(usize, Ctx)>,
     /// The sets whose check named a setting they do not hold.
