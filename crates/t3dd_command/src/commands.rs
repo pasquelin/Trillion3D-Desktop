@@ -442,7 +442,8 @@ mod declared {
         pub deferred_by_budget: u64,
         /// Waits of global calls left for a later pass for want of a place for their answers:
         /// each wait counted once, at the end of the first pass that leaves it, under the
-        /// reason of that pass. A start still held at the end of a pass waits for a place.
+        /// reason of that pass. A start still held at the end of a pass waits for a place,
+        /// counted here unless node S2 left it by the budget.
         pub deferred_by_room: u64,
         /// Commands that passed the budget alone.
         pub slow_commands: u64,

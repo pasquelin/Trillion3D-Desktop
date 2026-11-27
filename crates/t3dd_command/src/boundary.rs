@@ -1909,9 +1909,10 @@ struct LeftAtHead {
     read: usize,
     /// The same, as this pass goes.
     counted: usize,
-    /// How many the last refusal of the pass left at its head, when one did.
+    /// How many the last refusal of the pass left at its head, when one did; or the list of
+    /// the starts held, left whole at the end of the pass.
     left: Option<usize>,
-    /// Whether that refusal was for want of a place for their answers, not the budget.
+    /// Whether they wait for want of a place for their answers, not by the budget.
     by_room: bool,
 }
 
@@ -2115,8 +2116,8 @@ impl<'w> ServicePass<'w> {
     /// Each start still held at the end of the pass waits for a place, whether a call left it
     /// or it was held after the last call (prepared by the retry that ends the pass, or held
     /// again when its `pending` found no place): the list is left whole, for want of a place
-    /// unless a call left it by the budget, after which no start is held. An empty list
-    /// costs one look.
+    /// unless the last call left it by the budget, after which nothing begins in the pass. An
+    /// empty list costs one look.
     fn leave_held_whole(&mut self) {
         let held = self.registry.held_starts.len();
         if held == 0 {
