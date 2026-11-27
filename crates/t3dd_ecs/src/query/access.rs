@@ -594,7 +594,13 @@ row_access_tuple!((A, part_a));
 row_access_tuple!((A, part_a), (B, part_b));
 row_access_tuple!((A, part_a), (B, part_b), (C, part_c));
 row_access_tuple!((A, part_a), (B, part_b), (C, part_c), (D, part_d));
-row_access_tuple!((A, part_a), (B, part_b), (C, part_c), (D, part_d), (E, part_e));
+row_access_tuple!(
+    (A, part_a),
+    (B, part_b),
+    (C, part_c),
+    (D, part_d),
+    (E, part_e)
+);
 row_access_tuple!(
     (A, part_a),
     (B, part_b),
