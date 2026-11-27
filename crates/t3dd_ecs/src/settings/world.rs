@@ -21,6 +21,7 @@ use t3dd_settings::{
 };
 
 use crate::deferred::AuthorityCheck;
+use crate::registry::decl::Tracking;
 use crate::registry::rules::{
     ENTITY_MAX_MAX, EcsRules, chunk_target_bytes_rule, log_max_bytes_rule,
 };
@@ -404,6 +405,34 @@ pub struct EcsAuthoritySettings {
     pub check: AuthorityCheck,
 }
 
+/// The marks of a type that does not say its own, in this build: the build setting
+/// `ecs.change.default_tracking`, a choice of the build (the option `row-tracking-default` of
+/// the crate gives `Rows`; without it, its default, `Chunks`). Every declaration starts from it
+/// (`ComponentDecl::of`), so that `#[derive(Component)]` takes it too; the role of a type or a
+/// built option still sets `Rows` where it imposes it.
+pub const DEFAULT_TRACKING: Tracking = if cfg!(feature = "row-tracking-default") {
+    Tracking::Rows
+} else {
+    Tracking::Chunks
+};
+
+/// The settings of the domain `ecs.change`: the detection of the changes.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "ecs.change_settings", version = 1, default)]
+#[settings(domain = "ecs.change", group = none)]
+pub struct EcsChangeSettings {
+    /// The marks of a type of component that does not say its own: per chunk (`chunks`), or
+    /// per row too (`rows`). Without effect on a type `replicated` or `authored`, nor on the
+    /// spatial types, marked row by row whatever it says. A choice of the build: the option
+    /// `row-tracking-default` of `t3dd_ecs` gives `rows`; the declaration of a type reads it
+    /// (`DEFAULT_TRACKING`).
+    #[setting(default = Tracking::Chunks, machine = none,
+              origin = "measure: bench/resultats/P1/prep-ecs.json (Q-ECS3, part 2: writing row by row costs 3.11 times writing without marks at 10 % of rows changed)",
+              writer = author,
+              takes_effect = build(reason = "the declaration of a type reads the marks compiled in"))]
+    pub default_tracking: Tracking,
+}
+
 /// The settings of the domain `ecs.deferred`: the deferred changes.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "ecs.deferred_settings", version = 1, default)]
@@ -442,6 +471,8 @@ pub struct EcsSettings {
     pub authority: EcsAuthoritySettings,
     /// `ecs.deferred.*`.
     pub deferred: EcsDeferredSettings,
+    /// `ecs.change.*`.
+    pub change: EcsChangeSettings,
 }
 
 impl EcsSettings {
@@ -485,6 +516,7 @@ impl EcsSettings {
                 check: rules.authority_check,
             },
             deferred: defaults.deferred,
+            change: defaults.change,
         }
     }
 
@@ -507,6 +539,8 @@ impl EcsSettings {
             Some(&mut self.authority)
         } else if is(EcsDeferredSettings::DECL) {
             Some(&mut self.deferred)
+        } else if is(EcsChangeSettings::DECL) {
+            Some(&mut self.change)
         } else {
             None
         }
@@ -536,6 +570,7 @@ impl EcsSettings {
         EcsEventsSettings::DECL,
         EcsAuthoritySettings::DECL,
         EcsDeferredSettings::DECL,
+        EcsChangeSettings::DECL,
     ];
 }
 
@@ -732,6 +767,8 @@ mod tests {
         assert_eq!(defaults.log.max_bytes, MIB);
         assert_eq!(defaults.log.retained_ticks, None);
         assert_eq!(defaults.authority.check, AuthorityCheck::Off);
+        assert_eq!(defaults.change.default_tracking, Tracking::Chunks);
+        assert!(value(&registry, "ecs.change.default_tracking").is_some());
         // The key the build names in its refusal is the name the derivation gives.
         assert_eq!(
             EcsDeferredSettings::REFERENCE_DEPTH
