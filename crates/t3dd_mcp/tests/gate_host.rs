@@ -5,6 +5,7 @@
 use std::any::{Any, TypeId};
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, BufRead, Read};
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -227,24 +228,29 @@ impl Boundary {
         registry: &Registry,
         settings: &CommandSettingsValues,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
+        let limits =
+            PlayLimits::with_rules(NonZeroU32::new(STEPS_PER_SECOND).ok_or("steps in a second")?);
         let main = registry
             .open_track(MAIN_TRACK, &limits)
-            .ok_or("the main track opens")?;
-        let mut players = PlayerTable::new(&limits);
+            .map_err(|error| format!("the main track opens: {error:?}"))?;
+        let mut players = PlayerTable::new(&limits)
+            .map_err(|error| format!("the table of the players: {error:?}"))?;
         players.add(true).ok_or("a local player")?;
+        let inbound = NonZeroUsize::new(usize::try_from(settings.inbound_capacity)?)
+            .ok_or("an inbound queue of a track")?;
         Ok(Self {
             main,
             world: World {
                 resources: vec![
-                    Box::new(BoundaryReads::new(settings.inbound_capacity)),
+                    Box::new(BoundaryReads::new(inbound)),
                     Box::new(players),
                     Box::new(OpenDocuments::default()),
                 ],
             },
+            // The least history its settings admit: the calls of the tests make none.
             history: HistoryStore::new(HistoryBounds {
-                max_steps: 16,
-                max_bytes: 1 << 16,
+                max_steps: t3dd_command::settings::bounds::HISTORY_MAX_STEPS_LEAST,
+                max_bytes: t3dd_command::settings::bounds::HISTORY_MAX_BYTES_LEAST,
             }),
             limits,
             budget: BoundaryBudget::with_defaults(1_000_000_000 / u64::from(STEPS_PER_SECOND)),
@@ -704,7 +710,7 @@ const LONG_WAIT_MS: u64 = 600_000;
 fn the_router_serves_the_waits_of_its_source() -> Outcome {
     // One wait at most for the source: the least `command.max_waiting_calls` admits.
     let mut settings = command_settings();
-    settings.max_waiting_calls = t3dd_command::settings::bounds::MAX_WAITING_CALLS.0;
+    settings.max_waiting_calls = t3dd_command::settings::bounds::MAX_WAITING_CALLS_LEAST;
     let (registry, mut boundary) = registry_with(&settings)?;
     let gate = gate(&registry)?;
     let busy = t3dd_command::codes::BUSY.as_str();
