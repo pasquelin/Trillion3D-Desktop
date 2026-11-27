@@ -13,9 +13,10 @@ use serde_json::{Value, json};
 use crate::host::McpHost;
 use crate::places::{Place, Places};
 use crate::server::{
-    Completion, HEADER_MISMATCH, INVALID_REQUEST, LIST_CHANGED, LIST_TAIL, METHOD_NOT_FOUND,
-    McpServer, PARSE_ERROR, PreparedCall, RpcError, ToolOutcome, answer, answer_error, cancel_job,
-    list_body, list_head, progress_notification, request_revision, served, zero_waits,
+    Completion, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_REQUEST, LIST_CHANGED, LIST_TAIL,
+    METHOD_NOT_FOUND, McpServer, PARSE_ERROR, PreparedCall, RpcError, ToolOutcome, answer,
+    answer_error, cancel_job, list_body, list_head, progress_notification, request_revision,
+    served, zero_waits,
 };
 
 /// One message the server writes: bytes already made, or the answer of `tools/list` whose
@@ -458,16 +459,16 @@ struct Group<'a> {
 
 impl Group<'_> {
     /// Gives `task` to the group, which grows by one thread when all of its threads are taken.
-    /// A thread that does not start is the error of the server: the task is dropped, never
-    /// queued for a thread that is not there.
-    fn give(&mut self, task: Task) -> io::Result<()> {
+    /// A thread that does not start is the error of the server: the task comes back with it,
+    /// never queued for a thread that is not there.
+    fn give(&mut self, task: Task) -> Result<(), Refused> {
         let busy = self.busy.load(Ordering::Acquire) + 1;
         if busy > self.started && self.started < self.most {
             let host = Arc::clone(&self.host);
             let queue = Arc::clone(&self.queue);
             let counted = Arc::clone(&self.busy);
             let events = self.events.clone();
-            self.threads.spawn(
+            let spawned = self.threads.spawn(
                 CALL_THREAD,
                 Box::new(move || {
                     // Made on the thread: a thread that never started says nothing.
@@ -477,7 +478,10 @@ impl Group<'_> {
                     drop(counted);
                     drop(leaving);
                 }),
-            )?;
+            );
+            if let Err(error) = spawned {
+                return Err(Refused { error, task });
+            }
             self.started += 1;
         }
         self.busy.fetch_add(1, Ordering::AcqRel);
@@ -485,6 +489,22 @@ impl Group<'_> {
         let _queued = self.tasks.send(task);
         Ok(())
     }
+}
+
+/// A task the group could not take: the thread it needed did not start.
+struct Refused {
+    error: io::Error,
+    task: Task,
+}
+
+/// Fixed (format): what a request hears once a thread of the server did not start: it serves no
+/// more, and returns at the end of its input.
+const STOPPING: &str = "this server could not start a thread to serve its calls and stops: \
+close its input";
+
+/// The answer of a request once the server stops serving, to its identifier `id`.
+fn stopping(id: &Value) -> Line {
+    Line::Bytes(answer_error(id, &RpcError::new(INTERNAL_ERROR, STOPPING)))
 }
 
 /// Gives the calls waiting for a place to the group, as places come (amendment 30, point 5):
@@ -496,7 +516,7 @@ fn dispatch(
     places: &Arc<Places>,
     waiting: &mut VecDeque<Box<PreparedCall>>,
     group: &mut Group<'_>,
-) -> io::Result<()> {
+) -> Result<(), Refused> {
     waiting.retain(|call| {
         if call.is_cancelled() {
             // Ended without an answer, never called: it launched nothing to cancel.
@@ -550,10 +570,12 @@ pub fn serve_lines(
 /// written, never a request of the server (a confirmation is asked by a result).
 ///
 /// It returns once every thread it started has ended, each counted by the last event it sends:
-/// none is left running. A thread that does not start is an error of input and output: nothing
-/// more is served, and it is returned once the threads already started have ended. When the
-/// output fails, the server stops at the end of the input (the reading thread is not
-/// interrupted without `unsafe`).
+/// none is left running. A thread that does not start is an error of input and output, returned
+/// at the end of the input (the reading thread is not interrupted without `unsafe`), and no
+/// client is left without an answer meanwhile: the call that needed the thread, and the calls
+/// waiting for a place, hear that the server stops, and so does every request read after; the
+/// calls in flight get their own answers. When the output fails, the server stops at the end of
+/// the input.
 pub fn serve_lines_on(
     server: &mut McpServer,
     input: Box<dyn BufRead + Send>,
@@ -604,7 +626,9 @@ pub fn serve_lines_on(
 }
 
 /// The reading loop of [`serve_lines_on`]: until the input ended and no call is in flight, or an
-/// error of input or output. `gone` counts the threads that ended meanwhile.
+/// error of input or output. `gone` counts the threads that ended meanwhile. Once a thread does
+/// not start, the loop stops serving and goes on answering until the end of its input, then
+/// returns that error.
 fn serve_loop(
     server: &mut McpServer,
     received: &mpsc::Receiver<Event>,
@@ -616,24 +640,31 @@ fn serve_loop(
     let mut waiting = VecDeque::new();
     let mut lines = Vec::new();
     let mut ended_input = false;
+    let mut stopped: Option<io::Error> = None;
     while !(ended_input && server.calls_in_flight() == 0) {
         let Ok(event) = received.recv() else {
             break;
         };
+        let mut refused = None;
         match event {
             Event::Message(message) if message.iter().all(u8::is_ascii_whitespace) => {}
+            Event::Message(message) if stopped.is_some() => {
+                lines.extend(request_id(&message).as_ref().map(stopping));
+            }
             Event::Message(message) => match handle(server, &message, &mut lines) {
                 Some(Work::Call(call)) => waiting.push_back(call),
                 Some(Work::Cancelled(id)) => {
                     if let Some(job) = server.cancel(&id) {
-                        group.give(Task::Cancel(job))?;
+                        refused = group.give(Task::Cancel(job)).err();
                     }
                 }
                 None => {}
             },
             Event::Called(call, answered) => {
-                if let Some(job) = ended(server, &call, answered, &mut lines) {
-                    group.give(Task::Cancel(job))?;
+                if let Some(job) = ended(server, &call, answered, &mut lines)
+                    && stopped.is_none()
+                {
+                    refused = group.give(Task::Cancel(job)).err();
                 }
             }
             Event::TooLong => lines.push(too_long()),
@@ -641,14 +672,45 @@ fn serve_loop(
             Event::Unreadable(error) => return Err(error),
             Event::Gone => *gone += 1,
         }
-        dispatch(server, places, &mut waiting, group)?;
+        if stopped.is_none() && refused.is_none() {
+            refused = dispatch(server, places, &mut waiting, group).err();
+        }
+        if let Some(Refused { error, task }) = refused {
+            // Nothing more is served: the call that needed the thread, and those waiting for a
+            // place, hear it now.
+            if let Task::Call(call, _place) = task {
+                stopped_call(server, &call, &mut lines);
+            }
+            for call in waiting.drain(..) {
+                stopped_call(server, &call, &mut lines);
+            }
+            stopped = Some(error);
+        }
         for line in lines.drain(..) {
             line.write_to(output)?;
             output.write_all(b"\n")?;
         }
         output.flush()?;
     }
-    Ok(())
+    stopped.map_or(Ok(()), Err)
+}
+
+/// Ends `call`, never served, as the server stops: its answer says so, unless its client
+/// cancelled it.
+fn stopped_call(server: &mut McpServer, call: &PreparedCall, lines: &mut Vec<Line>) {
+    if let Completion::Answer(_) = server.complete(call, None) {
+        lines.push(stopping(&call.id));
+    }
+}
+
+/// The identifier of `message` when it is a request (a method and an identifier).
+fn request_id(message: &[u8]) -> Option<Value> {
+    let request: Value = serde_json::from_slice(message).ok()?;
+    request["method"].as_str()?;
+    request
+        .get("id")
+        .filter(|id| id.is_string() || id.is_number())
+        .cloned()
 }
 
 /// One exchange of MCP over HTTP (`POST /mcp`), as the server of HTTP of the tool hands it.

@@ -154,6 +154,9 @@ pub struct McpServer {
     inbox: Arc<Posted>,
     /// The copies posted that this server has seen.
     seen_posts: u64,
+    /// The pages served were made under settings that changed since (`mcp.list_ttl_ms`): made
+    /// again by the next refresh, out of the lock of a server held under one, never here.
+    pages_stale: bool,
 }
 
 /// A call in flight: its request, its number, and whether its client cancelled it.
@@ -421,6 +424,7 @@ impl McpServer {
             places: Places::new(usize::try_from(settings_calls).unwrap_or(usize::MAX)),
             inbox: Arc::default(),
             seen_posts: 0,
+            pages_stale: false,
         }
     }
 
@@ -463,11 +467,12 @@ impl McpServer {
 
     /// Takes, of `settings` (the copy the registry of settings published), the settings
     /// `mcp.*` that change while a session stays open (docs/design/commandes.md, amendment 32
-    /// point 20, amendment 33 point 11 (b)): `mcp.list_ttl_ms`, whose pages are made again here,
-    /// once, from the catalogue served, and `mcp.text_mirror`, which the calls read after this
-    /// one take. A call in flight ends with the settings it started with; every other setting
-    /// keeps the value the server started with, until the next launch of the host. Nothing is
-    /// made again when nothing changes.
+    /// point 20, amendment 33 point 11 (b)): `mcp.list_ttl_ms`, whose pages are only marked
+    /// stale here, made again by the refresh of the next request (out of the lock of a server
+    /// held under one), under the generation of the host then; and `mcp.text_mirror`, which the
+    /// calls read after this one take. A call in flight ends with the settings it started with;
+    /// every other setting keeps the value the server started with, until the next launch of
+    /// the host. Nothing is made again when nothing changes.
     pub fn apply_settings(&mut self, settings: &McpSettings) {
         let applied = self.settings.with_changed_in_session(settings);
         if applied == self.settings {
@@ -475,25 +480,8 @@ impl McpServer {
         }
         let pages_change = applied.list_ttl_ms() != self.settings.list_ttl_ms();
         self.settings = applied;
-        if pages_change {
-            self.make_pages_again();
-        }
-    }
-
-    /// The pages of the catalogue served, made again under the settings of the server, the
-    /// catalogue read once from the host; none before a first catalogue. A catalogue the host
-    /// gives unreadable now leaves the pages served as they were, until its next generation.
-    fn make_pages_again(&mut self) {
-        let Some(generation) = self
-            .catalogue
-            .as_ref()
-            .map(|catalogue| catalogue.generation)
-        else {
-            return;
-        };
-        if let Ok(catalogue) = fetch(self.host.as_ref(), generation, &self.settings).built {
-            self.catalogue = Some(catalogue);
-            self.page_builds += 1;
+        if pages_change && self.catalogue.is_some() {
+            self.pages_stale = true;
         }
     }
 
@@ -524,29 +512,38 @@ impl McpServer {
         !self.stale(self.host.generation())
     }
 
-    /// Whether the catalogue of `generation` is still to read: neither the one served nor one
-    /// found unreadable.
+    /// Whether the catalogue of `generation` is still to read: neither the one served, nor one
+    /// found unreadable; or the one served, its pages made under settings that changed since.
     pub(crate) fn stale(&self, generation: u64) -> bool {
         let seen = self
             .catalogue
             .as_ref()
             .map(|catalogue| catalogue.generation);
         let unreadable = self.unreadable.as_ref().map(|(generation, _)| *generation);
-        seen != Some(generation) && unreadable != Some(generation)
+        (seen != Some(generation) || self.pages_stale) && unreadable != Some(generation)
     }
 
-    /// Serves the catalogue `fetched`, unless one of its generation is served already. Whether
-    /// the list changed for a client that saw the former one.
+    /// Serves the catalogue `fetched`, unless one of its generation is served already, its
+    /// pages under the settings of the server. Whether the list changed for a client that saw
+    /// the former one: a new generation, never pages made again under new settings.
     pub(crate) fn install(&mut self, fetched: Fetched) -> Result<bool, RpcError> {
-        // Read out of the lock, it may be older than the host's now: never put in place over a
-        // newer one, and read again by the next request (amendment 30, F6).
-        if !self.stale(fetched.generation) || self.host.generation() != fetched.generation {
+        // Read out of the lock, it may be older than the host's now, or made under settings
+        // applied since: never put in place, and read again by the next request (amendment 30,
+        // F6).
+        if !self.stale(fetched.generation)
+            || self.host.generation() != fetched.generation
+            || fetched.settings != self.settings
+        {
             return Ok(false);
         }
         match fetched.built {
             Ok(catalogue) => {
-                let seen = self.catalogue.replace(catalogue).is_some();
+                let seen = self
+                    .catalogue
+                    .replace(catalogue)
+                    .is_some_and(|former| former.generation != fetched.generation);
                 self.unreadable = None;
+                self.pages_stale = false;
                 self.page_builds += 1;
                 Ok(seen)
             }
@@ -827,6 +824,8 @@ fn launched_job(answered: &[u8]) -> Option<String> {
 /// lock reads out of it.
 pub(crate) struct Fetched {
     generation: u64,
+    /// The settings its pages were made under.
+    settings: McpSettings,
     built: Result<Catalogue, String>,
 }
 
@@ -837,6 +836,7 @@ pub(crate) fn fetch(host: &dyn McpHost, generation: u64, settings: &McpSettings)
     let full = host.catalog();
     Fetched {
         generation,
+        settings: settings.clone(),
         built: Catalogue::build(generation, &full, settings)
             .map_err(|error| format!("the catalogue of the host is unreadable: {error}")),
     }

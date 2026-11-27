@@ -2029,25 +2029,38 @@ fn the_ping_of_the_end_past_the_greatest_rank() -> Outcome {
 
 #[test]
 fn mcp_list_ttl_ms_taken_while_the_session_stays_open() -> Outcome {
-    let settings = McpSettings::default();
+    // Pages of one tool: the list has several, each but the last with its cursor.
+    let settings = all_by(1)?;
     let (mut server, _host) = mcp_over(&["garden"], settings.clone())?;
     let list = request(1, "tools/list", json!({"_meta": meta_latest()}));
     let before = plan_b_exchange(&mut server, &list)?;
     let before = &answer_of(&before)?["result"];
     assert_eq!(before["ttlMs"], settings.list_ttl_ms());
+    assert!(before["nextCursor"].is_string(), "{before}");
     let builds = server.page_builds();
     // The same copy but for its value: its value alone changes what the server says.
     let ttl = settings.list_ttl_ms() / 2;
     let newer = settings.clone().with_list_ttl_ms(ttl)?;
     server.apply_settings(&newer);
-    // The pages are made again once, when the settings are applied, never at a request.
-    assert_eq!(server.page_builds(), builds + 1);
+    // Applied, the pages are only marked stale: none is made under the settings applied (under
+    // the lock of a server held under one); the next request makes them again, once.
+    assert_eq!(server.page_builds(), builds);
     let after = plan_b_exchange(&mut server, &list)?;
-    // The same tools: no list changed to tell, only the answer, of the new freshness.
+    assert_eq!(server.page_builds(), builds + 1);
+    // The same tools: no list changed to tell, only the answer, of the new freshness; its
+    // cursors those of the one generation of the catalogue.
     assert_eq!(after.len(), 1, "{after:?}");
     let after = &answer_of(&after)?["result"];
     assert_eq!(after["ttlMs"], ttl);
     assert_eq!(after["tools"], before["tools"]);
+    assert_eq!(after["nextCursor"], before["nextCursor"]);
+    let next = request(
+        3,
+        "tools/list",
+        json!({"_meta": meta_latest(), "cursor": after["nextCursor"]}),
+    );
+    let page = plan_b_exchange(&mut server, &next)?;
+    assert_eq!(answer_of(&page)?["result"]["ttlMs"], ttl, "{page:?}");
     let discover = request(2, "server/discover", json!({"_meta": meta_latest()}));
     let discovered = plan_b_exchange(&mut server, &discover)?;
     assert_eq!(answer_of(&discovered)?["result"]["ttlMs"], ttl);
