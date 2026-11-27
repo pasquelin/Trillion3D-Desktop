@@ -352,6 +352,13 @@ pub(crate) fn out_of_range(
     )
 }
 
+/// Refuses `value` of `setting` past `most`, its upper bound alone judged: the refusal says the
+/// range admitted, from the least value of the type (a reader of the structure log, whose 0
+/// withdraws its request).
+pub(crate) fn at_most(setting: SettingRef, value: u32, most: u32) -> Result<(), EcsError> {
+    narrow(setting, value, &(u32::MIN..=most))
+}
+
 /// `whole`, for a setting of 32 bits.
 fn narrow(setting: SettingRef, value: u32, range: &RangeInclusive<u32>) -> Result<(), EcsError> {
     whole(

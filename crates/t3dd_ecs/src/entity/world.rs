@@ -236,8 +236,6 @@ pub struct World {
     /// The steps the structure log keeps: the window of the rules applied, the value written
     /// or the rule `auto` on the backlog of the track (`EcsRules::log_window`).
     pub(crate) log_window: u32,
-    /// Whether the bounds of the batches of the game given wait for the next step.
-    batch_bounds_waiting: bool,
     observers: Vec<Box<dyn StructureObserver>>,
     /// The versions of the step open, if one is: shares are refused inside one.
     pub(crate) step: Option<VersionRange>,
@@ -359,10 +357,14 @@ pub struct WorldStatus {
     /// `ecs.archetype.warn_tail_fraction` of the chunks that hold rows and
     /// `ecs.archetype.warn_tail_min_bytes`, upward, at the close of a step, each said once in
     /// the journal (`ecs.archetype_tail_fragmented`).
-    pub tail_fragmented: u64,
+    pub tail_fragmented_warnings: u64,
     /// The fields of the rules given that wait: for a new world, for a graph released (the
     /// mode of authority), or for the next step.
     pub rules_waiting: RuleFields,
+    /// The mode of authority received through the rules that waits for the graph bound to be
+    /// let go (`ecs.authority.check`); `None` when none waits. A host reads it to release the
+    /// graph, set it (`World::set_authority_check`) and prepare the world again.
+    pub authority_check_waiting: Option<AuthorityCheck>,
 }
 
 /// A value of the world read through the reflection, borrowed while it lives. Its store is
@@ -498,7 +500,7 @@ impl World {
                 log_account,
                 rules.log_window(),
                 rules.log_max_bytes,
-            )),
+            )?),
             log_gaps: AtomicU64::new(0),
             log_unwritten_until: AtomicU64::new(0),
             run_versions: RunVersions::new(),
@@ -517,7 +519,6 @@ impl World {
             rules,
             given: rules,
             log_window: rules.log_window(),
-            batch_bounds_waiting: false,
             observers: Vec::new(),
             step: None,
             version: 0,
@@ -1372,8 +1373,9 @@ impl World {
     }
 
     /// A new version of the world's own settings, at the boundary (step 1c, no node running):
-    /// judged first by the function that judges those of `World::new` (`EcsRules::check`,
-    /// `ecs.rules_out_of_range`), the world left whole on a refusal; then each field taken at
+    /// refused inside a step (`StepOpen`); judged first by the function that judges those of
+    /// `World::new` (`EcsRules::check`, `ecs.rules_out_of_range`), the world left whole on a
+    /// refusal, a room of the log the memory refuses included (`Full`); then each field taken at
     /// the moment its declaration says (docs/design/ecs.md amendment 25 points 2 and 31):
     /// at once (the reserve of the columns, the budget of a batch of a service, the log and
     /// its window, the threshold of the fragmentation, the facts); at the next step (the bounds
@@ -1381,8 +1383,12 @@ impl World {
     /// chunks); kept and said pending until a new world (the table of the entities, the
     /// queues of the events); and the mode of authority, taken now when no graph is bound to
     /// the world, else kept and said pending (`RulesApplied::at_graph_reload`, `world.status`)
-    /// until a call made when none is. Recopied in place: nothing allocated.
+    /// until a call made when none is. Recopied in place: nothing allocated, but the room of a
+    /// window of the log that grows, made here, at the boundary (`follow_log_window`).
     pub fn apply_rules(&mut self, rules: &EcsRules) -> Result<RulesApplied, EcsError> {
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
         rules.check()?;
         let mut applied = RulesApplied::between(&self.rules, rules);
         let mut taken = *rules;
@@ -1394,9 +1400,8 @@ impl World {
         // At the next step: a batch of the game is cut at the same steps everywhere.
         taken.world_batch_rows_per_step = self.rules.world_batch_rows_per_step;
         taken.world_batch_bytes_per_step = self.rules.world_batch_bytes_per_step;
-        // First, the one thing that may fail: the room of the log, the world left whole.
+        // First, what may fail: the room of the log, the world left whole.
         self.follow_log_window(&taken)?;
-        self.batch_bounds_waiting = !applied.next_step.is_empty();
         // The mode of authority, while a graph is bound, waits: the graph was built for the
         // mode it binds with; with none bound, `taken` carries the new one.
         if self.graph_bound() {
@@ -1412,13 +1417,17 @@ impl World {
 
     /// The step period and the backlog the track now runs at (its rate changed at the
     /// service lot): the budget of the batches of a service and the window `auto` of the log
-    /// follow at once. Nothing allocated, but the room of a window of the log that grows,
-    /// made here, at the boundary (`follow_log_window`).
+    /// follow at once. Refused inside a step (`StepOpen`), and when the memory refuses the room
+    /// of the log, the world left whole (`Full`). Nothing allocated, but the room of a window
+    /// of the log that grows, made here, at the boundary (`follow_log_window`).
     pub fn apply_step_facts(
         &mut self,
         step: NanoDuration,
         max_backlog_ticks: u32,
     ) -> Result<RulesApplied, EcsError> {
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
         let mut rules = self.rules;
         rules.facts.step_nanos = step.0;
         rules.facts.max_backlog_ticks = max_backlog_ticks;
@@ -1433,13 +1442,14 @@ impl World {
     /// when that window or `ecs.log.max_bytes` moves (docs/design/ecs.md amendment 25 point
     /// 33 (a)): a room that grows is made now, at the boundary, so that no step opened after
     /// allocates; one that shrinks is given back by the next trim. Nothing when neither moves.
+    /// `Full` when the memory refuses the room.
     fn follow_log_window(&self, rules: &EcsRules) -> Result<(), EcsError> {
         let window = rules.log_window();
         if window != self.log_window || rules.log_max_bytes != self.rules.log_max_bytes {
             self.cells
                 .log
                 .exclusive()?
-                .reserve_window(window, rules.log_max_bytes);
+                .reserve_window(window, rules.log_max_bytes)?;
         }
         Ok(())
     }
@@ -1458,13 +1468,10 @@ impl World {
     }
 
     /// The bounds of the batches of the game given while the world ran, taken when a step
-    /// opens.
+    /// opens: two copies, the same values when none was given.
     pub(crate) fn take_batch_bounds(&mut self) {
-        if self.batch_bounds_waiting {
-            self.rules.world_batch_rows_per_step = self.given.world_batch_rows_per_step;
-            self.rules.world_batch_bytes_per_step = self.given.world_batch_bytes_per_step;
-            self.batch_bounds_waiting = false;
-        }
+        self.rules.world_batch_rows_per_step = self.given.world_batch_rows_per_step;
+        self.rules.world_batch_bytes_per_step = self.given.world_batch_bytes_per_step;
     }
 
     /// Whether a graph is bound to the world: a node holds a share of its storage, or a
@@ -1524,8 +1531,10 @@ impl World {
             events_lost: cells.events.lost(),
             tail_empty_bytes: tail.empty(),
             chunk_used_bytes: tail.used,
-            tail_fragmented: self.tail_fragmented_warnings,
+            tail_fragmented_warnings: self.tail_fragmented_warnings,
             rules_waiting: RulesApplied::between(&self.rules, &self.given).fields(),
+            authority_check_waiting: (self.given.authority_check != self.rules.authority_check)
+                .then_some(self.given.authority_check),
         })
     }
 }

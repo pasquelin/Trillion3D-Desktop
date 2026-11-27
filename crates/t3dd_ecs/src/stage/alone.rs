@@ -294,7 +294,12 @@ impl TestWorld {
         for kept in &mut self.kept {
             kept.node = None;
         }
-        self.world.set_authority_check(mode)?;
+        if let Err(refused) = self.world.set_authority_check(mode) {
+            // Refused (a graph bound elsewhere): the systems kept are built again for the mode
+            // the world keeps, so that they still run, then the refusal is said.
+            self.rebuild()?;
+            return Err(refused);
+        }
         self.rebuild()
     }
 
@@ -344,5 +349,55 @@ impl Deref for TestWorld {
 impl DerefMut for TestWorld {
     fn deref_mut(&mut self) -> &mut World {
         &mut self.world
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    use super::TestWorld;
+    use crate::deferred::AuthorityCheck;
+    use crate::{EcsError, EcsFacts, EcsRules};
+
+    /// The runs of `beat`.
+    static BEATS: AtomicU64 = AtomicU64::new(0);
+
+    #[crate::system(module = "bench", always)]
+    fn beat() {
+        BEATS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A machine of the tests.
+    fn facts() -> EcsFacts {
+        EcsFacts {
+            l1d_bytes: Some(32 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 1 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 1 << 29,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        }
+    }
+
+    /// A mode refused while a graph is bound elsewhere leaves the systems kept running in the
+    /// mode the world keeps, the refusal said (docs/design/ecs.md amendment 25 point 34 (f)).
+    #[test]
+    fn a_mode_refused_leaves_the_systems_kept_running() -> Result<(), EcsError> {
+        let mut world = TestWorld::new(&[], &[], &EcsRules::with_rules(facts()))?;
+        world.run(&BEAT)?;
+        let before = BEATS.load(Ordering::Relaxed);
+        let bound = world.storage_binding()?.share();
+        assert_eq!(
+            world.set_authority_check(AuthorityCheck::Remote),
+            Err(EcsError::AuthorityWhileBound)
+        );
+        assert_eq!(world.authority_check(), AuthorityCheck::Off);
+        drop(bound);
+        world.run(&BEAT)?;
+        assert_eq!(BEATS.load(Ordering::Relaxed), before + 1);
+        assert_eq!(world.left_out().count(), 0);
+        Ok(())
     }
 }

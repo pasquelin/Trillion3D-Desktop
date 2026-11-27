@@ -49,15 +49,17 @@ impl SettingsPublisher for World {
     /// Step 1c: each changed field written into its copy, without allocation; the version of
     /// the copies raised to the version of the node. When a set of the world's own changed
     /// (`ecs.*`), the world takes its rules from the copies (`World::apply_settings_delta`);
-    /// a refusal, never expected of copies the registry judged, is said in the journal, the
-    /// rules left as they were.
+    /// a refusal, never expected of copies the registry judged, is said in the journal in one
+    /// line, its code and its text (the setting, the value, the range), formed on the refusal
+    /// only; the rules left as they were.
     fn apply_delta(&mut self, delta: &mut TrackDelta) {
         if let Err(refused) = self.apply_settings_delta(delta) {
             t3dd_journal::journal!(
                 warn,
                 "ecs",
-                "{}: the rules of the world drawn from its settings were refused, the world left as it was",
-                refused.code().as_str()
+                "{}: the rules of the world drawn from its settings were refused: {}",
+                refused.code().as_str(),
+                refused.to_string()
             );
         }
     }
@@ -68,7 +70,8 @@ impl World {
     /// when a set of the world's own changed, its rules taken from the copies of its sets
     /// (`World::apply_rules`, judged first, nothing applied by half); a set whose copy the
     /// world does not hold keeps what its rules say. `Ok(None)` when no set of its own
-    /// changed. Nothing allocated.
+    /// changed. Nothing allocated, but the room of a window of the log that grows, made at the
+    /// boundary by `World::apply_rules`.
     pub fn apply_settings_delta(
         &mut self,
         delta: &mut TrackDelta,

@@ -1191,19 +1191,19 @@ mod tests {
         // One spark: its chunk nearly empty.
         world.create_now(&mut ReflectedValues(&[(Spark::DECL, &spark)]))?;
         close_a_step(&mut world)?;
-        said.push(world.status()?.tail_fragmented);
+        said.push(world.status()?.tail_fragmented_warnings);
         // Still past it, step after step: said once.
         for _ in 0..3 {
             close_a_step(&mut world)?;
         }
-        said.push(world.status()?.tail_fragmented);
+        said.push(world.status()?.tail_fragmented_warnings);
         // The chunk filled: no row left empty.
         for _ in 1..rows {
             world.create_now(&mut ReflectedValues(&[(Spark::DECL, &spark)]))?;
         }
         assert_eq!(kept_tails(&world)?.empty(), 0);
         close_a_step(&mut world)?;
-        said.push(world.status()?.tail_fragmented);
+        said.push(world.status()?.tail_fragmented_warnings);
         // One more: a second chunk, all its rows but one empty, nearly half the bytes.
         world.create_now(&mut ReflectedValues(&[(Spark::DECL, &spark)]))?;
         let tail = kept_tails(&world)?;
@@ -1211,7 +1211,7 @@ mod tests {
         assert_eq!(tail.used, 2 * u64::from(rows) * bytes);
         assert_eq!(tail.empty(), (u64::from(rows) - 1) * bytes);
         close_a_step(&mut world)?;
-        said.push(world.status()?.tail_fragmented);
+        said.push(world.status()?.tail_fragmented_warnings);
         Ok(said)
     }
 
@@ -1267,7 +1267,7 @@ mod tests {
         for _ in 0..3 {
             close_a_step(&mut world)?;
         }
-        assert_eq!(world.status()?.tail_fragmented, 0);
+        assert_eq!(world.status()?.tail_fragmented_warnings, 0);
         settings.archetype.warn_tail_min_bytes = EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_DEFAULT;
         world.apply_rules(&EcsRules::from_settings(&settings, facts()))?;
         assert!(kept_tails(&world)?.empty() >= settings.archetype.warn_tail_min_bytes);
@@ -1275,7 +1275,7 @@ mod tests {
         let allocations =
             allocation_counter::measure(|| closed = close_a_step(&mut world)).count_total;
         closed?;
-        assert_eq!(world.status()?.tail_fragmented, 1);
+        assert_eq!(world.status()?.tail_fragmented_warnings, 1);
         assert_eq!(allocations, 0);
         Ok(())
     }
@@ -1600,6 +1600,59 @@ mod tests {
             StorageBinding::bind_exclusive(&mut binding, world.id(), AuthorityCheck::Remote)
                 .is_ok()
         );
+        Ok(())
+    }
+
+    /// Rules and facts given inside a step are refused, and change nothing: they are calls of
+    /// the boundary, and the room of the log never grows in a step (amendment 25 point 34 (a)).
+    #[test]
+    fn rules_given_inside_a_step_are_refused() -> Outcome {
+        let made = EcsSettings::default();
+        let mut world = world_of(&made)?;
+        let before = *world.rules();
+        let window = world.log_window;
+        let mut running = made.clone();
+        running.log.retained_ticks = Some(window.saturating_mul(2));
+        let rules = EcsRules::from_settings(&running, facts());
+        let start = world.version().0.saturating_add(1);
+        world.open_step(VersionRange {
+            start: WorldVersion(start),
+            end: WorldVersion(start.saturating_add(1)),
+        })?;
+        assert_eq!(world.apply_rules(&rules).err(), Some(EcsError::StepOpen));
+        let backlog = before.facts.max_backlog_ticks.saturating_mul(2);
+        let step = NanoDuration(before.facts.step_nanos);
+        assert_eq!(
+            world.apply_step_facts(step, backlog).err(),
+            Some(EcsError::StepOpen)
+        );
+        world.abandon_step();
+        assert_eq!(*world.rules(), before);
+        assert_eq!(world.log_window, window);
+        Ok(())
+    }
+
+    /// The last call wins: a mode set directly, with no graph bound, replaces the mode received
+    /// through the rules that waited, and nothing waits any more; while it waits, the state of
+    /// the world gives that mode (amendment 25 point 34 (c)).
+    #[test]
+    fn a_mode_set_directly_replaces_the_one_that_waits() -> Outcome {
+        let made = EcsSettings::default();
+        let mut world = world_of(&made)?;
+        let mut running = made.clone();
+        running.authority.check = AuthorityCheck::Remote;
+        let bound = world.storage_binding()?.share();
+        world.apply_rules(&EcsRules::from_settings(&running, facts()))?;
+        assert_eq!(
+            world.status()?.authority_check_waiting,
+            Some(AuthorityCheck::Remote)
+        );
+        drop(bound);
+        world.set_authority_check(AuthorityCheck::Off)?;
+        let status = world.status()?;
+        assert_eq!(status.authority_check_waiting, None);
+        assert!(status.rules_waiting.is_empty());
+        assert_eq!(world.authority_check(), AuthorityCheck::Off);
         Ok(())
     }
 

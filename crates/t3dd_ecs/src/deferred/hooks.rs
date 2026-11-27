@@ -147,7 +147,9 @@ impl World {
     /// `ecs.binding_open`) while a graph is bound to it, built for the mode it binds with;
     /// release the graph first, then prepare the world for one built again
     /// (docs/design/ecs.md amendment 24 point 42 (c)). `World::apply_rules` keeps a mode
-    /// given while a graph is bound waiting instead.
+    /// given while a graph is bound waiting instead. The last call wins (amendment 25 point 34
+    /// (c)): set here, with no graph bound, the mode replaces one received through the rules
+    /// that waited, and nothing waits any more (`world.status`, `authority_check_waiting`).
     pub fn set_authority_check(&mut self, mode: AuthorityCheck) -> Result<(), EcsError> {
         if self.graph_bound() {
             return Err(EcsError::AuthorityWhileBound);
