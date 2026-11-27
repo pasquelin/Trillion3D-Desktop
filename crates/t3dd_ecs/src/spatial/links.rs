@@ -110,10 +110,7 @@ impl World {
         let table = self.resource::<HierarchyTable>()?;
         let below = table.number_of(child, &[]);
         let above = table.number_of(parent, &[]);
-        // Only a node that has children can be above its new parent: the walk up the parents
-        // is paid for it alone.
         if let (Some(below), Some(above)) = (below, above)
-            && table.has_child(below)
             && table.walks_up_to(above, below).0
         {
             return refused(ParentRefusal::Descendant);

@@ -12,8 +12,7 @@ use t3dd_reflect::Reflect;
 
 use crate::entity::EntityHandle;
 use crate::entity::world::World;
-use crate::query::Query;
-use crate::query::SameBits;
+use crate::query::{Query, SameBits};
 use crate::registry::decl::ComponentSet;
 use crate::registry::error::EcsError;
 use crate::spatial::ChildPlace;

@@ -851,20 +851,18 @@ impl Edit<'_> {
             return;
         }
         // A node without a child closes no cycle; another walks up the parents.
-        if self.table.has_child(node) {
-            let (cycle, walked) = self.table.walks_up_to(above, node);
-            #[cfg(test)]
-            {
-                self.work.probes.parents_walked =
-                    self.work.probes.parents_walked.saturating_add(walked);
-            }
-            #[cfg(not(test))]
-            let _ = walked;
-            if cycle {
-                self.candidate(above);
-                self.unlink(child, parent, true);
-                return;
-            }
+        let (cycle, walked) = self.table.walks_up_to(above, node);
+        #[cfg(test)]
+        {
+            self.work.probes.parents_walked =
+                self.work.probes.parents_walked.saturating_add(walked);
+        }
+        #[cfg(not(test))]
+        let _ = walked;
+        if cycle {
+            self.candidate(above);
+            self.unlink(child, parent, true);
+            return;
         }
         let place = match asked {
             None | Some(ChildPlace::Last) => Place::Last,
@@ -991,12 +989,14 @@ impl Edit<'_> {
             if self.flags(node) & PLACED != 0 {
                 continue;
             }
-            if self.entry(node).is_placed() {
-                self.place_one(parent, node, base);
-                self.mark(node, PLACED);
-                self.queue_group(node);
-            } else {
-                self.place_fresh(parent, node, base);
+            match base {
+                // A new node that fits: with its new descendants, in one run.
+                Some(depth) if !self.entry(node).is_placed() => self.place_fresh(node, depth),
+                _ => {
+                    self.place_one(parent, node, base);
+                    self.mark(node, PLACED);
+                    self.queue_group(node);
+                }
             }
         }
         self.flush(parent);
@@ -1010,16 +1010,10 @@ impl Edit<'_> {
         }
     }
 
-    /// The new node `node` under `parent` at the depth `base` (none: too deep), and the new
-    /// nodes below it, depth first, into the run waiting to go after `parent`; their groups
-    /// queued for the runs already placed that move under them.
-    fn place_fresh(&mut self, parent: u32, node: u32, base: Option<u16>) {
-        let Some(depth) = base else {
-            self.place_one(parent, node, None);
-            self.mark(node, PLACED);
-            self.queue_group(node);
-            return;
-        };
+    /// The new node `node` at the depth `depth`, and the new nodes below it, depth first, into
+    /// the run waiting to go after its parent; their groups queued for the runs already placed
+    /// that move under them.
+    fn place_fresh(&mut self, node: u32, depth: u16) {
         let mut below = mem::take(&mut self.work.fresh_below);
         below.clear();
         below.push((node, depth));
@@ -1036,7 +1030,10 @@ impl Edit<'_> {
                 depth,
             });
             self.mark(at, PLACED);
-            self.queue_group(at);
+            let (start, end) = self.group_range(at);
+            if start < end {
+                self.work.queue.push(at);
+            }
             // The new children last first, so that they come out first: in the order of their
             // group. One too deep waits for the group of `at`, which refuses it.
             let Some(child_depth) = depth
@@ -1045,7 +1042,6 @@ impl Edit<'_> {
             else {
                 continue;
             };
-            let (start, end) = self.group_range(at);
             for rank in (start..end).rev() {
                 let Some(&(_, _, child)) = self.work.groups.get(rank) else {
                     continue;
@@ -1058,27 +1054,22 @@ impl Edit<'_> {
         self.work.fresh_below = below;
     }
 
-    /// Places the run of `node` under `parent`, its depth `base` (none: too deep).
+    /// Places the run of `node` under `parent`, its depth `base` (none: too deep); a new node
+    /// comes here only too deep, those that fit going by `place_fresh`.
     fn place_one(&mut self, parent: u32, node: u32, base: Option<u16>) {
         let entry = self.entry(node);
         if !entry.is_placed() {
             let Some(&(entity, at)) = self.work.fresh.get(index(entry.position)) else {
                 return;
             };
-            let slot = Slot {
+            self.refuse_deep(node, Some(entity), parent);
+            self.table.append_end(&[Slot {
                 entity,
                 node,
                 archetype: at.archetype,
                 row: at.row,
-                depth: base.unwrap_or(0),
-            };
-            match base {
-                Some(_) => self.work.pending.push(slot),
-                None => {
-                    self.refuse_deep(node, Some(entity), parent);
-                    self.table.append_end(&[slot]);
-                }
-            }
+                depth: 0,
+            }]);
             return;
         }
         self.flush(parent);

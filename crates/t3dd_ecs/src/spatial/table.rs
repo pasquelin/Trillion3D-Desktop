@@ -532,9 +532,18 @@ impl HierarchyTable {
     }
 
     /// Whether the node `ancestor` is the node `from` or one of its parents, by a walk up the
-    /// parents of the table; with the parents walked. One walk, for the keeper and for
-    /// `World::set_parent_now`.
+    /// parents of the table; with the parents walked. Only a node that has a child can be a
+    /// parent: the walk is paid for it alone, and a node without one answers no, even for
+    /// itself (both callers refuse a node as its own parent before they ask). One walk, for the
+    /// keeper and for `World::set_parent_now`.
     pub(crate) fn walks_up_to(&self, from: u32, ancestor: u32) -> (bool, u64) {
+        let has_child = self
+            .nodes
+            .get(index(ancestor))
+            .is_some_and(|entry| entry.first_child != NONE);
+        if !has_child {
+            return (false, 0);
+        }
         let mut walked = 0_u64;
         let mut up = from;
         while up != NONE {
@@ -556,13 +565,6 @@ impl HierarchyTable {
     #[cfg(test)]
     pub(crate) fn set_deepest(&mut self, deepest: u16) {
         self.deepest = deepest;
-    }
-
-    /// Whether the node `number` has a child.
-    pub(crate) fn has_child(&self, number: u32) -> bool {
-        self.nodes
-            .get(index(number))
-            .is_some_and(|entry| entry.first_child != NONE)
     }
 
     /// The height of the subtree of the node `number`: the deepest slot of its run below its
@@ -917,9 +919,9 @@ impl HierarchyTable {
             }
             if !found.closing {
                 closing.push(page);
-            }
-            if let Some(found) = self.pages.get_mut(index(page)) {
-                found.closing = true;
+                if let Some(found) = self.pages.get_mut(index(page)) {
+                    found.closing = true;
+                }
             }
             self.count_depths(core::slice::from_ref(&slot), false);
             self.free_number(slot.node, slot.entity);
