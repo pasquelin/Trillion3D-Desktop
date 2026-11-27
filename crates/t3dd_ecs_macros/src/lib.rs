@@ -19,7 +19,8 @@
 //! `#[component(storage = "dense" | "keyed", tracking = "rows" | "chunks", toggle,
 //! role = "authored" | "runtime" | "derived", replicated, no_same_bits, predicted, cosmetic,
 //! derived, group_key, relation(targets = "one" | "many", on_target_destroyed = "remove" |
-//! "destroy_source" | "keep_dangling", ordered))]`, every key optional; a key without value
+//! "destroy_source" | "keep_dangling", ordered), replace_recorded)]`, every key optional; a
+//! key without value
 //! (`predicted`) takes none. `tracking = "chunks"` is refused on a type `authored`,
 //! `replicated` or `predicted`: a type `authored` is marked row by row in every build, the
 //! others under their option (`replication`, `rollback`), and the refusal keeps adding that
@@ -30,8 +31,10 @@
 //! dense; an `ordered` link, `RelationOrder`; a link says both its rules, and has neither
 //! `storage` nor `tracking`; a switch (`toggle`) is dense. The rules the freeze holds too (a
 //! type dense, `cosmetic` local, a link never predicted) are asserted from the engine's own
-//! rule (`ShapeRule`), on the key in cause: the two never part. The derivation implements
-//! `SameBits` too, unless `no_same_bits`.
+//! rule (`ShapeRule`), on the key in cause: the two never part. `replace_recorded` (a value
+//! that changes only through an application, each replacement that changes its bits recorded)
+//! compares by `SameBits`, and is never on a link. The derivation implements `SameBits` too,
+//! unless `no_same_bits`.
 //!
 //! # `#[derive(Resource)]` and `#[derive(Event)]`
 //!

@@ -65,6 +65,10 @@ fn each_attribute_of_a_component_is_written_in_its_declaration() {
             quote!(#[component(relation(targets = "one", on_target_destroyed = "destroy_source", ordered))]),
             ". with_ordered_relation :: < Zone > (:: t3dd_ecs :: RelationTargets :: One , :: t3dd_ecs :: OnTargetDestroyed :: DestroySource)",
         ),
+        (
+            quote!(#[component(replace_recorded)]),
+            ". replace_recorded :: < Zone > ()",
+        ),
     ] {
         let text = component_text(quote! {
             #attrs
@@ -216,6 +220,14 @@ fn the_attributes_of_a_component_refuse_what_cannot_hold() {
         (
             quote!(#[component(storage(keyed))]),
             "`storage` takes a text: write `storage = \"…\"`",
+        ),
+        (
+            quote!(#[component(replace_recorded, relation(targets = "one", on_target_destroyed = "remove"))]),
+            "a link is made and undone by records of its own",
+        ),
+        (
+            quote!(#[component(replace_recorded = "yes")]),
+            "`replace_recorded` takes no value: write `replace_recorded` alone",
         ),
     ] {
         let message = refused(component(quote! {

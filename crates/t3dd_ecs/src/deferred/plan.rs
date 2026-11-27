@@ -31,7 +31,7 @@ use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, StructureKind, StructureRecord};
 use crate::entity::pairs::Linked;
 use crate::entity::table::{EntityTable, Location};
-use crate::entity::world::{World, WorldCells, link_records, step_archetype};
+use crate::entity::world::{World, WorldCells, changes_bits, link_records, step_archetype};
 use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, Predicted, StableIdentity};
 use crate::registry::archetype::{ArchetypeGraph, EMPTY_ARCHETYPE};
@@ -221,19 +221,24 @@ impl ApplyState {
     }
 }
 
-/// The keys the plan reads and so replays at once: the stable identities, and, in a world in
-/// `remote`, the authority and the switch of the predicted entities.
+/// The keys the plan reads and so replays at once: the stable identities, the types
+/// `replace_recorded` (a value given is compared with the value held, amendment 27 point 11),
+/// and, in a world in `remote`, the authority and the switch of the predicted entities.
 #[derive(Clone, Copy)]
-struct Inline {
+struct Inline<'a> {
     stable: Option<ComponentKey>,
     authority: Option<ComponentKey>,
     predicted: Option<ComponentKey>,
+    recorded: &'a [ComponentKey],
 }
 
-impl Inline {
+impl Inline<'_> {
     /// Whether the steps of `key` are replayed at once.
     fn has(self, key: ComponentKey) -> bool {
-        Some(key) == self.stable || Some(key) == self.authority || Some(key) == self.predicted
+        Some(key) == self.stable
+            || Some(key) == self.authority
+            || Some(key) == self.predicted
+            || self.recorded.contains(&key)
     }
 }
 
@@ -336,7 +341,7 @@ struct Planner<'a> {
     st: &'a mut ApplyState,
     hooks: &'a mut Hooks,
     node: u32,
-    inline: Inline,
+    inline: Inline<'a>,
     /// Whether a check of the records is plugged: read once.
     check: bool,
     /// The system of the first writer a plan stopped on its way did not reach: its node and
@@ -386,6 +391,7 @@ impl World {
             stable: cells.stable_key,
             authority: remote.then(|| cells.types.key_of::<Authority>()).flatten(),
             predicted: remote.then(|| cells.types.key_of::<Predicted>()).flatten(),
+            recorded: &cells.replace_recorded,
         };
         let check = hooks.record_check.is_some();
         let mut planner = Planner {
@@ -1008,6 +1014,66 @@ impl Planner<'_> {
         .ok_or(EcsError::WrongType)
     }
 
+    /// Whether the value at `index` of the type `key`, of a type `replace_recorded`, changes the
+    /// bits of the value its entity at `location` holds: read in its store, replayed at once.
+    /// A value that cannot be read counts as changed.
+    fn replaces_bits(
+        &mut self,
+        cx: &LaneCx<'_>,
+        location: Location,
+        key: ComponentKey,
+        index: u32,
+    ) -> Result<bool, EcsError> {
+        let decl = self.cells.types.decl(key)?;
+        let queue = Self::queue_of(cx, key)?;
+        let Some(given) = queue.as_deref().and_then(|queue| queue.value(index)) else {
+            return Ok(true);
+        };
+        let mut changes = true;
+        self.change
+            .read(key, location.archetype, location.row, &mut |held| {
+                changes = changes_bits(decl, held, &BundleValue::Reflected(given));
+            })?;
+        Ok(changes)
+    }
+
+    /// `replaces_bits`, for a keyed type: the value `entity` holds read in its store, which the
+    /// plan keeps; an entity without one adds the type.
+    fn keyed_replaces_bits(
+        &self,
+        cx: &LaneCx<'_>,
+        entity: EntityHandle,
+        key: ComponentKey,
+        index: u32,
+    ) -> Result<bool, EcsError> {
+        let decl = self.cells.types.decl(key)?;
+        let queue = Self::queue_of(cx, key)?;
+        let Some(given) = queue.as_deref().and_then(|queue| queue.value(index)) else {
+            return Ok(true);
+        };
+        let store = self
+            .cells
+            .keyed(key)?
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?;
+        Ok(store
+            .value(entity)
+            .is_some_and(|held| changes_bits(decl, held, &BundleValue::Reflected(given))))
+    }
+
+    /// The queue of the values of `key` in the lane of `cx`, borrowed to read.
+    fn queue_of<'l>(
+        cx: &LaneCx<'l>,
+        key: ComponentKey,
+    ) -> Result<AtomicRef<'l, Option<Box<dyn ValueQueue>>>, EcsError> {
+        cx.lane
+            .values
+            .get(key.index())
+            .ok_or(EcsError::UnknownType)?
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)
+    }
+
     /// The stable identity the value at `index` of `StableIdentity` holds.
     fn identity_value(
         cx: &LaneCx<'_>,
@@ -1435,8 +1501,12 @@ impl Planner<'_> {
                 self.refused();
                 return Ok(());
             }
+            let replaces =
+                decl.replace_recorded && self.keyed_replaces_bits(cx, target, key, index)?;
             if self.keyed_insert(cx, target, key, index, copy)? {
                 self.record(target, Some(key), StructureKind::Add);
+            } else if replaces {
+                self.record(target, Some(key), StructureKind::Replace);
             }
             return Ok(());
         }
@@ -1480,6 +1550,11 @@ impl Planner<'_> {
                     self.index.remove(previous, target);
                 }
                 self.index.insert(id, target)?;
+            }
+            // A type that records its replacements: its store is replayed at once, so the row
+            // holds the value the records before gave; one test of the flag for any other.
+            if decl.replace_recorded && self.replaces_bits(cx, location, key, index)? {
+                self.record(target, Some(key), StructureKind::Replace);
             }
             if decl.group_key {
                 let group = self.group_value(cx, key, index)?;

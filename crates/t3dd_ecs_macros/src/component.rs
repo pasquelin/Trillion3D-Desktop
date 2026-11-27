@@ -74,6 +74,7 @@ struct Attrs {
     derived: Option<Span>,
     group_key: Option<Span>,
     relation: Option<(RelationAttrs, Span)>,
+    replace_recorded: Option<Span>,
 }
 
 /// Reads `relation(targets = "…", on_target_destroyed = "…", ordered)`: the two rules are
@@ -202,11 +203,13 @@ impl Attrs {
                 } else if meta.path.is_ident("relation") {
                     refuse_twice(&attrs.relation, &meta)?;
                     attrs.relation = Some(relation(&meta)?);
+                } else if meta.path.is_ident("replace_recorded") {
+                    flag_at(&mut attrs.replace_recorded, &meta)?;
                 } else {
                     return Err(meta.error(
                         "a component takes `storage`, `tracking`, `toggle`, `role`, `replicated`, \
-                         `no_same_bits`, `predicted`, `cosmetic`, `derived`, `group_key` and \
-                         `relation`",
+                         `no_same_bits`, `predicted`, `cosmetic`, `derived`, `group_key`, \
+                         `relation` and `replace_recorded`",
                     ));
                 }
                 Ok(())
@@ -263,11 +266,20 @@ impl Attrs {
     }
 
     /// A link lives in its store of pairs, outside the archetypes: no place nor marks of a
-    /// column, refused on `relation` and on the key that says one.
+    /// column, refused on `relation` and on the key that says one. Its pairs are made and
+    /// undone by records of their own, never replaced: `replace_recorded` is refused on it too.
     fn check_link(&self) -> syn::Result<()> {
         let Some((_, link)) = self.relation else {
             return Ok(());
         };
+        if let Some(span) = self.replace_recorded {
+            return Err(both(
+                link,
+                span,
+                "a link is made and undone by records of its own (`Relate`, `Unrelate`), never \
+                 replaced: take `replace_recorded` off",
+            ));
+        }
         let said = self
             .storage
             .map(|(_, span)| ("storage", span))
@@ -394,6 +406,10 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
     let group_key = attrs
         .group_key
         .map(|span| quote_spanned!(span=> .with_group_key::<#ty>()));
+    // Placed on the key: a type that cannot be compared bit by bit is named there.
+    let replace_recorded = attrs
+        .replace_recorded
+        .map(|span| quote_spanned!(span=> .replace_recorded::<#ty>()));
     let relation = attrs
         .relation
         .as_ref()
@@ -412,7 +428,7 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             impl ::t3dd_ecs::Component for #ty {
                 const DECL: &'static ::t3dd_ecs::ComponentDecl = &#start
                     #storage #tracking #role #toggle #replicated #predicted #cosmetic
-                    #group_key #relation;
+                    #group_key #relation #replace_recorded;
             }
         };
         #same_bits

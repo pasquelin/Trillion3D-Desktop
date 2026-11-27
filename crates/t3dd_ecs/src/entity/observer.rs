@@ -30,6 +30,10 @@ pub enum StructureKind {
     Unrelate,
     /// The target of the link of the record just before.
     LinkTarget,
+    /// The value of a type declared `replace_recorded` was replaced by one of other bits: the
+    /// record names the entity and the type (docs/design/ecs.md amendment 27 point 11). A
+    /// replacement that keeps the bits writes none.
+    Replace,
 }
 
 /// One change of structure, 16 bytes: the entity, the type added or removed (none for a
@@ -73,8 +77,8 @@ impl StructureRecord {
         self.entity
     }
 
-    /// The type added or removed, or the type of the link; `None` for a creation or a
-    /// destruction.
+    /// The type added, removed or replaced, or the type of the link; `None` for a creation or
+    /// a destruction.
     pub const fn key(&self) -> Option<ComponentKey> {
         if self.key == NO_KEY {
             None

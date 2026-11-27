@@ -4,12 +4,13 @@
 use core::any::{Any, TypeId};
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_reflect::{Reflect, Reflected, TypeDesc};
+use t3dd_reflect::{Reflect, Reflected, TypeDesc, value_as};
 use t3dd_settings::SettingChoice;
 
 use crate::deferred::values::{ValueQueue, value_queue_cloned_for, value_queue_for};
 use crate::entity::keyed::{KeyedColumn, keyed_column_for};
 use crate::entity::pairs::{PairColumn, pair_column_for};
+use crate::query::SameBits;
 use crate::registry::detached::{DetachedColumn, detached_cloned_for, detached_moved_for};
 use crate::settings::DEFAULT_TRACKING;
 use crate::storage::{ColumnBox, column_for};
@@ -173,7 +174,14 @@ pub(crate) struct ComponentOps {
     pub(crate) order_of: Option<fn(&dyn Any) -> Option<u32>>,
     /// The type the key of order is read in, to check it is the type itself.
     pub(crate) order_type: Option<fn() -> TypeId>,
+    /// Whether a value given has the bits of the value held, for a type `replace_recorded`:
+    /// `None` when either is not a value of the type.
+    pub(crate) same_value: Option<SameValue>,
 }
+
+/// Whether the value given (moved or read through the reflection) has the bits of the value
+/// held, compared field by field (`SameBits`); `None` when either is not of the type.
+pub(crate) type SameValue = fn(&dyn Reflect, &BundleValue<'_>) -> Option<bool>;
 
 /// The declaration of a type of component (docs/design/ecs.md §3.4): its reflection, where
 /// its rows live, what is marked when they change, its switch, its role, and what the network
@@ -204,6 +212,10 @@ pub struct ComponentDecl {
     pub group_key: bool,
     /// The declaration of a type of link, stored as pairs; `None` for any other type.
     pub relation: Option<RelationDecl>,
+    /// Whether the value of the type changes only through an application (docs/design/ecs.md
+    /// amendment 27 point 11): a replacement of its value that changes its bits writes the
+    /// record `Replace`, so that an observer of the structure sees it; never written in place.
+    pub replace_recorded: bool,
     ops: ComponentOps,
 }
 
@@ -243,6 +255,7 @@ impl ComponentDecl {
             cosmetic: false,
             group_key: false,
             relation: None,
+            replace_recorded: false,
             ops,
         }
     }
@@ -301,6 +314,19 @@ impl ComponentDecl {
         ops.group_type = Some(TypeId::of::<T>);
         Self {
             group_key: true,
+            ops,
+            ..self
+        }
+    }
+
+    /// A value that changes only through an application, each replacement that changes its
+    /// bits recorded (`StructureKind::Replace`); `T` is the type itself, compared by its
+    /// `SameBits`. Another `T` compares nothing, and every replacement is then recorded.
+    pub const fn replace_recorded<T: Reflected + SameBits>(self) -> Self {
+        let mut ops = self.ops;
+        ops.same_value = Some(same_value_of::<T>);
+        Self {
+            replace_recorded: true,
             ops,
             ..self
         }
@@ -383,6 +409,7 @@ impl core::fmt::Debug for ComponentDecl {
             .field("cosmetic", &self.cosmetic)
             .field("group_key", &self.group_key)
             .field("relation", &self.relation)
+            .field("replace_recorded", &self.replace_recorded)
             .finish()
     }
 }
@@ -404,12 +431,32 @@ const fn ops_of<T: Reflected>(
         group_type: None,
         order_of: None,
         order_type: None,
+        same_value: None,
     }
 }
 
 /// The group value of a `T` behind `Any`.
 fn group_value_of<T: GroupKey>(value: &dyn Any) -> Option<u128> {
     value.downcast_ref::<T>().map(GroupKey::group_value)
+}
+
+/// Whether `given` has the bits of `held`, both values of `T`; `None` when one is not.
+fn same_value_of<T: Reflected + SameBits>(
+    held: &dyn Reflect,
+    given: &BundleValue<'_>,
+) -> Option<bool> {
+    let held = value_as::<T>(held)?;
+    match given {
+        BundleValue::Moved(value) => (**value)
+            .downcast_ref::<Option<T>>()?
+            .as_ref()
+            .map(|value| value.same_bits(held)),
+        BundleValue::Reflected(value) => match value_as::<T>(*value) {
+            Some(value) => Some(value.same_bits(held)),
+            // The carrier of its kind: converted as the store will convert it.
+            None => T::from_reflected(*value).map(|value| value.same_bits(held)),
+        },
+    }
 }
 
 /// The key of order of a `T` behind `Any`.

@@ -142,6 +142,10 @@ pub(crate) struct WorldCells {
     pub(crate) relations_by_name: Box<[ComponentKey]>,
     /// The keyed types: what a destruction empties, without a look at the other types.
     pub(crate) keyed_keys: Box<[ComponentKey]>,
+    /// The dense types declared `replace_recorded`: their stores are replayed by the plan of
+    /// an application at once, so that it compares a value given with the value held
+    /// (docs/design/ecs.md amendment 27 point 11). Most worlds hold one or none.
+    pub(crate) replace_recorded: Box<[ComponentKey]>,
     /// The keyed types and the types of links, in the order of their stable names: what a
     /// fingerprint merges with the types of an archetype.
     pub(crate) outside_by_name: Box<[ComponentKey]>,
@@ -468,8 +472,12 @@ impl World {
         let mut pairs = Vec::with_capacity(types.len());
         let mut relations = Vec::new();
         let mut keyed_keys = Vec::new();
+        let mut replace_recorded = Vec::new();
         for key in types.keys() {
             let decl = types.decl(key)?;
+            if decl.replace_recorded && decl.has_column() {
+                replace_recorded.push(key);
+            }
             let is_relation = decl.relation.is_some();
             keyed.push(
                 (matches!(decl.storage, Storage::Keyed) && !is_relation)
@@ -516,6 +524,7 @@ impl World {
             stable_key: types.key_of::<StableIdentity>(),
             relations_by_name: relations.into_boxed_slice(),
             keyed_keys: keyed_keys.into_boxed_slice(),
+            replace_recorded: replace_recorded.into_boxed_slice(),
             outside_by_name: outside.into_boxed_slice(),
             identity_order: AtomicRefCell::new(Vec::new()),
             link_order: AtomicRefCell::new(Vec::new()),
@@ -820,14 +829,15 @@ impl World {
         self.insert(entity, key, BundleValue::Reflected(value))
     }
 
-    /// Gives `entity` the component of `key` from `source`.
+    /// Gives `entity` the component of `key` from `source`: the record of an addition, or of
+    /// a replacement of a type `replace_recorded` that changes its bits (`Replace`).
     fn insert(
         &mut self,
         entity: EntityHandle,
         key: ComponentKey,
         source: BundleValue<'_>,
     ) -> Result<(), EcsError> {
-        let added = {
+        let done = {
             let cells: &WorldCells = &self.cells;
             let decl = cells.types.decl(key)?;
             if decl.relation.is_some() {
@@ -848,11 +858,24 @@ impl World {
                 Some(_) => identity_in(cells, &mut change, location)?,
                 None => None,
             };
-            let added = match decl.storage {
+            let done = match decl.storage {
                 Storage::Keyed => {
-                    let replaced = cells.keyed(key)?.exclusive()?.insert(entity, source)?;
+                    let mut store = cells.keyed(key)?.exclusive()?;
+                    // A value held, compared before the new one takes its place: a type that
+                    // does not record its replacements compares nothing.
+                    let changes = decl.replace_recorded
+                        && store
+                            .value(entity)
+                            .is_some_and(|held| changes_bits(decl, held, &source));
+                    let replaced = store.insert(entity, source)?;
                     change.touch(&[key]);
-                    !replaced
+                    if !replaced {
+                        Some(StructureKind::Add)
+                    } else if changes {
+                        Some(StructureKind::Replace)
+                    } else {
+                        None
+                    }
                 }
                 Storage::Dense => insert_dense(
                     cells,
@@ -873,16 +896,11 @@ impl World {
                 }
                 index.insert(id, entity)?;
             }
-            added
+            done
         };
-        if added {
+        if let Some(kind) = done {
             self.notify(
-                &[StructureRecord::new(
-                    entity,
-                    Some(key),
-                    StructureKind::Add,
-                    0,
-                )],
+                &[StructureRecord::new(entity, Some(key), kind, 0)],
                 AppliedFrom::Immediate,
             );
         }
@@ -1852,23 +1870,51 @@ fn group_for(
     }
 }
 
+/// Whether giving `source` to the type `decl` declares, whose value held is `held`, changes
+/// its bits: what writes `Replace` for a type `replace_recorded`. A value that cannot be
+/// compared counts as changed: a replacement is never lost in silence.
+pub(crate) fn changes_bits(
+    decl: &ComponentDecl,
+    held: &dyn Reflect,
+    source: &BundleValue<'_>,
+) -> bool {
+    decl.ops()
+        .same_value
+        .and_then(|same| same(held, source))
+        .is_none_or(|same| !same)
+}
+
 /// Gives the dense type `key` to `entity`: replaced in place when it has it, else the entity
 /// moves to the archetype with it. The value is converted and its bounds checked once, into
 /// its store, and the columns of the entity are held, before any row moves; the value is
-/// dropped on a refusal. Returns whether the type was added.
+/// dropped on a refusal. Returns the record it writes: `Add` for a type added, `Replace` for
+/// a value of a type `replace_recorded` replaced by one of other bits, none otherwise.
 fn insert_dense(
     cells: &WorldCells,
     rules: &EcsRules,
     change: &mut Change<'_>,
     given: Given<'_>,
     source: BundleValue<'_>,
-) -> Result<bool, EcsError> {
-    let Given { location, key, .. } = given;
+) -> Result<Option<StructureKind>, EcsError> {
+    let Given {
+        location,
+        key,
+        decl,
+        ..
+    } = given;
     let mut graph = cells.archetypes_mut()?;
     let has_store = change.has_store(key);
     let had = graph.get(location.archetype)?.has(key);
     if had && !has_store {
-        return Ok(false);
+        return Ok(None);
+    }
+    // The value held, compared before it is replaced: only for a type that records its
+    // replacements, one test of its flag for any other.
+    let mut replaced = false;
+    if had && decl.replace_recorded {
+        change.read(key, location.archetype, location.row, &mut |held| {
+            replaced = changes_bits(decl, held, &source);
+        })?;
     }
     if has_store {
         change.stage(key, source)?;
@@ -1883,7 +1929,11 @@ fn insert_dense(
         // The value waits no more: dropped with the refusal.
         change.unstage(key)?;
     }
-    placed
+    Ok(match placed? {
+        true => Some(StructureKind::Add),
+        false if replaced => Some(StructureKind::Replace),
+        false => None,
+    })
 }
 
 /// What `insert` already read of the component it gives: the entity, where it lives, the type
@@ -2119,7 +2169,10 @@ impl StageValues<'_, '_> {
         value: BundleValue<'_>,
     ) -> Result<(), EcsError> {
         let cells = self.cells;
-        let key = cells.types.key_of_decl(named).ok_or(EcsError::UnknownType)?;
+        let key = cells
+            .types
+            .key_of_decl(named)
+            .ok_or(EcsError::UnknownType)?;
         let decl = cells.types.decl(key)?;
         if self.seen.capacity() <= key.index() {
             return Err(EcsError::UnknownType);
@@ -2697,10 +2750,16 @@ mod tests {
         world.remove_now(entity, weight)?;
         assert_eq!(taken(&world) - before, 1, "a removal");
         // The entity is whole after its three moves.
-        let team = world.types().key_of::<Team>().ok_or(EcsError::UnknownType)?;
+        let team = world
+            .types()
+            .key_of::<Team>()
+            .ok_or(EcsError::UnknownType)?;
         let read = world.read_reflected(entity, team)?;
         assert_eq!(t3dd_reflect::value_as::<Team>(&*read), Some(&Team(2)));
-        let spot = world.types().key_of::<Spot>().ok_or(EcsError::UnknownType)?;
+        let spot = world
+            .types()
+            .key_of::<Spot>()
+            .ok_or(EcsError::UnknownType)?;
         let read = world.read_reflected(entity, spot)?;
         assert_eq!(t3dd_reflect::value_as::<Spot>(&*read), Some(&Spot(1.0)));
         Ok(())
