@@ -554,8 +554,8 @@ fn check_graphs(config: &SchedulerConfig) -> Result<(), TaskError> {
     )
 }
 
-/// The tables of the lanes, the timers and the jobs. `job.max_running`, which `t3dd_command`
-/// declares and checks, is taken as it is.
+/// The tables of the lanes, the timers and the jobs, with `job.max_running`, which
+/// `t3dd_command` declares, within its bounds.
 fn check_tables(config: &SchedulerConfig) -> Result<(), TaskError> {
     type T = TaskSettings;
     type J = TaskJobSlotsSettings;

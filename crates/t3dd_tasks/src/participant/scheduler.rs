@@ -902,7 +902,7 @@ impl Scheduler {
                 crate::commands::participants_within(topology.units_max(), frame),
             ),
             topology,
-            shared.throttle.ratio_measured(),
+            shared.throttle.measured(),
         )?;
         // The topology and its plan written together, under their two locks taken in the
         // order of every reader (the plan, then the topology): a worker that reads the

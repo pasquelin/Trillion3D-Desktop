@@ -121,7 +121,7 @@ pub struct ThrottleReading {
 /// The ratio of the levels `config` gives on `topology`, the ratio `measured` known: posed
 /// by the project, or the rule, brought to the most of `task.throttle.level_ratio` when the
 /// rule passes it (amendment 26 point 8); whether it was. The probe and the check of a
-/// configuration (`check::resolved_combinations`) read it here.
+/// configuration (`check::check_resolved`) read it here.
 pub(crate) fn level_ratio_of(
     config: &ThrottleConfig,
     topology: &CpuTopology,
@@ -396,7 +396,7 @@ impl Throttle {
     }
 
     /// The ratio measured at start, when it was.
-    fn measured(&self) -> Option<f64> {
+    pub(crate) fn measured(&self) -> Option<f64> {
         self.level
             .measured_present
             .load(Ordering::Acquire)
@@ -408,11 +408,6 @@ impl Throttle {
     /// rule passes it (amendment 26 point 8); whether it was.
     fn level_ratio(&self, shared: &Shared, config: &ThrottleConfig) -> (Option<f64>, bool) {
         level_ratio_of(config, &lock(&shared.topology), self.measured())
-    }
-
-    /// The ratio measured of the levels, if any.
-    pub(crate) fn ratio_measured(&self) -> Option<f64> {
-        self.measured()
     }
 
     /// Recomputes the factor from the ratio of the levels; the factor and the threshold of
