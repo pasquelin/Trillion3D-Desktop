@@ -154,3 +154,8 @@ static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 const ORIGIN: (u32, u32) = (0, 1);
 
 const NEXT_LINE: usize = LINE_BYTES + 1;
+
+/// Between `::<…>` after a method, a name is read as any name.
+fn generic_named(values: &[u8]) -> usize {
+    values.as_chunks::<LINE_BYTES>().0.len()
+}

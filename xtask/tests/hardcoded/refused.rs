@@ -149,3 +149,11 @@ const RETRIES: u32 = 1; // refused: constant-without-phrase
 static FIRST: usize = 0; // refused: constant-without-phrase
 
 const BACKWARD: i64 = -1; // refused: fixed-constant-without-kind
+
+/// What is written between `::<…>` after a method is read: a constant argument, and the
+/// length of an array in a type there.
+fn generic_arguments(values: &[u32]) -> usize {
+    let pairs = values.as_chunks::<4096>().0.len(); // refused: literal-in-expression
+    let kept = values.iter().copied().collect::<Vec<[u32; 16]>>(); // refused: literal-array-length
+    pairs + kept.len()
+}

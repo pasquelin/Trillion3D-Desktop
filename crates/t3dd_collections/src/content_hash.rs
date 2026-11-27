@@ -20,6 +20,9 @@ const CONTENT_HASH_TEXT_FORM: &str = "a content hash: 64 lowercase hexadecimal d
 /// Fixed (math): the sixteen hexadecimal digits, by value.
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
+/// Fixed (math): the hexadecimal digits of one byte, the high one then the low one.
+const HEX_DIGITS_PER_BYTE: usize = 2;
+
 /// The hash of a content.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ContentHash(pub [u8; CONTENT_HASH_BYTES]);
@@ -34,7 +37,7 @@ impl ContentHash {
 
     /// Writes the text form: 64 lowercase hexadecimal digits.
     pub fn write_text(&self, out: &mut [u8; CONTENT_HASH_TEXT_BYTES]) {
-        for ([high, low], byte) in out.as_chunks_mut::<2>().0.iter_mut().zip(self.0) {
+        for ([high, low], byte) in out.as_chunks_mut::<HEX_DIGITS_PER_BYTE>().0.iter_mut().zip(self.0) {
             *high = HEX_DIGITS[usize::from(byte >> 4)];
             *low = HEX_DIGITS[usize::from(byte & 0x0f)];
         }
@@ -51,7 +54,7 @@ impl ContentHash {
             return Err(invalid);
         }
         let mut bytes = [0_u8; CONTENT_HASH_BYTES];
-        for (byte, &[high, low]) in bytes.iter_mut().zip(digits.as_chunks::<2>().0) {
+        for (byte, &[high, low]) in bytes.iter_mut().zip(digits.as_chunks::<HEX_DIGITS_PER_BYTE>().0) {
             let high = hex_value(high).ok_or(invalid)?;
             let low = hex_value(low).ok_or(invalid)?;
             *byte = (high << 4) | low;

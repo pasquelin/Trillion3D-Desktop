@@ -964,6 +964,11 @@ impl<'ast> Visit<'ast> for Reader<'_> {
             }
             Expr::MethodCall(call) => {
                 self.visit_expr(&call.receiver);
+                // What is written between `::<…>`: a constant argument, a type and the length
+                // of an array in it, as in the generic arguments of a path.
+                if let Some(turbofish) = &call.turbofish {
+                    self.visit_angle_bracketed_generic_arguments(turbofish);
+                }
                 let radix = radix_place(RADIX_METHODS, &call.method.to_string());
                 self.arguments(call.args.iter(), radix);
             }
