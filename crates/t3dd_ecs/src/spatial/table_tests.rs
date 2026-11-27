@@ -978,8 +978,9 @@ fn a_subtree_too_deep_is_refused_by_both_ways() -> Outcome {
 /// New archetypes that hold a link, each in an application that asks nothing else of the
 /// keeper, the room of the plan made large beforehand so that it does not grow: a rank given to
 /// each child of a root, every other one after its `Placement` is taken off. The account of the
-/// table follows the room of the list of the archetypes that hold a link: a recount after each
-/// application finds it as it was (docs/design/ecs.md amendment 31 point 13 (c)).
+/// table follows the room of the list of the archetypes that hold a link, which grows in the
+/// test: a recount after each application finds it as it was (docs/design/ecs.md amendment 31
+/// point 13 (c)).
 #[test]
 fn a_new_linked_archetype_is_counted() -> Outcome {
     let mut world = doomed_world()?;
@@ -996,6 +997,12 @@ fn a_new_linked_archetype_is_counted() -> Outcome {
         table.reserve_plan(room, room, room);
         table.recount();
     }
+    let linked_room = |world: &World| -> Result<usize, EcsError> {
+        let table = world.resource::<HierarchyTable>()?;
+        let work = table.work.try_borrow().map_err(|_| EcsError::Busy)?;
+        Ok(work.linked.capacity())
+    };
+    let first_room = linked_room(&world)?;
     let still = |world: &World| -> Outcome {
         let table = world.resource::<HierarchyTable>()?;
         let counted = table.counted.load(Ordering::Relaxed);
@@ -1011,5 +1018,7 @@ fn a_new_linked_archetype_is_counted() -> Outcome {
         world.insert_now(child, Doomed { rank: 0 })?;
         still(&world)?;
     }
+    // The room of the list did change in the test: the account had something to follow.
+    assert_ne!(linked_room(&world)?, first_room);
     Ok(())
 }

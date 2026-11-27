@@ -163,7 +163,7 @@ pub(crate) struct KeeperWork {
     /// The archetypes of the world already looked at for a `ParentLink`.
     archetypes_seen: usize,
     /// The archetypes of the world that hold a `ParentLink`.
-    linked: Vec<ArchetypeId>,
+    pub(crate) linked: Vec<ArchetypeId>,
     /// The room of the lists of the plan last made: chunks of entities alone, chunks of nodes,
     /// archetypes.
     plan_need: (usize, usize, usize),
