@@ -115,10 +115,20 @@ impl GlobalPlacement {
 /// parent its target. A parent destroyed detaches its children; a link that would close a
 /// cycle, or name an entity that is not live, is refused and taken off.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect)]
-#[reflect(name = "spatial.parent", version = 1)]
+#[reflect(name = "spatial.parent", version = 1, default)]
 pub struct ParentLink {
     /// The parent.
     pub parent: EntityHandle,
+}
+
+impl Default for ParentLink {
+    /// The link to nothing (`EntityHandle::DANGLING`): what a value read through the
+    /// reflection starts from, before its parent is read; left so, it is refused.
+    fn default() -> Self {
+        Self {
+            parent: EntityHandle::DANGLING,
+        }
+    }
 }
 
 /// The links of an entity in its hierarchy, kept by the world at the point of application

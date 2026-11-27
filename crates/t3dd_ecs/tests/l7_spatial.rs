@@ -1,0 +1,29 @@
+//! The tests of the lot L7 of `docs/design/ecs.md` (§3.12, §3.18, §12, §14): the placement
+//! and the hierarchy; the table of the hierarchy and its keeper; the propagation by dirty
+//! trees and by levels, to the bit; the shear; the exactness at 2⁴²; the jump; the settings
+//! `ecs.spatial.*` and their reader.
+
+#[path = "common/machine.rs"]
+mod machine;
+
+#[path = "common/runner.rs"]
+#[expect(
+    dead_code,
+    reason = "the bench of a step is shared by the tests of the lots L6a, L6b and L7; these use only its graph with a phase that reacts"
+)]
+mod runner;
+
+#[path = "l7_spatial/support.rs"]
+mod support;
+
+#[path = "l7_spatial/hierarchy.rs"]
+mod hierarchy;
+
+#[path = "l7_spatial/propagation.rs"]
+mod propagation;
+
+#[path = "l7_spatial/jump.rs"]
+mod jump;
+
+#[path = "l7_spatial/settings.rs"]
+mod settings;

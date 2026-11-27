@@ -95,6 +95,9 @@ pub(crate) struct Work {
     dirty: BitSet,
     /// The global placements of the segment being computed, by rank.
     segment: Vec<GlobalPlacement>,
+    /// Whether a run went before: the first computes every row, whatever its marks say (a
+    /// row made at the first version of the world is not after any version).
+    started: bool,
 }
 
 /// What a run reads: the storage, the keys, the versions and the table.
@@ -203,8 +206,14 @@ impl Work {
         self.match_archetypes(run)?;
         let stores = Stores::borrow(run)?;
         let mut ran = Ran::default();
-        self.alone_rows(run, &stores, &mut ran)?;
-        let dirty = self.mark_dirty(run, &stores, &mut ran)?;
+        let first = !core::mem::replace(&mut self.started, true);
+        self.alone_rows(run, &stores, first, &mut ran)?;
+        let dirty = if first {
+            self.mark_all(run.table);
+            u32::try_from(run.table.node_count()).unwrap_or(u32::MAX)
+        } else {
+            self.mark_dirty(run, &stores, &mut ran)?
+        };
         if dirty > 0 {
             let attached = u32::try_from(run.table.node_count()).unwrap_or(u32::MAX);
             let form =
@@ -235,18 +244,20 @@ impl Work {
         }
     }
 
-    /// The entities alone whose `Placement` changed since the last run.
+    /// The entities alone whose `Placement` changed since the last run; all of them at the
+    /// first run (`every`).
     fn alone_rows(
         &self,
         run: &Run<'_>,
         stores: &Stores<'_>,
+        every: bool,
         ran: &mut Ran,
     ) -> Result<(), EcsError> {
-        if run.cells.stores.type_version(run.keys.placement)? <= run.since {
+        if !every && run.cells.stores.type_version(run.keys.placement)? <= run.since {
             return Ok(());
         }
         for &archetype in &self.alone {
-            if stores.placement.column_version(archetype)? <= run.since {
+            if !every && stores.placement.column_version(archetype)? <= run.since {
                 continue;
             }
             let mut failure = Ok(());
@@ -254,7 +265,7 @@ impl Work {
                 .layouts
                 .chunks_in_order(archetype, &mut |block, rows| {
                     if failure.is_ok() {
-                        failure = alone_chunk(run, stores, archetype, block, rows, ran);
+                        failure = alone_chunk(run, stores, archetype, block, rows, every, ran);
                     }
                 })?;
             failure?;
@@ -468,11 +479,12 @@ fn alone_chunk(
     archetype: ArchetypeId,
     block: BlockIndex,
     rows: u32,
+    every: bool,
     ran: &mut Ran,
 ) -> Result<(), EcsError> {
     let placements = stores.placement.chunk::<Placement>(archetype, block)?;
     let marks = placements.meta().marks();
-    if !marks.changed_since(run.since) {
+    if !every && !marks.changed_since(run.since) {
         return Ok(());
     }
     let mut globals = stores
@@ -481,7 +493,7 @@ fn alone_chunk(
     let (rows_out, marks_out) = globals.parts_mut();
     let mut changed = false;
     for row in 0..at(rows) {
-        if marks.row_version(row) <= run.since {
+        if !every && marks.row_version(row) <= run.since {
             continue;
         }
         let (Some(local), Some(slot)) = (placements.rows().get(row), rows_out.get_mut(row)) else {
@@ -807,4 +819,157 @@ pub fn propagate(
     table: ResourceRead<'_, HierarchyTable>,
 ) -> Result<(), EcsError> {
     propagation.run(&table)
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_math::{Quat, Vec3, WorldPosition};
+    use t3dd_tasks::NodeRank;
+
+    use super::*;
+    use crate::change::NodeSet;
+    use crate::change::step::one_version;
+    use crate::entity::ReflectedValues;
+    use crate::entity::world::World;
+    use crate::registry::decl::Component;
+    use crate::registry::frozen::TypeRegistry;
+    use crate::registry::rules::{EcsFacts, EcsRules};
+    use crate::spatial::rows::write_row;
+    use crate::spatial::table::PropagationCosts;
+    use crate::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
+
+    /// A world of the module `spatial` keeping its hierarchy, of small chunks.
+    fn world() -> Result<World, EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&SPATIAL_TYPES);
+        registry.declare_resources(&SPATIAL_RESOURCES);
+        let types = registry.freeze()?;
+        let mut rules = EcsRules::with_rules(EcsFacts {
+            l1d_bytes: Some(32 * 1024),
+            page_bytes: 4 * 1024,
+            allowed_bytes: 1 << 30,
+            returns_to_system: true,
+            memory_budget_bytes: 1 << 29,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        });
+        rules.chunk_target_bytes = Some(1024);
+        rules.chunk_min_rows = 1;
+        let mut world = World::new(&types, &rules)?;
+        world.keep_hierarchy()?;
+        Ok(world)
+    }
+
+    /// A placement turned by `turn` at `x`.
+    fn local(x: f64, turn: f32) -> Placement {
+        Placement {
+            position: WorldPosition::from_array([x, 1.0, -2.0]),
+            rotation: Quat::from_axis_angle(Vec3::Y, turn),
+            scale: Vec3::new(1.0, 2.0, 0.5),
+        }
+    }
+
+    /// A forest of 600 entities: one root in twenty, the others under an entity made before.
+    fn forest(world: &mut World) -> Result<Vec<EntityHandle>, EcsError> {
+        let mut made: Vec<EntityHandle> = Vec::new();
+        for at in 0..600_u32 {
+            let placement = local(f64::from(at), 0.1);
+            let global = GlobalPlacement::default();
+            let parent = if at % 20 == 0 {
+                None
+            } else {
+                made.get(usize::try_from(at / 3).unwrap_or(0)).copied()
+            };
+            let entity = match parent {
+                Some(parent) => world.create_now(&mut ReflectedValues(&[
+                    (Placement::DECL, &placement),
+                    (GlobalPlacement::DECL, &global),
+                    (ParentLink::DECL, &ParentLink { parent }),
+                ]))?,
+                None => world.create_now(&mut ReflectedValues(&[
+                    (Placement::DECL, &placement),
+                    (GlobalPlacement::DECL, &global),
+                ]))?,
+            };
+            made.push(entity);
+        }
+        Ok(made)
+    }
+
+    /// Steps after steps on a forest, entities moved in each step out of the measure, by each
+    /// form in turn: the run of the propagation (the body of its system) allocates nothing once
+    /// its work table holds the biggest tree. The node around it is the one of every system,
+    /// measured by `system_node_allocates_nothing`.
+    #[test]
+    fn propagation_allocates_nothing() -> Result<(), EcsError> {
+        let mut world = world()?;
+        let made = forest(&mut world)?;
+        let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
+        let state = PropagationState {
+            keys,
+            work: AtomicRefCell::new(Work::default()),
+        };
+        let mut binding = world.storage_binding()?;
+        let share = binding.share();
+        drop(binding);
+        let mut since = WorldVersion(0);
+        let mut turn = 0_u16;
+        let mut frame = |world: &mut World, costs: PropagationCosts| -> Result<u64, EcsError> {
+            world.set_propagation_costs(costs)?;
+            let step = one_version(world.version().0.saturating_add(1));
+            world.open_step(step)?;
+            for entity in made.iter().step_by(17) {
+                turn = turn.wrapping_add(1);
+                let moved = local(f64::from(turn), f32::from(turn % 200) / 100.0);
+                write_row(&world.cells, keys.placement, *entity, moved, step.start.0)?;
+            }
+            world
+                .cells
+                .stores
+                .raise_type_version(keys.placement, step.start.0);
+            let table = share.resource_read::<HierarchyTable>()?;
+            let propagation = Propagation {
+                state: &state,
+                share: &share,
+                version: step.start,
+                since,
+            };
+            let mut outcome = Ok(());
+            let allocations = allocation_counter::measure(|| {
+                outcome = propagation.run(&table);
+            })
+            .count_total;
+            outcome?;
+            drop(table);
+            since = step.start;
+            let mut ran = NodeSet::with_capacity(1);
+            ran.insert(NodeRank(0));
+            world.written_in(step, &ran);
+            Ok(allocations)
+        };
+        let dirty = PropagationCosts {
+            dirty_trees_ns: 1.0,
+            levels_ns: 1.0e12,
+        };
+        let levels = PropagationCosts {
+            dirty_trees_ns: 1.0e12,
+            levels_ns: 1.0,
+        };
+        for _ in 0..3 {
+            frame(&mut world, dirty)?;
+            frame(&mut world, levels)?;
+        }
+        let before = world.hierarchy_status()?;
+        for _ in 0..5 {
+            assert_eq!(frame(&mut world, dirty)?, 0);
+            assert_eq!(frame(&mut world, levels)?, 0);
+        }
+        let after = world.hierarchy_status()?;
+        // Both forms ran, and computed: an allocation-free run that computes nothing proves
+        // nothing.
+        assert_eq!(after.dirty_tree_runs - before.dirty_tree_runs, 5);
+        assert_eq!(after.level_runs - before.level_runs, 5);
+        assert!(after.rows_written > before.rows_written);
+        Ok(())
+    }
 }
