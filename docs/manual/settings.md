@@ -105,6 +105,16 @@ nor written.
 Each time a file is written, the previous version is kept: a removed line can always be
 restored.
 
+A setting that exists once per key has one name per key: the key takes the place of the `*` of
+its declared name, at the end (`journal.level.*` gives `"journal.level.render"`) or in the
+middle (`frame.family.*.budget_permille` gives `"frame.family.npc_decide.budget_permille"`). A
+module places the key where it wants in the declaration of the setting,
+`#[setting(name = "frame.family.*.budget_permille", keys = "frame_families", …)]`: the full
+name, starting with the domain of the set, with one `*` that holds a whole segment, and ending
+with the name of the field once the `*` is taken out. Without `name`, the key goes at the end.
+Any other form does not compile, and the error says what to write. A former name of such a
+setting (`renamed_from`) holds its `*` too, wherever it is.
+
 ## On the command line
 
 - `--set name=value` sets a value in the session; `name@world=value` aims at one world.
