@@ -67,9 +67,7 @@ impl JournalSink for Collected {
 /// pass starts later than any instant read before the call.
 fn settle() {
     for _ in 0..2 {
-        while drain().busy {
-            std::thread::yield_now();
-        }
+        drain_once();
         std::thread::sleep(Duration::from_millis(1));
     }
 }
