@@ -22,6 +22,7 @@ design = "docs/design/gpu.md"
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
 objc2 = { workspace = true }
 block2 = { workspace = true }
+arc-swap = { workspace = true }
 objc2-foundation = { workspace = true }
 objc2-metal = { workspace = true }
 objc2-quartz-core = { workspace = true }
