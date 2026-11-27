@@ -3,7 +3,7 @@
 //!
 //! The caller never holds a native object: it holds a [`NativeSlot`] (rank, generation, device
 //! tag). Each slot of the table has, in one word, its generation and its status (vacant,
-//! reserved, live, retiring, being released, waiting for its empty descriptor, exhausted); the
+//! reserved, live, retiring, being released, between the two steps of its release, exhausted); the
 //! epoch noted at its retirement; the count of the objects that name it (its dependants); the
 //! slot it names itself, if any; and its link in the stack of free slots.
 //!
@@ -14,11 +14,12 @@
 //!   live or not of that generation ([`NativeTable::resolve`]).
 //! - A retirement marks the slot, adds one to `R`, then reads `E` and notes it
 //!   ([`NativeTable::retire`]).
-//! - A release is accepted only once `K ≥ r` and no object names this one; an object that has a
-//!   case in a binding table is released in two steps: its empty descriptor is written first,
-//!   and the object goes only once the point noted after that write is reached
-//!   ([`NativeTable::release`]). Only then does its storage give the object back, its
-//!   generation move, and the slot go back on the stack.
+//! - A release is accepted only once `K ≥ r` and no object names this one. An object that has a
+//!   case in a binding table, or that is in the residency set, is released in two steps: the
+//!   caller makes the first (writes the empty descriptor of the case, or takes the allocation out
+//!   of the residency set) and notes the point after which it holds; the object goes only once
+//!   that point is reached ([`NativeTable::release`]). Only then does its storage give the object
+//!   back, its generation move, and the slot go back on the stack.
 //!
 //! **What a slot holds, without any `unsafe`** (invariant 5, amendment 1, line 25): an
 //! `ArcSwapOption` of `arc-swap`, beside the words. The creation stores the object, then
@@ -68,12 +69,12 @@ pub fn prime_this_thread() {
 }
 
 /// Fixed (format): the bits of the slot word under the generation: the status, then the mark of
-/// an object that has a case in a binding table.
+/// an object released in two steps.
 const STATUS_MASK: u64 = 0b111;
 
-/// Fixed (format): the bit of the slot word that says the object has a case in a binding table,
-/// and is released in two steps.
-const CASE_BIT: u64 = 0b1000;
+/// Fixed (format): the bit of the slot word that says the object is released in two steps: it has
+/// a case in a binding table, or it is in the residency set.
+const TWO_STEPS_BIT: u64 = 0b1000;
 
 /// Fixed (format): where the generation starts in the slot word, and where the tag starts in the
 /// word of the free stack: the high 32 bits.
@@ -100,10 +101,10 @@ enum Status {
     Retiring,
     /// Held by one release, for the time of its checks.
     Releasing,
-    /// Its object has a case whose empty descriptor is to be written.
-    NullPending,
-    /// Its empty descriptor is written; the object goes once the noted point is reached.
-    NullWritten,
+    /// Its object is released in two steps, and the first is to be made.
+    FirstStepPending,
+    /// The first step is made; the object goes once the noted point is reached.
+    FirstStepDone,
     /// Its generations are spent: never taken again.
     Exhausted,
 }
@@ -116,8 +117,8 @@ const STATUSES: [Status; 8] = [
     Status::Live,
     Status::Retiring,
     Status::Releasing,
-    Status::NullPending,
-    Status::NullWritten,
+    Status::FirstStepPending,
+    Status::FirstStepDone,
     Status::Exhausted,
 ];
 
@@ -139,10 +140,10 @@ impl Status {
     }
 }
 
-/// The word of a slot: its generation, its status and its case mark.
+/// The word of a slot: its generation, its status and its mark of two steps.
 #[inline]
-fn word(generation: u32, status: Status, has_case: bool) -> u64 {
-    (u64::from(generation) << HIGH_HALF) | status as u64 | if has_case { CASE_BIT } else { 0 }
+fn word(generation: u32, status: Status, two_steps: bool) -> u64 {
+    (u64::from(generation) << HIGH_HALF) | status as u64 | if two_steps { TWO_STEPS_BIT } else { 0 }
 }
 
 #[inline]
@@ -152,8 +153,8 @@ fn generation_of(word: u64) -> u32 {
 }
 
 #[inline]
-fn has_case(word: u64) -> bool {
-    word & CASE_BIT != 0
+fn two_steps(word: u64) -> bool {
+    word & TWO_STEPS_BIT != 0
 }
 
 /// The word of the free stack: the rank on top and a tag that changes at every change of the
@@ -201,12 +202,12 @@ impl NativeSlot {
 /// The metadata of one slot.
 #[derive(Debug)]
 struct Slot {
-    /// Generation, status, case mark.
+    /// Generation, status, mark of two steps.
     state: AtomicU64,
     /// The epoch its retirement noted, or [`NOT_NOTED`].
     retired_at: AtomicU64,
-    /// The point noted once its empty descriptor is written.
-    null_point: AtomicU64,
+    /// The point noted once the first step of its release is made.
+    step_point: AtomicU64,
     /// The objects that name this one.
     dependants: AtomicU32,
     /// The rank of the slot this object names, or [`NO_RANK`].
@@ -247,8 +248,8 @@ pub enum NotYet {
     Epoch,
     /// Objects still name this one.
     Dependants,
-    /// The point noted after the empty descriptor was written is not reached.
-    NullPoint,
+    /// The point noted after the first step of a release in two steps is not reached.
+    StepPoint,
     /// Another release of the same slot is under way.
     Busy,
 }
@@ -267,9 +268,9 @@ pub enum ReleaseRefusal {
 pub enum ReleaseStep {
     /// The object was given back and the slot is free.
     Freed,
-    /// The object has a case: the caller writes its empty descriptor, then calls
-    /// [`NativeTable::null_written`]; the object goes at a later release.
-    WriteNull,
+    /// The object is released in two steps: the caller makes the first, then calls
+    /// [`NativeTable::first_step_done`]; the object goes at a later release.
+    FirstStep,
 }
 
 impl<T> NativeTable<T> {
@@ -283,7 +284,7 @@ impl<T> NativeTable<T> {
             .map(|index| Slot {
                 state: AtomicU64::new(word(0, Status::Vacant, false)),
                 retired_at: AtomicU64::new(NOT_NOTED),
-                null_point: AtomicU64::new(0),
+                step_point: AtomicU64::new(0),
                 dependants: AtomicU32::new(0),
                 holds: AtomicU32::new(NO_RANK),
                 next_free: AtomicU32::new(if index + 1 < capacity {
@@ -332,6 +333,13 @@ impl<T> NativeTable<T> {
                 let _kept: *const T = Arc::into_raw(object);
             }
         }
+    }
+
+    /// Whether the slot of rank `rank` is live: published, and not retiring.
+    pub(crate) fn is_live(&self, rank: usize) -> bool {
+        self.slots
+            .get(rank)
+            .is_some_and(|slot| Status::of(slot.state.load(Ordering::SeqCst)) == Status::Live)
     }
 
     /// The slots whose generations are spent, never taken again.
@@ -539,7 +547,7 @@ impl<T> NativeTable<T> {
                 _ => BridgeError::AlreadyRetiring,
             });
         }
-        let marked = word(slot.generation, Status::Retiring, has_case(live));
+        let marked = word(slot.generation, Status::Retiring, two_steps(live));
         target
             .state
             .compare_exchange(live, marked, Ordering::SeqCst, Ordering::Relaxed)
@@ -565,9 +573,9 @@ impl<T> NativeTable<T> {
     /// go, and the slot goes back on the stack. The object is taken out of its slot and given
     /// to `give_back`, at the service point: its last count falls there, never on a worker.
     ///
-    /// An object with a case goes in two steps: the first accepted call answers
-    /// [`ReleaseStep::WriteNull`]; once the empty descriptor is written and
-    /// [`NativeTable::null_written`] has noted its point, a later call asks `point_reached`
+    /// An object released in two steps: the first accepted call answers
+    /// [`ReleaseStep::FirstStep`]; once the caller made the first step and
+    /// [`NativeTable::first_step_done`] has noted its point, a later call asks `point_reached`
     /// whether that point is reached, and only then gives the object back.
     pub(crate) fn release(
         &self,
@@ -581,7 +589,7 @@ impl<T> NativeTable<T> {
             return Err(ReleaseRefusal::Refused(BridgeError::StaleHandle));
         }
         match Status::of(before) {
-            Status::Retiring | Status::NullPending | Status::NullWritten => {}
+            Status::Retiring | Status::FirstStepPending | Status::FirstStepDone => {}
             Status::Releasing => return Err(ReleaseRefusal::NotYet(NotYet::Busy)),
             _ => return Err(ReleaseRefusal::Refused(BridgeError::NotLive)),
         }
@@ -589,8 +597,8 @@ impl<T> NativeTable<T> {
         if retired_at == NOT_NOTED || self.epochs.reached() < retired_at {
             return Err(ReleaseRefusal::NotYet(NotYet::Epoch));
         }
-        let case = has_case(before);
-        let releasing = word(slot.generation, Status::Releasing, case);
+        let in_two = two_steps(before);
+        let releasing = word(slot.generation, Status::Releasing, in_two);
         if target
             .state
             .compare_exchange(before, releasing, Ordering::SeqCst, Ordering::Relaxed)
@@ -602,20 +610,20 @@ impl<T> NativeTable<T> {
             target.state.store(before, Ordering::SeqCst);
             return Err(ReleaseRefusal::NotYet(NotYet::Dependants));
         }
-        if case {
+        if in_two {
             match Status::of(before) {
-                Status::NullWritten => {
-                    if !point_reached(target.null_point.load(Ordering::Acquire)) {
+                Status::FirstStepDone => {
+                    if !point_reached(target.step_point.load(Ordering::Acquire)) {
                         target.state.store(before, Ordering::SeqCst);
-                        return Err(ReleaseRefusal::NotYet(NotYet::NullPoint));
+                        return Err(ReleaseRefusal::NotYet(NotYet::StepPoint));
                     }
                 }
                 _ => {
                     target.state.store(
-                        word(slot.generation, Status::NullPending, case),
+                        word(slot.generation, Status::FirstStepPending, in_two),
                         Ordering::SeqCst,
                     );
-                    return Ok(ReleaseStep::WriteNull);
+                    return Ok(ReleaseStep::FirstStep);
                 }
             }
         }
@@ -624,18 +632,18 @@ impl<T> NativeTable<T> {
         Ok(ReleaseStep::Freed)
     }
 
-    /// Notes that the empty descriptor of `slot`'s case is written, and the point after which
-    /// its object may go. Refused unless the slot waits for it.
-    pub(crate) fn null_written(&self, slot: NativeSlot, point: u64) -> Result<(), BridgeError> {
+    /// Notes that the first step of the release of `slot` is made, and the point after which its
+    /// object may go. Refused unless the slot waits for it.
+    pub(crate) fn first_step_done(&self, slot: NativeSlot, point: u64) -> Result<(), BridgeError> {
         let target = self.slot_of(slot)?;
-        let pending = word(slot.generation, Status::NullPending, true);
+        let pending = word(slot.generation, Status::FirstStepPending, true);
         // `Release` on the point: published before the status that a release reads first.
-        target.null_point.store(point, Ordering::Release);
+        target.step_point.store(point, Ordering::Release);
         target
             .state
             .compare_exchange(
                 pending,
-                word(slot.generation, Status::NullWritten, true),
+                word(slot.generation, Status::FirstStepDone, true),
                 Ordering::SeqCst,
                 Ordering::Relaxed,
             )
@@ -736,13 +744,14 @@ impl<T> Reservation<'_, T> {
     }
 
     /// Stores `object` in the slot and publishes it: from now on, a batch may name it.
-    /// `has_case`: the object has a case in a binding table, and is released in two steps.
+    /// `two_steps`: the object is released in two steps (it has a case in a binding table, or it
+    /// is in the residency set).
     /// `resident`: the object goes into the residency set at the next service point, which takes
     /// the published slots.
     ///
     /// The object is stored first, then the word is written with `Release`: the store happens
     /// before any reading of the word that sees the slot live (invariant 5).
-    pub(crate) fn publish(mut self, object: Arc<T>, has_case: bool, resident: bool) -> NativeSlot {
+    pub(crate) fn publish(mut self, object: Arc<T>, two_steps: bool, resident: bool) -> NativeSlot {
         self.table.objects[self.rank as usize].store(Some(object));
         let slot = &self.table.slots[self.rank as usize];
         slot.holds
@@ -750,7 +759,7 @@ impl<T> Reservation<'_, T> {
         // Published by the `Release` of the word below.
         slot.ready.store(!resident, Ordering::Relaxed);
         slot.state.store(
-            word(self.generation, Status::Live, has_case),
+            word(self.generation, Status::Live, two_steps),
             Ordering::Release,
         );
         self.published = true;
@@ -1028,8 +1037,8 @@ mod tests {
         );
         table.retire(view).must();
         settle(&epochs, &values);
-        assert_eq!(release(&table, view), Ok(ReleaseStep::WriteNull));
-        table.null_written(view, 0).must();
+        assert_eq!(release(&table, view), Ok(ReleaseStep::FirstStep));
+        table.first_step_done(view, 0).must();
         assert_eq!(release(&table, view), Ok(ReleaseStep::Freed));
         assert_eq!(release(&table, resource), Ok(ReleaseStep::Freed));
     }
@@ -1052,17 +1061,17 @@ mod tests {
         };
         assert_eq!(
             table.release(view, ALWAYS, &mut give),
-            Ok(ReleaseStep::WriteNull)
+            Ok(ReleaseStep::FirstStep)
         );
         // The null is not written yet: the same answer again, nothing given back.
         assert_eq!(
             table.release(view, ALWAYS, &mut give),
-            Ok(ReleaseStep::WriteNull)
+            Ok(ReleaseStep::FirstStep)
         );
-        table.null_written(view, 7).must();
+        table.first_step_done(view, 7).must();
         assert_eq!(
             table.release(view, NEVER, &mut give),
-            Err(ReleaseRefusal::NotYet(NotYet::NullPoint))
+            Err(ReleaseRefusal::NotYet(NotYet::StepPoint))
         );
         assert_eq!(given.get(), 0);
         let seen = std::cell::Cell::new(0);

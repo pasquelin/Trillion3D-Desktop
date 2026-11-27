@@ -398,37 +398,33 @@ impl BridgeDevice {
             .ok_or(BridgeError::UnknownQueue)
     }
 
-    /// Publishes `object` in a slot reserved with `holds`, made resident at the next service
-    /// point when it has its own allocation.
+    /// Publishes the resource `make` makes in a slot reserved with `holds`. One of its own
+    /// allocation is made resident at the next service point, and is released in two steps: out
+    /// of the residency set, then given back once the set is committed without it.
     fn publish(
         &self,
         holds: Option<NativeSlot>,
         make: impl FnOnce() -> Result<NativeObject, BridgeError>,
-        has_case: bool,
     ) -> Result<NativeSlot, BridgeError> {
         let reservation = self.table.reserve(holds)?;
         let object = make()?;
         let resident = object.own_allocation().is_some();
-        Ok(reservation.publish(Arc::new(object), has_case, resident))
+        Ok(reservation.publish(Arc::new(object), resident, resident))
     }
 
     /// Creates a buffer of its own allocation (F6; P9, P12): its description compared with the
     /// device's limits first. Off the image: the `Arc` of the slot is allocated here.
     pub fn create_buffer(&self, desc: &BufferDesc) -> Result<NativeSlot, BridgeError> {
-        self.publish(
-            None,
-            || memory::new_buffer(&self.native, desc, &self.limits).map(NativeObject::Buffer),
-            false,
-        )
+        self.publish(None, || {
+            memory::new_buffer(&self.native, desc, &self.limits).map(NativeObject::Buffer)
+        })
     }
 
     /// Creates a 2D texture of its own allocation (F6; P9).
     pub fn create_texture(&self, desc: &TextureDesc) -> Result<NativeSlot, BridgeError> {
-        self.publish(
-            None,
-            || memory::new_texture(&self.native, desc, &self.limits).map(NativeObject::Texture),
-            false,
-        )
+        self.publish(None, || {
+            memory::new_texture(&self.native, desc, &self.limits).map(NativeObject::Texture)
+        })
     }
 
     /// Creates a placement heap (F5; P7, P8). It is not resident yet: the service point makes it
@@ -454,14 +450,10 @@ impl BridgeDevice {
         offset: u64,
     ) -> Result<NativeSlot, BridgeError> {
         let anchor = creator.anchor;
-        self.publish(
-            Some(anchor),
-            || {
-                memory::place_buffer(&self.native, creator, desc, offset, &self.limits)
-                    .map(NativeObject::Buffer)
-            },
-            false,
-        )
+        self.publish(Some(anchor), || {
+            memory::place_buffer(&self.native, creator, desc, offset, &self.limits)
+                .map(NativeObject::Buffer)
+        })
     }
 
     /// Places a 2D texture at `offset` of the heap of `creator`, as [`Self::place_buffer`].
@@ -472,14 +464,10 @@ impl BridgeDevice {
         offset: u64,
     ) -> Result<NativeSlot, BridgeError> {
         let anchor = creator.anchor;
-        self.publish(
-            Some(anchor),
-            || {
-                memory::place_texture(&self.native, creator, desc, offset, &self.limits)
-                    .map(NativeObject::Texture)
-            },
-            false,
-        )
+        self.publish(Some(anchor), || {
+            memory::place_texture(&self.native, creator, desc, offset, &self.limits)
+                .map(NativeObject::Texture)
+        })
     }
 
     /// Creates a view of a buffer or a texture and writes its case (F7; P13 to P17): the
@@ -683,6 +671,17 @@ mod tests {
         }
     }
 
+    /// Releases a resource of its own allocation, retired and its epoch reached: out of the
+    /// residency set at the first try, given back at the try after the next service point.
+    fn release_fully(opened: &mut OpenedDevice, slot: NativeSlot) {
+        assert_eq!(
+            opened.service.release(&opened.device, slot),
+            Err(ReleaseRefusal::NotYet(NotYet::StepPoint))
+        );
+        opened.service.service(&opened.device).must();
+        opened.service.release(&opened.device, slot).must();
+    }
+
     fn target(device: &BridgeDevice, usage: TextureUsage) -> NativeSlot {
         device
             .create_texture(&TextureDesc {
@@ -811,7 +810,7 @@ mod tests {
             pool_b.recycle(read.spent).must();
             opened.device.retire(texture).must();
             settle(&mut opened);
-            opened.service.release(&opened.device, texture).must();
+            release_fully(&mut opened, texture);
         }
     }
 
@@ -906,7 +905,7 @@ mod tests {
             }
             settle(&mut opened);
             for slot in [from, to] {
-                opened.service.release(&opened.device, slot).must();
+                release_fully(&mut opened, slot);
             }
         }
     }
@@ -1038,17 +1037,17 @@ mod tests {
         // First step: the case holds the neutral identifier, the view still lives.
         assert_eq!(
             opened.service.release(&opened.device, view),
-            Err(ReleaseRefusal::NotYet(NotYet::NullPoint))
+            Err(ReleaseRefusal::NotYet(NotYet::StepPoint))
         );
         let bind = opened.device.bind_table();
         assert_eq!(bind.read(3), Some(bind.neutral()));
         assert_eq!(
             opened.service.release(&opened.device, view),
-            Err(ReleaseRefusal::NotYet(NotYet::NullPoint))
+            Err(ReleaseRefusal::NotYet(NotYet::StepPoint))
         );
         settle(&mut opened);
         opened.service.release(&opened.device, view).must();
-        opened.service.release(&opened.device, texture).must();
+        release_fully(&mut opened, texture);
         // The case is free again.
         let texture = target(&opened.device, TextureUsage::SHADER_READ);
         assert!(
@@ -1386,6 +1385,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `resource_leaves_the_set_before_it_goes` (P82): a resource of its own allocation leaves the
+    /// residency set at the first try of its release, and is given back only once a service
+    /// point committed the set without it; the service point commits once for every resource
+    /// that left since its last commit, the release never.
+    #[test]
+    fn resource_leaves_the_set_before_it_goes() {
+        let mut opened = open_on(ApiPath::Metal3);
+        let usage = BufferUsage::COPY_SOURCE;
+        let slots = [
+            buffer(&opened.device, MemoryKind::Device, usage),
+            buffer(&opened.device, MemoryKind::Device, usage),
+        ];
+        opened.service.service(&opened.device).must();
+        for slot in slots {
+            opened.device.retire(slot).must();
+        }
+        settle(&mut opened);
+        let commits = opened.service.commits();
+        for slot in slots {
+            assert_eq!(
+                opened.service.release(&opened.device, slot),
+                Err(ReleaseRefusal::NotYet(NotYet::StepPoint))
+            );
+            // Not given back before the commit that leaves it out.
+            assert_eq!(
+                opened.service.release(&opened.device, slot),
+                Err(ReleaseRefusal::NotYet(NotYet::StepPoint))
+            );
+        }
+        assert_eq!(opened.service.commits(), commits);
+        opened.service.service(&opened.device).must();
+        assert_eq!(opened.service.commits(), commits + 1);
+        for slot in slots {
+            opened.service.release(&opened.device, slot).must();
+        }
+        // Nothing changed since: no commit.
+        opened.service.service(&opened.device).must();
+        assert_eq!(opened.service.commits(), commits + 1);
     }
 
     /// A kept form is checked in the guard of the batch that executes it again: one that names

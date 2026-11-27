@@ -6,8 +6,10 @@
 //! it is set on every queue once, at the opening. Its methods are not safe between threads
 //! (A13): it is owned by the [`ServicePoint`], which one thread holds and which changes it only
 //! in its own calls (`&mut self`). The service point is also the one caller that gives objects
-//! back: [`ServicePoint::release`] takes an object out of the residency set before its last count
-//! falls.
+//! back. A resource of its own allocation leaves in two steps: [`ServicePoint::release`] takes its
+//! allocation out of the set; the next [`ServicePoint::service`] commits the set, once for every
+//! change since the last one; a release after that commit gives the object back (P82). The set
+//! never names an allocation given back, committed or not.
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -50,11 +52,26 @@ impl ResidencyKeeper {
 pub struct ServicePoint {
     device: DeviceId,
     residency: ResidencyKeeper,
+    /// The commits of the residency set made by the service points.
+    commits: u64,
+    /// Whether an allocation left the set since its last commit.
+    removed: bool,
 }
 
 impl ServicePoint {
     pub(crate) fn new(device: DeviceId, residency: ResidencyKeeper) -> Self {
-        Self { device, residency }
+        Self {
+            device,
+            residency,
+            commits: 0,
+            removed: false,
+        }
+    }
+
+    /// The commits of the residency set made so far, for the tests.
+    #[cfg(test)]
+    pub(crate) fn commits(&self) -> u64 {
+        self.commits
     }
 
     fn check(&self, device: &BridgeDevice) -> Result<(), BridgeError> {
@@ -66,11 +83,12 @@ impl ServicePoint {
     }
 
     /// One service point (§3.12 point 3, §3.13 transition 5): advances the epochs, frees the
-    /// readback slots given up whose writer is done, and puts into the residency set the
-    /// resources of their own allocation published since the last call, then commits it.
+    /// readback slots given up whose writer is done, puts into the residency set the live
+    /// resources of their own allocation published since the last call, then commits the set
+    /// once, if anything entered or left it since its last commit.
     ///
     /// Cost: the epochs' service (a read per queue of its event), one read per readback slot,
-    /// and per resource published one message to the set, plus one commit if any.
+    /// and per resource published one message to the set, plus one commit if anything changed.
     pub fn service(&mut self, device: &BridgeDevice) -> Result<ServiceReport, ServiceError> {
         self.check(device).map_err(ServiceError::Refused)?;
         let report = device
@@ -81,15 +99,26 @@ impl ServicePoint {
         let table = device.table();
         let set = &self.residency.0;
         let published = table.take_published();
-        if !published.is_empty() {
+        let added = !published.is_empty();
+        if added {
             table.walk(published, &mut |rank| {
-                table.with_object(rank, |object| {
-                    if let Some(allocation) = object.and_then(NativeObject::own_allocation) {
-                        set.addAllocation(allocation);
-                    }
-                });
+                // A resource retired before its first service point was never named by a batch:
+                // it does not enter, and its release takes nothing out.
+                if table.is_live(rank) {
+                    table.with_object(rank, |object| {
+                        if let Some(allocation) = object.and_then(NativeObject::own_allocation) {
+                            set.addAllocation(allocation);
+                        }
+                    });
+                }
             });
+        }
+        if added || self.removed {
             set.commit();
+            self.commits += 1;
+            self.removed = false;
+        }
+        if added {
             // Only once the set is committed may a batch name what was added.
             table.walk(published, &mut |rank| table.mark_ready(rank));
         }
@@ -97,11 +126,15 @@ impl ServicePoint {
     }
 
     /// Tries to give back the object of `slot` (F11 `release`, P27): refused, with nothing
-    /// freed, until the epoch of its retirement is closed and reached and no object names it. A
-    /// view goes in two steps: its case first holds the empty descriptor, written here, and the
-    /// epoch read just after that write is noted; the view goes once `K` reached that epoch
-    /// (§3.12 point 6). An object of its own allocation leaves the residency set before its last
-    /// count falls, here.
+    /// freed, until the epoch of its retirement is closed and reached and no object names it.
+    ///
+    /// Two kinds go in two steps, the first made here and answered
+    /// [`NotYet::StepPoint`]. A view: its case first holds the empty descriptor, and the epoch
+    /// read just after that write is noted; the view goes once `K` reached that epoch (§3.12
+    /// point 6). A resource of its own allocation: its allocation leaves the residency set, and
+    /// the next commit is noted; the resource goes at a release after the service point that
+    /// made that commit, so that the set never names it once it is given back (P82). The commit
+    /// is the service point's, one for every change: none is made here.
     pub fn release(
         &mut self,
         device: &BridgeDevice,
@@ -111,33 +144,52 @@ impl ServicePoint {
         let table = device.table();
         let epochs = device.epochs();
         let bind = device.bind_table();
-        let set = &self.residency.0;
-        let mut removed = false;
-        let reached = |point: u64| epochs.reached() >= point;
-        let step = table.release(slot, &reached, &mut |_, object| {
-            if let Some(allocation) = object.as_deref().and_then(NativeObject::own_allocation) {
-                set.removeAllocation(allocation);
-                removed = true;
-            }
-            memory::give_back(object, bind);
+        let commits = self.commits;
+        // The point of the second step: a commit for a resource in the set, an epoch for a
+        // view. The service point alone takes objects out of the table: what it reads here is
+        // still there for the release below, which refuses a stale slot first.
+        let in_set = table.with_object(slot.rank(), |object| {
+            object.and_then(NativeObject::own_allocation).is_some()
         });
-        if removed {
-            set.commit();
-        }
-        match step? {
+        let reached = |point: u64| {
+            if in_set {
+                commits >= point
+            } else {
+                epochs.reached() >= point
+            }
+        };
+        let step = table.release(slot, &reached, &mut |_, object| {
+            memory::give_back(object, bind);
+        })?;
+        match step {
             ReleaseStep::Freed => Ok(()),
-            ReleaseStep::WriteNull => {
-                if let Some(case) =
-                    table.with_object(slot.rank(), |object| object.and_then(NativeObject::case))
-                {
-                    bind.write_null(case);
+            ReleaseStep::FirstStep => {
+                let set = &self.residency.0;
+                let point = table.with_object(slot.rank(), |object| {
+                    match object.and_then(NativeObject::own_allocation) {
+                        Some(allocation) => {
+                            set.removeAllocation(allocation);
+                            // Given back once the next commit, which leaves it out, is made.
+                            commits + 1
+                        }
+                        None => {
+                            if let Some(case) = object.and_then(NativeObject::case) {
+                                bind.write_null(case);
+                            }
+                            // The epoch read after the write of the empty descriptor: every
+                            // batch submitted before the write opened its guard in this epoch
+                            // or before.
+                            epochs.current()
+                        }
+                    }
+                });
+                if in_set {
+                    self.removed = true;
                 }
-                // The epoch read after the write of the empty descriptor: every batch submitted
-                // before the write opened its guard in this epoch or before.
                 table
-                    .null_written(slot, epochs.current())
+                    .first_step_done(slot, point)
                     .map_err(ReleaseRefusal::Refused)?;
-                Err(ReleaseRefusal::NotYet(NotYet::NullPoint))
+                Err(ReleaseRefusal::NotYet(NotYet::StepPoint))
             }
         }
     }
