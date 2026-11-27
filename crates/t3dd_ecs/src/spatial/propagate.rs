@@ -16,11 +16,14 @@
 //!   order, the subtree of its node (a contiguous run of its segment), its parent read once in
 //!   the column, and skips the subtrees nested in it.
 //! - **By depths**: the rows of a depth are grouped (`HierarchyDepth`), so a chunk holds one
-//!   depth. Pass d walks the chunks of depth d and reads the parents in the chunks of depth
-//!   d − 1, finished; a row is computed when its placement, its links, its link to its parent
-//!   or the global placement of its parent changed since the last run. Written for `ecs.spatial.depth_passes` passes,
-//!   the last doing the deeper depths one after the other; played in one task until the step
-//!   graph compiles a system in passes (`ecs-L7c`): exact, not yet parallel between depths.
+//!   depth. A row is computed when its placement, its links, its link to its parent or the
+//!   global placement of its parent changed since the last run; its parent is read in the
+//!   chunks of the depth before, finished.
+//! - **By passes**: the plan is written for a system compiled in passes. The first pass takes
+//!   the decision of the step and moves the comparison on; pass k gives the chunks of depth k,
+//!   one block each; the last gives one block for the deeper depths. Until the step graph
+//!   compiles the system in passes (`ecs-L7c`), it is one pass, whose one block does every
+//!   depth: exact, not yet parallel between depths, and the choice counts it on one worker.
 //!
 //! The two forms make the same operations on each node (`GlobalPlacement::then_local`), and a
 //! row not computed has inputs unchanged: the choice never changes the result, to the bit. A
@@ -68,8 +71,24 @@ pub enum PropagationForm {
 /// The cost predicted of the form by depths for `attached` nodes in `passes` passes, in
 /// nanoseconds: every node once, shared among the workers, and one wake per pass.
 fn depth_cost(attached: u32, costs: &PropagationCosts, passes: u32) -> f64 {
-    let workers = f64::from(costs.workers.max(1));
-    f64::from(attached) * costs.levels_ns / workers + f64::from(passes) * costs.wake_ns
+    f64::from(attached) * costs.levels_ns / f64::from(costs.workers)
+        + f64::from(passes) * costs.wake_ns
+}
+
+/// What the blocks of a pass do past the chunks of entities alone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum PassWork {
+    /// Nothing more.
+    #[default]
+    Nothing,
+    /// One block: the dirty subtrees, in series.
+    Series,
+    /// One block: every depth, one after the other (a system compiled in one pass).
+    AllDepths,
+    /// One block per chunk of this depth (`StepWork::depth_chunks`).
+    DepthChunks(u16),
+    /// One block: this depth and the deeper ones, one after the other (the last pass).
+    DeepTail(u16),
 }
 
 impl PropagationForm {
@@ -108,8 +127,12 @@ pub(crate) struct StepWork {
     since: Option<u64>,
     /// The version of the last decision, until it is known to have finished.
     pending: Option<u64>,
-    /// The blocks the last decision planned.
+    /// The blocks the passes of the last decision planned.
     planned: u32,
+    /// The plans of the last decision: one per pass.
+    plans: u32,
+    /// The passes the system is compiled in, as the last decision found it.
+    compiled: u32,
     /// The blocks of the last decision its tasks finished: one addition per task.
     finished: AtomicU32,
     /// The version this run compares with: a row changed after it is computed again.
@@ -121,8 +144,17 @@ pub(crate) struct StepWork {
     form: Option<PropagationForm>,
     /// The passes by depths of this run.
     passes: u32,
+    /// The deepest depth of this run.
+    deepest: u16,
+    /// What the blocks of the pass planned last do past its chunks of entities alone.
+    work: PassWork,
+    /// The chunks of entities alone of the pass planned last: those of `lone` in the first
+    /// pass, none in the others.
+    lone_blocks: u32,
     /// The chunks of entities alone to compute, one block each.
     lone: Vec<(ArchetypeId, BlockIndex)>,
+    /// The chunks of the depth of the pass planned last, one block each.
+    depth_chunks: Vec<(ArchetypeId, BlockIndex)>,
     /// The archetypes of the graph already looked at.
     seen: usize,
     /// The archetypes of the entities alone: `Placement` and `GlobalPlacement`, without
@@ -150,8 +182,6 @@ pub(crate) struct Ran {
     pub(crate) alone: u64,
     /// The rows of `GlobalPlacement` written.
     pub(crate) written: u64,
-    /// The passes by depths played.
-    pub(crate) passes: u64,
 }
 
 /// What a run reads: the storage, the keys, its version and the table.
@@ -196,33 +226,72 @@ struct Held<C> {
 /// The chunk of `GlobalPlacement` a task writes, with whether a row of it changed.
 type HeldGlobal<'a> = Held<(ChunkExclusive<'a, GlobalPlacement>, bool)>;
 
-/// Plans one run at `version`: the archetypes matched, the chunks of entities alone, the form
-/// of the trees and their dirty nodes. Returns the blocks of the run: one per chunk of
-/// entities alone, and one for the trees when they have something to compute.
-pub(crate) fn plan_run(run: &Run<'_>, step: &mut StepWork) -> Result<u32, EcsError> {
+/// Plans the pass `pass` of a system compiled in `compiled` passes, at `version`: the first
+/// takes the decision of the step (the archetypes matched, the chunks of entities alone, the
+/// form of the trees and their dirty nodes) and moves the comparison on; every pass gives the
+/// blocks of its own work by that decision (docs/design/ecs.md amendment 27 point 20 (d)).
+/// Returns the blocks of the pass: in the first, one per chunk of entities alone, then those of
+/// the trees.
+pub(crate) fn plan_pass(
+    run: &Run<'_>,
+    step: &mut StepWork,
+    pass: u32,
+    compiled: u32,
+) -> Result<u32, EcsError> {
+    if pass == 0 {
+        decide(run, step, compiled)?;
+    } else {
+        step.plans = step.plans.saturating_add(1);
+        step.lone_blocks = 0;
+    }
+    let tree_blocks = plan_trees_of_pass(run, step, pass)?;
+    let blocks = step.lone_blocks.saturating_add(tree_blocks);
+    step.planned = step.planned.saturating_add(blocks);
+    if pass == 0 {
+        PropagationCounters::add(&run.table.counters.runs, u64::from(blocks > 0));
+    }
+    Ok(blocks)
+}
+
+/// The decision of a step, by the first pass.
+fn decide(run: &Run<'_>, step: &mut StepWork, compiled: u32) -> Result<(), EcsError> {
     let table = run.table;
     match_archetypes(run, step)?;
-    // The comparison moves on only past a decision all of whose blocks finished: a step
-    // abandoned after the plan, or a task that failed, loses no row.
+    // The comparison moves on only past a decision every pass of which planned and every block
+    // of which finished: a step abandoned after the plan, or a task that failed, loses no row.
     if let Some(pending) = step.pending.take()
+        && step.plans == step.compiled
         && step.finished.load(Ordering::Acquire) == step.planned
     {
         step.since = Some(pending);
     }
     step.every = step.since.is_none();
     step.compare = step.since.unwrap_or(0);
+    step.pending = Some(run.version);
+    step.plans = 1;
+    step.compiled = compiled;
+    step.planned = 0;
+    step.finished.store(0, Ordering::Release);
     let placement = run.cells.stores.borrow_store(run.keys.placement)?;
     let layouts = run.cells.stores.read_layouts()?;
     plan_alone(run, step, &placement, &layouts)?;
+    step.lone_blocks = u32::try_from(step.lone.len()).unwrap_or(u32::MAX);
     step.form = None;
+    step.deepest = table.depth();
     let attached = u32::try_from(table.node_count()).unwrap_or(u32::MAX);
     let mut marked = 0_u64;
     if attached > 0 {
         let rules = &table.rules;
-        let deepest = u32::from(table.depth());
-        step.passes = rules.depth_passes.min(deepest.saturating_add(1));
+        let deepest = u32::from(step.deepest);
+        let most = if compiled > 1 {
+            compiled
+        } else {
+            rules.depth_passes
+        };
+        step.passes = most.min(deepest.saturating_add(1));
+        let costs = table.costs;
         // The series loses once its nodes pass this count; never while no cost is known.
-        let limit = table.costs.map_or(f64::INFINITY, |costs| {
+        let limit = costs.map_or(f64::INFINITY, |costs| {
             depth_cost(attached, &costs, step.passes)
                 / (rules.level_pass_margin * costs.dirty_trees_ns)
         });
@@ -235,7 +304,7 @@ pub(crate) fn plan_run(run: &Run<'_>, step: &mut StepWork) -> Result<u32, EcsErr
                 PropagationForm::choose(
                     attached,
                     dirty,
-                    table.costs,
+                    costs,
                     step.passes,
                     rules.level_pass_margin,
                 )
@@ -244,14 +313,6 @@ pub(crate) fn plan_run(run: &Run<'_>, step: &mut StepWork) -> Result<u32, EcsErr
     }
     let counters = &table.counters;
     PropagationCounters::add(&counters.rows_marked, marked);
-    let trees = u32::from(step.form.is_some());
-    let blocks = u32::try_from(step.lone.len())
-        .unwrap_or(u32::MAX)
-        .saturating_add(trees);
-    step.pending = Some(run.version);
-    step.planned = blocks;
-    step.finished.store(0, Ordering::Release);
-    PropagationCounters::add(&counters.runs, u64::from(blocks > 0));
     PropagationCounters::add(
         &counters.dirty_tree_runs,
         u64::from(step.form == Some(PropagationForm::DirtyTrees)),
@@ -260,7 +321,61 @@ pub(crate) fn plan_run(run: &Run<'_>, step: &mut StepWork) -> Result<u32, EcsErr
         &counters.level_runs,
         u64::from(step.form == Some(PropagationForm::Levels)),
     );
-    Ok(blocks)
+    Ok(())
+}
+
+/// The work of the trees in the pass `pass`, by the decision: in series, one block in the
+/// first pass; by depths, in a system of one pass, one block for every depth; else the chunks
+/// of the depth of the pass, one block each, and one block for the deeper depths in the last.
+/// Returns its blocks.
+fn plan_trees_of_pass(run: &Run<'_>, step: &mut StepWork, pass: u32) -> Result<u32, EcsError> {
+    let passes = step.passes;
+    step.work = match step.form {
+        None => PassWork::Nothing,
+        Some(PropagationForm::DirtyTrees) if pass == 0 => PassWork::Series,
+        Some(PropagationForm::DirtyTrees) => PassWork::Nothing,
+        Some(PropagationForm::Levels) if step.compiled <= 1 => PassWork::AllDepths,
+        Some(PropagationForm::Levels) => {
+            let depth = u16::try_from(pass).unwrap_or(u16::MAX);
+            match pass.saturating_add(1).cmp(&passes) {
+                core::cmp::Ordering::Less => PassWork::DepthChunks(depth),
+                core::cmp::Ordering::Equal => PassWork::DeepTail(depth),
+                core::cmp::Ordering::Greater => PassWork::Nothing,
+            }
+        }
+    };
+    let counters = &run.table.counters;
+    match step.work {
+        PassWork::Nothing => Ok(0),
+        PassWork::Series => Ok(1),
+        PassWork::AllDepths => {
+            PropagationCounters::add(&counters.depth_passes, u64::from(passes));
+            Ok(1)
+        }
+        PassWork::DeepTail(_) => {
+            PropagationCounters::add(&counters.depth_passes, 1);
+            Ok(1)
+        }
+        PassWork::DepthChunks(depth) => {
+            PropagationCounters::add(&counters.depth_passes, 1);
+            let layouts = run.cells.stores.read_layouts()?;
+            let StepWork {
+                depth_chunks,
+                nodes,
+                ..
+            } = step;
+            depth_chunks.clear();
+            for &archetype in nodes.iter() {
+                layouts.group_chunks(archetype, u128::from(depth), &mut |_, block, rows| {
+                    if rows > 0 {
+                        depth_chunks.push((archetype, block));
+                    }
+                    true
+                })?;
+            }
+            Ok(u32::try_from(depth_chunks.len()).unwrap_or(u32::MAX))
+        }
+    }
 }
 
 /// Prepares a run of the trees alone in `form`, comparing with `compare`: every root marked
@@ -277,11 +392,18 @@ pub(crate) fn plan_trees(
     step.compare = compare;
     step.pending = None;
     step.lone.clear();
+    step.lone_blocks = 0;
     step.form = Some(form);
+    step.compiled = 1;
+    step.deepest = table.depth();
     step.passes = table
         .rules
         .depth_passes
-        .min(u32::from(table.depth()).saturating_add(1));
+        .min(u32::from(step.deepest).saturating_add(1));
+    step.work = match form {
+        PropagationForm::DirtyTrees => PassWork::Series,
+        PropagationForm::Levels => PassWork::AllDepths,
+    };
     step.dirty.clear();
     let mut count = 0_u32;
     for (number, _) in table.live_trees() {
@@ -477,7 +599,7 @@ fn mark(
     f64::from(*count) > limit
 }
 
-/// One task of a run: its blocks, by the decision of the plan.
+/// One task of a pass: its blocks, by the decision of the plan and the work of the pass.
 pub(crate) fn run_blocks(
     run: &Run<'_>,
     step: &StepWork,
@@ -486,17 +608,24 @@ pub(crate) fn run_blocks(
     let stores = Stores::borrow(run)?;
     let mut ran = Ran::default();
     for block in blocks {
-        match step.lone.get(index(block)) {
-            Some(&(archetype, chunk)) => {
-                alone_chunk(run, step, &stores, archetype, chunk, &mut ran)?
+        if block < step.lone_blocks {
+            if let Some(&(archetype, chunk)) = step.lone.get(index(block)) {
+                alone_chunk(run, step, &stores, archetype, chunk, &mut ran)?;
             }
-            None => match step.form {
-                Some(PropagationForm::DirtyTrees) => {
-                    by_dirty_subtrees(run, step, &stores, &mut ran)?
+            continue;
+        }
+        match step.work {
+            PassWork::Nothing => {}
+            PassWork::Series => by_dirty_subtrees(run, step, &stores, &mut ran)?,
+            PassWork::AllDepths => by_depths(run, step, &stores, 0, &mut ran)?,
+            PassWork::DeepTail(from) => by_depths(run, step, &stores, from, &mut ran)?,
+            PassWork::DepthChunks(depth) => {
+                let at = index(block.saturating_sub(step.lone_blocks));
+                if let Some(&chunk) = step.depth_chunks.get(at) {
+                    let mut parents = None;
+                    depth_chunk(run, step, &stores, chunk, depth, &mut parents, &mut ran)?;
                 }
-                Some(PropagationForm::Levels) => by_depths(run, step, &stores, &mut ran)?,
-                None => {}
-            },
+            }
         }
     }
     Ok(ran)
@@ -761,28 +890,17 @@ fn release(held: Option<HeldGlobal<'_>>, version: u64) {
     }
 }
 
-/// By depths: the passes one after the other, pass d on the chunks of depth d, the last pass
-/// on the deeper depths one after the other.
+/// By depths, in one task: the depths from `from` to the deepest, one after the other, each on
+/// its chunks.
 fn by_depths(
     run: &Run<'_>,
     step: &StepWork,
     stores: &Stores<'_>,
+    from: u16,
     ran: &mut Ran,
 ) -> Result<(), EcsError> {
-    let passes = step.passes.max(1);
-    let deepest = run.table.depth();
-    for pass in 0..passes {
-        let last = pass.saturating_add(1) == passes;
-        let first_depth = u16::try_from(pass).unwrap_or(u16::MAX);
-        let depths = if last {
-            first_depth..=deepest
-        } else {
-            first_depth..=first_depth
-        };
-        for depth in depths {
-            depth_pass(run, step, stores, depth, ran)?;
-        }
-        ran.passes = ran.passes.saturating_add(1);
+    for depth in from..=step.deepest {
+        depth_pass(run, step, stores, depth, ran)?;
     }
     Ok(())
 }
@@ -926,7 +1044,6 @@ pub(crate) fn count(counters: &PropagationCounters, ran: &Ran) {
     PropagationCounters::add(&counters.nodes_computed, ran.nodes);
     PropagationCounters::add(&counters.lone_computed, ran.alone);
     PropagationCounters::add(&counters.rows_written, ran.written);
-    PropagationCounters::add(&counters.depth_passes, ran.passes);
 }
 
 /// The parameter of the propagation: the blocks its plan gives (one per chunk of entities
@@ -940,11 +1057,14 @@ pub struct Propagation<'a> {
     blocks: Range<u32>,
 }
 
-/// What the parameter keeps: the keys of the build it was made for. The decision of a step
-/// lives in the table of the hierarchy.
+/// What the parameter keeps: the keys of the build it was made for, and its pass among the
+/// passes the system is compiled in. The decision of a step lives in the table of the
+/// hierarchy.
 #[derive(Debug)]
 pub struct PropagationState {
     keys: SpatialKeys,
+    pass: u32,
+    passes: u32,
 }
 
 impl SystemNeed for Propagation<'_> {
@@ -969,7 +1089,13 @@ impl SystemNeed for Propagation<'_> {
             accesses.push(AccessKey::Component(read), AccessMode::Read);
         }
         accesses.push(AccessKey::Component(keys.global), AccessMode::Write);
-        Ok(PropagationState { keys })
+        Ok(PropagationState {
+            keys,
+            pass: need.pass(),
+            // The step graph compiles the system in one pass until it declares `passes`
+            // (`ecs-L7c`), which gives their count here.
+            passes: 1,
+        })
     }
 
     fn plan(state: &mut Self::State, plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
@@ -983,7 +1109,7 @@ impl SystemNeed for Propagation<'_> {
                 version: plan.version().0,
                 table: &table,
             };
-            plan_run(&run, &mut step)?
+            plan_pass(&run, &mut step, state.pass, state.passes)?
         };
         plan.work = Some(WorkPlan { blocks, rows: None });
         Ok(())
@@ -1003,10 +1129,16 @@ impl SystemNeed for Propagation<'_> {
 }
 
 impl PropagationState {
-    /// The state of the keys `keys`.
+    /// The state of the keys `keys`, in one pass.
     #[cfg(test)]
     pub(crate) fn for_keys(keys: SpatialKeys) -> Self {
-        Self { keys }
+        Self::for_pass(keys, 0, 1)
+    }
+
+    /// The state of the keys `keys`, for the pass `pass` of `passes`.
+    #[cfg(test)]
+    pub(crate) fn for_pass(keys: SpatialKeys, pass: u32, passes: u32) -> Self {
+        Self { keys, pass, passes }
     }
 }
 

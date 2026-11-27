@@ -356,7 +356,6 @@ fn the_calibration_times_rows_written() -> Result<(), EcsError> {
         assert_eq!(ran.nodes, 256);
         assert_eq!(ran.written, 256);
     }
-    assert!(found.by_depths.passes > 0);
     Ok(())
 }
 
@@ -493,5 +492,66 @@ fn an_abandoned_step_loses_no_row() -> Result<(), EcsError> {
         play(&mut world, &share, &mut passes, &[], 2, true)?;
         assert!(all_exact(&world, keys, &made)?);
     }
+    Ok(())
+}
+
+/// A system compiled in four passes: the plan of the first takes the decision, by depths, and
+/// gives the chunks of depth 0 with the entities alone; the second and the third, the chunks of
+/// their depth, one block each; the last, one block for the deeper depths. Played one after
+/// the other, steps after steps: the decision is taken once per step, and every global
+/// placement has the bits of a world propagated in series in one pass.
+#[test]
+fn the_plans_of_the_passes_share_one_decision() -> Result<(), EcsError> {
+    let mut in_passes = world(1024)?;
+    in_passes.set_propagation_costs(BY_DEPTHS)?;
+    let mut in_series = world(1024)?;
+    in_series.set_propagation_costs(IN_SERIES)?;
+    let made = forest(&mut in_passes)?;
+    let twins = forest(&mut in_series)?;
+    let keys = SpatialKeys::of(in_passes.types()).ok_or(EcsError::UnknownType)?;
+    let passes_share = share_of(&in_passes)?;
+    let series_share = share_of(&in_series)?;
+    let mut four: Vec<PropagationState> = (0..4)
+        .map(|pass| PropagationState::for_pass(keys, pass, 4))
+        .collect();
+    let mut one = [PropagationState::for_keys(keys)];
+    let before = in_passes.hierarchy_status()?;
+    for turn in 0..6_u16 {
+        let step = usize::from(turn).saturating_add(3);
+        let moved: Vec<EntityHandle> = made.iter().step_by(step).copied().collect();
+        let twins_moved: Vec<EntityHandle> = twins.iter().step_by(step).copied().collect();
+        let blocks = play(&mut in_passes, &passes_share, &mut four, &moved, turn, true)?;
+        play(
+            &mut in_series,
+            &series_share,
+            &mut one,
+            &twins_moved,
+            turn,
+            true,
+        )?;
+        // The chunks of depths 1 and 2, then the deeper depths in one block.
+        assert!(
+            blocks.get(1).is_some_and(|&blocks| blocks > 1),
+            "{blocks:?}"
+        );
+        assert!(
+            blocks.get(2).is_some_and(|&blocks| blocks > 0),
+            "{blocks:?}"
+        );
+        assert_eq!(blocks.get(3), Some(&1), "{blocks:?}");
+        for (&entity, &twin) in made.iter().zip(&twins) {
+            let held = read_row::<GlobalPlacement>(&in_passes.cells, keys.global, entity)?;
+            let twin_held = read_row::<GlobalPlacement>(&in_series.cells, keys.global, twin)?;
+            let (Some(held), Some(twin_held)) = (held, twin_held) else {
+                return Err(EcsError::NoComponent);
+            };
+            assert!(crate::query::SameBits::same_bits(&held, &twin_held));
+        }
+        assert!(all_exact(&in_passes, keys, &made)?);
+    }
+    let after = in_passes.hierarchy_status()?;
+    // One decision per step, by depths, in four passes each.
+    assert_eq!(after.level_runs - before.level_runs, 6);
+    assert_eq!(after.depth_passes - before.depth_passes, 6 * 4);
     Ok(())
 }
