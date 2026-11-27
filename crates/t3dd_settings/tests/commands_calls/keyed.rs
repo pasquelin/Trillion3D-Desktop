@@ -6,14 +6,14 @@
 use serde_json::json;
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::Status;
-use t3dd_reflect::Reflect;
+use t3dd_reflect::{Reflect, Reflected};
 use t3dd_settings::commands::SettingsSearch;
 use t3dd_settings::commands::forms::{CoverageResult, Description, GetResult, ProvenanceResult};
 use t3dd_settings::{
     ClearRequest, ClearWhat, DeclaredKey, DefaultRule, EntryValue, FactView, KeyDefault,
-    KeySetFault, SettingDecl, SettingSetDecl, SettingTarget, SettingValue, Settings, SettingsBatch,
-    SettingsBuilder, SettingsEntry, SettingsError, SettingsRegistry, Source, VersionOut,
-    WriteRequest, codes,
+    KeySetFault, SettingChoice, SettingDecl, SettingSetDecl, SettingTarget, SettingValue, Settings,
+    SettingsBatch, SettingsBuilder, SettingsEntry, SettingsError, SettingsRegistry, Source,
+    VersionOut, WriteRequest, codes,
 };
 
 use crate::host::{
@@ -187,25 +187,57 @@ fn keyed_default_costs_nothing_after_the_freeze() -> Outcome {
     Ok(())
 }
 
+/// How a lane is walked: a closed choice.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, SettingChoice, Reflect)]
+#[reflect(name = "gait.pace")]
+enum Pace {
+    /// At a walk.
+    Walk,
+    /// At a run.
+    Run,
+}
+
+/// The pace of each lane: a choice per key of the lanes.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "gait.settings", version = 1, default)]
+#[settings(domain = "gait", group = none)]
+struct GaitSettings {
+    /// The pace of a lane.
+    #[setting(default = Pace::Walk, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player, keys = "lane_kinds")]
+    pace: t3dd_settings::KeyedSetting<Pace>,
+}
+
 #[test]
 fn keyed_default_out_of_bounds_is_refused_at_freeze() {
+    // A rank past the choices of the pace: as many as it has variants.
+    let past_choices =
+        SettingValue::Choice(u16::try_from(Pace::TYPE_DESC.variants.len()).unwrap_or(u16::MAX));
     let refusals = [
-        (SettingValue::Unsigned(u64::MAX), codes::OUT_OF_RANGE),
-        (SettingValue::Bool(true), codes::WRONG_TYPE),
+        (
+            &LANE_SET,
+            SettingValue::Unsigned(u64::MAX),
+            codes::OUT_OF_RANGE,
+        ),
+        (&LANE_SET, SettingValue::Bool(true), codes::WRONG_TYPE),
+        (GaitSettings::DECL, past_choices, codes::NOT_IN_CHOICES),
     ];
-    for (given, code) in refusals {
+    for (set, given, code) in refusals {
         let keys = [DeclaredKey::with_default(
             lane_key("fast"),
             swift(given.clone()),
         )];
-        let Err(error) = freeze_lanes(&[&keys], &[&LANE_SET]) else {
+        let Err(error) = freeze_lanes(&[&keys], &[set]) else {
             panic!("{given:?} is refused");
         };
+        let declared = set.settings.first().map(|setting| setting.name);
         assert!(
             matches!(
                 &error,
-                SettingsError::KeyDefaultRefused { setting: "lane.*.weight", key: refused, module, .. }
-                    if *refused == lane_key("fast") && *module == SWIFT_MODULE
+                SettingsError::KeyDefaultRefused { setting, key: refused, module, .. }
+                    if Some(*setting) == declared
+                        && *refused == lane_key("fast")
+                        && *module == SWIFT_MODULE
             ),
             "{error:?}"
         );
