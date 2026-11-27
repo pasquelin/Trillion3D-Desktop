@@ -184,8 +184,32 @@ pub enum TextureFormat {
 }
 
 impl TextureFormat {
+    /// Fixed (structure): every format admitted, the variants of this type.
+    const ALL: [Self; 6] = [
+        Self::Rgba8Unorm,
+        Self::Bgra8Unorm,
+        Self::Rgba16Float,
+        Self::Rgba32Float,
+        Self::R32Float,
+        Self::Depth32Float,
+    ];
+
+    /// The bytes of the largest pixel of the formats admitted.
+    pub(crate) const LARGEST_TEXEL: u64 = {
+        let mut largest = 0;
+        let mut index = 0;
+        while index < Self::ALL.len() {
+            let bytes = Self::ALL[index].texel_bytes();
+            if bytes > largest {
+                largest = bytes;
+            }
+            index += 1;
+        }
+        largest
+    };
+
     /// The bytes of one texel (each format's definition).
-    pub(crate) fn texel_bytes(self) -> u64 {
+    pub(crate) const fn texel_bytes(self) -> u64 {
         const fn bytes_of<T>(channels: usize) -> u64 {
             (size_of::<T>() * channels) as u64
         }

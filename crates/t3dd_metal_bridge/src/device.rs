@@ -4,8 +4,8 @@
 //! **The adapters** ([`adapters`]) are read off the image: their name, their identity, their
 //! memory, their family, whether they take Metal 4, and their verdict against the floor
 //! (DEC-241: the family Apple7 at least, and the systems that have residency sets, macOS 15,
-//! iOS and iPadOS 18, tvOS 18, visionOS 2). A device below the floor is refused by name, never
-//! opened.
+//! iOS and iPadOS 18). A device below the floor is refused by name, never opened. tvOS and
+//! visionOS have no floor decided: their opening is refused by its name, before any native call.
 //!
 //! **The opening** ([`open`]) makes the device's queues of the chosen path, one shared event
 //! per queue, the residency set set on every queue, the table of the native objects, the epochs,
@@ -41,39 +41,97 @@ use crate::memory::{
     TextureDesc, ViewDesc,
 };
 use crate::queue::{ApiPath, NativeQueue, QueueObject, QueueTimelines, TimelineValues};
-use crate::readback::{ReadOutcome, ReadSlot, ReadbackSlots, SlotMemory};
+use crate::readback::{READBACK_SLOT_ALIGNMENT, ReadOutcome, ReadSlot, ReadbackSlots, SlotMemory};
 use crate::residency::{ResidencyKeeper, ServicePoint};
 use crate::table::{NativeSlot, NativeTable};
 
-/// Fixed (standard): the largest side of a 2D texture on the families of the floor, Apple7 and
-/// later: 16 384 texels (Metal feature set tables, "maximum 2D texture width and height";
-/// recalled, not read again today: there is no access to the web in this lot, `metal-L1` reads
-/// it). Metal gives no message that reads it.
-const MAX_TEXTURE_SIDE_FROM_APPLE7: u32 = 16_384;
+/// Fixed (standard): the largest side of a 2D texture, in pixels, by family, from the newest down
+/// (`docs/design/gpu.md` §9; *Metal Feature Set Tables*, page 8, "Maximum 2D texture width and
+/// height": Apple7 to Apple9, 16 384; Apple10 and Apple11, 32 768). No message of the device gives
+/// it. The boundary takes the value of the highest family of the table the device supports; a
+/// family `objc2-metal` 0.3.2 does not name (Apple11) is not asked, and the highest named one
+/// gives a value that is always a safe minimum.
+const APPLE_TEXTURE_2D_SIDE_BY_FAMILY: [(AppleFamily, u32); 4] = [
+    (AppleFamily::Apple10, 32_768),
+    (AppleFamily::Apple9, 16_384),
+    (AppleFamily::Apple8, 16_384),
+    (AppleFamily::Apple7, 16_384),
+];
 
-/// Fixed (standard): the first version of each system that has residency sets (A13: macOS 15, iOS
-/// and iPadOS 18, tvOS 18, visionOS 2), the floor of the systems (DEC-241). A residency set
-/// asked of an older system would be a message its objects do not have.
-#[cfg(target_os = "macos")]
-const FLOOR_SYSTEM: NSOperatingSystemVersion = NSOperatingSystemVersion {
-    majorVersion: 15,
-    minorVersion: 0,
-    patchVersion: 0,
+/// Fixed (standard): the lowest family of Apple GPU the engine opens (DEC-241, question 4 of
+/// §13.4; `docs/design/gpu.md` §9).
+const APPLE_FAMILY_FLOOR: AppleFamily = AppleFamily::Apple7;
+
+/// The systems of Apple, as the floor names them; iPadOS is iOS to the compiler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppleSystem {
+    MacOs,
+    Ios,
+    TvOs,
+    VisionOs,
+}
+
+/// Fixed (standard): the first version of each system that has residency sets, the floor of the
+/// systems (DEC-241, question 5 of §13.4; `docs/design/gpu.md` §9; fiche `MTLResidencySet`, read
+/// on 2026-11-27): macOS 15, iOS and iPadOS 18. tvOS and visionOS have no floor decided: they are
+/// not in this table (question 10 of §13.4).
+const APPLE_SYSTEM_FLOOR: [(AppleSystem, NSOperatingSystemVersion); 2] = [
+    (
+        AppleSystem::MacOs,
+        NSOperatingSystemVersion {
+            majorVersion: 15,
+            minorVersion: 0,
+            patchVersion: 0,
+        },
+    ),
+    (
+        AppleSystem::Ios,
+        NSOperatingSystemVersion {
+            majorVersion: 18,
+            minorVersion: 0,
+            patchVersion: 0,
+        },
+    ),
+];
+
+/// The system the crate is built for.
+const THIS_SYSTEM: AppleSystem = if cfg!(target_os = "tvos") {
+    AppleSystem::TvOs
+} else if cfg!(target_os = "visionos") {
+    AppleSystem::VisionOs
+} else if cfg!(target_os = "ios") {
+    AppleSystem::Ios
+} else {
+    AppleSystem::MacOs
 };
-/// Fixed (standard): iOS, iPadOS and tvOS 18, the first that have residency sets (A13).
-#[cfg(any(target_os = "ios", target_os = "tvos"))]
-const FLOOR_SYSTEM: NSOperatingSystemVersion = NSOperatingSystemVersion {
-    majorVersion: 18,
-    minorVersion: 0,
-    patchVersion: 0,
-};
-/// Fixed (standard): visionOS 2, the first that has residency sets (A13).
-#[cfg(target_os = "visionos")]
-const FLOOR_SYSTEM: NSOperatingSystemVersion = NSOperatingSystemVersion {
-    majorVersion: 2,
-    minorVersion: 0,
-    patchVersion: 0,
-};
+
+/// What the floor says of a system and its version (P2): it meets it, it is below, or no floor is
+/// decided for it. Decided from the system and the version alone, so that it is tried on any
+/// machine.
+fn system_verdict(system: AppleSystem, running: NSOperatingSystemVersion) -> FloorVerdict {
+    let Some((_, floor)) = APPLE_SYSTEM_FLOOR
+        .iter()
+        .find(|(named, _)| *named == system)
+    else {
+        return FloorVerdict::Undecided;
+    };
+    let version = |v: &NSOperatingSystemVersion| (v.majorVersion, v.minorVersion, v.patchVersion);
+    if version(&running) >= version(floor) {
+        FloorVerdict::Meets
+    } else {
+        FloorVerdict::Below {
+            missing: "system.version",
+        }
+    }
+}
+
+/// The largest side of a 2D texture on a device of `family` (P9).
+fn texture_side_of(family: AppleFamily) -> u32 {
+    APPLE_TEXTURE_2D_SIDE_BY_FAMILY
+        .iter()
+        .find(|(named, _)| *named <= family)
+        .map_or(0, |(_, side)| *side)
+}
 
 /// Fixed (standard): the families of Apple GPUs the floor takes, from the newest down (the
 /// families Metal names, `MTLGPUFamily`).
@@ -107,6 +165,9 @@ pub enum FloorVerdict {
         /// The name of what is missing.
         missing: &'static str,
     },
+    /// The system has no floor decided (tvOS, visionOS: question 10 of §13.4): the opening is
+    /// refused by its name (`gpu.system_floor_undecided`).
+    Undecided,
 }
 
 /// An adapter, as read off the image (F1).
@@ -141,7 +202,7 @@ pub struct AdapterInfo {
 /// (the process's information, the names) goes in the call's own pool.
 pub fn adapters() -> Vec<AdapterInfo> {
     autoreleasepool(|_| {
-        let system = system_meets_floor();
+        let system = this_system();
         MTLCopyAllDevices()
             .iter()
             .map(|device| adapter_info(&device, system))
@@ -149,25 +210,26 @@ pub fn adapters() -> Vec<AdapterInfo> {
     })
 }
 
-fn system_meets_floor() -> bool {
-    NSProcessInfo::processInfo().isOperatingSystemAtLeastVersion(FLOOR_SYSTEM)
+/// The verdict of the running system against the floor.
+fn this_system() -> FloorVerdict {
+    system_verdict(
+        THIS_SYSTEM,
+        NSProcessInfo::processInfo().operatingSystemVersion(),
+    )
 }
 
-fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: bool) -> AdapterInfo {
+fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: FloorVerdict) -> AdapterInfo {
     let family = FAMILIES
         .iter()
         .find(|(native, _)| device.supportsFamily(*native))
-        .map(|(_, family)| *family);
-    let floor = if family.is_none() {
-        FloorVerdict::Below {
+        .map(|(_, family)| *family)
+        .filter(|family| *family >= APPLE_FAMILY_FLOOR);
+    let floor = match (family, system) {
+        (_, FloorVerdict::Undecided) => FloorVerdict::Undecided,
+        (None, _) => FloorVerdict::Below {
             missing: "gpu.family.apple7",
-        }
-    } else if !system {
-        FloorVerdict::Below {
-            missing: "system.version",
-        }
-    } else {
-        FloorVerdict::Meets
+        },
+        (Some(_), verdict) => verdict,
     };
     AdapterInfo {
         registry_id: device.registryID(),
@@ -224,21 +286,26 @@ pub fn open(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, BridgeE
 }
 
 fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, BridgeError> {
+    // Before any native call: a system without a floor decided is refused by its name (P2).
+    let system = this_system();
+    if system == FloorVerdict::Undecided {
+        return Err(BridgeError::SystemFloorUndecided);
+    }
     let device = MTLCopyAllDevices()
         .iter()
         .find(|device| device.registryID() == adapter)
         .ok_or(BridgeError::AdapterNotFound)?;
-    let info = adapter_info(&device, system_meets_floor());
-    if info.floor != FloorVerdict::Meets {
+    let info = adapter_info(&device, system);
+    let Some(family) = info.family.filter(|_| info.floor == FloorVerdict::Meets) else {
         return Err(BridgeError::BelowFloor);
-    }
+    };
     if options.api == ApiPath::Metal4 && !info.metal4 {
         return Err(BridgeError::PathBlocked);
     }
     let id = DeviceId::new()?;
     let limits = MemoryLimits {
         max_buffer_bytes: info.max_buffer_bytes,
-        max_texture_side: MAX_TEXTURE_SIDE_FROM_APPLE7,
+        max_texture_side: texture_side_of(family),
     };
     let residency = ResidencyKeeper::new(&device)?;
     let queues = (0..options.queues.get())
@@ -248,16 +315,16 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
     let epochs = Epochs::new(id, options.queues.get(), options.snapshots)?;
     let table = NativeTable::new(Arc::clone(&epochs), options.objects)?;
     let bind = BindTable::new(&device, options.table_cases, &limits)?;
-    // Each slot starts where a copy may write (`COPY_ALIGNMENT`).
-    if !options
+    // The step of the slots: their bytes rounded up to `READBACK_SLOT_ALIGNMENT`, so that any
+    // format admitted copies into any slot (P53).
+    let slot_step = options
         .readback_slot_bytes
-        .is_multiple_of(crate::encode::COPY_ALIGNMENT)
-    {
-        return Err(BridgeError::InvalidDescription);
-    }
+        .checked_next_multiple_of(READBACK_SLOT_ALIGNMENT)
+        .filter(|step| *step > 0)
+        .ok_or(BridgeError::InvalidDescription)?;
     let readback_bytes = u64::try_from(options.readback_slots)
         .ok()
-        .and_then(|slots| slots.checked_mul(options.readback_slot_bytes))
+        .and_then(|slots| slots.checked_mul(slot_step))
         .ok_or(BridgeError::InvalidDescription)?;
     let readback_buffer = memory::new_readback_buffer(&device, readback_bytes, &limits)?;
     for allocation in [bind.buffer_allocation(), bind.neutral_allocation()] {
@@ -272,7 +339,7 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
         options.readback_slots,
         Some(SlotMemory {
             buffer: readback_buffer,
-            slot_bytes: options.readback_slot_bytes,
+            slot_bytes: slot_step,
         }),
     );
     let watcher = Watcher::new(id, &events);
@@ -390,6 +457,12 @@ impl BridgeDevice {
             let queue = NativeQueue::from_index(index);
             self.events.completed(queue) >= self.timelines.submitted(queue)
         })
+    }
+
+    /// The largest side of a 2D texture on this device (P9, P53).
+    #[inline]
+    pub(crate) fn largest_texture_side(&self) -> u32 {
+        self.limits.max_texture_side
     }
 
     pub(crate) fn queue_object(&self, queue: NativeQueue) -> Result<&QueueObject, BridgeError> {
@@ -718,6 +791,49 @@ mod tests {
                 usage,
             })
             .must()
+    }
+
+    /// `undecided_apple_system_is_refused_by_name` (P2): the decision, from the system and its
+    /// version alone, tried on any machine: tvOS and visionOS have no floor and are said so;
+    /// macOS 15 and iOS 18 meet it, older versions are below; on the machine, the adapters say
+    /// the verdict of the running system.
+    #[test]
+    fn undecided_apple_system_is_refused_by_name() {
+        let version = |major| NSOperatingSystemVersion {
+            majorVersion: major,
+            minorVersion: 0,
+            patchVersion: 0,
+        };
+        for system in [AppleSystem::TvOs, AppleSystem::VisionOs] {
+            assert_eq!(system_verdict(system, version(99)), FloorVerdict::Undecided);
+        }
+        assert_eq!(
+            system_verdict(AppleSystem::MacOs, version(15)),
+            FloorVerdict::Meets
+        );
+        assert_eq!(
+            system_verdict(AppleSystem::Ios, version(18)),
+            FloorVerdict::Meets
+        );
+        for (system, below) in [(AppleSystem::MacOs, 14), (AppleSystem::Ios, 17)] {
+            assert!(matches!(
+                system_verdict(system, version(below)),
+                FloorVerdict::Below { .. }
+            ));
+        }
+        assert_eq!(
+            BridgeError::SystemFloorUndecided.code(),
+            "gpu.system_floor_undecided"
+        );
+    }
+
+    /// The largest side of a 2D texture is the value of the highest family of the table the
+    /// device supports (§9).
+    #[test]
+    fn the_texture_side_is_the_highest_family_s() {
+        assert_eq!(texture_side_of(AppleFamily::Apple7), 16_384);
+        assert_eq!(texture_side_of(AppleFamily::Apple9), 16_384);
+        assert_eq!(texture_side_of(AppleFamily::Apple10), 32_768);
     }
 
     #[test]
@@ -1632,6 +1748,61 @@ mod tests {
         assert_eq!(watcher.wait_slice(queue, 0, Duration::ZERO), Ok(true));
         let elsewhere = std::thread::spawn(move || watcher.wait_slice(queue, 0, Duration::ZERO));
         assert_eq!(elsewhere.join().must(), Err(BridgeError::NotWatchThread));
+    }
+
+    /// P53: a copy between a buffer and a texture keeps its layout: the offset and the bytes of a
+    /// row multiples of the pixel, the row at most a pixel times the largest side; the readback
+    /// slots are spaced by `READBACK_SLOT_ALIGNMENT`, which takes any format admitted.
+    #[test]
+    fn copies_between_buffer_and_texture_keep_their_layout() {
+        assert_eq!(READBACK_SLOT_ALIGNMENT, 16);
+        let Some(mut opened) = metal3() else {
+            return;
+        };
+        let device = &opened.device;
+        let texture = device
+            .create_texture(&TextureDesc {
+                width: SIDE,
+                height: SIDE,
+                format: TextureFormat::Rgba8Unorm,
+                usage: TextureUsage::COPY_DESTINATION,
+                kind: MemoryKind::Device,
+            })
+            .must();
+        // Room for the longest row refused below: its refusal is the layout's, not the range's.
+        let longest = 4 * u64::from(device.largest_texture_side());
+        let rows = device
+            .create_buffer(&BufferDesc {
+                bytes: (longest + 4) * u64::from(SIDE),
+                kind: MemoryKind::Device,
+                usage: BufferUsage::COPY_SOURCE,
+            })
+            .must();
+        opened.service.service(&opened.device).must();
+        let device = &opened.device;
+        let (_, room) = device
+            .readback_slots()
+            .range_of(device.readback_slot(1).must())
+            .must();
+        assert!(room.is_multiple_of(READBACK_SLOT_ALIGNMENT));
+        let mut pool = device.create_pool(device.queue(0).must(), 1, 1).must();
+        let mut batch = device.open_batch(&mut pool, BatchKind::Frame, &[]).must();
+        let row = u64::from(SIDE) * 4;
+        let copy = |source_offset, bytes_per_row| BufferToTexture {
+            source: rows,
+            source_offset,
+            bytes_per_row,
+            destination: texture,
+        };
+        for (offset, pitch) in [(2, row), (0, row + 2), (0, longest + 4)] {
+            assert_eq!(
+                batch.copy_buffer_to_texture(device, &copy(offset, pitch)),
+                Err(BridgeError::OutOfBounds),
+                "{offset} {pitch}"
+            );
+        }
+        assert_eq!(batch.copy_buffer_to_texture(device, &copy(4, row)), Ok(()));
+        pool.discard(batch).must();
     }
 
     /// Invariant 2: a texture the processor writes for upload is never the destination of a copy;

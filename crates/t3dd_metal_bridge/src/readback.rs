@@ -35,7 +35,9 @@ use objc2::runtime::ProtocolObject;
 use objc2_metal::MTLBuffer;
 
 use crate::device::DeviceId;
+use crate::encode::APPLE_TEXTURE_TO_BUFFER_ALIGNMENT;
 use crate::memory::SharedBuffer;
+use crate::memory::TextureFormat;
 use crate::queue::{NativeQueue, TimelineValues};
 use crate::{BridgeError, keep_forever};
 
@@ -45,6 +47,18 @@ pub(crate) struct SlotMemory {
     pub(crate) buffer: SharedBuffer,
     pub(crate) slot_bytes: u64,
 }
+
+/// Fixed (standard): the step of the readback slots, computed from the rules of the copies (P53;
+/// `docs/design/gpu.md` §3.13, §9): the largest of `APPLE_TEXTURE_TO_BUFFER_ALIGNMENT` and of
+/// the largest pixel of the formats admitted, so that any format admitted copies into any slot.
+pub(crate) const READBACK_SLOT_ALIGNMENT: u64 = {
+    let pixel = TextureFormat::LARGEST_TEXEL;
+    if pixel > APPLE_TEXTURE_TO_BUFFER_ALIGNMENT {
+        pixel
+    } else {
+        APPLE_TEXTURE_TO_BUFFER_ALIGNMENT
+    }
+};
 
 /// The state of a readback slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

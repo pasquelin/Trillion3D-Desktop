@@ -44,13 +44,28 @@ use crate::readback::{Marks, ReadSlot};
 use crate::table::NativeSlot;
 use crate::{BridgeError, keep_forever};
 
-/// Fixed (standard): the multiple of bytes the offsets and the sizes of a copy between buffers keep
-/// (the copy commands of the blit encoder, on macOS; A12, not read word for word today, read by
-/// `metal-L1`). Kept on every system, which costs nothing and is never refused by a device.
-pub(crate) const COPY_ALIGNMENT: u64 = 4;
+/// Fixed (standard): the multiple of bytes the offsets and the size of a copy between buffers keep
+/// (`docs/design/gpu.md` §9; fiche `copy(from:sourceOffset:to:destinationOffset:size:)`: "on
+/// macOS … a multiple of 4, but any value on iOS and tvOS", read on 2026-11-27). The strictest
+/// value holds everywhere: a binary built for iOS may run on macOS.
+pub(crate) const APPLE_BUFFER_COPY_ALIGNMENT: u64 = 4;
 
-/// Fixed (standard): the color attachment a clearing pass writes: the first, which every device has.
+/// Fixed (standard): the multiple of bytes the offset in the buffer of a copy from a texture to a
+/// buffer keeps, on top of the size of a pixel (`docs/design/gpu.md` §9; *Metal Feature Set
+/// Tables*, page 8, "Buffer alignment for copying an existing texture to a buffer": 16 bytes,
+/// Apple3 to Apple11, read).
+pub(crate) const APPLE_TEXTURE_TO_BUFFER_ALIGNMENT: u64 = 16;
+
+/// Fixed (standard): the color targets of one render pass descriptor (`docs/design/gpu.md` §9;
+/// *Metal Feature Set Tables*, page 8, "Maximum number of color render targets per render pass
+/// descriptor": 8, Apple2 to Apple11, read); it bounds the index of an attachment (P40).
+const APPLE_COLOR_TARGETS_PER_PASS: usize = 8;
+
+/// Fixed (structure): the color attachment a clearing pass writes: the first.
 const CLEARED_ATTACHMENT: usize = 0;
+
+// P40: the index of the attachment is inside the color targets of a pass.
+const _: () = assert!(CLEARED_ATTACHMENT < APPLE_COLOR_TARGETS_PER_PASS);
 
 /// Fixed (structure): the slice of a 2D texture of this lot, which has one.
 const ONLY_SLICE: usize = 0;
@@ -453,7 +468,7 @@ fn range_inside(offset: u64, bytes: u64, length: u64) -> Result<(), BridgeError>
 
 #[inline]
 fn aligned(value: u64) -> bool {
-    value.is_multiple_of(COPY_ALIGNMENT)
+    value.is_multiple_of(APPLE_BUFFER_COPY_ALIGNMENT)
 }
 
 #[inline]
@@ -483,6 +498,35 @@ fn texture_size(texture: &TextureObject) -> MTLSize {
         depth: ONE_DEEP,
     }
 }
+
+/// P53 for a copy between a buffer and a whole 2D texture (fiches of the two copies, read on
+/// 2026-11-27): the offset in the buffer and the bytes of a row are multiples of the size of a
+/// pixel, the bytes of a row at most that size times the largest side of a texture; towards a
+/// buffer, the offset is a multiple of [`APPLE_TEXTURE_TO_BUFFER_ALIGNMENT`] too. The bytes of an
+/// image are given as zero, as the fiches ask of a 2D texture. Four comparisons.
+fn texture_copy_layout(
+    texture: &TextureObject,
+    offset: u64,
+    bytes_per_row: u64,
+    largest_side: u32,
+    to_buffer: bool,
+) -> Result<(), BridgeError> {
+    let texel = texture.format.texel_bytes();
+    let longest_row = texel.saturating_mul(u64::from(largest_side));
+    let layout = offset.is_multiple_of(texel)
+        && bytes_per_row.is_multiple_of(texel)
+        && bytes_per_row <= longest_row
+        && (!to_buffer || offset.is_multiple_of(APPLE_TEXTURE_TO_BUFFER_ALIGNMENT));
+    if layout {
+        Ok(())
+    } else {
+        Err(BridgeError::OutOfBounds)
+    }
+}
+
+/// Fixed (format): the bytes of an image of a copy between a buffer and a 2D texture: none, as the
+/// fiches of the two copies ask (P53).
+const BYTES_PER_IMAGE_2D: usize = 0;
 
 /// The bytes of the packed rows of a whole 2D texture, and of one row.
 fn packed_bytes(texture: &TextureObject) -> Result<(u64, u64), BridgeError> {
@@ -845,26 +889,32 @@ impl NativeBatch {
             return Err(BridgeError::UsageMismatch);
         }
         let (_, row) = packed_bytes(texture)?;
-        let texel = texture.format.texel_bytes();
-        if copy.bytes_per_row < row || !copy.bytes_per_row.is_multiple_of(texel) {
+        if copy.bytes_per_row < row {
             return Err(BridgeError::OutOfBounds);
         }
+        texture_copy_layout(
+            texture,
+            copy.source_offset,
+            copy.bytes_per_row,
+            device.largest_texture_side(),
+            false,
+        )?;
         let image = copy
             .bytes_per_row
             .checked_mul(u64::from(texture.height))
             .ok_or(BridgeError::OutOfBounds)?;
         range_inside(copy.source_offset, image, source.bytes)?;
-        if !aligned(copy.source_offset) {
-            return Err(BridgeError::OutOfBounds);
-        }
-        let (offset, pitch, image) = (
+        let (offset, pitch) = (
             to_native(copy.source_offset)?,
             to_native(copy.bytes_per_row)?,
-            to_native(image)?,
         );
-        self.parts
-            .native
-            .copy_buffer_to_texture(&source.native.0, offset, pitch, image, texture)
+        self.parts.native.copy_buffer_to_texture(
+            &source.native.0,
+            offset,
+            pitch,
+            BYTES_PER_IMAGE_2D,
+            texture,
+        )
     }
 
     /// Copies into the readback slot `slot` (F16o; P67): marks the slot written by this batch
@@ -927,15 +977,15 @@ impl NativeBatch {
                 if all > room {
                     return Err(BridgeError::OutOfBounds);
                 }
-                let (to_offset, row_bytes, all_bytes) =
-                    (to_native(offset)?, to_native(row)?, to_native(all)?);
+                texture_copy_layout(source, offset, row, device.largest_texture_side(), true)?;
+                let (to_offset, row_bytes) = (to_native(offset)?, to_native(row)?);
                 let mark = ring.begin_write(slot, all, device)?;
                 let copied = parts.native.copy_texture_to_buffer(
                     source,
                     slots_buffer,
                     to_offset,
                     row_bytes,
-                    all_bytes,
+                    BYTES_PER_IMAGE_2D,
                 );
                 (mark, copied)
             }
@@ -1060,12 +1110,9 @@ impl BridgeDevice {
         Ok(match self.queue_object(queue)? {
             QueueObject::Metal4(queue) => {
                 let pass = MTL4RenderPassDescriptor::new();
-                // SAFETY: the index of an attachment has no line of the audit yet (P40 speaks of
-                // the targets of a pass; amendment 2 of the design adds it). The index is
-                // `CLEARED_ATTACHMENT`, the first: the array of the color attachments of a pass
-                // descriptor has an entry at every index below the largest count of color
-                // attachments, which is above one on every family of the floor (recalled, not read
-                // again in this lot), so the first is inside it.
+                // SAFETY: P40 — the index of the attachment, `CLEARED_ATTACHMENT`, is below
+                // `APPLE_COLOR_TARGETS_PER_PASS` (checked when the crate compiles), the color
+                // targets every pass descriptor of the floor has: inside the array.
                 let attachment = unsafe {
                     pass.colorAttachments()
                         .objectAtIndexedSubscript(CLEARED_ATTACHMENT)
@@ -1086,12 +1133,9 @@ impl BridgeDevice {
             }
             QueueObject::Metal3(queue) => {
                 let pass = MTLRenderPassDescriptor::new();
-                // SAFETY: the index of an attachment has no line of the audit yet (P40 speaks of
-                // the targets of a pass; amendment 2 of the design adds it). The index is
-                // `CLEARED_ATTACHMENT`, the first: the array of the color attachments of a pass
-                // descriptor has an entry at every index below the largest count of color
-                // attachments, which is above one on every family of the floor (recalled, not read
-                // again in this lot), so the first is inside it.
+                // SAFETY: P40 — the index of the attachment, `CLEARED_ATTACHMENT`, is below
+                // `APPLE_COLOR_TARGETS_PER_PASS` (checked when the crate compiles), the color
+                // targets every pass descriptor of the floor has: inside the array.
                 let attachment = unsafe {
                     pass.colorAttachments()
                         .objectAtIndexedSubscript(CLEARED_ATTACHMENT)
