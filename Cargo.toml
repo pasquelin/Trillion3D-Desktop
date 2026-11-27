@@ -183,7 +183,49 @@ memchr = "2.8.3"
 # Platform and GPU (P2)
 winit = "0.30"
 gilrs = "0.11"
-objc2-metal = "0.3"
+# The bindings of Metal and of its presentation layer, for the boundary crate
+# `t3dd_metal_bridge` alone (docs/design/gpu.md §10): default features off, only the files
+# of the types the boundary uses, and `block2`, the block of the notifications of the
+# shared events (§3.11). Lot `metal-pont-L1`: the device, the queues of Metal 4 and Metal 3,
+# the shared events, buffers, textures, heaps, the residency set, command buffers, the
+# render pass that clears, the copy, the drawable. Each later lot adds the files it uses.
+objc2-metal = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "MTLAllocation",
+    "MTLBlitCommandEncoder",
+    "MTLBuffer",
+    "MTLCommandBuffer",
+    "MTLCommandEncoder",
+    "MTLCommandQueue",
+    "MTLDevice",
+    "MTLDrawable",
+    "MTLEvent",
+    "MTLHeap",
+    "MTLPixelFormat",
+    "MTLRenderCommandEncoder",
+    "MTLRenderPass",
+    "MTLResidencySet",
+    "MTLResource",
+    "MTLTexture",
+    "MTLTypes",
+    "MTL4CommandAllocator",
+    "MTL4CommandBuffer",
+    "MTL4CommandEncoder",
+    "MTL4CommandQueue",
+    "MTL4ComputeCommandEncoder",
+    "MTL4RenderCommandEncoder",
+    "MTL4RenderPass",
+] }
+# The presentation layer of Metal only (docs/design/gpu.md §10): the layer, its device and
+# its drawables (`objc2-metal`), and its size in pixels (`objc2-core-foundation`).
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CALayer",
+    "CAMetalLayer",
+    "objc2-metal",
+    "objc2-core-foundation",
+] }
 ash = "0.38"
 windows = "0.62"
 shader-slang = "0.1"
