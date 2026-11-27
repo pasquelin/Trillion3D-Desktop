@@ -1219,18 +1219,14 @@ fn a_set_no_line_mends_is_a_note_of_its_series() {
     let mut start = with(&[("fx", FxSettings::DECL)]);
     start.add_facts(memory(FX_MEMORY * 2));
     let mut registry = freeze(start);
+    let unmended = "fx.settings: its check refuses, and no line can leave: its defaults, or a \
+                    fact its rules read, are in cause";
     let (_, _, out) = run(
         &mut registry,
         vec![t3dd_settings::SettingsEntry::Facts(memory(FX_MEMORY / 2))],
         0,
     );
-    assert_eq!(
-        noted_refusals(&out),
-        [
-            "fx.settings: its check refuses, and no line can leave: its defaults, or a fact its \
-             rules read, are in cause"
-        ]
-    );
+    assert_eq!(noted_refusals(&out), [unmended]);
     // Less memory still: the base moves and is judged again, still refused: said once while
     // the state lasts (point 53 (d)).
     let (_, _, out) = run(
@@ -1263,7 +1259,7 @@ fn a_set_no_line_mends_is_a_note_of_its_series() {
         vec![t3dd_settings::SettingsEntry::Facts(memory(FX_MEMORY / 2))],
         due.0,
     );
-    assert_eq!(noted_refusals(&out).len(), 1, "{:?}", out.notes);
+    assert_eq!(noted_refusals(&out), [unmended]);
 }
 
 /// A pair of the player and the session; the check names the low bound alone.
@@ -1730,42 +1726,25 @@ fn a_set_mended_later_in_the_series_is_not_said() {
 
 // ----- an imposition that leaves is as if it had not been posed in its series ---------------
 
-/// The provenance of each of `names` in `registry`: its values, its lines with their source
-/// and their place, and the values imposed in force, in every world.
-fn state_of(registry: &mut SettingsRegistry, names: &[&str]) -> Vec<t3dd_settings::Provenance> {
-    let entries = names
-        .iter()
-        .map(|name| {
-            t3dd_settings::SettingsEntry::Read(t3dd_settings::ReadRequest {
-                target: t3dd_settings::SettingTarget::Name(Box::from(*name)),
-            })
-        })
-        .collect();
-    let (replies, _, _) = run(registry, entries, 0);
-    replies
-        .into_iter()
-        .map(|reply| match reply {
-            t3dd_settings::ReplyOutcome::Read(Ok(provenance)) => provenance,
-            other => panic!("a read answers a read: {other:?}"),
+/// The provenance of every setting of `registry`: its values, its lines with their source and
+/// their place, and the values imposed in force, in every world.
+fn state_of(registry: &SettingsRegistry) -> Vec<Option<t3dd_settings::Provenance>> {
+    (0..)
+        .take(registry.len())
+        .map(|number| {
+            registry.provenance(
+                t3dd_settings::SettingKey(number),
+                t3dd_settings::Address::Common,
+            )
         })
         .collect()
 }
 
-/// The state of `names` in `after` is that of `fresh`, where only the impositions that stay
-/// were posed (`docs/design/reglages.md`, amendment 19, point 54 (a)).
-fn same_state(after: &mut SettingsRegistry, fresh: &mut SettingsRegistry, names: &[&str]) {
-    assert_eq!(state_of(after, names), state_of(fresh, names));
+/// The state of `after` is that of `fresh`, where only the impositions that stay were posed
+/// (`docs/design/reglages.md`, amendment 19, point 54 (a)).
+fn same_state(after: &SettingsRegistry, fresh: &SettingsRegistry) {
+    assert_eq!(state_of(after), state_of(fresh));
 }
-
-/// The settings of `pace`, `gait` and `lean`.
-const IMPOSED_SETS: [&str; 6] = [
-    "pace.rate",
-    "pace.cap",
-    "gait.stride",
-    "gait.limit",
-    "lean.rate",
-    "lean.cap",
-];
 
 /// The pace, the stride and the lean of `main`, with a project that caps the pace over the
 /// value imposed and the session under it, and a cap of the session for `lean`.
@@ -1822,8 +1801,7 @@ fn a_line_that_left_for_another_set_comes_back_with_the_imposition() {
     assert!(under(rate, cap, &[]).is_ok());
     let (stride, limit) = gait_of_main(&registry);
     assert!(under(stride, limit, &[]).is_ok());
-    let mut fresh = capped_three();
-    same_state(&mut registry, &mut fresh, &IMPOSED_SETS);
+    same_state(&registry, &capped_three());
 }
 
 #[test]
@@ -1849,11 +1827,8 @@ fn of_two_sets_imposed_together_the_lines_of_the_one_that_stays_leave_again() {
     let mut fresh = capped_lines(&lean_only);
     impose_on_main(&mut fresh, &[("pace.rate", OVER_THE_CAP)]);
     run(&mut fresh, vec![], 0);
-    same_state(&mut registry, &mut fresh, &PACE_AND_LEAN);
+    same_state(&registry, &fresh);
 }
-
-/// The settings of `pace` and `lean`.
-const PACE_AND_LEAN: [&str; 4] = ["pace.rate", "pace.cap", "lean.rate", "lean.cap"];
 
 #[test]
 fn the_values_imposed_that_leave_are_each_said() {
@@ -1878,8 +1853,7 @@ fn the_values_imposed_that_leave_are_each_said() {
     );
     let (rate, cap) = lean_of_main(&registry);
     assert!(under(rate, cap, &[]).is_ok());
-    let mut fresh = capped_three();
-    same_state(&mut registry, &mut fresh, &IMPOSED_SETS);
+    same_state(&registry, &capped_three());
 }
 
 #[test]
@@ -1999,9 +1973,5 @@ fn a_line_that_left_before_the_imposition_left_comes_back() {
     assert!(under(span, limit, &[]).is_ok());
     let (rate, cap) = lean_of_main(&registry);
     assert!(under(rate, cap, &[]).is_ok());
-    let mut fresh = reaching();
-    same_state(&mut registry, &mut fresh, &REACH_AND_LEAN);
+    same_state(&registry, &reaching());
 }
-
-/// The settings of `lean` and of the reach.
-const REACH_AND_LEAN: [&str; 4] = ["lean.rate", "lean.cap", "reach.span", "reach.limit"];
