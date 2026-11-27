@@ -281,6 +281,15 @@ impl Answer {
             from_depth: false,
         }
     }
+
+    /// No reference found yet, the walk waiting for the open description of rank `earliest`.
+    const fn waiting(earliest: usize) -> Self {
+        Self {
+            holds: false,
+            earliest,
+            from_depth: false,
+        }
+    }
 }
 
 impl ReferenceWalk {
@@ -314,13 +323,7 @@ impl ReferenceWalk {
         let address = core::ptr::from_ref(desc).addr();
         match self.seen.get(&address) {
             Some(&Seen::Done(holds)) => return Answer::exact(holds),
-            Some(&Seen::Open(rank)) => {
-                return Answer {
-                    holds: false,
-                    earliest: rank,
-                    from_depth: false,
-                };
-            }
+            Some(&Seen::Open(rank)) => return Answer::waiting(rank),
             None => {}
         }
         if depth >= self.deepest {
@@ -337,11 +340,7 @@ impl ReferenceWalk {
         let rank = self.open.len();
         self.open.push(address);
         self.seen.insert(address, Seen::Open(rank));
-        let mut answer = Answer {
-            holds: false,
-            earliest: rank,
-            from_depth: false,
-        };
+        let mut answer = Answer::waiting(rank);
         let fields = desc.fields.iter().chain(
             desc.variants
                 .iter()

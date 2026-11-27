@@ -804,31 +804,27 @@ mod tests {
         let name = |setting: SettingRef| setting.decl().map(|decl| decl.name);
         assert_eq!(name(EcsChunkSettings::MAX_ROWS), Some(MAX_ROWS));
         assert_eq!(name(EcsChunkSettings::MIN_ROWS), Some(MIN_ROWS));
+        // The rows the registry keeps when the two lines are written.
+        let rows = |most: u64, fewest: u64| -> Result<(Option<u64>, Option<u64>), SettingsError> {
+            let registry = registry_with(
+                FactSet::new(),
+                &[
+                    (MAX_ROWS, SettingValue::Unsigned(most)),
+                    (MIN_ROWS, SettingValue::Unsigned(fewest)),
+                ],
+            )?;
+            let read = |name| value(&registry, name).and_then(|value| value.as_unsigned());
+            Ok((read(MAX_ROWS), read(MIN_ROWS)))
+        };
         // The registry takes back a line that breaks it: the two values never hold together.
-        let registry = registry_with(
-            FactSet::new(),
-            &[
-                (MAX_ROWS, SettingValue::Unsigned(1024)),
-                (MIN_ROWS, SettingValue::Unsigned(4096)),
-            ],
-        )?;
-        let rows = |name| value(&registry, name).and_then(|value| value.as_unsigned());
-        let (most, fewest) = (rows(MAX_ROWS), rows(MIN_ROWS));
+        let (most, fewest) = rows(1024, 4096)?;
         assert_ne!((most, fewest), (Some(1024), Some(4096)));
         assert!(
             fewest <= most,
             "{fewest:?} rows at the fewest, {most:?} at the most"
         );
         // Equal, both are kept.
-        let registry = registry_with(
-            FactSet::new(),
-            &[
-                (MAX_ROWS, SettingValue::Unsigned(1024)),
-                (MIN_ROWS, SettingValue::Unsigned(1024)),
-            ],
-        )?;
-        let rows = |name| value(&registry, name).and_then(|value| value.as_unsigned());
-        assert_eq!((rows(MAX_ROWS), rows(MIN_ROWS)), (Some(1024), Some(1024)));
+        assert_eq!(rows(1024, 1024)?, (Some(1024), Some(1024)));
         Ok(())
     }
 
