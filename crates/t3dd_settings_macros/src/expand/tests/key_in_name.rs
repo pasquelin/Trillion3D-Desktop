@@ -141,7 +141,7 @@ fn keyed_name_not_ending_with_its_field_is_refused() -> Result<(), String> {
             &format!(
                 "the name `{name}` of the setting per key `budget_permille` of \
                  `FrameFamilyBudgets` does not end with its field `budget_permille` once its \
-                 `*` is taken out: e.g. `frame.*.budget_permille`; to change the last word, \
+                 `*` is taken out, e.g. `frame.*.budget_permille`; to change the last word, \
                  rename the field (`#[reflect(rename = \"…\")]`)"
             ),
         )?;
