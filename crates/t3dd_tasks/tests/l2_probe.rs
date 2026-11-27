@@ -8,6 +8,7 @@
 //! ends within a bound of time, or fails.
 
 mod l2_common;
+mod poll;
 mod probe_nudge;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};

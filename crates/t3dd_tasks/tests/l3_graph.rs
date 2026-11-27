@@ -7,6 +7,7 @@
 
 mod image_period;
 mod l3_common;
+mod poll;
 
 use core::any::Any;
 use core::ops::Range;
@@ -101,16 +102,9 @@ fn launch_after(
     }
 }
 
-/// Waits, sleeping, until `sign` holds or `LIMIT` passed: whether it held.
-fn until(mut sign: impl FnMut() -> bool) -> bool {
-    let started = Instant::now();
-    while !sign() {
-        if started.elapsed() > LIMIT {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    true
+/// Waits until `sign` holds, at most `LIMIT` (`poll`): whether it held.
+fn until(sign: impl FnMut() -> bool) -> bool {
+    poll::until_within(LIMIT, sign)
 }
 
 /// Waits, sleeping, until `flag` is set or `LIMIT` passed: whether it was set.

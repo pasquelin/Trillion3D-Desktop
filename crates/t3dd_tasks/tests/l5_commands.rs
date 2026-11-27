@@ -7,13 +7,13 @@ mod l5_calls;
 mod l5_common;
 mod l5_graphs;
 mod l5_topics;
+mod poll;
 mod probe_nudge;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
-use std::time::Instant;
 
 use t3dd_base::{HostKind, ModuleName, NanoDuration, Nanos};
 use t3dd_collections::ContentHash;
@@ -46,16 +46,9 @@ fn call_admin(registry: &Registry, request: CallRequest<'_>) -> Box<t3dd_command
     call_from(&mut source(true), registry, request)
 }
 
-/// Waits until `done`, a millisecond between two tries, at most `LIMIT`: whether it came.
-fn until(mut done: impl FnMut() -> bool) -> bool {
-    let started = Instant::now();
-    while !done() {
-        if started.elapsed() > LIMIT {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    true
+/// Waits until `done`, at most `LIMIT` (`poll`): whether it came.
+fn until(done: impl FnMut() -> bool) -> bool {
+    poll::until_within(LIMIT, done)
 }
 
 fn nothing(_ctx: &TaskContext<'_>, _payload: TaskPayload) {}

@@ -8,6 +8,7 @@
 
 mod image_period;
 mod l2_common;
+mod poll;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;

@@ -1076,6 +1076,7 @@ mod measure_tests {
     use t3dd_base::NanoDuration;
 
     use super::lock;
+    use crate::participant::worker::tests::until;
     use crate::participant::{Scheduler, SchedulerConfig, TaskError, given_machine};
     use crate::threads::NoThreads;
 
@@ -1184,14 +1185,10 @@ mod measure_tests {
             let mut closed_early = 0_u32;
             for _ in 0..LAUNCHES {
                 // The closer may still be reading the last one: the launch waits for it.
-                let started = std::time::Instant::now();
-                while !throttle.launch_measure(shared, 2) {
-                    assert!(
-                        started.elapsed() < Duration::from_secs(30),
-                        "never launched"
-                    );
-                    std::thread::yield_now();
-                }
+                assert!(
+                    until(|| throttle.launch_measure(shared, 2)),
+                    "never launched"
+                );
                 // Every launch is checked: closed already would be a new measure closed as
                 // the old one.
                 let Some(epoch) = throttle.measure_epoch() else {
