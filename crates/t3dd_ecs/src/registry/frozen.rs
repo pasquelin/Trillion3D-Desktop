@@ -17,6 +17,80 @@ use crate::registry::error::EcsError;
 use crate::registry::{ComponentKey, REPLICATION_BUILT, ROLLBACK_BUILT};
 use crate::resource::{FOUNDATION_RESOURCES, FrozenResources, ResourceSet};
 
+/// The name of the module of the interface (docs/design/ecs.md §3.22.3): none of its types is
+/// `predicted` (`ecs.ui_type_predicted`), since the interface lives in the world of its track
+/// of presentation, out of the photo. The derivation refuses it at compile time; the freeze
+/// refuses a declaration written by hand.
+pub const UI_MODULE: &str = "ui";
+
+/// A rule of the shape of a declaration of component: what it may not hold together. One
+/// source for the freeze, which refuses a declaration written by hand that breaks one
+/// (`ecs.declaration_refused`), and for the derivation, which asserts it at compile time on
+/// the key in cause (`__support::refuse_shape`), so that the two never part (amendment 24
+/// point 38 (a)).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ShapeRule {
+    /// A switch (`toggle`) on a type that is keyed or a link.
+    ToggleNotDense,
+    /// A type `predicted` that is a link.
+    PredictedLink,
+    /// A type `predicted` that is keyed.
+    PredictedNotDense,
+    /// A type `cosmetic` that is `predicted`, `replicated`, or of a role other than `runtime`.
+    CosmeticNotLocal,
+    /// A group key on a type that is keyed or a link.
+    GroupKeyNotDense,
+}
+
+impl ShapeRule {
+    /// What the refusal says: the rule, and what to write instead.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::ToggleNotDense => {
+                "a switch lives in the column of the archetype: the type must be dense, neither keyed nor a link; take `toggle` off, or keep the type in the columns"
+            }
+            Self::PredictedLink => {
+                "a link is never predicted in this build: its pairs are not photographed with the columns; take `predicted` off the link, or predict a component that holds the target"
+            }
+            Self::PredictedNotDense => {
+                "a predicted type is photographed by columns: it must be dense; take `predicted` off, or the keyed storage"
+            }
+            Self::CosmeticNotLocal => {
+                "a type `cosmetic` is local to each machine, of role `runtime`: never `predicted`, `replicated`, `authored` nor `derived`; take one of the two off"
+            }
+            Self::GroupKeyNotDense => {
+                "a group key orders the rows of an archetype: it must be dense, neither keyed nor a link; take `group_key` off, or keep the type in the columns"
+            }
+        }
+    }
+}
+
+/// The first rule of shape `decl` breaks, if one (`ShapeRule`): read by the freeze, and in a
+/// constant by the code the derivation writes.
+pub const fn shape_refusal(decl: &ComponentDecl) -> Option<ShapeRule> {
+    let link = decl.relation.is_some();
+    let keyed = matches!(decl.storage, Storage::Keyed);
+    if decl.toggle && (keyed || link) {
+        return Some(ShapeRule::ToggleNotDense);
+    }
+    if decl.predicted && link {
+        return Some(ShapeRule::PredictedLink);
+    }
+    if decl.predicted && keyed {
+        return Some(ShapeRule::PredictedNotDense);
+    }
+    // The class B of the animation: local to each machine, out of the photo and of the
+    // network, rebuilt at start (docs/design/ecs.md §3.20).
+    let local = !decl.predicted && !decl.replicated && matches!(decl.role, Role::Runtime);
+    if decl.cosmetic && !local {
+        return Some(ShapeRule::CosmeticNotLocal);
+    }
+    if decl.group_key && (keyed || link) {
+        return Some(ShapeRule::GroupKeyNotDense);
+    }
+    None
+}
+
 /// The types declared so far, set after set, in the order the modules start: the socle's
 /// first.
 #[derive(Clone, Debug)]
@@ -79,6 +153,14 @@ impl TypeRegistry {
                         reason: "its stable name does not start with the name of its module and a dot",
                     });
                 }
+            }
+            // A resource of the interface is a type of the interface too.
+            if set.module == UI_MODULE
+                && let Some(decl) = set.resources.iter().find(|decl| decl.predicted)
+            {
+                return Err(EcsError::UiTypePredicted {
+                    ty: decl.desc.stable_name,
+                });
             }
             resources.extend(set.resources.iter().map(|decl| (*decl, set.module)));
             events.extend(set.events.iter().map(|decl| (*decl, set.module)));
@@ -212,12 +294,11 @@ fn check_declaration(module: &'static str, decl: &'static ComponentDecl) -> Resu
     if !in_module {
         return refused("its stable name does not start with the name of its module and a dot");
     }
-    let dense = matches!(decl.storage, Storage::Dense) && decl.relation.is_none();
-    if decl.toggle && !dense {
-        return refused("a switch lives in the column of the archetype: the type must be dense");
+    if let Some(rule) = shape_refusal(decl) {
+        return refused(rule.reason());
     }
-    if decl.predicted && !dense {
-        return refused("a predicted type is photographed by columns: it must be dense");
+    if decl.predicted && module == UI_MODULE {
+        return Err(EcsError::UiTypePredicted { ty });
     }
     // An ordered link keeps its sources by a key of order its payload gives: a link said
     // ordered without that key would lose its order in silence (amendment 23 point 13).
@@ -242,9 +323,6 @@ fn check_declaration(module: &'static str, decl: &'static ComponentDecl) -> Resu
         }
     }
     if decl.group_key {
-        if !dense {
-            return refused("a group key orders the rows of an archetype: it must be dense");
-        }
         let own_type = decl
             .ops()
             .group_type

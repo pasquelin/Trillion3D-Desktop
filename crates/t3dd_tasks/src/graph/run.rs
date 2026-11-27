@@ -146,11 +146,11 @@ pub(crate) struct Started {
     pub(crate) run_now: Option<TaskRef>,
 }
 
-/// The band at place `at`.
-/// The bits of the band in the mark of a run armed after another: its slot plus one is in the
-/// high half of the word.
+/// Fixed (structure): the bits of the band in the mark of a run armed after another: its slot
+/// plus one is in the high half of the word.
 const BAND_BITS: u64 = 0xFF;
 
+/// The band at place `at`.
 fn band_at(at: u8) -> Band {
     Band::ALL
         .get(usize::from(at))
@@ -1057,7 +1057,7 @@ impl<'a> Exec<'a> {
         }
         let inline = self.tunables.inline_plans_max.load(Ordering::Relaxed);
         while end - start > inline {
-            let mid = start + (end - start) / 2;
+            let mid = start.midpoint(end);
             self.post_or_spill(
                 GraphWork::Release {
                     slot: self.index,
@@ -1281,7 +1281,8 @@ impl<'a> Exec<'a> {
             // threshold read once, and only when the range is cut.
             let mut fresh: Option<Gather> = None;
             while end - start > batch {
-                let mid = start + (end - start).div_ceil(2);
+                // The middle rounded up: `start < end`, so `start + 1` never overflows.
+                let mid = (start + 1).midpoint(end);
                 let upper_kept = seed.is_some_and(|seed| mix(seed ^ u64::from(start)) & 1 == 1);
                 let (kept, given) = if upper_kept {
                     ((mid, end), (start, mid))
@@ -1379,12 +1380,9 @@ impl<'a> Exec<'a> {
         let every = self.state.run.timed.load(Ordering::Relaxed);
         let timed = every || {
             *self.sampler = self.sampler.wrapping_add(1);
-            self.sampler.is_multiple_of(
-                self.tunables
-                    .cost_sample_period
-                    .load(Ordering::Relaxed)
-                    .max(1),
-            )
+            // `task.cost_sample_period` as it is: 0 is refused at start and at `apply`.
+            self.sampler
+                .is_multiple_of(self.tunables.cost_sample_period.load(Ordering::Relaxed))
         };
         // A zone per batch, named after its node (§3.17): nothing without instrumentation.
         // What it allocates is the scheduler's, outside every window of the probe.
@@ -1872,12 +1870,20 @@ fn fit_to_blocks(fit: f64) -> u32 {
     fit.clamp(1.0, f64::from(MOST_BLOCKS)) as u32
 }
 
+/// Fixed (math): the increment of SplitMix64, the fractional part of the golden ratio in 64
+/// bits.
+const SPLITMIX_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
+/// Fixed (math): the first multiplier of the finaliser of SplitMix64.
+const SPLITMIX_FIRST: u64 = 0xBF58_476D_1CE4_E5B9;
+/// Fixed (math): the second multiplier of the finaliser of SplitMix64.
+const SPLITMIX_SECOND: u64 = 0x94D0_49BB_1331_11EB;
+
 /// A step of a mixer of 64 bits (the finaliser of SplitMix64, its constants are its
 /// definition): the mixed orders of `task.test.shuffle_seed`.
 fn mix(value: u64) -> u64 {
-    let mut value = value.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    let mut value = value.wrapping_add(SPLITMIX_GAMMA);
+    value = (value ^ (value >> 30)).wrapping_mul(SPLITMIX_FIRST);
+    value = (value ^ (value >> 27)).wrapping_mul(SPLITMIX_SECOND);
     value ^ (value >> 31)
 }
 
@@ -1920,6 +1926,9 @@ mod tests {
         run: nothing,
     };
 
+    /// The fewest places of a global shelf its setting admits: the tests fill it soon.
+    const FEWEST_GLOBAL: u32 = *crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start();
+
     /// A range of successors no queue took is named by the first successor it did not
     /// release, never by the virtual source (amendment 14 point 10).
     #[test]
@@ -1928,7 +1937,7 @@ mod tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(0);
         config.service_workers = Count::Set(0);
-        config.global_queue_slots = Count::Set(4);
+        config.global_queue_slots = Count::Set(FEWEST_GLOBAL);
         let Ok(topology) = given_machine(&[("Performance", 1)]) else {
             panic!("no topology");
         };
@@ -2012,22 +2021,19 @@ mod tests {
         assert!(state.run.closed.load(Ordering::Acquire) > 0);
     }
 
-    /// A scheduler without threads, with a global shelf of `global` places, the calling thread
-    /// attached, and a graph of a milestone installed.
-    fn with_milestone(
-        global: u32,
-    ) -> (
+    /// A scheduler without threads, with a global shelf of `FEWEST_GLOBAL` places, the calling
+    /// thread attached, and a graph of a milestone installed.
+    fn with_milestone() -> (
         Scheduler,
         crate::participant::AttachedThread,
         crate::graph::GraphSlot,
     ) {
-        with_graph(global, Vec::new())
+        with_graph(Vec::new())
     }
 
-    /// A scheduler without workers, the test thread attached, and a graph of `before`, then a
-    /// milestone named `loaded`, installed.
+    /// A scheduler without workers, with a global shelf of `FEWEST_GLOBAL` places, the test
+    /// thread attached, and a graph of `before`, then a milestone named `loaded`, installed.
     fn with_graph(
-        global: u32,
         before: Vec<NodeSpec>,
     ) -> (
         Scheduler,
@@ -2035,7 +2041,7 @@ mod tests {
         crate::graph::GraphSlot,
     ) {
         let config = SchedulerConfig {
-            global_queue_slots: Count::Set(global),
+            global_queue_slots: Count::Set(FEWEST_GLOBAL),
             ..SchedulerConfig::default()
         };
         with_config(config, before)
@@ -2088,7 +2094,7 @@ mod tests {
     /// (amendment 18 point 4); a launch meanwhile is refused, never marked failed.
     #[test]
     fn an_armed_start_refused_keeps_its_slot() {
-        let (scheduler, _me, slot) = with_milestone(4);
+        let (scheduler, _me, slot) = with_milestone();
         let shared = &scheduler.shared;
         while scheduler
             .spawn_fixed(&NOTHING, TaskPayload::default(), Band::Frame)
@@ -2143,7 +2149,7 @@ mod tests {
     /// signal of the milestone gives its count back, and the run ends (amendment 19 point 6).
     #[test]
     fn a_task_met_by_a_held_cell_is_played_later() {
-        let (scheduler, mut me, slot) = with_milestone(16);
+        let (scheduler, mut me, slot) = with_milestone();
         let shared = &scheduler.shared;
         let Some(state) = shared.graphs.slot(slot.index) else {
             panic!("no state");
@@ -2187,14 +2193,11 @@ mod tests {
     /// 7).
     #[test]
     fn a_signal_after_an_early_end_plays_nothing() {
-        let (scheduler, mut me, slot) = with_graph(
-            16,
-            vec![NodeSpec::new(
-                "ends",
-                t3dd_base::ModuleName("test"),
-                NodeKind::Exclusive(Box::new(Ends)),
-            )],
-        );
+        let (scheduler, mut me, slot) = with_graph(vec![NodeSpec::new(
+            "ends",
+            t3dd_base::ModuleName("test"),
+            NodeKind::Exclusive(Box::new(Ends)),
+        )]);
         let shared = &scheduler.shared;
         let Some(state) = shared.graphs.slot(slot.index) else {
             panic!("no state");
@@ -2230,7 +2233,7 @@ mod tests {
     /// refused, even while a release holds the slot (amendment 19 point 7).
     #[test]
     fn a_signal_before_the_first_run_is_refused() {
-        let (scheduler, _me, slot) = with_milestone(16);
+        let (scheduler, _me, slot) = with_milestone();
         let Some(state) = scheduler.shared.graphs.slot(slot.index) else {
             panic!("no state");
         };
@@ -2251,7 +2254,7 @@ mod tests {
     /// (amendment 19 point 7).
     #[test]
     fn a_signal_after_a_refused_start_plays_nothing() {
-        let (scheduler, mut me, slot) = with_milestone(4);
+        let (scheduler, mut me, slot) = with_milestone();
         let shared = &scheduler.shared;
         let Some(state) = shared.graphs.slot(slot.index) else {
             panic!("no state");
@@ -2322,7 +2325,7 @@ mod tests {
     /// for a port absent, and the end gives it its input all the same (amendment 20 point 1).
     #[test]
     fn a_port_held_an_instant_still_gets_its_input() {
-        let (scheduler, mut me, slot) = with_milestone(16);
+        let (scheduler, mut me, slot) = with_milestone();
         let shared = &scheduler.shared;
         let back = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
         let Ok(port) =
@@ -2362,7 +2365,7 @@ mod tests {
     /// cause in its outcome — not a queue full (amendment 20 point 5).
     #[test]
     fn an_armed_start_refused_names_its_cause() {
-        let (scheduler, mut me, first) = with_milestone(16);
+        let (scheduler, mut me, first) = with_milestone();
         let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
             "test",
             vec![NodeSpec::new(
@@ -2411,7 +2414,7 @@ mod tests {
     /// only (amendment 20 point 7).
     #[test]
     fn a_waiter_left_by_the_run_before_never_refuses_the_next_wait() {
-        let (scheduler, mut me, slot) = with_milestone(16);
+        let (scheduler, mut me, slot) = with_milestone();
         let shared = &scheduler.shared;
         let Some(state) = shared.graphs.slot(slot.index) else {
             panic!("no state");

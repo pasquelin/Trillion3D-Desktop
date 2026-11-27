@@ -39,9 +39,11 @@ pub(crate) struct StealQueue<A: Atomics> {
 }
 
 impl<A: Atomics> StealQueue<A> {
-    /// A queue of `slots` slots, rounded up to a power of two, all reserved now.
+    /// A queue of `slots` slots, all reserved now. Fixed (structure): the mask of the slots
+    /// needs a power of two; `task.local_queue_slots` is refused at start otherwise, so a
+    /// count that is none is a fault of the caller, said in a test build.
     pub(crate) fn new(slots: u32) -> Self {
-        let slots = slots.max(1).next_power_of_two();
+        debug_assert!(slots.is_power_of_two(), "{slots} slots: a power of two");
         Self {
             top: CacheAligned(A::I64::new(0)),
             bottom: CacheAligned(A::I64::new(0)),

@@ -9,7 +9,7 @@ use t3dd_alloc::{
     PoolLayout, PoolLimits, PoolOverflow, TrimReport, TrimScope, WorkerArena, allocator_info,
     declare_account, memory_status, read_machine_memory_facts,
 };
-use t3dd_base::NanoDuration;
+use t3dd_base::{MIB, NanoDuration};
 
 t3dd_alloc::install_engine_allocator!(auto);
 
@@ -110,9 +110,11 @@ fn a_trim_reports_what_owners_gave_back() -> Outcome {
         gave_back += bytes;
     }
     assert_eq!(report.total_bytes(), gave_back);
-    assert!(gave_back >= 48 << 20, "{report:?}");
+    assert!(gave_back >= 48 * MIB, "{report:?}");
     assert_eq!(account.stats().reserved_bytes, held - gave_back);
-    let status = memory_status(&read_machine_memory_facts());
+    let status = memory_status(&read_machine_memory_facts(
+        t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES,
+    ));
     assert!(status.resident_bytes.is_some());
 
     // What the footprint loses next depends on the way memory goes back to the system,

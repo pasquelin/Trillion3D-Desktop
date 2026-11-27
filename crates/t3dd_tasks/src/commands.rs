@@ -15,21 +15,28 @@ pub use settings::{
     AudioFallback, AutoOff, AutoOnOff, DedicatedClass, EditorClass, FrameClass, FrameHelps,
     GraphTableSettings, OnPanic, PauseAtThermal, PinWorkers, ServiceClass, ServiceHelps,
     TASK_MODULE, TaskBackgroundSettings, TaskDedicatedClassSettings, TaskDedicatedStackSettings,
-    TaskEditorSettings, TaskPanicSettings, TaskPerfHintSettings, TaskPortsSettings,
-    TaskServiceSettings, TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings,
-    TaskSpinRatioSettings, TaskStackSettings, TaskStealSettings, TaskTestSettings,
-    TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, WakeChoice, declare_sets,
-    service_class_rule,
+    TaskEditorSettings, TaskFixedTaskSlotsSettings, TaskGlobalQueueSlotsSettings,
+    TaskJobSlotsSettings, TaskNoiseSettings, TaskPanicSettings, TaskPerfHintSettings,
+    TaskPortsSettings, TaskRuleSettings, TaskServiceSettings, TaskSettingSets, TaskSettings,
+    TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskSpinSettings, TaskStackSettings,
+    TaskStealSettings, TaskTestSettings, TaskThreadsSettings, TaskThrottleSettings,
+    TaskTimerSettings, TaskTopologySettings, WakeChoice, declare_sets, service_class_rule,
 };
-pub(crate) use settings::{service_helps_on, service_spin_ratio};
+pub(crate) use settings::{
+    JOB_SLOTS_MOST, REREAD_INTERVAL_LEAST_MS, blocking_within, calibration_runs_valid,
+    factors_valid, frame_workers_valid, frame_workers_within, interrupt_valid, iterations_valid,
+    local_queue_valid, participants_within, reread_interval_valid, reserve_participants, rules_in,
+    service_helps_on, service_spin_ratio, service_workers_within, wake_fill_valid, workers_valid,
+};
 pub use topics::{TaskEventWords, TaskEvents, ThrottleEvents};
 
-use t3dd_base::{ErrorCode, NanoDuration};
+use t3dd_base::{ErrorCode, NS_PER_SECOND, NS_PER_US, NanoDuration};
 use t3dd_topology::CpuQuota;
 
-/// The period a share of processor time is written in, in microseconds, to give the rule a
-/// quota: the rule reads only the quotient of the two, never this number.
-const QUOTA_PERIOD_US: u64 = 1_000_000;
+/// Fixed (math): the period a share of processor time is written in, one second in
+/// microseconds, to give the rule a quota: the rule reads only the quotient of the two, never
+/// this number.
+const QUOTA_PERIOD_US: u64 = NS_PER_SECOND / NS_PER_US;
 
 /// A share of processor time of `processors` processors, as the rule reads it: for the
 /// settings, from the facts, and for `task.topology.simulate`, from its arguments.

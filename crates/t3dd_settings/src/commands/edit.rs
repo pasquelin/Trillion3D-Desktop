@@ -259,7 +259,7 @@ impl AuthorWork {
             #[cfg(feature = "author-files")]
             schema: settings
                 .schema_directive
-                .then(|| String::from(crate::commands::work::SCHEMA_PATH)),
+                .then(|| settings.schema_path.clone()),
             ..Self::default()
         }
     }
@@ -311,6 +311,70 @@ pub(crate) fn path_fits(text: &str) -> Result<(), CommandError> {
     }
     Ok(())
 }
+
+/// Refuses `text` when it is no path of the project (`project_path_refusal`), with the bound
+/// of its length when it is too long.
+pub(crate) fn project_path_fits(text: &str) -> Result<(), CommandError> {
+    path_fits(text)?;
+    match project_path_refusal(text) {
+        Some(reason) => Err(failure(
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            format!("{text}: {reason}"),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Why `text` is no path of the project a setting or a call may name, if it is not, the rule
+/// it breaks said: longer than a path of the engine, empty, with a control character, with
+/// another separator than `/`, with an empty folder (a `/` at its start or its end, `//`), or
+/// with a folder `.` or `..`. Every text the path of the engine would read otherwise is
+/// refused: what is written is the path, as it is (`docs/design/reglages.md`, amendment 19,
+/// point 48 (c)). The one check of a path of the project: `setting.schema_path` at its write,
+/// the `path` of `setting.schema.generate` at its call (point 41 (a)).
+pub(crate) fn project_path_refusal(text: &str) -> Option<&'static str> {
+    if text.len() > PATH_BYTES {
+        return Some(PATH_TOO_LONG);
+    }
+    if text.is_empty() {
+        return Some(PATH_EMPTY);
+    }
+    if text.chars().any(char::is_control) {
+        return Some(PATH_CONTROL);
+    }
+    if text.contains(['\\', ':']) {
+        return Some(PATH_SEPARATOR);
+    }
+    let mut folders = text.split('/');
+    if folders.clone().any(str::is_empty) {
+        return Some(PATH_EMPTY_FOLDER);
+    }
+    // What is left reads as written: every rule of the path of the engine is said here.
+    folders
+        .any(|folder| folder == "." || folder == "..")
+        .then_some(PATH_DOTS)
+}
+
+/// Why a path is refused: its length.
+const PATH_TOO_LONG: &str = "a path holds the bytes of a path of the engine at most";
+
+/// Why a path is refused: it is empty.
+const PATH_EMPTY: &str = "a path of the project is not empty";
+
+/// Why a path is refused: a control character, a line break among them.
+const PATH_CONTROL: &str = "a path of the project holds no control character";
+
+/// Why a path is refused: another separator.
+const PATH_SEPARATOR: &str =
+    "a path of the project separates its folders by `/` alone, without `\\` or `:`";
+
+/// Why a path is refused: an empty folder.
+const PATH_EMPTY_FOLDER: &str = "a path of the project is relative and has no empty folder: \
+                                 no `/` at its start or at its end, no `//`";
+
+/// Why a path is refused: a folder that is no folder.
+const PATH_DOTS: &str =
+    "a path of the project names no folder `.` or `..`: it never climbs out of the project";
 
 /// A name of a platform or a profile, as a call gives it.
 pub(crate) fn name_key(text: &str) -> Result<NameKey, CommandError> {
@@ -807,6 +871,13 @@ fn pose(
 ) -> Result<Vec<String>, CommandError> {
     let mut refused: Vec<SettingKey> = Vec::new();
     for prepared in work.prepared.drain(..).flatten() {
+        // The file written: a line of another file the judgment took out is no value of the
+        // call refused (N3).
+        let path = prepared
+            .snapshot
+            .origin
+            .as_ref()
+            .map_or_else(Box::default, |origin| origin.path.clone());
         let ReplyOutcome::Swapped(swapped) =
             service.apply_call(call, SettingsEntry::SwapSource(prepared))
         else {
@@ -819,14 +890,27 @@ fn pose(
                 .iter()
                 .map(|error| crate::commands::files::refused_entry(index, error)),
         );
+        result.refused.extend(
+            swapped
+                .refused
+                .iter()
+                .map(|line| crate::commands::files::refused_line(index, line)),
+        );
         // Written then refused: an entry the registry refused (after the errors of the
-        // reading), of a setting the call wrote. An error of the reading is no refusal of a
-        // value written well.
+        // reading), or a line its judgment took out, of a setting the call wrote. An error of
+        // the reading is no refusal of a value written well.
         refused.extend(
             swapped
                 .errors
                 .iter()
                 .skip(swapped.read_errors)
+                .chain(
+                    swapped
+                        .refused
+                        .iter()
+                        .filter(|(file, _)| *file == path)
+                        .map(|(_, error)| error),
+                )
                 .filter_map(|error| error.key.filter(|key| work.written.contains(key))),
         );
     }
@@ -848,7 +932,19 @@ fn pose(
             what: ClearWhat::One(SettingTarget::Name(name)),
             source: Source::Session,
         };
-        let _ = service.apply_call(call, SettingsEntry::Clear(request));
+        // What its judgment refuses is the answer of the call, as the refusals of its swaps
+        // (`docs/design/reglages.md`, amendment 19, point 51 (c)).
+        if let ReplyOutcome::Cleared(Ok(cleared)) =
+            service.apply_call(call, SettingsEntry::Clear(request))
+        {
+            let index = service.registry().decl_index();
+            result.refused.extend(
+                cleared
+                    .refused
+                    .iter()
+                    .map(|line| crate::commands::files::refused_line(index, line)),
+            );
+        }
     }
     let refused: Vec<String> = refused
         .iter()

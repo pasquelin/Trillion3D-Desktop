@@ -1625,8 +1625,10 @@ dependencies = [
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command",
+ "t3dd_ecs_macros",
  "t3dd_journal",
  "t3dd_math",
+ "t3dd_profiling",
  "t3dd_reflect",
  "t3dd_settings",
  "t3dd_tasks",
@@ -1636,6 +1638,12 @@ dependencies = [
 [[package]]
 name = "t3dd_ecs_macros"
 version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+ "t3dd_base",
+]
 
 [[package]]
 name = "t3dd_editor"
@@ -1767,6 +1775,7 @@ dependencies = [
  "t3dd_math",
  "t3dd_profiling",
  "t3dd_reflect",
+ "t3dd_settings",
  "tokio",
 ]
 
@@ -1794,6 +1803,7 @@ version = "0.0.0"
 name = "t3dd_profiling"
 version = "0.0.0"
 dependencies = [
+ "t3dd_base",
  "tracy-client",
 ]
 
@@ -1806,6 +1816,8 @@ dependencies = [
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
+ "t3dd_reflect",
+ "t3dd_settings",
  "toml_edit",
 ]
 
@@ -1831,6 +1843,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "t3dd_base",
 ]
 
 [[package]]
@@ -1862,6 +1875,7 @@ dependencies = [
  "t3dd_ecs",
  "t3dd_math",
  "t3dd_reflect",
+ "t3dd_settings",
  "toml_parser",
  "toml_writer",
  "zmij",

@@ -42,7 +42,7 @@ pub enum Source {
 
 impl Source {
     /// The six sources, from the weakest to the strongest.
-    pub const ALL: [Source; 6] = [
+    pub const ALL: &[Source] = &[
         Self::Declared,
         Self::Project,
         Self::Platform,
@@ -108,7 +108,7 @@ impl SourceSet {
 impl fmt::Display for SourceSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut first = true;
-        for source in Source::ALL {
+        for &source in Source::ALL {
             if self.contains(source) {
                 if !first {
                     f.write_str(", ")?;
@@ -170,14 +170,22 @@ pub enum ReloadTarget {
 
 impl ReloadTarget {
     /// How late the target reloads, from the soonest: a value derived from a setting that
-    /// waits takes the later of its own moment and that of what it reads.
+    /// waits takes the later of its own moment and that of what it reads. Only the order of
+    /// two latenesses means something.
     pub const fn lateness(self) -> u8 {
-        match self {
-            Self::Resource(_) => 1,
-            Self::Scene => 2,
-            Self::Module => 3,
-            Self::Host => 4,
+        /// The targets, from the soonest to reload: the rank of each is its lateness.
+        enum Rank {
+            Resource,
+            Scene,
+            Module,
+            Host,
         }
+        (match self {
+            Self::Resource(_) => Rank::Resource,
+            Self::Scene => Rank::Scene,
+            Self::Module => Rank::Module,
+            Self::Host => Rank::Host,
+        }) as u8
     }
 }
 
@@ -299,8 +307,9 @@ impl DefaultRule {
 pub struct SettingDecl {
     /// The full name, `domain.path`: the grammar of the commands, 64 bytes at most.
     pub name: &'static str,
-    /// The ranks of the reflection from the set down to the field (one rank for a field of
-    /// the set, more for a field of a nested structure).
+    /// The ranks of the reflection from the set down to the field: one rank, a field of the
+    /// set (a structure nested in a set is refused, `docs/design/reglages.md`, amendment 19,
+    /// point 45 (a)).
     pub path: &'static [u32],
     /// How the default is made.
     pub default: DefaultRule,
@@ -337,6 +346,34 @@ pub struct SettingDecl {
     pub deprecated: Option<Deprecation>,
     /// In which outputs it exists.
     pub only_in: OnlyIn,
+}
+
+/// The least and the greatest bound of a `range(a..=b)` or a `length(a..=b)`, as its
+/// declaration writes them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct BoundTexts {
+    /// The least bound.
+    pub least: &'static str,
+    /// The greatest bound.
+    pub greatest: &'static str,
+}
+
+/// What the declaration of one setting writes, as text: the expressions of its default and of
+/// its bounds, so that a check reads which constant a declaration names
+/// (`docs/design/reglages.md`, amendment 19, points 15 and 16). The derivation writes them,
+/// in the order of `SettingSetDecl::settings`, one space between two words (a name or a
+/// literal) and none elsewhere: `t3dd_journal::RING_RECORDS`, `Some(2)`, `1.0/8.0`,
+/// `MOST as u32`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SettingTexts {
+    /// The expressions of the default: one for a value, the value of a host of development
+    /// then that of a shipped game for a default by host; a derived default gives none, its
+    /// rule being no expression of a value.
+    pub default: &'static [&'static str],
+    /// The bounds of its `range(…)`, when it has one.
+    pub range: Option<BoundTexts>,
+    /// The bounds of its `length(…)`, when it has one.
+    pub length: Option<BoundTexts>,
 }
 
 /// What the default of a set is made for.
@@ -398,6 +435,11 @@ impl SettingSetDecl {
 pub trait SettingSetValue: Reflect {
     /// The declaration of the set.
     fn decl(&self) -> &'static SettingSetDecl;
+    /// What the declaration writes for each setting, as text, in the order of its settings;
+    /// none for a set declared by hand, which writes no expression.
+    fn texts(&self) -> &'static [SettingTexts] {
+        &[]
+    }
     /// The value of the setting at `field`.
     fn read(&self, field: FieldIndex) -> SettingValue;
     /// Writes `value` into the setting at `field`; never converts. Refused, the field is left

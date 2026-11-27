@@ -20,7 +20,7 @@ use crate::codes;
 use crate::commands::answer::{
     ValueTexts, catalog, failure, no_service, position_text, read_value, settings_file_error,
 };
-use crate::commands::edit::{AuthorWork, FileChange, FileWork, path_fits, storage_path};
+use crate::commands::edit::{AuthorWork, FileChange, FileWork, project_path_fits, storage_path};
 use crate::commands::forms::{
     CheckResult, ConflictRow, DiffArgs, DiffResult, DiffSide, ExportArgs, ExportInclude,
     ExportResult, Exported, FileWritten, Finding, GetArgs, GetResult, ImportArgs, ImportResult,
@@ -529,6 +529,21 @@ pub(crate) fn refused_entry(index: &DeclIndex, error: &FileError) -> RefusedEntr
     }
 }
 
+/// A line the judgment of a change refused, from any file, as an entry refused: its setting,
+/// its code, its file and its place (`docs/design/reglages.md`, amendment 19, point 47 (c)).
+pub(crate) fn refused_line(
+    index: &DeclIndex,
+    (path, error): &(Box<str>, FileError),
+) -> RefusedEntry {
+    RefusedEntry {
+        name: error
+            .key
+            .map_or_else(String::new, |key| String::from(index.name(key))),
+        code: error.code.to_string(),
+        message: crate::registry::types::line_refusal_text(path, error),
+    }
+}
+
 /// The end applied of `setting.import {path}`: the file swapped into the session, in the pass.
 pub(crate) fn import_apply(
     result: &mut ImportResult,
@@ -562,6 +577,9 @@ pub(crate) fn import_apply(
                 .iter()
                 .map(|error| refused_entry(index, error)),
         );
+        result
+            .refused
+            .extend(swapped.refused.iter().map(|line| refused_line(index, line)));
         Ok(())
     })
     .map_err(|_| no_service())??;
@@ -679,6 +697,9 @@ fn side_of(
     Ok(Side::Values(values))
 }
 
+/// Fixed (structure): the sides a diff compares, `a` and `b`.
+const DIFF_SIDES: usize = 2;
+
 /// What `setting.diff` carries to its job.
 pub(crate) struct DiffWork {
     a: Side,
@@ -782,7 +803,7 @@ pub(crate) fn diff_run(
             ([path(&work.a), path(&work.b)], work.read.limits)
         })
         .ok_or_else(internal)?;
-    let mut texts: [ReadText; 2] = [None, None];
+    let mut texts: [ReadText; DIFF_SIDES] = [None, None];
     for (text, path) in texts.iter_mut().zip(&paths) {
         if let Some(path) = path {
             *text = Some(read_existing(ctx, path, &limits)?);
@@ -974,7 +995,7 @@ fn conflicts_of(_text: &str, _file: &str) -> Vec<Finding> {
 
 /// What `setting.file.merge` carries to its job.
 pub(crate) struct MergeWork {
-    paths: [StoragePath; 3],
+    paths: [StoragePath; crate::commands::work::MERGE_VERSIONS],
     out: Option<StoragePath>,
     limits: FileLimits,
 }
@@ -1252,7 +1273,26 @@ pub(crate) fn machine_prepare(
     _result: &mut MachineCheck,
     ctx: &mut ControlCtx<'_>,
 ) -> Result<Prepared, CommandError> {
-    let mut machines = crate::synthetic::synthetic_machines();
+    // The table of the machines is a check of the author: a build without its files has none
+    // (`docs/design/reglages.md`, amendment 19, point 42 (a)).
+    #[cfg(not(feature = "author-files"))]
+    {
+        let _ = (args, ctx);
+        Err(crate::commands::answer::author_files_absent())
+    }
+    #[cfg(feature = "author-files")]
+    machine_prepare_with(args, ctx)
+}
+
+/// `machine_prepare`, with the table of the machines.
+#[cfg(feature = "author-files")]
+fn machine_prepare_with(
+    args: &MachineCheckArgs,
+    ctx: &mut ControlCtx<'_>,
+) -> Result<Prepared, CommandError> {
+    // A table that does not read is said, with its line: never no machine in silence.
+    let mut machines =
+        crate::synthetic::machine_table().map_err(|why| failure(codes::FILE_INVALID, why))?;
     if !args.machines.is_empty() {
         machines.retain(|machine| args.machines.iter().any(|name| name == machine.name));
         if machines.is_empty() {
@@ -1637,18 +1677,42 @@ pub(crate) fn profile_check_run(
 
 // ----- setting.schema.generate -------------------------------------------------------------
 
-/// The job of `setting.schema.generate`: the schema of the catalogue written in the project.
-pub(crate) fn schema_generate(
+/// The place `setting.schema.generate` writes the schema at, chosen at node S2: the path the
+/// call names, or `setting.schema_path` of the moment, which the job then holds.
+pub(crate) struct SchemaPlace(String);
+
+/// The preparation of `setting.schema.generate` at node S2: the path the call names, or the
+/// setting `setting.schema_path` read on the service, handed to the job.
+pub(crate) fn schema_generate_prepare(
     args: &SchemaGenerateArgs,
+    ctx: &mut ControlCtx<'_>,
+) -> Result<Prepared, CommandError> {
+    let path = match args.path.as_deref() {
+        Some(path) => String::from(path),
+        None => ctx
+            .with_module_state::<SettingsService, _>(|service| {
+                service.file_settings().schema_path.clone()
+            })
+            .map_err(|_| no_service())?,
+    };
+    project_path_fits(&path)?;
+    Ok(Prepared::Job(Box::new(SchemaPlace(path))))
+}
+
+/// The job of `setting.schema.generate`: the schema of the catalogue written in the project,
+/// at the place its preparation chose.
+pub(crate) fn schema_generate(
     result: &mut SchemaWritten,
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
     let catalog = catalog(ctx.registry())?;
-    if let Some(path) = args.path.as_deref() {
-        path_fits(path)?;
-    }
-    let file =
-        schema_file(catalog, args.path.as_deref()).map_err(|error| settings_file_error(&error))?;
+    // The job ends at this step, whatever it gives: the path moves out of its place.
+    let place = ctx
+        .handed()
+        .and_then(|handed| handed.downcast_mut::<SchemaPlace>())
+        .map(|place| core::mem::take(&mut place.0))
+        .ok_or_else(internal)?;
+    let file = schema_file(catalog, &place).map_err(|error| settings_file_error(&error))?;
     let (path, bytes, fingerprint) = (file.path.clone(), file.bytes.to_vec(), file.fingerprint);
     let written = ctx.replace_files(&[FileWrite {
         path: &path,

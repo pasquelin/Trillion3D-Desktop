@@ -9,40 +9,30 @@ use core::ops::Range;
 use t3dd_tasks::WorkPlan;
 
 use crate::entity::world::{StorageShare, World, WorldCells, WorldId};
+use crate::identity::Predicted;
 use crate::query::access::{AccessMode, RowAccess};
 use crate::query::fetch::DataKey;
-use crate::query::filter::{FilterTerms, RowFilter, TermKind};
+use crate::query::filter::{Enabled, FilterTerms, RowFilter, TermKind};
 use crate::registry::archetype::Archetype;
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey};
 
-/// The most reads or writes of a query, written once: for `DATA_TYPES_MAX` and for the
-/// message of its refusal.
-macro_rules! data_types_max {
-    () => {
-        64
-    };
-}
+/// Fixed (structure): the most types a query reads or writes: one bit each in the mask of the
+/// types changed by a walk, a word of 64 bits (a format, as the tuples of eight of
+/// `RowAccess`, §9). Its refusal carries it (`EcsError::QueryTooManyData`).
+pub(crate) const DATA_TYPES_MAX: usize = u64::BITS as usize;
 
-/// The most types a filter tests that the query does not read, written once: for
-/// `FILTER_STORES_MAX` and for the message of its refusal.
-macro_rules! filter_stores_max {
-    () => {
-        8
-    };
-}
+/// Fixed (structure): the most types the filter of an author tests that the query does not
+/// read: the stores borrowed beside those of the data, held in a fixed array of borrows on the
+/// stack, never allocated. Its refusal carries it (`EcsError::QueryTooManyFiltered`).
+pub(crate) const FILTER_STORES_MAX: usize = 8;
 
-/// The most types a query reads or writes: one bit each in the mask of the types changed by a
-/// walk (a format, as the tuples of eight of `RowAccess`, §9).
-pub(crate) const DATA_TYPES_MAX: usize = data_types_max!();
-
-// One bit each in a `u64`.
-const _: () = assert!(DATA_TYPES_MAX == u64::BITS as usize);
-
-/// The most types a filter tests that the query does not read: the stores borrowed beside
-/// those of the data, held in a fixed array (the tuples of eight of `RowAccess`, §9).
-pub(crate) const FILTER_STORES_MAX: usize = filter_stores_max!();
+/// Fixed (structure): the places of that array: those of the author, and one for the filter
+/// the engine adds to a query of a system `predicted` that writes (`Enabled<Predicted>`,
+/// docs/design/ecs.md amendment 24 point 35 (d)), so that a query admitted on the authority
+/// is admitted in a resimulation and on a client.
+pub(crate) const OWN_STORES_MAX: usize = FILTER_STORES_MAX + 1;
 
 /// Where a test of a filter reads the marks and switches of a chunk.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -87,6 +77,13 @@ pub struct QueryState<D: RowAccess, F: RowFilter = ()> {
     /// The freeze the keys come from.
     stamp: u64,
     pub(crate) data: Vec<DataKey>,
+    /// Whether the query reads a keyed type: it is not walked by runs.
+    pub(crate) keyed_data: bool,
+    /// Whether the query reads a keyed type as `&T`: it is not walked at all, only read by
+    /// handle.
+    pub(crate) keyed_required: bool,
+    /// The stable name of the first keyed type it reads, for the refusal of a walk.
+    keyed_name: &'static str,
     required: Vec<ComponentKey>,
     excluded: Vec<ComponentKey>,
     /// The tests of the filter, group after group.
@@ -99,36 +96,69 @@ pub struct QueryState<D: RowAccess, F: RowFilter = ()> {
     pub(crate) matched: Vec<Matched>,
     /// The archetypes tested so far.
     checked: usize,
+    /// The switch `Predicted` and where the query holds its store, for a query that keeps the
+    /// rows of the entities predicted only (`predicted_only`, a query that writes): what a
+    /// write by handle reads, without a second borrow.
+    pub(crate) predicted_switch: Option<(ComponentKey, MetaSource)>,
     types: PhantomData<fn() -> (D, F)>,
 }
 
 impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
     /// The query of the types `types`, resolved and checked once, out of a frame: refused
     /// (`QueryRefused`) when a type it reads is outside the archetypes or has no column, when
-    /// it writes a type it also reads or writes elsewhere, when it holds more than 64 reads or
-    /// writes or filters more than eight types it does not read.
+    /// it writes a type it also reads or writes elsewhere, when it holds more than
+    /// `DATA_TYPES_MAX` reads or writes or filters more than `FILTER_STORES_MAX` types it does
+    /// not read.
     pub fn new(types: &FrozenTypes) -> Result<Self, EcsError> {
+        Self::made(types, false)
+    }
+
+    /// `new`, for a query of a system `predicted` built for a resimulation, or for the step of
+    /// a world whose authority is elsewhere (docs/design/ecs.md §3.17.1, amendment 24 point
+    /// 34): a query that writes a component keeps the rows of the entities a client predicts
+    /// (`Enabled<Predicted>` added to its filter, in a place of its own); one that only reads
+    /// sees every entity, the others in the last state received.
+    pub(crate) fn predicted_only(types: &FrozenTypes) -> Result<Self, EcsError> {
+        Self::made(types, true)
+    }
+
+    /// The query of the types `types`; `predicted_only`, the rows of a query that writes those
+    /// of the entities predicted.
+    fn made(types: &FrozenTypes, predicted_only: bool) -> Result<Self, EcsError> {
         let mut data = Vec::with_capacity(D::TYPES);
         D::declare(types, &mut data)?;
         let mut filter = FilterTerms::default();
         F::declare(types, &mut filter)?;
+        // The terms of the author come first: the filter of the engine follows them.
+        let author_terms = filter.terms.len();
+        let engine_filter = predicted_only && data.iter().any(|wanted| wanted.write);
+        if engine_filter {
+            Enabled::<Predicted>::declare(types, &mut filter)?;
+        }
         let refused = |key: ComponentKey, reason| EcsError::QueryRefused {
             ty: types.name_of(key),
             reason,
         };
         if data.len() > DATA_TYPES_MAX {
-            return Err(EcsError::QueryRefused {
-                ty: "",
-                reason: concat!(
-                    "a query holds ",
-                    data_types_max!(),
-                    " reads or writes at most, a type counted at each place: split it into two queries"
-                ),
+            return Err(EcsError::QueryTooManyData {
+                most: DATA_TYPES_MAX,
             });
         }
         for (at, wanted) in data.iter().enumerate() {
             let decl = types.decl(wanted.key)?;
-            if !decl.has_column() {
+            if decl.relation.is_some() {
+                return Err(refused(
+                    wanted.key,
+                    "a link between entities is not read by a query: it lives in the store of its relation; filter by `With`, or read the relation",
+                ));
+            }
+            if wanted.keyed && wanted.write {
+                return Err(refused(
+                    wanted.key,
+                    "a keyed type is read by a query, never written: its store is one cell the tasks of a node would share; write it by deferred changes, or in an exclusive node",
+                ));
+            }
+            if !wanted.keyed && !decl.has_column() {
                 return Err(refused(
                     wanted.key,
                     "a query reads the types of a column of the archetypes; filter a marker by `With`",
@@ -145,9 +175,10 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
                 ));
             }
         }
+        // A keyed type is outside the archetypes: it never decides which match.
         let mut required: Vec<ComponentKey> = data
             .iter()
-            .filter(|wanted| !wanted.optional)
+            .filter(|wanted| !wanted.optional && !wanted.keyed)
             .map(|wanted| wanted.key)
             .collect();
         required.extend_from_slice(&filter.required);
@@ -160,15 +191,14 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             }
         }
         // Each filter opens its group, then adds its tests: the tests of a group follow.
-        debug_assert!(
-            filter
-                .terms
-                .windows(2)
-                .all(|pair| matches!(pair, [before, after] if before.group <= after.group))
-        );
+        debug_assert!(filter.terms.is_sorted_by_key(|term| term.group));
         let mut tests = Vec::with_capacity(filter.terms.len());
         let mut own: Vec<ComponentKey> = Vec::new();
-        for term in &filter.terms {
+        let mut author_own = 0_usize;
+        for (at, term) in filter.terms.iter().enumerate() {
+            if at == author_terms {
+                author_own = own.len();
+            }
             if !types.decl(term.key)?.has_column() {
                 return Err(refused(
                     term.key,
@@ -191,16 +221,21 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
                 source,
             });
         }
-        if own.len() > FILTER_STORES_MAX {
-            return Err(EcsError::QueryRefused {
-                ty: "",
-                reason: concat!(
-                    "a filter tests ",
-                    filter_stores_max!(),
-                    " types at most that the query does not read: read some of them, or split the filter over two queries"
-                ),
+        if author_terms == filter.terms.len() {
+            author_own = own.len();
+        }
+        // The filter of the engine has its own place: it never counts among the author's.
+        if author_own > FILTER_STORES_MAX {
+            return Err(EcsError::QueryTooManyFiltered {
+                most: FILTER_STORES_MAX,
             });
         }
+        // The one term `Enabled<Predicted>` adds, after the author's.
+        let predicted_switch = if engine_filter {
+            tests.get(author_terms).map(|test| (test.key, test.source))
+        } else {
+            None
+        };
         let mut groups = Vec::new();
         let mut start = 0_usize;
         for group in filter
@@ -218,8 +253,17 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             });
             start = end;
         }
+        let keyed_name = data
+            .iter()
+            .find(|wanted| wanted.keyed)
+            .map_or("", |wanted| types.name_of(wanted.key));
+        let keyed_data = data.iter().any(|wanted| wanted.keyed);
+        let keyed_required = data.iter().any(|wanted| wanted.keyed && !wanted.optional);
         Ok(Self {
             stamp: types.stamp(),
+            keyed_data,
+            keyed_required,
+            keyed_name,
             data,
             required,
             excluded: filter.excluded,
@@ -229,8 +273,17 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             world: None,
             matched: Vec::new(),
             checked: 0,
+            predicted_switch,
             types: PhantomData,
         })
+    }
+
+    /// The refusal of a walk of a query that reads a keyed type, naming the first.
+    pub(crate) fn keyed_walk_refused(&self, reason: &'static str) -> EcsError {
+        EcsError::QueryRefused {
+            ty: self.keyed_name,
+            reason,
+        }
     }
 
     /// The tests of the group `group`.
@@ -273,6 +326,43 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         for &key in &self.own {
             out(key, AccessMode::Read);
         }
+    }
+
+    /// The types that decide which archetypes the query walks, beside those it reads: the types
+    /// it requires and those it excludes (`With<T>`, `Without<T>`). Read when a system is built,
+    /// to check its classes (amendment 24 point 35 (c)); never an access, never on a walk.
+    pub(crate) fn shape(&self, out: &mut dyn FnMut(ComponentKey)) {
+        for &key in self.required.iter().chain(&self.excluded) {
+            out(key);
+        }
+    }
+
+    /// Whether `archetype` is set aside by the filter the engine added alone
+    /// (`predicted_only`): it lacks `Predicted`, and holds the rows of the query of the author,
+    /// whose requirements and groups come before the engine's last one. A `With<Predicted>`
+    /// the author wrote stays the author's: an entity it does not keep is not set aside by the
+    /// engine (amendment 24 point 39 (c)). Read on the way of a refusal only (`Query::get_mut`).
+    pub(crate) fn set_aside_by_engine(&self, archetype: &Archetype) -> bool {
+        let Some((switch, _)) = self.predicted_switch else {
+            return false;
+        };
+        let author_required = self.required.len().saturating_sub(1);
+        let author_groups = self.groups.len().saturating_sub(1);
+        !archetype.has(switch)
+            && self
+                .required
+                .iter()
+                .take(author_required)
+                .all(|&required| archetype.has(required))
+            && !self
+                .excluded
+                .iter()
+                .any(|&excluded| archetype.has(excluded))
+            && self.groups.iter().take(author_groups).all(|group| {
+                self.tests_of(group)
+                    .iter()
+                    .any(|test| archetype.has(test.key))
+            })
     }
 
     /// Whether `archetype` holds the rows of the query: every type required, none excluded,
@@ -368,5 +458,122 @@ impl<D: RowAccess, F: RowFilter> core::fmt::Debug for QueryState<D, F> {
             .field("tests", &self.tests.len())
             .field("matched", &self.matched.len())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_reflect::Reflect;
+
+    use super::*;
+    use crate::query::{RowsChanged, With};
+    use crate::registry::decl::ComponentSet;
+    use crate::registry::frozen::TypeRegistry;
+
+    /// Marks of the tests, nine of them, each its own type.
+    macro_rules! gauges {
+        ($($name:ident $stable:literal),+) => {
+            $(
+                #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
+                #[reflect(name = $stable)]
+                struct $name(u8);
+            )+
+            static GAUGES: ComponentSet = crate::component_set!(bounds: $($name),+);
+        };
+    }
+
+    gauges!(
+        Gauge0 "bounds.gauge0", Gauge1 "bounds.gauge1", Gauge2 "bounds.gauge2",
+        Gauge3 "bounds.gauge3", Gauge4 "bounds.gauge4", Gauge5 "bounds.gauge5",
+        Gauge6 "bounds.gauge6", Gauge7 "bounds.gauge7", Gauge8 "bounds.gauge8"
+    );
+
+    /// Eight reads of one type: a type read twice is no fault.
+    type Eight = (
+        &'static Gauge0,
+        &'static Gauge0,
+        &'static Gauge0,
+        &'static Gauge0,
+        &'static Gauge0,
+        &'static Gauge0,
+        &'static Gauge0,
+        &'static Gauge0,
+    );
+
+    /// Eight filters of eight types the query does not read.
+    type EightFilters = (
+        RowsChanged<Gauge1>,
+        RowsChanged<Gauge2>,
+        RowsChanged<Gauge3>,
+        RowsChanged<Gauge4>,
+        RowsChanged<Gauge5>,
+        RowsChanged<Gauge6>,
+        RowsChanged<Gauge7>,
+        RowsChanged<Gauge8>,
+    );
+
+    fn types() -> Result<FrozenTypes, EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&GAUGES);
+        registry.freeze()
+    }
+
+    #[test]
+    fn a_query_too_wide_is_refused_with_its_bound() -> Result<(), EcsError> {
+        let types = types()?;
+        // One read past the bound: refused, the bound carried, and written by the message.
+        let data = QueryState::<(
+            (Eight, Eight, Eight, Eight, Eight, Eight, Eight, Eight),
+            &Gauge0,
+        )>::new(&types)
+        .err();
+        assert_eq!(
+            data,
+            Some(EcsError::QueryTooManyData {
+                most: DATA_TYPES_MAX
+            })
+        );
+        let message = data.map(|error| error.to_string()).unwrap_or_default();
+        assert!(
+            message.contains(&format!(" {DATA_TYPES_MAX} ")),
+            "{message}"
+        );
+        // Eight types filtered and not read are admitted; one more is refused.
+        QueryState::<&Gauge0, EightFilters>::new(&types)?;
+        let filtered =
+            QueryState::<&Gauge0, (EightFilters, RowsChanged<Gauge0>, With<Gauge8>)>::new(&types);
+        assert!(
+            filtered.is_ok(),
+            "a type read, or a filter by presence, is no store of the filter"
+        );
+        let nine = QueryState::<&Gauge0, (EightFilters, Enabled<Predicted>)>::new(&types).err();
+        assert_eq!(
+            nine,
+            Some(EcsError::QueryTooManyFiltered {
+                most: FILTER_STORES_MAX
+            })
+        );
+        let message = nine.map(|error| error.to_string()).unwrap_or_default();
+        assert!(
+            message.contains(&format!(" {FILTER_STORES_MAX} ")),
+            "{message}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_filter_of_the_engine_takes_no_place_of_the_author() -> Result<(), EcsError> {
+        let types = types()?;
+        // Eight filters of the author, and the filter of the predicted entities beside them: a
+        // query admitted on the authority is admitted in a resimulation and on a client.
+        let kept = QueryState::<&mut Gauge0, EightFilters>::predicted_only(&types)?;
+        assert!(kept.predicted_switch.is_some());
+        assert_eq!(kept.own.len(), OWN_STORES_MAX);
+        // A query that only reads is given no filter: it sees every entity.
+        let read = QueryState::<&Gauge0, EightFilters>::predicted_only(&types)?;
+        assert!(read.predicted_switch.is_none());
+        let predicted = types.key_of::<Predicted>().ok_or(EcsError::UnknownType)?;
+        assert!(!read.required.contains(&predicted) && !read.own.contains(&predicted));
+        Ok(())
     }
 }

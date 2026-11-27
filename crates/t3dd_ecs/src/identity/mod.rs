@@ -74,10 +74,14 @@ t3dd_base::define_handle! {
     pub struct AssetHandle;
 }
 
+/// Fixed (structure): the words of 64 bits of the seed of a world, a key of 128 bits for the
+/// one generator of the engine (`t3dd_math::draw::key_from_seed`).
+pub(crate) const SEED_WORDS: usize = size_of::<u128>() / size_of::<u64>();
+
 /// The seed of a world, 128 bits, `[low, high]`: set at its creation, from the seed of the
 /// session and its rank of creation, and imposed by the authoritative world on its clients.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct WorldSeed(pub [u64; 2]);
+pub struct WorldSeed(pub [u64; SEED_WORDS]);
 
 impl WorldSeed {
     /// The 128 bits, the low word first.
@@ -142,6 +146,26 @@ impl Component for ReplicationGroup {
 
 impl Component for Predicted {
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Predicted>().toggled();
+}
+
+// The comparison by bits of the components of the socle, written by hand as their
+// declarations (amendment 24 point 6): every part compared, joined by `&`. The keys of a cell
+// are compared here, where their word is seen.
+crate::query::same_bits_by_parts!(
+    wrapping StableIdentity,
+    Name,
+    ReplicationGroup,
+    CellKey64,
+    CellKey128,
+);
+crate::query::same_bits_by_parts!(fields Authority { owner });
+
+/// A switch holds nothing: two are always the same.
+impl crate::query::SameBits for Predicted {
+    #[inline]
+    fn same_bits(&self, _other: &Self) -> bool {
+        true
+    }
 }
 
 /// The types of components of the socle declared here: the registry holds them first.

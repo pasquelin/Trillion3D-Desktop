@@ -38,6 +38,11 @@ t3dd_base::error_code!(
     /// A large block could not be taken from the system, or has no typed view.
     pub DIRECT_BUFFER_FAILED = "memory.direct_buffer_failed"
 );
+t3dd_base::error_code!(
+    /// A value of a memory setting given out of its range, by code that does not go through
+    /// the registry: refused with the range, never brought back within it.
+    pub SETTING_OUT_OF_RANGE = "memory.setting_out_of_range"
+);
 
 /// Every code of the domain `memory` that this crate declares.
 pub static ALL: &[&ErrorCode] = &[
@@ -49,6 +54,7 @@ pub static ALL: &[&ErrorCode] = &[
     &CACHE_LINE_LARGER,
     &ACCOUNTS_FULL,
     &DIRECT_BUFFER_FAILED,
+    &SETTING_OUT_OF_RANGE,
 ];
 
 #[cfg(test)]

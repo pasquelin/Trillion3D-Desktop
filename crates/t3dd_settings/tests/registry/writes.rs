@@ -4,10 +4,10 @@
 use t3dd_base::{ColorSpace, HostProfile, ModuleName, TrackId};
 use t3dd_reflect::{Admitted, NumericRange};
 use t3dd_settings::{
-    Address, CommandLineSetting, EntryValue, FileEntry, FileLayer, ParsedSettingsFile, ProfileDef,
-    Refusal, ReloadTarget, Reloaded, ReplyOutcome, SettingTarget, SettingType, SettingValue,
-    SettingsBatch, SettingsEntry, Source, SourceSnapshot, VersionOut, WriteRequest, WriteStatus,
-    prepare_source,
+    Address, CommandLineSetting, EntryValue, FieldBits, FieldIndex, FileEntry, FileLayer,
+    ParsedSettingsFile, ProfileDef, PublishTarget, Refusal, ReloadTarget, Reloaded, ReplyOutcome,
+    SettingTarget, SettingType, SettingValue, SettingsBatch, SettingsEntry, SettingsPublisher,
+    Source, SourceSnapshot, VersionOut, WriteRequest, WriteStatus, prepare_source,
 };
 
 use crate::{builder, file, freeze, key, prepared, run, set, value, write, write_in};
@@ -34,6 +34,62 @@ fn identical_write_notifies_nobody() {
     assert!(version.is_none());
     assert!(out.events.is_empty());
     assert!(out.changed_sets.is_empty());
+}
+
+#[test]
+fn only_changed_fields_flagged() {
+    // A world holds its copy of the shadow settings; one field written: its buffer marks that
+    // field, and no other, when the world applies it.
+    let mut registry = freeze(builder(HostProfile::Development));
+    let track = TrackId::from_raw(0);
+    let mut copies = registry.track_born(track, None, None);
+    let shadow = &crate::sets::SHADOW_SET;
+    let (_, version, _) = run(
+        &mut registry,
+        vec![set("shadow.softness", SettingValue::Float(0.25))],
+        0,
+    );
+    let Some(mut delta) =
+        version.and_then(|mut version| version.take_delta(PublishTarget::Track(track)))
+    else {
+        panic!("the world has a buffer");
+    };
+    copies.apply_delta(&mut delta);
+    let Some(changed) = copies.changed(shadow) else {
+        panic!("the world holds the set");
+    };
+    assert_eq!(changed.iter().collect::<Vec<_>>(), [FieldIndex(2)]);
+    // Cleared at the next step: a write of the same value publishes nothing; a write of
+    // another field marks that field alone, never the one marked before.
+    copies.clear_changed();
+    let (_, version, _) = run(
+        &mut registry,
+        vec![set("shadow.softness", SettingValue::Float(0.25))],
+        0,
+    );
+    assert!(version.is_none());
+    assert!(copies.changed(shadow).is_some_and(FieldBits::is_clear));
+    let (_, version, _) = run(
+        &mut registry,
+        vec![set("shadow.cascades", SettingValue::Unsigned(6))],
+        0,
+    );
+    let Some(mut delta) =
+        version.and_then(|mut version| version.take_delta(PublishTarget::Track(track)))
+    else {
+        panic!("the world has a buffer");
+    };
+    copies.apply_delta(&mut delta);
+    let Some((_, field)) = registry
+        .decl_index()
+        .location(key(&registry, "shadow.cascades"))
+    else {
+        panic!("shadow.cascades has its field");
+    };
+    let Some(changed) = copies.changed(shadow) else {
+        panic!("the world holds the set");
+    };
+    assert_eq!(changed.iter().collect::<Vec<_>>(), [field]);
 }
 
 #[test]

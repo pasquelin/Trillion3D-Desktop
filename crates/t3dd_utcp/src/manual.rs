@@ -84,9 +84,10 @@ const WINDOWS_UTF8_INPUT: &str = "$OutputEncoding = New-Object System.Text.UTF8E
 
 /// What the field `args` of a tool under `cli` says: the text it holds, and how to ask for
 /// a dry run, which the template has no field for.
-const CLI_ARGS_DESCRIPTION: &str = "The arguments of the command, as the text of a JSON                                     object. For a dry run, call the tool command.call with                                     dry_run: true.";
+const CLI_ARGS_DESCRIPTION: &str = "The arguments of the command, as the text of a JSON object. \
+For a dry run, call the tool command.call with dry_run: true.";
 
-/// The most tags a tool carries: its domain, its class of effect, its module.
+/// Fixed (structure): the most tags a tool carries: its domain, its class of effect, its module.
 const TAGS_PER_TOOL: usize = 3;
 
 /// The field of the inputs of the `http` template that asks for a dry run, sent in the query.

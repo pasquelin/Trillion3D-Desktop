@@ -32,6 +32,12 @@
 //!   one node per store and the node "entities and log" (`apply_nodes`); the commands systems
 //!   send, run at the next boundary; the creation batches and their origin; the passage of
 //!   entities from one world to another (`World::extract`); the sum of floats in order.
+//! - **The systems** (lot L6a, `stage`): a function annotated by `#[system]`, whose
+//!   parameters write their accesses through `SystemNeed`; built for one place of one graph,
+//!   the world prepared for it (`World::prepare_systems`), bound, planned on the versions of
+//!   what it reads, run by tasks on ranges of blocks; alone, without a scheduler
+//!   (`World::run_system_alone`, `TestWorld`). The derivations of the components, the
+//!   resources, the events and the groupings of parameters are re-exported here.
 //! - **The resources and the events** (lot L5, `resource`, `event`): one datum per type, with
 //!   its version; the seed of the world and its generator without state (`Random`); the
 //!   players and the reads of the boundary; the copies of the settings; the rings of queues of
@@ -40,6 +46,10 @@
 //! Without the options `rollback` and `replication`, a solo game pays nothing for them: a
 //! type `predicted` or `replicated` is static data and gets no row mark. No mutable static in
 //! this crate: the only counter of the process is the one that numbers the worlds.
+
+// The derivations write `::t3dd_ecs`: the tests of this crate derive too.
+#[cfg(test)]
+extern crate self as t3dd_ecs;
 
 pub mod change;
 pub mod commands;
@@ -85,12 +95,31 @@ pub use registry::decl::{
     RelationOrder, RelationTargets, Role, Storage, Tracking,
 };
 pub use registry::detached::DetachedColumn;
-pub use registry::error::{CellKeyPart, EcsError, codes};
+pub use registry::error::{BoundValue, CellKeyPart, EcsError, codes};
 pub use registry::frozen::{FrozenTypes, TypeRegistry};
 pub use registry::rules::{EcsFacts, EcsRules};
+pub use registry::rules::{RuleField, RuleFields, RulesApplied};
 pub use registry::{ArchetypeId, ComponentKey, REPLICATION_BUILT, ROLLBACK_BUILT};
 pub use resource::{
     Random, Resource, ResourceDecl, ResourceKey, ResourceRead, ResourceSet, ResourceWrite,
     RollbackCopy,
 };
 pub use storage::BlockIndex;
+
+pub use query::{Query, SameBits};
+/// The module of the interface, none of whose types is predicted (lot L6b).
+pub use registry::frozen::UI_MODULE;
+pub use stage::{
+    Access, AccessKey, AccessList, Activation, AloneReport, BuiltSystem, GraphSlot, GraphSystems,
+    NeedBuild, NeedPlan, PhaseName, ReachRule, RowsAdded, RunCtx, SystemClasses, SystemDecl,
+    SystemNeed, SystemOrder, SystemSetup, TestWorld, WakeAt, conflicts,
+};
+/// The derivations and the attribute of the world, beside the traits of the same names
+/// (lot L6a): `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`,
+/// `#[derive(SameBits)]`, `#[derive(SystemNeeds)]`, `component_set!`, `#[system]`.
+pub use t3dd_ecs_macros::{
+    Component, Event, Resource, SameBits, SystemNeeds, component_set, system,
+};
+
+#[doc(hidden)]
+pub use stage::support as __support;

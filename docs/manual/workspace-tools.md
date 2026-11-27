@@ -826,6 +826,31 @@ the crate. A step that refuses fails the command (`dev.target.step_failed`, stat
 gives the messages of the compiler as JSON; the command writes their text on standard error
 as they come.
 
+The analysis for the web sets a condition of compilation of its own, `t3dd_web_analysis`,
+which nothing else sets; the workspace declares it in its lints, so no other compilation
+warns of an unknown condition. In this analysis, a crate marked for the web is also compiled
+for the host when a crate of macros depends on it, and the lists judge that compilation too.
+Code of such a crate that the web target never compiles and that calls what the lists refuse
+(the clock of the system on the host side, for instance) states an expectation with its
+reason, under both conditions together, never a permission (`#[allow]` is refused by the
+check of the rules):
+
+```rust
+#[cfg_attr(
+    all(
+        t3dd_web_analysis,
+        not(all(target_arch = "wasm32", target_os = "unknown"))
+    ),
+    expect(clippy::disallowed_methods, reason = "host side only: never compiled for the browser")
+)]
+```
+
+Outside the analysis, and in the compilation for the web, the attribute does not exist. The
+analysis refuses any expectation not met in a crate it analyses, not only those under its
+condition: one whose call was removed, one on code that calls nothing, or one met only when
+compiling for another target. The step then fails at `clippy` and names the crate in
+`refused_crates`; such a refusal is not a call, and never appears in `refused_calls`.
+
 The phone targets are compiled without linking, but a build script of the foundation
 compiles C: `t3dd_collections` depends on `t3dd_alloc`, whose allocator, mimalloc, is
 written in C. For iOS, the compiler of Apple's kit serves. For Android, the C compiler and

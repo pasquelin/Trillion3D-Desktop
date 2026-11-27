@@ -13,6 +13,7 @@ use t3dd_reflect::{FieldDesc, Reflect, TypeDesc, TypeKind, ValueKind, resolve_mu
 use crate::document::values::{Level, ValueReader};
 use crate::document::{DocumentKey, OverrideTable};
 use crate::format::syntax::scalars::write_key;
+use crate::format::syntax::tree::{ADD, COMPONENT, FIELD, PARENT, REMOVE, TARGET, VALUE};
 use crate::format::syntax::value::{NodeKind, ROOT, ValueTree, WalkFrame};
 use crate::format::syntax::{SourceTree, TableKind};
 use crate::format::{ComponentWriter, EntityIds, KeptBlock, ObjectHead, RecordSink, SceneError};
@@ -147,28 +148,28 @@ pub(crate) struct OverrideTexts<'t> {
 /// Reads the texts of the override `table`. `kind` is `None` when the table says
 /// no change this version knows, or says one without what it needs.
 pub(crate) fn read_override(table: OverrideTable<'_>) -> OverrideTexts<'_> {
-    let component = table.text("component");
-    let field = table.text("field");
-    let (kind, value) = if let Some(value) = table.value("value") {
+    let component = table.text(COMPONENT);
+    let field = table.text(FIELD);
+    let (kind, value) = if let Some(value) = table.value(VALUE) {
         (
             (component.is_some() && field.is_some()).then_some(OverrideKind::Field),
             Some(value),
         )
-    } else if let Some(added) = table.value("add") {
+    } else if let Some(added) = table.value(ADD) {
         (component.map(|_| OverrideKind::AddComponent), Some(added))
-    } else if table.value("remove") == Some("true") {
+    } else if table.value(REMOVE) == Some("true") {
         let kind = match component {
             Some(_) => OverrideKind::RemoveComponent,
             None => OverrideKind::RemoveObject,
         };
         (Some(kind), None)
-    } else if table.text("parent").is_some() {
+    } else if table.text(PARENT).is_some() {
         (Some(OverrideKind::Parent), None)
     } else {
         (None, None)
     };
     OverrideTexts {
-        target: table.text("target"),
+        target: table.text(TARGET),
         component,
         field,
         value,

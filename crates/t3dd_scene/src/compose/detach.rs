@@ -715,7 +715,7 @@ impl Detached {
 /// of that length whose middle byte is a dash tried, nothing allocated (amendment 16
 /// point 15).
 fn named_identity(text: &str, copies: &FastMap<StableId, StableId>) -> Option<StableId> {
-    // The rank of the dash in the text of an identity.
+    /// Fixed (format): the rank of the dash in the text of an identity, its middle.
     const DASH_AT: usize = STABLE_ID_TEXT_BYTES / 2;
     let is_part = |byte: u8| byte.is_ascii_hexdigit() || byte == b'-';
     let bytes = text.as_bytes();

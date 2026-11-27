@@ -17,9 +17,8 @@ use t3dd_alloc::CacheAligned;
 use t3dd_base::{HasErrorCode, ModuleName, NanoDuration};
 use t3dd_command::{CommandError, Registry, published};
 use t3dd_topology::{
-    BLOCKING_SHARE, COUNT_HARDWARE_THREADS, CpuTopology, FAST_LEVEL_MIN_CAPACITY, FRAME_MIN_SHARE,
-    HARDWARE_THREADS_NOT_TOLD, ReadBack, SERVICE_MIN_SHARE, Share, ThermalLevel, ThreadClass,
-    TopologyError, TopologySource, WorkerPlan, WorkerRules, plan_workers, read_topology,
+    CpuTopology, HARDWARE_THREADS_NOT_TOLD, ReadBack, ThermalLevel, ThreadClass, TopologyError,
+    TopologySource, WorkerPlan, WorkerRules, plan_workers, read_topology,
 };
 
 use crate::atomics::{Atomics, Hardware};
@@ -30,7 +29,7 @@ use crate::graph::{
 };
 use crate::lane::LaneReading;
 use crate::participant::{
-    AttachedRole, Family, Occupant, ParticipantSlot, Scheduler, SchedulerConfig, lock,
+    AttachedRole, Family, Occupant, ParticipantSlot, Scheduler, SchedulerConfig, lock, real_of,
 };
 use crate::queue::{Band, Within};
 use crate::threads::{
@@ -95,7 +94,7 @@ pub(crate) enum Signal {
 }
 
 impl Signal {
-    /// Every signal, in the order of their places.
+    /// Fixed (structure): every signal, in the order of their places.
     pub(crate) const ALL: [Signal; 7] = [
         Self::SystemSuspended,
         Self::ClassRefused,
@@ -657,17 +656,14 @@ pub struct AbsentEntry {
 #[reflect(name = "task.worker_rule", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorkerRuleEntry {
-    /// The least share of the units the frame family takes, `numerator/denominator`.
-    #[reflect(trusted)]
-    pub frame_min_share: String,
+    /// The least share of the units the frame family takes (`task.rule.frame_min_share`).
+    pub frame_min_share: f64,
     /// The least share of the units the service family takes.
-    #[reflect(trusted)]
-    pub service_min_share: String,
+    pub service_min_share: f64,
     /// The least capacity of a fast level.
     pub fast_level_min_capacity: f64,
     /// The share of the service family that may block.
-    #[reflect(trusted)]
-    pub blocking_share: String,
+    pub blocking_share: f64,
     /// Whether the rule counts hardware threads rather than cores.
     pub count_hardware_threads: bool,
     /// The units the rule counted.
@@ -684,14 +680,14 @@ pub struct WorkerRuleEntry {
     pub oversubscribed: bool,
 }
 
-/// The rule of the workers, its constants and what it gives in `plan`.
-pub(crate) fn rule_entry(plan: &WorkerPlan) -> WorkerRuleEntry {
+/// The rule of the workers, its values `rules` and what it gives in `plan`.
+pub(crate) fn rule_entry(rules: &WorkerRules, plan: &WorkerPlan) -> WorkerRuleEntry {
     WorkerRuleEntry {
-        frame_min_share: share_text(FRAME_MIN_SHARE),
-        service_min_share: share_text(SERVICE_MIN_SHARE),
-        fast_level_min_capacity: f64::from(FAST_LEVEL_MIN_CAPACITY),
-        blocking_share: share_text(BLOCKING_SHARE),
-        count_hardware_threads: COUNT_HARDWARE_THREADS,
+        frame_min_share: rules.frame_min_share,
+        service_min_share: rules.service_min_share,
+        fast_level_min_capacity: rules.fast_level_min_capacity,
+        blocking_share: rules.blocking_share,
+        count_hardware_threads: rules.count_hardware_threads,
         units: plan.units,
         fast_units: plan.fast_units,
         frame: plan.frame,
@@ -721,16 +717,29 @@ pub(crate) struct RereadPreview {
 pub(crate) fn reread_preview(scheduler: &Scheduler) -> Result<RereadPreview, TopologyError> {
     let shared = &scheduler.shared;
     let current = lock(&shared.topology).clone();
-    let read = read_topology(current.line_bytes(), current.page_bytes())?;
-    Ok(preview(&current, &read, shared.threads.occupying()))
+    let read = read_topology(
+        current.line_bytes(),
+        current.page_bytes(),
+        real_of(&shared.tunables.same_level_ratio),
+    )?;
+    Ok(preview(
+        &current,
+        &read,
+        shared.threads.occupying(),
+        &shared.worker_rules,
+    ))
 }
 
 /// What following `read` instead of `current` would change, `occupying` threads taking a core
-/// during the frame.
-fn preview(current: &CpuTopology, read: &CpuTopology, occupying: u32) -> RereadPreview {
-    let rules = WorkerRules::default();
-    let before = plan_workers(current, occupying, &rules);
-    let after = plan_workers(read, occupying, &rules);
+/// during the frame, by the values of the rule `rules`.
+fn preview(
+    current: &CpuTopology,
+    read: &CpuTopology,
+    occupying: u32,
+    rules: &WorkerRules,
+) -> RereadPreview {
+    let before = plan_workers(current, occupying, rules);
+    let after = plan_workers(read, occupying, rules);
     let mut changes = Vec::new();
     let mut differs = |what: &str, changed: bool| {
         if changed {
@@ -798,11 +807,6 @@ fn preview(current: &CpuTopology, read: &CpuTopology, occupying: u32) -> RereadP
         changed: !same,
         changes,
     }
-}
-
-/// A share, as a command writes it.
-fn share_text(share: Share) -> String {
-    format!("{}/{}", share.numerator, share.denominator)
 }
 
 /// The speed probe and the ratio of the levels (§3.25 point 3).
@@ -1057,7 +1061,7 @@ pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
             low_power: tri(low_power, "absent"),
             thermal: thermal.map_or("absent", ThermalLevel::name).to_owned(),
         },
-        rule: rule_entry(&plan),
+        rule: rule_entry(&shared.worker_rules, &plan),
         frame_workers: counts.frame,
         service_workers: counts.service,
         blocking_allowed: counts.blocking_allowed,
@@ -1743,12 +1747,19 @@ mod tests {
     /// `t3dd_topology` tests on a read topology and a given one alike.
     #[test]
     fn a_rereading_is_changed_only_by_what_it_would_push() {
-        let same = preview(&machine(&["performance"]), &machine(&["performance"]), 0);
+        let rules = crate::commands::TaskRuleSettings::default().rules();
+        let same = preview(
+            &machine(&["performance"]),
+            &machine(&["performance"]),
+            0,
+            &rules,
+        );
         assert!(!same.changed && same.changes.is_empty());
         let other = preview(
             &machine(&["performance"]),
             &machine(&["performance", "efficiency"]),
             0,
+            &rules,
         );
         assert!(other.changed);
         assert!(

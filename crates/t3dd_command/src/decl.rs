@@ -13,8 +13,8 @@ use crate::context::{
 };
 use crate::error::CommandError;
 
-/// The most bytes the arguments of a game action (`play = input`) may take: a bound of
-/// format, checked at compile time by the macro and at registration here. A rich input
+/// Fixed (format): the most bytes the arguments of a game action (`play = input`) may take,
+/// checked at compile time by the macro and at registration here. A rich input
 /// (a stick, buttons, an aim in world position) takes 36 bytes; 64 is the power of two above,
 /// which keeps the slots of the typed lanes aligned on any cache line without assuming one.
 pub const PLAY_ARGS_MAX_BYTES: usize = 64;
@@ -37,7 +37,7 @@ pub enum Effect {
 }
 
 impl Effect {
-    /// Every class, from the weakest to the strongest.
+    /// Fixed (structure): every class, from the weakest to the strongest.
     pub const ALL: [Effect; 6] = [
         Self::Observe,
         Self::Control,
@@ -221,7 +221,7 @@ impl Capabilities {
     /// An audio device.
     pub const AUDIO_DEVICE: Self = Self(1 << 4);
 
-    /// The names of the capabilities, in the order of their bits.
+    /// Fixed (structure): the names of the capabilities, in the order of their bits.
     pub const NAMES: [&'static str; 5] =
         ["gpu", "window", "editor", "document_open", "audio_device"];
 

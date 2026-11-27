@@ -13,7 +13,7 @@ use crate::desc::{
     FieldDesc, LengthRange, NumericRange, TypeDesc, TypeKind, ValueKind, VariantDesc, narrow_to_f32,
 };
 use crate::error::ReflectError;
-use crate::pattern::{KeptPatterns, PatternCache, PatternError};
+use crate::pattern::{LazyKeptPatterns, PatternCache, PatternError};
 use crate::provided::{BITS_32, BITS_64};
 use crate::reflect::Reflect;
 use crate::text_form::is_text_key;
@@ -253,13 +253,19 @@ fn check_bounds_of(
     value: &dyn Reflect,
     infinities: Infinities,
 ) -> Result<(), ReflectError> {
-    let mut patterns = KeptPatterns::default();
-    check_value(
-        Bounds::of_field(field, None, infinities),
-        value,
-        &mut patterns,
-    )
-    .map_err(|refusal| refusal.error)
+    // The patterns are prepared at the first one met, not for a value that has none.
+    check_bounds_with(field, value, infinities, &mut LazyKeptPatterns::new())
+}
+
+/// `check_bounds_of`, with the patterns `patterns`.
+fn check_bounds_with(
+    field: &FieldDesc,
+    value: &dyn Reflect,
+    infinities: Infinities,
+    patterns: &mut LazyKeptPatterns,
+) -> Result<(), ReflectError> {
+    check_value(Bounds::of_field(field, None, infinities), value, patterns)
+        .map_err(|refusal| refusal.error)
 }
 
 /// The bounds that apply to one value.
@@ -291,7 +297,7 @@ impl Bounds {
 fn check_value(
     bounds: Bounds,
     value: &dyn Reflect,
-    patterns: &mut KeptPatterns,
+    patterns: &mut LazyKeptPatterns,
 ) -> Result<(), Refusal> {
     let desc = value.type_desc();
     match (desc.kind, desc.value_kind) {
@@ -351,7 +357,7 @@ fn check_scalars(
     bounds: Bounds,
     kind: ValueKind,
     value: &dyn Reflect,
-    patterns: &mut KeptPatterns,
+    patterns: &mut LazyKeptPatterns,
 ) -> Result<(), Refusal> {
     let mut scalar = ScalarCheck {
         bounds,
@@ -368,7 +374,7 @@ fn check_fields(
     fields: &'static [FieldDesc],
     value: &dyn Reflect,
     infinities: Infinities,
-    patterns: &mut KeptPatterns,
+    patterns: &mut LazyKeptPatterns,
 ) -> Result<(), Refusal> {
     for (rank, field) in fields.iter().enumerate() {
         if let Some(child) = value.field(rank) {
@@ -449,7 +455,7 @@ impl ValueVisitor for ScalarCheck<'_> {
     }
     fn stable_id(&mut self, _value: StableId) {}
     fn entity(&mut self, _value: RawHandle) {}
-    fn world_position(&mut self, value: [f64; 3]) {
+    fn world_position(&mut self, value: [f64; t3dd_math::AXES]) {
         // A position in the world stays finite, whatever its field may hold.
         for coordinate in value {
             let checked = self.bounds.ranges.check_float(BITS_64, coordinate);
@@ -526,7 +532,7 @@ mod tests {
             Err(ReflectError::TooLong)
         );
         assert!(check_count(length, 3).is_ok() && check_count(None, 99).is_ok());
-        let mut patterns = KeptPatterns::default();
+        let mut patterns = crate::pattern::KeptPatterns::default();
         let mut text = |kind, pattern, value| {
             check_text(kind, None, pattern, value, &mut patterns).map_err(|refusal| refusal.error)
         };
@@ -608,5 +614,137 @@ mod tests {
             outer: Some(NumericRange::Unsigned { min: 0, max: 10 }),
         };
         assert!(wrapped.check_unsigned(10).is_ok() && wrapped.check_unsigned(11).is_err());
+    }
+
+    /// Two texts, each with its own pattern.
+    #[derive(Default, crate::Reflect)]
+    #[reflect(name = "test.two_patterns", crate = "crate")]
+    struct TwoPatterns {
+        #[reflect(pattern = "^a")]
+        first: String,
+        #[reflect(pattern = "^b")]
+        second: String,
+    }
+
+    /// Checks `value` as the whole value of `field`, with the patterns `patterns`.
+    fn checked(
+        field: &FieldDesc,
+        value: &dyn Reflect,
+        patterns: &mut LazyKeptPatterns,
+    ) -> Result<(), ReflectError> {
+        check_bounds_with(field, value, Infinities::Refused, patterns)
+    }
+
+    #[test]
+    fn a_check_prepares_its_patterns_only_at_the_first_one() {
+        let mut patterns = LazyKeptPatterns::new();
+        let plain = FieldDesc::of::<String>("plain");
+        assert_eq!(
+            checked(&plain, &String::from("any text"), &mut patterns),
+            Ok(())
+        );
+        let count = FieldDesc::of::<u32>("count");
+        assert_eq!(checked(&count, &7_u32, &mut patterns), Ok(()));
+        assert!(
+            !patterns.is_prepared(),
+            "a value without pattern prepares nothing"
+        );
+        // One walk that meets two patterns prepares once, and keeps both.
+        let two = TwoPatterns {
+            first: String::from("a1"),
+            second: String::from("b2"),
+        };
+        let field = FieldDesc::of::<TwoPatterns>("two");
+        assert_eq!(checked(&field, &two, &mut patterns), Ok(()));
+        assert!(patterns.is_prepared());
+        // Both, unless the build keeps fewer.
+        let both = 2.min(crate::PATTERN_KEPT_ON_STACK);
+        assert_eq!(patterns.kept_count(), both);
+        let wrong = TwoPatterns {
+            first: String::from("a1"),
+            second: String::from("c2"),
+        };
+        assert_eq!(
+            checked(&field, &wrong, &mut patterns),
+            Err(ReflectError::PatternMismatch)
+        );
+        assert_eq!(patterns.kept_count(), both);
+    }
+
+    /// Fixed (standard): what the standard library keeps of the stack of every thread it starts
+    /// on Windows, to handle a stack overflow: `SetThreadStackGuarantee(0x5000)`, in
+    /// `reserve_stack` of `library/std/src/sys/pal/windows/stack_overflow.rs`, at the tag
+    /// 1.100.0.
+    #[cfg(windows)]
+    const STD_STACK_GUARANTEE: usize = 0x5000;
+
+    /// Fixed (standard): the guard page of a stack on Windows, the last page of its reserve,
+    /// never given to the thread: a page of 4 KiB, on x86-64 and ARM64. Source: "Thread Stack
+    /// Size", in the documentation of Microsoft: the stack grows up to its reserved size minus
+    /// one page, used as a guard page.
+    #[cfg(windows)]
+    const STACK_GUARD_PAGE: usize = 0x1000;
+
+    /// What the platform keeps of the stack of a thread, beyond what a check may take: on
+    /// Windows, the guarantee of the standard library and the guard page.
+    #[cfg(windows)]
+    const STACK_KEPT_BY_PLATFORM: usize = STD_STACK_GUARANTEE + STACK_GUARD_PAGE;
+
+    /// What the platform keeps of the stack of a thread, beyond what a check may take: nothing,
+    /// outside Windows.
+    #[cfg(not(windows))]
+    const STACK_KEPT_BY_PLATFORM: usize = 0;
+
+    /// A check at its worst fits the stack room of its build. The room is what a check may
+    /// take, not the whole stack of a thread: the thread is given the room and what the
+    /// platform keeps of a thread stack for itself, so that the test fails only when the check
+    /// takes more than its room.
+    #[test]
+    fn a_check_at_its_worst_fits_the_stack_room_of_its_build() {
+        use std::sync::LazyLock;
+
+        use crate::pattern::{
+            PATTERN_INTERVAL_CAPACITY, PATTERN_KEPT_ON_STACK, PATTERN_PROGRAM_CAPACITY,
+            PATTERN_STACK_ROOM_BYTES,
+        };
+        // The longest pattern the capacities admit: a class of every interval, then as many
+        // characters as the program holds beside the class and the end. As many copies as the
+        // check keeps, and one more, each its own text (a kept pattern is known by its text's
+        // place): the oldest goes, and is compiled again.
+        static LONGEST: LazyLock<Vec<String>> = LazyLock::new(|| {
+            (0..=PATTERN_KEPT_ON_STACK)
+                .map(|_| {
+                    format!(
+                        "[{}]a{{{}}}",
+                        "a".repeat(PATTERN_INTERVAL_CAPACITY),
+                        PATTERN_PROGRAM_CAPACITY - 2
+                    )
+                })
+                .collect()
+        });
+        for longest in LONGEST.iter() {
+            assert_eq!(crate::pattern_is_supported(longest), Ok(()));
+        }
+        let fields: Vec<FieldDesc> = LONGEST
+            .iter()
+            .map(|longest| FieldDesc::of::<String>("text").with_pattern(longest))
+            .collect();
+        let text = String::from("b");
+        let checks = std::thread::Builder::new()
+            .stack_size(PATTERN_STACK_ROOM_BYTES + STACK_KEPT_BY_PLATFORM)
+            .spawn(move || {
+                let mut patterns = LazyKeptPatterns::new();
+                for _ in 0..2 {
+                    for field in &fields {
+                        let checked = checked(field, &text, &mut patterns);
+                        if checked != Err(ReflectError::PatternMismatch) {
+                            return checked;
+                        }
+                    }
+                }
+                Ok(())
+            });
+        let joined = checks.map(|thread| thread.join());
+        assert!(matches!(joined, Ok(Ok(Ok(())))), "{joined:?}");
     }
 }

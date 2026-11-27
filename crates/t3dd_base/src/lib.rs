@@ -1,4 +1,5 @@
-//! Foundation types: handles, ids, time, errors, module names and hosts.
+//! Foundation types: handles, ids, time, errors, module names and hosts, the units every
+//! crate counts in, and the one reading of a numeric build setting.
 //!
 //! Work package P1. Design: `docs/design/core.md` (§3.3, §3.12, §3.13, §3.16, §4;
 //! amendments 2 and 3, §15).
@@ -15,6 +16,7 @@
 //! without `unsafe`.
 
 mod args;
+mod build_setting;
 mod error;
 mod extension;
 mod field_path;
@@ -30,11 +32,16 @@ mod test_support;
 mod text;
 mod time;
 mod timecode;
+mod units;
 mod wall;
 
 pub use args::{
     ArgKind, ArgValue, ArgValues, ArgWriter, ArgsView, ENCODED_ARGS_SLOTS, ENCODED_ARGS_WORDS,
     EncodeArg, EncodedArgs, MESSAGE_ARGS_SLOTS, MessageArgs, NameLookup, NoNames, write_formatted,
+};
+pub use build_setting::{
+    BUILD_VARIABLE_PREFIX, BuildSetting, BuildSettingFault, BuildSettingMessage,
+    BuildSettingRefusal,
 };
 pub use error::{BaseError, ErrorCode, HasErrorCode, codes, is_valid_error_code};
 pub use extension::{
@@ -48,20 +55,22 @@ pub use id::{
     STABLE_ID_TEXT_BYTES, SessionCounter, SessionSeed, StableId,
 };
 pub use label::{
-    COLOR_SPACE_TEXT_BYTES, Chromaticity, ColorSpace, ColorSpaceData, NAME_KEY_MAX_BYTES,
-    NAME_MAX_BYTES, NameKey, PhotometricUnit, TransferCurve, is_name_segment, same_text,
+    COLOR_SPACE_TEXT_BYTES, Chromaticity, ColorSpace, ColorSpaceData, DOTTED_NAME_MIN_SEGMENTS,
+    NAME_KEY_MAX_BYTES, NAME_MAX_BYTES, NameKey, PhotometricUnit, TransferCurve, is_dotted_name,
+    is_name_segment, same_text,
 };
 pub use message::{BuiltDetail, BuiltMessage, EngineError, ErrorMessage, MessageTemplate};
 pub use module::{HostKind, HostProfile, HostSet, KnownModule, ModuleName};
 pub use rate::{RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
 pub use text::{
-    DECIMAL_64_BYTES, read_signed_decimal, read_unsigned_decimal, write_signed_decimal,
-    write_unsigned_decimal,
+    DECIMAL_64_BYTES, DECIMAL_BASE, read_signed_decimal, read_unsigned_decimal,
+    write_signed_decimal, write_unsigned_decimal,
 };
 pub use time::{
     FrameIndex, MonotonicClock, NanoDuration, Nanos, ThreadStopwatch, TickIndex, TrackId,
 };
 pub use timecode::{TIMECODE_TEXT_BYTES, Timecode, TimecodeFormat};
+pub use units::{GIB, KIB, MIB, MS_PER_SECOND, NS_PER_MS, NS_PER_SECOND, NS_PER_US, PERMILLE};
 pub use wall::{
     TimeScale, UTC_TIME_TEXT_BYTES, UtcClock, UtcTime, WallClock, WallSource, WallTime,
 };

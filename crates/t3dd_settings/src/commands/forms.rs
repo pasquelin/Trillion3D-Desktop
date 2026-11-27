@@ -14,14 +14,15 @@ pub(crate) use crate::commands::declared::PAGE_SIZE_MAX;
 // may carry, not settings of behaviour (`docs/design/reglages.md`, amendment 18, point 15).
 // `length` counts characters, as the `maxLength` of the schema counts them.
 
-/// The characters of a name of profile or of platform at most: those of a `NameKey`, whose
-/// characters are ASCII, one byte each.
-pub(crate) const NAME_CHARS: u32 = 31;
-const _: () = assert!(NAME_CHARS as usize == t3dd_base::NAME_KEY_MAX_BYTES);
+/// Fixed (format): the characters of a name of profile or of platform at most: those of a
+/// `NameKey`, whose characters are ASCII, one byte each.
+pub(crate) const NAME_CHARS: u32 =
+    crate::commands::declared::in_32_bits(t3dd_base::NAME_KEY_MAX_BYTES as u64);
 
-/// The characters of a name of setting at most, its address included (`calls.steps@world`), or
-/// of a name of the catalogue that selects some (a prefix, a module, a group, a cursor): a name
-/// of the catalogue is a few tens of characters; a longer text names nothing.
+/// Fixed (format): the characters of a name of setting at most, its address included
+/// (`calls.steps@world`), or of a name of the catalogue that selects some (a prefix, a module,
+/// a group, a cursor), a limit of the protocol of the commands: a name of the catalogue is a
+/// few tens of characters; a longer text names nothing.
 pub(crate) const SETTING_NAME_CHARS: u32 = 256;
 
 /// What opens the name of a source of the registry that is a platform: `platform:<name>`.
@@ -30,15 +31,17 @@ pub(crate) const PLATFORM_SOURCE: &str = "platform:";
 /// The characters of a source of the registry at most: a word, or `platform:<name>`.
 pub(crate) const SOURCE_CHARS: u32 = PLATFORM_SOURCE.len() as u32 + NAME_CHARS;
 
-/// The characters of a name of fact at most (`cpu.allowed_units`): a fact is named by the
-/// engine, in a few tens of characters.
+/// Fixed (format): the characters of a name of fact at most (`cpu.allowed_units`), a limit of
+/// the protocol of the commands: a fact is named by the engine, in a few tens of characters.
 pub(crate) const FACT_NAME_CHARS: u32 = 128;
 
-/// The characters of the text of a search at most: a few words, never a document.
+/// Fixed (format): the characters of the text of a search at most, a limit of the protocol of
+/// the commands: a few words, never a document.
 pub(crate) const SEARCH_CHARS: u32 = 1024;
 
-/// The bytes of a path, `root:path`, at most: `PATH_MAX` of Linux, 4 096 bytes, as the default
-/// of `setting.max_text_bytes` (§9). Checked in bytes when the path is read
+/// Fixed (standard): the bytes of a path, `root:path`, at most, on every system the engine
+/// aims at: the longest limit of a path among them (4 096 bytes, that of Linux), as the
+/// default of `setting.max_text_bytes` (§9). Checked in bytes when the path is read
 /// (`edit::path_fits`): a character takes up to four.
 pub(crate) const PATH_BYTES: usize = 4096;
 
@@ -145,7 +148,7 @@ pub struct SearchArgs {
     /// What the setting does, in common words.
     #[reflect(length(1..=SEARCH_CHARS))]
     pub query: String,
-    /// The hits at most; the page of `setting.list_page_size` frozen with the catalogue when
+    /// The hits at most; the page of `setting.search_page_size` frozen with the catalogue when
     /// 0.
     #[reflect(range(0..=PAGE_SIZE_MAX))]
     pub limit: u32,
@@ -446,6 +449,9 @@ pub struct Written {
     /// What wins over the value written, when it is masked.
     #[reflect(untrusted)]
     pub masked_by: Option<String>,
+    /// The lines of other sources the check of their set refused once the value was written,
+    /// each with its file and its place.
+    pub refused: Vec<RefusedEntry>,
 }
 
 /// What a clear did.
@@ -457,6 +463,9 @@ pub struct Cleared {
     pub removed: u32,
     /// The settings named, and the value that shows again.
     pub states: Vec<SettingState>,
+    /// The lines the check of their set refused once the entries were removed, each with its
+    /// file and its place.
+    pub refused: Vec<RefusedEntry>,
 }
 
 /// A fact given, by name.
@@ -1063,6 +1072,12 @@ pub struct SelectorRow {
     /// The worlds, outputs or profiles that choose another profile.
     #[reflect(untrusted)]
     pub departing: Vec<String>,
+    /// For a selector inside a group, of a group or of a free profile: the value the profile
+    /// the level of that group chooses in common gives it; empty when it belongs to no group
+    /// or that profile leaves it. Only a group selector departs from it
+    /// (`SelectorList::departing_groups`).
+    #[reflect(untrusted)]
+    pub level_chooses: String,
 }
 
 /// The selectors.
@@ -1072,6 +1087,10 @@ pub struct SelectorRow {
 pub struct SelectorList {
     /// The selectors, by name.
     pub selectors: Vec<SelectorRow>,
+    /// The group selectors that depart from their level: the profile they choose in common
+    /// is not the one the level of their group chooses (`level_chooses`), by name.
+    #[reflect(trusted)]
+    pub departing_groups: Vec<String>,
 }
 
 /// One platform file.
@@ -1381,7 +1400,7 @@ pub struct FingerprintResult {
 #[reflect(name = "setting.schema_generate_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SchemaGenerateArgs {
-    /// Where, in the project; `.t3dd/schema/settings.schema.json` when absent.
+    /// Where, in the project; the path of `setting.schema_path` when absent.
     #[reflect(length(1..=PATH_CHARS))]
     pub path: Option<String>,
 }
@@ -1424,4 +1443,16 @@ pub struct CoverageResult {
     /// The defaults still to measure, with the bench that measures them.
     #[reflect(trusted)]
     pub to_measure: Vec<String>,
+    /// The settings whose default does not depend on the machine (`machine = none`) while its
+    /// origin is a measure on the machine of measure, with that measure: to read again, the
+    /// proof that the value does not depend on the machine to write (DEC-105).
+    #[reflect(trusted)]
+    pub measured_without_machine: Vec<String>,
+    /// The constants the declarations name for a default or a bound, of any kind,
+    /// `<setting> (default) <- <path>` or `(bound)` (`docs/design/reglages.md`, amendment 19,
+    /// point 38 (d)): the registry, which reads no code, only lists them; the join of
+    /// `dev.settings_coverage.check` to the listing of the code says which of them are not
+    /// verified.
+    #[reflect(trusted)]
+    pub named_constants: Vec<String>,
 }

@@ -39,6 +39,11 @@
 //! The feature `sink-platform` is reserved for the tracer of each platform, beside the
 //! Tracy client. It compiles to nothing for now.
 //!
+//! Each feature is a build setting of the engine, read like any setting and changed only by
+//! the build: `profiling.instrumentation` ([`INSTRUMENTED`]),
+//! `profiling.instrumentation_on_demand` ([`INSTRUMENTATION_ON_DEMAND_BUILT`]) and
+//! `profiling.sink_platform` ([`SINK_PLATFORM_BUILT`]).
+//!
 //! # Which profiler to open
 //!
 //! An instrumented executable embeds the client of Tracy [`TRACY_RELEASE`] and speaks
@@ -101,6 +106,9 @@
 
 use std::net::Ipv4Addr;
 
+#[cfg(feature = "instrumentation")]
+use t3dd_base::{BuildSetting, build_setting};
+
 mod cpu;
 mod gpu;
 #[cfg(not(feature = "instrumentation"))]
@@ -128,15 +136,59 @@ pub use gpu::{GpuApi, GpuClock, GpuTimeline, GpuTimelineError, GpuTimestampSlot}
 #[doc(hidden)]
 pub use sink::macro_support;
 
-/// True when this crate was built with the `instrumentation` feature.
+/// True when this crate was built with the `instrumentation` feature: the build setting
+/// `profiling.instrumentation`.
 ///
 /// A constant: code guarded by it disappears from a build without instrumentation.
 pub const INSTRUMENTED: bool = cfg!(feature = "instrumentation");
 
-/// The longest text [`CpuZone::attach_text`] attaches to a zone, in bytes: a short note, not
-/// a log (the context of trace of a call, `traceparent` and its `tracestate` of at most 512
-/// characters, fits). Longer, it is cut at the last character boundary before this length.
-pub const ZONE_TEXT_MAX_BYTES: usize = 1_024;
+/// Setting default (profiling.zone_text_max_bytes): 1 024 bytes, a short note, not a log (the
+/// context of trace of a call, `traceparent` and its `tracestate` of at most 512 characters,
+/// fits).
+pub const ZONE_TEXT_MAX_BYTES_DEFAULT: u64 = 1_024;
+
+/// Setting bound (profiling.zone_text_max_bytes): one byte, the least text.
+pub const ZONE_TEXT_MAX_BYTES_LEAST: u64 = 1;
+
+/// Setting bound (profiling.zone_text_max_bytes): one byte under the most a length of 16 bits
+/// counts: the client of the profiler takes the length of a text in 16 bits, and stops the
+/// process on a text of exactly `u16::MAX` bytes (its length must be strictly under it).
+// A widening cast: exact.
+pub const ZONE_TEXT_MAX_BYTES_MOST: u64 = (u16::MAX - 1) as u64;
+
+/// The build setting `profiling.zone_text_max_bytes`, read once, at compile time, with
+/// instrumentation only: the one build where a text is cut.
+#[cfg(feature = "instrumentation")]
+const ZONE_TEXT_MAX_BYTES_SETTING: BuildSetting = build_setting!(
+    "profiling.zone_text_max_bytes",
+    "T3DD_PROFILING_ZONE_TEXT_MAX_BYTES",
+    ZONE_TEXT_MAX_BYTES_DEFAULT,
+    ZONE_TEXT_MAX_BYTES_LEAST,
+    ZONE_TEXT_MAX_BYTES_MOST
+);
+
+/// The longest text [`CpuZone::attach_text`] attaches to a zone, in bytes, as this build was
+/// compiled with it: the build setting `profiling.zone_text_max_bytes`, given by the variable
+/// `T3DD_PROFILING_ZONE_TEXT_MAX_BYTES` of the build, else its default. Longer, a text is cut
+/// at the last character boundary before this length.
+#[cfg(feature = "instrumentation")]
+const ZONE_TEXT_MAX_BYTES: usize = ZONE_TEXT_MAX_BYTES_SETTING.value_usize();
+
+/// The value this build was compiled with of the build setting `profiling.zone_text_max_bytes`
+/// (the longest text [`CpuZone::attach_text`] attaches to a zone, in bytes), or `None` when
+/// the profiler is not built. With `instrumentation`, the variable
+/// `T3DD_PROFILING_ZONE_TEXT_MAX_BYTES` of the build gives it, else its default, and a value
+/// outside its bounds stops the compilation. Without, no text is ever kept and the setting
+/// is not read: a module turned off judges none of its settings, so any value of the variable
+/// compiles.
+#[cfg(feature = "instrumentation")]
+pub const ZONE_TEXT_MAX_BYTES_BUILT: Option<usize> = Some(ZONE_TEXT_MAX_BYTES);
+
+/// The value this build was compiled with of the build setting `profiling.zone_text_max_bytes`:
+/// none, the profiler is not built, and the setting is not read (see the build with
+/// `instrumentation`).
+#[cfg(not(feature = "instrumentation"))]
+pub const ZONE_TEXT_MAX_BYTES_BUILT: Option<usize> = None;
 
 /// How an executable records: not at all, from its start, or while a profiler is
 /// connected.
@@ -162,11 +214,20 @@ impl InstrumentationMode {
     }
 }
 
+/// True when this crate was built with the `instrumentation-on-demand` feature: the build
+/// setting `profiling.instrumentation_on_demand`, as [`INSTRUMENTED`] is
+/// `profiling.instrumentation`.
+pub const INSTRUMENTATION_ON_DEMAND_BUILT: bool = cfg!(feature = "instrumentation-on-demand");
+
+/// True when this crate was built with the `sink-platform` feature, reserved for the tracer
+/// of each platform and compiled to nothing for now: the build setting
+/// `profiling.sink_platform`.
+pub const SINK_PLATFORM_BUILT: bool = cfg!(feature = "sink-platform");
+
 /// How this build records, fixed by its features.
-pub const INSTRUMENTATION_MODE: InstrumentationMode = if cfg!(feature = "instrumentation-on-demand")
-{
+pub const INSTRUMENTATION_MODE: InstrumentationMode = if INSTRUMENTATION_ON_DEMAND_BUILT {
     InstrumentationMode::OnDemand
-} else if cfg!(feature = "instrumentation") {
+} else if INSTRUMENTED {
     InstrumentationMode::Full
 } else {
     InstrumentationMode::Off
@@ -190,7 +251,8 @@ pub enum ProfileDomain {
 }
 
 impl ProfileDomain {
-    /// Every domain, in the order of the documentation.
+    /// Fixed (structure): every domain, the five variants, in the order of the
+    /// documentation.
     pub const ALL: [Self; 5] = [
         Self::Cpu,
         Self::Gpu,
@@ -220,7 +282,8 @@ impl ProfileDomain {
 /// [`TRACY_PROTOCOL_VERSION`]. No test can read it from the client.
 pub const TRACY_RELEASE: &str = "0.14.1";
 
-/// Version of the Tracy network protocol spoken by an instrumented executable.
+/// Fixed (format): version of the Tracy network protocol spoken by an instrumented
+/// executable.
 ///
 /// Fixed by the locked version of the client library, not a setting. A profiler that
 /// speaks another version is refused at the handshake. The tests of
@@ -235,14 +298,16 @@ pub const TRACY_PROTOCOL_VERSION: u32 = 82;
 /// setting: the capture protocol has no authentication.
 pub const TRACY_ADDRESS: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
-/// First port the client of an instrumented executable tries to listen on.
+/// Fixed (standard): first port the client of an instrumented executable tries to listen
+/// on.
 ///
 /// Fixed by the client library, not a setting of this crate. The port of one program is
 /// set from outside, with the environment variable named by [`TRACY_PORT_VARIABLE`].
 pub const TRACY_FIRST_PORT: u16 = 8086;
 
-/// Number of ports the client tries, counting up from [`TRACY_FIRST_PORT`], before it
-/// gives up listening. Fixed by the client library, not a setting.
+/// Fixed (standard): number of ports the client tries, counting up from
+/// [`TRACY_FIRST_PORT`], before it gives up listening. Fixed by the client library, not a
+/// setting.
 pub const TRACY_PORT_ATTEMPTS: u16 = 20;
 
 /// Name of the environment variable that gives the client one port to listen on, instead
@@ -380,6 +445,96 @@ mod tests {
     #[test]
     fn with_instrumentation_on_demand_the_mode_is_on_demand() {
         assert_eq!(INSTRUMENTATION_MODE, InstrumentationMode::OnDemand);
+    }
+
+    /// Each feature reads as its build setting: on in the build that has it, off in the
+    /// others.
+    #[test]
+    fn each_feature_reads_as_its_build_setting() {
+        #[cfg(feature = "sink-platform")]
+        const {
+            assert!(super::SINK_PLATFORM_BUILT)
+        };
+        #[cfg(not(feature = "sink-platform"))]
+        const {
+            assert!(!super::SINK_PLATFORM_BUILT)
+        };
+        #[cfg(feature = "instrumentation-on-demand")]
+        const {
+            assert!(super::INSTRUMENTATION_ON_DEMAND_BUILT && super::INSTRUMENTED)
+        };
+        #[cfg(not(feature = "instrumentation-on-demand"))]
+        const {
+            assert!(!super::INSTRUMENTATION_ON_DEMAND_BUILT)
+        };
+    }
+
+    /// The variable of the build may give the upper bound of `profiling.zone_text_max_bytes`,
+    /// the most the client of the profiler takes; the value after it is refused, outside the
+    /// bounds, which stops the compilation of a build given it.
+    #[cfg(feature = "instrumentation")]
+    #[test]
+    fn the_zone_text_length_admits_its_upper_bound_and_refuses_the_next() {
+        let most = super::ZONE_TEXT_MAX_BYTES_MOST;
+        // The first value refused is the first length the client refuses.
+        assert_eq!(most + 1, u64::from(u16::MAX));
+        assert_eq!(declared_zone_text_length(most), Ok(most));
+        assert_eq!(
+            declared_zone_text_length(most + 1),
+            Err(t3dd_base::BuildSettingFault::Outside(most + 1))
+        );
+    }
+
+    /// The variable of the build may give the lower bound of `profiling.zone_text_max_bytes`;
+    /// the value under it is refused, outside the bounds.
+    #[cfg(feature = "instrumentation")]
+    #[test]
+    fn the_zone_text_length_admits_its_lower_bound_and_refuses_the_one_under() {
+        let least = super::ZONE_TEXT_MAX_BYTES_LEAST;
+        assert_eq!(declared_zone_text_length(least), Ok(least));
+        assert_eq!(
+            declared_zone_text_length(least - 1),
+            Err(t3dd_base::BuildSettingFault::Outside(least - 1))
+        );
+    }
+
+    /// What the declaration of `profiling.zone_text_max_bytes` gives when the variable of the
+    /// build says `given`: the value, or why it is refused.
+    #[cfg(feature = "instrumentation")]
+    fn declared_zone_text_length(given: u64) -> Result<u64, t3dd_base::BuildSettingFault> {
+        let setting = super::ZONE_TEXT_MAX_BYTES_SETTING;
+        let text = given.to_string();
+        t3dd_base::BuildSetting::declare(
+            setting.key(),
+            setting.variable(),
+            Some(&text),
+            setting.default(),
+            setting.bounds(),
+        )
+        .map(|declared| declared.value())
+        .map_err(|refusal| refusal.fault())
+    }
+
+    /// The length of the text of a zone is the build setting `profiling.zone_text_max_bytes`:
+    /// the value its variable gives the build, else its default.
+    #[cfg(feature = "instrumentation")]
+    #[test]
+    fn the_zone_text_length_is_its_build_setting() {
+        let setting = super::ZONE_TEXT_MAX_BYTES_SETTING;
+        assert_eq!(setting.key(), "profiling.zone_text_max_bytes");
+        assert_eq!(setting.variable(), "T3DD_PROFILING_ZONE_TEXT_MAX_BYTES");
+        let given =
+            option_env!("T3DD_PROFILING_ZONE_TEXT_MAX_BYTES").map(|text| text.parse::<u64>().ok());
+        let expected = given.unwrap_or(Some(super::ZONE_TEXT_MAX_BYTES_DEFAULT));
+        assert_eq!(u64::try_from(super::ZONE_TEXT_MAX_BYTES).ok(), expected);
+    }
+
+    /// Without the profiler, the build setting is not read: no value is compiled, whatever
+    /// the variable of the build says.
+    #[cfg(not(feature = "instrumentation"))]
+    #[test]
+    fn without_instrumentation_no_zone_text_length_is_compiled() {
+        assert_eq!(super::ZONE_TEXT_MAX_BYTES_BUILT, None);
     }
 
     #[test]

@@ -528,7 +528,7 @@ fn a_loss_is_told_once_and_a_wait_sleeps_until_something_comes() -> Outcome {
 fn a_burst_past_the_ring_between_two_reads_is_counted_exactly() -> Outcome {
     let mut values = settings();
     values.event_ring_capacity = 16;
-    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let registry = registry_past_bounds(&values, host(true), |_| Ok(()))?;
     let finished = topic(&registry, "job.finished")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
     let burst = |count: u64, sorter: &mut crate::events::EventSorter| {
@@ -637,7 +637,7 @@ fn end_of_a_connection_takes_its_confirmations_away_approved_ones_too() -> Outco
 fn a_mark_of_losses_pushed_out_of_the_ring_is_never_an_event_lost() -> Outcome {
     let mut values = settings();
     values.event_ring_capacity = 16;
-    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let registry = registry_past_bounds(&values, host(true), |_| Ok(()))?;
     let finished = topic(&registry, "job.finished")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
     let source = SourceId::live(1);

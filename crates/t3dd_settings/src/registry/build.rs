@@ -6,7 +6,8 @@ use core::fmt;
 use std::collections::BinaryHeap;
 
 use t3dd_base::{
-    FieldPath, HostKind, HostProfile, KnownModule, ModuleName, MonotonicClock, NameKey,
+    FieldPath, HostKind, HostProfile, KnownModule, ModuleName, MonotonicClock, NS_PER_MS,
+    NS_PER_US, NameKey,
 };
 use t3dd_reflect::{FieldDesc, Reflect, TypeDesc, value_as};
 
@@ -370,6 +371,14 @@ impl SettingsBuilder {
             host: self.host,
             profile: self.profile,
         };
+        // The time of each step, said when the whole passes `setting.freeze_warn_ms`.
+        let mut steps: Vec<(&'static str, u64)> = Vec::new();
+        let mut since = clock.now().0;
+        let mut step_done = |name: &'static str| {
+            let now = clock.now().0;
+            steps.push((name, now.saturating_sub(since)));
+            since = now;
+        };
         let mut registry = SettingsRegistry::empty(self.profile, self.index);
         registry.derived_facts = self.derived_facts;
         registry.facts = self.facts;
@@ -378,17 +387,26 @@ impl SettingsBuilder {
         }
         let order = registry.link()?;
         registry.order_scopes(&order);
+        step_done("declarations");
         let mut report = FreezeReport::default();
         registry.install_files(self.files, &mut report);
+        step_done("files");
         // The settings of the registry alone first: the command line, the profiles and the
         // limits read them. Then the command line, then everything, then what depends on the
         // shape of the files, then everything again.
         registry.settle_own(&order);
+        step_done("first resolution");
         registry.take_command_line(&self.command_line)?;
+        step_done("command line");
         registry.settle(&order);
         report.notes.extend(registry.reshape());
+        step_done("reshape");
         registry.settle(&order);
         registry.check_command_line()?;
+        // From here the sets with a check are judged on their resolved structure: now, all
+        // sources in place, and at each change after the freeze.
+        registry.judge_at_freeze(&mut report);
+        step_done("resolution");
         // Said once at the start: a derived default brought within its bounds, a value
         // brought within a limit of the device.
         for (at, held) in registry.common.iter().enumerate() {
@@ -408,22 +426,42 @@ impl SettingsBuilder {
                 }
             }
         }
-        let spent = clock.now().0 / NS_PER_MS;
-        if spent > u64::from(registry.own.freeze_warn_ms) {
+        step_done("notes");
+        // The whole is the sum of its steps, each measured from the end of the one before.
+        let spent: u64 = steps.iter().map(|(_, ns)| ns).sum();
+        if spent / NS_PER_MS > u64::from(registry.own.freeze_warn_ms) {
             t3dd_journal::journal!(
                 warn,
                 "setting",
-                "the freeze of {} settings took {} ms",
-                registry.settings.len(),
-                spent
+                "{}",
+                freeze_warning(registry.settings.len(), spent, &mut steps)
             );
         }
         Ok((registry, report))
     }
 }
 
-/// Nanoseconds in a millisecond.
-pub(crate) const NS_PER_MS: u64 = 1_000_000;
+/// What the journal says of a freeze of `settings` settings: its time, the sum of its
+/// `steps`, then each step and its time, the slowest first, to the microsecond, so that the
+/// steps add up to the whole as said.
+fn freeze_warning(settings: usize, spent: u64, steps: &mut [(&'static str, u64)]) -> String {
+    steps.sort_by_key(|step| core::cmp::Reverse(step.1));
+    let steps: Vec<String> = steps
+        .iter()
+        .map(|(name, ns)| format!("{name} {}", milliseconds(*ns)))
+        .collect();
+    format!(
+        "the freeze of {settings} settings took {}: {}",
+        milliseconds(spent),
+        steps.join(", ")
+    )
+}
+
+/// `ns` nanoseconds in milliseconds, to the microsecond.
+fn milliseconds(ns: u64) -> String {
+    let micros = (ns % NS_PER_MS) / NS_PER_US;
+    format!("{}.{micros:03} ms", ns / NS_PER_MS)
+}
 
 /// Checks one declaration against the rules the derivation enforces; a declaration written by
 /// hand goes through them too.
@@ -487,8 +525,8 @@ impl SettingsRegistry {
             set_addresses: Vec::new(),
             own_rank: None,
             modules: Vec::new(),
-            scoped: [Vec::new(), Vec::new(), Vec::new()],
-            scoped_order: [Vec::new(), Vec::new(), Vec::new()],
+            scoped: core::array::from_fn(|_| Vec::new()),
+            scoped_order: core::array::from_fn(|_| Vec::new()),
             session: Vec::new(),
             user: Vec::new(),
             user_origin: None,
@@ -518,6 +556,7 @@ impl SettingsRegistry {
             own: RegistrySettings::default(),
             leaving: Vec::new(),
             pass: super::engine::Pass::default(),
+            judging: crate::registry::engine::JudgeScratch::default(),
         }
     }
 
@@ -542,7 +581,7 @@ impl SettingsRegistry {
             }
         };
         let set = self.sets.len();
-        let mut scoped = [false; 3];
+        let mut scoped = [false; crate::registry::COPIED_SCOPES];
         let mut by_field = vec![None; decl.settings.len()];
         for &key in keys {
             let Some((_, field)) = self.index.location(key) else {
@@ -985,6 +1024,41 @@ impl SettingsRegistry {
         Ok(())
     }
 
+    /// Opens the judgment of the sets with a check, fixed for the life of the registry, and
+    /// judges each on its resolved structure, every source in place (`docs/design/reglages.md`
+    /// §3.8, step 7; amendment 19, point 40): the judgment that runs at each change after the
+    /// freeze. Here nothing arrives: a refused combination loses the line of its strongest
+    /// source, the last written in it, and the registry resolves again; each refusal is an
+    /// error at its place in its file. A set its defaults alone break is a fault of its
+    /// declaration, said once.
+    fn judge_at_freeze(&mut self, report: &mut FreezeReport) {
+        self.judging.on = self.sets.iter().any(|state| state.decl.check.is_some());
+        self.note_all_judged(Ctx::Common, None);
+        // The path of a pass (`docs/design/reglages.md`, amendment 19, point 47 (d), (e)): a
+        // line that leaves is marked, what it reaches alone is resolved again, and each set
+        // that a new value reaches is judged again.
+        while let Some(removed) = self.judge_step() {
+            if removed.everywhere {
+                self.mark_everywhere(removed.key);
+            } else {
+                self.mark(removed.key, removed.ctx);
+            }
+            self.resettle();
+        }
+        self.refresh_own();
+        report.file_errors.append(&mut self.judging.errors);
+        while let Some((_, type_name)) = self.next_unmended() {
+            report.notes.push(Note {
+                code: codes::INVALID_COMBINATION,
+                key: None,
+                message: format!(
+                    "{type_name}: its defaults break the check of the set, which no line mends"
+                )
+                .into_boxed_str(),
+            });
+        }
+    }
+
     /// Checks the value of `entry` for `key` when it comes from the command line.
     fn check_argument(
         &mut self,
@@ -1119,16 +1193,28 @@ fn fill_reference(state: &mut SetState, settings: &[SettingInfo], common: &[Reso
 
 /// The rank of a layer in the order files are installed.
 fn layer_rank(layer: FileLayer) -> u8 {
-    match layer {
-        FileLayer::Project => 0,
-        FileLayer::Platform(_) => 1,
-        FileLayer::EngineProfiles => 2,
-        FileLayer::ProjectProfiles => 3,
-        FileLayer::User => 4,
-        FileLayer::UserProfile(_) => 5,
-        FileLayer::Scene(_) => 6,
-        FileLayer::Session => 7,
+    /// The layers, in the order files are installed: the rank of each is its place.
+    #[derive(Clone, Copy)]
+    enum Rank {
+        Project,
+        Platform,
+        EngineProfiles,
+        ProjectProfiles,
+        User,
+        UserProfile,
+        Scene,
+        Session,
     }
+    (match layer {
+        FileLayer::Project => Rank::Project,
+        FileLayer::Platform(_) => Rank::Platform,
+        FileLayer::EngineProfiles => Rank::EngineProfiles,
+        FileLayer::ProjectProfiles => Rank::ProjectProfiles,
+        FileLayer::User => Rank::User,
+        FileLayer::UserProfile(_) => Rank::UserProfile,
+        FileLayer::Scene(_) => Rank::Scene,
+        FileLayer::Session => Rank::Session,
+    }) as u8
 }
 
 /// Fills a dense store from a snapshot.
@@ -1176,5 +1262,31 @@ fn kind_of(setting: &SettingDecl, leaf: &'static FieldDesc) -> Option<SettingKin
             })
         }
         Some(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_freeze_names_each_step_and_its_time() {
+        let mut steps = [
+            ("declarations", 2 * NS_PER_MS),
+            ("files", 80 * NS_PER_MS + 250 * NS_PER_US),
+            ("first resolution", 3 * NS_PER_MS),
+            ("command line", 0),
+            ("reshape", NS_PER_MS),
+            ("resolution", 15 * NS_PER_MS),
+            ("notes", 0),
+        ];
+        // The steps add up to the whole, to the microsecond.
+        let spent = steps.iter().map(|(_, ns)| ns).sum();
+        assert_eq!(
+            freeze_warning(10_000, spent, &mut steps),
+            "the freeze of 10000 settings took 101.250 ms: files 80.250 ms, resolution 15.000 \
+             ms, first resolution 3.000 ms, declarations 2.000 ms, reshape 1.000 ms, command \
+             line 0.000 ms, notes 0.000 ms"
+        );
     }
 }

@@ -1,0 +1,477 @@
+# Systems
+
+A system is a Rust function that the engine runs at each step of a world. You annotate it
+with `#[system]`, and you name what it needs as its parameters: the components it reads and
+writes, the resources, the events, a writer of deferred changes. The engine reads those needs
+when the system is built, runs systems that do not touch the same data at the same time on
+every core, and runs a system only when something it reads has changed.
+
+## Declaring the types
+
+Components, resources and events are plain Rust types that derive a declaration. They also
+derive `Reflect`, which gives them a stable name.
+
+```rust
+use t3dd_ecs::{Component, Event, Resource, ResourceSet, component_set};
+use t3dd_reflect::Reflect;
+
+#[derive(Clone, Copy, Default, Reflect, Component)]
+#[reflect(name = "flock.position")]
+struct Position {
+    x: f32,
+    y: f32,
+}
+
+#[derive(Clone, Copy, Default, Reflect, Component)]
+#[reflect(name = "flock.speed")]
+struct Speed {
+    x: f32,
+    y: f32,
+}
+
+#[derive(Clone, Copy, Default, Reflect, Resource)]
+#[reflect(name = "flock.tally")]
+struct Tally {
+    runs: u64,
+}
+
+#[derive(Clone, Copy, Default, Reflect, Event)]
+#[reflect(name = "flock.wrapped")]
+struct Wrapped {
+    x: f32,
+}
+
+// The components of the module, given to the world when it is made.
+static FLOCK: t3dd_ecs::ComponentSet = component_set!(flock: Position, Speed);
+
+// Its resources and its events.
+static FLOCK_RESOURCES: ResourceSet = ResourceSet {
+    module: "flock",
+    resources: &[<Tally as Resource>::DECL],
+    events: &[<Wrapped as Event>::DECL],
+};
+```
+
+`#[component(…)]` tunes a component; every key is optional:
+
+| Key | Effect |
+|-----|--------|
+| `storage = "dense"` (default) or `"keyed"` | in the chunks of the archetypes, or kept by entity outside them (a type few entities have) |
+| `tracking = "rows"` or `"chunks"` (default) | what a change marks: the row, or the whole chunk |
+| `toggle` | the type is a switch, on or off per entity, filtered by `Enabled<T>` |
+| `role = "authored"`, `"runtime"` (default) or `"derived"` | an authored type is what a scene saves; it must be `Clone` |
+| `replicated` | the type is sent over the network, with the network options built in |
+| `predicted` | a client keeps its own copy and advances it alone, then corrects it from the server; a world that rewinds puts it back. It must be `Copy` and dense, and is never a link |
+| `derived` | the role `"derived"`: the type is computed from others (a world position from a local one) |
+| `cosmetic` | local to each machine, never rewound nor sent (the feet, the face, the cloth of a character): of the role `"runtime"`, never `predicted`, `replicated`, `authored` nor `derived` |
+| `group_key` | the rows of each archetype that has the type are grouped by its value, and a query can walk one group alone (`Query::group`); implement `GroupKey` on the type to say its value |
+| `relation(targets = …, on_target_destroyed = …, ordered)` | the type is a link from one entity to others, kept apart from the archetypes (see [Deferred changes](deferred-changes.md), "Links"): `targets` is `"one"` or `"many"`, `on_target_destroyed` is `"remove"`, `"destroy_source"` or `"keep_dangling"`, both required; `ordered` keeps the sources of a target in the order of a key you give by implementing `RelationOrder` |
+| `no_same_bits` | you write the `SameBits` comparison yourself |
+
+An authored type is marked row by row in every build, a replicated or predicted one under its
+option (`replication`, `rollback`): `tracking = "chunks"` on any of them is refused when your
+code compiles, so that adding the option never breaks a build. So is a predicted type that is
+not `Copy`, that is `keyed`, or that is a link (a link is not predicted yet: its pairs are not
+part of what a client rewinds); a switch (`toggle`) or a group key that is `keyed` or a link; a
+link with a `storage` or a `tracking`; a `cosmetic` type that is not local; and a type of the
+interface (its stable name in the module `ui`) declared `predicted` (`ecs.ui_type_predicted`):
+the interface lives in the world that presents the game, out of what a client rewinds. Each
+refusal sits on the key in cause. A key that takes no value given one (`predicted = true`), or
+a value of the wrong kind, is refused with the form to write.
+
+A declaration you write by hand with `ComponentDecl` is checked when the types are frozen, for
+what the freeze can see (`ecs.declaration_refused`): a switch, a predicted type and a group key
+dense, a link never predicted, a `cosmetic` type local — in the very words of the refusals when
+your code compiles, read from one rule —, the key of order of a link and the type of a group
+key; and a type of the interface never predicted (`ecs.ui_type_predicted`). It cannot see whether the type is `Copy`, and the
+marks of a type are those its option needs, whatever the declaration says.
+
+`#[resource(changes_every_step)]` declares a resource that changes at every step (a clock, the
+time of the step): a system that reads it runs at every step. `#[resource(predicted)]` declares
+a resource a client advances and corrects, like a predicted component: it is `Copy`, or of a
+capacity fixed when it is made and copied without allocating (implement `RollbackCopy`); never
+of the module `ui`.
+
+`#[event(presentation)]` declares an event of presentation: a fact a predicted system may send
+(an effect starts, a sound plays), which tells the module that plays it. The key that lets that
+module play it once across a replay comes with the option `rollback`; until then, a replay sends
+it again.
+
+### Comparing bit by bit: `SameBits`
+
+When a system writes a run of values with a tracked slice, only the rows whose value really
+changed are marked, so the systems that read them run only when needed. "Changed" compares
+the bits of the values: a NaN written back with its own bits marks nothing, and `-0.0` written
+over `0.0` marks the row. `#[derive(Component)]` writes this comparison for you, field by
+field. A field of a type of your own needs it too: derive it with `#[derive(SameBits)]`, on a
+structure or an enumeration, with type parameters or not (`MinMax<T>` compares when `T`
+does). A field that has none is refused when your code compiles, with a message that names it.
+
+## Writing a system
+
+```rust
+use t3dd_ecs::{EcsError, Query, ResourceWrite, system};
+
+#[system(module = "flock")]
+fn advance(
+    mut movers: Query<'_, (&mut Position, &Speed)>,
+    mut tally: ResourceWrite<'_, Tally>,
+) -> Result<(), EcsError> {
+    let mut runs = 0;
+    movers.for_each_chunk(|view| {
+        let (mut positions, speeds) = view.split();
+        positions.write_tracked_with(speeds, |position, speed| Position {
+            x: position.x + speed.x,
+            y: position.y + speed.y,
+        });
+        runs += 1;
+    })?;
+    tally.runs += runs;
+    Ok(())
+}
+```
+
+Beside the function, the attribute makes a `static` named after it in capitals (`ADVANCE`):
+its declaration, what you give to the engine. The function itself stays as you wrote it. It
+returns nothing, or a `Result<(), EcsError>`.
+
+The parameters a system can take:
+
+| Parameter | What it gives |
+|-----------|---------------|
+| `Query<'_, D, F>` | the rows of the entities that have the components `D`, kept by the filter `F` (see [Queries](queries.md)) |
+| `ResourceRead<'_, T>`, `ResourceWrite<'_, T>` | a resource, read or written |
+| `EventInbox<'_, E>` | the events `E` sent since the system last read them, each seen once |
+| `EventOutbox<'_, '_, E>` | sends events `E`; they arrive at the end of the step. It takes the system's deferred writer: a system that sends events of two types, or that also changes the structure, takes one `&mut DeferredWriter<'_>` and calls `emit` for each event instead |
+| `&mut DeferredWriter<'_>` | creates and destroys entities, adds and removes components, sends events; the changes are applied at the end of the step, always in the same order |
+| `Random<'_>` | random draws that give the same results at every run of the same world |
+| `WakeAt<'_>` | asks to run again at a later step of the world (`wake.after(4)`), even when nothing changed; the steps of systems run alone are not steps of the world |
+| `RowsAdded<'_, T>` | the entities that received `T` since the system last ran (created with it, or given it) and still have it, each once, in the order they received it; `for_each` returns the versions it could not read when the log of the structure lost records: walk your rows again then |
+
+A type alias works as a parameter (`type Movers<'w> = Query<'w, (&'w mut Position, &'w Speed)>;`),
+and so does a function that receives a query (`fn push(movers: &mut Query<'_, …>)`). Several
+parameters can be grouped in a structure that derives `SystemNeeds`, then used as one:
+
+```rust
+#[derive(t3dd_ecs::SystemNeeds)]
+struct Steering<'w> {
+    movers: Query<'w, (&'w mut Position, &'w Speed)>,
+    tally: ResourceWrite<'w, Tally>,
+}
+```
+
+A grouping that holds a deferred writer or an outbox takes two lifetimes, the task's first and
+the world's second:
+
+```rust
+#[derive(t3dd_ecs::SystemNeeds)]
+struct Spawning<'w, 'x> {
+    places: Query<'w, &'w Position>,
+    writer: &'w mut DeferredWriter<'x>,
+}
+```
+
+A parameter that is none of these is refused when your code compiles; so is a query of a type
+that is not a component. A system is a plain function: `async`, `extern` and a qualifier of
+safety are refused, and so are parameters of type and of lifetime (its lifetimes are elided).
+A `#[cfg(…)]` on the function takes its declaration away with it.
+
+### The attributes of `#[system]`
+
+| Key | Effect |
+|-----|--------|
+| `module = "flock"` (required) | the module that owns the system |
+| `name = "flock.advance"` | its stable name, which starts with the module and a dot (refused otherwise); by default the module, a dot, then the function's name |
+| `after = "…"`, `before = "…"` | runs after or before another system, named by its stable name, or after or before a set of systems, named by its one segment (`[a-z][a-z0-9_]*`) |
+| `phase = "…"` | the phase of the frame it runs in |
+| `always` | runs at every step, whatever changed |
+| `exclusive` | takes `&mut World` as its only parameter and runs alone: nothing else runs at the same time |
+| `predicted` | replayed by a client that rewinds (see "Prediction and authority" below) |
+| `cosmetic` | local to each machine: it writes only `cosmetic` types |
+| `derived` | it writes only `derived` types, and gives the same result when it runs twice |
+| `family = "npc_decide"` | a member of a family of systems with a cadence and a budget (see "Families" below); one segment `[a-z][a-z0-9_]*` of a name key, of `NAME_KEY_MAX_BYTES` bytes at most (31), refused otherwise when your code compiles (`base.name_key_invalid`) |
+| `touches(A, B)`, `destroys_with(C)` | the types its deferred changes create, add or remove (`touches()`: none), and the types an entity it destroys has (`destroys_with()`: it destroys none); without them it may touch any type and destroy any entity. `touches` decides whether the system runs where the authority is elsewhere (see "Prediction and authority"); `touches` and `destroys_with` decide what a `cosmetic` or `derived` system may record and destroy (see "Classes of state"); a system that says `touches` sends its events by `EventOutbox`, never by its deferred writer. Until the records are checked against them (with the option `rollback`), the world trusts what they say |
+
+A system is never both `cosmetic` and `predicted`, nor `cosmetic` and `derived`, and an
+exclusive system is neither `cosmetic` nor `derived` (what it writes is not declared, so no
+rule of its class could be checked), nor in a family: refused when your code compiles, on the
+key in cause. A key that takes no value given one (`predicted = true`), `touches = "Body"` or
+`family(npc)` is refused with the form to write.
+
+### Prediction and authority
+
+A client predicts what it does: it runs its systems ahead of the server, then corrects them.
+A `predicted` system is the kind the client replays when it rewinds. When a client replays
+(the resimulation of a track that marks what it predicts, the scope `marked`), and in a world
+whose authority is on another machine, the queries of a predicted system that write a
+component walk only the entities marked `Predicted` there (the client's own character, what it
+holds); a query that only reads sees every entity: those predicted in their replayed state, the
+others (the scenery, the other players) in the last state received. A query that writes also
+refuses to write, by its handle (`get_mut`), an entity that is not marked `Predicted` there
+(`ecs.query_refused`, the switch named). Its `get` decides by the types of the entity, not by
+the switch: it reads an entity whose switch `Predicted` is off, which its walk skips, and gives
+`NoComponent` for one without `Predicted`. A `With<Predicted>` you write yourself stays yours:
+an entity without it is simply not one of the rows of your query (`NoComponent`). A system both
+`predicted` and `derived` is never filtered: it computes from whatever the world holds (the
+world positions of every entity). Neither is an exclusive system: a `predicted` one sees the
+whole world. The filter the engine adds takes no place among the eight types a filter of yours
+may test without reading them: a query admitted on the server is admitted on a client.
+
+A predicted system calls only the maths of `t3dd_math` (`t3dd_math::transcendental::sin`, not
+`f64::sin`; `a * b + c` written out, not `mul_add`): the transcendental functions of the
+platform may differ in their last bit from one machine to the next, and a replay must give the
+same bits everywhere. A call of the closed list (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
+`atan2`, `sin_cos`, `exp`, `exp2`, `exp_m1`, `ln`, `ln_1p`, `log`, `log2`, `log10`, `powf`,
+`powi`, `cbrt`, `hypot`, `mul_add` and the hyperbolic functions) in its body is refused when
+your code compiles, with the function to call instead. Written by the path of a float
+(`f64::sin(x)`, `<f64>::sin(x)`, `<core::primitive::f64>::sin(x)`), the call is refused as the
+maths of the platform, wherever it is written save the cases below; the function of a generic type of yours whose
+parameter is a float (`Angle::<f64>::sin(x)`) is yours, and passes. Written as a method
+(`x.log(2.0)`), the type of its receiver is not seen, so the name is refused whatever the
+receiver: if it is not a float, write the call by the path of its type
+(`Journal::log(&journal, …)`), which passes. The check reads the body of the system and the
+macros it calls, nothing more: a function it calls, a call through a trait
+(`<f64 as Trait>::sin`), a float named by an alias (`type Real = f64`), a float between
+parentheses (`<(f64)>::sin(x)`) and a float given to a `macro_rules!` as a type
+(`<$t>::sin(x)`, with `$t:ty`) are not seen.
+What guarantees the same bits on every machine is the test of the fingerprints between
+architectures; the check catches the usual mistake early.
+
+A system that is not `predicted` is a system of the authority, run only by the machine that
+owns the state, when it writes a `replicated` type through a query; when it changes the
+structure (a `&mut DeferredWriter`) without `touches(…)`, or with a `touches(…)` that names a
+`replicated` type (one that does not say what it touches counts as touching every type: a
+client would create doubles of what the server sends); or when it is exclusive (what it writes
+is not declared). In a world whose authority is elsewhere
+(`World::set_authority_check(AuthorityCheck::Remote)`) it is left out of the graph:
+`BuiltSystem::authority_only` says it is one, `TestWorld::left_out` and
+`GraphSystems::left_out` list those left out, and `TestWorld::run` of one runs nothing. A
+system that writes only local types (an effect, the interface), and says so with `touches(…)`
+when it creates entities, runs everywhere; so does one that only sends events, and an
+exclusive system declared `predicted`. An empty `touches()` is admitted: it says the system
+touches no type, so one that takes the deferred writer without changing anything replicated
+runs everywhere. Until the records are checked against `touches` (with the option
+`rollback`), a world whose authority is elsewhere trusts what it says.
+
+A system is built for the mode of authority of its world, and its graph keeps that mode: a
+world of another mode refuses the graph when it is prepared for it and when the graph is bound
+to it (`ecs.bind_wrong_value`; the refusal of the preparation names both modes). At the
+binding, each node of a system compares the mode it was built for, an exclusive one too, and so
+does the point of application of the graph: `apply_nodes` takes the mode the graph is built
+for, and its node of plan compares it once with the world's when it binds. A graph whose every
+system is left out, without any node of system, is refused all the same.
+
+To change the mode, release the graph bound to the world first: `World::set_authority_check`
+is refused while a graph is bound (`ecs.binding_open`). Then set the mode, build the graph
+again and prepare the world for it. A mode received through the settings
+(`ecs.authority.check`) while a graph is bound waits: `World::authority_check_waiting()`
+gives it, as does `world.status` (`authority_check_waiting`, `rules_waiting`). The world
+takes it at the next application of its rules made with no graph bound
+(`World::apply_rules`). A direct call to `World::set_authority_check`, with no graph bound,
+sets the mode at once and replaces the one that waits: the last call wins, until the next
+change of a set `ecs.*`, which brings back the mode of the settings (waiting, while a graph
+is bound). A `TestWorld` lets go of the nodes it keeps bound before it changes its mode,
+then builds its systems again, each then running as at its first run.
+
+### Classes of state: `cosmetic` and `derived`
+
+What decides a game (where the arm is when the blow lands) is predicted; what only shows it
+(the feet placed on the ground, the cloth) is `cosmetic`, computed again on each machine. The
+rules are checked once, when a system is built and when its graph is put together, never at a
+step:
+
+- a `predicted` system reads no `cosmetic` type (`ecs.cosmetic_read_by_predicted`), nor filters
+  on one (`With<T>`, `Without<T>`, `RowsChanged<T>`: the rows it walks would differ from one
+  machine to the next), no event a `cosmetic` system of its graph sends, and no resource a
+  `cosmetic` system of its graph writes;
+- a `cosmetic` system writes only `cosmetic` types, and no `predicted` resource
+  (`ecs.cosmetic_write_refused`); if it takes the deferred writer, it says `touches(…)` and
+  `destroys_with(…)` of `cosmetic` types (`touches()`, `destroys_with()` for none), and sends
+  its events by `EventOutbox`, which its graph sees. A type of `touches(…)` or
+  `destroys_with(…)` that is not `cosmetic` is refused when your code compiles, on the type,
+  and when the system is built, writer or not, by the same rule; the writer without both, when
+  the system is built. That an entity it destroys carries only `cosmetic` types will be checked
+  with the records (with the option `rollback`); until then the world trusts `destroys_with`;
+- a `derived` system writes only `derived` types (`ecs.derived_write_refused`), and says
+  `touches(…)` and `destroys_with(…)` of `derived` types if it takes the deferred writer,
+  refused the same way.
+
+A world is never prepared for a graph that breaks them: `World::prepare_systems` checks the
+graph (`GraphSystems::check`) before it changes anything.
+
+A `cosmetic` system reads predicted types freely: the cloth follows the body.
+
+### Families: a cadence, a budget, several passes
+
+A family groups systems that do not run in full at every step: the decisions of the
+characters one step in four, a search cut by a budget, the physics in several passes per step.
+The family, its cadence and its budget will be declared to the template of the step, which will
+give its systems a quota parameter (`StepQuota`, written by the frame). A system joins a family with
+`#[system(family = "npc_decide")]`; an exclusive system cannot (`ecs.family_on_exclusive`,
+refused when your code compiles, and when a declaration written by hand is built): it is a
+barrier, never cut by a quota.
+
+Every parameter may shut its system's door at a step (`SystemNeed::gate`): the quota will,
+off its cadence or when it gives nothing. The door is read first, before anything else, so a
+system off its cadence costs one read and runs no block. A step it asked for with `WakeAt` that
+passes while its door is shut does not wake the graph at each step: the system keeps it, and
+runs when its door opens again. What a quota does not serve waits for the next step: serve the
+rows in the order of the walk, from a cursor kept in a resource of
+your module (`predicted` when the family is, so that a rewind puts it back). The order of a
+walk depends neither on the size of the chunks nor on the machine, so the same rows are served
+everywhere.
+
+A family of several passes per step has one node per pass, each built for its pass
+(`SystemSetup::pass`, which a parameter reads with `NeedBuild::pass`), the passes one after the
+other. A pass sees what the one before wrote. The entities created and destroyed in the passes
+are changed once, at the end of the last pass, in the order of the passes. A pass the step
+does not make (fewer passes than compiled) will run nothing, its door shut by the quota. Each pass reads its inboxes and the
+rows added as a system of its own: a system that reads events in each of four passes sees
+them four times. To handle them once, read them at the pass 0 only: a parameter of your own
+reads its pass when it is built (`NeedBuild::pass`) and its family (`NeedBuild::family`), as
+the quota will.
+
+### When a system runs
+
+Before running a system, the engine checks whether it has anything to do, with one read per
+type, resource or event it reads. It is the system's **activation**, which comes from what it
+declares:
+
+| Activation | When it runs | Comes from |
+|------------|--------------|------------|
+| on change (default) | something it reads changed since its last run | a system with none of the below |
+| every step | at every step | it reads a resource declared `changes_every_step` |
+| at a deadline | at the step it asked for with `WakeAt`, or earlier if something it reads changed | it takes a `WakeAt` |
+| always | at every step | it is declared `always` |
+
+A system runs at least once, the first time.
+
+A run that fails does not count. When a system run alone returns an error, its deferred
+changes are dropped and it takes back what it had before: the version it compares with, its
+last run, its deadline, the cursor of each inbox. When a step is abandoned, every system that
+ran in it after the last point of application already applied in the step does the same, not
+only the one that failed; the deadlines and the inboxes are given back at once, so a graph
+built again before the next step reads the same events. A system that ran before that point
+keeps its run: its deferred changes are applied and its events sent, and it never makes them
+twice. A point of application that stops on its way (a store or a queue held elsewhere)
+ends at the first system it did not reach; the node of the point fails, so its step is
+abandoned. The systems it did not reach are taken back with those after the point, and play
+their changes again at the next step: none of their changes is refused or lost. The system
+it stopped in keeps what was applied of it; the rest of its changes are refused and counted
+(`deferred_refused`), and it is not played again.
+Run again, each system taken back sees the same changes and the same events, and makes its
+deferred changes again, even if nothing else moved. The events a system lost are never given
+back: its inbox comes back no further than the oldest event still kept, so a loss is counted
+once and the total never goes down. An inbox never comes back past where it is: a system that
+fails before it reads its inbox keeps the events it lost to count, and counts them when it
+runs again. A step abandoned, or a run alone that failed, does
+not use up the time events are kept: an event sent the step before is still read at the next
+step. Past `ecs.events.retention_steps` such steps in a row, the queues turn all the same and
+the oldest events are lost, and counted: a queue never grows without a bound, even when a
+system fails at every step. What a system wrote directly before the error (a component through
+a query) stays written: a `+=` on a row already written is made again.
+
+### Running on every core
+
+The engine splits the rows of a system's first query into blocks, and runs the blocks on as
+many cores as are free. You write the function once; it receives only its share of the rows.
+Two systems run at the same time when neither writes what the other reads or writes. A system
+that writes a resource, reads an inbox, takes `RowsAdded`, or has a second query that writes,
+runs as one task over all its rows, since that parameter cannot be shared between tasks. A
+second query that only reads stays shared, but each task walks it whole: keep the query you
+walk by rows first. A system that writes deferred changes is called once per block, so the
+order the changes are applied in never depends on the number of cores.
+
+`RowsAdded<'_, T>` wakes the system when `T` is added, but reads no value of `T`: the same
+system may write `T` (`Query<'_, &mut T>`), to set up the rows that just arrived.
+
+The result of a step is the same on one core or on many, and the same as when each system runs
+alone, one after the other, in the order of the graph.
+
+### What is refused
+
+| Code | When |
+|------|------|
+| `ecs.access_contradiction` | a system names the same data twice with a write among them (a query that writes `Position` and one that reads it), or takes two deferred writers (two `EventOutbox`, or an `EventOutbox` and a `&mut DeferredWriter`), or two `EventInbox` of one type of event (they would share one reader). Refused when the system is built, with the system and the type named |
+| `task.access_conflict` | at run time, a system finds the data it declared held by another one: a mistake in a declaration, never a wait. The message names the system and the type |
+| `ecs.bind_wrong_value` | a graph of systems bound to another world than the one it was made for, or to a world not prepared for it; a system built for another world added to a graph; a built system already prepared for one graph, prepared again for another; a graph whose systems were built for another mode of authority than the world's, prepared for it or bound to it, or systems built for two modes gathered in one graph; a rank of a `TestWorld` that another system holds |
+| `ecs.stale` | a node of a graph whose world was prepared again without it: its reader of events, or its writer of deferred changes, was removed or given to another |
+| `ecs.family_on_exclusive` | an exclusive system declared in a family; refused when your code compiles, and when a declaration written by hand is built |
+| `ecs.cosmetic_read_by_predicted` | a `predicted` system that reads a `cosmetic` type or filters on one (when it is built), or an event a `cosmetic` system of its graph sends or a resource it writes (when the graph is checked, and when a world is prepared for it): the advice is to read it elsewhere, or to send or write it from a system that is not `cosmetic` |
+| `ecs.cosmetic_write_refused` | a `cosmetic` system that writes, touches or destroys with a type that is not `cosmetic`, or writes a `predicted` resource (take `predicted` off the resource, or write it elsewhere), or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `cosmetic` types |
+| `ecs.derived_write_refused` | a `derived` system that writes, touches or destroys with a type that is not `derived`, or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `derived` types |
+| `ecs.ui_type_predicted` | a type of the interface declared `predicted`: refused when your code compiles, and when a declaration written by hand is frozen |
+
+## Trying a system: `TestWorld`
+
+`TestWorld` makes a world of the types you give, and runs one system alone, on the calling
+thread, then applies its deferred changes:
+
+```rust
+use t3dd_ecs::{EcsRules, ReflectedValues, TestWorld};
+
+fn advance_counts_its_chunks(rules: &EcsRules) -> Result<(), EcsError> {
+    let mut world = TestWorld::new(&[&FLOCK], &[&FLOCK_RESOURCES], rules)?;
+    world.insert_resource(Tally::default())?;
+    world.create_now(&mut ReflectedValues(&[
+        (Position::DECL, &Position { x: 1.0, y: 0.0 }),
+        (Speed::DECL, &Speed { x: 2.0, y: 0.0 }),
+    ]))?;
+    world.run(&ADVANCE)?;
+    assert_eq!(world.resource::<Tally>()?.runs, 1);
+    Ok(())
+}
+```
+
+The second argument lists the resources and events of your modules (each module's
+`ResourceSet`), the third the rules of the world (`EcsRules`, made from what the engine read of
+the machine). A resource the systems use is inserted before they run. A test world keeps each
+system it ran, as the game does: a second run compares with the first, an inbox goes on from
+where it stopped, `RowsAdded` reads only what was added since.
+`world.run_alone_at(&ADVANCE, rank)` places the system at a rank of your choice, so that
+several systems record their deferred changes in the order of a graph; it does not apply them
+(`world.write_queued_now()` does). A step played this way is exactly what the engine plays, so
+a test of a system alone tells you what the system does in the game.
+Each run alone that succeeds is a step for the events: it ages them as a step of the world
+does, and an event waits for as many as the world keeps queues; one that fails does not. It is
+not a step for `WakeAt`, whose deadlines count only the steps of the world.
+
+`world.run_system_alone(&ADVANCE)` runs a system on any world, without applying its deferred
+changes, but builds it afresh at each call: every run is its first, though an inbox goes on
+with the reader of its rank. It adds its own node to the graph of the systems run alone and
+removes nobody's, so it can be mixed with a test world's runs. Two systems that record
+changes at the same rank share its writer: the second is refused with `ecs.busy` until the
+first's changes are applied, so give them two ranks (`run_system_alone_at`). A run that fails
+drops its own deferred changes, never those of another.
+
+## How the engine wires systems
+
+You do not do this yourself in a game: the engine does it when it builds the graph of a step.
+A tool that builds its own graph follows the same order:
+
+1. **Build** each system for its place in the graph: `SYSTEM.build_for(&SystemSetup::new(world_id, types, rank))`,
+   with `.with_pass(k)` for the pass `k` of a family of several passes, `.with_resim(true)`
+   for the graph of a replay in the scope `marked` (one that replays every predicted entity,
+   the scope `all`, needs no filter), `.with_authority(mode)` for the mode of authority of the
+   world: the graph keeps it, and preparing a world of another mode is refused. Make each node
+   of a pass run after each node of the pass before.
+   Its accesses, its activation and its node come out of it. A system left out
+   (`built.left_out()`) gets no node and takes no place: add it to the `GraphSystems` all the
+   same (it is listed by its name, `left_out()`), and build the next system at its rank.
+2. **Gather** the built systems in a `GraphSystems`, **check** them as one graph
+   (`systems.check()`: the rules of the classes over the whole graph), and **prepare** the world with
+   `world.prepare_systems(slot, &systems)`: the world registers a writer of deferred changes
+   for each system that records them, a reader of events for each inbox, and what each system
+   writes, kept per graph (`GraphSlot`), so that several graphs of one world each keep their
+   own; two graphs never share a writer. A preparation replaces the previous one of the same
+   graph: an inbox at the same rank goes on with the reader it had, from where it stopped, and
+   the writers and readers the graph no longer names are removed, so a graph compiled again and
+   again leaves none behind (an old node that still reads through a removed reader gets
+   `ecs.stale`). Everything is checked before anything changes: a preparation refused leaves
+   the world as it was. It is refused during a step (`ecs.step_open`) or while a binding is
+   open (`ecs.binding_open`). The two last slots, `GraphSlot::ALONE` and `GraphSlot::TESTS`, are the
+   engine's own.
+3. **Bind** the compiled graph to `world.storage_binding()`: each system takes its share of
+   the world's storage, given back when the graph is released. The nodes of each point of
+   application come from `apply_nodes(world_id, types, point, mode)`, given the mode of
+   authority the systems were built for: a world of another mode refuses the graph there.

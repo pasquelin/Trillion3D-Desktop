@@ -4,6 +4,8 @@
 //! the rows a store drops (and the index it may hold), and the check of the records. Without
 //! anything plugged, the node of plan reads one boolean and two options per application.
 
+use t3dd_reflect::Reflect;
+use t3dd_settings::SettingChoice;
 use t3dd_tasks::NodeRank;
 
 use crate::entity::EntityHandle;
@@ -15,7 +17,8 @@ use crate::registry::error::EcsError;
 use crate::storage::SinkSlot;
 
 /// The mode of authority of a world (`ecs.authority.check`, per world).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
+#[reflect(name = "ecs.authority_check", version = 1, default)]
 pub enum AuthorityCheck {
     /// The world is the authority (a solo game, a server, the mirror track): nothing refused.
     #[default]
@@ -108,11 +111,10 @@ pub trait RemovedRowSink: Send + Sync {
     fn on_destroy(&mut self, entity: EntityHandle) -> IndexFate;
 }
 
-/// What the world keeps of its hooks, read by the node of plan.
+/// What the world keeps of its hooks, read by the node of plan; the mode of authority is a
+/// rule of the world (`EcsRules::authority_check`).
 #[derive(Default)]
 pub(crate) struct Hooks {
-    /// The mode of authority.
-    pub(crate) authority: AuthorityCheck,
     /// The machine of the world.
     pub(crate) machine: MachineId,
     /// The check of the records, if one is plugged.
@@ -138,12 +140,35 @@ impl World {
 
     /// The mode of authority of the world.
     pub fn authority_check(&self) -> AuthorityCheck {
-        self.hooks.authority
+        self.rules.authority_check
     }
 
-    /// Sets the mode of authority of the world (`ecs.authority.check` only calls this).
-    pub fn set_authority_check(&mut self, mode: AuthorityCheck) {
-        self.hooks.authority = mode;
+    /// The mode of authority received through the rules that waits for the graph bound to be
+    /// let go; `None` when none waits (docs/design/ecs.md amendment 25 point 34 (c)). One
+    /// comparison, without the state of the world: what a host reads at each batch, to release
+    /// the graph, set the mode (`set_authority_check`) and prepare the world again.
+    /// `world.status` gives the same, through this.
+    pub fn authority_check_waiting(&self) -> Option<AuthorityCheck> {
+        (self.given.authority_check != self.rules.authority_check)
+            .then_some(self.given.authority_check)
+    }
+
+    /// Sets the mode of authority of the world at once: refused (`AuthorityWhileBound`, under
+    /// `ecs.binding_open`) while a graph is bound to it, built for the mode it binds with;
+    /// release the graph first, then prepare the world for one built again
+    /// (docs/design/ecs.md amendment 24 point 42 (c)). `World::apply_rules` keeps a mode
+    /// given while a graph is bound waiting instead. The last call wins (amendment 25 point 34
+    /// (c)): set here, with no graph bound, the mode replaces one received through the rules
+    /// that waited, and nothing waits any more (`world.status`, `authority_check_waiting`).
+    /// The registry stays the source of the mode: one set here against it holds until the next
+    /// change of a set `ecs.*`, which brings back the registry's.
+    pub fn set_authority_check(&mut self, mode: AuthorityCheck) -> Result<(), EcsError> {
+        if self.graph_bound() {
+            return Err(EcsError::AuthorityWhileBound);
+        }
+        self.rules.authority_check = mode;
+        self.given.authority_check = mode;
+        Ok(())
     }
 
     /// Plugs the sink of the rows the store of `store` drops (or unplugs it, `None`): out of a

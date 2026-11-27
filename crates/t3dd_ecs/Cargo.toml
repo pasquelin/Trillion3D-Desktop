@@ -25,7 +25,9 @@ web-target = true
 # `SentCommandSink`), the players and the reads of the boundary the world holds, and the
 # world as the commands see it (`WorldRead`, `WorldAccess`). t3dd_settings through the copies of
 # the settings a world reads and their application (`SettingsPublisher`, lot L5).
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_reflect", "t3dd_alloc", "t3dd_tasks", "t3dd_command", "t3dd_settings"]
+# t3dd_ecs_macros through the derivations and the attribute of the systems it re-exports, as
+# t3dd_reflect re-exports its own (docs/design/ecs.md, amendment 24 point 8).
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_reflect", "t3dd_alloc", "t3dd_tasks", "t3dd_command", "t3dd_settings", "t3dd_ecs_macros"]
 
 [features]
 # The mechanism of the photo of a step and of going back (docs/design/ecs.md §3.17.2, lot
@@ -41,6 +43,10 @@ cell-key-128 = []
 # The full photo of the world (`capture_full`, `restore_full`, lot L10), also the photo of a
 # reload of the game code without the option `rollback` (§3.22.6): off by default.
 full-photo = []
+# The build setting `ecs.change.default_tracking` (docs/design/ecs.md §9, amendment 25 point
+# 21 (d)): a type that does not say its marks is marked row by row rather than per chunk. A
+# choice of the build, chosen by the project: off by default (`chunks`).
+row-tracking-default = []
 
 # What the world is built of (docs/design/ecs.md §3.1): the foundation types, the engine's
 # memory (the trim of what the world keeps), its containers (tables, sets of bits, content
@@ -49,14 +55,19 @@ full-photo = []
 # dependency, `atomic_refcell`: the borrows checked at run time, without waiting, of form B
 # (§3.9). Lot L4 (DEC-234): the scheduler, whose nodes the queries and the step serve (the
 # rank of a node, the plan of its blocks). Lot L5 (DEC-234): the commands (what systems send,
-# the players, the reads of the boundary) and the settings (the copies a world reads).
+# the players, the reads of the boundary) and the settings (the copies a world reads). Lot
+# L6a (amendment 24 point 8): the derivations and the attribute of the systems, re-exported,
+# and the zones of the profiler around the systems and the walks, compiled to nothing without
+# the option `instrumentation` of `t3dd_profiling`.
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_collections = { path = "../t3dd_collections" }
 t3dd_command = { path = "../t3dd_command" }
+t3dd_ecs_macros = { path = "../t3dd_ecs_macros" }
 t3dd_journal = { path = "../t3dd_journal" }
 t3dd_math = { path = "../t3dd_math" }
+t3dd_profiling = { path = "../t3dd_profiling" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }

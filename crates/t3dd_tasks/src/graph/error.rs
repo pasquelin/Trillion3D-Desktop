@@ -217,8 +217,9 @@ const GROUP_DIGITS: u32 = 3;
 /// Fixed (standard): the space between two groups of digits (ISO 80000-1).
 const GROUP_SEPARATOR: char = ' ';
 
-/// Fixed (math): the base of the writing of a number in decimal.
-const DECIMAL_BASE: u32 = 10;
+/// The base of the writing of a number in decimal, the socle's (`t3dd_base::DECIMAL_BASE`),
+/// widened without loss.
+const DECIMAL_BASE: u32 = t3dd_base::DECIMAL_BASE as u32;
 
 /// The value of one group: the base to the power of its digits.
 const GROUP_SIZE: u32 = DECIMAL_BASE.pow(GROUP_DIGITS);

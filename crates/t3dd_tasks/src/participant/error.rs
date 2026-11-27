@@ -80,6 +80,13 @@ pub mod codes {
         pub JOB_TABLE_FULL = "task.job_table_full"
     );
 
+    t3dd_base::error_code!(
+        /// A configuration written by hand gives a setting outside the range its declaration
+        /// admits, or a combination its declaration refuses: `Scheduler::start` and
+        /// `Scheduler::apply` refuse it whole, never bring it back.
+        pub SETTING_OUT_OF_RANGE = "task.setting_out_of_range"
+    );
+
     /// Every code this module declares.
     pub static ALL: &[&ErrorCode] = &[
         &POOL_FULL,
@@ -98,6 +105,7 @@ pub mod codes {
         &TIMER_TABLE_FULL,
         &TIMER_PERIOD_INVALID,
         &JOB_TABLE_FULL,
+        &SETTING_OUT_OF_RANGE,
     ];
 }
 
@@ -154,6 +162,58 @@ pub enum TaskError {
     AccountsFull,
     /// An error of the topology (`task.topology_invalid`, `task.class_refused`).
     Topology(TopologyError),
+    /// `task.setting_out_of_range`: a setting outside the range its declaration admits.
+    SettingOutOfRange {
+        /// The setting, by its full name.
+        setting: &'static str,
+        /// The value given, in the unit of the setting.
+        value: SettingNumber,
+        /// The lowest value of its range.
+        lowest: SettingNumber,
+        /// The highest.
+        highest: SettingNumber,
+    },
+    /// `task.setting_out_of_range`: a value of a setting of choice that its declaration does
+    /// not offer.
+    SettingNotAChoice {
+        /// The setting, by its full name.
+        setting: &'static str,
+        /// The value given, by its name.
+        value: &'static str,
+    },
+    /// `task.setting_out_of_range`: a combination of settings their declaration refuses.
+    SettingsRefused {
+        /// The settings in cause, by their full names.
+        settings: &'static [&'static str],
+        /// Why the combination is refused.
+        reason: &'static str,
+    },
+}
+
+/// A number of a setting, as a refusal says it: whole or real. A real is held by its bits,
+/// so that a refusal compares as a value does (`Eq`), and a NaN given says itself.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SettingNumber {
+    /// A whole number.
+    Whole(u64),
+    /// A real, by its bits.
+    Real(u64),
+}
+
+impl SettingNumber {
+    /// The real `value`.
+    pub const fn real(value: f64) -> Self {
+        Self::Real(value.to_bits())
+    }
+}
+
+impl fmt::Display for SettingNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Whole(value) => write!(f, "{value}"),
+            Self::Real(bits) => write!(f, "{}", f64::from_bits(bits)),
+        }
+    }
 }
 
 impl HasErrorCode for TaskError {
@@ -178,6 +238,9 @@ impl HasErrorCode for TaskError {
             Self::JobTableFull => codes::JOB_TABLE_FULL,
             Self::AccountsFull => t3dd_alloc::codes::ACCOUNTS_FULL,
             Self::Topology(error) => error.code(),
+            Self::SettingOutOfRange { .. }
+            | Self::SettingNotAChoice { .. }
+            | Self::SettingsRefused { .. } => codes::SETTING_OUT_OF_RANGE,
         }
     }
 }
@@ -238,6 +301,29 @@ impl fmt::Display for TaskError {
                 "every place of the reserve of the jobs is taken (`task.job_slots`, or `job.max_running` for the jobs of the commands): start it again once one ends",
             ),
             Self::Topology(error) => fmt::Display::fmt(error, f),
+            Self::SettingOutOfRange {
+                setting,
+                value,
+                lowest,
+                highest,
+            } => write!(
+                f,
+                "`{setting}` = {value} is out of its range, {lowest} to {highest}: give a value within it"
+            ),
+            Self::SettingNotAChoice { setting, value } => write!(
+                f,
+                "`{setting}` = {value} is no choice its declaration offers: give one of them"
+            ),
+            Self::SettingsRefused { settings, reason } => {
+                f.write_str("the settings ")?;
+                for (at, setting) in settings.iter().enumerate() {
+                    if at > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "`{setting}`")?;
+                }
+                write!(f, " are refused together: {reason}")
+            }
         }
     }
 }

@@ -8,8 +8,8 @@ use std::process::Command;
 
 use t3dd_alloc::AllocatorChoice;
 use t3dd_project::{
-    BUILD_MARK_FORMAT, BuildMarkText, DEVELOPMENT_FEATURE, OnlyIn, Output, TEST_FEATURE,
-    allocator_for_target, allocator_line, codes,
+    BUILD_MARK_FORMAT, BuildMarkSettings, BuildMarkText, DEVELOPMENT_FEATURE, OnlyIn, Output,
+    ProjectSettings, TEST_FEATURE, allocator_for_target, allocator_line, codes,
 };
 
 use crate::support::{DiskWriter, Fixture, Outcome, TestDirectory};
@@ -459,15 +459,18 @@ fn too_many_build_variants_refused_with_their_options() -> Outcome {
         "[features]\nquick = [\"t3dd_scene/fast\"]\n",
     );
     std::fs::write(&manifest, text)?;
-    let mut project = fixture.project(&game)?;
-    project.max_build_variants = 5;
-    let refused = project
+    let allowing = |max_variants: u32| ProjectSettings {
+        build_mark: BuildMarkSettings { max_variants },
+        ..ProjectSettings::default()
+    };
+    let refused = fixture
+        .project_with(&game, &allowing(5))?
         .generated_list()
         .err()
         .ok_or("six sets of features, five allowed")?;
     assert_eq!(refused.code, codes::TOO_MANY_BUILD_VARIANTS);
     assert!(refused.to_string().contains("quick"), "{refused}");
-    project.max_build_variants = 6;
+    let project = fixture.project_with(&game, &allowing(6))?;
     assert_eq!(project.generated_list()?.marks.len(), 6);
     Ok(())
 }
@@ -642,5 +645,227 @@ fn a_compiler_that_cannot_run_is_not_another_target() -> Outcome {
     project.tools = &tools;
     let refused = project.check_presence(&binary).err();
     assert_eq!(refused.map(|error| error.code), Some(codes::PROGRAM_FAILED));
+    Ok(())
+}
+
+/// Whether the mark of `output` among `marks` says the explanations of the commands are in.
+fn texts_of(marks: &[BuildMarkText], output: Output) -> Result<bool, &'static str> {
+    marks
+        .iter()
+        .find(|mark| mark.output == Some(output))
+        .map(|mark| mark.command_texts)
+        .ok_or("a variant of each output")
+}
+
+#[test]
+fn test_output_without_descriptions_reads_absent() -> Outcome {
+    let fixture = Fixture::new("texts")?;
+    let (game, created) = fixture.create_game("plain", Some(&["scene"]))?;
+    // The facade of the engine of the tests offers the option: the test feature turns it on.
+    let manifest = game.join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest)?;
+    let line = "\"t3dd_engine/descriptions\",";
+    assert!(text.contains(line), "{text}");
+    let marks = &created.list.list.marks;
+    assert!(texts_of(marks, Output::Development)?);
+    assert!(texts_of(marks, Output::Test)?);
+    assert!(!texts_of(marks, Output::Production)?);
+    // Without it, the output "test" is said without its texts: the mark reads the option in
+    // the graph, it does not suppose it from the output.
+    std::fs::write(&manifest, text.replace(line, ""))?;
+    let marks = fixture.project(&game)?.generated_list()?.marks;
+    assert!(!texts_of(&marks, Output::Test)?);
+    assert!(!texts_of(&marks, Output::Development)?);
+    // Taking a module writes it again.
+    let added =
+        fixture
+            .project(&game)?
+            .add_module("sky", None, false, &mut DiskWriter::default())?;
+    let marks = added.list.ok_or("the list generated again")?.list.marks;
+    assert!(texts_of(&marks, Output::Test)?);
+    assert!(std::fs::read_to_string(&manifest)?.contains(line));
+    Ok(())
+}
+
+#[test]
+fn a_game_made_before_the_texts_is_told_and_given_them() -> Outcome {
+    let fixture = Fixture::new("texts-later")?;
+    let (game, _) = fixture.create_game("older", Some(&["scene"]))?;
+    // A game made before the facade offered the option: its feature `t3dd-test` lacks the
+    // line, and its list was generated so.
+    let manifest = game.join("Cargo.toml");
+    let line = "\"t3dd_engine/descriptions\",";
+    std::fs::write(
+        &manifest,
+        std::fs::read_to_string(&manifest)?.replace(line, ""),
+    )?;
+    let project = fixture.project(&game)?;
+    let before = project.generated_list()?;
+    assert_eq!(before.descriptions_missing(), ["t3dd_engine/descriptions"]);
+    std::fs::write(game.join("src/engine_modules.rs"), &before.text)?;
+    // The check says what is missing, and that generating mends it.
+    let refused = project
+        .check()
+        .err()
+        .ok_or("the line of the texts is missing")?;
+    assert_eq!(refused.code, codes::LIST_STALE);
+    assert!(
+        refused.to_string().contains("t3dd_engine/descriptions"),
+        "{refused}"
+    );
+    // Generating writes it, then the list for it.
+    let generated = project.generate(&mut DiskWriter::default())?;
+    assert!(generated.manifest_written && generated.written);
+    assert!(generated.list.descriptions_missing().is_empty());
+    assert!(texts_of(&generated.list.marks, Output::Test)?);
+    assert!(std::fs::read_to_string(&manifest)?.contains(line));
+    project.check()?;
+    // Once there, generating again writes nothing.
+    let again = project.generate(&mut DiskWriter::default())?;
+    assert!(!again.manifest_written && !again.written);
+    Ok(())
+}
+
+#[test]
+fn a_mark_that_says_texts_its_graph_lacks_is_refused() -> Outcome {
+    let fixture = Fixture::new("texts-said")?;
+    let (game, created) = fixture.create_game("claimed", Some(&["scene"]))?;
+    let mark = production(&created.list.list.marks)?;
+    let project = fixture.project(&game)?;
+    let proved = project.check_presence(&binary_with(&fixture, "honest", &mark)?)?;
+    assert!(!proved.mark.command_texts);
+    // The same mark, saying the texts are in: the graph of its features says otherwise.
+    let claimed = BuildMarkText {
+        command_texts: true,
+        ..mark
+    };
+    let refused = project
+        .check_presence(&binary_with(&fixture, "claiming", &claimed)?)
+        .err()
+        .ok_or("a mark that lies about its texts")?;
+    assert_eq!(refused.code, codes::PRESENCE_MISMATCH);
+    assert!(refused.to_string().contains("explanations"), "{refused}");
+    Ok(())
+}
+
+#[test]
+fn a_failed_repair_gives_back_the_manifest_and_the_lock_file() -> Outcome {
+    let fixture = Fixture::new("repair-fails")?;
+    let (game, _) = fixture.create_game("stale", Some(&["scene"]))?;
+    // A catalogue exported before a crate lost its option: it says the base offers it.
+    let stale_text = fixture.catalog.to_text().replacen(
+        "name = \"t3dd_base\"\n",
+        "name = \"t3dd_base\"\ndescriptions-option = true\n",
+        1,
+    );
+    let stale = t3dd_project::ModuleCatalog::parse(&stale_text)?;
+    assert!(stale.offers_descriptions("t3dd_base"));
+    let manifest = game.join("Cargo.toml");
+    let lock = game.join("Cargo.lock");
+    let (manifest_before, lock_before) = (std::fs::read(&manifest)?, std::fs::read(&lock)?);
+    let project = t3dd_project::Project::new(
+        game.clone(),
+        fixture.engine.clone(),
+        &stale,
+        &fixture.tools,
+        &fixture.target,
+        &fixture.settings,
+    )?;
+    // The repair writes `t3dd_base/descriptions`, which Cargo refuses: the command fails,
+    // and gives back what it wrote.
+    assert!(project.generate(&mut DiskWriter::default()).is_err());
+    assert_eq!(std::fs::read(&manifest)?, manifest_before);
+    assert_eq!(std::fs::read(&lock)?, lock_before);
+    // The next command works.
+    fixture.project(&game)?.check()?;
+    Ok(())
+}
+
+#[test]
+fn a_dependency_for_a_platform_and_renamed_is_told_and_given_its_texts() -> Outcome {
+    let fixture = Fixture::new("texts-platform")?;
+    let (game, _) = fixture.create_game("edited", Some(&["scene"]))?;
+    // Edited by hand: the facade, renamed, depended on for a platform only, without the
+    // line that turns its texts on.
+    let manifest = game.join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest)?;
+    let facade = text
+        .lines()
+        .find(|line| line.starts_with("t3dd_engine = "))
+        .ok_or("the dependency on the facade")?
+        .to_owned();
+    let path = facade
+        .strip_prefix("t3dd_engine = { path = ")
+        .and_then(|rest| rest.strip_suffix(" }"))
+        .ok_or("the path of the facade")?;
+    let edited = format!(
+        "{}\n[target.'cfg(all())'.dependencies]\nengine = {{ package = \"t3dd_engine\", path = {path} }}\n",
+        text.replace(&format!("{facade}\n"), "")
+            .replace("\"t3dd_engine/descriptions\",", "")
+    );
+    std::fs::write(&manifest, edited)?;
+    let project = fixture.project(&game)?;
+    let refused = project
+        .check()
+        .err()
+        .ok_or("the line of the texts is missing")?;
+    assert!(
+        refused.to_string().contains("engine/descriptions"),
+        "{refused}"
+    );
+    // The repair writes what the check says, and both then agree.
+    let generated = project.generate(&mut DiskWriter::default())?;
+    assert!(generated.manifest_written);
+    assert!(std::fs::read_to_string(&manifest)?.contains("\"engine/descriptions\","));
+    assert!(generated.list.descriptions_missing().is_empty());
+    project.check()?;
+    // A second generation writes nothing.
+    let again = project.generate(&mut DiskWriter::default())?;
+    assert!(!again.manifest_written && !again.written);
+    Ok(())
+}
+
+#[test]
+fn an_engine_whose_named_crates_differ_in_edition_is_not_exported() -> Outcome {
+    let directory = TestDirectory::new("two-editions")?;
+    let engine = directory.path().join("engine");
+    crate::support::write_engine(&engine, crate::support::ENGINE_EDITION)?;
+    // One crate every game names sets its own edition.
+    let base = engine.join("crates/t3dd_base/Cargo.toml");
+    let own =
+        std::fs::read_to_string(&base)?.replace("edition.workspace = true", "edition = \"2021\"");
+    std::fs::write(&base, own)?;
+    let refused = t3dd_project::export_catalog(
+        &engine,
+        &directory.path().join("modules.toml"),
+        &crate::support::tools(),
+        &mut DiskWriter::default(),
+    )
+    .err()
+    .ok_or("two editions among the crates a game names")?;
+    assert_eq!(refused.code, codes::CATALOG_INVALID);
+    let said = refused.to_string();
+    assert!(
+        said.contains("t3dd_base")
+            && said.contains("2021")
+            && said.contains(crate::support::ENGINE_EDITION),
+        "{said}"
+    );
+    Ok(())
+}
+
+#[test]
+fn game_edition_read_from_engine_manifest() -> Outcome {
+    let fixture = Fixture::of_edition(TestDirectory::new("edition")?, "2021")?;
+    let engine_manifest: toml_edit::DocumentMut =
+        std::fs::read_to_string(fixture.engine.join("Cargo.toml"))?.parse()?;
+    let edition = engine_manifest["workspace"]["package"]["edition"]
+        .as_str()
+        .ok_or("the engine's manifest says its edition")?;
+    assert_eq!(fixture.catalog.edition(), edition);
+    let (game, _) = fixture.create_game("older", Some(&["scene"]))?;
+    let game_manifest: toml_edit::DocumentMut =
+        std::fs::read_to_string(game.join("Cargo.toml"))?.parse()?;
+    assert_eq!(game_manifest["package"]["edition"].as_str(), Some(edition));
     Ok(())
 }

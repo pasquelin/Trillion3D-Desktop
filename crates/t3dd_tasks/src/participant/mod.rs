@@ -2,7 +2,9 @@
 //! families and the attached threads that run tasks, the state they share, the order in
 //! which they take work, how they run a task, and the scheduler that owns them.
 
+mod arena_words;
 mod attached;
+mod check;
 mod config;
 mod context;
 mod error;
@@ -18,25 +20,22 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::Thread;
 
 use atomic_refcell::AtomicRefCell;
+use t3dd_alloc::settings::ArenaPolicy;
 use t3dd_alloc::{CacheAligned, MemoryAccount};
 use t3dd_base::{MonotonicClock, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_topology::{
     ClassRefusal, ClassReport, CpuTopology, Placement, ReadBack, ThreadClass, TopologyError,
-    WorkerPlan, apply_class_to_current_thread, current_thread_class,
+    WorkerPlan, WorkerRules, apply_class_to_current_thread, current_thread_class,
 };
 
 pub use attached::{AttachedId, AttachedRole, AttachedThread, PumpReport, RunWait, WaitReport};
 pub use config::{
-    Choice, Count, DEFAULT_FACTOR_MARGIN, DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION,
-    DEFAULT_REREAD_INTERVAL, DEFAULT_REREAD_INTERVAL_MS, FIXED_TASKS_MIN,
-    FIXED_TASKS_PER_PARTICIPANT, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
-    GLOBAL_SLOTS_PER_PARTICIPANT, PERF_HINT_QUEUE_SLOTS_MAX, PERF_HINT_QUEUE_SLOTS_MIN,
-    PROBE_AGE_INTERVALS, PROBE_AGE_LEAST_MS, PROBE_AGE_MOST_MS, ProbeValue, SchedulerConfig,
-    ThrottleConfig, WakePolicy, probe_age_rule_ms,
+    Choice, Count, FrameHelpsBackground, ProbeValue, ReserveRule, SchedulerConfig, ThrottleConfig,
+    WakePolicy, probe_age_rule_ms,
 };
 pub use context::{NodeRank, TaskContext};
-pub use error::{TaskError, codes};
+pub use error::{SettingNumber, TaskError, codes};
 pub use perf_hint::{NoPerfHint, OsThreadId, PerfHintSink, PerfHintState};
 pub use scheduler::{
     ApplyReport, CalibrationReport, LevelMeasureReport, Scheduler, SchedulerStatus,
@@ -60,7 +59,7 @@ use crate::counters::Counters;
 use crate::fixed::TaskPool;
 use crate::queue::{Band, GlobalQueues, ParticipantMask, StealQueue};
 use crate::sleep::Sleep;
-use crate::threads::{ThreadProvider, ThreadRegistry, ThreadState};
+use crate::threads::{DedicatedRole, ThreadProvider, ThreadRegistry, ThreadState};
 
 /// A family of workers (§3.3).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -73,8 +72,11 @@ pub enum Family {
 }
 
 impl Family {
-    /// Both families.
+    /// Fixed (structure): both families, in the order of their places.
     pub const ALL: [Family; 2] = [Self::Frame, Self::Service];
+
+    /// The families: the length of every table kept per family.
+    pub const COUNT: usize = Self::ALL.len();
 
     /// Its place.
     #[inline]
@@ -98,7 +100,7 @@ impl Family {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct ParticipantIndex(pub usize);
 
-/// What occupies a place of participant.
+/// Fixed (structure): what occupies a place of participant, by the byte its place stores.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]
 pub(crate) enum Occupant {
@@ -151,6 +153,10 @@ pub(crate) struct SlotState {
     pub(crate) domain: AtomicU32,
     /// The id given to the performance hint (`OsThreadId`).
     pub(crate) os_id: AtomicU64,
+    /// The sequence of the policy of the arenas its arena took last (`arena_words`): kept for
+    /// the tests only.
+    #[cfg(test)]
+    pub(crate) arena_sequence: AtomicU64,
     /// Its place in the list of threads, plus one; 0 when none.
     pub(crate) thread_place: AtomicU64,
     /// Its rank in its family: which units `task.pin_workers` gives it.
@@ -161,7 +167,7 @@ pub(crate) struct SlotState {
 pub(crate) const STAYING: u8 = 0;
 /// A worker asked to leave, which has not decided yet: a growth may keep it.
 pub(crate) const ASKED_TO_LEAVE: u8 = 1;
-/// A worker that decided to leave: its place is freed when it has.
+/// Fixed (structure): a worker that decided to leave: its place is freed when it has.
 pub(crate) const LEAVING: u8 = 2;
 
 impl SlotState {
@@ -222,6 +228,8 @@ impl ParticipantSlot {
                 running: AtomicU8::new(0),
                 domain: AtomicU32::new(NO_DOMAIN),
                 os_id: AtomicU64::new(0),
+                #[cfg(test)]
+                arena_sequence: AtomicU64::new(0),
                 thread_place: AtomicU64::new(0),
                 rank: AtomicU32::new(0),
             }),
@@ -246,18 +254,15 @@ impl ParticipantSlot {
 /// thread): read when a thread is made, off the frame.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct CreationRules {
-    /// `task.dedicated_class.<role>`.
-    pub(crate) dedicated: ThreadClass,
-    /// `task.dedicated_class.peripheral`.
-    pub(crate) peripheral: ThreadClass,
-    /// `task.dedicated_class.peripheral_clock`.
-    pub(crate) peripheral_clock: ThreadClass,
+    /// `task.dedicated_class.<role>`, a class per role, by the place of the role
+    /// (`DedicatedRole::index`, amendment 26 point 10).
+    pub(crate) dedicated_classes: [ThreadClass; DedicatedRole::COUNT],
     /// `task.realtime_audio_fallback_class` (amendment 25 point 4).
     pub(crate) audio_fallback: ThreadClass,
-    /// `task.stack_bytes.dedicated.<role>`.
-    pub(crate) stack_bytes_dedicated: usize,
+    /// `task.stack_bytes.dedicated.<role>`, a stack per role, by the place of the role.
+    pub(crate) dedicated_stacks: [usize; DedicatedRole::COUNT],
     /// `task.stack_bytes.frame` and `.service`.
-    pub(crate) stack_bytes: [usize; 2],
+    pub(crate) stack_bytes: [usize; Family::COUNT],
     /// `task.attached_inbox_slots`.
     pub(crate) inbox_slots: u32,
     /// `task.service.timer_slack_us` (lot L4, amendment 21 point 14).
@@ -273,21 +278,23 @@ pub(crate) struct StartRules {
     pub(crate) max_dispersion: f64,
     /// `task.spin_calibration.fallback_percentile`.
     pub(crate) fallback_percentile: u32,
+    /// `task.spin_calibration.max_ms`: the longest the calibration lasts.
+    pub(crate) max_duration: NanoDuration,
 }
 
 /// The values a change of setting moves while the scheduler runs (§3.15, REG-7): atomics,
 /// read by the participants without a lock.
 pub(crate) struct Tunables {
     /// The spinning before sleep, per family, in nanoseconds.
-    pub(crate) spin_ns: [AtomicU64; 2],
+    pub(crate) spin_ns: [AtomicU64; Family::COUNT],
     /// `task.spin_before_sleep_ratio.*`, per family, as the bits of an `f64`.
-    pub(crate) spin_ratio: [AtomicU64; 2],
+    pub(crate) spin_ratio: [AtomicU64; Family::COUNT],
     /// `task.spin_before_sleep_max_fraction`, as bits.
     pub(crate) spin_max_fraction: AtomicU64,
     /// `task.steal_retries`.
     pub(crate) steal_retries: AtomicU32,
     /// The most searchers of each family (`task.max_searching_ratio`).
-    pub(crate) max_searching: [AtomicU32; 2],
+    pub(crate) max_searching: [AtomicU32; Family::COUNT],
     /// Whether the service family steals in the bands of a frame.
     pub(crate) service_helps: AtomicBool,
     /// Whether the last batches of a band of a frame are left to the frame family.
@@ -317,7 +324,7 @@ pub(crate) struct Tunables {
     /// `task.max_dedicated_threads`.
     pub(crate) max_dedicated: AtomicU32,
     /// The class of each family, by its place in `ThreadClass::ALL`.
-    pub(crate) class: [AtomicU8; 2],
+    pub(crate) class: [AtomicU8; Family::COUNT],
     /// `task.conductor_class`, by its place in `ThreadClass::ALL`: the conductor and the
     /// attached threads that participate.
     pub(crate) attached_class: AtomicU8,
@@ -330,7 +337,13 @@ pub(crate) struct Tunables {
     /// at its next rest.
     pub(crate) placement_epoch: AtomicU64,
     /// The workers wanted in each family.
-    pub(crate) wanted: [AtomicU32; 2],
+    pub(crate) wanted: [AtomicU32; Family::COUNT],
+    /// `task.spins_before_yield`: each worker takes it at its rest, for the waits of its
+    /// thread on another (`atomics::Backoff`).
+    pub(crate) spins_before_yield: AtomicU32,
+    /// `task.topology.same_level_ratio`, as bits: what the dry run of `task.topology.reread`
+    /// reads the machine with.
+    pub(crate) same_level_ratio: AtomicU64,
 }
 
 impl Tunables {
@@ -369,7 +382,7 @@ fn class_at(at: u8) -> ThreadClass {
         .unwrap_or(ThreadClass::Standard)
 }
 
-/// The placements, by their stored value.
+/// Fixed (structure): the placements, by their stored value.
 const PLACEMENTS: [Placement; 4] = [
     Placement::Off,
     Placement::Level,
@@ -439,16 +452,12 @@ pub(crate) fn real_of(word: &AtomicU64) -> f64 {
     f64::from_bits(word.load(Ordering::Relaxed))
 }
 
-/// `fraction` of `period`, in nanoseconds, rounded down.
+/// `fraction` of `period`, in nanoseconds, rounded down after the tolerance of `whole_of`:
+/// a part of a duration is rounded down on purpose, a nanosecond at most from the nearest
+/// (amendment 26 point 19 (e)).
 pub(crate) fn fraction_of(period: NanoDuration, fraction: f64) -> u64 {
-    let nanos = t3dd_base::noise::real(period.0) * fraction.max(0.0);
-    core::time::Duration::try_from_secs_f64(nanos / NS_PER_SECOND).map_or(0, |duration| {
-        u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
-    })
+    t3dd_base::noise::whole_of(t3dd_base::noise::real(period.0) * fraction)
 }
-
-/// Nanoseconds in a second.
-pub(crate) const NS_PER_SECOND: f64 = 1_000_000_000.0;
 
 #[cfg(test)]
 thread_local! {
@@ -491,6 +500,9 @@ pub(crate) struct Shared {
     /// What reaches the owner of the session: a target, a duration
     /// (`task.perf_hint.queue_slots`).
     pub(crate) perf_hint_inbox: BoundedQueue<PerfHintMessage>,
+    /// The reports in `perf_hint_inbox` that wake its owner: its places times
+    /// `task.perf_hint.wake_fill_fraction`, rounded up, made at start.
+    pub(crate) perf_hint_wake_at: usize,
     /// A new sink, until the owner takes it: one place; a newer one replaces it.
     pub(crate) perf_hint_sink: BoundedQueue<Box<dyn PerfHintSink>>,
     /// `task.perf_hint` changed: the owner closes or reopens the session.
@@ -522,6 +534,16 @@ pub(crate) struct Shared {
     pub(crate) account: MemoryAccount,
     /// `memory.arena.initial_bytes`.
     pub(crate) arena_initial_bytes: usize,
+    /// The lock of the writers of the policy of the arenas, and the policy they wrote last:
+    /// `Scheduler::apply` only, off the frame. A worker never takes it: it reads
+    /// `arena_words`.
+    pub(crate) arena_policy: Mutex<ArenaPolicy>,
+    /// The policy each arena of a worker takes at its next rest once its sequence moved
+    /// (`memory.arena.retention`, `memory.arena.high_water_window_s`): read without a lock.
+    pub(crate) arena_words: arena_words::ArenaPolicyWords,
+    /// `task.rule.*`, read at start: the rule of the numbers of workers played again on each
+    /// new topology with them.
+    pub(crate) worker_rules: WorkerRules,
     /// What threads are made with, read at their creation.
     pub(crate) creation: Mutex<CreationRules>,
     /// The topology the families follow: off the frame (start, apply, the probe at rest).

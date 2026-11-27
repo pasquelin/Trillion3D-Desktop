@@ -6,8 +6,13 @@
 //! floating-point depth buffer far away, where it runs short. The vertical direction of the
 //! screen that each graphics interface expects is settled when presenting, never here.
 
+use crate::fixed::HALF;
 use crate::stored::{Mat4, Vec4};
 use crate::transcendental;
+
+/// Fixed (math): the fourth coordinate of clip space is minus the depth of view space, the
+/// distance in front of a camera that looks along −z (the engine's frame).
+const CLIP_W_PER_VIEW_Z: f32 = -1.0;
 
 /// A perspective projection without a far plane, depth reversed.
 ///
@@ -17,12 +22,12 @@ use crate::transcendental;
 #[inline]
 #[must_use]
 pub fn perspective_infinite_reverse(fov_y: f32, aspect: f32, near: f32) -> Mat4 {
-    let (sine, cosine) = transcendental::sin_cos_f32(fov_y * 0.5);
+    let (sine, cosine) = transcendental::sin_cos_f32(fov_y * HALF);
     let focal = cosine / sine;
     Mat4::from_cols(
         Vec4::new(focal / aspect, 0.0, 0.0, 0.0),
         Vec4::new(0.0, focal, 0.0, 0.0),
-        Vec4::new(0.0, 0.0, 0.0, -1.0),
+        Vec4::new(0.0, 0.0, 0.0, CLIP_W_PER_VIEW_Z),
         Vec4::new(0.0, 0.0, near, 0.0),
     )
 }

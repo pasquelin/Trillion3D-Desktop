@@ -148,6 +148,129 @@ fn full_inbound_queue_answers_busy() -> Outcome {
     Ok(())
 }
 
+/// The value of `key` anywhere in `value`.
+fn find_key<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    match value {
+        serde_json::Value::Object(map) => map
+            .get(key)
+            .or_else(|| map.values().find_map(|inner| find_key(inner, key))),
+        serde_json::Value::Array(items) => items.iter().find_map(|inner| find_key(inner, key)),
+        _ => None,
+    }
+}
+
+/// Fills the queue of the main track past its capacity: the delay the call refused with
+/// `busy` advises, in milliseconds.
+fn busy_delay(
+    registry: &Registry,
+    source: &mut CallSource,
+    capacity: u32,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let mut busy = None;
+    for value in 0..=capacity {
+        if let CallTicket::Ready(envelope) = registry.call(
+            source,
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
+        ) {
+            busy = Some(envelope);
+        }
+    }
+    let busy = busy.ok_or("the call past the capacity is refused")?;
+    assert_eq!(busy.error_code(), Some(codes::BUSY));
+    let json: serde_json::Value = serde_json::from_str(&busy.to_json(registry))?;
+    find_key(&json, "retry_after_ms")
+        .and_then(|delay| {
+            delay
+                .as_u64()
+                .or_else(|| delay.as_str().and_then(|text| text.parse().ok()))
+        })
+        .ok_or_else(|| format!("a delay in {json}").into())
+}
+
+#[test]
+fn busy_delay_follows_its_setting() -> Outcome {
+    let capacity = 16;
+    let mut values = settings();
+    values.inbound_capacity = capacity;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    // The delay a budget advises, by the rule of the code: what this proves is that the
+    // boundary publishes the budget of its track, and the gate says it.
+    let delay_of = BoundaryBudget::retry_after_ms;
+    // Before its first boundary, a track advises the delay of a new track: the default, at
+    // the rate of a new track.
+    assert_eq!(
+        busy_delay(&registry, &mut source, capacity)?,
+        delay_of(BoundaryBudget::with_defaults(STEP_NS))
+    );
+    // Three steps advised, by the version applied to the world of the track: from its next
+    // boundary on.
+    track.budget.busy_retry_permille = 3000;
+    track.step(&registry);
+    drain(&registry);
+    assert_eq!(
+        busy_delay(&registry, &mut source, capacity)?,
+        delay_of(track.budget)
+    );
+    assert_ne!(
+        delay_of(track.budget),
+        delay_of(BoundaryBudget::with_defaults(STEP_NS))
+    );
+    // Half a step, on a track whose steps are twice as long: the rate is the track's.
+    track.budget.busy_retry_permille = 500;
+    track.budget.step_ns = 2 * STEP_NS;
+    track.step(&registry);
+    drain(&registry);
+    assert_eq!(
+        busy_delay(&registry, &mut source, capacity)?,
+        delay_of(track.budget)
+    );
+    Ok(())
+}
+
+#[test]
+fn track_opened_again_keeps_the_places_of_its_queue() -> Outcome {
+    use crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    use core::sync::atomic::Ordering;
+    let first = 2 * INBOUND_CAPACITY_LEAST;
+    let mut values = settings();
+    values.inbound_capacity = first;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let places = track.commands.inbound_places();
+    assert_eq!(u32::try_from(places.get())?, first);
+    // Closed, the setting changed smaller then larger, opened again: the queue it keeps is
+    // the one of its first opening, and so are the places its tables are sized by.
+    for changed in [INBOUND_CAPACITY_LEAST, 2 * first] {
+        registry.close_track(MAIN);
+        registry
+            .live
+            .inbound_capacity
+            .store(changed, Ordering::Relaxed);
+        track.commands = registry.open_track(MAIN, &track.limits)?;
+        assert_eq!(track.commands.inbound_places(), places, "after {changed}");
+    }
+    track.world = TestWorld::new(&track.limits, track.commands.inbound_places());
+    // A full queue: every call taken, none lost, none refused.
+    let mut source = interface();
+    for value in 1..=first {
+        let ticket = registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")).on(MAIN),
+        );
+        assert!(matches!(ticket, CallTicket::Queued(_)), "{value}");
+    }
+    track.step(&registry);
+    let answers = drain(&registry);
+    assert_eq!(answers.len(), places.get());
+    assert!(
+        answers.iter().all(|answer| answer.status == Status::Done),
+        "{answers:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn tracks_boundaries_share_nothing() -> Outcome {
     let registry = registry_with(&settings(), host(true), |builder| {
@@ -196,7 +319,7 @@ fn tracks_boundaries_share_nothing() -> Outcome {
         (Some(0), Some(0))
     );
     assert_eq!((first.world.value, second.world.value), (1, 2));
-    let mut lent = TestWorld::new(&first.limits, 16);
+    let mut lent = TestWorld::new(&first.limits, LEAST_INBOUND_PLACES);
     let report = crate::boundary::apply_global_writes(
         &registry,
         crate::boundary::GlobalInput {
@@ -205,7 +328,7 @@ fn tracks_boundaries_share_nothing() -> Outcome {
             tick: TickIndex(1),
             waiting: &mut waiting,
             ids: &mut first.commands.ids,
-            record: &mut registry.open_global_record(),
+            record: registry.open_global_record().as_mut(),
             deadline: t3dd_base::Nanos(u64::MAX),
         },
     );
@@ -443,4 +566,45 @@ fn two_calls_same_objects_two_steps_and_selective_blocked() -> Outcome {
     track.step(&registry);
     assert_eq!(drain(&registry)[0].status, Status::Done);
     Ok(())
+}
+
+#[test]
+fn play_quota_on_64_bits_is_the_quota_on_128() {
+    use crate::boundary::play_quota;
+    use t3dd_base::NS_PER_SECOND;
+    // The rule on 128 bits, where no product of a rate and a step overflows.
+    let wide = |rate: u32, step_ns: u64| {
+        u32::try_from(
+            (u128::from(rate) * u128::from(step_ns))
+                .div_ceil(u128::from(NS_PER_SECOND))
+                .max(1),
+        )
+        .unwrap_or(u32::MAX)
+    };
+    let per_tick = crate::play::PLAY_MAX_PER_TICK_MOST;
+    // Each factor at its least, at a rate of the tests, at the most its type holds; and the
+    // steps around the first product past 64 bits, for each rate.
+    let rates = [1, 2, 240, u32::from(u16::MAX), u32::MAX - 1, u32::MAX];
+    for rate in rates {
+        let edge = u64::MAX / u64::from(rate);
+        for step_ns in [
+            0,
+            1,
+            STEP_NS,
+            NS_PER_SECOND,
+            edge - 1,
+            edge,
+            edge.saturating_add(1),
+            u64::MAX - 1,
+            u64::MAX,
+        ] {
+            assert_eq!(
+                play_quota(rate, step_ns, per_tick),
+                wide(rate, step_ns),
+                "{rate} × {step_ns}"
+            );
+        }
+    }
+    // No declared rate: the quota of a step, whatever the step.
+    assert_eq!(play_quota(0, u64::MAX, per_tick), per_tick);
 }

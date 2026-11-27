@@ -57,7 +57,7 @@ impl ChunkMeta {
     }
 
     /// Whether the switch of `offset` is on.
-    fn switch(&self, offset: u32) -> bool {
+    pub(crate) fn switch(&self, offset: u32) -> bool {
         let (word, bit) = switch_place(offset);
         self.switches
             .get(word)

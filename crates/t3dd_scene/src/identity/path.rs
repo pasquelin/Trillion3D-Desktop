@@ -12,6 +12,10 @@ const SEPARATOR: u8 = b'/';
 /// What escapes a separator or itself inside a name.
 const ESCAPE: u8 = b'\\';
 
+/// Fixed (format): the bytes of an escaped separator or escape: the escape, then the byte it
+/// escapes.
+const ESCAPED_BYTES: usize = 2;
+
 /// The form named by `base.text_invalid` when a path cannot be read.
 const PATH_FORM: &str = "a path `/<name>/<name>…`: no empty segment, `\\/` and `\\\\` the only \
      escapes";
@@ -64,7 +68,7 @@ impl<'p> PathSegments<'p> {
         while let Some(&byte) = bytes.get(at) {
             match byte {
                 ESCAPE => match bytes.get(at + 1) {
-                    Some(&(SEPARATOR | ESCAPE)) => at += 2,
+                    Some(&(SEPARATOR | ESCAPE)) => at += ESCAPED_BYTES,
                     _ => {
                         self.done = true;
                         return Some(Err(BaseError::TextInvalid {

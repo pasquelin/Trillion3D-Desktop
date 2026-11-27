@@ -6,28 +6,28 @@ use core::num::NonZeroU32;
 
 use crate::error::BaseError;
 use crate::text::{
-    LeadingZeros, parse_digits_wide, read_number, write_ascii, write_unsigned_decimal,
+    DECIMAL_BASE, LeadingZeros, decimal_digits, parse_digits_wide, read_number, write_ascii,
+    write_unsigned_decimal,
 };
-use crate::time::{NS_PER_SECOND, signed};
+use crate::time::NS_PER_SECOND_SIGNED;
+use crate::units::NS_PER_SECOND;
 
-/// The longest text of a rate: `4294967295/4294967295`.
-pub const RATE_TEXT_BYTES: usize = 21;
+/// Fixed (format): the longest text of a rate, `4294967295/4294967295`: two terms of 32
+/// bits and their slash.
+pub const RATE_TEXT_BYTES: usize = 2 * decimal_digits(u32::MAX as u64) + 1;
 
-/// The form named by `base.text_invalid` when a rate cannot be read.
+/// Fixed (format): the form named by `base.text_invalid` when a rate cannot be read.
 const RATE_TEXT_FORM: &str =
     "a rate: a whole number (`120`) or a fraction (`24000/1001`), in canonical decimal";
 
-/// The video rates that run a thousandth slower than a whole rate are `whole × 1000 /
-/// 1001` (`30000/1001` for 29.97): the numerator factor and the denominator of that
-/// family. A decimal rate is turned into its exact fraction by them for a hint, and a
-/// time code counts `whole` images per second at such a rate.
+/// Fixed (standard): the numerator factor of the video rates that run a thousandth slower
+/// than a whole rate, `whole × 1000 / 1001` (`30000/1001` for 29.97). A decimal rate is
+/// turned into its exact fraction by it for a hint, and a time code counts `whole` images
+/// per second at such a rate.
 pub(crate) const VIDEO_RATE_FACTOR: u32 = 1000;
-pub(crate) const VIDEO_RATE_DENOMINATOR: u32 = 1001;
 
-/// The most digits a decimal rate may have before and after its point for a hint: its
-/// computation stays within 128 bits (below 10³⁴, times 2002).
-const HINT_MAX_WHOLE_DIGITS: usize = 10;
-const HINT_MAX_FRACTION_DIGITS: usize = 24;
+/// Fixed (standard): the denominator of the same family of video rates.
+pub(crate) const VIDEO_RATE_DENOMINATOR: u32 = 1001;
 
 /// A rational rate: `num / den` images or steps per second (`24000/1001`, `120/1`).
 /// Always stored reduced, so two equal rates have the same form. Its period is at least
@@ -83,10 +83,15 @@ fn reduced_wide(num: u128, den: u128) -> Option<(u32, NonZeroU32)> {
     ))
 }
 
-/// Nanoseconds in a second, signed, for the counts of `RationalTime`.
-const NS_PER_SECOND_SIGNED: i64 = signed(NS_PER_SECOND);
-
 impl Rate {
+    /// Fixed (structure): the most images per second of a whole rate, one per nanosecond,
+    /// so that two images never share an instant. 10⁹ fits 32 bits: the assertion makes the
+    /// cast exact, at compile time.
+    pub const WHOLE_MAX: u32 = {
+        assert!(NS_PER_SECOND <= u32::MAX as u64);
+        NS_PER_SECOND as u32
+    };
+
     /// The rate `num / den`, reduced. Zero (`num` or `den`) is refused with
     /// `base.rate_zero`; a period under one nanosecond (`num > 10⁹ × den`) with
     /// `base.rate_period_under_ns`. Constant: a description of a type writes a rate.
@@ -122,14 +127,13 @@ impl Rate {
     ///
     /// # Panics
     ///
-    /// When `hz` is zero or above 10⁹ (a period under one nanosecond). In a constant,
-    /// that panic is a compile error.
+    /// When `hz` is zero or above `WHOLE_MAX`, 10⁹ (a period under one nanosecond). In a
+    /// constant, that panic is a compile error.
     pub const fn whole(hz: u32) -> Self {
         assert!(hz != 0, "a rate is at least one image per second");
-        // Widening cast: exact.
         assert!(
-            hz as u64 <= NS_PER_SECOND,
-            "a rate above 1000000000 per second has a period under one nanosecond"
+            hz <= Self::WHOLE_MAX,
+            "a rate above `Rate::WHOLE_MAX` per second has a period under one nanosecond"
         );
         Self {
             num: hz,
@@ -244,21 +248,23 @@ impl fmt::Display for Rate {
     }
 }
 
-/// `⌊a / b + 1/2⌋`, for `b > 0`; `None` past 128 bits.
-fn rounded_quotient(a: u128, b: u128) -> Option<u128> {
-    Some(a.checked_mul(2)?.checked_add(b)? / b.checked_mul(2)?)
+/// `⌊a / b + 1/2⌋`, for `b > 0`: the quotient, plus one when the rest `r` is at least half
+/// of `b`, `r ≥ b − r`. Never past 128 bits: for `b = 1` the rest is zero, and for `b ≥ 2`
+/// the quotient is at most half of `u128::MAX`.
+fn rounded_quotient(a: u128, b: u128) -> u128 {
+    let (quotient, rest) = (a / b, a % b);
+    quotient + u128::from(rest >= b - rest)
 }
 
 /// The exact rate to write instead of the decimal `whole.fraction`, given as a hint (an
 /// empty side reads as 0): the whole rate when the decimal is whole (`30.0`); the video
 /// rate `whole × 1000 / 1001` that the decimal writes rounded at its own precision
 /// (`29.97`, `23.976`, `29.97002997002997`); otherwise the exact fraction of the decimal,
-/// reduced (`12.5` gives `25/2`). `None` when the decimal is too long, is zero, or no
-/// valid rate fits.
+/// reduced (`12.5` gives `25/2`). `None` when the decimal is zero, when no valid rate fits,
+/// or when it is too long for the computation. Every operation is checked: one that would
+/// pass 128 bits fails only its own try, so a video rate past 128 bits leaves the exact
+/// fraction its chance, while a decimal too long to read gives no hint.
 fn decimal_hint(whole: &str, fraction: &str) -> Option<Rate> {
-    if whole.len() > HINT_MAX_WHOLE_DIGITS || fraction.len() > HINT_MAX_FRACTION_DIGITS {
-        return None;
-    }
     let read = |part: &str| {
         if part.is_empty() {
             Some(0)
@@ -266,7 +272,7 @@ fn decimal_hint(whole: &str, fraction: &str) -> Option<Rate> {
             parse_digits_wide(part.as_bytes())
         }
     };
-    let scale = 10_u128.checked_pow(u32::try_from(fraction.len()).ok()?)?;
+    let scale = u128::from(DECIMAL_BASE).checked_pow(u32::try_from(fraction.len()).ok()?)?;
     // The decimal is `scaled / scale`.
     let scaled = read(whole)?
         .checked_mul(scale)?
@@ -277,24 +283,27 @@ fn decimal_hint(whole: &str, fraction: &str) -> Option<Rate> {
     if scaled.is_multiple_of(scale) {
         return Rate::new(u32::try_from(scaled / scale).ok()?, 1).ok();
     }
+    if let Some(rate) = video_hint(scaled, scale) {
+        return Some(rate);
+    }
+    let (num, den) = reduced_wide(scaled, scale)?;
+    Rate::new(num, den.get()).ok()
+}
+
+/// The video rate `whole × 1000 / 1001` that the decimal `scaled / scale` writes rounded at
+/// its own precision; `None` when there is none, or when the check passes 128 bits.
+fn video_hint(scaled: u128, scale: u128) -> Option<Rate> {
     let (factor, denominator) = (
         u128::from(VIDEO_RATE_FACTOR),
         u128::from(VIDEO_RATE_DENOMINATOR),
     );
     let video_whole =
-        rounded_quotient(scaled.checked_mul(denominator)?, factor.checked_mul(scale)?)?;
-    if video_whole > 0
-        && rounded_quotient(
-            video_whole.checked_mul(factor)?.checked_mul(scale)?,
-            denominator,
-        )? == scaled
-        && let Ok(num) = u32::try_from(video_whole * factor)
-        && let Ok(rate) = Rate::new(num, VIDEO_RATE_DENOMINATOR)
-    {
-        return Some(rate);
+        rounded_quotient(scaled.checked_mul(denominator)?, factor.checked_mul(scale)?);
+    let video_num = video_whole.checked_mul(factor)?;
+    if video_whole == 0 || rounded_quotient(video_num.checked_mul(scale)?, denominator) != scaled {
+        return None;
     }
-    let (num, den) = reduced_wide(scaled, scale)?;
-    Rate::new(num, den.get()).ok()
+    Rate::new(u32::try_from(video_num).ok()?, VIDEO_RATE_DENOMINATOR).ok()
 }
 
 /// How a change of rate rounds: never hidden.
@@ -366,8 +375,9 @@ impl RationalTime {
             Rounding::Floor => floor,
             Rounding::Ceil if rest != 0 => floor + 1,
             Rounding::Ceil => floor,
-            // `rest < denominator < 2⁶⁴`: doubling it cannot overflow.
-            Rounding::Nearest if 2 * rest >= denominator => floor + 1,
+            // The rest is at least half of the denominator: `rest ≥ denominator − rest`,
+            // with `0 ≤ rest < denominator`.
+            Rounding::Nearest if rest >= denominator - rest => floor + 1,
             Rounding::Nearest => floor,
         };
         let value =
@@ -579,6 +589,19 @@ mod tests {
             // Reduced in 128 bits before narrowing to 32: 2³² / 1000 = 536870912 / 125.
             ("4294967.296", Some(Rate::new(536_870_912, 125)?)),
             ("0.0", None),
+            // Thirty digits of fraction: the video rate, within what 128 bits compute.
+            (
+                "29.970029970029970029970029970030",
+                Some(Rate::new(30000, 1001)?),
+            ),
+            // Forty digits: past what 128 bits compute, no hint.
+            ("29.9700299700299700299700299700299700299700", None),
+            ("0.0000000000000000000000000000000000000001", None),
+            // The check of a video rate passes 128 bits; the exact fraction still fits.
+            (
+                "12.500000000000000000000000000000000000",
+                Some(Rate::new(25, 2)?),
+            ),
         ] {
             let error = refused(Rate::parse(text))?;
             assert_eq!(error, BaseError::RateDecimal { hint }, "{text}");
@@ -693,6 +716,28 @@ mod tests {
         // A period of exactly one nanosecond is the limit, and stays valid.
         assert_eq!(Rate::new(1_000_000_000, 1), Ok(Rate::whole(1_000_000_000)));
         assert_eq!(Rate::new(2_000_000_000, 2), Ok(Rate::whole(1_000_000_000)));
+        assert_eq!(Rate::WHOLE_MAX, 1_000_000_000);
+        assert_eq!(
+            Rate::new(Rate::WHOLE_MAX, 1),
+            Ok(Rate::whole(Rate::WHOLE_MAX))
+        );
+        assert_eq!(
+            Rate::new(Rate::WHOLE_MAX + 1, 1),
+            Err(BaseError::RatePeriodUnderNs)
+        );
+    }
+
+    /// The quotient rounded to the nearest, a half up, is `⌊(2a + b) / 2b⌋`, on every small
+    /// pair, ties both ways; and it holds where `2a` would pass 128 bits.
+    #[test]
+    fn rounded_quotient_rounds_half_up() {
+        for a in 0..200_u128 {
+            for b in 1..40_u128 {
+                assert_eq!(rounded_quotient(a, b), (2 * a + b) / (2 * b), "{a} / {b}");
+            }
+        }
+        assert_eq!(rounded_quotient(u128::MAX, 2), u128::MAX / 2 + 1);
+        assert_eq!(rounded_quotient(u128::MAX, 1), u128::MAX);
     }
 
     #[test]

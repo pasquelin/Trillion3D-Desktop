@@ -10,15 +10,19 @@ mod primitive;
 
 use crate::error::ReflectError;
 
-/// Bits of each integer and float width, as the kinds and the walks carry them: the one
-/// place of these widths in the crate.
-const BITS_8: u8 = 8;
-const BITS_16: u8 = 16;
-/// Also the width of a float of 32 bits, which a field keeps narrowed.
-pub(crate) const BITS_32: u8 = 32;
-/// Also the width of a float of 64 bits, and of an integer the commands may carry as a
-/// decimal text.
-pub(crate) const BITS_64: u8 = 64;
+// Bits of each integer and float width, as the kinds and the walks carry them: the one
+// place of these widths in the crate, each read from its type.
+
+/// Fixed (math): the width of an integer of 8 bits.
+const BITS_8: u8 = u8::BITS as u8;
+/// Fixed (math): the width of an integer of 16 bits.
+const BITS_16: u8 = u16::BITS as u8;
+/// Fixed (math): the width of an integer of 32 bits; also of a float of 32 bits, which a
+/// field keeps narrowed.
+pub(crate) const BITS_32: u8 = u32::BITS as u8;
+/// Fixed (math): the width of an integer of 64 bits; also of a float of 64 bits, and of an
+/// integer the commands may carry as a decimal text.
+pub(crate) const BITS_64: u8 = u64::BITS as u8;
 
 /// Implements the reflection of a scalar type: read and written whole, its `set_from`
 /// taking a value of its own type, its walk calling one method of the visitor. Its starting

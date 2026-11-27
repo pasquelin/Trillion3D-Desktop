@@ -22,7 +22,8 @@ use crate::record::{Script, ScriptLine, ScriptRun};
 use crate::registry::Registry;
 use crate::settings::LiveSettings;
 
-/// The first number of the replays `script.run` draws: above those a host draws itself.
+/// Fixed (structure): the first number of the replays `script.run` draws, the upper half of
+/// their numbers: below it, those a host draws itself.
 const SCRIPT_RUN_BASE: u32 = 1 << 31;
 
 /// The replays of `script.run` running, and the answers of their calls not yet read.
@@ -155,7 +156,7 @@ pub struct ScriptRunArgs {
     /// The script, `t3dd.script.v1`; or empty, and `path` names it.
     pub script: String,
     /// A logical path `root:relative` of the script, when `script` is empty.
-    #[reflect(length(0..=4096), path)]
+    #[reflect(length(0..=crate::commands::PATH_ARG_MAX_BYTES), path)]
     pub path: String,
     /// Stop at the first failed call; `script.stop_on_error` when absent.
     pub stop_on_error: Option<bool>,
@@ -248,7 +249,7 @@ pub(crate) fn check_script(
                 "script.run takes a script or a path".to_owned(),
             ));
         }
-        return registry.admit_class(crate::decl::Effect::Persist, grants);
+        return check_named_script(registry, grants);
     }
     let script = Script::parse(&args.script)?;
     let mut confirm = false;
@@ -265,6 +266,41 @@ pub(crate) fn check_script(
     Ok(confirm)
 }
 
+/// The check of the scopes of `script.validate`: `observe` for a script given whole; a
+/// script named by a path is read from the files of the project, and passes the check of
+/// `script.run` named by a path (`check_named_script`).
+pub(crate) fn check_validate(
+    registry: &Registry,
+    args: &crate::commands::ScriptArgs,
+    grants: Grants,
+) -> Result<bool, CommandError> {
+    if args.script.is_empty() && !args.path.is_empty() {
+        return check_named_script(registry, grants);
+    }
+    registry.admit_class(crate::decl::Effect::Observe, grants)
+}
+
+/// The check of a script named by a path, for `script.run` and `script.validate`: reading a
+/// file of the project needs `persist`; its lines are checked when it runs.
+fn check_named_script(registry: &Registry, grants: Grants) -> Result<bool, CommandError> {
+    registry.admit_class(crate::decl::Effect::Persist, grants)
+}
+
+/// The logical path `root:relative` of a script named by `text`.
+pub(crate) fn script_path(text: &str) -> Result<StoragePath, CommandError> {
+    StoragePath::parse(text).ok_or_else(|| built(codes::INVALID_ARGUMENTS, text.to_owned()))
+}
+
+/// The text of the script at `path`, read through `files`.
+pub(crate) fn read_script(
+    mut files: persist::StorageCalls<'_>,
+    path: &StoragePath,
+) -> Result<String, CommandError> {
+    let bytes = files.read(path).map_err(persist::io)?;
+    String::from_utf8(bytes)
+        .map_err(|_| built(codes::INVALID_ARGUMENTS, "a script is text".to_owned()))
+}
+
 /// `script.run`: one step of the replay.
 pub(crate) fn script_run(
     args: &ScriptRunArgs,
@@ -279,11 +315,8 @@ pub(crate) fn script_run(
     let confirmed = !args.script.is_empty();
     // The script named by a path is read once, at the first step: the job keeps it after.
     let text = if args.script.is_empty() && ctx.control.state.is_none() {
-        let path = StoragePath::parse(&args.path)
-            .ok_or_else(|| built(codes::INVALID_ARGUMENTS, args.path.clone()))?;
-        let bytes = ctx.files().read(&path).map_err(persist::io)?;
-        String::from_utf8(bytes)
-            .map_err(|_| built(codes::INVALID_ARGUMENTS, "a script is text".to_owned()))?
+        let path = script_path(&args.path)?;
+        read_script(ctx.files(), &path)?
     } else {
         String::new()
     };
@@ -377,7 +410,7 @@ pub(crate) fn script_run(
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExportArgs {
     /// The track; the main one when absent.
-    #[reflect(range(0..=65_535))]
+    #[reflect(range(0..=crate::commands::TRACK_ARG_MAX))]
     pub track: Option<u32>,
     /// The first step exported, included.
     #[reflect(range(0..=crate::commands::COUNTER_MAX))]
@@ -386,7 +419,7 @@ pub struct ExportArgs {
     #[reflect(range(0..=crate::commands::COUNTER_MAX))]
     pub to: Option<u64>,
     /// A logical path `root:relative` to write the script to; given back when absent.
-    #[reflect(length(1..=4096), path)]
+    #[reflect(length(1..=crate::commands::PATH_ARG_MAX_BYTES), path)]
     pub path: Option<String>,
 }
 
@@ -409,6 +442,10 @@ pub struct ExportResult {
     /// the source of a call it lost, so the calls of other sources count too.
     #[reflect(range(0..=crate::commands::COUNTER_MAX))]
     pub lost_calls: u64,
+    /// The global calls of the source an export of another track than the main one leaves
+    /// aside: they count the steps of the main track, whose export holds them.
+    #[reflect(range(0..=crate::commands::COUNTER_MAX))]
+    pub global_calls_left: u64,
 }
 
 /// The check of the scopes of `session.export_script`: `observe`, and `persist` with a
@@ -441,8 +478,9 @@ pub(crate) fn export_script(
         )
     })?;
     let seed = (registry.host.session_seed, 0);
-    let (script, lost) = registry.export_script(source, track, seed, (args.from, args.to))?;
+    let (script, lost, left) = registry.export_script(source, track, seed, (args.from, args.to))?;
     result.lost_calls = lost;
+    result.global_calls_left = left;
     let Some(path) = &args.path else {
         result.script = script.to_text();
         return Ok(Applied::Done);

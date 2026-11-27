@@ -8,7 +8,9 @@ use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_base::{ErrorCode, HasErrorCode, NameKey};
 use t3dd_reflect::ReflectError;
 
+use crate::deferred::AuthorityCheck;
 use crate::entity::EntityHandle;
+use crate::registry::frozen::UI_MODULE;
 
 /// The codes of the world: a closed list, and `ALL` holds it.
 pub mod codes {
@@ -16,7 +18,9 @@ pub mod codes {
 
     t3dd_base::error_code!(
         /// A handle whose entity was destroyed, or that never named one
-        /// (`EntityHandle::DANGLING`): never another entity.
+        /// (`EntityHandle::DANGLING`): never another entity. The same for a reader of events
+        /// and a writer of deferred changes retired with their node, when the graph was
+        /// prepared again without it: never another's.
         pub STALE = "ecs.stale"
     );
     t3dd_base::error_code!(
@@ -163,11 +167,25 @@ pub mod codes {
         &NODE_INPUT_NOT_WORLD,
         &RUN_WRONG_WORLD,
         &NODE_NOT_BOUND,
+        &ACCESS_CONFLICT,
+        &ACCESS_CONTRADICTION,
+        &FAMILY_ON_EXCLUSIVE,
+        &COSMETIC_READ_BY_PREDICTED,
+        &COSMETIC_WRITE_REFUSED,
+        &DERIVED_WRITE_REFUSED,
+        &UI_TYPE_PREDICTED,
+        &RULES_OUT_OF_RANGE,
+        &ARCHETYPE_TAIL_FRAGMENTED,
     ];
 
+    /// The codes the world says in its journal without refusing anything: the end of `ALL`,
+    /// after the codes of its errors.
+    pub static WARNED: &[&ErrorCode] = &[&ARCHETYPE_TAIL_FRAGMENTED];
+
     t3dd_base::error_code!(
-        /// A node of the world bound with a value that is not the binding of its world: the
-        /// graph is refused.
+        /// A node of the world bound with a value that is not the binding of its world, or a
+        /// graph built for another mode of authority than the world's, prepared for it or
+        /// bound to it (`AuthorityMismatch`, which names both): the graph is refused.
         pub BIND_WRONG_VALUE = "ecs.bind_wrong_value"
     );
     t3dd_base::error_code!(
@@ -182,6 +200,68 @@ pub mod codes {
     t3dd_base::error_code!(
         /// An exclusive node of the world run with an owned input that is not a world.
         pub NODE_INPUT_NOT_WORLD = "ecs.node_input_not_world"
+    );
+    t3dd_base::error_code!(
+        /// A task of a system refused a borrow at run time, without waiting: a store or a chunk
+        /// held elsewhere, which only a defect of declaration makes. In the domain of the
+        /// tasks, which the user sees refused; declared here, by the checks of access that
+        /// make it (docs/design/ecs.md amendment 24 point 7).
+        pub ACCESS_CONFLICT = "task.access_conflict"
+    );
+    t3dd_base::error_code!(
+        /// Two accesses of one system that contradict each other (a type written by one
+        /// parameter and read or written by another): refused when the system is built.
+        pub ACCESS_CONTRADICTION = "ecs.access_contradiction"
+    );
+    t3dd_base::error_code!(
+        /// An exclusive system declared in a family of systems with a cadence and a budget:
+        /// an exclusive node is a barrier, never cut by a quota. Refused when it is built.
+        pub FAMILY_ON_EXCLUSIVE = "ecs.family_on_exclusive"
+    );
+    t3dd_base::error_code!(
+        /// A system `predicted` that reads a type `cosmetic` or filters on one (`With<T>`,
+        /// `Without<T>`), or reads an event a system `cosmetic` emits or a resource it writes:
+        /// what is replayed never reads what is local to each machine. Refused when the system
+        /// is built, and when its graph is compiled and prepared.
+        pub COSMETIC_READ_BY_PREDICTED = "ecs.cosmetic_read_by_predicted"
+    );
+    t3dd_base::error_code!(
+        /// A system `cosmetic` that writes, touches or destroys with a type that is not
+        /// `cosmetic` (whether it takes the deferred writer or not), or writes a resource
+        /// `predicted`, or takes the deferred writer without `touches(…)` and
+        /// `destroys_with(…)` of types `cosmetic`. Refused when it is built; a type of
+        /// `touches(…)` or `destroys_with(…)` by the derivation too.
+        pub COSMETIC_WRITE_REFUSED = "ecs.cosmetic_write_refused"
+    );
+    t3dd_base::error_code!(
+        /// A system `derived` that writes, touches or destroys with a type that is not of the
+        /// role `derived` (whether it takes the deferred writer or not), or takes the deferred
+        /// writer without `touches(…)` and `destroys_with(…)` of types `derived`. Refused when
+        /// it is built; a type of `touches(…)` or `destroys_with(…)` by the derivation too.
+        pub DERIVED_WRITE_REFUSED = "ecs.derived_write_refused"
+    );
+    t3dd_base::error_code!(
+        /// A type of the module of the interface declared `predicted`: the interface lives out
+        /// of the photo of the world. Refused by the derivation, and at the freeze for a
+        /// declaration written by hand.
+        pub UI_TYPE_PREDICTED = "ecs.ui_type_predicted"
+    );
+    t3dd_base::error_code!(
+        /// The rules a world is made with, or that it is given while it runs
+        /// (`World::apply_rules`), hold a value out of the range its setting declares, a real
+        /// that is not a number, or a least count of rows of a chunk above the most; or a
+        /// reader of the structure log asks for a window past the bound of
+        /// `ecs.log.retained_ticks`: refused with the setting, the value received and the
+        /// range, never brought back within it; the world is left as it was.
+        pub RULES_OUT_OF_RANGE = "ecs.rules_out_of_range"
+    );
+    t3dd_base::error_code!(
+        /// A warning, never a refusal: the rows left empty in the last chunks of the
+        /// archetypes passed `ecs.archetype.warn_tail_fraction` of the chunks that hold rows and
+        /// reached `ecs.archetype.warn_tail_min_bytes`, said once each time they pass upward, in
+        /// one line: the bytes left empty, the bytes of the chunks used, the share and the
+        /// floor; `world.archetype.list` gives each archetype.
+        pub ARCHETYPE_TAIL_FRAGMENTED = "ecs.archetype_tail_fragmented"
     );
 }
 
@@ -207,6 +287,26 @@ impl CellKeyPart {
             Self::Y => "y",
             Self::Z => "z",
         }
+    }
+}
+
+/// A value in a refusal of a range: the value received or a bound of the range. A real compared
+/// by its bits, so that a refusal stays comparable whole (`Eq`), a value received that is not a
+/// number included.
+#[derive(Clone, Copy, Debug)]
+pub struct BoundValue(pub f64);
+
+impl PartialEq for BoundValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.to_bits() == other.0.to_bits()
+    }
+}
+
+impl Eq for BoundValue {}
+
+impl fmt::Display for BoundValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
     }
 }
 
@@ -302,6 +402,18 @@ pub enum EcsError {
         /// Why, in a sentence.
         reason: &'static str,
     },
+    /// `ecs.query_refused`: a query of more reads or writes than one mask of the types
+    /// changed by a walk holds.
+    QueryTooManyData {
+        /// The most reads or writes of a query.
+        most: usize,
+    },
+    /// `ecs.query_refused`: a filter of more types the query does not read than its stores
+    /// beside those of the data hold.
+    QueryTooManyFiltered {
+        /// The most types a filter tests that the query does not read.
+        most: usize,
+    },
     /// `ecs.bind_wrong_value`.
     BindWrongValue,
     /// `ecs.node_input_not_world`.
@@ -310,6 +422,117 @@ pub enum EcsError {
     RunWrongWorld,
     /// `ecs.node_not_bound`.
     NodeNotBound,
+    /// `task.access_conflict`: a task of `system` refused a borrow of the type `other`
+    /// (its stable name; who holds it is not known without a cost per borrow).
+    AccessConflict {
+        /// The stable name of the system.
+        system: &'static str,
+        /// The stable name of the type whose borrow was refused.
+        other: &'static str,
+    },
+    /// `ecs.access_contradiction`: two parameters of `system` touch `ty`, one writing it.
+    AccessContradiction {
+        /// The stable name of the system.
+        system: &'static str,
+        /// The stable name of the type, or what the two parameters both take.
+        ty: &'static str,
+    },
+    /// `ecs.family_on_exclusive`: the exclusive system declared in a family.
+    FamilyOnExclusive {
+        /// The stable name of the system.
+        system: &'static str,
+    },
+    /// `ecs.cosmetic_read_by_predicted`: the system `predicted` and what it reads.
+    CosmeticReadByPredicted {
+        /// The stable name of the system `predicted`.
+        system: &'static str,
+        /// The stable name of the type `cosmetic` it reads or filters on.
+        ty: &'static str,
+    },
+    /// `ecs.cosmetic_write_refused`: the system `cosmetic` and the type it writes, touches or
+    /// destroys with.
+    CosmeticWrite {
+        /// The stable name of the system.
+        system: &'static str,
+        /// The stable name of the type, which is not `cosmetic`.
+        ty: &'static str,
+    },
+    /// `ecs.bind_wrong_value`: a graph built for one mode of authority, prepared for or bound
+    /// to a world of another (docs/design/ecs.md amendment 24 point 41 (a)).
+    AuthorityMismatch {
+        /// The mode the systems of the graph were built for.
+        graph: AuthorityCheck,
+        /// The mode of the world; from `GraphSystems::add`, the mode the system added was built
+        /// for.
+        world: AuthorityCheck,
+    },
+    /// `ecs.cosmetic_read_by_predicted`: the system `predicted` and the event or the resource
+    /// it reads, which a system `cosmetic` of its graph emits or writes.
+    CosmeticSourceReadByPredicted {
+        /// The stable name of the system `predicted`.
+        system: &'static str,
+        /// The stable name of the event or of the resource.
+        ty: &'static str,
+    },
+    /// `ecs.cosmetic_write_refused`: the system `cosmetic` and the resource `predicted` it
+    /// writes.
+    CosmeticWritesPredictedResource {
+        /// The stable name of the system.
+        system: &'static str,
+        /// The stable name of the resource.
+        ty: &'static str,
+    },
+    /// `ecs.cosmetic_write_refused`: the system `cosmetic` that takes the deferred writer
+    /// without saying what it touches and what the entities it destroys carry.
+    CosmeticWriterUnsaid {
+        /// The stable name of the system.
+        system: &'static str,
+    },
+    /// `ecs.derived_write_refused`: the system `derived` and the type it writes, touches or
+    /// destroys with.
+    DerivedWrite {
+        /// The stable name of the system.
+        system: &'static str,
+        /// The stable name of the type, which is not of the role `derived`.
+        ty: &'static str,
+    },
+    /// `ecs.derived_write_refused`: the system `derived` that takes the deferred writer without
+    /// saying what it touches and what the entities it destroys carry.
+    DerivedWriterUnsaid {
+        /// The stable name of the system.
+        system: &'static str,
+    },
+    /// `ecs.ui_type_predicted`: the type of the interface declared `predicted`.
+    UiTypePredicted {
+        /// The stable name of the type.
+        ty: &'static str,
+    },
+    /// `ecs.rules_out_of_range`: a value of the rules out of the range of its setting.
+    RulesOutOfRange {
+        /// The name of the setting.
+        setting: &'static str,
+        /// The value received, of the form of the bounds.
+        value: BoundValue,
+        /// The least value it takes.
+        min: BoundValue,
+        /// The greatest value it takes.
+        max: BoundValue,
+    },
+    /// `ecs.rules_out_of_range`: a window a reader of the structure log asks for, out of the
+    /// range of a request (0 withdraws it, the bound of the setting at most).
+    WindowOutOfRange {
+        /// The name of the setting whose bound a request may not pass.
+        setting: &'static str,
+        /// The window asked, in steps.
+        value: BoundValue,
+        /// The least request.
+        min: BoundValue,
+        /// The greatest request: the bound of the setting.
+        max: BoundValue,
+    },
+    /// `ecs.binding_open`: the mode of authority set at once while a graph is bound to the
+    /// world; given to `World::apply_rules`, it waits instead.
+    AuthorityWhileBound,
 }
 
 impl From<ReflectError> for EcsError {
@@ -366,11 +589,30 @@ impl HasErrorCode for EcsError {
             Self::ColumnFull => codes::COLUMN_FULL,
             Self::StepOpen => codes::STEP_OPEN,
             Self::VersionOutOfStep => codes::VERSION_OUT_OF_STEP,
-            Self::QueryRefused { .. } => codes::QUERY_REFUSED,
-            Self::BindWrongValue => codes::BIND_WRONG_VALUE,
+            Self::QueryRefused { .. }
+            | Self::QueryTooManyData { .. }
+            | Self::QueryTooManyFiltered { .. } => codes::QUERY_REFUSED,
+            Self::BindWrongValue | Self::AuthorityMismatch { .. } => codes::BIND_WRONG_VALUE,
             Self::NodeInputNotWorld => codes::NODE_INPUT_NOT_WORLD,
             Self::RunWrongWorld => codes::RUN_WRONG_WORLD,
             Self::NodeNotBound => codes::NODE_NOT_BOUND,
+            Self::AccessConflict { .. } => codes::ACCESS_CONFLICT,
+            Self::AccessContradiction { .. } => codes::ACCESS_CONTRADICTION,
+            Self::FamilyOnExclusive { .. } => codes::FAMILY_ON_EXCLUSIVE,
+            Self::CosmeticReadByPredicted { .. } | Self::CosmeticSourceReadByPredicted { .. } => {
+                codes::COSMETIC_READ_BY_PREDICTED
+            }
+            Self::CosmeticWrite { .. }
+            | Self::CosmeticWritesPredictedResource { .. }
+            | Self::CosmeticWriterUnsaid { .. } => codes::COSMETIC_WRITE_REFUSED,
+            Self::DerivedWrite { .. } | Self::DerivedWriterUnsaid { .. } => {
+                codes::DERIVED_WRITE_REFUSED
+            }
+            Self::UiTypePredicted { .. } => codes::UI_TYPE_PREDICTED,
+            Self::RulesOutOfRange { .. } | Self::WindowOutOfRange { .. } => {
+                codes::RULES_OUT_OF_RANGE
+            }
+            Self::AuthorityWhileBound => codes::BINDING_OPEN,
         }
     }
 }
@@ -378,7 +620,9 @@ impl HasErrorCode for EcsError {
 impl fmt::Display for EcsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Stale => f.write_str("the entity of this handle no longer exists"),
+            Self::Stale => f.write_str(
+                "what this handle names no longer exists: its entity was destroyed, or its reader of events or its writer of deferred changes was retired with its node, the graph prepared again without it",
+            ),
             Self::Reserved => f.write_str("this handle is reserved; its entity is not created yet"),
             Self::ShareInStep => f.write_str(
                 "a share of the storage is taken when a graph is bound, in the service batch, never inside a step",
@@ -399,7 +643,9 @@ impl fmt::Display for EcsError {
                 write!(f, "the stable identity is already held by {existing}")
             }
             Self::NotCopyable => f.write_str("the type is not `Clone`: its rows cannot be copied"),
-            Self::Full => f.write_str("the world holds as many entities as `ecs.entity.max`"),
+            Self::Full => f.write_str(
+                "the world is full: as many entities as `ecs.entity.max`, or no more room, the memory refused or a count at its bound",
+            ),
             Self::Busy => f.write_str(
                 "a cell of the world is borrowed elsewhere: a defect of ordering, refused without waiting",
             ),
@@ -453,8 +699,20 @@ impl fmt::Display for EcsError {
             Self::QueryRefused { ty, reason } => {
                 write!(f, "the query is refused (`{ty}`): {reason}")
             }
+            Self::QueryTooManyData { most } => write!(
+                f,
+                "the query is refused: a query holds {most} reads or writes at most, a type counted at each place: split it into two queries"
+            ),
+            Self::QueryTooManyFiltered { most } => write!(
+                f,
+                "the query is refused: a filter tests {most} types at most that the query does not read: read some of them, or split the filter over two queries"
+            ),
             Self::BindWrongValue => f.write_str(
                 "a node of the world was bound with something other than the binding of its world",
+            ),
+            Self::AuthorityMismatch { graph, world } => write!(
+                f,
+                "the graph was built for the mode of authority {graph:?} and the world, or a system added to the graph after, is in the mode {world:?}: build the graph again for the mode of the world, and prepare the world for it again"
             ),
             Self::RunWrongWorld => {
                 f.write_str("a node of the world was run on another world than its graph's")
@@ -465,6 +723,71 @@ impl fmt::Display for EcsError {
             Self::NodeInputNotWorld => {
                 f.write_str("an exclusive node of the world was run with an input that is not a world")
             }
+            Self::AccessConflict { system, other } => write!(
+                f,
+                "a task of the system `{system}` was refused the borrow of `{other}`: held elsewhere, which only an access left undeclared makes"
+            ),
+            Self::AccessContradiction { system, ty } => write!(
+                f,
+                "two parameters of the system `{system}` touch `{ty}`, one writing it: a type written is touched by one parameter"
+            ),
+            Self::FamilyOnExclusive { system } => write!(
+                f,
+                "the system `{system}` is exclusive and declared in a family: an exclusive node is a barrier, never cut by a quota; take it out of the family, or make it a parallel system"
+            ),
+            Self::CosmeticReadByPredicted { system, ty } => write!(
+                f,
+                "the system `{system}` is `predicted` and reads or filters on `{ty}`, which is `cosmetic`: what is replayed never reads what is local to each machine; read it from a system that is not `predicted`, or do not make `{ty}` `cosmetic`"
+            ),
+            Self::CosmeticSourceReadByPredicted { system, ty } => write!(
+                f,
+                "the system `{system}` is `predicted` and reads `{ty}`, which a system `cosmetic` of its graph emits or writes: what is replayed never reads what is local to each machine; read it from a system that is not `predicted`, or emit or write it from a system that is not `cosmetic`"
+            ),
+            Self::CosmeticWrite { system, ty } => write!(
+                f,
+                "the system `{system}` is `cosmetic` and writes, touches or destroys with `{ty}`, a type that is not `cosmetic`: a system `cosmetic` writes only what is local to each machine; declare `{ty}` `cosmetic`, or take `cosmetic` off the system"
+            ),
+            Self::CosmeticWritesPredictedResource { system, ty } => write!(
+                f,
+                "the system `{system}` is `cosmetic` and writes the resource `predicted` `{ty}`: a system `cosmetic` writes only what is local to each machine; write it from a system that is not `cosmetic`, or take `predicted` off the resource"
+            ),
+            Self::CosmeticWriterUnsaid { system } => write!(
+                f,
+                "the system `{system}` is `cosmetic` and takes the deferred writer without saying what it touches and what the entities it destroys carry: declare `touches(…)` and `destroys_with(…)` of `cosmetic` types (`touches()`, `destroys_with()` for none), and send its events by `EventOutbox`"
+            ),
+            Self::DerivedWrite { system, ty } => write!(
+                f,
+                "the system `{system}` is `derived` and writes, touches or destroys with `{ty}`, which is not of the role `derived`: a system `derived` writes only types deduced from others; declare `{ty}` `derived`, or take `derived` off the system"
+            ),
+            Self::DerivedWriterUnsaid { system } => write!(
+                f,
+                "the system `{system}` is `derived` and takes the deferred writer without saying what it touches and what the entities it destroys carry: declare `touches(…)` and `destroys_with(…)` of `derived` types (`touches()`, `destroys_with()` for none)"
+            ),
+            Self::UiTypePredicted { ty } => write!(
+                f,
+                "the type `{ty}` belongs to the interface and is declared `predicted`: the interface lives out of the photo of the world; take `predicted` off it, or move the type out of the module `{UI_MODULE}`"
+            ),
+            Self::RulesOutOfRange {
+                setting,
+                value,
+                min,
+                max,
+            } => write!(
+                f,
+                "the value {value} of `{setting}` is out of the range admitted for it here, from {min} to {max}: refused, the world left as it was"
+            ),
+            Self::WindowOutOfRange {
+                setting,
+                value,
+                min,
+                max,
+            } => write!(
+                f,
+                "a reader of the structure log asks for a window of {value} steps: a request takes from {min} to {max}, the bound of `{setting}`; refused, its request before kept"
+            ),
+            Self::AuthorityWhileBound => f.write_str(
+                "the mode of authority does not change while a graph is bound to the world: release the graph, set the mode, then prepare the world for a graph built again",
+            ),
         }
     }
 }
@@ -474,6 +797,16 @@ impl std::error::Error for EcsError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stale_handle_names_the_three_things_that_go_stale() {
+        // `ecs.stale` comes back for an entity destroyed, a reader of events and a writer of
+        // deferred changes retired (amendment 24 point 13): the message names each.
+        let message = EcsError::Stale.to_string();
+        for named in ["entity", "reader of events", "writer of deferred changes"] {
+            assert!(message.contains(named), "{named}: {message}");
+        }
+    }
 
     #[test]
     fn codes_are_listed_and_distinct() -> Result<(), t3dd_base::BaseError> {
@@ -526,8 +859,38 @@ mod tests {
             EcsError::NodeInputNotWorld,
             EcsError::RunWrongWorld,
             EcsError::NodeNotBound,
+            EcsError::AccessConflict {
+                system: "a.b",
+                other: "a.c",
+            },
+            EcsError::AccessContradiction {
+                system: "a.b",
+                ty: "a.c",
+            },
+            EcsError::FamilyOnExclusive { system: "a.b" },
+            EcsError::CosmeticReadByPredicted {
+                system: "a.b",
+                ty: "a.c",
+            },
+            EcsError::CosmeticWrite {
+                system: "a.b",
+                ty: "a.c",
+            },
+            EcsError::DerivedWrite {
+                system: "a.b",
+                ty: "a.c",
+            },
+            EcsError::UiTypePredicted { ty: "ui.b" },
+            EcsError::RulesOutOfRange {
+                setting: "ecs.chunk.min_rows",
+                value: BoundValue(0.0),
+                min: BoundValue(1.0),
+                max: BoundValue(64.0),
+            },
         ];
-        assert_eq!(all.len(), codes::ALL.len());
+        // The codes of the errors, then those the world only says.
+        assert_eq!(all.len() + codes::WARNED.len(), codes::ALL.len());
+        assert_eq!(codes::ALL.get(all.len()..), Some(codes::WARNED));
         for (error, code) in all.iter().zip(codes::ALL) {
             assert_eq!(error.code(), **code);
             assert!(!error.to_string().is_empty());
@@ -537,6 +900,99 @@ mod tests {
                 codes::ALL[..at].iter().all(|earlier| earlier != code),
                 "{code} listed twice"
             );
+        }
+        // The refusals of a resource and of an event a system `cosmetic` writes or emits, under
+        // the codes of their classes; each says what can be done.
+        for (error, code, said) in [
+            (
+                EcsError::CosmeticWritesPredictedResource {
+                    system: "a.b",
+                    ty: "a.c",
+                },
+                codes::COSMETIC_WRITE_REFUSED,
+                "take `predicted` off the resource",
+            ),
+            (
+                EcsError::CosmeticSourceReadByPredicted {
+                    system: "a.b",
+                    ty: "a.c",
+                },
+                codes::COSMETIC_READ_BY_PREDICTED,
+                "emit or write it from a system that is not `cosmetic`",
+            ),
+        ] {
+            assert_eq!(error.code(), code);
+            assert!(error.to_string().contains(said), "{error}");
+        }
+        // A graph of another mode of authority, under the code of a wrong binding, says both
+        // modes and to prepare again.
+        let mismatch = EcsError::AuthorityMismatch {
+            graph: AuthorityCheck::Off,
+            world: AuthorityCheck::Remote,
+        };
+        assert_eq!(mismatch.code(), codes::BIND_WRONG_VALUE);
+        let said = mismatch.to_string();
+        for part in ["Off", "Remote", "prepare the world for it again"] {
+            assert!(said.contains(part), "{said}");
+        }
+        // The mode set at once while a graph is bound, under the code of a binding open.
+        assert_eq!(EcsError::AuthorityWhileBound.code(), codes::BINDING_OPEN);
+        // A window a reader asks past the bound: under the code of the rules, and said as the
+        // range of a request, not of the setting.
+        let window = EcsError::WindowOutOfRange {
+            setting: "ecs.log.retained_ticks",
+            value: BoundValue(65_537.0),
+            min: BoundValue(0.0),
+            max: BoundValue(65_536.0),
+        };
+        assert_eq!(window.code(), codes::RULES_OUT_OF_RANGE);
+        let said = window.to_string();
+        for part in ["ecs.log.retained_ticks", "65537", "request", "65536"] {
+            assert!(said.contains(part), "{said}");
+        }
+        // A refusal of the rules names the setting, the value received and the range.
+        let said = EcsError::RulesOutOfRange {
+            setting: "ecs.chunk.min_rows",
+            value: BoundValue(65.0),
+            min: BoundValue(1.0),
+            max: BoundValue(64.0),
+        }
+        .to_string();
+        for part in [
+            "ecs.chunk.min_rows",
+            "65",
+            "1",
+            "64",
+            // True also when the range is the one another setting leaves it (the fewest rows
+            // of a chunk at most the most).
+            "the range admitted for it here",
+        ] {
+            assert!(said.contains(part), "{said}");
+        }
+        // The writers that do not say what they touch, under the codes of the writes of their
+        // classes; each message says what to declare.
+        for (error, code) in [
+            (
+                EcsError::CosmeticWriterUnsaid { system: "a.b" },
+                codes::COSMETIC_WRITE_REFUSED,
+            ),
+            (
+                EcsError::DerivedWriterUnsaid { system: "a.b" },
+                codes::DERIVED_WRITE_REFUSED,
+            ),
+        ] {
+            assert_eq!(error.code(), code);
+            assert!(error.to_string().contains("touches("), "{error}");
+            assert!(error.to_string().contains("destroys_with("), "{error}");
+        }
+        // The bounds of a query, refused under the code of a query refused, said from the
+        // value they carry.
+        for (error, most) in [
+            (EcsError::QueryTooManyData { most: 7 }, "7"),
+            (EcsError::QueryTooManyFiltered { most: 5 }, "5"),
+        ] {
+            assert_eq!(error.code(), codes::QUERY_REFUSED);
+            assert!(error.to_string().contains(most), "{error}");
         }
         assert_eq!(
             EcsError::from(ReflectError::OutOfRange).code(),

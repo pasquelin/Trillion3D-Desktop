@@ -272,7 +272,7 @@ impl NumericRange {
     /// The values an integer of `bits` holds.
     pub const fn of_int(bits: u8, signed: bool) -> Self {
         // A width of 1 to 64 bits; any other is taken as 64.
-        let width: u32 = if bits == 0 || bits > 64 {
+        let width: u32 = if bits == 0 || bits as u32 > u64::BITS {
             u64::BITS
         } else {
             bits as u32
@@ -303,9 +303,10 @@ impl NumericRange {
     }
 }
 
-/// The greatest integer a double-precision float keeps exactly, and that a JSON number
-/// keeps in most clients: 2⁵³ (the rule of the 64-bit integers of the commands).
-pub const EXACT_JSON_INTEGER: i64 = 1 << 53;
+/// Fixed (standard): the greatest integer a double-precision float keeps exactly (IEEE 754),
+/// and that a JSON number keeps in most clients: 2⁵³ (the rule of the 64-bit integers of the
+/// commands).
+pub const EXACT_JSON_INTEGER: i64 = 1 << f64::MANTISSA_DIGITS;
 
 /// A float of 64 bits rounded to the nearest of 32 bits; past their range, an infinity.
 pub(crate) fn narrow_to_f32(value: f64) -> f32 {
@@ -371,7 +372,7 @@ impl FieldFlags {
 
     /// Every flag with its word, in the order the catalog writes them: the one place a flag
     /// is named. Each bit of the representation is a flag, and has its word here.
-    pub const WORDS: [(Self, &'static str); 8] = [
+    pub const WORDS: [(Self, &'static str); u8::BITS as usize] = [
         (Self::SAVED, "saved"),
         (Self::REPLICATED, "replicated"),
         (Self::READ_ONLY, "read_only"),

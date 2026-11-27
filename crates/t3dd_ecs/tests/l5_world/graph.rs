@@ -60,7 +60,7 @@ fn config(workers: u32, seed: Option<u64>) -> SchedulerConfig {
     config.frame_workers = t3dd_tasks::Count::Set(workers);
     // Zero workers: no worker of service either, the calling thread does everything.
     config.service_workers = t3dd_tasks::Count::Set(u32::from(workers > 0));
-    config.max_participants = t3dd_tasks::Count::Set(workers + 1);
+    config.max_participants = t3dd_tasks::Count::Set(workers + 2);
     config.stack_bytes_frame = 256 << 10;
     config.stack_bytes_service = 256 << 10;
     config.arena_initial_bytes = Some(64 << 10);
@@ -406,7 +406,12 @@ impl<'r> Machine<'r> {
         let mut spec = GraphSpec::new("test.steps", Vec::new());
         // The rank of the node that closes the step: the last.
         let types = world.types().clone();
-        let apply = apply_nodes(world.id(), &types, ApplyPoint::AfterSimulate);
+        let apply = apply_nodes(
+            world.id(),
+            &types,
+            ApplyPoint::AfterSimulate,
+            world.authority_check(),
+        );
         let last = 1 + setup.systems + 1 + u32::try_from(apply.stores.len())? + 1;
         spec.nodes
             .push(open_node(last, Arc::clone(&step), Arc::clone(&played)));
@@ -815,7 +820,12 @@ fn an_abandoned_step_ends_the_application_it_planned() -> Outcome {
     world.set_lanes(runner.lanes()?)?;
     let step = Arc::new(AtomicU64::new(0));
     let types = world.types().clone();
-    let apply = apply_nodes(world.id(), &types, ApplyPoint::AfterSimulate);
+    let apply = apply_nodes(
+        world.id(),
+        &types,
+        ApplyPoint::AfterSimulate,
+        world.authority_check(),
+    );
     // The open node, the systems, the node of plan, then a node that fails: the stores and
     // the log of the application are never reached by the graph.
     let last = 1 + setup.systems + 1;

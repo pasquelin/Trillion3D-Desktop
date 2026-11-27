@@ -19,11 +19,6 @@ use crate::file::{MergeConflict, merge3, migrate_settings_file};
 use crate::index::DeclIndex;
 use crate::source::{FileError, FilePosition};
 
-/// Where `setting.schema.generate` writes the schema when the call names no path, in the
-/// project: the place the directive `#:schema` of every file the engine creates points to,
-/// relative to the file. A name of format: the files already written point there.
-pub const SCHEMA_PATH: &str = ".t3dd/schema/settings.schema.json";
-
 /// The schema to write: where, its bytes, its fingerprint.
 #[derive(Clone, Debug)]
 pub struct SchemaFile<'c> {
@@ -35,12 +30,12 @@ pub struct SchemaFile<'c> {
     pub fingerprint: ContentHash,
 }
 
-/// The schema of `catalog` to write at `path` in the project (`SCHEMA_PATH` when none).
+/// The schema of `catalog` to write at `path` in the project: the path a call names, or
+/// `setting.schema_path`.
 pub fn schema_file<'c>(
     catalog: &'c SettingsCatalog,
-    path: Option<&str>,
+    path: &str,
 ) -> Result<SchemaFile<'c>, SettingsFileError> {
-    let path = path.unwrap_or(SCHEMA_PATH);
     let path = StoragePath::new(StorageRoot::Project, path).ok_or_else(|| {
         invalid(
             codes::FILE_INVALID,
@@ -67,12 +62,15 @@ pub struct FileMerge {
     pub ours_content: ContentHash,
 }
 
+/// Fixed (structure): the versions of a merge of three: the base, ours and theirs.
+pub(crate) const MERGE_VERSIONS: usize = 3;
+
 /// Merges the three versions `base`, `ours` and `theirs` of a file of the author, key by key
 /// (`file::merge3`); each read within `limits`. A build without the files of the author
 /// answers `setting.author_files_absent`.
 pub fn merge_files(
     storage: &mut StorageCalls<'_>,
-    [base, ours, theirs]: [&StoragePath; 3],
+    [base, ours, theirs]: [&StoragePath; MERGE_VERSIONS],
     limits: &FileLimits,
 ) -> Result<FileMerge, SettingsFileError> {
     #[cfg(feature = "author-files")]

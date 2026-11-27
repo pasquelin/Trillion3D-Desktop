@@ -4,7 +4,10 @@
 //! at once; the version of the boundary between two steps, which no step holds; the window of
 //! the readers of the structure log.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
+
+use atomic_refcell::AtomicRefCell;
 
 use t3dd_collections::BitSet;
 use t3dd_tasks::NodeRank;
@@ -13,23 +16,42 @@ use crate::change::log::{LogRead, LogReaderId};
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::observer::StructureRecord;
 use crate::entity::world::{StorageShare, World, WorldCells};
+use crate::event::EventCells;
 use crate::registry::ComponentKey;
-use crate::registry::error::{BorrowNow, EcsError};
+use crate::registry::error::{BorrowNow, EcsError, codes};
+use crate::stage::GraphSlot;
+use crate::stage::KeptReader;
 
-/// The nodes of a graph that ran in a step, by rank: what the end of the step gives
-/// `written_in`.
+/// The nodes of a graph that ran in a step, by rank, and the graph they are of: what the end
+/// of the step gives `written_in`. A world plays several graphs whose ranks overlap (the step,
+/// the service, the resimulation): the types each node writes are kept per graph
+/// (`World::prepare_systems`, lot L6a).
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct NodeSet {
     pub(crate) ranks: BitSet,
+    pub(crate) graph: GraphSlot,
 }
 
 impl NodeSet {
-    /// An empty set with room for the ranks of a graph of `nodes` nodes, reserved now: adding
-    /// a rank under it never allocates.
+    /// An empty set of the graph 0 (the one of the low-level declarations,
+    /// `declare_node_writes`) with room for the ranks of a graph of `nodes` nodes, reserved
+    /// now: adding a rank under it never allocates.
     pub fn with_capacity(nodes: u32) -> Self {
+        Self::for_graph(GraphSlot::default(), nodes)
+    }
+
+    /// An empty set of the graph `graph` with room for the ranks of `nodes` nodes, reserved
+    /// now: what the conductor fills for the graph it plays.
+    pub fn for_graph(graph: GraphSlot, nodes: u32) -> Self {
         Self {
             ranks: BitSet::with_capacity(usize::try_from(nodes).unwrap_or(usize::MAX)),
+            graph,
         }
+    }
+
+    /// The graph the set is of.
+    pub fn graph(&self) -> GraphSlot {
+        self.graph
     }
 
     /// Adds the node of rank `node`; whether it was absent.
@@ -60,16 +82,94 @@ impl NodeSet {
     }
 }
 
-/// The types each node of the graph of a step writes, by rank, in one flat table: what
-/// `written_in` reads for the nodes that ran. Filled when a graph is installed, out of a step.
+/// One table per graph prepared, found by its slot among the few a world has: a world pays
+/// only for the graphs it prepared (the types and the resources each node writes).
+#[derive(Debug)]
+pub(crate) struct PerGraph<T> {
+    graphs: Vec<(GraphSlot, T)>,
+}
+
+impl<T> Default for PerGraph<T> {
+    fn default() -> Self {
+        Self { graphs: Vec::new() }
+    }
+}
+
+impl<T> PerGraph<T> {
+    /// The table of `graph`, if the world has one.
+    pub(crate) fn get(&self, graph: GraphSlot) -> Option<&T> {
+        self.graphs
+            .iter()
+            .find(|(slot, _)| *slot == graph)
+            .map(|(_, table)| table)
+    }
+}
+
+impl<T: Default> PerGraph<T> {
+    /// The table of `graph`, made empty when the world has none yet.
+    pub(crate) fn get_mut(&mut self, graph: GraphSlot) -> &mut T {
+        let at = match self.graphs.iter().position(|(slot, _)| *slot == graph) {
+            Some(at) => at,
+            None => {
+                self.graphs.push((graph, T::default()));
+                self.graphs.len() - 1
+            }
+        };
+        // Found, or pushed just above.
+        &mut self.graphs[at].1
+    }
+}
+
+/// The types each node of each graph of the world writes: one table per graph prepared.
 #[derive(Default, Debug)]
 pub(crate) struct NodeWrites {
+    graphs: PerGraph<GraphWrites>,
+}
+
+impl NodeWrites {
+    /// Replaces the table of `graph`: the types each of `nodes` writes.
+    pub(crate) fn replace_graph<'a>(
+        &mut self,
+        graph: GraphSlot,
+        nodes: impl Iterator<Item = (NodeRank, &'a [ComponentKey])>,
+    ) -> Result<(), EcsError> {
+        let table = self.graphs.get_mut(graph);
+        table.clear();
+        Self::declare_all(table, nodes)
+    }
+
+    /// Declares in the table of `graph` the types each of `nodes` writes, the other ranks
+    /// kept: a system run alone adds its own.
+    pub(crate) fn add_to_graph<'a>(
+        &mut self,
+        graph: GraphSlot,
+        nodes: impl Iterator<Item = (NodeRank, &'a [ComponentKey])>,
+    ) -> Result<(), EcsError> {
+        Self::declare_all(self.graphs.get_mut(graph), nodes)
+    }
+
+    /// Declares the types of each of `nodes` in `table`.
+    fn declare_all<'a>(
+        table: &mut GraphWrites,
+        nodes: impl Iterator<Item = (NodeRank, &'a [ComponentKey])>,
+    ) -> Result<(), EcsError> {
+        for (rank, keys) in nodes {
+            table.declare(usize::try_from(rank.0).map_err(|_| EcsError::Full)?, keys)?;
+        }
+        Ok(())
+    }
+}
+
+/// The types each node of one graph writes, by rank, in one flat table: what `written_in`
+/// reads for the nodes that ran. Filled when a graph is prepared, out of a step.
+#[derive(Default, Debug)]
+struct GraphWrites {
     /// For each rank, where its types start in `keys` and how many they are.
     spans: Vec<(u32, u32)>,
     keys: Vec<ComponentKey>,
 }
 
-impl NodeWrites {
+impl GraphWrites {
     /// The types the node of rank `rank` writes.
     fn of(&self, rank: usize) -> &[ComponentKey] {
         let Some(&(start, len)) = self.spans.get(rank) else {
@@ -113,6 +213,100 @@ impl NodeWrites {
     }
 }
 
+/// What the world tells a node of a system of the versions dropped of the steps abandoned
+/// (those after the last point of application applied in each), so that the node takes
+/// back, at its next plan, the state it had before a plan made in them; and what the world
+/// gives back at once, at the abandon: the deadline of the node and the cursors of the
+/// readers of its inboxes (docs/design/ecs.md amendment 24 points 14 to 18). Nothing is
+/// written in it at a plan, but for a node that asks to be called back; the readers are kept
+/// by the runs.
+#[derive(Debug)]
+pub(crate) struct NodeRewind {
+    /// A step was abandoned since the node last read it.
+    pending: AtomicBool,
+    /// The first version of the steps abandoned since the node last read the mark: those of
+    /// several steps in a row, no plan of the node between them, or it would have read it.
+    start: AtomicU64,
+    /// The version after the last of those steps.
+    end: AtomicU64,
+    /// Registered with its world, once.
+    registered: AtomicBool,
+    /// The cell of the deadline, for a node that asks to be called back.
+    deadline: Option<Arc<AtomicU64>>,
+    /// The version of the last plan of a node with a deadline; `u64::MAX` before the first.
+    planned: AtomicU64,
+    /// The deadline before that plan: the one copy, given back by the world or by the node.
+    deadline_before: AtomicU64,
+    /// What each inbox of the node keeps of its reader at a run.
+    readers: Box<[Arc<KeptReader>]>,
+}
+
+impl NodeRewind {
+    /// The rewind of a node, with the cell of its deadline if it has one and what its
+    /// inboxes keep of their readers.
+    pub(crate) fn new(deadline: Option<Arc<AtomicU64>>, readers: Box<[Arc<KeptReader>]>) -> Self {
+        Self {
+            pending: AtomicBool::new(false),
+            start: AtomicU64::new(0),
+            end: AtomicU64::new(0),
+            registered: AtomicBool::new(false),
+            deadline,
+            planned: AtomicU64::new(u64::MAX),
+            deadline_before: AtomicU64::new(0),
+            readers,
+        }
+    }
+
+    /// Whether a step was abandoned since the last call that holds the version `last`: one
+    /// plain read when none was (the exchange only when the mark is set).
+    pub(crate) fn abandoned(&self, last: Option<u64>) -> bool {
+        if !self.pending.load(Ordering::Acquire) || !self.pending.swap(false, Ordering::AcqRel) {
+            return false;
+        }
+        let abandoned = VersionRange {
+            start: WorldVersion(self.start.load(Ordering::Acquire)),
+            end: WorldVersion(self.end.load(Ordering::Acquire)),
+        };
+        last.is_some_and(|last| abandoned.contains(WorldVersion(last)))
+    }
+
+    /// A plan of a node with a deadline at `version`, the deadline before it `before`: what
+    /// the world takes back at once if the step is abandoned. Only for such a node.
+    pub(crate) fn planned_with_deadline(&self, version: u64, before: u64) {
+        self.deadline_before.store(before, Ordering::Release);
+        self.planned.store(version, Ordering::Release);
+    }
+
+    /// Gives back, out of a run, what a run of the node in `step` changed outside it: the
+    /// deadline it had before, and the cursor of each reader it took (its losses stay
+    /// counted). Once: what is given back is forgotten.
+    pub(crate) fn give_back(&self, step: VersionRange, events: &EventCells) {
+        if let Some(cell) = &self.deadline
+            && step.contains(WorldVersion(self.planned.load(Ordering::Acquire)))
+        {
+            self.planned.store(u64::MAX, Ordering::Release);
+            cell.store(
+                self.deadline_before.load(Ordering::Acquire),
+                Ordering::Release,
+            );
+        }
+        for reader in &self.readers {
+            reader.give_back(step, events);
+        }
+    }
+
+    /// The step `step` is abandoned: marked, the versions widened to it, and what a run in it
+    /// changed outside the node given back.
+    fn abandon(&self, step: VersionRange, events: &EventCells) {
+        if !self.pending.load(Ordering::Acquire) {
+            self.start.store(step.start.0, Ordering::Release);
+        }
+        self.end.store(step.end.0, Ordering::Release);
+        self.pending.store(true, Ordering::Release);
+        self.give_back(step, events);
+    }
+}
+
 /// The versions a run may mark at and compare with, read by a share without the world: those
 /// of the step open, or the version of the boundary alone out of a step. Written by the world
 /// when a step opens or closes, at points where no task of a step runs.
@@ -120,6 +314,12 @@ impl NodeWrites {
 pub(crate) struct RunVersions {
     start: AtomicU64,
     end: AtomicU64,
+    /// The steps of the world: the number of its step, what a system called back at a step
+    /// compares with (`WakeAt`, lot L6a). A step of a system run alone is not one of them.
+    steps: AtomicU64,
+    /// The nodes of systems bound to the world, told when the step of their plan is abandoned.
+    /// Written when a node is bound, out of a frame; read by `abandon_step`.
+    rewinds: AtomicRefCell<Vec<Weak<NodeRewind>>>,
 }
 
 impl RunVersions {
@@ -128,7 +328,46 @@ impl RunVersions {
         Self {
             start: AtomicU64::new(0),
             end: AtomicU64::new(1),
+            steps: AtomicU64::new(0),
+            rewinds: AtomicRefCell::new(Vec::new()),
         }
+    }
+
+    /// Registers the node of `rewind`, once (a node binds to its world alone): at its
+    /// binding, out of a frame. The nodes gone are forgotten only when the list is full, and
+    /// the list then keeps room for as many again as it holds: one registration costs O(1),
+    /// amortised, however few were gone. `Busy` while the list is read.
+    pub(crate) fn register(&self, rewind: &Arc<NodeRewind>) -> Result<(), EcsError> {
+        if rewind.registered.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut rewinds = self.rewinds.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        if rewinds.len() == rewinds.capacity() {
+            rewinds.retain(|kept| kept.strong_count() > 0);
+            let kept = rewinds.len();
+            rewinds.reserve(kept.max(1));
+        }
+        rewinds.push(Arc::downgrade(rewind));
+        rewind.registered.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Tells every node bound that the versions `step` of the step abandoned are dropped
+    /// (from its last point of application applied to its end): each compares its last plan
+    /// with them at its next one; its deadline and its readers are given back now. Nothing
+    /// allocated.
+    fn rewind_in(&self, step: VersionRange, events: &EventCells) {
+        let Ok(rewinds) = self.rewinds.try_borrow() else {
+            return;
+        };
+        for rewind in rewinds.iter().filter_map(Weak::upgrade) {
+            rewind.abandon(step, events);
+        }
+    }
+
+    /// The steps the world opened.
+    pub(crate) fn steps(&self) -> u64 {
+        self.steps.load(Ordering::Acquire)
     }
 
     /// The versions are now `range`.
@@ -150,8 +389,8 @@ impl RunVersions {
     }
 }
 
-/// The versions of the boundary at `version`: that version alone.
-fn boundary(version: u64) -> VersionRange {
+/// The version `version` alone: the boundary out of a step, or the step of a run alone.
+pub(crate) fn one_version(version: u64) -> VersionRange {
     VersionRange {
         start: WorldVersion(version),
         end: WorldVersion(version.saturating_add(1)),
@@ -168,6 +407,14 @@ impl World {
     /// moves the boundary on by a step of one node (`open_step`, then `written_in`).
     pub fn version(&self) -> WorldVersion {
         WorldVersion(self.version)
+    }
+
+    /// The steps of this world (`open_step`): the number of its step, counted from 1 for the
+    /// first, which a system called back at a step compares with (`WakeAt`). The steps of the
+    /// systems run alone (`run_system_alone`, `TestWorld`) do not count: they never move the
+    /// step a system is called back at (amendment 24 point 13).
+    pub fn steps_opened(&self) -> u64 {
+        self.cells.run_versions.steps()
     }
 
     /// The versions of the step open, if one is.
@@ -190,6 +437,16 @@ impl World {
     /// `VersionOutOfStep` for versions that do not start after the version of the boundary,
     /// or that hold none.
     pub fn open_step(&mut self, step: VersionRange) -> Result<(), EcsError> {
+        self.open_step_counted(step, true)
+    }
+
+    /// `open_step`, the step counted among the steps of the world (`steps_opened`) or not: a
+    /// step of a system run alone is not.
+    pub(crate) fn open_step_counted(
+        &mut self,
+        step: VersionRange,
+        counted: bool,
+    ) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
@@ -199,15 +456,18 @@ impl World {
         if step.start.0 <= self.version || step.end.0 <= step.start.0 {
             return Err(EcsError::VersionOutOfStep);
         }
-        let rules = self.cells.rules;
         self.cells.log.exclusive()?.open_step(
             step.start.0,
-            rules.log_retained_ticks,
-            rules.log_max_bytes,
+            self.log_window,
+            self.rules.log_max_bytes,
         );
+        self.take_batch_bounds();
         self.step = Some(step);
         self.version = step.start.0;
         self.cells.run_versions.set(step);
+        if counted {
+            self.cells.run_versions.steps.fetch_add(1, Ordering::AcqRel);
+        }
         Ok(())
     }
 
@@ -238,7 +498,7 @@ impl World {
     /// its end, the version of the boundary.
     pub fn written_in(&mut self, step: VersionRange, executed: &NodeSet) -> bool {
         let written = self.wrote(step, executed);
-        self.close_step();
+        self.close_played_step();
         written
     }
 
@@ -246,8 +506,10 @@ impl World {
     /// record of the log, is in `step`.
     fn wrote(&self, step: VersionRange, executed: &NodeSet) -> bool {
         let stores = &self.cells.stores;
+        let graph = self.node_writes.graphs.get(executed.graph);
         for rank in executed.ranks.iter() {
-            for &key in self.node_writes.of(rank) {
+            let keys = graph.map_or(&[][..], |graph| graph.of(rank));
+            for &key in keys {
                 let version = stores.type_version(key).unwrap_or(0);
                 if step.contains(WorldVersion(version)) {
                     return true;
@@ -273,32 +535,108 @@ impl World {
     /// Leaves the step open without its write summary, after a fault of its run (the port of
     /// end of the run, on the worker): the world is out of a step, a binding can be taken; the
     /// deferred changes and the commands the systems of the step recorded are dropped, their
-    /// lanes keep their capacity (lot L5). Out of a step, nothing changes.
+    /// lanes keep their capacity (lot L5). Each node of a system planned in the step after
+    /// its last point of application applied takes back, at its next plan, the state it had
+    /// before; its deadline, and the cursor of each reader of its inboxes, are given back at
+    /// once (amendment 24 points 14 to 20): a system run again sees the changes and the events
+    /// again. A node planned before that point keeps its run: its changes are applied and its
+    /// events ranged, never made twice. A point that stopped on its way ends at the first
+    /// writer it did not reach: the nodes of the writers left are taken back and play their
+    /// changes again, none of them refused. The writer it stopped in keeps what was applied of
+    /// it; the rest of its changes are refused and counted (amendment 23 point 1), and its node
+    /// is not taken back. The losses of a reader are never given back: its cursor
+    /// comes back no further than the oldest event kept, and never past where it is. The
+    /// queues of the events do not turn (`close_dropped_step`). Out of a step, nothing
+    /// changes.
     pub fn abandon_step(&mut self) {
-        if self.step.is_some() {
+        if let Some(step) = self.step {
+            // The point is a version of the step: never before its start.
+            let dropped = VersionRange {
+                start: WorldVersion(self.apply.point_in_step.unwrap_or(step.start.0)),
+                ..step
+            };
+            self.cells
+                .run_versions
+                .rewind_in(dropped, &self.cells.events);
             self.drop_deferred();
         }
-        self.close_step();
+        self.close_dropped_step();
+    }
+
+    /// The step played ends: the queues of the events turn, the next step ranges in its own
+    /// (lot L5).
+    fn close_played_step(&mut self) {
+        self.dropped_in_row = 0;
+        self.end_step(true);
+    }
+
+    /// The step dropped ends (abandoned, or a run alone that failed): the queues of the events
+    /// keep what the readers have to read again, but past `ecs.events.retention_steps` steps
+    /// dropped in a row they turn all the same, the oldest lost and counted: a queue never
+    /// grows without a bound (amendment 24 point 17).
+    pub(crate) fn close_dropped_step(&mut self) {
+        if self.step.is_none() {
+            return;
+        }
+        self.dropped_in_row = self.dropped_in_row.saturating_add(1);
+        let turn = self.dropped_in_row > self.rules.events_retention_steps;
+        self.end_step(turn);
     }
 
     /// The step open ends: the current version is its end, the version of the boundary.
     /// A step that alone passed `ecs.log.max_bytes` is counted here, once (`log_oversized_steps`).
-    fn close_step(&mut self) {
+    /// The rows left empty in the last chunks of the archetypes are compared with the chunks
+    /// that hold rows, from two sums kept up to date: past `ecs.archetype.warn_tail_fraction`
+    /// and at least `ecs.archetype.warn_tail_min_bytes`, and not so at the step before, the
+    /// journal says it (`ecs.archetype_tail_fragmented`).
+    fn end_step(&mut self, turn_events: bool) {
+        self.apply.point_in_step = None;
         if let Some(step) = self.step.take() {
             self.version = self.version.max(step.end.0);
-            self.cells.run_versions.set(boundary(self.version));
+            self.cells.run_versions.set(one_version(self.version));
             // Read shared: only the world writes the log, and it is here.
             if let Ok(log) = self.cells.log.shared() {
-                log.end_step(self.cells.rules.log_max_bytes);
+                log.end_step(self.rules.log_max_bytes);
             }
-            // The queues of the events turn: the next step ranges in its own (lot L5).
-            self.cells.events.next_step();
+            if turn_events {
+                self.cells.events.next_step();
+            }
+            self.compare_tails();
         }
     }
 
-    /// Declares the types the node of rank `node` writes, for `written_in`: when a graph is
-    /// bound, out of a step. A second declaration of a rank replaces the first. `StepOpen`
-    /// inside a step.
+    /// Whether the rows left empty in the last chunks pass the share of the chunks that hold
+    /// rows `ecs.archetype.warn_tail_fraction` gives, and weigh at least
+    /// `ecs.archetype.warn_tail_min_bytes`: once per step, two reads, a subtraction and the
+    /// comparisons; said in one line of the journal when they pass and did not at the step
+    /// before, never with a walk of the archetypes (`world.archetype.list` gives each).
+    fn compare_tails(&mut self) {
+        let tail = self.cells.stores.tail_bytes();
+        let empty = tail.empty();
+        let fraction = self.rules.archetype_warn_tail_fraction;
+        let least = self.rules.archetype_warn_tail_min_bytes;
+        let fragmented = empty >= least
+            && t3dd_base::noise::real(empty) > fraction * t3dd_base::noise::real(tail.used);
+        if fragmented && !self.tail_fragmented {
+            self.tail_fragmented_warnings = self.tail_fragmented_warnings.saturating_add(1);
+            t3dd_journal::journal!(
+                warn,
+                "ecs",
+                "{}: the last chunks of the archetypes leave {} of their {} bytes empty, past {} of them and at least {} bytes (ecs.archetype.warn_tail_fraction, ecs.archetype.warn_tail_min_bytes); world.archetype.list gives each archetype",
+                codes::ARCHETYPE_TAIL_FRAGMENTED.as_str(),
+                empty,
+                tail.used,
+                fraction,
+                least
+            );
+        }
+        self.tail_fragmented = fragmented;
+    }
+
+    /// Declares the types the node of rank `node` of the graph 0 writes, for `written_in`:
+    /// when a graph is bound, out of a step. A second declaration of a rank replaces the
+    /// first. `StepOpen` inside a step. The API of low level of the graph 0;
+    /// `prepare_systems` (lot L6a) is the ordinary way, for any graph.
     pub fn declare_node_writes(
         &mut self,
         node: NodeRank,
@@ -308,35 +646,56 @@ impl World {
             return Err(EcsError::StepOpen);
         }
         let rank = usize::try_from(node.0).map_err(|_| EcsError::Full)?;
-        self.node_writes.declare(rank, keys)
+        self.node_writes
+            .graphs
+            .get_mut(GraphSlot::default())
+            .declare(rank, keys)
     }
 
-    /// Forgets the types declared by every node: a new graph is bound. `StepOpen` inside a
-    /// step.
+    /// Forgets the types declared by every node of the graph 0: a new graph is bound.
+    /// `StepOpen` inside a step.
     pub fn clear_node_writes(&mut self) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
-        self.node_writes.clear();
+        self.node_writes
+            .graphs
+            .get_mut(GraphSlot::default())
+            .clear();
         Ok(())
     }
 
     /// A reader of the structure log asks it to keep `ticks` steps finished at least (the
-    /// replication, the rollback): the window kept is the greatest of
-    /// `ecs.log.retained_ticks` and of the requests, each request at most the bound of that
-    /// rule (65 536 steps), always under `ecs.log.max_bytes`. 0 withdraws the request.
+    /// replication, the rollback): the window kept is the greatest of `ecs.log.retained_ticks` and
+    /// of the requests, always under `ecs.log.max_bytes`. 0 withdraws the request. A request past
+    /// the bound of `ecs.log.retained_ticks` is refused (`WindowOutOfRange`, under
+    /// `ecs.rules_out_of_range`: the setting, the value, the range of a request), the request of
+    /// the reader before left in place; who wants the longest reads the bound of the declaration. A
+    /// call of the boundary: refused inside a step (`StepOpen`), so that the room of the log never
+    /// grows in one (docs/design/ecs.md amendment 25 point 34 (a)).
     pub fn require_log_window(&mut self, reader: LogReaderId, ticks: u32) -> Result<(), EcsError> {
-        self.cells.log.exclusive()?.require_window(reader, ticks);
-        Ok(())
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
+        self.cells.log.exclusive()?.require_window(
+            reader,
+            ticks,
+            self.log_window,
+            self.rules.log_max_bytes,
+        )
     }
 
     /// Makes room in the structure log for `records` records more, so that writing them
     /// allocates nothing: a loader before a batch of changes of structure that `reserve_rows`
     /// does not cover (destructions, components removed), out of a frame. Never past the
-    /// records `ecs.log.max_bytes` holds; `Full` when the memory is refused.
+    /// records `ecs.log.max_bytes` holds; `Full` when the memory is refused. Refused inside a
+    /// step (`StepOpen`): a call of the boundary (docs/design/ecs.md amendment 25 point 34 (a)).
     pub fn reserve_log(&mut self, records: u32) -> Result<(), EcsError> {
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
         let records = usize::try_from(records).map_err(|_| EcsError::Full)?;
-        let max_bytes = self.cells.rules.log_max_bytes;
+        let max_bytes = self.rules.log_max_bytes;
         self.cells.log.exclusive()?.reserve(records, max_bytes)
     }
 
@@ -409,7 +768,7 @@ mod tests {
 
     #[test]
     fn a_rank_declared_again_replaces_its_types() -> Result<(), EcsError> {
-        let mut writes = NodeWrites::default();
+        let mut writes = GraphWrites::default();
         writes.declare(1, &[key(1), key(2)])?;
         writes.declare(3, &[key(3)])?;
         writes.declare(1, &[key(4)])?;

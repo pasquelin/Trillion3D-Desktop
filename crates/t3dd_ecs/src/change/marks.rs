@@ -12,10 +12,12 @@
 //! Kept in the chunk itself, beside its rows, so that one borrow takes both; the storage keeps
 //! them in step with the rows it moves, the rest of the crate reads and writes them here.
 
-/// The distance from its epoch at which a chunk rebases: the offsets are 32 bits (§9).
+/// Fixed (format): the distance from its epoch at which a chunk rebases: the offsets of the
+/// marks are 32 bits (§9).
 const REBASE_SPAN: u64 = 1 << 32;
 
-/// The versions a rebase keeps exact, before the version of the write (§9).
+/// Fixed (format): the versions a rebase keeps exact, before the version of the write: half
+/// the span of the offsets of the marks (§9).
 const REBASE_KEEP: u64 = 1 << 31;
 
 /// The rows of a word of selection.

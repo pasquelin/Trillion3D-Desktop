@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use serde_json::{Value, json};
+use t3dd_base::PERMILLE;
 use t3dd_command::{CALL_BY_NAME, RUN_BATCH, codes};
 
 use crate::host::{HostCall, McpHost, TraceContext};
@@ -21,7 +22,7 @@ use crate::settings::McpSettings;
 pub const PROTOCOL_LATEST: &str = "2026-07-28";
 /// The older revision still accepted, with its `initialize` handshake.
 pub const PROTOCOL_WITH_INITIALIZE: &str = "2025-11-25";
-/// The revisions this server implements, the latest first.
+/// Fixed (standard): the revisions of MCP this server implements, the latest first.
 pub const PROTOCOL_VERSIONS: [&str; 2] = [PROTOCOL_LATEST, PROTOCOL_WITH_INITIALIZE];
 
 /// The name this server gives of itself.
@@ -41,19 +42,27 @@ pub(crate) const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clien
 /// The key of the `_meta` of a result that names the server.
 const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
 
-/// The code of JSON-RPC of a malformed message.
+/// Fixed (standard): the code of JSON-RPC 2.0 of a malformed message (« Parse error », §5.1).
 pub(crate) const PARSE_ERROR: i64 = -32700;
-/// The code of JSON-RPC of a request that is not one.
+/// Fixed (standard): the code of JSON-RPC 2.0 of a request that is not one (« Invalid
+/// Request », §5.1).
 pub(crate) const INVALID_REQUEST: i64 = -32600;
-/// The code of JSON-RPC of a method this server does not serve.
+/// Fixed (standard): the code of JSON-RPC 2.0 of a method this server does not serve
+/// (« Method not found », §5.1).
 pub(crate) const METHOD_NOT_FOUND: i64 = -32601;
-/// The code of JSON-RPC of bad parameters: an unknown tool, a malformed call.
+/// Fixed (standard): the code of JSON-RPC 2.0 of bad parameters (« Invalid params », §5.1): an
+/// unknown tool, a malformed call.
 pub(crate) const INVALID_PARAMS: i64 = -32602;
-/// The code of JSON-RPC of a failure of the server itself.
+/// Fixed (standard): the code of JSON-RPC 2.0 of a failure of the server itself (« Internal
+/// error », §5.1).
 pub(crate) const INTERNAL_ERROR: i64 = -32603;
-/// The code of MCP of a revision of the protocol this server does not implement.
+/// Fixed (standard): the code MCP gives a revision of the protocol this server does not
+/// implement, `UnsupportedProtocolVersion`: the revision 2026-07-28 of MCP renumbered it from
+/// -32004 into the range -32020 to -32099 it reserves to the specification (its changelog).
 pub(crate) const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
-/// The code of MCP of a header of HTTP that says otherwise than the body.
+/// Fixed (standard): the code MCP gives a header of HTTP that says otherwise than the body,
+/// `HeaderMismatch`: the revision 2026-07-28 of MCP renumbered it from -32001 into the range
+/// -32020 to -32099 it reserves to the specification (its changelog).
 pub(crate) const HEADER_MISMATCH: i64 = -32020;
 
 /// An error of JSON-RPC: its code, its message, and what it carries.
@@ -863,8 +872,13 @@ fn elicitation(call: &PreparedCall, token: &str, plan: &str) -> Value {
     })
 }
 
-/// The scale of the progress of a job: thousandths (`progress_permille` of `job.status`).
-const PROGRESS_SCALE: u32 = 1_000;
+/// The scale of the progress of a job: thousandths of the whole (`progress_permille` of
+/// `job.status`), the unit of the foundation, held in the 32 bits this server carries a
+/// progress in. It fits 32 bits: the assertion makes the cast exact, at compile time.
+const PROGRESS_SCALE: u32 = {
+    assert!(PERMILLE <= u32::MAX as u64);
+    PERMILLE as u32
+};
 
 /// The progress an envelope tells, at most [`PROGRESS_SCALE`]: a job just started (`pending`
 /// with its ticket), or the report of a job (`job.status`, `job.wait`).
