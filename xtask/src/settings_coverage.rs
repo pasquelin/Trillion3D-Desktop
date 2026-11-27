@@ -112,66 +112,138 @@ pub fn game_point(root: &Path, game: &str) -> Result<GamePoint> {
 /// What separates the parts of a path of Rust.
 const PATH_SEPARATOR: &str = "::";
 
-/// The identity of a constant, whatever path names it: its crate, the type of its `impl` when it
-/// has one, and its name. A constant listed by its module (`t3dd_reflect::pattern_syntax::MOST`)
-/// and read by a declaration through the re-export at the root of its crate (`t3dd_reflect::MOST`)
-/// is the same constant (workspace.md, amendment 16, point 6 (d)).
-fn identity(crate_name: &str, owner: Option<&str>, name: &str) -> String {
-    let mut parts = vec![crate_name];
-    parts.extend(owner);
-    parts.push(name);
-    parts.join(PATH_SEPARATOR)
+/// The line after which the test `settings_coverage` prints the constants its declarations
+/// name, one per line, indented: `<setting> (<kind>) <- <path written>`.
+const NAMED_HEADING: &str =
+    "constants named by the declarations, for the join of dev.settings_coverage.check:";
+
+/// What separates, in a line of the constants named, the setting and its kind from the path.
+const NAMED_ARROW: &str = " <- ";
+
+/// What opens the kind of a constant named, after its setting.
+const KIND_OPENING: &str = " (";
+
+/// What closes the kind of a constant named.
+const KIND_CLOSING: &str = ")";
+
+/// A constant the declaration of a setting names for its default or a bound, as the declaration
+/// writes it (reglages.md, amendment 19, point 15).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedConstant {
+    /// The setting declared.
+    pub key: String,
+    /// `default` or `bound`.
+    pub kind: String,
+    /// The path written in the declaration: `t3dd_reflect::MOST`, `crate::forms::PATH_BYTES`,
+    /// or a name alone.
+    pub written: String,
 }
 
-/// The identity of the constant `listed`.
-pub fn listed_identity(listed: &crate::hardcoded::ListedConstant) -> String {
-    let crate_name = listed.path.split(PATH_SEPARATOR).next().unwrap_or_default();
-    identity(
-        crate_name,
-        listed.constant.owner.as_deref(),
-        &listed.constant.name,
-    )
+/// The constants the declarations name, from the lines `printed` by the test
+/// `settings_coverage` (its declarations, frozen in a registry); none when the test printed no
+/// such list. A line that does not read is an error: the join never passes over it.
+pub fn named_constants(printed: &[String]) -> Result<Option<Vec<NamedConstant>>> {
+    let Some(at) = printed.iter().position(|line| line.trim() == NAMED_HEADING) else {
+        return Ok(None);
+    };
+    printed
+        .iter()
+        .skip(at + 1)
+        .take_while(|line| line.starts_with(char::is_whitespace))
+        .map(|line| line.trim())
+        // An empty list is printed as a line of spaces.
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let read = line.split_once(NAMED_ARROW).and_then(|(setting, written)| {
+                let (key, kind) = setting.rsplit_once(KIND_OPENING)?;
+                Some(NamedConstant {
+                    key: key.to_owned(),
+                    kind: kind.strip_suffix(KIND_CLOSING)?.to_owned(),
+                    written: written.to_owned(),
+                })
+            });
+            read.ok_or_else(|| Error::Failed {
+                message: format!(
+                    "the test {TEST_NAME} printed a constant named that does not read as \
+                     `<setting> (<kind>) <- <path>`: `{line}`"
+                ),
+            })
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(Some)
 }
 
-/// The identity of the constant a declaration names by the path `written`
-/// (`::t3dd_reflect::MOST`, `t3dd_alloc::budget::Budget::POOLS`): its first part, the crate; its
-/// last, the name; the part before the name when it names a type (it starts with a capital).
-pub fn written_identity(written: &str) -> String {
+/// The constants the declarations of the test name, for the join, from what it `printed`: none
+/// when it did not pass, its verdict failing the coverage already; a failure when it passed and
+/// printed no list, so that the join never reads an empty one in silence.
+pub fn declared_names(passed: bool, printed: &[String]) -> Result<Vec<NamedConstant>> {
+    match named_constants(printed)? {
+        Some(named) => Ok(named),
+        None if !passed => Ok(Vec::new()),
+        None => Err(Error::Failed {
+            message: format!(
+                "the test {TEST_NAME} passed and printed no line `{NAMED_HEADING}`: the constants \
+                 of settings cannot be joined to its declarations"
+            ),
+        }),
+    }
+}
+
+/// Whether the path `written` names the constant `listed`, whatever path names it: the same
+/// name, the same type of its `impl` (the part before the name, when it starts with a capital),
+/// and the same crate when the path starts with one of `crates`. A constant listed by its module
+/// (`t3dd_reflect::pattern_syntax::MOST`) and read through the re-export at the root of its
+/// crate (`t3dd_reflect::MOST`) is the same constant (workspace.md, amendment 16, point 6 (d));
+/// a path the declaration writes from within the crate (`crate::…`, a name it imported) names
+/// no crate, and the setting the constant cites tells it apart.
+fn names(written: &str, listed: &crate::hardcoded::ListedConstant, crates: &[&str]) -> bool {
     let parts: Vec<&str> = written
         .split(PATH_SEPARATOR)
         .map(str::trim)
         .filter(|part| !part.is_empty())
         .collect();
-    let (Some(crate_name), Some((name, before))) = (parts.first(), parts.split_last()) else {
-        return written.to_owned();
+    let Some((name, before)) = parts.split_last() else {
+        return false;
     };
     let owner = before
         .last()
-        .filter(|part| {
-            before.len() > 1 && part.starts_with(|first: char| first.is_ascii_uppercase())
-        })
-        .copied();
-    identity(crate_name, owner, name)
+        .filter(|part| part.starts_with(|first: char| first.is_ascii_uppercase()));
+    let crate_named = before.first().filter(|first| crates.contains(first));
+    *name == listed.constant.name
+        && owner.copied() == listed.constant.owner.as_deref()
+        && crate_named.is_none_or(|named| Some(*named) == crate_of(listed))
+}
+
+/// The crate of the constant `listed`: the first part of its path.
+fn crate_of(listed: &crate::hardcoded::ListedConstant) -> Option<&str> {
+    listed.path.split(PATH_SEPARATOR).next()
 }
 
 /// The point of the constants of settings `constants` and the game `game`, in the repository at
-/// `root`: a constant is joined when a declaration reads it, by any path that names it
-/// (`read_by_declarations`, the texts of the declarations, reglages.md amendment 19 point 15);
-/// each other one as `<key> (<kind>) <- <path> (<file>:<line>)`, unverified while the game does
-/// not exist; a failure once it exists and a constant is not joined (point 16).
+/// `root`: a constant is joined when the declaration of the setting it cites names it, for what
+/// it holds, by any path that names it (`named`, the texts of the declarations, reglages.md
+/// amendment 19 points 15 and 16); each other one as `<key> (<kind>) <- <path> (<file>:<line>)`,
+/// unverified while the game does not exist; a failure once it exists and a constant is not
+/// joined.
 pub fn constants_point(
     root: &Path,
     game: &str,
     constants: &[crate::hardcoded::ListedConstant],
-    read_by_declarations: &[String],
+    named: &[NamedConstant],
 ) -> Result<Vec<String>> {
-    let read: Vec<String> = read_by_declarations
-        .iter()
-        .map(|written| written_identity(written))
-        .collect();
+    let mut crates: Vec<&str> = constants.iter().filter_map(crate_of).collect();
+    crates.sort_unstable();
+    crates.dedup();
+    let joined = |listed: &crate::hardcoded::ListedConstant| {
+        named.iter().any(|named| {
+            named.key == listed.constant.key
+                && named.kind == listed.constant.kind.word()
+                && names(&named.written, listed, &crates)
+        })
+    };
     let unverified: Vec<String> = constants
         .iter()
-        .filter(|listed| !read.contains(&listed_identity(listed)))
+        .filter(|listed| !joined(listed))
         .map(|listed| {
             format!(
                 "{} ({}) <- {} ({}:{})",
@@ -186,8 +258,8 @@ pub fn constants_point(
     if root.join(game).join(GAME_MANIFEST).is_file() && !unverified.is_empty() {
         return Err(Error::Failed {
             message: format!(
-                "the game `{game}` exists, and the join of {} constants of settings to its \
-                 declarations is not written in this check yet: they are not verified",
+                "the game `{game}` exists, and {} constants of settings are named by no \
+                 declaration of the setting they cite: they are not verified",
                 unverified.len()
             ),
         });
@@ -316,7 +388,8 @@ fn ignored_by_git(root: &Path, file: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        GamePoint, REPORT_FILE, constants_point, game_point, printed_lines, report_of, write_report,
+        GamePoint, NAMED_HEADING, NamedConstant, REPORT_FILE, constants_point, declared_names,
+        game_point, printed_lines, report_of, write_report,
     };
     use crate::error::{Error, Result};
     use crate::test_support::{TemporaryDirectory, commit};
@@ -350,9 +423,57 @@ mod tests {
         assert!(printed_lines(&output, "other").is_empty());
     }
 
-    /// A constant listed by its module is joined to a declaration that reads it through the
-    /// re-export at the root of its crate, or by its whole path: the join compares the
-    /// constant, never the path written (workspace.md, amendment 16, point 6 (d)).
+    /// The constants the declarations name are read from what the test printed, a line that
+    /// does not read refused; a test that passed without the list fails the join.
+    #[test]
+    fn the_constants_named_are_read_from_what_the_test_printed() -> Result<()> {
+        let printed: Vec<String> = [
+            "settings checked: 2, each default on 3 profiles of host and 5 machines",
+            NAMED_HEADING,
+            "  setting.file_max_bytes (bound) <- FILE_BYTES_MOST",
+            "  setting.max_text_bytes (default) <- crate::commands::forms::PATH_BYTES",
+            "after the list",
+            "  setting.ignored (bound) <- IGNORED",
+        ]
+        .map(String::from)
+        .to_vec();
+        let named = |key: &str, kind: &str, written: &str| NamedConstant {
+            key: key.to_owned(),
+            kind: kind.to_owned(),
+            written: written.to_owned(),
+        };
+        assert_eq!(
+            declared_names(true, &printed)?,
+            [
+                named("setting.file_max_bytes", "bound", "FILE_BYTES_MOST"),
+                named(
+                    "setting.max_text_bytes",
+                    "default",
+                    "crate::commands::forms::PATH_BYTES"
+                ),
+            ]
+        );
+        // An empty list is a line of spaces.
+        let empty = [NAMED_HEADING.to_owned(), "  ".to_owned()];
+        assert_eq!(declared_names(true, &empty)?, []);
+        let unread = [NAMED_HEADING.to_owned(), "  FILE_BYTES_MOST".to_owned()];
+        assert!(matches!(
+            declared_names(true, &unread),
+            Err(Error::Failed { .. })
+        ));
+        let without = &printed[..1];
+        assert!(matches!(
+            declared_names(true, without),
+            Err(Error::Failed { .. })
+        ));
+        assert_eq!(declared_names(false, without)?, []);
+        Ok(())
+    }
+
+    /// A constant is joined when the declaration of the setting it cites names it, for what it
+    /// holds, by any path: through the re-export at the root of its crate, by its whole path,
+    /// or from within its crate; the join compares the constant, never the path written
+    /// (workspace.md, amendment 16, point 6 (d); reglages.md, amendment 19, point 16).
     #[test]
     fn the_join_compares_the_constant_not_the_path() -> Result<()> {
         let root = TemporaryDirectory::create("coverage-join")?;
@@ -370,45 +491,53 @@ mod tests {
                     owner: owner.map(str::to_owned),
                 },
             };
+        let named = |written: &str| NamedConstant {
+            key: "reflect.pattern.most".to_owned(),
+            kind: "bound".to_owned(),
+            written: written.to_owned(),
+        };
         let by_module = constant("t3dd_reflect::pattern_syntax::MOST", "MOST", None);
         let associated = constant("t3dd_alloc::budget::Budget::POOLS", "POOLS", Some("Budget"));
-        let both = [by_module.clone(), associated.clone()];
+        let both = [by_module, associated];
         for read in [
             ["t3dd_reflect::MOST", "t3dd_alloc::Budget::POOLS"],
             [
                 "::t3dd_reflect::pattern_syntax::MOST",
                 "t3dd_alloc::budget::Budget::POOLS",
             ],
+            ["MOST", "crate::budget::Budget::POOLS"],
         ] {
-            let read: Vec<String> = read.map(str::to_owned).to_vec();
             assert_eq!(
-                constants_point(root.path(), "examples/game", &both, &read)?,
+                constants_point(root.path(), "examples/game", &both, &read.map(named))?,
                 Vec::<String>::new()
             );
         }
-        // Another crate, another name, or the name without its type is another constant.
-        for other in [
-            "t3dd_base::MOST",
-            "t3dd_reflect::LEAST",
-            "t3dd_alloc::POOLS",
-        ] {
-            let read = vec![other.to_owned(), "t3dd_alloc::Budget::POOLS".to_owned()];
-            let joined = constants_point(root.path(), "examples/game", &both, &read);
-            let missed = if other == "t3dd_alloc::POOLS" {
-                constants_point(
-                    root.path(),
-                    "examples/game",
-                    std::slice::from_ref(&associated),
-                    &[other.to_owned()],
-                )
-            } else {
-                joined
-            };
-            assert!(matches!(missed, Err(Error::Failed { .. })), "{other}");
+        // Another crate, another name, the name without its type, another setting or another
+        // kind is another constant.
+        // Both constants in the list, so that both crates are known: each read below leaves one
+        // of them unjoined.
+        let unjoined = |reads: [NamedConstant; 2]| {
+            matches!(
+                constants_point(root.path(), "examples/game", &both, &reads),
+                Err(Error::Failed { .. })
+            )
+        };
+        let pools = || named("t3dd_alloc::Budget::POOLS");
+        for other in ["t3dd_alloc::MOST", "t3dd_reflect::LEAST"] {
+            assert!(unjoined([named(other), pools()]), "{other}");
         }
+        assert!(unjoined([
+            named("t3dd_reflect::MOST"),
+            named("t3dd_alloc::POOLS")
+        ]));
+        let mut other_setting = named("MOST");
+        other_setting.key = "reflect.pattern.least".to_owned();
+        assert!(unjoined([other_setting, pools()]));
+        let mut other_kind = named("MOST");
+        other_kind.kind = "default".to_owned();
+        assert!(unjoined([other_kind, pools()]));
         Ok(())
     }
-
     /// The constants of settings are unverified while the game does not exist; once it
     /// exists, the join that is not written fails rather than pass them in silence.
     #[test]

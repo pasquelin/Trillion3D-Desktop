@@ -138,15 +138,15 @@ pub mod commands {
         let point = game_point(&root, &args.game).map_err(|error| incomplete(&error));
         done(GAME_POINT, point.is_ok());
         let point = point?;
-        let constants =
-            crate::hardcoded::check(&root, &crate::commands::hardcoded::options(&resolved))
-                .map_err(|error| incomplete(&error))
-                .and_then(|found| {
-                    // The texts of the declarations the constants are read by come with the
-                    // lot `levee-settings` (reglages.md, amendment 19, point 15): none yet.
-                    coverage::constants_point(&root, &args.game, &found.setting_constants, &[])
-                        .map_err(|error| incomplete(&error))
-                });
+        let constants = coverage::declared_names(test_passed, &test_printed)
+            .and_then(|named| {
+                let found = crate::hardcoded::check(
+                    &root,
+                    &crate::commands::hardcoded::options(&resolved),
+                )?;
+                coverage::constants_point(&root, &args.game, &found.setting_constants, &named)
+            })
+            .map_err(|error| incomplete(&error));
         done(CONSTANTS_POINT, constants.is_ok());
         let unverified = constants?;
         let report = coverage::report_of(

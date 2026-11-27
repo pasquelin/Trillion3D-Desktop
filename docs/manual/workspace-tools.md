@@ -1042,18 +1042,27 @@ synthetic machine. The command, in four points, each the event
    second time. It checks the declarations present by the one rule of `setting.coverage.check`,
    and prints the settings checked, the defaults still to measure, and the settings said not to
    depend on the machine whose default comes from a measure on the machine of measure, to read
-   again;
+   again, and, after the line `constants named by the declarations, for the join of
+   dev.settings_coverage.check:`, each constant its declarations name, one per line,
+   `<setting> (<kind>) <- <path written>`;
 2. it checks the game `game` (`examples/p1-simulation` by default) with `setting.coverage.check`,
    through the tool `t3dd`, without a window. Until the game and the tool exist in the
    workspace, the point says it was not run, and why (`game_said`); once both exist, the point
    fails until the call is written, so that the check never passes over a game it did not read;
 3. it joins the constants of settings that `dev.hardcoded.check` lists (`Setting default
-   (<key>):`, `Setting bound (<key>):`, under `dev.hardcoded.paths`) to the declarations of the
-   game: each must be read by the declaration of the setting it names, by any path that names
-   it (its module, or the re-export at the root of its crate: the join compares the constant,
-   its crate, its type and its name, never the path written), and the setting must exist. Until the game exists, the constants are said unverified
-   (`unverified_setting_constants`, `<key> (<kind>) <- <path> (<file>:<line>)`), without a
-   failure; once the game exists, the point fails until the join is written;
+   (<key>):`, `Setting bound (<key>):`, under `dev.hardcoded.paths`) to the constants the
+   declarations name, as the test of point 1 printed them: a constant is joined when the
+   declaration of the setting it cites names it, for what it holds (its default, or a bound), by
+   any path that names it. The join compares the constant, never the path written: its name,
+   the type of its `impl` (the part before the name, when it starts with a capital), and its
+   crate when the path starts with a crate that holds constants of settings. Its module, the
+   re-export at the root of its crate (`t3dd_reflect::MOST`), or a path written from within its
+   crate (`crate::forms::PATH_BYTES`, or the name alone) all name it. A test that passed without
+   printing the list fails the point: the join never reads an empty list in silence. The test
+   freezes the declarations of `t3dd_settings`; the declarations of the other crates are joined
+   once the game registers them. Until the game exists, the constants not joined are said
+   unverified (`unverified_setting_constants`, `<key> (<kind>) <- <path> (<file>:<line>)`),
+   without a failure; once the game exists, a constant not joined fails the point;
 4. it writes the dated report, `settings-coverage.json` (format `t3dd.settings-coverage.v1`: the
    date, the verdict of the test and what it printed, what the point of the game said, the
    constants unverified), in the
