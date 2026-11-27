@@ -60,14 +60,30 @@ macro_rules! item_at {
 
 /// Reflects a type of the maths as a fixed list of `f32` of `$count` items, the count the
 /// maths publish: each item named by its rank, its place among the fields given, so that an
-/// access reaches one field, never a table of all of them. The fields given are the items,
-/// every one, or the crate does not build.
+/// access reaches one field, never a table of all of them. The crate does not build unless
+/// as many fields are given as the maths count, none twice; their order is not checked when
+/// it compiles: the test of the reflection of the maths reaches every item at its rank.
 macro_rules! reflect_float_list {
     ($ty:ty, $name:literal, $count:expr, [$($($place:ident).+),+]) => {
-        const _: () = assert!(
-            [$(stringify!($($place).+)),+].len() == $count,
-            concat!("the fields given for ", $name, " are its items, every one"),
-        );
+        const _: () = {
+            let fields = [$(stringify!($($place).+)),+];
+            assert!(
+                fields.len() == $count,
+                concat!("the fields given for ", $name, " are as many as its items"),
+            );
+            let mut first = 0;
+            while first < fields.len() {
+                let mut other = first + 1;
+                while other < fields.len() {
+                    assert!(
+                        !t3dd_base::same_text(fields[first].as_bytes(), fields[other].as_bytes()),
+                        concat!("a field given for ", $name, " is given twice"),
+                    );
+                    other += 1;
+                }
+                first += 1;
+            }
+        };
 
         impl Reflected for $ty {
             const VALUE_KIND: ValueKind = ValueKind::List {
