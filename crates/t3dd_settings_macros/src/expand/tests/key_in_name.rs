@@ -115,16 +115,26 @@ fn keyed_name_without_a_star_is_refused() -> Result<(), String> {
 
 #[test]
 fn name_on_a_setting_without_key_is_refused() -> Result<(), String> {
+    // One value, an optional one or a list: none is a setting per key.
     let fixed = fixed();
-    holds(
-        &refused(&budgets(
-            &parse_quote!(u32),
-            &quote::quote!(#fixed, name = "frame.family.*.budget_permille"),
-        ))?,
-        "the setting `frame.budget_permille` holds one value: `name` places the key of a \
-         setting per key (a field `KeyedSetting<T>` with `keys = \"…\"`); a setting is named \
-         after its domain and its field, renamed by `#[reflect(rename = \"…\")]`",
-    )
+    let types: Vec<Type> = vec![
+        parse_quote!(u32),
+        parse_quote!(Option<u32>),
+        parse_quote!(SettingList<u32>),
+    ];
+    for ty in &types {
+        holds(
+            &refused(&budgets(
+                ty,
+                &quote::quote!(#fixed, name = "frame.family.*.budget_permille"),
+            ))?,
+            "the setting `frame.budget_permille` is not a setting per key: `name` places the key \
+             of a setting per key (a field `KeyedSetting<T>` with `keys = \"…\"`); any other \
+             setting is named after its domain and its field, renamed by \
+             `#[reflect(rename = \"…\")]`",
+        )?;
+    }
+    Ok(())
 }
 
 #[test]

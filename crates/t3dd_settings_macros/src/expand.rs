@@ -779,9 +779,9 @@ fn setting_name(
         read_keyed_name(&text, (domain, owner), field_name)
     } else {
         Err(format!(
-            "the setting `{name}` holds one value: `name` places the key of a setting per key \
-             (a field `KeyedSetting<T>` with `keys = \"…\"`); a setting is named after its \
-             domain and its field, renamed by `#[reflect(rename = \"…\")]`"
+            "the setting `{name}` is not a setting per key: `name` places the key of a setting \
+             per key (a field `KeyedSetting<T>` with `keys = \"…\"`); any other setting is named \
+             after its domain and its field, renamed by `#[reflect(rename = \"…\")]`"
         ))
     };
     match read {
