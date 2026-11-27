@@ -1287,7 +1287,7 @@ mod declared {
         let source = ctx.site.source.as_deref_mut().ok_or_else(no_source)?;
         let subscription = registry.subscribe(source.id(), &topics).ok_or_else(|| {
             // Its reason, read on the refusal only: a ring of no place, or the topic full.
-            let ring = crate::settings::LiveSettings::get(&registry.live.event_ring_capacity);
+            let ring = LiveSettings::get(&registry.live.event_ring_capacity);
             if crate::registry::capacity(ring).is_none() {
                 return built(
                     codes::UNAVAILABLE,
