@@ -688,6 +688,28 @@ fn test_output_without_descriptions_reads_absent() -> Outcome {
 }
 
 #[test]
+fn a_mark_that_says_texts_its_graph_lacks_is_refused() -> Outcome {
+    let fixture = Fixture::new("texts-said")?;
+    let (game, created) = fixture.create_game("claimed", Some(&["scene"]))?;
+    let mark = production(&created.list.list.marks)?;
+    let project = fixture.project(&game)?;
+    let proved = project.check_presence(&binary_with(&fixture, "honest", &mark)?)?;
+    assert!(!proved.mark.command_texts);
+    // The same mark, saying the texts are in: the graph of its features says otherwise.
+    let claimed = BuildMarkText {
+        command_texts: true,
+        ..mark
+    };
+    let refused = project
+        .check_presence(&binary_with(&fixture, "claiming", &claimed)?)
+        .err()
+        .ok_or("a mark that lies about its texts")?;
+    assert_eq!(refused.code, codes::PRESENCE_MISMATCH);
+    assert!(refused.to_string().contains("explanations"), "{refused}");
+    Ok(())
+}
+
+#[test]
 fn game_edition_read_from_engine_manifest() -> Outcome {
     let fixture = Fixture::of_edition(TestDirectory::new("edition")?, "2021")?;
     let engine_manifest: toml_edit::DocumentMut =
