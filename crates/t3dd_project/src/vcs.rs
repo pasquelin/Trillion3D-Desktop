@@ -97,9 +97,16 @@ fn is_pattern_line(pattern: &str) -> bool {
     !pattern.is_empty() && !pattern.chars().any(char::is_control)
 }
 
-/// What starts a comment of `.gitattributes`: a pattern that starts with it is written in
-/// the quoted form, which git reads as a pattern (`git check-attr`, git 2.54).
+/// What starts a comment of `.gitattributes` and of `.gitignore`: a heavy pattern that
+/// starts with it is written in the quoted form, which git reads as a pattern
+/// (`git check-attr`, git 2.54); a path git ignores that starts with it is refused, since
+/// `.gitignore` has no quoted form.
 const COMMENT_MARK: char = '#';
+
+/// What escapes a character in a pattern of git: in a quoted pattern of `.gitattributes`,
+/// and in a line of `.gitignore`, the last space among them (`gitattributes(5)`,
+/// `gitignore(5)`, git 2.54).
+const GIT_ESCAPE: char = '\\';
 
 /// What starts a negative pattern, which git ignores in its attributes, quoted or not
 /// (`gitattributes(5)`; `git check-attr`, git 2.54).
@@ -120,12 +127,9 @@ const IGNORE_PATTERN_MARKS: &str = "a path git ignores never starts with # (a co
 .gitignore) and never ends with a space (git drops it, and a path of spaces only becomes a \
 blank line): write \\# to mean the character itself, and \\ before a last space to keep it";
 
-/// What `.gitignore` drops at the end of a line, unless escaped (`gitignore(5)`, git 2.54).
-const TRAILING_SPACE: char = ' ';
-
-/// What escapes a character of `.gitignore`, the last space among them (`gitignore(5)`,
-/// git 2.54).
-const IGNORE_ESCAPE: char = '\\';
+/// What `.gitignore` drops at the end of a line, unless escaped (`gitignore(5)`, git 2.54):
+/// the space that ends a pattern of `.gitattributes`.
+const TRAILING_SPACE: char = PATTERN_END;
 
 /// Whether the path git ignores `pattern`, once written, is read by git as written: a
 /// pattern of a line that does not start with the mark of a comment and does not end with a
@@ -137,7 +141,7 @@ fn is_ignore_pattern(pattern: &str) -> bool {
         && pattern.strip_suffix(TRAILING_SPACE).is_none_or(|rest| {
             rest.chars()
                 .rev()
-                .take_while(|character| *character == IGNORE_ESCAPE)
+                .take_while(|character| *character == GIT_ESCAPE)
                 .fold(false, |odd, _| !odd)
         })
 }
@@ -153,9 +157,6 @@ fn is_heavy_pattern(pattern: &str) -> bool {
 /// What opens and closes a pattern of `.gitattributes` quoted in the manner of C, as git
 /// reads a pattern that starts with it.
 const PATTERN_QUOTE: char = '"';
-
-/// What escapes a character in a quoted pattern.
-const PATTERN_ESCAPE: char = '\\';
 
 /// What ends a pattern of `.gitattributes`, unless the pattern is quoted.
 const PATTERN_END: char = ' ';
@@ -177,8 +178,8 @@ fn attribute_pattern(pattern: &str) -> Cow<'_, str> {
     let mut quoted = String::with_capacity(pattern.len());
     quoted.push(PATTERN_QUOTE);
     for character in pattern.chars() {
-        if character == PATTERN_QUOTE || character == PATTERN_ESCAPE {
-            quoted.push(PATTERN_ESCAPE);
+        if character == PATTERN_QUOTE || character == GIT_ESCAPE {
+            quoted.push(GIT_ESCAPE);
         }
         quoted.push(character);
     }

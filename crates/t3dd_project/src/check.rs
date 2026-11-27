@@ -203,18 +203,32 @@ impl Project<'_> {
     /// `project.module.check_presence`: proves, on the binary at `binary`, which modules it
     /// links and with which options, against the graph Cargo resolves for its build mark.
     pub fn check_presence(&self, binary: &Path) -> Result<PresenceReport, EngineError> {
-        let mut file =
-            std::fs::File::open(binary).map_err(|error| io_failed("read", binary, &error))?;
-        self.check_presence_of(binary, &mut file)
+        // The binary is closed once its mark is read, before any program runs.
+        let mark = {
+            let mut file =
+                std::fs::File::open(binary).map_err(|error| io_failed("read", binary, &error))?;
+            self.read_mark(binary, &mut file)?
+        };
+        self.check_presence_of_mark(binary, mark)
     }
 
-    /// [`Project::check_presence`], the binary at `binary` read from `reader`.
-    fn check_presence_of(
+    /// The one build mark of the binary at `binary`, read from `reader` by the blocks of
+    /// `project.presence.read_block_bytes`.
+    fn read_mark(
         &self,
         binary: &Path,
         reader: &mut dyn Read,
+    ) -> Result<BuildMarkText, EngineError> {
+        BuildMarkText::find_in_reader(reader, binary, self.read_block_bytes())
+    }
+
+    /// [`Project::check_presence`], from `mark`, the build mark read in the binary at
+    /// `binary`.
+    fn check_presence_of_mark(
+        &self,
+        binary: &Path,
+        mark: BuildMarkText,
     ) -> Result<PresenceReport, EngineError> {
-        let mark = BuildMarkText::find_in_reader(reader, binary, self.read_block_bytes())?;
         let Some(graph_hash) = mark.graph.filter(|_| mark.output.is_some()) else {
             return Err(fail(
                 codes::MARK_UNGENERATED,
@@ -401,9 +415,7 @@ mod tests {
                 bytes: &binary,
                 largest: 0,
             };
-            let refused = project
-                .check_presence_of(Path::new("binary"), &mut reader)
-                .err();
+            let refused = project.read_mark(Path::new("binary"), &mut reader).err();
             assert_eq!(refused.map(|error| error.code), Some(codes::MARK_ABSENT));
             // Never more read at once than a block of the setting.
             let block = usize::try_from(read_block_bytes).unwrap_or(usize::MAX);
