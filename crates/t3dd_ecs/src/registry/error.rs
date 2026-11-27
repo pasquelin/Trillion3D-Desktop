@@ -362,6 +362,18 @@ pub enum EcsError {
         /// The module that declared it again.
         second: &'static str,
     },
+    /// `ecs.duplicate_type`: one type declared under two stable names, each with the module
+    /// that declares it.
+    TypeUnderTwoNames {
+        /// The stable name of the first declaration.
+        first: &'static str,
+        /// The module of the first declaration.
+        first_module: &'static str,
+        /// The stable name of the second declaration.
+        second: &'static str,
+        /// The module of the second declaration.
+        second_module: &'static str,
+    },
     /// `ecs.declaration_refused`: the type and why.
     DeclarationRefused {
         /// The stable name of the type.
@@ -593,7 +605,7 @@ impl HasErrorCode for EcsError {
             Self::NotCopyable => codes::NOT_COPYABLE,
             Self::Full => codes::FULL,
             Self::Busy => codes::BUSY,
-            Self::DuplicateType { .. } => codes::DUPLICATE_TYPE,
+            Self::DuplicateType { .. } | Self::TypeUnderTwoNames { .. } => codes::DUPLICATE_TYPE,
             Self::DeclarationRefused { .. } => codes::DECLARATION_REFUSED,
             Self::TooManyTypes { .. } => codes::TOO_MANY_TYPES,
             Self::CellKeyOutOfRange { .. } => codes::CELL_KEY_OUT_OF_RANGE,
@@ -674,6 +686,15 @@ impl fmt::Display for EcsError {
             } => write!(
                 f,
                 "the type `{name}` is declared by the module `{first}` and again by `{second}`"
+            ),
+            Self::TypeUnderTwoNames {
+                first,
+                first_module,
+                second,
+                second_module,
+            } => write!(
+                f,
+                "the type of `{second}`, declared by the module `{second_module}`, is already declared as `{first}` by the module `{first_module}`: one type, one declaration; keep one of the two"
             ),
             Self::DeclarationRefused { ty, reason } => {
                 write!(f, "the declaration of `{ty}` is refused: {reason}")
@@ -950,6 +971,16 @@ mod tests {
                 },
                 codes::COSMETIC_READ_BY_PREDICTED,
                 "emit or write it from a system that is not `cosmetic`",
+            ),
+            (
+                EcsError::TypeUnderTwoNames {
+                    first: "a.b",
+                    first_module: "a",
+                    second: "c.d",
+                    second_module: "c",
+                },
+                codes::DUPLICATE_TYPE,
+                "already declared as `a.b` by the module `a`",
             ),
         ] {
             assert_eq!(error.code(), code);

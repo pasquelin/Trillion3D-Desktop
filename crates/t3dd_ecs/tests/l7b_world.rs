@@ -1423,13 +1423,16 @@ fn a_type_declared_twice_is_refused_at_the_freeze() -> Outcome {
         .freeze()
         .err()
         .ok_or("a second declaration of a type")?;
-    assert!(matches!(
+    // Both names and both modules said: where the other declaration is.
+    assert_eq!(
         refused,
-        EcsError::DeclarationRefused {
-            ty: "hold.twin",
-            ..
+        EcsError::TypeUnderTwoNames {
+            first: "hold.plain",
+            first_module: "hold",
+            second: "hold.twin",
+            second_module: "hold",
         }
-    ));
+    );
     Ok(())
 }
 

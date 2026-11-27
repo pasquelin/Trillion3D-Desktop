@@ -238,13 +238,15 @@ impl TypeRegistry {
             .enumerate()
             .filter_map(|(at, entry)| Some((ComponentKey(u16::try_from(at).ok()?), entry)))
         {
-            if by_type
-                .insert((entry.decl.ops().type_id)(), (key, entry.decl))
-                .is_some()
+            if let Some((first, _)) =
+                by_type.insert((entry.decl.ops().type_id)(), (key, entry.decl))
             {
-                return Err(EcsError::DeclarationRefused {
-                    ty: entry.decl.desc.stable_name,
-                    reason: "its type is already declared under another stable name: one type, one declaration",
+                let first = entries.get(first.index()).ok_or(EcsError::UnknownType)?;
+                return Err(EcsError::TypeUnderTwoNames {
+                    first: first.decl.desc.stable_name,
+                    first_module: first.module,
+                    second: entry.decl.desc.stable_name,
+                    second_module: entry.module,
                 });
             }
         }
