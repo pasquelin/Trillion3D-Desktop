@@ -71,7 +71,8 @@ pub mod codes {
         pub BUSY = "ecs.busy"
     );
     t3dd_base::error_code!(
-        /// Two modules declare a type of the same stable name.
+        /// A type is declared twice: one stable name by two modules, or one type under two
+        /// stable names.
         pub DUPLICATE_TYPE = "ecs.duplicate_type"
     );
     t3dd_base::error_code!(
