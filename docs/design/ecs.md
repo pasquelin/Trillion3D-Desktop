@@ -1121,7 +1121,7 @@ déclaration :
 | `accesses` | liste de `(AccessKey, Read \| Write)` : un type de composant, une ressource, un type d'événement ; plus `Structural` s'il enregistre des changements différés |
 | `activation` | sur changement (défaut), à chaque pas, à une échéance, `always` (§3.6) |
 | `exclusive` | vrai s'il lui faut `&mut World` : il devient un nœud exclusif, une barrière dans le graphe |
-| `order` | contraintes d'ordre déclarées (`after`, `before`, par nom ou par ensemble nommé) |
+| `order` | contraintes d'ordre déclarées (`after`, `before`, par nom ou par ensemble nommé : un ensemble nommé est un module, `frame.md` amendement 13 point 88) |
 | `phase` | la phase de frame où il tourne — noms et sens fixés par `frame.md` |
 | `family` (seconde passe) | la famille à cadence et à budget dont il est membre (`#[system(family = "npc_decide")]`), ou aucune ; la famille, sa cadence et son budget sont déclarés par le module auprès de `frame.md` (`SystemFamily`, §3.16, point 9). Un nom de famille est un **`NameKey`** de `core.md` (`SystemFamily.name`, `frame.md` §4) : **un seul segment**, grammaire `[a-z][a-z0-9_]*`, de 1 à 31 octets, sans point (`npc_decide`, jamais `npc.decide`) ; il devient le segment `<famille>` de la seule clé de budget, `frame.family.<famille>.budget_permille` (`frame.md` §9). La dérivation vérifie le texte de l'attribut avec la même grammaire, dès la compilation, et son message cite le code du socle `base.name_key_invalid` ; un nom déjà pris par une autre famille est refusé par `frame.md` à la déclaration (`frame.family_duplicate`, `frame-L3`), pas ici |
 
