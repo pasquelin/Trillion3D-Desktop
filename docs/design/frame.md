@@ -2184,7 +2184,7 @@ pub struct StepVariant { pub actions: ActionSource, pub side_nodes: SideNodes,  
 pub trait BoundaryHook: Send {
     fn before_input(&mut self, stamp: &PlayStamp, command: CommandId) -> Result<(), CommandError>;  // may refuse
     fn after_input(&mut self, stamp: &PlayStamp, command: CommandId, args: &dyn PlayArgs);
-    fn player_change(&mut self, change: &PlayerChange) -> ChangeRoute;                              // Here | DatedForGroup
+    fn player_change(&mut self, call: InvocationId, change: &PlayerChange) -> ChangeRoute;          // Here | DatedForGroup (the call answered pending); commandes.md amendment 34 point 1
 }
 /// frame-L3: called when node S1 deposits a settings version for the track.
 pub trait SettingsFanout: Send { fn deposited(&mut self, track: TrackId, version: &SettingsVersion, at: TickIndex); }
