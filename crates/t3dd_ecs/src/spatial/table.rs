@@ -67,6 +67,12 @@ pub(crate) const SLOT_BYTES: usize = 24;
 
 const _: () = assert!(size_of::<Slot>() == SLOT_BYTES);
 
+/// Fixed (format): the bytes of an entry of a node number: seven numbers, a stamp and its marks
+/// (docs/design/ecs.md amendment 29 point 15 (a)); checked when the crate compiles.
+const NODE_ENTRY_BYTES: usize = 36;
+
+const _: () = assert!(size_of::<NodeEntry>() == NODE_ENTRY_BYTES);
+
 /// The name of the memory account of the table of the hierarchy (docs/design/ecs.md §6.2).
 pub const HIERARCHY_ACCOUNT: &str = "ecs.hierarchy";
 
@@ -262,7 +268,9 @@ pub struct HierarchyTable {
     by_rank: Vec<u32>,
     /// Whether the order of the pages changed since the ranks were made.
     order_changed: bool,
-    /// The slots a page holds: `ecs.chunk.target_bytes` over the bytes of a slot.
+    /// The slots a page holds: `ecs.chunk.target_bytes` over the bytes of a slot, read once, when
+    /// the table is made; a change of the setting after it is not followed (docs/design/ecs.md
+    /// amendment 29 point 1 (a)).
     room: usize,
     /// The pages that hold their room in memory: in the order, or in the reserve until the
     /// trim gives it back.
@@ -374,7 +382,8 @@ impl<'t> Iterator for SlotWalk<'t> {
 }
 
 impl HierarchyTable {
-    /// An empty table, its pages of `page_bytes` bytes, its memory counted in `account`.
+    /// An empty table, its pages of `page_bytes` bytes, read once here and never again, its
+    /// memory counted in `account`.
     pub(crate) fn new(page_bytes: usize, account: MemoryAccount) -> Self {
         Self {
             pages: Vec::new(),
@@ -1250,8 +1259,8 @@ impl HierarchyTable {
     /// no walk of the trees nor of the depths.
     pub(crate) fn depth(&self) -> u16 {
         self.depth_counts
-            .iter()
-            .rposition(|&count| count > 0)
+            .len()
+            .checked_sub(1)
             .and_then(|depth| u16::try_from(depth).ok())
             .unwrap_or(0)
     }
@@ -1340,11 +1349,9 @@ impl HierarchyTable {
         if self.last_page != previous || self.by_rank.len() != rank {
             return Err("the end of the order".into());
         }
-        let mut held = self.depth_counts.clone();
-        while held.last() == Some(&0) {
-            held.pop();
-        }
-        if held != counts || self.live_nodes != counts.iter().sum::<u32>() as usize {
+        // The counts end on a count above zero: `count_depths` keeps it so, and `depth` reads it.
+        let held = &self.depth_counts;
+        if *held != counts || self.live_nodes != counts.iter().sum::<u32>() as usize {
             return Err(format!("the counts by depth: {held:?} against {counts:?}"));
         }
         for (number, entry) in self.nodes.iter().enumerate() {
@@ -1405,10 +1412,11 @@ impl HierarchyTable {
             .map(|page| page.slots.as_ptr().addr())
     }
 
-    /// The entities of the slots in the order of the walk, with their depths.
-    pub(crate) fn walk_order(&self) -> Vec<(EntityHandle, u16)> {
+    /// The entities of the slots in the order of the walk, with their depths and their node
+    /// numbers.
+    pub(crate) fn walk_order(&self) -> Vec<(EntityHandle, u16, u32)> {
         self.slots_from(0)
-            .map(|(_, slot)| (slot.entity, slot.depth))
+            .map(|(_, slot)| (slot.entity, slot.depth, slot.node))
             .collect()
     }
 }

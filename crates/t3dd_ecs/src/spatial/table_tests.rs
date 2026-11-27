@@ -74,7 +74,7 @@ fn walk(world: &World) -> Result<Vec<EntityHandle>, EcsError> {
         .resource::<HierarchyTable>()?
         .walk_order()
         .into_iter()
-        .map(|(entity, _)| entity)
+        .map(|(entity, _, _)| entity)
         .collect())
 }
 
@@ -420,6 +420,47 @@ fn appending_past_a_full_page_moves_no_slot() -> Outcome {
         status.pages
     );
     checked(&world)
+}
+
+/// A root of three pages of children, its pages full: half the children of its third page
+/// destroyed one by one, the page staying past the fill of a merge; then all but one of its
+/// second page.
+/// The second page, whose page before is full, gives its slot to the front of the third, which
+/// has the room: a page less, the order of the walk kept, the placements exact.
+#[test]
+fn a_page_merges_with_the_next_one() -> Outcome {
+    let mut world = world()?;
+    let room = room(&world)?;
+    let children = 3 * u32::try_from(room)?;
+    let root = tree(&mut world, children + 1, children)?;
+    let order = walk(&world)?;
+    let page = usize::try_from(room)?;
+    // The slots of the pages: the root and the first children on the first, then a page each,
+    // the last child alone on a fourth.
+    let third: Vec<EntityHandle> = order.iter().skip(2 * page).take(page).copied().collect();
+    let second: Vec<EntityHandle> = order.iter().skip(page).take(page).copied().collect();
+    // Half of the third page kept, past the fill of a merge; one child of the second.
+    let keep = page / 2;
+    let fill = world.resource::<HierarchyTable>()?.rules.page_merge_fill;
+    assert!(t3dd_base::noise::real(room / 2) >= fill * t3dd_base::noise::real(room));
+    for &child in third.iter().skip(keep) {
+        world.destroy_now(child)?;
+    }
+    let pages = world.hierarchy_status()?.pages;
+    for &child in second.iter().skip(1) {
+        world.destroy_now(child)?;
+    }
+    assert_eq!(world.hierarchy_status()?.pages, pages - 1);
+    checked(&world)?;
+    propagate(&mut world)?;
+    let left = walk(&world)?;
+    let mut expected: Vec<EntityHandle> = order.iter().take(page + 1).copied().collect();
+    expected.extend(third.iter().take(keep));
+    expected.extend(order.iter().skip(3 * page));
+    assert_eq!(left, expected);
+    assert_eq!(left.first(), Some(&root));
+    assert!(is_exact(&mut world, &left)?);
+    Ok(())
 }
 
 /// A root of five pages of children destroyed: every child alone, every page in the reserve;
