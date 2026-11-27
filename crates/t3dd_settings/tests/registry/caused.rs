@@ -1658,6 +1658,45 @@ fn two_impositions_before_the_pass_come_back_to_the_one_in_force() {
     assert!(under(rate, cap, &[]).is_ok());
 }
 
+/// A registry with `lean`, whose session poses a pace of `main` over the default cap: the
+/// check names the cap alone, which holds its default, so no line mends it. The notes of that
+/// write, what such a set says.
+fn leaning() -> (SettingsRegistry, Vec<String>) {
+    let mut registry = capped_with(&[("lean", LeanSettings::DECL)]);
+    let (replies, _, out) = run(
+        &mut registry,
+        vec![set("lean.rate@main", SettingValue::Unsigned(OVER_THE_CAP))],
+        0,
+    );
+    assert!(
+        matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
+        "{replies:?}"
+    );
+    let noted = noted_refusals(&out).into_iter().map(String::from).collect();
+    (registry, noted)
+}
+
+#[test]
+fn a_world_that_leaves_its_authority_keeps_nothing_of_it() {
+    // A pace in force is imposed; another one is imposed, and the world leaves its pair before
+    // the next pass. The pace of the session comes back, over the default cap, and no line
+    // mends `lean`: no value imposed before may come back to a world without an authority, and
+    // the series says what a registry where nothing was imposed says, its state the same
+    // (`docs/design/reglages.md`, amendment 19, point 55 (g)).
+    let (mut registry, unmended) = leaning();
+    assert_eq!(unmended.len(), 1, "{unmended:?}");
+    impose_on_main(&mut registry, &[("lean.rate", UNDER_THE_CAP)]);
+    let (_, _, out) = run(&mut registry, vec![], 0);
+    assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
+    assert_eq!(lean_of_main(&registry).0, Some(UNDER_THE_CAP));
+    impose_on_main(&mut registry, &[("lean.rate", UNDER_THE_CAP + 1)]);
+    registry.release_imposed(TrackId::from_raw(0));
+    let (_, _, out) = run(&mut registry, vec![], 0);
+    assert_eq!(noted_refusals(&out), unmended);
+    assert_eq!(lean_of_main(&registry).0, Some(OVER_THE_CAP));
+    same_state(&registry, &leaning().0);
+}
+
 #[test]
 fn a_birth_no_line_of_its_own_mends_says_so() {
     // The scene of a world poses a pace over the default cap; the check names the cap alone,

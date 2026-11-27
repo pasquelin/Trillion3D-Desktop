@@ -4107,17 +4107,30 @@ impl SettingsRegistry {
         Ok(())
     }
 
-    /// The world `track` leaves its pair: its own sources decide again.
+    /// The world `track` leaves its pair: its own sources decide again, and it keeps nothing
+    /// of its authority, not even the imposition of before this series, which a refusal would
+    /// otherwise bring back (`docs/design/reglages.md`, amendment 19, point 55 (g)).
     pub fn release_imposed(&mut self, track: TrackId) {
         let Some(ctx) = self.track_ctx(track) else {
             return;
         };
+        let mut leaving = core::mem::take(&mut self.leaving);
         let Some(context) = self.context_mut(ctx) else {
+            self.leaving = leaving;
             return;
         };
         let former = core::mem::take(&mut context.imposed);
         context.authority = None;
         context.apply_at = None;
+        // The values leave to be freed off the frame, as at the end of a series; the buffer
+        // stays with its world.
+        context.before_kept = false;
+        for (_, value) in context.imposed_before.drain(..) {
+            if !value.is_scalar() {
+                leaving.push(value);
+            }
+        }
+        self.leaving = leaving;
         for (key, _) in former {
             self.mark(key, ctx);
         }
