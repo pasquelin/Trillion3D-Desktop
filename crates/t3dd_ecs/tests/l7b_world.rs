@@ -693,3 +693,39 @@ fn the_points_of_hold_allocate_nothing_once_warm() -> Outcome {
     assert!(moves.load(Ordering::Relaxed) > before);
     Ok(())
 }
+
+#[test]
+fn a_raw_write_of_a_type_replace_recorded_is_refused() -> Outcome {
+    let (mut world, _, _) = world()?;
+    let entity = world.create_now(&mut ReflectedValues(&[
+        (Anchor::DECL, &Anchor(1)),
+        (Plain::DECL, &Plain(1)),
+    ]))?;
+    let archetype = world.place(entity)?.archetype;
+    let block = world.place(entity)?.block;
+    let anchor = world.types().key_of::<Anchor>().ok_or("anchor")?;
+    let plain = world.types().key_of::<Plain>().ok_or("plain")?;
+    let mut binding = world.storage_binding()?;
+    let share = binding.share();
+    // A value that changes only through an application is never written in place: its
+    // replacement would write no record.
+    let refused = share
+        .read_store(anchor)?
+        .block_mut::<Anchor>(archetype, block, t3dd_ecs::change::WorldVersion(0))
+        .err();
+    assert_eq!(refused, Some(EcsError::WrongType));
+    // Another type of the same chunk is written so.
+    let plain_store = share.read_store(plain)?;
+    let mut written =
+        plain_store.block_mut::<Plain>(archetype, block, t3dd_ecs::change::WorldVersion(0))?;
+    if let Some(row) = written.first_mut() {
+        row.0 = 2;
+    }
+    drop(written);
+    drop(plain_store);
+    drop(share);
+    drop(binding);
+    assert_eq!(read::<Plain>(&world, entity)?, Plain(2));
+    assert_eq!(read::<Anchor>(&world, entity)?, Anchor(1));
+    Ok(())
+}

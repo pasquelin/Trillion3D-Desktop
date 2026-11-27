@@ -3261,7 +3261,10 @@ impl StoreRead<'_> {
     /// The rows of the chunk `block` of the column of `archetype`, to write at `version` (the
     /// version of the node of the task, `TaskContext::version`): `Busy` when the chunk is
     /// borrowed elsewhere. `WrongType` for a type held by an index (`StableIdentity`): an
-    /// identity changes only through the world, which keeps the index. `VersionOutOfStep` for
+    /// identity changes only through the world, which keeps the index; and for a type
+    /// `replace_recorded`, which changes only through an application, its replacements
+    /// recorded (docs/design/ecs.md amendment 27 point 11), a test of its declaration made when
+    /// the code compiles. `VersionOutOfStep` for
     /// a version out of the step open, or other than the version of the boundary out of a
     /// step. The raw slice of a chunk: the first write through it marks every row of the
     /// chunk at `version` (docs/design/ecs.md §3.6, the raw slice); a query marks only the
@@ -3273,7 +3276,7 @@ impl StoreRead<'_> {
         version: WorldVersion,
     ) -> Result<BlockWrite<'_, T>, EcsError> {
         self.check::<T>()?;
-        if self.indexed {
+        if self.indexed || T::DECL.replace_recorded {
             return Err(EcsError::WrongType);
         }
         self.versions.check(version, version)?;
