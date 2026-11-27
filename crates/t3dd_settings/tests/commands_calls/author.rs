@@ -954,3 +954,17 @@ fn a_save_to_a_platform_of_a_wrong_name_says_the_name() -> Outcome {
     assert!(format!("{refused:?}").contains("Bad Name"), "{refused:?}");
     Ok(())
 }
+
+#[test]
+fn a_save_to_a_platform_says_an_unknown_setting_before_the_platform() -> Outcome {
+    // A setting no module declares, and no platform named: the setting is said first, as
+    // before the platform was checked ahead of the values (`docs/design/reglages.md`,
+    // amendment 19, point 58 (e)).
+    let mut host = two_platforms();
+    let refused = host.run(
+        "setting.save",
+        r#"{"names":["calls.unknown"],"to":"platform"}"#,
+    );
+    assert_eq!(refused.error_code(), Some(codes::UNKNOWN), "{refused:?}");
+    Ok(())
+}

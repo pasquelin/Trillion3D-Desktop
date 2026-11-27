@@ -15,7 +15,7 @@ use t3dd_settings::{
 use crate::sets::{key as name_key, name};
 use crate::{
     builder, entry, file, freeze, in_world, key, noted_refusals, origin, position, prepared,
-    refusals, run, set, swap_held, under, value,
+    refusals, run, set, swap_held, under, value, write_in,
 };
 
 /// The first set: `x` under `y`.
@@ -676,6 +676,168 @@ fn a_dry_run_of_an_auto_is_judged_as_its_value() {
         "the write is refused as its dry run: {replies:?}"
     );
     assert_eq!(value(&registry, "dx.base"), SettingValue::Unsigned(4));
+}
+
+/// A count, a base derived from it, and a top that waits for the reload of its module.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "qx.settings", version = 1, default)]
+#[settings(domain = "qx", group = none, check = qx_valid)]
+pub struct QxSettings {
+    /// The count written.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test",
+              sources = "project, user, session", writer = player)]
+    pub x: u32,
+    /// Twice the count.
+    #[reflect(range(0..=128), unit = "none")]
+    #[setting(default = derived(twice_qx, reads = ["qx.x"]), origin = "reasoning: a test",
+              sources = "project, user, session", writer = player)]
+    pub base: u32,
+    /// The top, taken at the reload.
+    #[reflect(range(0..=128), unit = "none")]
+    #[setting(default = 10, machine = none, origin = "reasoning: a test",
+              sources = "project, user, session", writer = player,
+              takes_effect = reload(module, reason = "a test of a value that waits"))]
+    pub top: u32,
+}
+
+/// Twice the count of `qx`.
+fn twice_qx(view: &FactView<'_>) -> SettingValue {
+    twice_setting(view, "qx.x")
+}
+
+/// The base under the top.
+fn qx_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    under(
+        set.read(QxSettings::BASE.field).as_unsigned(),
+        set.read(QxSettings::TOP.field).as_unsigned(),
+        &["qx.x", "qx.base", "qx.top"],
+    )
+}
+
+/// A registry with `qx`, whose top of 3 runs and a top of 10 waits for its reload, the base
+/// of 2 and the count of 3 posed by the session.
+fn qx_waiting() -> SettingsRegistry {
+    let mut registry = freeze(with(&[("qx", QxSettings::DECL)]));
+    let reload = || {
+        t3dd_settings::SettingsEntry::Reloaded(t3dd_settings::Reloaded {
+            target: t3dd_settings::ReloadTarget::Module,
+            module: Some(ModuleName("qx")),
+            track: None,
+        })
+    };
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![set("qx.top", SettingValue::Unsigned(3)), reload()],
+        0,
+    );
+    assert!(
+        matches!(
+            &replies[..],
+            [
+                t3dd_settings::ReplyOutcome::Written(Ok(_)),
+                t3dd_settings::ReplyOutcome::Reloaded { applied: 1 },
+            ]
+        ),
+        "{replies:?}"
+    );
+    for (name, held) in [("qx.top", 10), ("qx.base", 2), ("qx.x", 3)] {
+        let (replies, _, _) = run(
+            &mut registry,
+            vec![set(name, SettingValue::Unsigned(held))],
+            0,
+        );
+        assert!(
+            matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
+            "{name}: {replies:?}"
+        );
+    }
+    registry
+}
+
+/// The dry runs of `auto` for the base of `qx` written in `source`: outside the task, then in a
+/// pass.
+fn qx_auto_dry_runs(
+    registry: &mut SettingsRegistry,
+    source: t3dd_settings::Source,
+) -> [Result<t3dd_settings::WriteOutcome, t3dd_settings::Refusal>; 2] {
+    let auto = t3dd_settings::WriteRequest {
+        target: t3dd_settings::SettingTarget::Name(Box::from("qx.base")),
+        value: t3dd_settings::EntryValue::Auto,
+        source,
+        dry_run: true,
+    };
+    let outside = registry.try_write(&auto);
+    let (replies, _, _) = run(registry, vec![t3dd_settings::SettingsEntry::Write(auto)], 0);
+    match replies.into_iter().next() {
+        Some(t3dd_settings::ReplyOutcome::Written(inside)) => [outside, inside],
+        other => panic!("a dry run answers a write: {other:?}"),
+    }
+}
+
+#[test]
+fn a_dry_run_of_an_auto_right_on_the_resolved_values_is_admitted() {
+    // `auto` gives the base 6: over the top of 3 that runs, under the top of 10 that waits. The
+    // write is judged on the resolved values and admitted; its dry run too, outside the task
+    // and inside a pass (`docs/design/reglages.md`, amendment 19, point 58 (a)).
+    let mut registry = qx_waiting();
+    for tried in qx_auto_dry_runs(&mut registry, t3dd_settings::Source::Session) {
+        let Ok(outcome) = tried else {
+            panic!("admitted: {tried:?}");
+        };
+        assert_eq!(outcome.status, t3dd_settings::WriteStatus::Done);
+        assert_eq!(outcome.value, SettingValue::Unsigned(6));
+        assert!(outcome.masked_by.is_none(), "{outcome:?}");
+    }
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![write_in(
+            t3dd_settings::Source::Session,
+            "qx.base",
+            t3dd_settings::EntryValue::Auto,
+        )],
+        0,
+    );
+    let [t3dd_settings::ReplyOutcome::Written(Ok(written))] = &replies[..] else {
+        panic!("the write is admitted as its dry run: {replies:?}");
+    };
+    assert!(written.refused.is_empty(), "{written:?}");
+    assert_eq!(value(&registry, "qx.base"), SettingValue::Unsigned(6));
+}
+
+#[test]
+fn a_dry_run_of_a_masked_auto_is_done_and_masked() {
+    // The player's `auto` for the base would give it 6, over the top of 3 that runs; the base
+    // of 2 of the session masks it. The write is done and masked, never judged; its dry run
+    // too, outside the task and inside a pass (`docs/design/reglages.md`, amendment 19, point
+    // 58 (a)).
+    let mut registry = qx_waiting();
+    for tried in qx_auto_dry_runs(&mut registry, t3dd_settings::Source::User) {
+        let Ok(outcome) = tried else {
+            panic!("done, masked: {tried:?}");
+        };
+        assert_eq!(outcome.status, t3dd_settings::WriteStatus::Done);
+        let Some((position, masking)) = &outcome.masked_by else {
+            panic!("masked: {outcome:?}");
+        };
+        assert_eq!(
+            (position.source(), masking),
+            (t3dd_settings::Source::Session, &SettingValue::Unsigned(2))
+        );
+    }
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![write_in(
+            t3dd_settings::Source::User,
+            "qx.base",
+            t3dd_settings::EntryValue::Auto,
+        )],
+        0,
+    );
+    let [t3dd_settings::ReplyOutcome::Written(Ok(written))] = &replies[..] else {
+        panic!("the write is done as its dry run: {replies:?}");
+    };
+    assert!(written.masked_by.is_some(), "{written:?}");
 }
 
 #[test]

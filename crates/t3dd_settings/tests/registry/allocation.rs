@@ -397,3 +397,83 @@ fn nothing_changes_nothing_is_done() {
         assert!(out.replies.is_empty() && out.events.is_empty() && out.changed_sets.is_empty());
     }
 }
+
+/// A label that a check refuses for one word: a text in a set with a check.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "label.settings", version = 1, default)]
+#[settings(domain = "label", group = none, check = label_valid)]
+pub struct LabelSettings {
+    /// The label.
+    #[reflect(length(1..=64))]
+    #[setting(default = String::from("kept"), machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub text: String,
+}
+
+/// The word the check of the label refuses.
+const REFUSED_LABEL: &str = "refused";
+
+/// The label is never the word refused.
+fn label_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    match set.read(LabelSettings::TEXT.field) {
+        SettingValue::Text(text) if &*text == REFUSED_LABEL => Err(CombinationError {
+            settings: &["label.text"],
+            reason: "the label is not the word refused",
+        }),
+        _ => Ok(()),
+    }
+}
+
+#[test]
+fn a_refused_dry_run_frees_nothing_more_in_the_task() {
+    // A dry run of a text, in a pass, that the check of its set refuses, and one it admits:
+    // the refused one frees nothing more in the task than the admitted one. The value it would
+    // read back leaves with the values released, freed off the frame, as on an admission
+    // (`docs/design/reglages.md`, amendment 19, point 58 (d)).
+    let mut start = builder(HostProfile::Development);
+    if let Err(error) = start.add_set(ModuleName("label"), LabelSettings::DECL) {
+        panic!("the label is declared: {error}");
+    }
+    let mut registry = freeze(start);
+    let mut batch = SettingsBatch::new();
+    let mut out = VersionOut::new();
+    // What the task frees for a dry run of `text`, and whether it is refused.
+    let mut freed = |round: u64, text: &str| {
+        batch.push(
+            round,
+            SettingsEntry::Write(WriteRequest {
+                target: SettingTarget::Ref(LabelSettings::TEXT, Address::Common),
+                value: EntryValue::Value(SettingValue::Text(Box::from(text))),
+                source: Source::Session,
+                dry_run: true,
+            }),
+        );
+        let task = allocation_counter::measure(|| {
+            registry.apply_batch(&mut batch, &mut out);
+        });
+        let refused = match &out.replies[..] {
+            [
+                t3dd_settings::SettingsReply {
+                    outcome: t3dd_settings::ReplyOutcome::Written(outcome),
+                    ..
+                },
+            ] => outcome.is_err(),
+            other => panic!("one dry run: {other:?}"),
+        };
+        out.free_released();
+        let kept = u64::try_from(task.count_current).unwrap_or_default();
+        (task.count_total.saturating_sub(kept), refused)
+    };
+    // The first rounds make the buffers; the later ones reuse them.
+    for round in 0..4 {
+        let admitted = freed(round, "fine");
+        let refused = freed(round, REFUSED_LABEL);
+        assert_eq!((admitted.1, refused.1), (false, true));
+        if round > 1 {
+            assert_eq!(
+                refused.0, admitted.0,
+                "round {round}: a refused dry run frees nothing more in the task than an admitted one"
+            );
+        }
+    }
+}
