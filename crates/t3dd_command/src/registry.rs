@@ -243,7 +243,7 @@ pub struct Registry {
     /// commands, where passes may share a step.
     pub(crate) service_passes: AtomicU64,
     /// For each list node S2 serves from its head (the global queue, the ends in slices, the
-    /// starts held), how many of the elements at its head were counted already in
+    /// starts held, the commands waiting for a retry), how many of the elements at its head were counted already in
     /// `deferred_by_budget` or `deferred_by_room`: an element left over several passes is
     /// counted once. Read and written by node S2 only.
     pub(crate) left_counted: [AtomicUsize; crate::boundary::LEFT_LISTS],

@@ -735,10 +735,11 @@ fn global_table_bound_holds_for_ends_and_retries() -> Outcome {
         .store(true, core::sync::atomic::Ordering::Release);
     let (counted, report) = service.pass();
     assert_eq!(counted, 0);
-    // Each stays in its list, in its order; counted as left for want of a place.
+    // Each stays in its list, in its order; each counted, once, as left for want of a
+    // place: the three ends and the two retries.
     let registry = &service.registry;
     assert_eq!((registry.poses.len(), registry.later.len()), (3, 2));
-    assert_eq!(report.deferred_by_room, 3);
+    assert_eq!((report.deferred_by_room, report.deferred_by_budget), (5, 0));
     assert_eq!(service.global.waiting(), registry.global_queue.capacity());
     // Room made: the table goes out, then they come, the retry first, each list in order.
     let _ = drain(registry);

@@ -1852,9 +1852,11 @@ const LEFT_GLOBAL: usize = 0;
 const LEFT_POSES: usize = 1;
 /// Fixed (structure): the rank of the list of the starts held for room.
 const LEFT_HELD: usize = 2;
+/// Fixed (structure): the rank of the list of the commands waiting for a retry.
+const LEFT_LATER: usize = 3;
 /// Fixed (structure): the lists node S2 serves from their head: the global queue, the ends
-/// applied in several slices, the starts held.
-pub(crate) const LEFT_LISTS: usize = 3;
+/// applied in several slices, the starts held, the commands waiting for a retry.
+pub(crate) const LEFT_LISTS: usize = 4;
 
 /// What node S2 leaves at the head of a list it serves, counted once per element, in
 /// `deferred_by_budget` or in `deferred_by_room`, over as many passes as it waits.
@@ -1966,7 +1968,9 @@ impl ServicePass<'_> {
                 }
                 None => still,
             };
-            self.registry.left_counted[list].store(counted, Ordering::Relaxed);
+            if counted != left.counted {
+                self.registry.left_counted[list].store(counted, Ordering::Relaxed);
+            }
         }
         if newly_budget > 0 {
             self.registry
@@ -2097,11 +2101,17 @@ impl ServicePass<'_> {
             if !self.may_begin() {
                 self.retry_due = true;
                 self.retry_left = todo - done;
+                // Counted when no place was left for their answers; a retry the deadline cuts
+                // is not counted, as before.
+                if self.refused_by_room {
+                    self.leave(LEFT_LATER, todo - done);
+                }
                 return true;
             }
             let Some(envelope) = registry.later.pop() else {
                 break;
             };
+            self.left[LEFT_LATER].taken += 1;
             match envelope.command.and_then(|id| registry.decl(id)) {
                 Some(decl) => self.prepare(envelope, decl),
                 None => self.lost(envelope),
@@ -2109,9 +2119,12 @@ impl ServicePass<'_> {
             if self.retry_due {
                 // Due again from the first: those not reached go behind, in their order.
                 self.rotate_later(todo - done - 1);
+                self.left[LEFT_LATER].left = None;
                 return false;
             }
         }
+        // The retry is over: nothing it was to reach is left at the head.
+        self.left[LEFT_LATER].left = None;
         false
     }
 
@@ -2144,7 +2157,6 @@ impl ServicePass<'_> {
     /// deadline, they wait for the next pass.
     fn restart_held(&mut self) {
         let registry = self.registry;
-        self.left[LEFT_HELD].left = None;
         for _ in 0..registry.held_starts.len() {
             if registry.outbound.is_full() {
                 return;
@@ -2154,11 +2166,14 @@ impl ServicePass<'_> {
                 return;
             }
             let Some(held) = registry.held_starts.pop() else {
-                return;
+                break;
             };
             self.left[LEFT_HELD].taken += 1;
             self.announce(held);
         }
+        // Each start held was tried: those held again are behind, none waits at the head; a
+        // call that stops early keeps what an earlier one of the pass left.
+        self.left[LEFT_HELD].left = None;
     }
 
     /// Puts the `pending` of a prepared job out, then spawns the job: its final answer can
