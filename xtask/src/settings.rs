@@ -410,12 +410,8 @@ fn declaration_of<S: SettingSetValue + Reflected + Default>() -> &'static Settin
 /// value of the session the setting refuses answers `invalid_arguments`; a project file that
 /// does not read, or an entry of it refused, [`PROJECT_FILE_INVALID`].
 pub fn resolve(root: &Path, session: &Session) -> Result<Resolved, CommandError> {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
-    for set in SETS {
-        builder
-            .add_set(MODULE, set)
-            .map_err(|error| internal(&format!("the settings of the tooling: {error}")))?;
-    }
+    let mut builder = tooling_builder()
+        .map_err(|error| internal(&format!("the settings of the tooling: {error}")))?;
     if let Some(parsed) = project_file(root, &builder)? {
         builder.add_source_file(parsed);
     }
@@ -442,6 +438,15 @@ pub fn resolve(root: &Path, session: &Session) -> Result<Resolved, CommandError>
         )));
     }
     Ok(Resolved { registry })
+}
+
+/// The builder of the settings of the tooling: every set declared, nothing else given yet.
+fn tooling_builder() -> Result<SettingsBuilder, t3dd_settings::SettingsError> {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
+    for set in SETS {
+        builder.add_set(MODULE, set)?;
+    }
+    Ok(builder)
 }
 
 /// The project file of the repository at `root`, read for `builder`; `None` when there is none.
@@ -680,18 +685,10 @@ mod tests {
         let declared: usize = SETS.iter().map(|set| set.settings.len()).sum();
         assert_eq!(ours, declared);
         for machine in synthetic_machines() {
-            let mut builder = t3dd_settings::SettingsBuilder::new(
-                &[],
-                t3dd_base::HostKind::Tool,
-                t3dd_base::HostProfile::Development,
-            );
-            for set in SETS {
-                builder.add_set(super::MODULE, set).map_err(|error| {
-                    crate::error::Error::Failed {
-                        message: error.to_string(),
-                    }
+            let mut builder =
+                super::tooling_builder().map_err(|error| crate::error::Error::Failed {
+                    message: error.to_string(),
                 })?;
-            }
             builder.add_facts(machine.facts);
             let (_, report) = builder
                 .freeze()

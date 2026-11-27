@@ -39,7 +39,7 @@ use crate::process;
 pub const TEST_PACKAGE: &str = "t3dd_settings";
 
 /// The target of the test, `tests/commands_coverage.rs` of its package.
-pub const TEST_TARGET: &str = "commands_coverage";
+const TEST_TARGET: &str = "commands_coverage";
 
 /// The test, by its whole path in its target.
 pub const TEST_NAME: &str = "settings_coverage";
@@ -59,7 +59,7 @@ const GAME_MANIFEST: &str = "Cargo.toml";
 pub const REPORT_FILE: &str = "settings-coverage.json";
 
 /// The format of the report.
-pub const REPORT_FORMAT: &str = "t3dd.settings-coverage.v1";
+const REPORT_FORMAT: &str = "t3dd.settings-coverage.v1";
 
 /// What `cargo test` writes when exactly one test passed: the proof that the test ran.
 const ONE_PASSED: &str = "test result: ok. 1 passed";
@@ -169,7 +169,7 @@ impl NamedConstant {
 /// The constants the declarations name, from the lines `printed` by the test
 /// `settings_coverage` (its declarations, frozen in a registry); none when the test printed no
 /// such list. A line that does not read is an error: the join never passes over it.
-pub fn named_constants(printed: &[String]) -> Result<Option<Vec<NamedConstant>>> {
+fn named_constants(printed: &[String]) -> Result<Option<Vec<NamedConstant>>> {
     let Some(at) = printed.iter().position(|line| line.trim() == NAMED_HEADING) else {
         return Ok(None);
     };
@@ -376,7 +376,7 @@ pub fn variables_point(settings: &[crate::hardcoded::ListedBuildSetting]) -> Res
 
 /// The lines the test printed, from what `cargo test --show-output` wrote: those between its
 /// heading `---- <test> stdout ----` and the next line that holds nothing.
-pub fn printed_lines(output: &[String], test: &str) -> Vec<String> {
+fn printed_lines(output: &[String], test: &str) -> Vec<String> {
     let heading = format!("---- {test} stdout ----");
     output
         .iter()
