@@ -10,7 +10,12 @@ use core::ops::RangeInclusive;
 use t3dd_base::{NS_PER_MS, NanoDuration};
 use t3dd_settings::{CombinationError, SettingRef};
 
-use super::{Count, ProbeValue, ReserveRule, SchedulerConfig, SettingNumber, TaskError};
+use t3dd_topology::ThreadClass;
+
+use super::{
+    Choice, Count, ProbeValue, ReserveRule, SchedulerConfig, SettingNumber, TaskError,
+    ThrottleConfig,
+};
 use crate::commands::{
     GraphTableSettings, TaskDedicatedStackSettings, TaskFixedTaskSlotsSettings,
     TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings, TaskNoiseSettings, TaskPerfHintSettings,
@@ -20,6 +25,10 @@ use crate::commands::{
     factors_valid, frame_workers_valid, interrupt_valid, local_queue_valid, reread_interval_valid,
     wake_fill_valid,
 };
+use crate::graph::GraphConfig;
+use crate::job::JobConfig;
+use crate::lane::LaneConfig;
+use crate::timer::TimerConfig;
 
 /// A number a setting holds, as a refusal says it.
 trait Number: Copy + PartialOrd {
@@ -58,8 +67,20 @@ fn within<T: Number>(
     if range.contains(&value) {
         return Ok(());
     }
+    within_named(name_of(setting), value, range)
+}
+
+/// `value` within `range`, the range of the setting named `setting`.
+fn within_named<T: Number>(
+    setting: &'static str,
+    value: T,
+    range: RangeInclusive<T>,
+) -> Result<(), TaskError> {
+    if range.contains(&value) {
+        return Ok(());
+    }
     Err(TaskError::SettingOutOfRange {
-        setting: name_of(setting),
+        setting,
         value: value.number(),
         lowest: range.start().number(),
         highest: range.end().number(),
@@ -154,6 +175,8 @@ fn probe_real(value: ProbeValue) -> Option<f64> {
 /// of the combination and why.
 pub(crate) fn check_config(config: &SchedulerConfig) -> Result<(), TaskError> {
     type T = TaskSettings;
+    every_field_is_judged(config);
+    check_choices(config)?;
     count(
         T::FRAME_WORKERS,
         config.frame_workers,
@@ -389,9 +412,8 @@ fn check_throttle(config: &SchedulerConfig) -> Result<(), TaskError> {
         throttle.interval,
         TaskTopologySettings::REREAD_INTERVAL_MS_RANGE,
     )?;
-    combined(reread_interval_valid(Some(
-        throttle.interval.0.div_ceil(NS_PER_MS),
-    )))?;
+    // Compared in nanoseconds, without rounding, by the rule of the registry.
+    combined(reread_interval_valid(Some(throttle.interval.0)))?;
     within(
         P::PROBE_ITERATIONS,
         throttle.least_iterations,
@@ -561,13 +583,267 @@ fn check_tables(config: &SchedulerConfig) -> Result<(), TaskError> {
         jobs.step_overruns_before_demotion,
         T::STEP_OVERRUNS_BEFORE_DEMOTION_RANGE,
     )?;
-    if jobs.pause_at_thermal < crate::job::PAUSE_AT_THERMAL_LEAST {
-        return Err(TaskError::SettingsRefused {
-            settings: &["task.background.pause_at_thermal"],
-            reason: "the background gives way at `warm`, `hot` or `overheat`, never cooler",
-        });
+    // `job.max_running`, which `t3dd_command` declares and checks: refused outside its
+    // bounds there, never brought back.
+    let (fewest, most) = t3dd_command::settings::bounds::JOB_MAX_RUNNING;
+    within_named(COMMAND_PLACES, jobs.command_places, fewest..=most)?;
+    // One of the levels the declaration offers (`PauseAtThermal`), read from it: its floor
+    // and its name follow the declaration.
+    chosen(
+        crate::commands::TaskBackgroundSettings::PAUSE_AT_THERMAL,
+        jobs.pause_at_thermal,
+        crate::commands::PauseAtThermal::level,
+        |level| level.name(),
+    )
+}
+
+/// The combinations of `config` judged once its rules are resolved, by the functions of the
+/// registry (amendment 26 point 19 (d)): `frame` frame workers against `participants`
+/// participants, and the factor of the probe against its threshold of return, the ratio of
+/// the levels `measured` known. Where a side is left to its rule, the registry judges its
+/// derived value: so does this, and both verdicts are the same.
+///
+/// # Errors
+///
+/// `task.setting_out_of_range` for a combination refused.
+pub(crate) fn check_resolved(
+    config: &SchedulerConfig,
+    frame: u32,
+    participants: u32,
+    topology: &t3dd_topology::CpuTopology,
+    measured: Option<f64>,
+) -> Result<(), TaskError> {
+    combined(frame_workers_valid(
+        Some(u64::from(frame)),
+        Some(u64::from(participants)),
+    ))?;
+    let (ratio, _) = super::throttle::level_ratio_of(&config.throttle, topology, measured);
+    let (factor, _, release) = super::throttle::factors_of(&config.throttle, ratio);
+    combined(factors_valid(factor, release))
+}
+
+/// The name of `job.max_running`, the setting of `t3dd_command` the places of the jobs of
+/// the commands come from.
+const COMMAND_PLACES: &str = "job.max_running";
+
+/// Every choice the declaration of `T` offers, by its ranks, from the first: what a setting
+/// of choice admits.
+fn choices<T: t3dd_settings::SettingType>() -> impl Iterator<Item = T> {
+    (0..=u16::MAX).map_while(|rank| T::from_value(&t3dd_settings::SettingValue::Choice(rank)).ok())
+}
+
+/// `value` is one the choices of the declaration give, mapped by `as_value`: refused by the
+/// name of `setting` and the name of the value otherwise.
+fn chosen<T: t3dd_settings::SettingType, V: PartialEq>(
+    setting: SettingRef,
+    value: V,
+    as_value: impl Fn(T) -> V,
+    name: impl FnOnce(&V) -> &'static str,
+) -> Result<(), TaskError> {
+    if choices::<T>().any(|choice| as_value(choice) == value) {
+        return Ok(());
     }
-    Ok(())
+    Err(TaskError::SettingNotAChoice {
+        setting: name_of(setting),
+        value: name(&value),
+    })
+}
+
+/// The name of a choice of the scheduler.
+fn choice_name(choice: &Choice) -> &'static str {
+    match choice {
+        Choice::Auto => "auto",
+        Choice::On => "on",
+        Choice::Off => "off",
+    }
+}
+
+/// The classes and the choices of `config`, each one of those its declaration offers (a
+/// configuration written by hand may hold any `ThreadClass` or `Choice`).
+fn check_choices(config: &SchedulerConfig) -> Result<(), TaskError> {
+    use crate::commands::{
+        AudioFallback, AutoOff, DedicatedClass, FrameClass, ServiceClass,
+        TaskDedicatedClassSettings as D,
+    };
+    type T = TaskSettings;
+    let class_name = |class: &ThreadClass| class.name();
+    // The class of the frame workers: a choice of `task.frame_class`, or, in the editor host
+    // while a child game plays, of `task.editor.class_while_playing` (`frame_class_of`).
+    let while_playing = choices::<crate::commands::EditorClass>()
+        .any(|choice| choice.class() == config.frame_class);
+    if !while_playing {
+        chosen(
+            T::FRAME_CLASS,
+            config.frame_class,
+            FrameClass::class,
+            class_name,
+        )?;
+    }
+    chosen(
+        T::CONDUCTOR_CLASS,
+        config.conductor_class,
+        FrameClass::class,
+        class_name,
+    )?;
+    if let Some(service) = config.service_class {
+        chosen(T::SERVICE_CLASS, service, ServiceClass::class, class_name)?;
+    }
+    chosen(
+        D::LINK,
+        config.dedicated_class,
+        DedicatedClass::class,
+        class_name,
+    )?;
+    chosen(
+        D::PERIPHERAL,
+        config.peripheral_class,
+        DedicatedClass::class,
+        class_name,
+    )?;
+    chosen(
+        D::PERIPHERAL_CLOCK,
+        config.peripheral_clock_class,
+        DedicatedClass::class,
+        class_name,
+    )?;
+    chosen(
+        T::REALTIME_AUDIO_FALLBACK_CLASS,
+        config.realtime_audio_fallback_class,
+        AudioFallback::class,
+        class_name,
+    )?;
+    chosen(
+        T::TAIL_FAST_ONLY,
+        config.tail_fast_only,
+        AutoOff::choice,
+        choice_name,
+    )
+}
+
+/// Every field of a configuration, named here without `..`: a field added to it stops the
+/// build until it is named here, judged above or said to be no setting of this crate.
+const fn every_field_is_judged(config: &SchedulerConfig) {
+    let SchedulerConfig {
+        frame_workers: _,
+        service_workers: _,
+        max_blocking: _,
+        max_participants: _,
+        attached_participants_max: _,
+        worker_rules: _,
+        global_queue_slots: _,
+        global_queue_rule: _,
+        fixed_task_slots: _,
+        fixed_task_rule: _,
+        boxed_task_slots: _,
+        // Every placement is a choice of `task.pin_workers`.
+        pin_workers: _,
+        local_queue_slots: _,
+        attached_inbox_slots: _,
+        frame_class: _,
+        conductor_class: _,
+        service_class: _,
+        dedicated_class: _,
+        peripheral_class: _,
+        peripheral_clock_class: _,
+        realtime_audio_fallback_class: _,
+        // `Auto`, `On` and `Off` are all choices of `task.service_helps_frame` and of
+        // `task.steal.domain_first`; both policies of `task.wake_policy` and the three of
+        // `task.frame_helps_background` are choices too.
+        service_helps_frame: _,
+        tail_fast_only: _,
+        steal_domain_first: _,
+        spin_ratio_frame: _,
+        spin_ratio_service: _,
+        spin_max_fraction: _,
+        spin_round_trips: _,
+        spin_max_dispersion: _,
+        spin_fallback_percentile: _,
+        spin_calibration_max: _,
+        spins_before_yield: _,
+        wake_policy: _,
+        wake_burst_ratio: _,
+        max_searching_ratio: _,
+        steal_retries: _,
+        batch_budget_fraction: _,
+        background_step_budget_fraction: _,
+        frame_helps_background: _,
+        counters: _,
+        overflow_report_interval: _,
+        stack_bytes_frame: _,
+        stack_bytes_service: _,
+        stack_bytes_dedicated: _,
+        stack_bytes_peripheral: _,
+        stack_bytes_peripheral_clock: _,
+        max_dedicated_threads: _,
+        threads_per_place: _,
+        perf_hint: _,
+        perf_hint_queue_slots: _,
+        perf_hint_wake_fill_fraction: _,
+        same_level_ratio: _,
+        // Of other domains: `memory.arena.*`, the fact `clock.resolution_ns`, the period of
+        // the image the conductor gives.
+        arena_initial_bytes: _,
+        arena_retention: _,
+        arena_high_water_window: _,
+        clock_resolution: _,
+        initial_frame_period: _,
+        throttle,
+        graph,
+        lanes,
+        timers,
+        jobs,
+    } = config;
+    let ThrottleConfig {
+        probe: _,
+        interval: _,
+        most_iterations: _,
+        least_iterations: _,
+        min_resolution_multiple: _,
+        calibration_runs: _,
+        slowdown_factor: _,
+        release_factor: _,
+        factor_margin: _,
+        level_ratio: _,
+        level_calibration: _,
+        level_interrupt_factor: _,
+        level_least_durations: _,
+        noise: _,
+        confirmations: _,
+        max_probe_age: _,
+        max_probe_age_intervals: _,
+        confined_probes: _,
+    } = throttle;
+    let GraphConfig {
+        graphs_initial: _,
+        graphs_limit: _,
+        ports_max: _,
+        inline_plans_max: _,
+        batches_per_participant: _,
+        min_blocks_per_batch: _,
+        chain_exclusive: _,
+        wake_worth_ratio: _,
+        cost_learning_weight: _,
+        cost_sample_period: _,
+        node_timing: _,
+        panic_on_system: _,
+        capture_backtrace: _,
+        // Every seed is admitted.
+        shuffle_seed: _,
+    } = graph;
+    let LaneConfig { max_lanes: _ } = lanes;
+    let TimerConfig {
+        max_timers: _,
+        tolerance_fraction: _,
+        service_timer_slack_us: _,
+    } = timers;
+    let JobConfig {
+        job_slots: _,
+        job_slots_rule: _,
+        command_places: _,
+        step_overruns_before_demotion: _,
+        respect_energy: _,
+        pause_at_thermal: _,
+    } = jobs;
 }
 
 #[cfg(test)]
@@ -575,7 +851,7 @@ mod tests {
     use t3dd_base::{NS_PER_MS, NanoDuration};
 
     use super::check_config;
-    use crate::commands::{TaskSettings, TaskTopologySettings};
+    use crate::commands::{REREAD_INTERVAL_LEAST_MS, TaskSettings};
     use crate::participant::{Count, SchedulerConfig, SettingNumber, TaskError};
 
     /// The declared defaults pass; a value outside its range is refused by its name, its
@@ -619,17 +895,149 @@ mod tests {
             Err(TaskError::SettingsRefused { settings, .. })
                 if settings.contains(&"task.max_participants")
         ));
+        // A nanosecond under the shortest interval: compared without rounding, refused.
         let mut config = SchedulerConfig::default();
-        let below = TaskTopologySettings::REREAD_INTERVAL_MS_DEFAULT / 10;
-        config.throttle.interval = NanoDuration(u64::from(below) * NS_PER_MS);
+        config.throttle.interval = NanoDuration(REREAD_INTERVAL_LEAST_MS * NS_PER_MS - 1);
         assert!(matches!(
             check_config(&config),
             Err(TaskError::SettingsRefused { settings, .. })
                 if settings.contains(&"task.topology.reread_interval_ms")
         ));
-        // `job.max_running` is `t3dd_command`'s, taken as it is.
+        config.throttle.interval = NanoDuration(REREAD_INTERVAL_LEAST_MS * NS_PER_MS);
+        assert_eq!(check_config(&config), Ok(()));
+        // `job.max_running` is judged by the bounds `t3dd_command` declares.
+        let (fewest, most) = t3dd_command::settings::bounds::JOB_MAX_RUNNING;
+        for refused in [fewest - 1, most + 1, u32::MAX] {
+            let mut config = SchedulerConfig::default();
+            config.jobs.command_places = refused;
+            assert!(
+                matches!(
+                    check_config(&config),
+                    Err(TaskError::SettingOutOfRange {
+                        setting: "job.max_running",
+                        ..
+                    })
+                ),
+                "{refused}"
+            );
+        }
         let mut config = SchedulerConfig::default();
-        config.jobs.command_places = u32::MAX;
+        config.jobs.command_places = most;
+        assert_eq!(check_config(&config), Ok(()));
+    }
+
+    /// Each setting the scheduler once brought back to its range is refused out of it, by
+    /// its name (amendment 26 point 15 (d)).
+    #[test]
+    fn each_setting_once_brought_back_is_refused() {
+        type T = TaskSettings;
+        let refused = |config: &SchedulerConfig, name: &str| {
+            assert!(
+                matches!(
+                    check_config(config),
+                    Err(TaskError::SettingOutOfRange { setting, .. }) if setting == name
+                ),
+                "{name}: {:?}",
+                check_config(config)
+            );
+        };
+        let mut config = SchedulerConfig::default();
+        config.jobs.step_overruns_before_demotion =
+            *T::STEP_OVERRUNS_BEFORE_DEMOTION_RANGE.end() + 1;
+        refused(&config, "task.step_overruns_before_demotion");
+        let mut config = SchedulerConfig::default();
+        config.timers.service_timer_slack_us =
+            *crate::commands::TaskServiceSettings::TIMER_SLACK_US_RANGE.end() + 1;
+        refused(&config, "task.service.timer_slack_us");
+        let mut config = SchedulerConfig::default();
+        config.timers.max_timers = *T::MAX_TIMERS_RANGE.end() + 1;
+        refused(&config, "task.max_timers");
+        let mut config = SchedulerConfig::default();
+        config.timers.tolerance_fraction =
+            *crate::commands::TaskTimerSettings::TOLERANCE_FRACTION_RANGE.end() * 2.0;
+        refused(&config, "task.timer.tolerance_fraction");
+        // The background gives way no cooler than the coolest level its declaration offers.
+        let mut config = SchedulerConfig::default();
+        config.jobs.pause_at_thermal = t3dd_topology::ThermalLevel::Cool;
+        assert_eq!(
+            check_config(&config),
+            Err(TaskError::SettingNotAChoice {
+                setting: "task.background.pause_at_thermal",
+                value: "cool",
+            })
+        );
+    }
+
+    /// A class or a choice its declaration does not offer is refused, by the name of the
+    /// setting and of the value (amendment 26 point 19 (f)).
+    #[test]
+    fn a_class_or_a_choice_out_of_the_declaration_is_refused() {
+        use t3dd_topology::ThreadClass;
+
+        use crate::participant::Choice;
+
+        let not_a_choice =
+            |config: &SchedulerConfig, setting: &'static str, value: &'static str| {
+                assert_eq!(
+                    check_config(config),
+                    Err(TaskError::SettingNotAChoice { setting, value }),
+                    "{setting}"
+                );
+            };
+        let base = SchedulerConfig::default;
+        not_a_choice(
+            &SchedulerConfig {
+                frame_class: ThreadClass::RealtimeAudio,
+                ..base()
+            },
+            "task.frame_class",
+            "realtime_audio",
+        );
+        not_a_choice(
+            &SchedulerConfig {
+                conductor_class: ThreadClass::Idle,
+                ..base()
+            },
+            "task.conductor_class",
+            "idle",
+        );
+        not_a_choice(
+            &SchedulerConfig {
+                service_class: Some(ThreadClass::Critical),
+                ..base()
+            },
+            "task.service_class",
+            "critical",
+        );
+        not_a_choice(
+            &SchedulerConfig {
+                realtime_audio_fallback_class: ThreadClass::Economy,
+                ..base()
+            },
+            "task.realtime_audio_fallback_class",
+            "economy",
+        );
+        not_a_choice(
+            &SchedulerConfig {
+                peripheral_clock_class: ThreadClass::RealtimeAudio,
+                ..base()
+            },
+            "task.dedicated_class.peripheral_clock",
+            "realtime_audio",
+        );
+        not_a_choice(
+            &SchedulerConfig {
+                tail_fast_only: Choice::On,
+                ..base()
+            },
+            "task.tail_fast_only",
+            "on",
+        );
+        // The class the editor gives the frame while a child game plays is admitted.
+        let config = SchedulerConfig {
+            frame_class: ThreadClass::Standard,
+            ..base()
+        };
         assert_eq!(check_config(&config), Ok(()));
     }
 }

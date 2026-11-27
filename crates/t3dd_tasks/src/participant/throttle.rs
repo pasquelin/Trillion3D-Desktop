@@ -118,6 +118,45 @@ pub struct ThrottleReading {
     pub main_thread_rereads: u64,
 }
 
+/// The ratio of the levels `config` gives on `topology`, the ratio `measured` known: posed
+/// by the project, or the rule, brought to the most of `task.throttle.level_ratio` when the
+/// rule passes it (amendment 26 point 8); whether it was. The probe and the check of a
+/// configuration (`check::resolved_combinations`) read it here.
+pub(crate) fn level_ratio_of(
+    config: &ThrottleConfig,
+    topology: &CpuTopology,
+    measured: Option<f64>,
+) -> (Option<f64>, bool) {
+    let most = *TaskThrottleSettings::LEVEL_RATIO_RANGE.end();
+    let mut capped = false;
+    let ratio = config.level_ratio.or_rule(|| {
+        let (ratio, was) = held_to(level_ratio_rule(topology, measured), most);
+        capped = was;
+        ratio
+    });
+    (ratio, capped)
+}
+
+/// The factor of the probe and its threshold of return `config` gives on the ratio of the
+/// levels `ratio`: the author's, or the rule's, the factor brought to the most of
+/// `task.throttle.slowdown_factor` when the rule passes it, and whether it was.
+pub(crate) fn factors_of(
+    config: &ThrottleConfig,
+    ratio: Option<f64>,
+) -> (Option<f64>, bool, Option<f64>) {
+    let most = *TaskThrottleSettings::SLOWDOWN_FACTOR_RANGE.end();
+    let mut factor_capped = false;
+    let factor = config.slowdown_factor.or_rule(|| {
+        let (factor, was) = held_to(throttle_factor_rule(ratio, config.factor_margin), most);
+        factor_capped = was;
+        factor
+    });
+    let release = config
+        .release_factor
+        .or_rule(|| release_factor_rule(factor));
+    (factor, factor_capped, release)
+}
+
 /// `value`, brought to `most` when it passes it, and whether it was.
 fn held_to(value: Option<f64>, most: f64) -> (Option<f64>, bool) {
     match value {
@@ -368,17 +407,12 @@ impl Throttle {
     /// or the ratio measured), brought to the most of `task.throttle.level_ratio` when the
     /// rule passes it (amendment 26 point 8); whether it was.
     fn level_ratio(&self, shared: &Shared, config: &ThrottleConfig) -> (Option<f64>, bool) {
-        let most = *TaskThrottleSettings::LEVEL_RATIO_RANGE.end();
-        let mut capped = false;
-        let ratio = config.level_ratio.or_rule(|| {
-            let (ratio, was) = held_to(
-                level_ratio_rule(&lock(&shared.topology), self.measured()),
-                most,
-            );
-            capped = was;
-            ratio
-        });
-        (ratio, capped)
+        level_ratio_of(config, &lock(&shared.topology), self.measured())
+    }
+
+    /// The ratio measured of the levels, if any.
+    pub(crate) fn ratio_measured(&self) -> Option<f64> {
+        self.measured()
     }
 
     /// Recomputes the factor from the ratio of the levels; the factor and the threshold of
@@ -390,16 +424,7 @@ impl Throttle {
         let config = self.settings();
         // Whether the ratio was brought to its most is read again by `reading`.
         let (ratio, _) = self.level_ratio(shared, &config);
-        let most = *TaskThrottleSettings::SLOWDOWN_FACTOR_RANGE.end();
-        let mut factor_capped = false;
-        let factor = config.slowdown_factor.or_rule(|| {
-            let (factor, was) = held_to(throttle_factor_rule(ratio, config.factor_margin), most);
-            factor_capped = was;
-            factor
-        });
-        let release = config
-            .release_factor
-            .or_rule(|| release_factor_rule(factor));
+        let (factor, factor_capped, release) = factors_of(&config, ratio);
         let blocked = match (factor, release) {
             (Some(_), Some(_)) => None,
             (None, _)
@@ -1302,9 +1327,7 @@ mod measure_tests {
         let scheduler = Scheduler::start_with(&config, &topology, Box::new(NoThreads))?;
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
-        // A probe due at once, given to the probe itself: no interval its setting admits is
-        // this short.
-        lock(&throttle.settings).interval = NanoDuration(1);
+        // The first probe is due at once: its next time starts at 0, whatever the interval.
         assert_eq!(
             crate::diagnostics::topology_of(&scheduler)
                 .probe

@@ -24,8 +24,9 @@ pub use settings::{
 };
 pub(crate) use settings::{
     JOB_SLOTS_MOST, REREAD_INTERVAL_LEAST_MS, calibration_runs_valid, factors_valid,
-    frame_workers_valid, interrupt_valid, local_queue_valid, reread_interval_valid,
-    service_helps_on, service_spin_ratio, wake_fill_valid,
+    frame_workers_valid, frame_workers_within, interrupt_valid, local_queue_valid,
+    participants_within, reread_interval_valid, rules_in, service_helps_on, service_spin_ratio,
+    wake_fill_valid,
 };
 pub use topics::{TaskEventWords, TaskEvents, ThrottleEvents};
 

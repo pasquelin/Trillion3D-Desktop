@@ -84,8 +84,13 @@ fn real_word(value: Option<f64>) -> u64 {
     value.map_or(0, f64::to_bits)
 }
 
+/// The word of the event of the probe when the class of the main thread says nothing.
+const MAIN_THREAD_SAYS_NOTHING: u64 = 0;
+/// The word of the event of the probe when the class of the main thread says it is not
+/// bridled.
+const MAIN_THREAD_SAYS_NO: u64 = 1;
 /// Fixed (format): the word of the event of the probe that says the class of the main thread
-/// says it is bridled: 0 unknown, 1 not, this.
+/// says it is bridled.
 const MAIN_THREAD_SAYS_YES: u64 = 2;
 
 /// Fixed (format): the words of a node in the event of a system: its name, its module, its
@@ -100,8 +105,8 @@ pub(crate) fn throttle_words(reading: &ThrottleReading) -> Words {
         real_word(reading.slowdown_factor),
         real_word(reading.level_ratio),
         match reading.main_thread_says {
-            None => 0,
-            Some(false) => 1,
+            None => MAIN_THREAD_SAYS_NOTHING,
+            Some(false) => MAIN_THREAD_SAYS_NO,
             Some(true) => MAIN_THREAD_SAYS_YES,
         },
         0,

@@ -169,10 +169,16 @@ mod set {
                 ),
             )
         })?;
-        // The values of the rule the scheduler published applies; without one, the declared
-        // defaults (`task.rule.*`).
+        // The values of the rule the scheduler published applies; without one, those the
+        // registry of the settings resolved (`task.rule.*`), and its declared defaults where
+        // no registry is lent.
         let rules: WorkerRules = scheduler_of(ctx.registry()).map_or_else(
-            |_| crate::commands::TaskRuleSettings::default().rules(),
+            |_| {
+                ctx.with_module_state::<t3dd_settings::commands::SettingsService, _>(|service| {
+                    crate::commands::rules_in(service.registry())
+                })
+                .unwrap_or_else(|_| crate::commands::TaskRuleSettings::default().rules())
+            },
             |scheduler| scheduler.shared.worker_rules,
         );
         Ok(rule_entry(

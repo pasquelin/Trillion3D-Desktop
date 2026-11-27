@@ -69,8 +69,7 @@ pub use graph::{
     RunTicket, SuspendedSystem, TaskFault, VersionBase, WorkPlan, codes as graph_codes,
 };
 pub use job::{
-    JobConfig, JobHandle, JobRunner, JobSpawner, JobStatus, JobTraits, PAUSE_AT_THERMAL_LEAST,
-    SteppedJob, SteppedJobState,
+    JobConfig, JobHandle, JobRunner, JobSpawner, JobStatus, JobTraits, SteppedJob, SteppedJobState,
 };
 pub use lane::{Lane, LaneClosed, LaneConfig, LaneReading, LaneSpec};
 pub use local::WorkerLocal;

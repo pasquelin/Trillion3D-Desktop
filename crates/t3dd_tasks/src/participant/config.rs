@@ -6,6 +6,8 @@
 //! the rule of the machine gives is `Auto` here and derived from the topology by the rules of
 //! t3dd_topology.
 
+use core::ops::RangeInclusive;
+
 use t3dd_alloc::settings::ArenaRetention;
 use t3dd_base::noise::NoiseRule;
 use t3dd_base::{NS_PER_MS, NanoDuration};
@@ -99,6 +101,14 @@ impl ReserveRule {
         participants
             .saturating_mul(self.per_participant)
             .max(self.least)
+    }
+
+    /// The places of the reserve for `participants` participants possible, within `range`,
+    /// the range of the setting the rule stands for: what the registry shows and what the
+    /// scheduler reserves, by this one function (amendment 26 point 19 (c)).
+    pub(crate) fn places_within(&self, participants: u32, range: RangeInclusive<u32>) -> u32 {
+        self.places(participants)
+            .clamp(*range.start(), *range.end())
     }
 }
 

@@ -55,9 +55,9 @@ pub struct GraphConfig {
     pub shuffle_seed: Option<u64>,
 }
 
-/// Fixed (structure): the most living graphs, what the 14 bits of slot of a reference of a
+/// Fixed (structure): the most living graphs, what the bits of slot of a reference of a
 /// task hold (§9); the high bound and the default of `task.graphs.limit` read it.
-pub const MOST_GRAPHS: u32 = 1 << 14;
+pub const MOST_GRAPHS: u32 = 1 << crate::queue::SLOT_BITS;
 
 /// The values a change of setting moves while graphs run: read by the workers, one relaxed
 /// load each.

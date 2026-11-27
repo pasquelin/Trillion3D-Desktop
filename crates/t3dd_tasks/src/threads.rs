@@ -142,14 +142,23 @@ impl DedicatedRole {
     /// The roles: the length of every table kept per role.
     pub const COUNT: usize = Self::ALL.len();
 
-    /// Its place in `ALL`.
-    pub(crate) fn index(self) -> usize {
-        Self::ALL
-            .iter()
-            .position(|role| *role == self)
-            .unwrap_or_default()
+    /// Its place in `ALL` and in every table kept per role: a `match` without a joker, so
+    /// that a role added fails to build here (a test keeps it in accord with `ALL`).
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::Service => SERVICE_PLACE,
+            Self::Peripheral { clock: false } => PERIPHERAL_PLACE,
+            Self::Peripheral { clock: true } => PERIPHERAL_CLOCK_PLACE,
+        }
     }
 }
+
+/// The place of the role of service in the tables kept per role.
+const SERVICE_PLACE: usize = 0;
+/// The place of the role of a device.
+const PERIPHERAL_PLACE: usize = 1;
+/// Fixed (structure): the place of the role of a device whose clock leads the loop.
+const PERIPHERAL_CLOCK_PLACE: usize = 2;
 
 /// What a dedicated thread is made with.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -461,4 +470,18 @@ pub(crate) fn spawn_dedicated(
         shared: Arc::clone(shared),
         place: enlisted,
     })
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::DedicatedRole;
+
+    /// The `match` of `index` in accord with `ALL`: each role at its place (amendment 26
+    /// point 19 (g)).
+    #[test]
+    fn each_role_sits_at_its_place() {
+        for (at, role) in DedicatedRole::ALL.iter().enumerate() {
+            assert_eq!(role.index(), at, "{role:?}");
+        }
+    }
 }

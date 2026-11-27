@@ -173,6 +173,14 @@ pub enum TaskError {
         /// The highest.
         highest: SettingNumber,
     },
+    /// `task.setting_out_of_range`: a value of a setting of choice that its declaration does
+    /// not offer.
+    SettingNotAChoice {
+        /// The setting, by its full name.
+        setting: &'static str,
+        /// The value given, by its name.
+        value: &'static str,
+    },
     /// `task.setting_out_of_range`: a combination of settings their declaration refuses.
     SettingsRefused {
         /// The settings in cause, by their full names.
@@ -230,9 +238,9 @@ impl HasErrorCode for TaskError {
             Self::JobTableFull => codes::JOB_TABLE_FULL,
             Self::AccountsFull => t3dd_alloc::codes::ACCOUNTS_FULL,
             Self::Topology(error) => error.code(),
-            Self::SettingOutOfRange { .. } | Self::SettingsRefused { .. } => {
-                codes::SETTING_OUT_OF_RANGE
-            }
+            Self::SettingOutOfRange { .. }
+            | Self::SettingNotAChoice { .. }
+            | Self::SettingsRefused { .. } => codes::SETTING_OUT_OF_RANGE,
         }
     }
 }
@@ -302,8 +310,19 @@ impl fmt::Display for TaskError {
                 f,
                 "`{setting}` = {value} is out of its range, {lowest} to {highest}: give a value within it"
             ),
+            Self::SettingNotAChoice { setting, value } => write!(
+                f,
+                "`{setting}` = {value} is no choice its declaration offers: give one of them"
+            ),
             Self::SettingsRefused { settings, reason } => {
-                write!(f, "the settings {settings:?} are refused together: {reason}")
+                f.write_str("the settings ")?;
+                for (at, setting) in settings.iter().enumerate() {
+                    if at > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "`{setting}`")?;
+                }
+                write!(f, " are refused together: {reason}")
             }
         }
     }

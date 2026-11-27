@@ -16,9 +16,9 @@ use super::error::{GraphError, codes};
 use super::spec::{BindError, Determinism, GraphSpec, NodeKind, NodeSpec, OrderConstraint};
 use crate::queue::Band;
 
-/// Fixed (structure): the most nodes of a graph: what the 16 bits of node of a reference of a
+/// Fixed (structure): the most nodes of a graph: what the bits of node of a reference of a
 /// task hold, less the place of the virtual source of the roots (§9, constant of structure).
-pub const MOST_NODES: u32 = (1 << 16) - 2;
+pub const MOST_NODES: u32 = (1 << crate::queue::NODE_BITS) - 2;
 
 /// Fixed (structure): the bits of a word of the sets of reach, one per node.
 const WORD_BITS: usize = u64::BITS as usize;
