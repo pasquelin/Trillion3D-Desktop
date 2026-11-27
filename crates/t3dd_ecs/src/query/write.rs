@@ -55,6 +55,10 @@ impl<T: Component> TrackedMut<'_, T> {
                 "`set_toggle` flips the switch of a row: the type is not `toggle`"
             );
         }
+        // The fallback never happens: the row is an offset in its chunk, which a row of the
+        // storage holds in fewer than 32 bits, so it always fits. The row stays a `usize` as
+        // the query hands it, so that a switch costs no conversion where the row is made; and
+        // were it ever too large, `u32::MAX` names no word of the switches: nothing is written.
         let offset = u32::try_from(self.row).unwrap_or(u32::MAX);
         let changed = self.marks.set_switch(offset, on);
         if changed {
