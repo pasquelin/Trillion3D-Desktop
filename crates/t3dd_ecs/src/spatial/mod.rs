@@ -1,1 +1,101 @@
-//! The placement and the hierarchy (docs/design/ecs.md §3.12). Lot L7.
+//! The placement and the hierarchy (docs/design/ecs.md §3.12, §3.18): a module of the socle,
+//! which the scene, the rendering, the physics, the sound and the network all read.
+//!
+//! - **The components**: `Placement` (local, what an author edits), `GlobalPlacement` (in the
+//!   world, an affine placement that carries the shear), `ParentLink` (the link to the parent),
+//!   `HierarchyLinks` (the links of a tree, kept by the world). `Placement`, `ParentLink` and
+//!   `GlobalPlacement` are `predicted`; `GlobalPlacement` and `HierarchyLinks` are `derived`.
+//! - **The table of the hierarchy** (`HierarchyTable`, a resource), kept by an observer of the
+//!   structure at the points of application: per tree, one segment in the order of the walk.
+//! - **The propagation** (`PROPAGATE`, the system `spatial.propagate`, phase `react`,
+//!   `predicted` and `derived`): by dirty trees or by levels, the form chosen at each step by
+//!   the costs calibrated on the machine (`calibrate_propagation`); the same result to the bit
+//!   in both forms.
+//! - **The jump**: the switch of `Placement` (`World::mark_jump_now`).
+//! - **The link `spatial.parent`**: the hierarchy read as a link (`World::parent_of`,
+//!   `World::for_each_child`).
+//!
+//! A world keeps its hierarchy once its types hold the module (`SPATIAL_TYPES`,
+//! `SPATIAL_RESOURCES`) and `World::keep_hierarchy` placed the table and its keeper: what the
+//! creation of the world does for the socle. A world without a parent anywhere pays nothing:
+//! the propagation finds no row changed and does not run.
+
+mod calibrate;
+mod keeper;
+mod links;
+mod placement;
+mod propagate;
+mod rows;
+mod table;
+
+pub use calibrate::{CalibrationShape, calibrate_propagation};
+pub use links::PARENT_LINK_NAME;
+pub use placement::{GlobalPlacement, HierarchyLinks, ParentLink, Placement};
+pub use propagate::{PROPAGATE, Propagation, PropagationForm, PropagationState, propagate};
+pub use table::{HIERARCHY_ACCOUNT, HierarchyStatus, HierarchyTable, PropagationCosts};
+
+use t3dd_alloc::declare_account;
+
+use crate::entity::world::World;
+use crate::registry::decl::{Component, ComponentSet};
+use crate::registry::error::EcsError;
+use crate::resource::{Resource, ResourceSet};
+use crate::settings::SpatialRules;
+use keeper::HierarchyKeeper;
+
+/// The name of the module of the placement and the hierarchy.
+pub const SPATIAL_MODULE: &str = "spatial";
+
+/// The types of components of the module `spatial`.
+pub static SPATIAL_TYPES: ComponentSet = ComponentSet {
+    module: SPATIAL_MODULE,
+    components: &[
+        Placement::DECL,
+        GlobalPlacement::DECL,
+        ParentLink::DECL,
+        HierarchyLinks::DECL,
+    ],
+};
+
+/// The resources of the module `spatial`: the table of the hierarchy.
+pub static SPATIAL_RESOURCES: ResourceSet = ResourceSet {
+    module: SPATIAL_MODULE,
+    resources: &[HierarchyTable::DECL],
+    events: &[],
+};
+
+impl World {
+    /// Keeps the hierarchy of this world: places its table (`HierarchyTable`) and registers the
+    /// observer of the structure that keeps it, after the observers already registered. Once,
+    /// when the world is made, before its first entity: a second call does nothing.
+    /// `UnknownType` when the types of the world do not hold the module `spatial`.
+    pub fn keep_hierarchy(&mut self) -> Result<(), EcsError> {
+        if keeper::SpatialKeys::of(self.types()).is_none() {
+            return Err(EcsError::UnknownType);
+        }
+        if self.resource::<HierarchyTable>().is_ok() {
+            return Ok(());
+        }
+        let account = declare_account(HIERARCHY_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
+        self.insert_resource(HierarchyTable::new(account))?;
+        self.add_structure_observer(Box::new(HierarchyKeeper::default()));
+        Ok(())
+    }
+
+    /// What the table of the hierarchy and the propagation counted.
+    pub fn hierarchy_status(&self) -> Result<HierarchyStatus, EcsError> {
+        Ok(self.resource::<HierarchyTable>()?.status())
+    }
+
+    /// Applies the rules of `ecs.spatial.*` the world reads (`World::spatial_rules`) to its
+    /// propagation, at the boundary where a version of the settings changed them; returns
+    /// them.
+    pub fn apply_spatial_rules(&mut self) -> Result<SpatialRules, EcsError> {
+        let rules = self.spatial_rules()?;
+        let mut table = self.resource_mut::<HierarchyTable>()?;
+        if table.rules != rules {
+            table.rules = rules;
+        }
+        Ok(rules)
+    }
+}

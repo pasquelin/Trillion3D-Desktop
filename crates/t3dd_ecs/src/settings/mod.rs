@@ -15,6 +15,7 @@ mod commands;
 mod spatial;
 mod world;
 
+pub use spatial::{EcsSpatialSettings, SpatialRules};
 pub use world::{
     EcsApplySettings, EcsArchetypeSettings, EcsAuthoritySettings, EcsChunkSettings,
     EcsDeferredSettings, EcsEntitySettings, EcsEventsSettings, EcsLogSettings, EcsSettings,

@@ -1,0 +1,213 @@
+//! The components of the placement (docs/design/ecs.md §3.12): the local placement an author
+//! edits, the global placement the propagation deduces, the link to the parent, and the links
+//! of the hierarchy the world keeps; the composition of a placement under its parent; the
+//! shear; the jump.
+
+use t3dd_math::{Mat3, Quat, Vec3, WorldAffine, WorldPosition};
+use t3dd_reflect::Reflect;
+
+use crate::entity::EntityHandle;
+use crate::entity::world::World;
+use crate::registry::decl::{Component, ComponentDecl, Role, Tracking};
+use crate::registry::error::EcsError;
+
+/// The placement of an entity relative to its parent, or to the world for an entity without
+/// one: a position in `f64` (a child may be far from its parent without a loss), a rotation and
+/// a scale on each axis. What an author edits. 56 bytes.
+///
+/// Its switch is the bit of the jump: on, the entity jumped since the last publication (a
+/// respawn, a load), and is not slid from its former place; on at the birth of an entity,
+/// which appears rather than slides in (`World::mark_jump_now`).
+#[derive(Clone, Copy, PartialEq, Debug, Reflect)]
+#[reflect(name = "spatial.placement", version = 1, default)]
+pub struct Placement {
+    /// The position, in metres, relative to the parent.
+    pub position: WorldPosition,
+    /// The rotation, relative to the parent.
+    pub rotation: Quat,
+    /// The scale on each axis, applied before the rotation.
+    pub scale: Vec3,
+}
+
+impl Default for Placement {
+    /// At the origin of its parent, not turned, not scaled.
+    fn default() -> Self {
+        Self {
+            position: WorldPosition::ORIGIN,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        }
+    }
+}
+
+/// The placement of an entity in the world, deduced from the placements of its ancestors: a
+/// position in `f64` and a linear part in `f32` that carries the rotation, the scale and the
+/// shear a child turned under a parent scaled unevenly takes. Written by the propagation only.
+/// 64 bytes.
+#[derive(Clone, Copy, PartialEq, Debug, Reflect)]
+#[reflect(name = "spatial.global_placement", version = 1, default)]
+pub struct GlobalPlacement {
+    /// The position in the world, in metres.
+    #[reflect(read_only)]
+    pub position: WorldPosition,
+    /// The linear part in the world: rotation, scale and shear, by columns.
+    #[reflect(read_only)]
+    pub linear: Mat3,
+}
+
+impl Default for GlobalPlacement {
+    /// At the origin of the world, not turned, not scaled.
+    fn default() -> Self {
+        Self {
+            position: WorldPosition::ORIGIN,
+            linear: Mat3::IDENTITY,
+        }
+    }
+}
+
+impl GlobalPlacement {
+    /// The global placement of an entity without a parent: its own placement, in the world.
+    #[inline]
+    pub fn of_root(local: &Placement) -> Self {
+        Self {
+            position: local.position,
+            linear: Mat3::from_scale_rotation(local.scale, local.rotation),
+        }
+    }
+
+    /// The global placement of an entity placed `local` under a parent placed `self` in the
+    /// world: `linear = parent.linear · (R · S)`, `position = parent.position + parent.linear ·
+    /// local.position`, the product made in `f64`, the matrix widened for it. The one
+    /// composition of the engine: the two forms of the propagation and the recursive
+    /// computation all call it, so that they agree to the bit.
+    #[inline]
+    pub fn then_local(&self, local: &Placement) -> Self {
+        let parent =
+            WorldAffine::from_parts(self.linear.to_cols_array().map(f64::from), self.position);
+        Self {
+            position: parent.transform_point(local.position),
+            linear: self
+                .linear
+                .mul_mat3(Mat3::from_scale_rotation(local.scale, local.rotation)),
+        }
+    }
+
+    /// Whether the linear part is sheared: whether the dot product of two of its normed
+    /// columns passes `tolerance` (`ecs.spatial.shear_tolerance`) in magnitude. A column of
+    /// zero length shears nothing: it is orthogonal to every other.
+    pub fn is_sheared(&self, tolerance: f64) -> bool {
+        let columns = [
+            self.linear.x_axis.try_normalize(),
+            self.linear.y_axis.try_normalize(),
+            self.linear.z_axis.try_normalize(),
+        ];
+        let passes = |a: Option<Vec3>, b: Option<Vec3>| match (a, b) {
+            (Some(a), Some(b)) => f64::from(a.dot(b).abs()) > tolerance,
+            _ => false,
+        };
+        let [x, y, z] = columns;
+        passes(x, y) | passes(y, z) | passes(z, x)
+    }
+}
+
+/// The link of an entity to its parent: its placement is then relative to the parent's. Read
+/// as the link `spatial.parent` (docs/design/ecs.md §3.18): the child is its source, the
+/// parent its target. A parent destroyed detaches its children; a link that would close a
+/// cycle, or name an entity that is not live, is refused and taken off.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect)]
+#[reflect(name = "spatial.parent", version = 1)]
+pub struct ParentLink {
+    /// The parent.
+    pub parent: EntityHandle,
+}
+
+/// The links of an entity in its hierarchy, kept by the world at the point of application
+/// (never written by a system): its first child, its next and previous siblings in the order
+/// of their attachment, and its depth (0 for the root of a tree). Carried by the entities of a
+/// tree only: an entity without a parent nor a child carries none. 28 bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "spatial.hierarchy_links", version = 1, default)]
+pub struct HierarchyLinks {
+    /// The first child.
+    #[reflect(read_only)]
+    pub first_child: Option<EntityHandle>,
+    /// The next sibling.
+    #[reflect(read_only)]
+    pub next_sibling: Option<EntityHandle>,
+    /// The previous sibling.
+    #[reflect(read_only)]
+    pub previous_sibling: Option<EntityHandle>,
+    /// The depth: 0 for a root.
+    #[reflect(read_only)]
+    pub depth: u16,
+}
+
+impl Component for Placement {
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Placement>()
+        .with_role(Role::Authored)
+        .with_tracking(Tracking::Rows)
+        .toggled()
+        .predicted();
+}
+
+impl Component for GlobalPlacement {
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<GlobalPlacement>()
+        .with_role(Role::Derived)
+        .with_tracking(Tracking::Rows)
+        .predicted();
+}
+
+impl Component for ParentLink {
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<ParentLink>()
+        .with_role(Role::Authored)
+        .with_tracking(Tracking::Rows)
+        .predicted();
+}
+
+impl Component for HierarchyLinks {
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<HierarchyLinks>()
+        .with_role(Role::Derived)
+        .with_tracking(Tracking::Rows);
+}
+
+crate::query::same_bits_by_parts!(fields Placement { position, rotation, scale });
+crate::query::same_bits_by_parts!(fields GlobalPlacement { position, linear });
+crate::query::same_bits_by_parts!(fields ParentLink { parent });
+crate::query::same_bits_by_parts!(fields HierarchyLinks {
+    first_child,
+    next_sibling,
+    previous_sibling,
+    depth,
+});
+
+impl World {
+    /// Marks that `entity` jumped (a respawn, a load): the switch of its `Placement`, read by
+    /// the publication with its row, which does not slide it from its former place, and
+    /// cleared after it (`clear_jump_now`). Returns whether the bit changed. `NoComponent`
+    /// for an entity without a placement.
+    pub fn mark_jump_now(&mut self, entity: EntityHandle) -> Result<bool, EcsError> {
+        let key = self.placement_key()?;
+        self.set_enabled_now(entity, key, true)
+    }
+
+    /// Clears the bit of the jump of `entity`, once its row is published. Returns whether the
+    /// bit changed.
+    pub fn clear_jump_now(&mut self, entity: EntityHandle) -> Result<bool, EcsError> {
+        let key = self.placement_key()?;
+        self.set_enabled_now(entity, key, false)
+    }
+
+    /// Whether `entity` jumped since its bit was last cleared.
+    pub fn jumped(&self, entity: EntityHandle) -> Result<bool, EcsError> {
+        let key = self.placement_key()?;
+        self.is_enabled(entity, key)
+    }
+
+    /// The key of `Placement` in this build; `UnknownType` when the module `spatial` is not
+    /// declared.
+    fn placement_key(&self) -> Result<crate::registry::ComponentKey, EcsError> {
+        self.types()
+            .key_of::<Placement>()
+            .ok_or(EcsError::UnknownType)
+    }
+}
