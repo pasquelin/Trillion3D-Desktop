@@ -27,7 +27,7 @@ use crate::service::ServiceHook;
 use crate::track::DatedQueue;
 
 /// What the last step of a lot says of the track's sleep (§3.10), read by the conductor when
-/// the lot comes back: decided by the node of the balance.
+/// the lot comes back: decided by the closing node, node 10.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum SleepRequest {
     /// The track stays awake.

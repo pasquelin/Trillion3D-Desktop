@@ -278,7 +278,7 @@ pub struct Probe {
     pub hold: AtomicBool,
     /// Nanoseconds each step turns for.
     pub spin_ns: AtomicU64,
-    /// When set, each lot ends with the track asleep, as a balance that found nothing written.
+    /// When set, each lot ends with the track asleep, as a closing node that found nothing written.
     pub sleep_after: AtomicBool,
 }
 
