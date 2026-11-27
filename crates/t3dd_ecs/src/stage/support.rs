@@ -82,24 +82,30 @@ pub trait PredictedResourceCopy {}
 
 impl<T: RollbackCopy> PredictedResourceCopy for T {}
 
-/// What checks that a resource `predicted` copies: the inherent constant for a type `Copy`,
-/// found first; `RollbackCopied` otherwise (which the expansion brings into scope). Never
-/// built.
-pub struct PredictedProbe<T>(PhantomData<T>);
+/// What checks that a resource `predicted` copies, in a function the expansion never calls:
+/// the inherent method for a type `Copy`, found first; `RollbackCopied` otherwise (which the
+/// expansion brings into scope), whose method asks `PredictedResourceCopy`, so that a resource
+/// that is neither is refused with its message.
+pub struct PredictedProbe<T>(pub PhantomData<T>);
 
 impl<T: Copy> PredictedProbe<T> {
     /// A resource `Copy`.
-    pub const COPIES: () = ();
+    pub fn copies(&self) {}
 }
 
 /// The answer of `PredictedProbe` for a resource that is not `Copy`: it must be
-/// `RollbackCopy`.
-pub trait RollbackCopied {
+/// `RollbackCopy`, asked by the method itself, so that the message of the world is the one
+/// shown.
+pub trait RollbackCopied<T> {
     /// A resource `RollbackCopy`.
-    const COPIES: () = ();
+    fn copies(&self)
+    where
+        T: PredictedResourceCopy,
+    {
+    }
 }
 
-impl<T: PredictedResourceCopy> RollbackCopied for PredictedProbe<T> {}
+impl<T> RollbackCopied<T> for PredictedProbe<T> {}
 
 /// Whether the stable name `name` belongs to the module of the interface (`UI_MODULE`): its
 /// first segment, then a dot.

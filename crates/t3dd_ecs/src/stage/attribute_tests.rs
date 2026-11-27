@@ -220,3 +220,47 @@ fn a_resimulation_walks_the_predicted_rows_only_and_allocates_nothing() -> Resul
     assert!(places.iter().skip(1).step_by(2).all(|&x| x == 0.0));
     Ok(())
 }
+
+#[test]
+fn a_query_of_the_predicted_rows_writes_no_other_by_its_handle() -> Result<(), EcsError> {
+    let mut world = world(0)?;
+    let types = world.types().clone();
+    let switch = types.key_of::<Predicted>().ok_or(EcsError::UnknownType)?;
+    let mut handles = Vec::new();
+    for at in 0..4_u32 {
+        let made = world.create_now(&mut ReflectedValues(&[
+            (Position::DECL, &Position { x: 0.0 }),
+            (Predicted::DECL, &Predicted),
+        ]))?;
+        world.set_enabled_now(made, switch, at % 2 == 0)?;
+        handles.push(made);
+    }
+    let mut predicted = crate::query::QueryState::<&mut Position>::predicted_only(&types)?;
+    let mut plain = crate::query::QueryState::<&mut Position>::new(&types)?;
+    let version = world.version();
+    for (at, &entity) in handles.iter().enumerate() {
+        let mut query = world.query(&mut predicted, version)?;
+        let written = query.get_mut(entity, |mut place| place.x = 1.0);
+        // A predicted entity is written; another is refused, its switch named.
+        if at % 2 == 0 {
+            assert_eq!(written, Ok(()));
+        } else {
+            assert!(
+                matches!(
+                    written,
+                    Err(EcsError::QueryRefused {
+                        ty: "identity.predicted",
+                        ..
+                    })
+                ),
+                "{written:?}"
+            );
+        }
+        // A read is no verdict of a filter: every row is given.
+        assert!(query.get(entity).is_ok());
+        drop(query);
+        // Without the filter, every entity is written.
+        world.query(&mut plain, version)?.get_mut(entity, |_| ())?;
+    }
+    Ok(())
+}

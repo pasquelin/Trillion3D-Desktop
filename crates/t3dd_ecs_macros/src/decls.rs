@@ -40,7 +40,8 @@ pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
     // A resource `predicted` copies into its reserve: `Copy` (the probe's own constant), or
     // `RollbackCopy` (the trait's), said in the words of the world.
     let checks = predicted.map(|span| {
-        let probe = quote_spanned! {span=> ::t3dd_ecs::__support::PredictedProbe::<#ty>::COPIES };
+        let probe =
+            quote_spanned! {span=> ::t3dd_ecs::__support::PredictedProbe::<#ty>(::core::marker::PhantomData).copies() };
         let ui = quote_spanned! {span=>
             const _: () = ::core::assert!(
                 !::t3dd_ecs::__support::in_ui_module(
@@ -54,7 +55,11 @@ pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
         quote! {
             const _: () = {
                 use ::t3dd_ecs::__support::RollbackCopied as _;
-                #probe
+                // Never called: its body is checked, which is all it is for.
+                fn copies() {
+                    #probe;
+                }
+                let _: fn() = copies;
             };
             #ui
         }

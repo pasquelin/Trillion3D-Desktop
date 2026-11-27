@@ -31,7 +31,7 @@ use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::resource::{Random, Resource, ResourceKey, ResourceRead, ResourceWrite};
 use crate::stage::access::{AccessKey, AccessList};
-use crate::stage::decl::{SystemClasses, SystemSetup};
+use crate::stage::decl::{SystemDecl, SystemSetup};
 use crate::stage::graph::GraphSlot;
 use crate::stage::node::{EventReaders, ReaderRequest};
 
@@ -90,8 +90,7 @@ pub trait SystemNeed {
 /// accesses and what the node must do for them.
 pub struct NeedBuild<'s> {
     setup: SystemSetup<'s>,
-    system: &'static str,
-    classes: SystemClasses,
+    decl: &'static SystemDecl,
     pub(crate) accesses: AccessList,
     /// Whether the first query, which gives the blocks of the node, is taken.
     pub(crate) driven: bool,
@@ -102,16 +101,11 @@ pub struct NeedBuild<'s> {
 }
 
 impl<'s> NeedBuild<'s> {
-    /// The building of the system `system`, of the classes `classes`, for `setup`.
-    pub(crate) fn new(
-        setup: SystemSetup<'s>,
-        system: &'static str,
-        classes: SystemClasses,
-    ) -> Self {
+    /// The building of the system of `decl` for `setup`.
+    pub(crate) fn new(setup: SystemSetup<'s>, decl: &'static SystemDecl) -> Self {
         Self {
             setup,
-            system,
-            classes,
+            decl,
             accesses: AccessList::new(),
             driven: false,
             readers: EventReaders::default(),
@@ -137,7 +131,13 @@ impl<'s> NeedBuild<'s> {
 
     /// The stable name of the system being built.
     pub fn system(&self) -> &'static str {
-        self.system
+        self.decl.name
+    }
+
+    /// The family of systems of a cadence and a budget the system is a member of
+    /// (`SystemDecl::family`): what the quota of the family reads to find its own.
+    pub fn family(&self) -> Option<&'static str> {
+        self.decl.family
     }
 
     /// The rank of the pass of the step the node is built for (`SystemSetup::pass`): what the
@@ -160,8 +160,8 @@ impl<'s> NeedBuild<'s> {
     /// system `predicted`, not `derived`, in a resimulation or in the step of a world whose
     /// authority is elsewhere (docs/design/ecs.md §3.17.1).
     pub fn keeps_predicted_rows(&self) -> bool {
-        self.classes.predicted
-            && !self.classes.derived
+        self.decl.classes.predicted
+            && !self.decl.classes.derived
             && (self.setup.resim || self.setup.authority == AuthorityCheck::Remote)
     }
 
@@ -504,8 +504,10 @@ impl<'x, 'y> SystemNeed for &'x mut DeferredWriter<'y> {
         'b: 'a;
 
     fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
-        need.accesses()
-            .push(AccessKey::Structural, AccessMode::Write);
+        let accesses = need.accesses();
+        accesses.push(AccessKey::Structural, AccessMode::Write);
+        // Unlike an outbox, it may create and destroy entities and change their types.
+        accesses.changes_structure();
         Ok(())
     }
 

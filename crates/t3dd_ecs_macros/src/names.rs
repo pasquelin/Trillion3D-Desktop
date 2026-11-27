@@ -58,20 +58,12 @@ pub(crate) fn flag(slot: &mut bool, meta: &ParseNestedMeta) -> syn::Result<()> {
     Ok(())
 }
 
-/// Fixed (format): the segments a stable name has at least: its module, then its name. The
-/// engine reads its names by the same rule, which the expansion asserts (`engine_check`).
-const MODULE_AND_NAME: usize = 2;
-
-/// Whether `text` is a stable name: segments joined by dots, `MODULE_AND_NAME` at least.
-pub(crate) fn is_stable_name(text: &str) -> bool {
-    let mut segments = 0_usize;
-    for segment in text.split('.') {
-        if !is_segment(segment) {
-            return false;
-        }
-        segments += 1;
-    }
-    segments >= MODULE_AND_NAME
+/// Whether every segment of `text`, the parts between its dots, follows the grammar of a
+/// segment. How many segments a stable name has at least is not counted here: the engine's own
+/// rule does, which the expansion asserts (`engine_check` with `__support::is_stable_name`),
+/// and a name of a system is refused unless it starts with its module and a dot.
+pub(crate) fn segments_follow_grammar(text: &str) -> bool {
+    text.split('.').all(is_segment)
 }
 
 /// Refuses a type with parameters: its declaration is one static value.
@@ -172,10 +164,10 @@ mod tests {
         assert!(!is_segment("Npc"));
         assert!(!is_segment("1a"));
         assert!(!is_segment(""));
-        assert!(is_stable_name("physics.integrate"));
-        assert!(!is_stable_name("physics"));
-        assert!(!is_stable_name("physics..integrate"));
-        assert!(!is_stable_name("Physics.integrate"));
+        assert!(segments_follow_grammar("physics.integrate"));
+        assert!(segments_follow_grammar("physics"));
+        assert!(!segments_follow_grammar("physics..integrate"));
+        assert!(!segments_follow_grammar("Physics.integrate"));
     }
 
     #[test]

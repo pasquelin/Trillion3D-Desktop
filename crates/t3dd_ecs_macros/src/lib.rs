@@ -45,7 +45,8 @@
 //! alone. A system is a plain function (no `async`, no `extern`, no qualifier of safety), and
 //! returns `()` or `Result<(), EcsError>`. A `cfg` or a `cfg_attr` on the function is applied
 //! by the compiler before the macro runs: a function taken away never reaches it, nor makes a
-//! `static`. A system is never both `cosmetic` and `predicted`, nor `cosmetic` and `derived`.
+//! `static`. A system is never both `cosmetic` and `predicted`, nor `cosmetic` and `derived`;
+//! an exclusive system is neither `cosmetic` nor `derived`.
 //! The name of a family is a name key (`base.name_key_invalid`). The body of a system
 //! `predicted` calls no function of the closed list of the maths of the platform (`sin`,
 //! `cos`, `exp`, `ln`, `powf`, `mul_add`…): the message names the one of `t3dd_math` to call.

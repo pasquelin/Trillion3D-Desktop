@@ -65,11 +65,13 @@ pub(crate) struct TestGroup {
     pub(crate) changes_only: bool,
 }
 
-/// An archetype that matches, and whether its rows are grouped by a key.
+/// An archetype that matches, whether its rows are grouped by a key, and whether the query
+/// keeps only the rows of the entities predicted there (a write by handle reads the switch).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Matched {
     pub(crate) archetype: ArchetypeId,
     pub(crate) grouped: bool,
+    pub(crate) predicted_rows: bool,
 }
 
 /// A query between its runs: its types, and the archetypes that match in its world.
@@ -96,6 +98,9 @@ pub struct QueryState<D: RowAccess, F: RowFilter = ()> {
     pub(crate) matched: Vec<Matched>,
     /// The archetypes tested so far.
     checked: usize,
+    /// The switch `Predicted` and its stable name, for a query that keeps the rows of the
+    /// entities predicted only (`predicted_only`): what a write by handle reads.
+    pub(crate) predicted_switch: Option<(ComponentKey, &'static str)>,
     types: PhantomData<fn() -> (D, F)>,
 }
 
@@ -122,9 +127,15 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         D::declare(types, &mut data)?;
         let mut filter = FilterTerms::default();
         F::declare(types, &mut filter)?;
-        if predicted_only {
+        let predicted_switch = if predicted_only {
             crate::query::filter::predicted_rows(types, &mut filter)?;
-        }
+            let key = types
+                .key_of::<crate::identity::Predicted>()
+                .ok_or(EcsError::UnknownType)?;
+            Some((key, types.name_of(key)))
+        } else {
+            None
+        };
         let refused = |key: ComponentKey, reason| EcsError::QueryRefused {
             ty: types.name_of(key),
             reason,
@@ -251,6 +262,7 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             world: None,
             matched: Vec::new(),
             checked: 0,
+            predicted_switch,
             types: PhantomData,
         })
     }
@@ -337,6 +349,7 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
                 self.matched.push(Matched {
                     archetype: id,
                     grouped: archetype.group_key().is_some(),
+                    predicted_rows: self.predicted_switch.is_some(),
                 });
             }
         }

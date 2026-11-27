@@ -237,7 +237,7 @@ fn a_predicted_system_calls_only_the_maths_of_the_engine() {
                     let _ = angle.sin();
                 }
             ),
-            "`sin`",
+            "`.sin(…)`",
             "`t3dd_math::transcendental::sin`",
         ),
         (
@@ -246,7 +246,7 @@ fn a_predicted_system_calls_only_the_maths_of_the_engine() {
                     let _ = f64::mul_add(a, a, a);
                 }
             ),
-            "`mul_add`",
+            "`f64::mul_add` is the maths of the platform",
             "`a * b + c`",
         ),
         (
@@ -256,7 +256,7 @@ fn a_predicted_system_calls_only_the_maths_of_the_engine() {
                     let _ = f(a);
                 }
             ),
-            "`powf`",
+            "`.powf(…)`",
             "`t3dd_math::transcendental::pow`",
         ),
         (
@@ -265,7 +265,7 @@ fn a_predicted_system_calls_only_the_maths_of_the_engine() {
                     let _ = vec![a.ln()];
                 }
             ),
-            "`ln`",
+            "`.ln(…)`",
             "`t3dd_math::transcendental::ln`",
         ),
     ] {
@@ -314,7 +314,9 @@ fn the_attributes_of_resources_and_events_are_written() {
     };
     assert!(text.contains(". predicted ()"), "{text}");
     assert!(
-        text.contains("PredictedProbe :: < Cursor > :: COPIES"),
+        text.contains(
+            "PredictedProbe :: < Cursor > (:: core :: marker :: PhantomData) . copies ()"
+        ),
         "{text}"
     );
     assert!(text.contains("ecs.ui_type_predicted"), "{text}");
@@ -339,4 +341,107 @@ fn the_attributes_of_resources_and_events_are_written() {
     });
     let message = refused(crate::decls::derive_event(&twice));
     assert!(message.contains("given twice"), "{message}");
+}
+
+#[test]
+fn an_exclusive_system_is_neither_cosmetic_nor_derived() {
+    for (class, said) in [
+        (quote!(cosmetic), "never both `exclusive` and `cosmetic`"),
+        (quote!(derived), "never both `exclusive` and `derived`"),
+    ] {
+        let message = refused(crate::system::expand(
+            quote!(module = "anim", exclusive, #class),
+            quote!(
+                fn settle(world: &mut World) {}
+            ),
+        ));
+        assert!(message.contains(said), "{said}: {message}");
+    }
+    // Predicted, it is admitted.
+    assert!(
+        crate::system::expand(
+            quote!(module = "anim", exclusive, predicted),
+            quote!(
+                fn settle(world: &mut World) {}
+            ),
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn destroys_with_names_types() {
+    for attrs in [
+        quote!(module = "anim", destroys_with = "Body"),
+        quote!(module = "anim", destroys_with(Body), destroys_with(Mind)),
+    ] {
+        let message = refused(crate::system::expand(
+            attrs,
+            quote!(
+                fn cull() {}
+            ),
+        ));
+        assert!(
+            message.contains("expected") || message.contains("given twice"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn a_stable_name_of_one_segment_is_refused() {
+    let message = refused(crate::system::expand(
+        quote!(module = "physics", name = "physics"),
+        quote!(
+            fn step() {}
+        ),
+    ));
+    assert!(
+        message.contains("the stable name of a system is `module.system`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_method_whose_receiver_is_not_seen_is_said_both_ways() {
+    let message = refused(crate::system::expand(
+        quote!(module = "physics", predicted),
+        quote!(
+            fn note(journal: Journal) {
+                journal.log(2.0);
+            }
+        ),
+    ));
+    for said in [
+        "if its receiver is a float",
+        "if the receiver is not a float, write the call by the path of its type",
+        "`t3dd_math::transcendental::ln`",
+    ] {
+        assert!(message.contains(said), "{said}: {message}");
+    }
+    // Written by the path of a type that is not a float, the call passes.
+    assert!(
+        crate::system::expand(
+            quote!(module = "physics", predicted),
+            quote!(
+                fn note(journal: Journal) {
+                    Journal::log(&journal, 2.0);
+                }
+            ),
+        )
+        .is_ok()
+    );
+    // Written by the path of a float, it is the maths of the platform, said as a fact.
+    let message = refused(crate::system::expand(
+        quote!(module = "physics", predicted),
+        quote!(
+            fn turn(x: f64) {
+                let _ = f64::sin(x);
+            }
+        ),
+    ));
+    assert!(
+        message.contains("`f64::sin` is the maths of the platform"),
+        "{message}"
+    );
 }

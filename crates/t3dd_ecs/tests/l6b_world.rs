@@ -21,3 +21,6 @@ mod family;
 
 #[path = "l6b_world/substeps.rs"]
 mod substeps;
+
+#[path = "l6b_world/authority.rs"]
+mod authority;

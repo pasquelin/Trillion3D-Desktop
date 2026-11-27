@@ -106,10 +106,12 @@ pub use resource::{
 pub use storage::BlockIndex;
 
 pub use query::{Query, SameBits};
+/// The module of the interface, none of whose types is predicted (lot L6b).
+pub use registry::frozen::UI_MODULE;
 pub use stage::{
     Access, AccessKey, AccessList, Activation, AloneReport, BuiltSystem, GraphSlot, GraphSystems,
-    NeedBuild, NeedPlan, PhaseName, RowsAdded, RunCtx, SystemDecl, SystemNeed, SystemOrder,
-    SystemSetup, TestWorld, WakeAt, conflicts,
+    NeedBuild, NeedPlan, PhaseName, RowsAdded, RunCtx, SystemClasses, SystemDecl, SystemNeed,
+    SystemOrder, SystemSetup, TestWorld, WakeAt, conflicts,
 };
 /// The derivations and the attribute of the world, beside the traits of the same names
 /// (lot L6a): `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`,

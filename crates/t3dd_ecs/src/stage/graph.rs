@@ -16,7 +16,8 @@ use crate::registry::ComponentKey;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 use crate::resource::ResourceKey;
-use crate::stage::decl::{BuiltSystem, EventUse, SystemClasses, SystemDecl};
+use crate::stage::access::AccessKey;
+use crate::stage::decl::{BuiltSystem, SharedUse, SystemClasses, SystemDecl};
 use crate::stage::need::deadline_of;
 use crate::stage::node::{ReaderRequest, StageNode, WriterCell};
 
@@ -45,7 +46,7 @@ struct GraphEntry {
     /// The stable name of the system; empty for a node that is not one.
     name: &'static str,
     classes: SystemClasses,
-    events: Vec<EventUse>,
+    shared: Vec<SharedUse>,
     writer: Option<WriterCell>,
     components: Vec<ComponentKey>,
     resources: Vec<ResourceKey>,
@@ -134,7 +135,7 @@ impl GraphSystems {
             rank,
             name: decl.name,
             classes: built.classes,
-            events: built.events.clone(),
+            shared: built.shared.clone(),
             writer: built.writer.clone(),
             components,
             resources,
@@ -158,7 +159,7 @@ impl GraphSystems {
             rank,
             name: "",
             classes: SystemClasses::default(),
-            events: Vec::new(),
+            shared: Vec::new(),
             writer: None,
             components: components.to_vec(),
             resources: resources.to_vec(),
@@ -173,26 +174,33 @@ impl GraphSystems {
         self.world
     }
 
-    /// Checks the rules of the classes over the whole graph (docs/design/ecs.md §3.20), once,
-    /// when it is compiled: no system `predicted` reads a type of event a system `cosmetic` of
-    /// the graph emits (`ecs.cosmetic_read_by_predicted`, naming the system and the event).
-    /// What a system reads and writes itself was checked when it was built; nothing of this
-    /// is read at a step.
+    /// Checks the rules of the classes over the whole graph (docs/design/ecs.md §3.20,
+    /// amendment 24 point 27), once, when it is compiled, and again when the world is prepared
+    /// for it (`World::prepare_systems`): no system `predicted` reads a type of event a system
+    /// `cosmetic` of the graph emits, nor a resource it writes (`ecs.cosmetic_read_by_predicted`,
+    /// naming the system and the event or the resource; a resource written is read too). What a
+    /// system reads and writes itself was checked when it was built; nothing of this is read at
+    /// a step.
     pub fn check(&self) -> Result<(), EcsError> {
-        let emitted_by_cosmetic = |event| {
+        let written_by_cosmetic = |key| {
             self.entries.iter().any(|entry| {
                 entry.classes.cosmetic
                     && entry
-                        .events
+                        .shared
                         .iter()
-                        .any(|used| used.event == event && used.mode == AccessMode::Write)
+                        .any(|used| used.key == key && used.mode == AccessMode::Write)
             })
+        };
+        // An event is read by an inbox; a resource by a read or a write.
+        let reads = |used: &SharedUse| match used.key {
+            AccessKey::Event(_) => used.mode == AccessMode::Read,
+            _ => true,
         };
         for entry in self.entries.iter().filter(|entry| entry.classes.predicted) {
             if let Some(read) = entry
-                .events
+                .shared
                 .iter()
-                .find(|used| used.mode == AccessMode::Read && emitted_by_cosmetic(used.event))
+                .find(|used| reads(used) && written_by_cosmetic(used.key))
             {
                 return Err(EcsError::CosmeticReadByPredicted {
                     system: entry.name,
@@ -254,8 +262,9 @@ impl World {
     /// made before anything changes: a refusal leaves the world as it was. Refused: `StepOpen`
     /// in a step, `BindingOpen` while a binding lives (prepare, then bind), `Busy`, and
     /// `ecs.bind_wrong_value` for the systems of another world or other types, or a system
-    /// built prepared for another graph, or whose writer or reader was retired since. Out of a
-    /// frame: it allocates.
+    /// built prepared for another graph, or whose writer or reader was retired since; a graph
+    /// that breaks the rules of the classes (`GraphSystems::check`,
+    /// `ecs.cosmetic_read_by_predicted`) is refused first. Out of a frame: it allocates.
     pub fn prepare_systems(
         &mut self,
         graph: GraphSlot,
@@ -280,6 +289,8 @@ impl World {
         if systems.world != self.id() || systems.stamp != self.cells.types.stamp() {
             return Err(EcsError::BindWrongValue);
         }
+        // A graph that breaks the rules of the classes is never prepared.
+        systems.check()?;
         self.check_cells(graph, systems)?;
         // Every check passed: the world changes from here.
         let nodes = systems

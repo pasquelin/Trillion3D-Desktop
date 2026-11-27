@@ -2,9 +2,11 @@
 //! §3.21, T-CPU-13, T-ECS-6): the transcendental functions of the floats of the standard
 //! library, and the fused multiply-add, may differ in their last bit from one machine to the
 //! next, so a system that two machines replay calls only the maths of `t3dd_math`. The list
-//! is closed: each name, called as a method (`x.sin()`) or through the type of a float
-//! (`f64::sin(x)`), is refused with the path to take instead. The body is read token by token,
-//! the macros it calls with it; what the functions it calls do is theirs to keep.
+//! is closed: each name, called as a method (`x.sin()`, whatever its receiver, whose type is not
+//! seen: the message says both cases) or through the type of a float (`f64::sin(x)`), is refused
+//! with the path to take instead; a call written by the path of another type passes. The body
+//! is read token by token, the macros it calls with it; a function it calls and a call through
+//! a trait are not seen: the test of the fingerprints between architectures is the guarantee.
 
 use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 use quote::ToTokens;
@@ -108,16 +110,26 @@ fn walk(tokens: TokenStream) -> syn::Result<()> {
                     continue;
                 };
                 let (before, from) = trees.split_at(at);
-                if is_method_call(before, from) || is_float_path(before) {
-                    return Err(syn::Error::new(
-                        ident.span(),
-                        format!(
-                            "a system `predicted` calls only the maths of `t3dd_math`, the same \
-                             bits on every machine: `{ident}` is the maths of the platform; \
-                             write {instead}"
-                        ),
-                    ));
-                }
+                // By the path of a float, the call is the maths of the platform; by a method,
+                // the type of its receiver is not seen: both cases are said.
+                let said = if let Some(float) = float_path(before) {
+                    format!("`{float}::{ident}` is the maths of the platform; write {instead}")
+                } else if is_method_call(before, from) {
+                    format!(
+                        "`.{ident}(…)` is the maths of the platform if its receiver is a float: \
+                         write {instead}; if the receiver is not a float, write the call by the \
+                         path of its type (`Type::{ident}(&receiver, …)`)"
+                    )
+                } else {
+                    continue;
+                };
+                return Err(syn::Error::new(
+                    ident.span(),
+                    format!(
+                        "a system `predicted` calls only the maths of `t3dd_math`, the same bits \
+                         on every machine: {said}"
+                    ),
+                ));
             }
             TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
@@ -135,9 +147,9 @@ fn is_method_call(before: &[TokenTree], from: &[TokenTree]) -> bool {
     dot && called
 }
 
-/// Whether a name after `before` follows the type of a float and a path separator:
+/// The type of a float a name after `before` follows, with a path separator: `f64` for
 /// `f64::name`.
-fn is_float_path(before: &[TokenTree]) -> bool {
+fn float_path(before: &[TokenTree]) -> Option<&'static str> {
     let [
         ..,
         TokenTree::Ident(float),
@@ -145,9 +157,12 @@ fn is_float_path(before: &[TokenTree]) -> bool {
         TokenTree::Punct(second),
     ] = before
     else {
-        return false;
+        return None;
     };
     let separator =
         first.as_char() == ':' && first.spacing() == Spacing::Joint && second.as_char() == ':';
-    separator && FLOATS.iter().any(|name| float == name)
+    FLOATS
+        .iter()
+        .copied()
+        .find(|name| separator && float == name)
 }

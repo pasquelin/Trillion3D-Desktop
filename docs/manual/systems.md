@@ -180,8 +180,9 @@ A `#[cfg(…)]` on the function takes its declaration away with it.
 | `family = "npc_decide"` | a member of a family of systems with a cadence and a budget (see "Families" below); one segment `[a-z][a-z0-9_]*` of a name key, refused otherwise when your code compiles (`base.name_key_invalid`) |
 | `touches(A, B)`, `destroys_with(C)` | the types its deferred changes create, add or remove, and the types an entity it destroys has; without them it may touch any type and destroy any entity. Only a world that rewinds reads them |
 
-A system is never both `cosmetic` and `predicted`, nor `cosmetic` and `derived`: refused when
-your code compiles.
+A system is never both `cosmetic` and `predicted`, nor `cosmetic` and `derived`, and an
+exclusive system is neither `cosmetic` nor `derived` (what it writes is not declared, so no
+rule of its class could be checked): refused when your code compiles.
 
 ### Prediction and authority
 
@@ -189,8 +190,11 @@ A client predicts what it does: it runs its systems ahead of the server, then co
 A `predicted` system is the kind the client replays when it rewinds. When the world replays,
 and in a world whose authority is on another machine, the queries of a predicted system see
 only the entities marked `Predicted` there (the client's own character, what it holds); the
-other entities follow the state received. A system both `predicted` and `derived` is never
-filtered: it computes from whatever the world holds (the world positions of every entity).
+other entities follow the state received. Such a query also refuses to write, by its handle
+(`get_mut`), an entity that is not marked `Predicted` there (`ecs.query_refused`); `get` reads
+any. A system both `predicted` and `derived` is never filtered: it computes from whatever the
+world holds (the world positions of every entity). Neither is an exclusive system: a
+`predicted` one sees the whole world.
 
 A predicted system calls only the maths of `t3dd_math` (`t3dd_math::transcendental::sin`, not
 `f64::sin`; `a * b + c` written out, not `mul_add`): the transcendental functions of the
@@ -198,15 +202,27 @@ platform may differ in their last bit from one machine to the next, and a replay
 same bits everywhere. A call of the closed list (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
 `atan2`, `sin_cos`, `exp`, `exp2`, `exp_m1`, `ln`, `ln_1p`, `log`, `log2`, `log10`, `powf`,
 `powi`, `cbrt`, `hypot`, `mul_add` and the hyperbolic functions) in its body is refused when
-your code compiles, with the function to call instead. The functions it calls are yours to
-keep the same.
+your code compiles, with the function to call instead. Written by the path of a float
+(`f64::sin(x)`), the call is refused as the maths of the platform. Written as a method
+(`x.log(2.0)`), the type of its receiver is not seen, so the name is refused whatever the
+receiver: if it is not a float, write the call by the path of its type
+(`Journal::log(&journal, …)`), which passes. The check reads the body of the system and the
+macros it calls, nothing more: a function it calls and a call through a trait are not seen.
+What guarantees the same bits on every machine is the test of the fingerprints between
+architectures; the check catches the usual mistake early.
 
-A system that is not `predicted` and writes a `replicated` type is a system of the
-authority: only the machine that owns the state runs it. In a world whose authority is
-elsewhere (`World::set_authority_check(AuthorityCheck::Remote)`) it is left out of the graph:
+A system that is not `predicted` is a system of the authority, run only by the machine that
+owns the state, when it writes a `replicated` type through a query; when it changes the
+structure (a `&mut DeferredWriter`) without `touches(…)`, or with a `touches(…)` that names a
+`replicated` type (one that does not say what it touches counts as touching every type: a
+client would create doubles of what the server sends); or when it is exclusive (what it writes
+is not declared). In a world whose authority is elsewhere
+(`World::set_authority_check(AuthorityCheck::Remote)`) it is left out of the graph:
 `BuiltSystem::authority_only` says it is one, `TestWorld::left_out` and
 `GraphSystems::left_out` list those left out, and `TestWorld::run` of one runs nothing. A
-system that writes only local types (an effect, the interface) runs everywhere.
+system that writes only local types (an effect, the interface), and says so with `touches(…)`
+when it creates entities, runs everywhere; so does one that only sends events, and an
+exclusive system declared `predicted`.
 
 ### Classes of state: `cosmetic` and `derived`
 
@@ -215,10 +231,15 @@ What decides a game (where the arm is when the blow lands) is predicted; what on
 rules are checked once, when a system is built and when its graph is put together, never at a
 step:
 
-- a `predicted` system reads no `cosmetic` type (`ecs.cosmetic_read_by_predicted`), and no
-  event a `cosmetic` system of its graph sends;
-- a `cosmetic` system writes only `cosmetic` types (`ecs.cosmetic_write_refused`);
+- a `predicted` system reads no `cosmetic` type (`ecs.cosmetic_read_by_predicted`), no event a
+  `cosmetic` system of its graph sends, and no resource a `cosmetic` system of its graph
+  writes;
+- a `cosmetic` system writes only `cosmetic` types, and no `predicted` resource
+  (`ecs.cosmetic_write_refused`);
 - a `derived` system writes only `derived` types (`ecs.derived_write_refused`).
+
+A world is never prepared for a graph that breaks them: `World::prepare_systems` checks the
+graph (`GraphSystems::check`) before it changes anything.
 
 A `cosmetic` system reads predicted types freely: the cloth follows the body.
 
@@ -245,7 +266,9 @@ other. A pass sees what the one before wrote. The entities created and destroyed
 are changed once, at the end of the last pass, in the order of the passes. A pass the step
 does not make (fewer passes than compiled) runs nothing. Each pass reads its inboxes and the
 rows added as a system of its own: a system that reads events in each of four passes sees
-them four times.
+them four times. To handle them once, read them at the pass 0 only: a parameter of your own
+reads its pass when it is built (`NeedBuild::pass`), and the quota its family
+(`NeedBuild::family`).
 
 ### When a system runs
 
@@ -313,8 +336,8 @@ alone, one after the other, in the order of the graph.
 | `ecs.bind_wrong_value` | a graph of systems bound to another world than the one it was made for, or to a world not prepared for it; a system built for another world added to a graph; a built system already prepared for one graph, prepared again for another; a rank of a `TestWorld` that another system holds |
 | `ecs.stale` | a node of a graph whose world was prepared again without it: its reader of events, or its writer of deferred changes, was removed or given to another |
 | `ecs.family_on_exclusive` | an exclusive system declared in a family; refused when it is built |
-| `ecs.cosmetic_read_by_predicted` | a `predicted` system that reads a `cosmetic` type (when it is built), or an event a `cosmetic` system of its graph sends (when the graph is checked) |
-| `ecs.cosmetic_write_refused` | a `cosmetic` system that writes a type that is not `cosmetic` |
+| `ecs.cosmetic_read_by_predicted` | a `predicted` system that reads a `cosmetic` type (when it is built), or an event a `cosmetic` system of its graph sends or a resource it writes (when the graph is checked, and when a world is prepared for it) |
+| `ecs.cosmetic_write_refused` | a `cosmetic` system that writes a type that is not `cosmetic`, or a `predicted` resource |
 | `ecs.derived_write_refused` | a `derived` system that writes a type that is not `derived` |
 | `ecs.ui_type_predicted` | a type of the interface declared `predicted`: refused when your code compiles, and when a declaration written by hand is frozen |
 

@@ -129,6 +129,11 @@ pub struct Cadence {
     pub passes: u32,
 }
 
+/// The wind the cloths feel: local, written by a system `cosmetic`.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Resource)]
+#[reflect(name = "duel.wind")]
+pub struct Wind(pub f32);
+
 /// A step heard by the feet: emitted by a system `cosmetic`.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Event)]
 #[reflect(name = "duel.footstep")]
@@ -151,6 +156,7 @@ pub static DUEL_RESOURCES: ResourceSet = ResourceSet {
         <Cursor as Resource>::DECL,
         <Roster as Resource>::DECL,
         <Cadence as Resource>::DECL,
+        <Wind as Resource>::DECL,
     ],
     events: &[<Footstep as Event>::DECL, <Burst as Event>::DECL],
 };
@@ -257,6 +263,59 @@ pub fn pace(_world: &mut World) -> Result<(), EcsError> {
     Ok(())
 }
 
+/// An exclusive system that is not predicted: one of the authority, since what it writes is not
+/// declared.
+#[system(module = "duel", exclusive)]
+pub fn herd(_world: &mut World) -> Result<(), EcsError> {
+    Ok(())
+}
+
+/// Creates an entity of a replicated type at each run, without saying what it touches: one of
+/// the authority.
+#[system(module = "duel", always)]
+pub fn breed(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
+    Ok(())
+}
+
+/// Creates an entity of a replicated type at each run, saying so: one of the authority.
+#[system(module = "duel", always, touches(Health))]
+pub fn breed_said(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
+    Ok(())
+}
+
+/// Creates an entity of a local type at each run, saying it touches no replicated type: it runs
+/// wherever the authority is.
+#[system(module = "duel", always, touches(Glow))]
+pub fn sparkle(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    deferred.create(&mut ReflectedValues(&[(Glow::DECL, &Glow(0.0))]));
+    Ok(())
+}
+
+/// Blows the wind: cosmetic.
+#[system(module = "duel", cosmetic, always)]
+pub fn gust(mut wind: ResourceWrite<'_, Wind>) -> Result<(), EcsError> {
+    wind.0 += 1.0;
+    Ok(())
+}
+
+/// Leans each body in the wind though predicted: refused when its graph is checked with the
+/// system `cosmetic` that writes the wind.
+#[system(module = "duel", predicted)]
+pub fn lean(wind: t3dd_ecs::ResourceRead<'_, Wind>) -> Result<(), EcsError> {
+    let _ = wind.0;
+    Ok(())
+}
+
+/// Moves the cursor of a family though cosmetic: refused when it is built (the cursor is
+/// predicted).
+#[system(module = "duel", cosmetic)]
+pub fn scatter(mut cursor: ResourceWrite<'_, Cursor>) -> Result<(), EcsError> {
+    cursor.next += 1;
+    Ok(())
+}
+
 /// Serves rows of its quota in the order of the walk, from its cursor, each marked with the
 /// step it was served at: a family of a cadence and a budget.
 #[system(module = "duel", family = "duel_serve", always)]
@@ -351,6 +410,7 @@ pub fn rules() -> t3dd_ecs::EcsRules {
 pub fn duel_with(rules: &t3dd_ecs::EcsRules) -> Result<TestWorld, EcsError> {
     let mut world = TestWorld::new(&[&DUEL], &[&DUEL_RESOURCES], rules)?;
     world.insert_resource(Cursor::default())?;
+    world.insert_resource(Wind::default())?;
     world.insert_resource(Cadence {
         due: true,
         quota: 1,

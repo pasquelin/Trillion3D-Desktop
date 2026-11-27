@@ -36,7 +36,7 @@ use crate::registry::error::{EcsError, codes};
 use crate::registry::frozen::FrozenTypes;
 use crate::stage::access::{AccessKey, AccessList};
 use crate::stage::decl::{
-    Activation, BuiltSystem, EventUse, SystemClasses, SystemDecl, SystemSetup,
+    Activation, BuiltSystem, SharedUse, SystemClasses, SystemDecl, SystemSetup,
 };
 use crate::stage::graph::GraphSlot;
 use crate::stage::need::{KeptReader, NO_DEADLINE, NeedBuild, NeedPlan, RunCtx, deadline_of};
@@ -496,7 +496,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
 /// `ecs.cosmetic_write_refused`, `ecs.derived_write_refused`).
 pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSystem, EcsError> {
     let decl = B::decl();
-    let mut need = NeedBuild::new(*setup, B::NAME, decl.classes);
+    let mut need = NeedBuild::new(*setup, decl);
     let states = B::build(&mut need)?;
     let NeedBuild {
         mut accesses,
@@ -512,7 +512,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         keys_of(decl.destroys_with, setup.types)?,
     );
     let authority_only = writes_for_authority(decl.classes, &accesses, setup.types)?;
-    let events = events_of(&accesses, setup.types);
+    let shared = shared_of(&accesses, setup.types);
     let activation = if B::ALWAYS {
         Activation::Always
     } else if accesses.reads_every_step() {
@@ -587,7 +587,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         classes: decl.classes,
         authority_only,
         left_out: authority_only && setup.authority == AuthorityCheck::Remote,
-        events,
+        shared,
         node: StageNode::Parallel(Box::new(node)),
         readers,
         world: setup.world,
@@ -597,11 +597,12 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
 }
 
 /// Refuses the accesses of the system `system` that its classes forbid (docs/design/ecs.md
-/// §3.17.1, §3.20): a system `predicted` reads no type `cosmetic` (a query that writes reads
-/// too, and so does a read of the rows added); a system `cosmetic` writes only types
-/// `cosmetic`; a system `derived` only types of the role `derived`. Once, when it is built:
-/// nothing is checked at a step. The events a system `cosmetic` emits are a rule of the
-/// graph (`GraphSystems::check`).
+/// §3.17.1, §3.20, amendment 24 point 27): a system `predicted` reads no type `cosmetic` (a
+/// query that writes reads too, and so does a read of the rows added); a system `cosmetic`
+/// writes only types `cosmetic`, and no resource `predicted`; a system `derived` only types of
+/// the role `derived`. Once, when it is built: nothing is checked at a step. The events a
+/// system `cosmetic` emits and the resources it writes are rules of the graph
+/// (`GraphSystems::check`).
 fn check_classes(
     system: &'static str,
     classes: SystemClasses,
@@ -612,6 +613,17 @@ fn check_classes(
         return Ok(());
     }
     for access in accesses.iter() {
+        if let AccessKey::Resource(key) = access.key
+            && classes.cosmetic
+            && access.mode == AccessMode::Write
+            && let Some(decl) = types.resources().decl(key)
+            && decl.predicted
+        {
+            return Err(EcsError::CosmeticWrite {
+                system,
+                ty: decl.desc.stable_name,
+            });
+        }
         let (AccessKey::Component(key) | AccessKey::Added(key)) = access.key else {
             continue;
         };
@@ -631,8 +643,10 @@ fn check_classes(
     Ok(())
 }
 
-/// Whether a system of the classes `classes` is one of the authority: not `predicted`, it
-/// writes a type `replicated`.
+/// Whether a system of the classes `classes` is one of the authority (docs/design/ecs.md
+/// amendment 24 point 26): not `predicted`, it writes a type `replicated` by a query, or it may
+/// change the structure without saying what it touches, or saying a type `replicated` (who does
+/// not say what it touches counts as touching every type). Its touches are set already.
 fn writes_for_authority(
     classes: SystemClasses,
     accesses: &AccessList,
@@ -646,6 +660,17 @@ fn writes_for_authority(
             && access.mode == AccessMode::Write
             && types.decl(key)?.replicated
         {
+            return Ok(true);
+        }
+    }
+    if !accesses.writes_structure() {
+        return Ok(false);
+    }
+    let Some(touched) = accesses.touches() else {
+        return Ok(true);
+    };
+    for &key in touched {
+        if types.decl(key)?.replicated {
             return Ok(true);
         }
     }
@@ -667,20 +692,16 @@ fn keys_of(
         .transpose()
 }
 
-/// The types of events of `accesses`, read or emitted, by their stable names.
-fn events_of(accesses: &AccessList, types: &FrozenTypes) -> Vec<EventUse> {
+/// The types of events of `accesses`, read or emitted, and its resources, read or written, by
+/// their stable names.
+fn shared_of(accesses: &AccessList, types: &FrozenTypes) -> Vec<SharedUse> {
     accesses
         .iter()
-        .filter_map(|access| match access.key {
-            AccessKey::Event(event) => Some(EventUse {
-                event,
-                mode: access.mode,
-                name: types
-                    .events()
-                    .decl(event)
-                    .map_or("", |decl| decl.desc.stable_name),
-            }),
-            _ => None,
+        .filter(|access| matches!(access.key, AccessKey::Event(_) | AccessKey::Resource(_)))
+        .map(|access| SharedUse {
+            key: access.key,
+            mode: access.mode,
+            name: crate::stage::access::name_of(access.key, types),
         })
         .collect()
 }
@@ -728,7 +749,8 @@ impl ExclusiveTask for ExclusiveSystem {
 
 /// Builds the exclusive system of `decl`: what `#[system(exclusive)]` writes as its `build`.
 /// It declares no access: it is a barrier, alone in the graph while it runs; what it touches
-/// is said by its declaration.
+/// is said by its declaration. Not `predicted`, it is of the authority (none of its writes is
+/// declared, so none can be checked): a world whose authority is elsewhere leaves it out.
 ///
 /// # Errors
 ///
@@ -754,10 +776,9 @@ pub fn build_exclusive(
         accesses,
         activation: Activation::Always,
         classes: decl.classes,
-        // What it writes is not declared: never left out.
-        authority_only: false,
-        left_out: false,
-        events: Vec::new(),
+        authority_only: !decl.classes.predicted,
+        left_out: !decl.classes.predicted && setup.authority == AuthorityCheck::Remote,
+        shared: Vec::new(),
         node: StageNode::Exclusive(ExclusiveSystem {
             world: setup.world,
             run,

@@ -6,12 +6,11 @@ use t3dd_tasks::{NodeKind, NodeOrigin, NodeRank, NodeSpec};
 
 use crate::deferred::AuthorityCheck;
 use crate::entity::world::WorldId;
-use crate::event::EventKey;
 use crate::query::AccessMode;
 use crate::registry::decl::ComponentDecl;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
-use crate::stage::access::AccessList;
+use crate::stage::access::{AccessKey, AccessList};
 use crate::stage::node::{EventReaders, StageNode, WriterCell};
 
 /// A constraint of order, by the stable name of a system or the name of a set of systems: the
@@ -118,8 +117,11 @@ pub struct SystemSetup<'a> {
     /// pass, built with `pass` from 0 to n − 1, each at its own rank (amendment 24 point 4);
     /// 0 out of such a family.
     pub pass: u32,
-    /// Whether the graph is the resimulation of a track that predicts the entities it marks:
-    /// the queries of a system `predicted`, not `derived`, keep the rows of `Predicted`.
+    /// Whether the graph is the resimulation of a track in the scope `marked` (a client, which
+    /// replays the entities it marks `Predicted`): the queries of a system `predicted`, not
+    /// `derived`, keep the rows of `Predicted`. False for every other graph, the resimulation
+    /// of a track in the scope `all` among them (it replays every entity that has a type
+    /// `predicted`: no filter).
     pub resim: bool,
     /// The mode of authority of the world of the graph: `Remote` leaves out the systems of the
     /// authority (`BuiltSystem::authority_only`), and keeps the queries of a system
@@ -146,7 +148,8 @@ impl<'a> SystemSetup<'a> {
         Self { pass, ..self }
     }
 
-    /// The same setup, for the graph of a resimulation (`true`) or not.
+    /// The same setup, for the graph of a resimulation in the scope `marked` (`true`), or any
+    /// other graph (`false`, a resimulation in the scope `all` among them).
     pub const fn with_resim(self, resim: bool) -> Self {
         Self { resim, ..self }
     }
@@ -157,11 +160,11 @@ impl<'a> SystemSetup<'a> {
     }
 }
 
-/// A type of event a system reads or emits, by its stable name: what the check of a graph
-/// reads (`GraphSystems::check`).
+/// A type of event a system reads or emits, or a resource it reads or writes, by its stable
+/// name: what the check of a graph reads (`GraphSystems::check`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct EventUse {
-    pub(crate) event: EventKey,
+pub(crate) struct SharedUse {
+    pub(crate) key: AccessKey,
     pub(crate) mode: AccessMode,
     pub(crate) name: &'static str,
 }
@@ -181,14 +184,15 @@ pub struct BuiltSystem {
     /// What it is to the prediction and to the classes of state, as declared.
     pub classes: SystemClasses,
     /// Whether it is a system of the authority: not `predicted`, it writes a type
-    /// `replicated`. A world whose authority is elsewhere does not run it: what it would write
-    /// comes from the network.
+    /// `replicated` by a query, or changes the structure without `touches(…)` or with a
+    /// `touches(…)` that names a type `replicated`, or is exclusive. A world whose authority is
+    /// elsewhere does not run it: what it would write comes from the network.
     pub authority_only: bool,
     /// Whether it is left out of its graph: of the authority, built for a world whose
     /// authority is elsewhere (`SystemSetup::authority`). Its graph places no node for it.
     pub(crate) left_out: bool,
-    /// The types of events it reads and emits, by name.
-    pub(crate) events: Vec<EventUse>,
+    /// The types of events it reads and emits and the resources it reads and writes, by name.
+    pub(crate) shared: Vec<SharedUse>,
     pub(crate) node: StageNode,
     pub(crate) readers: EventReaders,
     /// The world and the stamp of the types it was built for: a graph of another refuses it.

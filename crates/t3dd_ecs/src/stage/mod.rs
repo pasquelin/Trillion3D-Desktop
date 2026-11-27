@@ -35,10 +35,11 @@
 //!   family of a cadence and a budget: the gate of a parameter, `SystemNeed::gate`, read by
 //!   the plan before any version; one node per pass for a family of several passes per step,
 //!   `SystemSetup::pass`), `touches` and `destroys_with` (what its deferred changes reach). A
-//!   system that is not `predicted` and writes a type `replicated` is of the authority
-//!   (`BuiltSystem::authority_only`): a world whose authority is elsewhere leaves it out. The
-//!   rules of the classes are checked when a system is built and over its graph
-//!   (`GraphSystems::check`), never at a step.
+//!   system that is not `predicted` is of the authority (`BuiltSystem::authority_only`) when
+//!   it writes a type `replicated` by a query, changes the structure without saying it touches
+//!   no type `replicated`, or is exclusive: a world whose authority is elsewhere leaves it out.
+//!   The rules of the classes are checked when a system is built and over its graph
+//!   (`GraphSystems::check`, which `World::prepare_systems` calls too), never at a step.
 //!
 //! ```
 //! use t3dd_ecs::{
@@ -159,9 +160,10 @@
 //! struct Trail(Vec<u32>);
 //! ```
 //!
-//! A resource `predicted` that is neither `Copy` nor `RollbackCopy`:
+//! A resource `predicted` that is neither `Copy` nor `RollbackCopy` (refused with the message
+//! of the world):
 //!
-//! ```compile_fail
+//! ```compile_fail,E0277
 //! #[derive(Default, t3dd_reflect::Reflect, t3dd_ecs::Resource)]
 //! #[reflect(name = "demo.table")]
 //! #[resource(predicted)]
@@ -199,6 +201,13 @@
 //! ```compile_fail,E0277
 //! #[t3dd_ecs::system(module = "demo", touches(String))]
 //! fn spawn() {}
+//! ```
+//!
+//! A system that says the entities it destroys have a type that is not a component:
+//!
+//! ```compile_fail,E0277
+//! #[t3dd_ecs::system(module = "demo", destroys_with(String))]
+//! fn cull() {}
 //! ```
 //!
 //! The name of a family outside the grammar of a name key (`base.name_key_invalid`): a dot,

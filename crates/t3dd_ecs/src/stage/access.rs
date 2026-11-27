@@ -49,6 +49,9 @@ pub struct AccessList {
     entries: Vec<Access>,
     every_step: bool,
     deadline: bool,
+    /// Whether a parameter may change the structure (a deferred writer, not an outbox, which
+    /// only sends events).
+    structure: bool,
     /// The types its deferred changes create, add or remove, when the system says so.
     touches: Option<Vec<ComponentKey>>,
     /// The types an entity it destroys carries, when the system says so.
@@ -96,6 +99,17 @@ impl AccessList {
     /// Whether a parameter asks to be called back at a step.
     pub fn wants_deadline(&self) -> bool {
         self.deadline
+    }
+
+    /// A parameter may change the structure of the world: create and destroy entities, add
+    /// and remove components (the deferred writer).
+    pub(crate) fn changes_structure(&mut self) {
+        self.structure = true;
+    }
+
+    /// Whether a parameter may change the structure of the world (`changes_structure`).
+    pub fn writes_structure(&self) -> bool {
+        self.structure
     }
 
     /// The types its deferred changes create, add or remove (`touches`); `None`: every type.
@@ -210,7 +224,7 @@ impl AccessList {
 }
 
 /// The stable name of what `key` names, for a message.
-fn name_of(key: AccessKey, types: &FrozenTypes) -> &'static str {
+pub(crate) fn name_of(key: AccessKey, types: &FrozenTypes) -> &'static str {
     match key {
         AccessKey::Component(key) | AccessKey::Added(key) => types.name_of(key),
         AccessKey::Resource(key) => types

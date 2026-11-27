@@ -15,7 +15,7 @@ use syn::spanned::Spanned;
 use syn::{FnArg, ItemFn, LitStr, Path, ReturnType, Signature, Type};
 
 use crate::names::{
-    canonical, check_module, engine_check, flag, is_segment, is_stable_name, refuse_twice,
+    canonical, check_module, engine_check, flag, is_segment, refuse_twice, segments_follow_grammar,
 };
 use crate::platform_math;
 
@@ -129,6 +129,15 @@ impl Attrs {
                 "a type `cosmetic` is of the role `runtime`, so it would write no type",
             );
         }
+        // What an exclusive system writes is not declared: no rule of a class could be checked.
+        let undeclared = "what an exclusive system writes is not declared, so no rule of its \
+                          class could be checked";
+        if self.exclusive && self.cosmetic {
+            return both("exclusive", "cosmetic", undeclared);
+        }
+        if self.exclusive && self.derived {
+            return both("exclusive", "derived", undeclared);
+        }
         if let Some(family) = &self.family
             && !is_segment(&family.value())
         {
@@ -172,7 +181,7 @@ fn check_plain(sig: &Signature) -> syn::Result<()> {
 fn check_order(names: &[LitStr]) -> syn::Result<()> {
     for name in names {
         let value = name.value();
-        if !is_stable_name(&value) && !is_segment(&value) {
+        if !segments_follow_grammar(&value) {
             return Err(syn::Error::new(
                 name.span(),
                 "a constraint of order names a system (`module.system`) or a set (one segment \
@@ -205,7 +214,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             let in_module = value
                 .strip_prefix(module_text.as_str())
                 .is_some_and(|rest| rest.starts_with('.'));
-            if !is_stable_name(&value) || !in_module {
+            if !segments_follow_grammar(&value) || !in_module {
                 return Err(syn::Error::new(
                     name.span(),
                     "the stable name of a system is `module.system`, starting with its module",
@@ -215,7 +224,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
         }
         None => {
             let value = format!("{module_text}.{plain}");
-            if !is_stable_name(&value) {
+            if !segments_follow_grammar(&value) {
                 return Err(syn::Error::new(
                     ident.span(),
                     "the name of the function makes the stable name `module.function`: one \

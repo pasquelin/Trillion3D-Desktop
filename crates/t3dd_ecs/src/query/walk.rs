@@ -30,7 +30,7 @@ use crate::query::state::{
 };
 use crate::registry::ArchetypeId;
 use crate::registry::error::EcsError;
-use crate::storage::{BlockIndex, LayoutsGuard, MetaShared};
+use crate::storage::{BlockIndex, LayoutsGuard, MetaShared, Row};
 
 /// What a run of a query is given: the version its writes are marked at (its node's), the
 /// version its filters of changes compare with (its last run), and the range of chunks of its
@@ -273,8 +273,10 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     }
 
     /// Where the row of `entity` is, when its archetype matches the query: the table of the
-    /// entities (borrowed at the first call, then kept) and the layouts the query holds.
-    fn place_of(&self, entity: EntityHandle) -> Result<(ChunkAt, usize), EcsError> {
+    /// entities (borrowed at the first call, then kept) and the layouts the query holds; with
+    /// the row in its archetype when the query keeps the rows of the entities predicted only
+    /// (read in the archetype found, already read: a query without that filter pays nothing).
+    fn place_of(&self, entity: EntityHandle) -> Result<(ChunkAt, usize, Option<Row>), EcsError> {
         let entities = match self.entities.get() {
             Some(entities) => entities,
             None => {
@@ -283,14 +285,15 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             }
         };
         let location = entities.locate(entity)?;
-        let matched = self
-            .state
-            .matched
-            .binary_search_by_key(&location.archetype, |matched| matched.archetype)
-            .is_ok();
-        if !matched {
+        let matched = &self.state.matched;
+        let Ok(at) = matched.binary_search_by_key(&location.archetype, |matched| matched.archetype)
+        else {
             return Err(EcsError::NoComponent);
-        }
+        };
+        let predicted = matched
+            .get(at)
+            .is_some_and(|matched| matched.predicted_rows)
+            .then_some(location.row);
         let (block, offset) = self.layouts.block_of(location.archetype, location.row)?;
         Ok((
             ChunkAt {
@@ -298,6 +301,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
                 block,
             },
             usize::try_from(offset).unwrap_or(usize::MAX),
+            predicted,
         ))
     }
 
@@ -310,7 +314,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// `NoComponent` too for a keyed type read as `&T` the entity does not have. `Stale` for a
     /// handle whose entity is gone, `Busy` when its chunk is borrowed to write.
     pub fn get(&self, entity: EntityHandle) -> Result<D::ReadItem<'_>, EcsError> {
-        let (at, row) = self.place_of(entity)?;
+        let (at, row, _) = self.place_of(entity)?;
         D::read(&self.stores, at, row, entity)
     }
 
@@ -319,13 +323,25 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// them). What `f` writes is marked as by a walk row by row (only a row taken to write),
     /// and the version of each type changed is raised once at the end of the call. A query
     /// that writes declares the write of its type: an access not declared is refused when the
-    /// system is built.
+    /// system is built. A query that keeps the rows of the entities predicted only (a system
+    /// `predicted` in a resimulation, or in a world whose authority is elsewhere) refuses an
+    /// entity whose switch `Predicted` is off (`ecs.query_refused`): a predicted system writes
+    /// no entity that is not, by its handle either.
     pub fn get_mut<R>(
         &mut self,
         entity: EntityHandle,
         f: impl FnOnce(D::Item<'_>) -> R,
     ) -> Result<R, EcsError> {
-        let (at, row) = self.place_of(entity)?;
+        let (at, row, predicted) = self.place_of(entity)?;
+        if let Some(place) = predicted
+            && let Some((switch, name)) = self.state.predicted_switch
+            && !self.cells.stores.switch(switch, at.archetype, place)?
+        {
+            return Err(EcsError::QueryRefused {
+                ty: name,
+                reason: "a query of a system `predicted` keeps the entities predicted here: it writes no other by its handle",
+            });
+        }
         let version = self.version;
         // Its own path: a keyed type read as `&T` is found by the entity there.
         let mut chunks = D::row_chunks(&self.stores, at, entity)?;
