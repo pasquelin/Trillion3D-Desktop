@@ -119,9 +119,18 @@ fn light_kinds() -> [NameKey; 2] {
 
 /// A registry of `profile` with the shadow settings, and `facts`.
 fn registry(profile: HostProfile, facts: FactSet) -> SettingsRegistry {
+    registry_of(("shadow", ShadowSettings::DECL), profile, facts)
+}
+
+/// A registry of `profile` with the derived set `set` of `module`, and `facts`.
+fn registry_of(
+    (module, set): (&'static str, &'static t3dd_settings::SettingSetDecl),
+    profile: HostProfile,
+    facts: FactSet,
+) -> SettingsRegistry {
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, profile);
     builder.declare_keys("light_kinds", &light_kinds());
-    if let Err(error) = builder.add_set(ModuleName("shadow"), ShadowSettings::DECL) {
+    if let Err(error) = builder.add_set(ModuleName(module), set) {
         panic!("the derived set is taken: {error}");
     }
     builder.add_facts(facts);
@@ -253,6 +262,31 @@ pub struct GlowSettings {
     pub label: String,
 }
 
+/// Bounds at the end of their type and an optional default of an operator: constants that
+/// compiled before the checks of the derivation, and still do (`docs/design/reglages.md`,
+/// amendment 19, point 48 (b)).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "tilt.settings", version = 1, default)]
+#[settings(domain = "tilt", group = none)]
+pub struct TiltSettings {
+    /// The whole width of a byte.
+    #[reflect(range(-128..=127), unit = "none")]
+    #[setting(default = 0, machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author)]
+    pub tilt: i8,
+    /// A lean, or none.
+    #[reflect(range(-8..=8), unit = "none")]
+    #[setting(default = Some(-4), machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author)]
+    pub lean: Option<i16>,
+}
+
+#[test]
+fn constants_at_the_end_of_their_type_and_of_an_optional_operator_stay() {
+    assert_eq!(TiltSettings::TILT_RANGE, i8::MIN..=i8::MAX);
+    assert_eq!(TiltSettings::LEAN_DEFAULT, Some(-4));
+}
+
 #[test]
 fn constants_hold_the_defaults_and_bounds_as_declared() {
     // The defaults and the bounds read outside the registry, never copied.
@@ -335,23 +369,23 @@ fn declaration_keeps_the_texts_of_its_expressions() {
     let shadow = ShadowSettings::DECL_TEXTS;
     assert_eq!(shadow[2].default, ["250.0", "120.0"]);
     assert!(shadow[0].default.is_empty());
-    // The registry reaches them through the set: the texts it reads are those of the constant.
-    assert_eq!(GlowSettings::default().texts(), GlowSettings::DECL_TEXTS);
+    // The registry reaches them through the set: the texts of the declaration themselves, one
+    // static, never a copy.
+    assert!(core::ptr::eq(
+        GlowSettings::default().texts(),
+        GlowSettings::DECL_TEXTS
+    ));
 }
 
 #[test]
 fn the_coverage_names_a_constant_taken_in_an_expression() {
     // `MOST_BIAS as i16` names `MOST_BIAS` for its default, and `MOST_LABEL_BYTES` bounds the
     // label: the coverage lists both, for the join of the check of the values in code.
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.declare_keys("light_kinds", &light_kinds());
-    if let Err(error) = builder.add_set(ModuleName("glow"), GlowSettings::DECL) {
-        panic!("the derived set is taken: {error}");
-    }
-    let registry = match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    };
+    let registry = registry_of(
+        ("glow", GlowSettings::DECL),
+        HostProfile::Development,
+        FactSet::new(),
+    );
     let coverage = t3dd_settings::commands::SettingsSearch::coverage_of(&registry);
     for named in [
         "glow.bias.* (default) <- MOST_BIAS",

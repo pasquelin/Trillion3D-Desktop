@@ -68,8 +68,11 @@ fn settings_task_allocates_nothing_in_steady_state() {
     // which the judgment accepts each round (`docs/design/reglages.md`, amendment 19, point
     // 40 (g)); the profiles of the shadow budget give the cascades.
     let probe = names();
-    let project = |span: u64| {
-        let slowdown = 1.5 + f64::from(u32::try_from(span).unwrap_or_default()) / 1_000.0;
+    // The project of a round of `parity`: another span and another slowdown each round, the
+    // slowdown above the default release in every round.
+    let project = |parity: u64| {
+        let span = 200 + 50 * parity;
+        let slowdown = 1.7 + 0.05 * parity as f64;
         let mut parsed = file(
             &probe,
             FileLayer::Project,
@@ -121,13 +124,13 @@ fn settings_task_allocates_nothing_in_steady_state() {
         })
         .collect();
     let mut second = builder(HostProfile::Development);
-    for parsed in [project(250), platform(1.0), user(1.0), profiles] {
+    for parsed in [project(1), platform(1.0), user(1.0), profiles] {
         second.add_source_file(parsed);
     }
     let mut registry = freeze(second);
     let mut compiler = registry.profile_compiler();
     let mut held = [
-        prepare_source(&SourceSnapshot::default(), project(250)).snapshot,
+        prepare_source(&SourceSnapshot::default(), project(1)).snapshot,
         prepare_source(&SourceSnapshot::default(), platform(1.0)).snapshot,
         prepare_source(&SourceSnapshot::default(), user(1.0)).snapshot,
     ];
@@ -215,7 +218,7 @@ fn settings_task_allocates_nothing_in_steady_state() {
         // The files of the project, of the platform and of the player, read again off the
         // frame and compiled there.
         let sources = [
-            project(200 + 50 * parity),
+            project(parity),
             platform(1.0 + parity as f64),
             user(1.0 + parity as f32),
         ];

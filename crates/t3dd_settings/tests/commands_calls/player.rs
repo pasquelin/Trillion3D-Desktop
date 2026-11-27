@@ -489,6 +489,11 @@ fn the_service_stops_its_writes_without_a_place() -> Outcome {
     assert_eq!(set.status, Status::Done, "{set:?}");
     host.now = Nanos(host.now.0 + delay);
     host.settle();
+    // A mark written after the second stop: once it is read, all that came before it is too,
+    // and the stop is still said once.
+    let mark = "the second stop is behind this line";
+    t3dd_journal::journal!(info, "setting", "{}", mark);
+    assert_eq!(said_after(before, mark), 1);
     assert_eq!(said_after(before, stopped), 1);
     Ok(())
 }

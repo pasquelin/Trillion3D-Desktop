@@ -562,6 +562,10 @@ fn selector_deviations_listed() -> Outcome {
     // A level whose profile leaves the budget chooses nothing for it: nothing departs, the
     // budget chosen in the session as it is. A level whose profile gives the free choice
     // `turbo` as `auto` chooses what its rule gives on this machine, the value it runs.
+    // The session poses the free choice against its rule (the host gives no unit, and the rule
+    // gives `false`): what the level chooses is then read apart from what runs.
+    let turbo = host.run("setting.set", r#"{"name":"calls.turbo","value":"true"}"#);
+    assert_eq!(turbo.status, Status::Done, "{turbo:?}");
     for (tier, selector, ruled) in [
         ("plain", "calls.budget", false),
         ("ruled", "calls.turbo", true),
@@ -579,10 +583,11 @@ fn selector_deviations_listed() -> Outcome {
             .find(|row| row.name == selector)
             .ok_or("the selector")?;
         if ruled {
-            assert!(!row.chosen.is_empty(), "{row:?}");
-            assert_eq!(row.level_chooses, row.chosen, "{tier}: {row:?}");
+            assert_eq!(row.level_chooses, "false", "{tier}: {row:?}");
+            assert_eq!(row.chosen, "true", "{tier}: {row:?}");
         } else {
             assert_eq!(row.level_chooses, "", "{tier}: {row:?}");
+            assert_eq!(row.chosen, "\"fine\"", "{tier}: {row:?}");
         }
         assert!(list.departing_groups.is_empty(), "{tier}: {list:?}");
     }
@@ -629,13 +634,28 @@ fn a_schema_path_of_another_form_is_refused() -> Outcome {
     let said = format!("{}..={}", length.start(), length.end());
     assert!(format!("{empty:?}").contains(&said), "{said}: {empty:?}");
     // A line break, which would write a second line under `#:schema`; a path that climbs out
-    // of the project; an absolute path: refused by the check of the set.
-    for wrong in ["a\n\"calls.count\" = 99", "../x.json", "/x.json"] {
+    // of the project; an absolute path; every text the path of the engine would read
+    // otherwise: refused by the check of the set, each saying the rule it breaks
+    // (`docs/design/reglages.md`, amendment 19, point 48 (c)).
+    for (wrong, rule) in [
+        ("a\n\"calls.count\" = 99", "no control character"),
+        ("../x.json", "names no folder `.` or `..`"),
+        ("./x.json", "names no folder `.` or `..`"),
+        ("/x.json", "no `/` at its start or at its end"),
+        ("schemas/", "no `/` at its start or at its end"),
+        ("a//b.json", "no `//`"),
+        ("a:b.json", "separates its folders by `/` alone"),
+        ("a\\b.json", "separates its folders by `/` alone"),
+    ] {
         let refused = set(&mut host, wrong);
         assert_eq!(
             refused.error_code(),
             Some(codes::INVALID_COMBINATION),
             "{wrong:?}: {refused:?}"
+        );
+        assert!(
+            format!("{refused:?}").contains(rule),
+            "{wrong:?}: {rule}: {refused:?}"
         );
     }
     // After the refusals, a new file names the default path, relative to it: one folder up

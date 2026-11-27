@@ -80,11 +80,10 @@ fn only_changed_fields_flagged() {
         panic!("the world has a buffer");
     };
     copies.apply_delta(&mut delta);
-    let cascades = registry.decl_index().lookup("shadow.cascades");
-    let t3dd_settings::Lookup::Found { key, .. } = cascades else {
-        panic!("shadow.cascades is declared");
-    };
-    let Some((_, field)) = registry.decl_index().location(key) else {
+    let Some((_, field)) = registry
+        .decl_index()
+        .location(key(&registry, "shadow.cascades"))
+    else {
         panic!("shadow.cascades has its field");
     };
     let Some(changed) = copies.changed(shadow) else {

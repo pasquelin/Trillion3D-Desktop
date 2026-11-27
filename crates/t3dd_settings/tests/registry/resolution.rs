@@ -942,9 +942,10 @@ fn file_value_refused_by_its_set_check() {
 #[test]
 fn profile_value_refused_by_its_set_check() {
     // The free profile `bench` asks a release past the slowdown: off, it gives nothing and
-    // nothing is judged; turned on, its value is refused, said with its place, and gives
-    // nothing (`docs/design/reglages.md`, amendment 19, point 40 (b): a selector that changes
-    // a profile is judged).
+    // nothing is judged; turned on by the session, the choice is the cause and is refused
+    // (`docs/design/reglages.md`, amendment 19, point 47 (a), (b)): the write answers the
+    // refusal, which names the selector, its profile, the settings in cause and why; the
+    // selector stays off, and the value stays in its profile.
     let probe = names();
     let mut parsed = ParsedSettingsFile::new(origin(
         FileLayer::ProjectProfiles,
@@ -962,33 +963,60 @@ fn profile_value_refused_by_its_set_check() {
     let Ok((mut registry, report)) = start.freeze() else {
         panic!("the registry freezes");
     };
-    assert!(
-        !report
-            .notes
-            .iter()
-            .any(|note| note.code == codes::INVALID_COMBINATION),
-        "{:?}",
-        report.notes
-    );
-    let (_, _, out) = run(
+    assert!(report.file_errors.is_empty(), "{:?}", report.file_errors);
+    let (replies, _, out) = run(
         &mut registry,
         vec![crate::set("render.bench", SettingValue::Bool(true))],
         0,
     );
-    let said: Vec<&str> = out
-        .notes
-        .iter()
-        .filter(|note| note.code == codes::INVALID_COMBINATION)
-        .map(|note| &*note.message)
-        .collect();
-    assert_eq!(said.len(), 1, "{said:?}");
+    let [ReplyOutcome::Written(Err(t3dd_settings::Refusal::Judged { refused }))] = &replies[..]
+    else {
+        panic!("the choice is refused: {replies:?}");
+    };
+    let [(path, error)] = &refused[..] else {
+        panic!("one line refused: {refused:?}");
+    };
+    // The line of a write is in no file.
+    assert_eq!(&**path, "");
+    assert_eq!(error.code, codes::INVALID_COMBINATION);
+    for said in [
+        "render.bench: the free profile bench it chooses breaks the check of task.throttle",
+        "the release factor must stay under the slowdown factor",
+        "in cause: task.throttle.slowdown_factor from default, \
+         task.throttle.release_factor from the free profile bench",
+    ] {
+        assert!(error.message.contains(said), "{said}: {}", error.message);
+    }
     assert!(
-        said[0].starts_with("render.bench bench (line 1, column 1): task.throttle.release_factor"),
-        "{said:?}"
+        !out.notes
+            .iter()
+            .any(|note| note.code == codes::INVALID_COMBINATION),
+        "{:?}",
+        out.notes
     );
+    assert_eq!(value(&registry, "render.bench"), SettingValue::Bool(false));
     assert_eq!(
         value(&registry, "task.throttle.release_factor"),
         SettingValue::Float(1.1)
+    );
+    // The profile keeps its value: with a slowdown of 10, the choice passes and gives it.
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![
+            crate::set("task.throttle.slowdown_factor", SettingValue::Float(10.0)),
+            crate::set("render.bench", SettingValue::Bool(true)),
+        ],
+        0,
+    );
+    assert!(
+        replies
+            .iter()
+            .all(|reply| matches!(reply, ReplyOutcome::Written(Ok(_)))),
+        "{replies:?}"
+    );
+    assert_eq!(
+        value(&registry, "task.throttle.release_factor"),
+        SettingValue::Float(5.0)
     );
 }
 

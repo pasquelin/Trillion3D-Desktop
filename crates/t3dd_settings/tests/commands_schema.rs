@@ -134,6 +134,12 @@ pub struct ProbeSettings {
     #[setting(default = LEAD_STAGE, machine = none, origin = "reasoning: a test",
               sources = "project, user, session", writer = player)]
     pub stage: NameKey,
+
+    /// A motto, or none: an optional text, where `auto` is a text like another.
+    #[reflect(length(5..=9))]
+    #[setting(default = None, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = author)]
+    pub motto: Option<String>,
 }
 
 /// The stage that leads when nothing chooses.
@@ -1305,6 +1311,84 @@ fn a_name_key_goes_round_and_refuses_what_is_no_key() {
     let catalog = SettingsCatalog::freeze(&registry);
     let page = t3dd_settings::commands::settings_manual(&catalog);
     assert!(page.contains("| `probe.stage` | name key |"), "{page}");
+}
+
+#[test]
+fn auto_refused_for_an_optional_text_is_a_text_refused() {
+    // For an optional text, `auto` is a text: refused here for its length, the refusal says
+    // nothing of an empty value (`docs/design/reglages.md`, amendment 19, point 48 (d)).
+    let registry = registry(HostProfile::Development, true);
+    let text = file_of("probe.motto", &json!("auto"), false, Place::Values).to_string();
+    let (parsed, _) = parse_player_file(
+        &text,
+        FileOrigin {
+            layer: FileLayer::Session,
+            path: Box::from("probe"),
+            content: ContentHash::of(b""),
+        },
+        registry.decl_index(),
+        registry.registry_settings(),
+        &FileLimits::default(),
+    );
+    let [error] = parsed.errors.as_slice() else {
+        panic!("one refusal: {:?}", parsed.errors);
+    };
+    assert!(!error.message.contains("empty value"), "{}", error.message);
+}
+
+/// The calls of the rule of `counted.value`.
+static COUNTED_RULES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A rule that counts its calls.
+fn counted_rule(_view: &FactView<'_>) -> SettingValue {
+    COUNTED_RULES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    SettingValue::Unsigned(1)
+}
+
+/// A setting whose rule counts what reads it: what the coverage of the declarations would
+/// derive again.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "counted.settings", version = 1, default)]
+#[settings(domain = "counted", group = none)]
+pub struct CountedSettings {
+    /// A rule that counts.
+    #[reflect(range(0..=8), unit = "none")]
+    #[setting(default = derived(counted_rule, reads = ["memory.allowed_bytes"]),
+              origin = "fact: memory.allowed_bytes", sources = "project, session",
+              writer = author)]
+    pub value: u32,
+}
+
+#[test]
+fn no_host_computes_the_coverage_at_its_start() {
+    // A server, the CI, a bench (a host without a screen): its catalogue and its search are
+    // frozen without the coverage of the declarations, which `setting.coverage.check`
+    // computes when called (`docs/design/reglages.md`, amendment 19, point 48 (a)).
+    for profile in HostProfile::ALL {
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, profile);
+        if let Err(error) = declare_sets(&mut builder) {
+            panic!("the sets of the files are taken: {error}");
+        }
+        if let Err(error) = builder.add_set(ModuleName("counted"), CountedSettings::DECL) {
+            panic!("the counted set is taken: {error}");
+        }
+        let Ok((registry, _)) = builder.freeze() else {
+            panic!("the registry freezes");
+        };
+        let before = COUNTED_RULES.load(std::sync::atomic::Ordering::Relaxed);
+        let catalog = SettingsCatalog::freeze(&registry);
+        let _search = t3dd_settings::commands::SettingsSearch::freeze(
+            &registry,
+            &catalog,
+            &t3dd_command::settings::SearchSettings::default(),
+        );
+        assert_eq!(
+            COUNTED_RULES.load(std::sync::atomic::Ordering::Relaxed),
+            before,
+            "{}",
+            profile.as_str()
+        );
+    }
 }
 
 #[test]

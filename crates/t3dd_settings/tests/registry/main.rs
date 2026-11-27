@@ -3,6 +3,7 @@
 //! machines, the values imposed by an authority, the settings task in a steady state.
 
 mod allocation;
+mod caused;
 mod imposed;
 mod judged;
 mod kit;
@@ -16,7 +17,7 @@ mod writes;
 use t3dd_base::{HostKind, HostProfile, ModuleName, Nanos};
 use t3dd_collections::ContentHash;
 use t3dd_settings::{
-    DeclIndex, EntryValue, FactSet, FileEntry, FileLayer, FileOrigin, FilePosition,
+    DeclIndex, EntryValue, FactSet, FileEntry, FileError, FileLayer, FileOrigin, FilePosition,
     ParsedSettingsFile, PreparedSource, Refusal, ReplyOutcome, SettingKey, SettingTarget,
     SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, SettingsVersion,
     Source, SourceSnapshot, VersionOut, WriteOutcome, WriteRequest, prepare_source,
@@ -149,8 +150,56 @@ pub fn swap_errors(replies: &[ReplyOutcome]) -> Vec<(t3dd_base::ErrorCode, u32)>
     };
     swap.errors
         .iter()
+        .chain(swap.refused.iter().map(|(_, error)| error))
         .map(|error| (error.code, error.at.line))
         .collect()
+}
+
+/// A file of `layer` with `lines`, each at the line and the column it gives.
+pub fn file_at(
+    registry_index: &t3dd_settings::DeclIndex,
+    (layer, path): (FileLayer, &str),
+    lines: &[(&str, SettingValue, u32, u32)],
+) -> ParsedSettingsFile {
+    let mut parsed = ParsedSettingsFile::new(origin(layer, path));
+    for (name, value, line, column) in lines {
+        parsed.push_value(
+            registry_index,
+            name,
+            EntryValue::Value(value.clone()),
+            FilePosition {
+                line: *line,
+                column: *column,
+            },
+        );
+    }
+    parsed
+}
+
+/// The lines refused, each by its file, its code, its line and its column: the one reading of
+/// a refusal of the judgment, whichever answer carries it.
+pub fn refusals<'r>(
+    lines: impl IntoIterator<Item = &'r (Box<str>, FileError)>,
+) -> Vec<(String, t3dd_base::ErrorCode, u32, u32)> {
+    lines
+        .into_iter()
+        .map(|(path, error)| {
+            (
+                String::from(&**path),
+                error.code,
+                error.at.line,
+                error.at.column,
+            )
+        })
+        .collect()
+}
+
+/// The lines the judgment of the one swap of `replies` refused.
+pub fn swap_refused(replies: &[ReplyOutcome]) -> Vec<(String, t3dd_base::ErrorCode, u32, u32)> {
+    let [ReplyOutcome::Swapped(swap)] = replies else {
+        panic!("one swap: {replies:?}");
+    };
+    refusals(&swap.refused)
 }
 
 /// Swaps in `parsed`, compared to nothing; the errors of its swap.

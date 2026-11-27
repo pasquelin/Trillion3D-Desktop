@@ -24,12 +24,23 @@ masked, and the answer names what masks it. It takes effect as soon as the stron
 removed.
 
 Some settings only make sense together (a least value below a greatest one, for instance): the
-module checks them as a whole, on the values that run, every time one of them changes. A
-combination they refuse is never applied. A write is refused with
-`setting.invalid_combination`; a line of a file read, of a platform that starts to apply or of
-a profile chosen, is refused with `setting.invalid_combination` too, named by its file, its line
-and its column, and the others are taken: the line refused is the one that just arrived, else
-the one of the strongest source.
+module checks them as a whole, every time one of them changes, at the start of the program and
+when a world or a user profile comes in, on the values they will hold once the change is in. A
+combination the check refuses never stays: one line at a time leaves, until the check passes.
+The line that leaves is one of the settings the refusal names, never a right line of a setting
+it does not name: the one the change just brought, the last written in its file, else the one
+of the strongest source, the last written in it. A value given by default alone never leaves:
+when only defaults are in cause, the start of the program says so once.
+
+When the change chooses another profile (a level, a free choice) and that profile breaks the
+check, the choice itself is refused: the former profile stays, and the refused one keeps its
+values for a later choice. A write whose value leaves answers
+`setting.invalid_combination`, not `Done`. Every refusal is said in the answer of the change
+that caused it (the write, the clear, the file read, the world or profile that comes in), with
+`setting.invalid_combination` and the file, the line and the column of the line that left,
+which may be another file than the one read; a value of a profile names the file of its
+profile. A line that holds for every world but breaks the check in one of them leaves for all,
+and the refusal names that world.
 
 Each setting says which sources it accepts. In a shipped game, only the settings declared for
 the player can be changed, and only through the user and session sources.

@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_settings::commands::{SettingsSearch, declare_sets};
-use t3dd_settings::{Lookup, SettingsBuilder, SettingsRegistry, codes, synthetic_machines};
+use t3dd_settings::{Lookup, SettingsBuilder, SettingsRegistry, synthetic_machines};
 
 #[test]
 #[ignore = "run by the settings-coverage step"]
@@ -51,23 +51,13 @@ fn settings_coverage() {
                 panic!("the sets of the files are taken: {error}");
             }
             builder.add_facts(machine.facts.clone());
-            let (registry, report) = match builder.freeze() {
-                Ok(frozen) => frozen,
+            // A rule out of its bounds is a row of the coverage itself, said once there, not
+            // read again from the notes of the freeze.
+            let registry = match builder.freeze() {
+                Ok((registry, _)) => registry,
                 Err(error) => panic!("{} on {name_of_machine}: {error}", profile.as_str()),
             };
             let place = format!("{} on {name_of_machine}", profile.as_str());
-            for note in &report.notes {
-                if note.code == codes::warnings::DERIVED_OUT_OF_BOUNDS {
-                    incomplete
-                        .entry(format!(
-                            "{}{}: its rule gives a value out of its bounds",
-                            note.message,
-                            set_of(&registry, &note.message)
-                        ))
-                        .or_default()
-                        .insert(place.clone());
-                }
-            }
             let index = registry.decl_index();
             checked.extend(
                 (0..index.len())
@@ -118,15 +108,19 @@ fn settings_coverage() {
     );
 }
 
-/// ` (set <name>)`, the set that declares `setting` in `registry`, when the name is one.
+/// ` (set <name>)`, the set that declares `setting` in `registry`, when the name is one: of a
+/// setting, or of the declaration of settings per key (`name.*`).
 fn set_of(registry: &SettingsRegistry, setting: &str) -> String {
-    match registry.decl_index().lookup(setting) {
-        Lookup::Found { key, .. } => registry
-            .decl_index()
-            .location(key)
-            .map_or_else(String::new, |(set, _)| format!(" (set {})", set.type_name)),
-        _ => String::new(),
-    }
+    let index = registry.decl_index();
+    let key = match index.lookup(setting) {
+        Lookup::Found { key, .. } => Some(key),
+        _ => (0..index.len())
+            .filter_map(|at| u32::try_from(at).ok())
+            .map(t3dd_settings::SettingKey)
+            .find(|key| index.decl(*key).is_some_and(|decl| decl.name == setting)),
+    };
+    key.and_then(|key| index.location(key))
+        .map_or_else(String::new, |(set, _)| format!(" (set {})", set.type_name))
 }
 
 /// The lines of `lines`, in order, joined by `separator`.

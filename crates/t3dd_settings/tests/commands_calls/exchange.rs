@@ -220,6 +220,38 @@ fn profile_check_compiles_in_a_job() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn coverage_answers_for_the_facts_of_the_moment() -> Outcome {
+    // Computed at each call, at node S2 (`docs/design/reglages.md`, amendment 19, point 48
+    // (a)): a machine simulated whose units make the rule of `calls.workers` pass its bounds,
+    // and the coverage says it at once.
+    let mut host = Host::new(Start::default());
+    let lacks = |host: &mut Host| -> Result<Vec<String>, String> {
+        let check = host.run("setting.coverage.check", "{}");
+        let result = check
+            .result_as::<t3dd_settings::commands::forms::CoverageResult>()
+            .ok_or_else(|| format!("{check:?}"))?;
+        Ok(result
+            .incomplete
+            .iter()
+            .filter(|row| row.name == "calls.workers")
+            .flat_map(|row| row.lacks.iter().cloned())
+            .collect())
+    };
+    assert_eq!(lacks(&mut host)?, Vec::<String>::new());
+    assert_eq!(host.spawned("setting.coverage.check"), 0, "answered at S2");
+    let simulate = host.run(
+        "setting.fact.simulate",
+        r#"{"facts":[{"name":"cpu.allowed_units","value":"4000"}]}"#,
+    );
+    assert_eq!(simulate.status, Status::Done, "{simulate:?}");
+    assert_eq!(
+        lacks(&mut host)?,
+        ["a derived default within its bounds on this machine"]
+    );
+    Ok(())
+}
+
 /// The value of the fact `name` the registry runs.
 fn fact(host: &mut Host, name: &str) -> FactValue {
     host.lent.service().registry().facts().get(name).clone()
