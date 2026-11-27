@@ -244,6 +244,14 @@ pub enum Refusal {
         /// What the check of the set says.
         error: CombinationError,
     },
+    /// `setting.invalid_combination`: the line written left at the judgment of its set, on
+    /// the structure its change resolved (`docs/design/reglages.md`, amendment 19, point 47
+    /// (b)); every line the judgment of the change refused, each with the path of its file,
+    /// the line written among them.
+    Judged {
+        /// The lines refused, each with the path of its file (empty for a line of no file).
+        refused: Vec<(Box<str>, FileError)>,
+    },
     /// `setting.text_too_long`.
     TextTooLong {
         /// The longest text admitted, in bytes.
@@ -291,7 +299,7 @@ impl Refusal {
             Self::ProfileUnknown => codes::PROFILE_UNKNOWN,
             Self::BeyondDeviceLimit { .. } => codes::BEYOND_DEVICE_LIMIT,
             Self::BuildTime => codes::BUILD_TIME,
-            Self::InvalidCombination { .. } => codes::INVALID_COMBINATION,
+            Self::InvalidCombination { .. } | Self::Judged { .. } => codes::INVALID_COMBINATION,
             Self::TextTooLong { .. } => codes::TEXT_TOO_LONG,
             Self::ListTooLong { .. } => codes::LIST_TOO_LONG,
             Self::NotPerTrack => codes::NOT_PER_TRACK,
@@ -342,13 +350,21 @@ pub struct WriteOutcome {
     pub version: Option<u64>,
     /// A dry run: nothing was written, and no version is taken.
     pub dry_run: bool,
+    /// The lines of other sources that the judgment of the change refused, each with the
+    /// path of its file (`docs/design/reglages.md`, amendment 19, point 47 (c)). Empty in the
+    /// common case, and then nothing is allocated.
+    pub refused: Vec<(Box<str>, FileError)>,
 }
 
 /// What a clear did.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct ClearOutcome {
     /// The entries removed.
     pub removed: u32,
+    /// The lines the judgment of the change refused, each with the path of its file
+    /// (`docs/design/reglages.md`, amendment 19, point 47 (c)). Empty in the common case, and
+    /// then nothing is allocated.
+    pub refused: Vec<(Box<str>, FileError)>,
 }
 
 /// What a swap of a source did.
@@ -358,11 +374,15 @@ pub struct SwapOutcome {
     pub changed: u32,
     /// For a source of the session (an import): the entries whose value it changes there.
     pub posed: u32,
-    /// The entries refused, with their place: those of the reading first, then those the
-    /// registry refused.
+    /// The entries of the file refused, with their place: those of the reading first, then
+    /// those the registry refused.
     pub errors: Vec<FileError>,
     /// How many of `errors`, at their head, come from the reading of the file.
     pub read_errors: usize,
+    /// The lines the judgment of the swap refused, each with the path of its file, which may
+    /// be another file than the one swapped in (`docs/design/reglages.md`, amendment 19,
+    /// point 47 (c)). Empty in the common case, and then nothing is allocated.
+    pub refused: Vec<(Box<str>, FileError)>,
 }
 
 /// What new facts did.

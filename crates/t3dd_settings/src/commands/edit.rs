@@ -854,14 +854,21 @@ fn pose(
                 .iter()
                 .map(|error| crate::commands::files::refused_entry(index, error)),
         );
+        result.refused.extend(
+            swapped
+                .refused
+                .iter()
+                .map(|line| crate::commands::files::refused_line(index, line)),
+        );
         // Written then refused: an entry the registry refused (after the errors of the
-        // reading), of a setting the call wrote. An error of the reading is no refusal of a
-        // value written well.
+        // reading), or a line its judgment took out, of a setting the call wrote. An error of
+        // the reading is no refusal of a value written well.
         refused.extend(
             swapped
                 .errors
                 .iter()
                 .skip(swapped.read_errors)
+                .chain(swapped.refused.iter().map(|(_, error)| error))
                 .filter_map(|error| error.key.filter(|key| work.written.contains(key))),
         );
     }

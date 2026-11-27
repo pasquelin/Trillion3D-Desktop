@@ -18,6 +18,8 @@ use crate::source::{EntryValue, FileLayer, ProfileDef, ValueOrigin};
 pub(crate) struct ProfileEntry {
     pub(crate) value: EntryValue,
     pub(crate) origin: ValueOrigin,
+    /// The file it is written in: its rank in `CompiledProfile::files`.
+    pub(crate) file: usize,
 }
 
 /// A profile, flattened over its parents.
@@ -27,6 +29,8 @@ pub(crate) struct CompiledProfile {
     pub(crate) name: NameKey,
     pub(crate) id: Option<NameId>,
     pub(crate) values: Vec<(SettingKey, ProfileEntry)>,
+    /// The paths of the files of the profile and its parents, which its values name.
+    pub(crate) files: Vec<Box<str>>,
 }
 
 impl CompiledProfile {
@@ -41,6 +45,11 @@ impl CompiledProfile {
             .binary_search_by_key(&key, |(held, _)| *held)
             .ok()
             .map(|at| self.values.remove(at).1)
+    }
+
+    /// The path of the file of `entry`, a value of this profile.
+    pub(crate) fn file_of(&self, entry: &ProfileEntry) -> Box<str> {
+        self.files.get(entry.file).cloned().unwrap_or_default()
     }
 
     /// The settings it sets.
@@ -89,11 +98,12 @@ impl ProfileBook {
     }
 }
 
-/// A profile as read, with whether it ships with the engine: borrowed from its file, never
-/// copied.
+/// A profile as read, with whether it ships with the engine and the path of its file:
+/// borrowed from its file, never copied.
 struct Written<'d> {
     def: &'d ProfileDef,
     engine: bool,
+    path: &'d str,
 }
 
 impl SettingsRegistry {
@@ -103,7 +113,12 @@ impl SettingsRegistry {
         // are checked, which needs the registry, and put back after.
         let project = core::mem::take(&mut self.project.profiles);
         let files = core::mem::take(&mut self.profile_files);
-        let notes = self.compile_from(&project, &files);
+        let path = self
+            .project
+            .origin
+            .as_ref()
+            .map_or_else(Box::default, |origin| origin.path.clone());
+        let notes = self.compile_from((&project, &path), &files);
         self.project.profiles = project;
         self.profile_files = files;
         notes
@@ -112,17 +127,27 @@ impl SettingsRegistry {
     /// Compiles the profiles of `project` and of `files`.
     fn compile_from(
         &mut self,
-        project: &[ProfileDef],
+        (project, project_path): (&[ProfileDef], &str),
         files: &[(FileLayer, crate::source::SourceSnapshot)],
     ) -> Vec<Note> {
         let mut notes = Vec::new();
         let mut written: Vec<Written<'_>> = project
             .iter()
-            .map(|def| Written { def, engine: false })
+            .map(|def| Written {
+                def,
+                engine: false,
+                path: project_path,
+            })
             .collect();
         for (layer, snapshot) in files {
             let engine = *layer == FileLayer::EngineProfiles;
-            written.extend(snapshot.profiles.iter().map(|def| Written { def, engine }));
+            let path = snapshot.origin.as_ref().map_or("", |origin| &*origin.path);
+            written.extend(
+                snapshot
+                    .profiles
+                    .iter()
+                    .map(|def| Written { def, engine, path }),
+            );
         }
         // One profile per selector and name: the project's replaces the engine's; two of one
         // layer keep the first written.
@@ -162,7 +187,7 @@ impl SettingsRegistry {
         let max_depth = usize::try_from(self.own.max_profile_depth).unwrap_or(usize::MAX);
         let mut compiled = Vec::with_capacity(chosen.len());
         for profile in &chosen {
-            if let Some(profile) = self.compile_one(profile.def, &chosen, max_depth, &mut notes) {
+            if let Some(profile) = self.compile_one(profile, &chosen, max_depth, &mut notes) {
                 compiled.push(profile);
             }
         }
@@ -179,11 +204,12 @@ impl SettingsRegistry {
     /// Flattens and checks one profile.
     fn compile_one(
         &mut self,
-        def: &ProfileDef,
+        written: &Written<'_>,
         chosen: &[Written<'_>],
         max_depth: usize,
         notes: &mut Vec<Note>,
     ) -> Option<CompiledProfile> {
+        let def = written.def;
         let selects = self.info(def.selector).and_then(|info| info.decl.selects);
         let group = match selects {
             Some(Selects::Group(group)) => Some(group),
@@ -194,18 +220,16 @@ impl SettingsRegistry {
             }
         };
         // The chain, from the profile up to its root.
-        let mut chain: Vec<&ProfileDef> = vec![def];
+        let mut chain: Vec<&Written<'_>> = vec![written];
         let mut parent = def.extends;
         while let Some(name) = parent {
-            let Some(found) = chosen
-                .iter()
-                .map(|written| written.def)
-                .find(|candidate| candidate.selector == def.selector && candidate.name == name)
-            else {
+            let Some(found) = chosen.iter().find(|candidate| {
+                candidate.def.selector == def.selector && candidate.def.name == name
+            }) else {
                 notes.push(note(codes::PROFILE_UNKNOWN, def.selector, &name));
                 return None;
             };
-            if chain.iter().any(|held| held.name == found.name) {
+            if chain.iter().any(|held| held.def.name == found.def.name) {
                 notes.push(note(codes::PROFILE_CYCLE, def.selector, &def.name));
                 return None;
             }
@@ -214,15 +238,24 @@ impl SettingsRegistry {
                 notes.push(note(codes::PROFILE_TOO_DEEP, def.selector, &def.name));
                 return None;
             }
-            parent = found.extends;
+            parent = found.def.extends;
         }
-        // From the root down: a child's value replaces its parent's.
+        // From the root down: a child's value replaces its parent's. Each names its file.
         let mut values: Vec<(SettingKey, ProfileEntry)> = Vec::new();
+        let mut files: Vec<Box<str>> = Vec::new();
         for link in chain.iter().rev() {
-            for entry in &link.values {
+            let file = match files.iter().position(|held| **held == *link.path) {
+                Some(at) => at,
+                None => {
+                    files.push(Box::from(link.path));
+                    files.len() - 1
+                }
+            };
+            for entry in &link.def.values {
                 let held = ProfileEntry {
                     value: entry.value.clone(),
                     origin: ValueOrigin::File(entry.at),
+                    file,
                 };
                 match values.binary_search_by_key(&entry.key, |(key, _)| *key) {
                     Ok(at) => values[at].1 = held,
@@ -252,6 +285,7 @@ impl SettingsRegistry {
             name: def.name,
             id,
             values,
+            files,
         })
     }
 

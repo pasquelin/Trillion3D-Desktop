@@ -87,6 +87,19 @@ pub(crate) fn read_service<R>(
         .map_err(|_| no_service())?
 }
 
+/// What a line the judgment of a change refused says: its file and its place when a file holds
+/// it, then why (`docs/design/reglages.md`, amendment 19, point 47 (c)).
+pub(crate) fn line_refusal_text(path: &str, error: &crate::source::FileError) -> String {
+    if path.is_empty() {
+        String::from(&*error.message)
+    } else {
+        format!(
+            "{path} (line {}, column {}): {}",
+            error.at.line, error.at.column, error.message
+        )
+    }
+}
+
 /// The error a refusal of the registry gives a command that named `name`.
 pub(crate) fn refusal_error(
     registry: &SettingsRegistry,
@@ -142,6 +155,11 @@ pub(crate) fn refusal_error(
             "{name}: fixed by the build; project.build_setting.set changes the configuration of the build"
         ),
         Refusal::InvalidCombination { error } => format!("{name}: {error}"),
+        Refusal::Judged { refused } => refused
+            .iter()
+            .map(|(path, error)| line_refusal_text(path, error))
+            .collect::<Vec<_>>()
+            .join("; "),
         Refusal::TextTooLong { max } => {
             format!("{name}: a text past {max} bytes (setting.max_text_bytes)")
         }

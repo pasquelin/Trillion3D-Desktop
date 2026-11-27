@@ -405,7 +405,7 @@ impl SettingsBuilder {
         registry.check_command_line()?;
         // From here the sets with a check are judged on their resolved structure: now, all
         // sources in place, and at each change after the freeze.
-        registry.judge_at_freeze(&order, &mut report);
+        registry.judge_at_freeze(&mut report);
         step_done("resolution");
         // Said once at the start: a derived default brought within its bounds, a value
         // brought within a limit of the device.
@@ -434,7 +434,7 @@ impl SettingsBuilder {
                 warn,
                 "setting",
                 "{}",
-                freeze_warning(registry.settings.len(), &mut steps)
+                freeze_warning(registry.settings.len(), spent, &mut steps)
             );
         }
         Ok((registry, report))
@@ -444,8 +444,7 @@ impl SettingsBuilder {
 /// What the journal says of a freeze of `settings` settings: its time, the sum of its
 /// `steps`, then each step and its time, the slowest first, to the microsecond, so that the
 /// steps add up to the whole as said.
-fn freeze_warning(settings: usize, steps: &mut [(&'static str, u64)]) -> String {
-    let spent: u64 = steps.iter().map(|(_, ns)| ns).sum();
+fn freeze_warning(settings: usize, spent: u64, steps: &mut [(&'static str, u64)]) -> String {
     steps.sort_by_key(|step| core::cmp::Reverse(step.1));
     let steps: Vec<String> = steps
         .iter()
@@ -1032,12 +1031,21 @@ impl SettingsRegistry {
     /// source, the last written in it, and the registry resolves again; each refusal is an
     /// error at its place in its file. A set its defaults alone break is a fault of its
     /// declaration, said once.
-    fn judge_at_freeze(&mut self, order: &[SettingKey], report: &mut FreezeReport) {
+    fn judge_at_freeze(&mut self, report: &mut FreezeReport) {
         self.judging.on = self.sets.iter().any(|state| state.decl.check.is_some());
         self.note_all_judged(Ctx::Common, None);
-        while self.judge_step().is_some() {
-            self.settle(order);
+        // The path of a pass (`docs/design/reglages.md`, amendment 19, point 47 (d), (e)): a
+        // line that leaves is marked, what it reaches alone is resolved again, and each set
+        // that a new value reaches is judged again.
+        while let Some(removed) = self.judge_step() {
+            if removed.everywhere {
+                self.mark_everywhere(removed.key);
+            } else {
+                self.mark(removed.key, removed.ctx);
+            }
+            self.resettle();
         }
+        self.refresh_own();
         report.file_errors.append(&mut self.judging.errors);
         for set in core::mem::take(&mut self.judging.declared) {
             let Some(decl) = self.sets.get(set).map(|state| state.decl) else {
@@ -1277,8 +1285,9 @@ mod tests {
             ("notes", 0),
         ];
         // The steps add up to the whole, to the microsecond.
+        let spent = steps.iter().map(|(_, ns)| ns).sum();
         assert_eq!(
-            freeze_warning(10_000, &mut steps),
+            freeze_warning(10_000, spent, &mut steps),
             "the freeze of 10000 settings took 101.250 ms: files 80.250 ms, resolution 15.000 \
              ms, first resolution 3.000 ms, declarations 2.000 ms, reshape 1.000 ms, command \
              line 0.000 ms, notes 0.000 ms"

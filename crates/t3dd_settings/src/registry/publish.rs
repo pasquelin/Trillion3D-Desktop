@@ -246,23 +246,32 @@ pub struct PublishedCopies {
     /// that rank, without a search. A set the context does not receive has no copy.
     sets: Vec<Option<Box<dyn SettingSetValue>>>,
     changed: Vec<FieldBits>,
-    /// The lines of the file of a context born that the check of their set refused.
-    refused: Vec<crate::source::FileError>,
+    /// The lines of the file of a context born that the check of their set refused, each with
+    /// the path of its file.
+    refused: Vec<(Box<str>, crate::source::FileError)>,
 }
 
 impl PublishedCopies {
     /// The lines of the file of the context born (its scene, the file of its user profile)
-    /// that the check of their set refused, each at its place (`docs/design/reglages.md`,
-    /// amendment 19, points 40 (d) and 43 (a)): what a reload of the same file answers. Empty
-    /// in the common case, and then nothing is allocated.
-    pub fn refused(&self) -> &[crate::source::FileError] {
+    /// that the check of their set refused, each with the path of its file and at its place
+    /// (`docs/design/reglages.md`, amendment 19, points 40 (d), 43 (a) and 47 (c)): what a
+    /// reload of the same file answers. Empty in the common case, and then nothing is
+    /// allocated.
+    pub fn refused(&self) -> &[(Box<str>, crate::source::FileError)] {
         &self.refused
     }
 
-    /// Takes the refusals of a birth, with the path of their file.
-    pub(crate) fn take_refused(&mut self, refused: &mut Vec<(Box<str>, crate::source::FileError)>) {
-        self.refused
-            .extend(refused.drain(..).map(|(_, error)| error));
+    /// Takes the refusals of a birth, those `refused` holds from `from` on.
+    pub(crate) fn take_refused(
+        &mut self,
+        refused: &mut Vec<(Box<str>, crate::source::FileError)>,
+        from: usize,
+    ) {
+        if let Some(own) = refused.get(from..)
+            && !own.is_empty()
+        {
+            self.refused.extend(refused.drain(from..));
+        }
     }
 
     /// Places the copy of the set of rank `rank`.

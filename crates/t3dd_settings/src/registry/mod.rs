@@ -46,7 +46,7 @@ pub(crate) use t3dd_base::NS_PER_MS;
 use types::{Candidate, Position, Provenance, ProvenanceRow};
 
 /// A context of values: the common one, or one live world, output or user profile.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum Ctx {
     Common,
     Track(usize),

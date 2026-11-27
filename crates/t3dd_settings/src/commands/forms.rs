@@ -447,6 +447,9 @@ pub struct Written {
     /// What wins over the value written, when it is masked.
     #[reflect(untrusted)]
     pub masked_by: Option<String>,
+    /// The lines of other sources the check of their set refused once the value was written,
+    /// each with its file and its place.
+    pub refused: Vec<RefusedEntry>,
 }
 
 /// What a clear did.
@@ -458,6 +461,9 @@ pub struct Cleared {
     pub removed: u32,
     /// The settings named, and the value that shows again.
     pub states: Vec<SettingState>,
+    /// The lines the check of their set refused once the entries were removed, each with its
+    /// file and its place.
+    pub refused: Vec<RefusedEntry>,
 }
 
 /// A fact given, by name.

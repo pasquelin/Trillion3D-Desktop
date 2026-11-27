@@ -117,6 +117,7 @@ pub(crate) fn user_clear(
                         Source::User,
                     )?,
                     states: Vec::new(),
+                    refused: Vec::new(),
                 });
             }
             clear(service, call, args, Source::User)

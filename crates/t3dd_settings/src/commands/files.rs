@@ -529,6 +529,21 @@ pub(crate) fn refused_entry(index: &DeclIndex, error: &FileError) -> RefusedEntr
     }
 }
 
+/// A line the judgment of a change refused, from any file, as an entry refused: its setting,
+/// its code, its file and its place (`docs/design/reglages.md`, amendment 19, point 47 (c)).
+pub(crate) fn refused_line(
+    index: &DeclIndex,
+    (path, error): &(Box<str>, FileError),
+) -> RefusedEntry {
+    RefusedEntry {
+        name: error
+            .key
+            .map_or_else(String::new, |key| String::from(index.name(key))),
+        code: error.code.to_string(),
+        message: crate::commands::answer::line_refusal_text(path, error),
+    }
+}
+
 /// The end applied of `setting.import {path}`: the file swapped into the session, in the pass.
 pub(crate) fn import_apply(
     result: &mut ImportResult,
@@ -562,6 +577,9 @@ pub(crate) fn import_apply(
                 .iter()
                 .map(|error| refused_entry(index, error)),
         );
+        result
+            .refused
+            .extend(swapped.refused.iter().map(|line| refused_line(index, line)));
         Ok(())
     })
     .map_err(|_| no_service())??;
