@@ -37,11 +37,6 @@ const WIDE_BITS: u8 = {
     u64::BITS as u8
 };
 
-/// Fixed (structure): the coordinates of a world position, one per axis of the space, as the
-/// reflection reads and writes it: the length of its list in a schema. The crate reaches the
-/// maths only through the reflection; its tests hold it equal to the axes of the maths.
-const WORLD_POSITION_COORDINATES: usize = 3;
-
 /// How a schema is written.
 #[derive(Clone, Copy, Debug)]
 pub struct SchemaStyle {
@@ -494,8 +489,8 @@ impl Writer {
                 return json!({
                     "type": "array",
                     "items": coordinate,
-                    "minItems": WORLD_POSITION_COORDINATES,
-                    "maxItems": WORLD_POSITION_COORDINATES,
+                    "minItems": t3dd_math::AXES,
+                    "maxItems": t3dd_math::AXES,
                 });
             }
             ValueKind::StableId => {
@@ -785,7 +780,6 @@ mod tests {
         let desc = <Placed as t3dd_reflect::Reflected>::TYPE_DESC;
         let schema = schema_of(desc, SchemaStyle { texts: false });
         let coordinate = &schema["properties"]["at"]["items"];
-        assert_eq!(super::WORLD_POSITION_COORDINATES, t3dd_math::AXES);
         assert_eq!(
             schema["properties"]["at"]["minItems"],
             t3dd_math::AXES,
