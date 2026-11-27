@@ -652,11 +652,10 @@ impl SettingsRegistry {
         let any_named = members.iter().any(|&key| self.named_by(key, &error));
         // A name that is none of the settings of the set is a fault of its declaration, which
         // the coverage says (`docs/design/reglages.md`, amendment 19, point 43 (b)).
-        let misnamed = error.settings.iter().any(|named| {
-            !members
-                .iter()
-                .any(|&key| self.names_setting(key, named))
-        });
+        let misnamed = error
+            .settings
+            .iter()
+            .any(|named| !members.iter().any(|&key| self.names_setting(key, named)));
         // The best line so far: its key, its context, where it stands, and its rank.
         let mut best: Option<(SettingKey, Ctx, Line, LineRank)> = None;
         for &key in members {
