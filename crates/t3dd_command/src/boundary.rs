@@ -1430,15 +1430,19 @@ fn group_gesture(group: StepGroup) -> Option<GestureId> {
     }
 }
 
-/// The reason of `gesture.closed`: closed by a call.
+/// Fixed (format): the reason of `gesture.closed` (its second word) for a gesture closed by a
+/// call, a value of the event its subscribers read.
 pub(crate) const GESTURE_CLOSED: u64 = 0;
-/// The reason of `gesture.closed`: past `gesture.max_duration_ms`.
+/// Fixed (format): the reason of `gesture.closed` for a gesture past
+/// `gesture.max_duration_ms`, a value of the event its subscribers read.
 pub(crate) const GESTURE_EXPIRED: u64 = 1;
 
-/// The phase of `command.applied` (its fourth word): applied at the boundary of a track. The
-/// rank (third word) counts within its phase and step.
+/// Fixed (format): the phase of `command.applied` (its fourth word) for a call applied at the
+/// boundary of a track, a value of the event its subscribers read. The rank (third word)
+/// counts within its phase and step.
 pub(crate) const APPLIED_AT_BOUNDARY: u64 = 0;
-/// The phase of `command.applied`: applied at node S2 of the service lot.
+/// Fixed (format): the phase of `command.applied` for a call applied at node S2 of the
+/// service lot, a value of the event its subscribers read.
 pub(crate) const APPLIED_AT_SERVICE: u64 = 1;
 
 /// Writes the fixed record of an applied call in the ring of its track.
