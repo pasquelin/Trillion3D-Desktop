@@ -5,9 +5,10 @@
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::spatial::{
-    GlobalPlacement, ParentLink, Placement, PropagationCosts, SPATIAL_RESOURCES, SPATIAL_TYPES,
+    GlobalPlacement, HierarchyLinks, ParentLink, Placement, PropagationCosts, SPATIAL_RESOURCES,
+    SPATIAL_TYPES,
 };
-use t3dd_ecs::{Component, EcsRules};
+use t3dd_ecs::{Component, ComponentSet, SameBits};
 use t3dd_ecs::{EcsError, EntityHandle, ReflectedValues, TestWorld, World};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 
@@ -16,17 +17,21 @@ use crate::machine;
 /// The outcome of a test.
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
-/// A test world of the module `spatial` that keeps its hierarchy, its chunks of `rows` rows at
-/// least: small chunks put a tree across many.
-pub fn world_with_rules(rules: &EcsRules) -> Result<TestWorld, EcsError> {
-    let mut world = TestWorld::new(&[&SPATIAL_TYPES], &[&SPATIAL_RESOURCES], rules)?;
+/// A test world of the types of `components` (those of the module `spatial` among them) and of
+/// the resources of `spatial`, that keeps its hierarchy; small chunks put a tree across many.
+pub fn world_of(components: &[&'static ComponentSet]) -> Result<TestWorld, EcsError> {
+    let mut world = TestWorld::new(
+        components,
+        &[&SPATIAL_RESOURCES],
+        &machine::rules_with_chunk(1024, 1),
+    )?;
     world.keep_hierarchy()?;
     Ok(world)
 }
 
-/// A test world of the module `spatial`, small chunks.
+/// A test world of the module `spatial` alone (`world_of`).
 pub fn world() -> Result<TestWorld, EcsError> {
-    world_with_rules(&machine::rules_with_chunk(1024, 1))
+    world_of(&[&SPATIAL_TYPES])
 }
 
 /// The costs that make the propagation go by dirty trees whatever moves.
@@ -40,6 +45,14 @@ pub const DIRTY_TREES: PropagationCosts = PropagationCosts {
 /// The costs that make the propagation go by levels whatever moves.
 pub const LEVELS: PropagationCosts = PropagationCosts {
     dirty_trees_ns: 1.0e12,
+    levels_ns: 1.0,
+    workers: 1,
+    wake_ns: 0.0,
+};
+
+/// The costs of one worker where a node is four times cheaper by levels than in series.
+pub const CHEAPER_BY_LEVELS: PropagationCosts = PropagationCosts {
+    dirty_trees_ns: 4.0,
     levels_ns: 1.0,
     workers: 1,
     wake_ns: 0.0,
@@ -74,6 +87,18 @@ pub fn spawn(
     }
 }
 
+/// A tree of a root and `leaves` leaves under it, each a step further on the first axis. The
+/// root, then the leaves in the order they were made.
+pub fn fan(world: &mut World, leaves: u32) -> Result<Vec<EntityHandle>, EcsError> {
+    let root = spawn(world, placement([1.0; 3], 0.1, [1.0; 3]), None)?;
+    let mut tree = vec![root];
+    for at in 0..leaves {
+        let leaf = placement([f64::from(at), 0.0, 0.0], 0.2, [1.0; 3]);
+        tree.push(spawn(world, leaf, Some(root))?);
+    }
+    Ok(tree)
+}
+
 /// Places `entity` at `local`: its row written, so marked.
 pub fn place(world: &mut World, entity: EntityHandle, local: Placement) -> Result<(), EcsError> {
     world.insert_now(entity, local)
@@ -83,6 +108,21 @@ pub fn place(world: &mut World, entity: EntityHandle, local: Placement) -> Resul
 pub fn global(world: &mut World, entity: EntityHandle) -> Result<GlobalPlacement, EcsError> {
     let mut state = QueryState::<&GlobalPlacement>::new(world.types())?;
     Ok(*world.query(&mut state, WorldVersion(0))?.get(entity)?)
+}
+
+/// The links of the hierarchy of `entity`, if it has them.
+pub fn links(world: &mut World, entity: EntityHandle) -> Result<Option<HierarchyLinks>, EcsError> {
+    let key = world
+        .types()
+        .key_of::<HierarchyLinks>()
+        .ok_or(EcsError::UnknownType)?;
+    if !world.has(entity, key)? {
+        return Ok(None);
+    }
+    let mut state = QueryState::<&HierarchyLinks>::new(world.types())?;
+    Ok(Some(
+        *world.query(&mut state, WorldVersion(0))?.get(entity)?,
+    ))
 }
 
 /// The placement of `entity`.
@@ -101,19 +141,19 @@ pub fn recursive(world: &mut World, entity: EntityHandle) -> Result<GlobalPlacem
     }
 }
 
-/// Whether two global placements have the same bits.
-pub fn same_bits(a: &GlobalPlacement, b: &GlobalPlacement) -> bool {
-    let bits = |g: &GlobalPlacement| {
-        let mut out = [0_u64; 12];
-        for (slot, value) in out.iter_mut().zip(g.position.to_array()) {
-            *slot = value.to_bits();
-        }
-        for (slot, value) in out.iter_mut().skip(3).zip(g.linear.to_cols_array()) {
-            *slot = u64::from(value.to_bits());
-        }
-        out
-    };
-    bits(a) == bits(b)
+/// The global placement of `entity`, checked to have the bits of the recursive computation.
+pub fn exact(world: &mut World, entity: EntityHandle) -> Result<GlobalPlacement, EcsError> {
+    let held = global(world, entity)?;
+    assert!(held.same_bits(&recursive(world, entity)?), "{entity:?}");
+    Ok(held)
+}
+
+/// Every global placement of `entities` is the one of the recursive computation, to the bit.
+pub fn all_exact(world: &mut World, entities: &[EntityHandle]) -> Result<(), EcsError> {
+    for &entity in entities {
+        exact(world, entity)?;
+    }
+    Ok(())
 }
 
 /// A forest drawn from `seed`: `roots` roots, then `nodes` nodes each under a node drawn among

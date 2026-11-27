@@ -4,27 +4,10 @@
 
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
-use t3dd_ecs::spatial::{
-    ChildPlace, HierarchyDepth, HierarchyLinks, PARENT_LINK_NAME, PROPAGATE, ParentLink,
-};
+use t3dd_ecs::spatial::{ChildPlace, HierarchyDepth, PARENT_LINK_NAME, PROPAGATE, ParentLink};
 use t3dd_ecs::{EcsError, EntityHandle, World};
 
-use crate::support::{Outcome, global, placement, spawn, world};
-
-/// The links of the hierarchy of `entity`, if it has them.
-fn links(world: &mut World, entity: EntityHandle) -> Result<Option<HierarchyLinks>, EcsError> {
-    let key = world
-        .types()
-        .key_of::<HierarchyLinks>()
-        .ok_or(EcsError::UnknownType)?;
-    if !world.has(entity, key)? {
-        return Ok(None);
-    }
-    let mut state = QueryState::<&HierarchyLinks>::new(world.types())?;
-    Ok(Some(
-        *world.query(&mut state, WorldVersion(0))?.get(entity)?,
-    ))
-}
+use crate::support::{DIRTY_TREES, Outcome, exact, global, links, place, placement, spawn, world};
 
 /// The depth of `entity` in its tree, if it is in one.
 fn depth(world: &mut World, entity: EntityHandle) -> Result<Option<u16>, EcsError> {
@@ -249,7 +232,7 @@ fn a_child_set_at_a_place_among_its_siblings() -> Outcome {
 #[test]
 fn a_moved_row_of_a_tree_is_found() -> Outcome {
     let mut world = world()?;
-    world.set_propagation_costs(crate::support::DIRTY_TREES)?;
+    world.set_propagation_costs(DIRTY_TREES)?;
     let root = spawn(&mut world, placement([1.0; 3], 0.0, [1.0; 3]), None)?;
     let doomed = spawn(&mut world, placement([2.0; 3], 0.0, [1.0; 3]), Some(root))?;
     let kept = spawn(&mut world, placement([3.0; 3], 0.0, [1.0; 3]), Some(root))?;
@@ -263,12 +246,8 @@ fn a_moved_row_of_a_tree_is_found() -> Outcome {
     world.insert_now(other, t3dd_ecs::ReplicationGroup(1))?;
     world.insert_now(kept, t3dd_ecs::ReplicationGroup(2))?;
     assert_eq!(world.hierarchy_status()?.applications, built + 1);
-    crate::support::place(&mut world, root, placement([5.0; 3], 0.1, [1.0; 3]))?;
+    place(&mut world, root, placement([5.0; 3], 0.1, [1.0; 3]))?;
     world.run(&PROPAGATE)?;
-    let held = global(&mut world, kept)?;
-    assert!(crate::support::same_bits(
-        &held,
-        &crate::support::recursive(&mut world, kept)?
-    ));
+    exact(&mut world, kept)?;
     Ok(())
 }

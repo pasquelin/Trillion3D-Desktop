@@ -5,14 +5,16 @@ use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
 use t3dd_collections::ContentHash;
 use t3dd_ecs::World;
 use t3dd_ecs::settings::EcsSpatialSettings;
-use t3dd_ecs::spatial::{GlobalPlacement, PROPAGATE, PropagationCosts};
+use t3dd_ecs::spatial::{GlobalPlacement, PROPAGATE};
 use t3dd_math::{Mat3, Vec3, WorldPosition};
 use t3dd_settings::{
     EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, SettingValue,
     SettingsBuilder,
 };
 
-use crate::support::{LEVELS, Outcome, place, placement, recursive, same_bits, spawn, world};
+use crate::support::{
+    CHEAPER_BY_LEVELS, LEVELS, Outcome, all_exact, place, placement, spawn, world,
+};
 
 /// Gives `world` the copy of `ecs.spatial.*` where the setting `name` is `value`, written in
 /// the file of the project, and applies its rules.
@@ -50,12 +52,7 @@ fn set_value(world: &mut World, name: &str, value: SettingValue) -> Outcome {
 fn the_margin_of_the_levels_changes_the_form() -> Outcome {
     for (margin, by_levels) in [(1.0, false), (2.0, true)] {
         let mut world = world()?;
-        world.set_propagation_costs(PropagationCosts {
-            dirty_trees_ns: 4.0,
-            levels_ns: 1.0,
-            workers: 1,
-            wake_ns: 0.0,
-        })?;
+        world.set_propagation_costs(CHEAPER_BY_LEVELS)?;
         set(&mut world, "ecs.spatial.level_pass_margin", margin)?;
         assert_eq!(world.spatial_rules()?.level_pass_margin, margin);
         let mut roots = Vec::new();
@@ -141,10 +138,7 @@ fn the_passes_by_depths_follow_their_setting() -> Outcome {
         assert_eq!(after.level_runs - before.level_runs, 1);
         assert_eq!(after.depth_passes - before.depth_passes, u64::from(passes));
         assert_eq!(after.nodes_computed - before.nodes_computed, 6);
-        for &entity in &chain {
-            let held = crate::support::global(&mut world, entity)?;
-            assert!(same_bits(&held, &recursive(&mut world, entity)?));
-        }
+        all_exact(&mut world, &chain)?;
     }
     Ok(())
 }

@@ -5,22 +5,16 @@
 
 use std::sync::OnceLock;
 
-use t3dd_ecs::change::WorldVersion;
-use t3dd_ecs::query::QueryState;
-use t3dd_ecs::spatial::{
-    GlobalPlacement, HierarchyLinks, PROPAGATE, ParentLink, PropagationCosts, SPATIAL_RESOURCES,
-    SPATIAL_TYPES,
-};
+use t3dd_ecs::spatial::{GlobalPlacement, PROPAGATE, ParentLink, PropagationCosts, SPATIAL_TYPES};
 use t3dd_ecs::{
-    Component, ComponentKey, ComponentSet, DeferredWriter, EcsError, EntityHandle, Query,
+    Component, ComponentKey, ComponentSet, DeferredWriter, EcsError, EntityHandle, Query, SameBits,
     TestWorld, World, component_set, system,
 };
 use t3dd_reflect::Reflect;
 
-use crate::machine;
 use crate::runner::{Machine, Runner, Shape};
 use crate::support::{
-    DIRTY_TREES, LEVELS, Outcome, forest, global, place, placement, recursive, same_bits, spawn,
+    DIRTY_TREES, LEVELS, Outcome, exact, forest, links, place, placement, spawn, world_of,
 };
 
 /// An order to the system `rearrange`: what to do to its entity at the next step.
@@ -96,12 +90,7 @@ fn world(costs: PropagationCosts) -> Result<World, Box<dyn std::error::Error>> {
 
 /// `world`, as a test world.
 fn test_world(costs: PropagationCosts) -> Result<TestWorld, Box<dyn std::error::Error>> {
-    let mut world = TestWorld::new(
-        &[&SPATIAL_TYPES, &ORDERS],
-        &[&SPATIAL_RESOURCES],
-        &machine::rules_with_chunk(1024, 1),
-    )?;
-    world.keep_hierarchy()?;
+    let mut world = world_of(&[&SPATIAL_TYPES, &ORDERS])?;
     world.set_propagation_costs(costs)?;
     let types = world.types();
     let keys = (
@@ -189,9 +178,7 @@ fn deferred_changes_in_a_step_keep_the_hierarchy() -> Outcome {
             } else if at % 9 == 4 {
                 assert_eq!(world.parent_of(entity)?, None);
             }
-            let held = global(world, entity)?;
-            assert!(same_bits(&held, &recursive(world, entity)?));
-            globals.push(held);
+            globals.push(exact(world, entity)?);
         }
         seen.push(globals);
         machine.release()?;
@@ -199,16 +186,10 @@ fn deferred_changes_in_a_step_keep_the_hierarchy() -> Outcome {
     for other in &seen[1..] {
         assert_eq!(other.len(), seen[0].len());
         for (a, b) in seen[0].iter().zip(other) {
-            assert!(same_bits(a, b));
+            assert!(a.same_bits(b));
         }
     }
     Ok(())
-}
-
-/// The links of the hierarchy of `entity`.
-fn links(world: &mut World, entity: EntityHandle) -> Result<HierarchyLinks, EcsError> {
-    let mut state = QueryState::<&HierarchyLinks>::new(world.types())?;
-    Ok(*world.query(&mut state, WorldVersion(0))?.get(entity)?)
 }
 
 /// X, the only child of P1, moved under P2, an entity alone, by a link taken off and given
@@ -227,14 +208,13 @@ fn a_child_moved_under_another_parent_is_recomputed() -> Outcome {
         )?;
         let second = spawn(&mut world, placement([-5.0, 4.0, 0.0], 0.7, [2.0; 3]), None)?;
         world.run(&PROPAGATE)?;
-        let before = links(&mut world, child)?;
+        let before = links(&mut world, child)?.ok_or("the links of the child")?;
         order(&mut world, child, 3, second)?;
         world.run(&REARRANGE)?;
         assert_eq!(world.parent_of(child)?, Some(second));
-        assert_eq!(links(&mut world, child)?, before);
+        assert_eq!(links(&mut world, child)?, Some(before));
         world.run(&PROPAGATE)?;
-        let held = global(&mut world, child)?;
-        assert!(same_bits(&held, &recursive(&mut world, child)?));
+        exact(&mut world, child)?;
     }
     Ok(())
 }
