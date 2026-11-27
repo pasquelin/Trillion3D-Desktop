@@ -34,7 +34,7 @@
 //! expression; a body that reads as neither is read token by token, every number in it
 //! refused unless the list admits it.
 
-use proc_macro2::{Delimiter, Group, Ident, Spacing, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Group, Ident, LineColumn, Spacing, TokenStream, TokenTree};
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
@@ -56,9 +56,9 @@ pub const LITERAL_ARRAY_LENGTH: &str = "literal-array-length";
 /// constant of a setting.
 pub const FIXED_CONSTANT_WITHOUT_KIND: &str = "fixed-constant-without-kind";
 
-/// A literal in a constant of a default or a bound of a setting that is not public: the
-/// declaration of the setting, in another crate, cannot read it (reglages.md, amendment 19,
-/// point 7).
+/// A constant of a default or a bound of a setting that is not public, whatever it holds,
+/// refused at its name: the declaration of the setting, in another crate, cannot read it
+/// (reglages.md, amendment 19, point 7).
 pub const SETTING_CONSTANT_NOT_PUBLIC: &str = "setting-constant-not-public";
 
 /// A constant or a static of a type of number whose initializer is one literal of the list
@@ -131,7 +131,7 @@ pub struct Refused {
     pub line: usize,
     /// The column, from 1, in characters.
     pub column: usize,
-    /// The literal as written, its sign with it.
+    /// The literal as written, its sign with it; the name of a constant refused whole.
     pub literal: String,
     /// The reason: [`LITERAL_IN_EXPRESSION`], [`LITERAL_ARRAY_LENGTH`],
     /// [`FIXED_CONSTANT_WITHOUT_KIND`], [`SETTING_CONSTANT_NOT_PUBLIC`] or
@@ -238,8 +238,6 @@ enum Constant {
     Fixed,
     /// In a constant whose documentation does not justify it.
     Unjustified,
-    /// In a constant of a setting that is not public.
-    NotPublic,
 }
 
 /// What a constant item is, for [`Reader::in_constant`].
@@ -247,14 +245,18 @@ struct ConstantItem<'a> {
     attrs: &'a [Attribute],
     public: bool,
     name: &'a Ident,
-    /// The one literal that initializes it, its sign with it, when it is of a type of number.
-    single: Option<(&'a Lit, Option<i128>)>,
+    /// The one literal that initializes it, its value with its sign, and the start of its minus
+    /// when it has one, when it is of a type of number.
+    single: Option<(&'a Lit, Option<i128>, Option<LineColumn>)>,
 }
 
 /// The one literal that initializes a constant of the type `ty` by `init`, and its value, its
 /// sign with it: when the type is a type of number and the initializer is a literal, or a
 /// negated one. A value built, an expression or a call (`AtomicU64::new(0)`) is none.
-fn single_literal<'a>(ty: &Type, init: Option<&'a Expr>) -> Option<(&'a Lit, Option<i128>)> {
+fn single_literal<'a>(
+    ty: &Type,
+    init: Option<&'a Expr>,
+) -> Option<(&'a Lit, Option<i128>, Option<LineColumn>)> {
     let Type::Path(path) = ty else {
         return None;
     };
@@ -267,10 +269,10 @@ fn single_literal<'a>(ty: &Type, init: Option<&'a Expr>) -> Option<(&'a Lit, Opt
         return None;
     }
     match init? {
-        Expr::Lit(ExprLit { lit, .. }) if numeric(lit) => Some((lit, whole_value(lit))),
-        Expr::Unary(unary) if matches!(unary.op, UnOp::Neg(_)) => match &*unary.expr {
-            Expr::Lit(ExprLit { lit, .. }) if numeric(lit) => {
-                Some((lit, negated(whole_value(lit))))
+        Expr::Lit(ExprLit { lit, .. }) if numeric(lit) => Some((lit, whole_value(lit), None)),
+        Expr::Unary(unary) => match (&unary.op, &*unary.expr) {
+            (UnOp::Neg(minus), Expr::Lit(ExprLit { lit, .. })) if numeric(lit) => {
+                Some((lit, negated(whole_value(lit)), Some(minus.span.start())))
             }
             _ => None,
         },
@@ -565,15 +567,20 @@ fn rule_bodies(tokens: TokenStream) -> Option<Vec<TokenStream>> {
 impl Reader<'_> {
     /// Notes the literal `lit`, of value `value` and written after a minus when `negative`, in
     /// the position `reason` says, unless the list admits it or a justified constant holds it.
-    fn note(&mut self, lit: &Lit, value: Option<i128>, negative: bool, reason: &'static str) {
+    fn note(
+        &mut self,
+        lit: &Lit,
+        value: Option<i128>,
+        minus: Option<LineColumn>,
+        reason: &'static str,
+    ) {
         let reason = match self.constant {
             _ if self.admits(value) => return,
             Constant::Fixed => return,
             Constant::Unjustified => FIXED_CONSTANT_WITHOUT_KIND,
-            Constant::NotPublic => SETTING_CONSTANT_NOT_PUBLIC,
             Constant::Outside => reason,
         };
-        self.refuse(lit, negative, reason);
+        self.refuse(lit, minus, reason);
     }
 
     /// Whether the list admits the value `value`.
@@ -585,15 +592,24 @@ impl Reader<'_> {
         })
     }
 
-    /// Refuses `lit`, written after a minus when `negative`, for `reason`, whatever the list
-    /// admits. Its text is written here only: an admitted literal costs no text.
-    fn refuse(&mut self, lit: &Lit, negative: bool, reason: &'static str) {
-        let start = lit.span().start();
-        let sign = if negative { "-" } else { "" };
+    /// Refuses `lit`, written after a minus that starts at `minus` when it has one, for
+    /// `reason`, whatever the list admits: at its minus, its sign with it. Its text is written
+    /// here only: an admitted literal costs no text.
+    fn refuse(&mut self, lit: &Lit, minus: Option<LineColumn>, reason: &'static str) {
+        let sign = if minus.is_some() { "-" } else { "" };
+        self.refuse_at(
+            minus.unwrap_or_else(|| lit.span().start()),
+            format!("{sign}{}", written(lit)),
+            reason,
+        );
+    }
+
+    /// Refuses what starts at `start`, written `text`, for `reason`.
+    fn refuse_at(&mut self, start: LineColumn, text: String, reason: &'static str) {
         self.read.refused.push(Refused {
             line: start.line,
             column: start.column + 1,
-            literal: format!("{sign}{}", written(lit)),
+            literal: text,
             reason,
         });
     }
@@ -601,7 +617,7 @@ impl Reader<'_> {
     /// Notes `lit` if it is numeric, as itself.
     fn literal(&mut self, lit: &Lit, reason: &'static str) {
         if numeric(lit) {
-            self.note(lit, whole_value(lit), false, reason);
+            self.note(lit, whole_value(lit), None, reason);
         }
     }
 
@@ -653,21 +669,22 @@ impl Reader<'_> {
                         within: self.within.clone(),
                         owner: self.owner.clone(),
                     });
-                    Constant::Fixed
                 } else {
-                    Constant::NotPublic
+                    // Whatever it holds, no declaration of another crate can read it.
+                    self.refuse_at(
+                        item.name.span().start(),
+                        item.name.to_string(),
+                        SETTING_CONSTANT_NOT_PUBLIC,
+                    );
                 }
+                Constant::Fixed
             } else {
                 // One literal the list admits says nothing of what it is: the constant says it.
                 // One the list does not admit is refused as any literal of the constant.
-                if let Some((lit, value)) = item.single
+                if let Some((lit, value, minus)) = item.single
                     && self.admits(value)
                 {
-                    self.refuse(
-                        lit,
-                        value.is_some_and(i128::is_negative),
-                        CONSTANT_WITHOUT_PHRASE,
-                    );
+                    self.refuse(lit, minus, CONSTANT_WITHOUT_PHRASE);
                 }
                 Constant::Unjustified
             };
@@ -705,14 +722,38 @@ impl Reader<'_> {
     /// Reads every numeric literal of `tokens`, whatever its place: what does not read as Rust
     /// is never read as « nothing found ».
     fn tokens(&mut self, tokens: TokenStream) {
+        // A minus alone just before a literal, and after no operand, is its sign: `-1` is
+        // compared as `-1`; in `a - 1`, the minus subtracts.
+        let mut minus: Option<LineColumn> = None;
+        let mut after_operand = false;
         for token in tokens {
+            let before = minus.take();
             match token {
-                TokenTree::Group(group) => self.tokens(group.stream()),
+                TokenTree::Group(group) => {
+                    self.tokens(group.stream());
+                    after_operand = true;
+                }
                 TokenTree::Literal(literal) => {
                     let lit = Lit::new(literal);
-                    self.literal(&lit, LITERAL_IN_EXPRESSION);
+                    if numeric(&lit) {
+                        let value = whole_value(&lit);
+                        let value = if before.is_some() {
+                            negated(value)
+                        } else {
+                            value
+                        };
+                        self.note(&lit, value, before, LITERAL_IN_EXPRESSION);
+                    }
+                    after_operand = true;
                 }
-                _ => {}
+                TokenTree::Ident(_) => after_operand = true,
+                TokenTree::Punct(punct) => {
+                    if punct.as_char() == '-' && punct.spacing() == Spacing::Alone && !after_operand
+                    {
+                        minus = Some(punct.span().start());
+                    }
+                    after_operand = false;
+                }
             }
         }
     }
@@ -932,12 +973,15 @@ impl<'ast> Visit<'ast> for Reader<'_> {
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
         match expr {
-            Expr::Unary(unary) if matches!(unary.op, UnOp::Neg(_)) => match &*unary.expr {
-                Expr::Lit(ExprLit { lit, .. }) if numeric(lit) => {
-                    self.note(lit, negated(whole_value(lit)), true, LITERAL_IN_EXPRESSION);
+            Expr::Unary(unary) if matches!(unary.op, UnOp::Neg(_)) => {
+                match (&unary.op, &*unary.expr) {
+                    (UnOp::Neg(minus), Expr::Lit(ExprLit { lit, .. })) if numeric(lit) => {
+                        let start = Some(minus.span.start());
+                        self.note(lit, negated(whole_value(lit)), start, LITERAL_IN_EXPRESSION);
+                    }
+                    _ => visit::visit_expr(self, expr),
                 }
-                _ => visit::visit_expr(self, expr),
-            },
+            }
             Expr::Unary(unary) if matches!(unary.op, UnOp::Not(_)) => {
                 self.bits_operand(&unary.expr);
             }

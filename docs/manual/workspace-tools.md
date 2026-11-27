@@ -950,7 +950,7 @@ in the position of an expression, but:
   setting of the build, which the declaration of the setting reads. The check lists these
   constants, with their key and their path in their crate (`setting_constants` in the result),
   for the coverage of the settings to join them to the declarations; one that is not public is
-  refused (`setting-constant-not-public`). A constant `Fixed (<kind>):` of a limit of the
+  refused at its name, whatever it holds (`setting-constant-not-public`). A constant `Fixed (<kind>):` of a limit of the
   structure, a format or a standard may be named in the attributes of a setting
   (`#[reflect(range(2..=MOST_GRAPHS))]`, `#[setting(default = MOST_GRAPHS)]`): its value is
   written once, in the constant. A default or a bound of any other setting is written only in
@@ -1003,11 +1003,12 @@ by token, and every number in it is refused unless the list admits it.
 | `literal-in-expression` | a literal in an expression, outside a constant |
 | `literal-array-length` | the length of an array written as a literal: in a type (`[u8; 32]`) or in `[value; 32]`; name it with a constant |
 | `fixed-constant-without-kind` | a literal in a `const` or a `static` whose documentation does not start with `Fixed (<kind>):`, one of the four kinds, and a reason, nor with `Setting default (<key>):` or `Setting bound (<key>):` |
-| `setting-constant-not-public` | a literal in a constant of a setting that is not public: the declaration, in another crate, cannot read it |
+| `setting-constant-not-public` | a constant of a setting that is not public, whatever it holds, refused at its name: the declaration, in another crate, cannot read it |
 | `constant-without-phrase` | a `const` or a `static` of a type of number whose initializer is one literal of the list admitted, without the phrase that says what it is |
 
-The result says, for each literal refused, its `file`, its `line`, its `column`, the `literal`
-as written and its `reason`; the `files` read and the `test_files` left out; and the
+The result says, for each literal refused, its `file`, its `line`, its `column` (at its minus for
+a negative one), the `literal` as written, its sign with it (the name of the constant for a
+constant refused whole), and its `reason`; the `files` read and the `test_files` left out; and the
 `setting_constants`, each with its `file`, its `line`, its `kind` (`default` or `bound`), its
 `key` and its `path`; and the `build_settings`, each call of `build_setting!` whose key and
 variable are written as texts, with its `file`, its `line`, its `key` and its `variable`. It is

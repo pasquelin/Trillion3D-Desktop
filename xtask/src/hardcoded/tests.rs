@@ -259,6 +259,32 @@ fn the_modules_of_tests_in_their_own_files_are_left_out() -> Result<()> {
     Ok(())
 }
 
+/// A negative literal is refused at its minus, written with it, token by token as in an
+/// expression.
+#[test]
+fn a_negative_literal_is_refused_at_its_minus() -> Result<()> {
+    let text = sample("refused.rs")?;
+    let report = checked(&samples(), &["refused.rs"])?;
+    for needle in ["    -1 //", "\"least\": -1"] {
+        let (line, content) = (1..)
+            .zip(text.lines())
+            .find(|(_, content)| content.contains(needle))
+            .ok_or_else(|| Error::Failed {
+                message: format!("the sample holds no `{needle}`"),
+            })?;
+        let column = content.find("-1").map(|at| at + 1);
+        assert!(
+            report.findings.iter().any(|finding| {
+                finding.refused.line == line
+                    && Some(finding.refused.column) == column
+                    && finding.refused.literal == "-1"
+            }),
+            "{needle}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn the_list_admitted_is_the_one_given() -> Result<()> {
     let root = samples();

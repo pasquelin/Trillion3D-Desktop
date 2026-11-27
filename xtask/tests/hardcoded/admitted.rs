@@ -159,3 +159,10 @@ const NEXT_LINE: usize = LINE_BYTES + 1;
 fn generic_named(values: &[u8]) -> usize {
     values.as_chunks::<LINE_BYTES>().0.len()
 }
+
+/// Token by token, a minus after an operand subtracts: `1` stays the `1` of the list.
+macro_rules! lowered {
+    ($($name:ident)+) => {
+        $( $name - 1 ; )+ => =>
+    };
+}

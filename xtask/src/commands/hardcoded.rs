@@ -78,7 +78,7 @@ pub struct LiteralEntry {
     pub line: u32,
     /// The column, from 1.
     pub column: u32,
-    /// The literal as written, its sign with it.
+    /// The literal as written, its sign with it; the name of a constant refused whole.
     #[reflect(untrusted)]
     pub literal: String,
     /// Why it is refused: `literal-in-expression`, `literal-array-length`,

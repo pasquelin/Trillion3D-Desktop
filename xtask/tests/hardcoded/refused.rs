@@ -157,3 +157,16 @@ fn generic_arguments(values: &[u32]) -> usize {
     let kept = values.iter().copied().collect::<Vec<[u32; 16]>>(); // refused: literal-array-length
     pairs + kept.len()
 }
+
+/// Setting default (memory.private_count): a default the list admits, in a constant no other
+/// crate can read: the constant itself is refused.
+const PRIVATE_COUNT: u32 = 0; // refused: setting-constant-not-public
+
+/// Setting bound (memory.private_most): a bound without a literal, in a constant no other
+/// crate can read.
+const PRIVATE_MOST: u64 = u64::MAX; // refused: setting-constant-not-public
+
+/// Token by token, a minus before a literal is its sign: `-1` is not the `1` of the list.
+fn signed() -> serde_json::Value {
+    serde_json::json!({ "least": -1 }) // refused: literal-in-expression
+}
