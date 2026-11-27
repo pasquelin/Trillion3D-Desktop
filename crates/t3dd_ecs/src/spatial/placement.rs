@@ -13,7 +13,7 @@ use crate::registry::error::EcsError;
 
 /// The placement of an entity relative to its parent, or to the world for an entity without
 /// one: a position in `f64` (a child may be far from its parent without a loss), a rotation and
-/// a scale on each axis. What an author edits. 56 bytes.
+/// a scale on each axis. What an author edits. Its size: `PLACEMENT_BYTES`.
 ///
 /// A node of a tree without one has the neutral placement (`Placement::default()`): a group
 /// is at the place of its parent, a root without one at the origin of the world
@@ -50,7 +50,8 @@ impl Default for Placement {
 /// position in `f64` and a linear part in `f32` that carries the rotation, the scale and the
 /// shear a child turned under a parent scaled unevenly takes. Written by the propagation and by
 /// the keeper of the hierarchy (an entity that leaves every tree, a node given one again), never
-/// by a game; an entity without `Placement` and without a tree is written by no one. 64 bytes.
+/// by a game; an entity without `Placement` and without a tree is written by no one. Its size:
+/// `GLOBAL_PLACEMENT_BYTES`.
 #[derive(Clone, Copy, PartialEq, Debug, Reflect)]
 #[reflect(name = "spatial.global_placement", version = 1, default)]
 pub struct GlobalPlacement {
@@ -171,7 +172,7 @@ impl Default for ParentLink {
 /// its next and previous siblings in the order of their attachment, and its node number in the
 /// table of the hierarchy, stable from its attachment to its leaving every tree
 /// (docs/design/ecs.md amendment 29 point 1 (b)). Carried by the entities of a tree only: an
-/// entity without a parent nor a child carries none. 28 bytes.
+/// entity without a parent nor a child carries none. Its size: `HIERARCHY_LINKS_BYTES`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(name = "spatial.hierarchy_links", version = 1, default)]
 pub struct HierarchyLinks {
