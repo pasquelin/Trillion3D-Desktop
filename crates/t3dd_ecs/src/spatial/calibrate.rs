@@ -96,6 +96,7 @@ pub(crate) fn calibrate(
     let span = tick_ns.saturating_mul(u64::from(spatial.calibration_min_ticks));
     let mut moves = 0_u32;
     let mut repetitions = 0_u32;
+    let mut rounds = 0_u32;
     let mut timed = |world: &mut World, form| {
         time(
             world,
@@ -103,7 +104,7 @@ pub(crate) fn calibrate(
             form,
             spatial.calibration_rounds,
             (clock, span),
-            (&mut moves, &mut repetitions),
+            (&mut moves, &mut repetitions, &mut rounds),
         )
     };
     let (in_series_ns, in_series) = timed(&mut world, PropagationForm::DirtyTrees)?;
@@ -120,7 +121,7 @@ pub(crate) fn calibrate(
         applications: status.applications,
         nodes: status.nodes,
         depth: status.depth,
-        rounds: spatial.calibration_rounds.saturating_mul(2),
+        rounds,
         repetitions,
         tick_ns,
         in_series,
@@ -202,9 +203,9 @@ fn time(
     form: PropagationForm,
     rounds: u32,
     clock: (&dyn Fn() -> u64, u64),
-    counts: (&mut u32, &mut u32),
+    counts: (&mut u32, &mut u32, &mut u32),
 ) -> Result<(f64, Ran), EcsError> {
-    let (moves, total) = counts;
+    let (moves, total, rounds_run) = counts;
     let (clock, span) = clock;
     let mut best = f64::INFINITY;
     let mut last = Ran::default();
@@ -218,6 +219,7 @@ fn time(
     }
     .ok_or(EcsError::NoSuchRow)?;
     for _ in 0..rounds {
+        *rounds_run = rounds_run.saturating_add(1);
         let step = one_version(world.version().0.saturating_add(1));
         world.open_step(step)?;
         let outcome = (|| {
