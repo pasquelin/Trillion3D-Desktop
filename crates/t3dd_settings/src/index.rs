@@ -9,9 +9,13 @@ use t3dd_reflect::{FieldDesc, TypeDesc, TypeKind, ValueKind};
 
 use crate::decl::{DefaultContext, FieldIndex, SettingDecl, SettingSetDecl};
 
-/// The most names an unknown name is answered with (the upper bound of
-/// `setting.suggestions`).
-pub(crate) const SUGGESTIONS_MAX: usize = 16;
+/// Fixed (structure): the most names an unknown name is answered with, the places of the
+/// array of `Suggestions`, which allocates nothing; the greatest bound of `setting.suggestions`
+/// reads it.
+pub(crate) const SUGGESTIONS_MAX: u32 = 16;
+
+/// The places of the array of `Suggestions`: `SUGGESTIONS_MAX`, as a length.
+const SUGGESTION_SLOTS: usize = SUGGESTIONS_MAX as usize;
 
 /// A setting of one registry, by number: dense, from zero, in the order the sets were added.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -64,14 +68,14 @@ pub enum Lookup {
 /// distance, then of name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Suggestions {
-    keys: [SettingKey; SUGGESTIONS_MAX],
+    keys: [SettingKey; SUGGESTION_SLOTS],
     count: u8,
 }
 
 impl Default for Suggestions {
     fn default() -> Self {
         Self {
-            keys: [SettingKey(0); SUGGESTIONS_MAX],
+            keys: [SettingKey(0); SUGGESTION_SLOTS],
             count: 0,
         }
     }
@@ -90,7 +94,7 @@ impl Suggestions {
 
     fn push(&mut self, key: SettingKey) {
         let at = usize::from(self.count);
-        if at < SUGGESTIONS_MAX && !self.keys[..at].contains(&key) {
+        if at < SUGGESTION_SLOTS && !self.keys[..at].contains(&key) {
             self.keys[at] = key;
             self.count += 1;
         }
@@ -340,9 +344,10 @@ impl DeclIndex {
     /// of one letter (insertion, removal, replacement, swap of two neighbours), at most
     /// `count`. Allocates nothing.
     pub fn suggest(&self, name: &str, count: usize, max_distance: usize) -> Suggestions {
-        let mut best: [(usize, SettingKey); SUGGESTIONS_MAX] =
-            [(usize::MAX, SettingKey(u32::MAX)); SUGGESTIONS_MAX];
-        let count = count.min(SUGGESTIONS_MAX);
+        let mut best: [(usize, SettingKey); SUGGESTION_SLOTS] =
+            [(usize::MAX, SettingKey(u32::MAX)); SUGGESTION_SLOTS];
+        // The places of the array, never past them, whatever a caller without a registry asks.
+        let count = count.min(SUGGESTION_SLOTS);
         let domain = name.split_once('.').map_or(name, |(domain, _)| domain);
         let current = self
             .names
@@ -376,6 +381,13 @@ impl DeclIndex {
     }
 }
 
+/// Fixed (format): the tables a variant with fields nests in a file: the one that names it,
+/// then the one of its fields.
+const VARIANT_TABLES: usize = 2;
+
+/// Fixed (math): how far back a swap of two neighbours reaches, in letters.
+const SWAP_REACH: usize = 2;
+
 /// How deep a value of `desc` nests tables and lists. `guard` stops a type that would hold
 /// itself (none of the admitted types does).
 fn type_depth(desc: &'static TypeDesc, guard: usize) -> usize {
@@ -408,7 +420,7 @@ fn type_depth(desc: &'static TypeDesc, guard: usize) -> usize {
                 } else if variant.is_wrapper() {
                     1 + fields_depth(variant.fields)
                 } else {
-                    2 + fields_depth(variant.fields)
+                    VARIANT_TABLES + fields_depth(variant.fields)
                 }
             })
             .max()
@@ -456,8 +468,12 @@ fn edit_distance(a: &[u8], b: &[u8], limit: usize) -> Option<usize> {
             let mut cell = (previous[j] + 1)
                 .min(current[j - 1] + 1)
                 .min(previous[j - 1] + cost);
-            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                cell = cell.min(before[j - 2] + 1);
+            if i >= SWAP_REACH
+                && j >= SWAP_REACH
+                && a[i - 1] == b[j - SWAP_REACH]
+                && a[i - SWAP_REACH] == b[j - 1]
+            {
+                cell = cell.min(before[j - SWAP_REACH] + 1);
             }
             current[j] = cell;
             row_best = row_best.min(cell);

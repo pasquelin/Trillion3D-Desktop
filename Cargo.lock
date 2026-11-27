@@ -1642,6 +1642,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "t3dd_base",
 ]
 
 [[package]]
@@ -1815,6 +1816,8 @@ dependencies = [
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
+ "t3dd_reflect",
+ "t3dd_settings",
  "toml_edit",
 ]
 

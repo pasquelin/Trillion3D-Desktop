@@ -23,7 +23,7 @@ use crate::own::RegistrySettings;
 use crate::registry::SettingsRegistry;
 use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::registry::publish::PublishTarget;
-use crate::registry::types::{Position, Refusal};
+use crate::registry::types::{Position, Refusal, line_refusal_text};
 use crate::source::EntryValue;
 use crate::value::SettingValue;
 
@@ -142,6 +142,11 @@ pub(crate) fn refusal_error(
             "{name}: fixed by the build; project.build_setting.set changes the configuration of the build"
         ),
         Refusal::InvalidCombination { error } => format!("{name}: {error}"),
+        Refusal::Judged { refused } => refused
+            .iter()
+            .map(|(path, error)| line_refusal_text(path, error))
+            .collect::<Vec<_>>()
+            .join("; "),
         Refusal::TextTooLong { max } => {
             format!("{name}: a text past {max} bytes (setting.max_text_bytes)")
         }
@@ -345,6 +350,7 @@ pub(crate) fn kind_text(kind: SettingKind) -> String {
         ScalarKind::ColorSpace => String::from("color space"),
         ScalarKind::Rate => String::from("rate"),
         ScalarKind::Name => String::from("profile name"),
+        ScalarKind::NameKey => String::from("name key"),
         ScalarKind::Vector { lanes } => format!("vector of {lanes}"),
         ScalarKind::Text => String::from("text"),
     };

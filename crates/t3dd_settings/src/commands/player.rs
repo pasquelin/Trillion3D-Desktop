@@ -117,6 +117,7 @@ pub(crate) fn user_clear(
                         Source::User,
                     )?,
                     states: Vec::new(),
+                    refused: Vec::new(),
                 });
             }
             clear(service, call, args, Source::User)
@@ -165,7 +166,12 @@ pub(crate) fn user_create(
                         what: ClearWhat::One(SettingTarget::Name(target.into_boxed_str())),
                         source: Source::User,
                     };
-                    let _ = service.apply_call(call, SettingsEntry::Clear(request));
+                    // Its answer keeps no place for a refusal: a note of the lot.
+                    if let ReplyOutcome::Cleared(Ok(cleared)) =
+                        service.apply_call(call, SettingsEntry::Clear(request))
+                    {
+                        service.note_refused(&cleared.refused);
+                    }
                 }
             }
             let registry = service.registry();
@@ -239,6 +245,7 @@ pub(crate) fn save_to_user(
                         if outcome.status == WriteStatus::Done {
                             saved += 1;
                         }
+                        service.note_refused(&outcome.refused);
                     }
                     ReplyOutcome::Written(Err(refusal)) => {
                         return Err(refusal_error(service.registry(), &name, &refusal));
@@ -250,7 +257,11 @@ pub(crate) fn save_to_user(
                         what: ClearWhat::One(SettingTarget::Name(name)),
                         source: Source::Session,
                     };
-                    let _ = service.apply_call(call, SettingsEntry::Clear(request));
+                    if let ReplyOutcome::Cleared(Ok(cleared)) =
+                        service.apply_call(call, SettingsEntry::Clear(request))
+                    {
+                        service.note_refused(&cleared.refused);
+                    }
                 }
             }
             Ok(saved)
@@ -513,7 +524,8 @@ fn today() -> String {
     String::from_utf8_lossy(&text[..DATE_BYTES]).into_owned()
 }
 
-/// The bytes of a date at the head of a UTC time written as text: `2026-11-24`.
+/// Fixed (standard): the bytes of a date at the head of a UTC time written as text, the
+/// calendar date of ISO 8601 (`2026-11-24`).
 const DATE_BYTES: usize = 10;
 
 /// The end applied of `setting.user.save`, at S2: the profile marked written when nothing

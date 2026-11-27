@@ -918,7 +918,8 @@ mod tests {
         config.throttle.probe = false;
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(0);
-        config.global_queue_slots = Count::Set(4);
+        config.global_queue_slots =
+            Count::Set(*crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start());
         let Ok(topology) = given_machine(&[("Performance", 2)]) else {
             panic!("no topology");
         };

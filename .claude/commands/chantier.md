@@ -7,7 +7,8 @@ Chantier demandé : $ARGUMENTS
 
 1. Lis `AGENTS.md`, `docs/plan/ETAT.md` et le brief du chantier dans `docs/plan/`.
 2. Vérifie que le chantier précédent est validé (ordre : `docs/plan/plan-action.md`). S'il
-   ne l'est pas, arrête-toi et dis-le.
+   ne l'est pas, arrête-toi et dis-le. Seule exception (DEC-240) : les étapes de papier de P2
+   (specs, designs, conformité, porte STOP-design) se déroulent pendant la fin de P1.
 3. Détermine l'étape suivante d'après `ETAT.md` et la section « Déroulé » du brief :
    relecture des specs et lectures à compléter, rédaction des designs, relecture de
    conformité, implémentation par lots, mesures, rapport.

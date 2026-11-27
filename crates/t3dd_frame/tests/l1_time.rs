@@ -2,11 +2,8 @@
 //! simulated time, with the exact inverse that finds the step an instant falls in, an
 //! anchor moved by a change of rate included (`docs/design/frame.md` §3.3, §12).
 
-use t3dd_base::{Rate, TickIndex};
+use t3dd_base::{NS_PER_SECOND, Rate, TickIndex};
 use t3dd_frame::clock::{RateAnchor, SimClock, SimInstant, SimStep, tick_at, tick_start};
-
-/// Nanoseconds in a second, for the expected values.
-const NS_PER_SECOND: u64 = 1_000_000_000;
 
 /// A day of simulated time, in nanoseconds.
 const DAY_NS: u64 = 86_400 * NS_PER_SECOND;

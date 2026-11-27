@@ -541,6 +541,17 @@ pub(crate) fn check_plan_attribute(attr: &Attribute) -> syn::Result<()> {
     }
 }
 
+/// Where the reading of the `///` comments of an item stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DescriptionPart {
+    /// Before the summary.
+    Before,
+    /// In it.
+    Summary,
+    /// Past it.
+    Details,
+}
+
 /// The description of an item, from its `///` comments: its first paragraph, the summary,
 /// on one line; and the paragraphs after it, the details.
 pub(crate) struct Description {
@@ -553,21 +564,20 @@ impl Description {
     pub(crate) fn read(attrs: &[Attribute]) -> Option<Self> {
         let mut summary = String::new();
         let mut details = String::new();
-        // 0: before the summary; 1: in it; 2: past it.
-        let mut part = 0_u8;
+        let mut part = DescriptionPart::Before;
         for line in attrs.iter().filter_map(doc_line) {
             let line = line.strip_prefix(' ').unwrap_or(&line).trim_end();
             match (part, line.is_empty()) {
-                (0, true) => {}
-                (0 | 1, false) => {
-                    if part == 1 {
+                (DescriptionPart::Before, true) => {}
+                (DescriptionPart::Before | DescriptionPart::Summary, false) => {
+                    if part == DescriptionPart::Summary {
                         summary.push(' ');
                     }
                     summary.push_str(line.trim_start());
-                    part = 1;
+                    part = DescriptionPart::Summary;
                 }
-                (1, true) => part = 2,
-                (_, empty) => {
+                (DescriptionPart::Summary, true) => part = DescriptionPart::Details,
+                (DescriptionPart::Details, empty) => {
                     if !details.is_empty() || !empty {
                         details.push_str(line);
                         details.push('\n');
@@ -598,8 +608,8 @@ fn doc_line(attr: &Attribute) -> Option<String> {
     }
 }
 
-/// The keys of the reflection that say how far a text is to be trusted: a result's, never
-/// an argument's.
+/// Fixed (format): the keys of the reflection that say how far a text is to be trusted: a
+/// result's, never an argument's.
 const TRUST_KEYS: [&str; 2] = ["untrusted", "trusted"];
 
 /// The keys of `#[reflect(…)]` that say how far a text is to be trusted, with where each is

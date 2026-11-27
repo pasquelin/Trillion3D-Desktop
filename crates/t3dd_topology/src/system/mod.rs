@@ -158,6 +158,7 @@ pub(crate) fn read_description<K>(
     cache: &mut ReaderCache,
     line_bytes: u32,
     page_bytes: u32,
+    same_level_ratio: f64,
     kept: Option<K>,
 ) -> SystemReading<K> {
     sysfs::read_with(
@@ -165,6 +166,7 @@ pub(crate) fn read_description<K>(
         &mut cache.kernel,
         line_bytes,
         page_bytes,
+        same_level_ratio,
         kept,
     )
 }
@@ -176,9 +178,14 @@ pub(crate) fn read_description<K>(
     cache: &mut ReaderCache,
     line_bytes: u32,
     page_bytes: u32,
+    same_level_ratio: f64,
     kept: Option<K>,
 ) -> SystemReading<K> {
-    unless_unchanged(cache, describe_now(line_bytes, page_bytes), kept)
+    unless_unchanged(
+        cache,
+        describe_now(line_bytes, page_bytes, same_level_ratio),
+        kept,
+    )
 }
 
 /// The topology of an Apple system `sysctl` serves, read once.
@@ -188,7 +195,12 @@ pub(crate) fn read_description<K>(
     target_os = "tvos",
     target_os = "visionos"
 ))]
-pub(crate) fn describe_now(line_bytes: u32, page_bytes: u32) -> TopologyDescription {
+pub(crate) fn describe_now(
+    line_bytes: u32,
+    page_bytes: u32,
+    _same_level_ratio: f64,
+) -> TopologyDescription {
+    // The system names the levels itself: no ratio tells them apart.
     kernel_keys::read_description(line_bytes, page_bytes)
 }
 
@@ -202,8 +214,17 @@ fn standard_count() -> Option<u32> {
 
 /// The topology under Linux and Android, read once, keeping nothing.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) fn describe_now(line_bytes: u32, page_bytes: u32) -> TopologyDescription {
-    sysfs::read_once(&sysfs::live::LiveKernel, line_bytes, page_bytes)
+pub(crate) fn describe_now(
+    line_bytes: u32,
+    page_bytes: u32,
+    same_level_ratio: f64,
+) -> TopologyDescription {
+    sysfs::read_once(
+        &sysfs::live::LiveKernel,
+        line_bytes,
+        page_bytes,
+        same_level_ratio,
+    )
 }
 
 /// Why Windows gives no listing.
@@ -214,7 +235,12 @@ const NO_LISTING: &str =
 /// The topology under Windows, read once: the processors `gdt-cpus` lists, every group
 /// included.
 #[cfg(target_os = "windows")]
-pub(crate) fn describe_now(line_bytes: u32, page_bytes: u32) -> TopologyDescription {
+pub(crate) fn describe_now(
+    line_bytes: u32,
+    page_bytes: u32,
+    _same_level_ratio: f64,
+) -> TopologyDescription {
+    // The system gives the kind of each processor: no ratio tells the levels apart.
     match gdt_cpus::CpuInfo::detect() {
         Ok(info) => processors::describe(&info, line_bytes, page_bytes),
         Err(_) => {
@@ -251,7 +277,11 @@ const LEVELS_UNREAD: &str =
     target_os = "android",
     target_os = "windows"
 )))]
-pub(crate) fn describe_now(line_bytes: u32, page_bytes: u32) -> TopologyDescription {
+pub(crate) fn describe_now(
+    line_bytes: u32,
+    page_bytes: u32,
+    _same_level_ratio: f64,
+) -> TopologyDescription {
     one_level(line_bytes, page_bytes, LEVELS_UNREAD)
 }
 

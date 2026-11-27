@@ -24,8 +24,9 @@ const FREE: u32 = u32::MAX;
 /// The archetype of an entry reserved in advance, its entity not created yet.
 const RESERVED: u32 = u32::MAX - 1;
 /// The archetype of an entry whose entity is destroyed and whose index a sink of removed rows
-/// holds (docs/design/ecs.md §3.17.1): not live, not free, until the sink gives it back.
-const HELD: u32 = u32::MAX - 2;
+/// holds (docs/design/ecs.md §3.17.1): not live, not free, until the sink gives it back. The
+/// value just under `RESERVED`.
+const HELD: u32 = RESERVED - 1;
 /// The end of the free list.
 const NO_INDEX: u32 = u32::MAX;
 

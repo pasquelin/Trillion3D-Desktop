@@ -6,16 +6,17 @@ use t3dd_base::{Nanos, TickIndex};
 
 use super::anchor::SimInstant;
 
-/// The fixed-point unit of a speed: one is `2³²` units. A speed keeps 32 bits after the
-/// point (about 2·10⁻¹⁰), so the slowest bound of `frame.time_scale`, 0.001, is kept to
-/// 2.3·10⁻⁷ of itself. Written once: the precision of a stored number, not a behaviour.
+/// Fixed (structure): the fixed-point unit of a speed: one is `2³²` units. A speed keeps 32
+/// bits after the point (about 2·10⁻¹⁰), so the slowest bound of `frame.time_scale`
+/// (`FrameTimeSettings::TIME_SCALE_RANGE`) is kept to well under a millionth of itself.
+/// Written once: the precision of a stored number, not a behaviour.
 const SPEED_ONE_SHIFT: u32 = 32;
 
 /// One, in units of a speed.
 const SPEED_ONE: u64 = 1 << SPEED_ONE_SHIFT;
 
-/// The largest count of units a speed holds: past it, the products of `sim_span` and
-/// `real_span` could pass 128 bits.
+/// Fixed (structure): the largest count of units a speed holds: past it, the products of
+/// `sim_span` and `real_span` could pass 128 bits.
 const SPEED_MAX_UNITS: u64 = 1 << 62;
 
 /// How fast simulated time runs against real time: the value of `frame.time_scale`. It
@@ -36,12 +37,12 @@ impl SimSpeed {
 
     /// The speed `scale`, rounded to the nearest unit. `None` unless `scale` is finite,
     /// positive, and between one unit and 2³⁰: `frame.time_scale` is bounded well inside
-    /// (0.001 to 64), so a value its registry gives is always taken.
-    pub fn new(scale: f64) -> Option<Self> {
+    /// (`FrameTimeSettings::TIME_SCALE_RANGE`), so a value its registry gives is always taken.
+    pub const fn new(scale: f64) -> Option<Self> {
         // Exact powers of two, below 2⁵³.
         let units = (scale * SPEED_ONE as f64).round();
-        // A NaN is in no range: refused with the rest.
-        if !(1.0..=SPEED_MAX_UNITS as f64).contains(&units) {
+        // A NaN compares false: refused with the rest.
+        if !(units >= 1.0 && units <= SPEED_MAX_UNITS as f64) {
             return None;
         }
         Some(Self {
@@ -52,7 +53,8 @@ impl SimSpeed {
 
     /// The speed as a number.
     pub fn as_f64(self) -> f64 {
-        // Exact within the bounds of `frame.time_scale`: at most 2³⁸ units (64), below 2⁵³.
+        // Exact within the bounds of `frame.time_scale`: far fewer units than the 2⁵³ a
+        // double holds exactly.
         self.units as f64 / SPEED_ONE as f64
     }
 

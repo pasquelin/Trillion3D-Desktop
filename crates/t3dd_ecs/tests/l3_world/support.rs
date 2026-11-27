@@ -353,11 +353,19 @@ float_struct!(Stance, "net.stance", STANCE_FIELDS, [lean]);
 float_struct!(Lamp, "lamp.lamp", LAMP_FIELDS, [glow]);
 
 impl Component for Signal {
-    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Signal>().replicated();
+    // Marked per chunk unless the replication is built, whatever the build gives a type
+    // that says nothing.
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Signal>()
+        .replicated()
+        .with_tracking(Tracking::Chunks);
 }
 
 impl Component for Stance {
-    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Stance>().predicted();
+    // Marked per chunk unless the rollback is built, whatever the build gives a type that
+    // says nothing.
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Stance>()
+        .predicted()
+        .with_tracking(Tracking::Chunks);
 }
 
 impl Component for Lamp {

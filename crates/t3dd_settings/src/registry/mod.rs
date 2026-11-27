@@ -30,23 +30,23 @@ use crate::decl::{
 };
 use crate::fact::{FactSet, FactValue, FactView, SettingLookup};
 use crate::index::{DeclIndex, SettingKey};
-use crate::own::{ProfileLimitPolicy, REGISTRY_SET, RegistrySettings};
+use crate::own::{ProfileLimitPolicy, RegistrySettings};
 use crate::source::{
     EntryValue, FileLayer, FilePosition, SourceEntry, SourceSnapshot, ValueOrigin,
 };
 use crate::value::SettingValue;
 
-pub(crate) use build::NS_PER_MS;
 pub use build::{CommandLineSetting, FreezeReport, SettingsBuilder, SettingsError};
 pub(crate) use engine::Wait;
 use kind::SettingKind;
 use profiles::ProfileBook;
 use publish::{PublishTarget, PublishedCopies, TrackDelta};
 pub use shape::{CompiledShape, ProfileCompiler};
+pub(crate) use t3dd_base::NS_PER_MS;
 use types::{Candidate, Position, Provenance, ProvenanceRow};
 
 /// A context of values: the common one, or one live world, output or user profile.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum Ctx {
     Common,
     Track(usize),
@@ -125,7 +125,7 @@ pub(crate) struct SetState {
     /// The fields of the reference changed by the last batch.
     pub(crate) changed: FieldBits,
     /// Whether it has fields of each scope: track, output, user.
-    pub(crate) scoped: [bool; 3],
+    pub(crate) scoped: [bool; COPIED_SCOPES],
 }
 
 impl Clone for SetState {
@@ -167,6 +167,13 @@ pub(crate) struct Context {
     pub(crate) own: SourceSnapshot,
     /// The values imposed by the world that decides, sorted (a world only).
     pub(crate) imposed: Vec<(SettingKey, SettingValue)>,
+    /// The values imposed before the imposition not yet judged, sorted: what comes back when
+    /// the check of a set refuses it (`docs/design/reglages.md`, amendment 19, point 50). Kept
+    /// from `impose` to the end of the series that applies it.
+    pub(crate) imposed_before: Vec<(SettingKey, SettingValue)>,
+    /// Whether `imposed_before` holds the imposition of before this series: its buffer stays
+    /// with the world from one series to the next, never freed in the task.
+    pub(crate) before_kept: bool,
     pub(crate) authority: Option<TrackId>,
     pub(crate) apply_at: Option<TickIndex>,
     /// The running values of the sets with fields of its scope.
@@ -224,7 +231,7 @@ pub(crate) struct WaitingFact {
 }
 
 /// One entry of the work list: the rank of the setting, the setting, its context.
-type Work = Reverse<(u32, u32, Ctx)>;
+pub(crate) type Work = Reverse<(u32, u32, Ctx)>;
 
 /// The registry moves into the settings task, on another thread: checked when compiling.
 const _: fn() = || {
@@ -246,9 +253,9 @@ pub struct SettingsRegistry {
     pub(crate) own_rank: Option<usize>,
     pub(crate) modules: Vec<ModuleState>,
     /// The settings of each scope, by slot: track, output, user.
-    pub(crate) scoped: [Vec<SettingKey>; 3],
+    pub(crate) scoped: [Vec<SettingKey>; COPIED_SCOPES],
     /// The settings of each scope in the order of the dependencies: how a context is born.
-    pub(crate) scoped_order: [Vec<SettingKey>; 3],
+    pub(crate) scoped_order: [Vec<SettingKey>; COPIED_SCOPES],
     // The sources.
     pub(crate) session: Vec<Option<SourceEntry>>,
     pub(crate) user: Vec<Option<SourceEntry>>,
@@ -293,6 +300,9 @@ pub struct SettingsRegistry {
     /// The pass of settings of a service batch: open from its first entry to the end of node
     /// S2, one version at most (`docs/design/reglages.md`, amendment 16, point 2).
     pub(crate) pass: engine::Pass,
+    /// The judgment of the sets with a check, opened at the freeze (§3.8, step 7; amendment
+    /// 19, point 40), and its lists, kept from one pass to the next.
+    pub(crate) judging: engine::JudgeScratch,
 }
 
 impl SettingsRegistry {
@@ -673,7 +683,8 @@ impl SettingsRegistry {
 
     // ----- resolution ------------------------------------------------------------------
 
-    /// Walks the positions of `key` in `ctx`, from the strongest, until `visit` says stop.
+    /// Walks the positions of `key` in `ctx`, from the strongest, until `visit` says stop: the
+    /// order of the places of the engine (`Place`, in `engine.rs`), which its rankings read.
     pub(crate) fn visit_candidates(
         &self,
         key: SettingKey,
@@ -793,6 +804,13 @@ impl SettingsRegistry {
         };
         let entry = self.book.find(selector, name)?.get(key)?;
         Some((state.position.source(), selector, entry))
+    }
+
+    /// What the profile chosen in common by the level of the group of `key` gives `key`, when
+    /// it gives it a value (`setting.selector.list`, the groups that depart from their level).
+    pub(crate) fn level_choice(&self, key: SettingKey) -> Option<&EntryValue> {
+        self.group_profile(key, Ctx::Common)
+            .map(|(_, _, entry)| &entry.value)
     }
 
     /// The value the profiles chosen in `source` give `key`, if any: the free profiles first,
@@ -1074,7 +1092,7 @@ impl ImposedValues {
 
 /// The declaration of the settings of the registry itself: always present.
 pub(crate) fn own_set() -> &'static SettingSetDecl {
-    &REGISTRY_SET
+    RegistrySettings::DECL
 }
 
 /// The size a buffer of a version is made with (`setting.delta_capacity`).
@@ -1082,14 +1100,27 @@ pub(crate) fn delta_capacity(own: &RegistrySettings) -> usize {
     usize::try_from(own.delta_capacity).unwrap_or(usize::MAX)
 }
 
+/// The scopes whose values each context of theirs holds, by the slot of their stores: the
+/// rank of each is its slot.
+#[derive(Clone, Copy)]
+enum ScopeSlot {
+    Track,
+    Output,
+    User,
+}
+
+/// The scopes with stores of their own: track, output, user.
+pub(crate) const COPIED_SCOPES: usize = ScopeSlot::User as usize + 1;
+
 /// The rank of the stores of a scope: track, output, user; none for a global setting.
-pub(crate) fn scope_rank(scope: Scope) -> Option<usize> {
-    match scope {
-        Scope::Global => None,
-        Scope::Track => Some(0),
-        Scope::Output => Some(1),
-        Scope::User => Some(2),
-    }
+pub(crate) const fn scope_rank(scope: Scope) -> Option<usize> {
+    let slot = match scope {
+        Scope::Global => return None,
+        Scope::Track => ScopeSlot::Track,
+        Scope::Output => ScopeSlot::Output,
+        Scope::User => ScopeSlot::User,
+    };
+    Some(slot as usize)
 }
 
 /// The key at a rank of the dense stores.
@@ -1103,8 +1134,8 @@ pub(crate) fn key_at(at: usize) -> Option<SettingKey> {
 pub(crate) fn copies_for(registry: &SettingsRegistry, ctx: Ctx) -> PublishedCopies {
     let mut copies = PublishedCopies::default();
     let only = match ctx {
-        Ctx::Output(_) => Some(1),
-        Ctx::User(_) => Some(2),
+        Ctx::Output(_) => scope_rank(Scope::Output),
+        Ctx::User(_) => scope_rank(Scope::User),
         Ctx::Common | Ctx::Track(_) => None,
     };
     for (rank, state) in registry.sets.iter().enumerate() {

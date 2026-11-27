@@ -5,14 +5,14 @@
 //! quoted. Its meaning is the reader of the reflection's, as for a file; an argument the
 //! engine does not own is left to its host.
 
-use t3dd_base::ErrorCode;
+use t3dd_base::{ErrorCode, NameKey};
 use t3dd_reflect::{TextSpan, ValueEvent};
 
 use crate::codes;
-use crate::fact::FactValue;
+use crate::fact::{CpuLevel, FactValue};
 use crate::file::json::{self, JsonDocument, JsonKind};
-use crate::file::meaning::{AUTO, EventSink, ValueReader, ValueSyntax};
-use crate::file::{exact_fact_integer, unknown_name_message};
+use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
+use crate::file::{AUTO, exact_fact_integer, unknown_name_message};
 use crate::index::{DeclIndex, Lookup};
 use crate::own::RegistrySettings;
 use crate::registry::CommandLineSetting;
@@ -23,6 +23,11 @@ const SET_FLAG: &str = "--set";
 const FACT_FLAG: &str = "--fact";
 /// The flag of a file of settings for the session.
 const FILE_FLAG: &str = "--settings-file";
+/// The fact of the levels of cores, the one fact that is no scalar: an array of objects, one
+/// per level (`docs/design/reglages.md`, amendment 19, point 36).
+const LEVELS_FACT: &str = "cpu.levels";
+/// Fixed (format): how deep the value of `cpu.levels` nests: an array of objects.
+const LEVELS_DEPTH: usize = 2;
 /// The extension of a file of the author.
 const TOML_EXTENSION: &str = "toml";
 /// The extension of a file of the player.
@@ -175,13 +180,17 @@ fn flag_value<'a>(argument: &'a str, flag: &str) -> Option<Option<&'a str>> {
     if rest.is_empty() {
         return Some(None);
     }
-    rest.strip_prefix('=').map(Some)
+    rest.strip_prefix(ASSIGN).map(Some)
 }
+
+/// What joins a name to its value: `name=value`, on the command line and in the table of the
+/// synthetic machines.
+pub(crate) const ASSIGN: char = '=';
 
 /// `name=value`, split at the first `=`.
 fn split_assignment(given: &str, argument: u32) -> Result<(&str, &str), ArgumentError> {
     given
-        .split_once('=')
+        .split_once(ASSIGN)
         .filter(|(name, _)| !name.is_empty())
         .ok_or_else(|| ArgumentError {
             code: codes::ARGUMENT_INVALID,
@@ -291,9 +300,24 @@ fn read_set(
     }
 }
 
-/// Reads `--fact name=value`: a boolean, a count, a real or a text.
-fn read_fact(given: &str, argument: u32) -> Result<(Box<str>, FactValue), ArgumentError> {
+/// Reads `--fact name=value`: a boolean, a count, a real or a text; for `cpu.levels`, the
+/// levels of cores, an array of objects (`[{"name": "performance", "available": 8, "max": 8,
+/// "l1d_bytes": 131072, "l2_bytes": 16777216, "cores_per_l2": 4}]`), which simulates a
+/// topology; `null`, a fact absent. The one reader of a fact written as text: the command
+/// line, `setting.fact.simulate` and the table of the synthetic machines.
+pub(crate) fn read_fact(
+    given: &str,
+    argument: u32,
+) -> Result<(Box<str>, FactValue), ArgumentError> {
     let (name, text) = split_assignment(given, argument)?;
+    if name == LEVELS_FACT {
+        let value = read_levels(text).map_err(|message| ArgumentError {
+            code: codes::ARGUMENT_INVALID,
+            argument,
+            message: format!("{LEVELS_FACT}: {message}").into_boxed_str(),
+        })?;
+        return Ok((Box::from(name), value));
+    }
     let refused = || ArgumentError {
         code: codes::OUT_OF_RANGE,
         argument,
@@ -319,6 +343,137 @@ fn read_fact(given: &str, argument: u32) -> Result<(Box<str>, FactValue), Argume
         _ => FactValue::Text(Box::from(text)),
     };
     Ok((Box::from(name), value))
+}
+
+/// The value of `cpu.levels`: an array of levels, or `null`; why not otherwise, by the rank
+/// of the level and its key.
+fn read_levels(text: &str) -> Result<FactValue, String> {
+    let document = json::parse(text, LEVELS_DEPTH)
+        .map_err(|error| format!("{} at byte {}", error.message, error.at))?;
+    let Some(first) = document.tokens.first() else {
+        return Err(String::from("no value"));
+    };
+    match first.kind {
+        JsonKind::Null => return Ok(FactValue::Absent),
+        JsonKind::Array => {}
+        _ => {
+            return Err(format!(
+                "an array of levels, each with {}",
+                level_keys_text()
+            ));
+        }
+    }
+    let mut levels = Vec::new();
+    let mut at = 1;
+    while at < first.end {
+        let Some(item) = document.tokens.get(at) else {
+            break;
+        };
+        let rank = levels.len();
+        levels.push(read_level(&document, at).map_err(|fault| format!("level {rank}: {fault}"))?);
+        at = item.end;
+    }
+    Ok(FactValue::Levels(levels.into_boxed_slice()))
+}
+
+/// Fixed (format): the keys of a level of `cpu.levels`, in the order a refusal says them. An
+/// array, not a slice: the reading of a level takes it apart, one name per key, so that a key
+/// added here is a key the reading reads (point 29).
+const LEVEL_KEY_NAMES: [&str; 6] = [
+    "name",
+    "available",
+    "max",
+    "l1d_bytes",
+    "l2_bytes",
+    "cores_per_l2",
+];
+
+/// The keys of a level, for a refusal: `name, available, …, l2_bytes and cores_per_l2`, made
+/// from their one list on the path of an error alone.
+fn level_keys_text() -> String {
+    let [head @ .., last] = LEVEL_KEY_NAMES;
+    format!("{} and {last}", head.join(", "))
+}
+
+/// The level of the object at `index` of `document`, each key once, none other; the key and
+/// its fault otherwise (`docs/design/reglages.md`, amendment 19, point 42 (b)).
+fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String> {
+    if document.tokens.get(index).map(|token| token.kind) != Some(JsonKind::Object) {
+        return Err(format!("a level is an object with {}", level_keys_text()));
+    }
+    let [
+        name_key,
+        available_key,
+        max_key,
+        l1d_key,
+        l2_key,
+        per_l2_key,
+    ] = LEVEL_KEY_NAMES;
+    let (mut name, mut available, mut max) = (None, None, None);
+    let (mut l1d_bytes, mut l2_bytes, mut cores_per_l2) = (None, None, None);
+    for key in document.members(index) {
+        let (Some(key_token), Some(value)) =
+            (document.tokens.get(key), document.tokens.get(key + 1))
+        else {
+            return Err(format!("a level is an object with {}", level_keys_text()));
+        };
+        let written = document.text(key_token);
+        let count = || match value.kind {
+            JsonKind::Int(number) => u64::try_from(number).ok(),
+            JsonKind::Unsigned(number) => Some(number),
+            _ => None,
+        };
+        let not_a_count = || format!("`{written}`: a count, from 0");
+        let units = || {
+            count()
+                .and_then(|number| u32::try_from(number).ok())
+                .ok_or_else(|| format!("`{written}`: a count of 32 bits, from 0"))
+        };
+        let twice = |held: bool| {
+            if held {
+                Err(format!("`{written}`: written twice"))
+            } else {
+                Ok(())
+            }
+        };
+        if written == name_key {
+            let read = (value.kind == JsonKind::Text)
+                .then(|| NameKey::new(document.text(value)).ok())
+                .flatten()
+                .ok_or_else(|| {
+                    format!("`{written}`: a name of the engine: lowercase letters, digits and `_`")
+                })?;
+            twice(name.replace(read).is_some())?;
+        } else if written == available_key {
+            twice(available.replace(units()?).is_some())?;
+        } else if written == max_key {
+            twice(max.replace(units()?).is_some())?;
+        } else if written == l1d_key {
+            twice(
+                l1d_bytes
+                    .replace(count().ok_or_else(not_a_count)?)
+                    .is_some(),
+            )?;
+        } else if written == l2_key {
+            twice(l2_bytes.replace(count().ok_or_else(not_a_count)?).is_some())?;
+        } else if written == per_l2_key {
+            twice(cores_per_l2.replace(units()?).is_some())?;
+        } else {
+            return Err(format!(
+                "`{written}`: not a key of a level ({})",
+                level_keys_text()
+            ));
+        }
+    }
+    let missing = |key: &str| format!("`{key}`: missing");
+    Ok(CpuLevel {
+        name: name.ok_or_else(|| missing(name_key))?,
+        available: available.ok_or_else(|| missing(available_key))?,
+        max: max.ok_or_else(|| missing(max_key))?,
+        l1d_bytes: l1d_bytes.ok_or_else(|| missing(l1d_key))?,
+        l2_bytes: l2_bytes.ok_or_else(|| missing(l2_key))?,
+        cores_per_l2: cores_per_l2.ok_or_else(|| missing(per_l2_key))?,
+    })
 }
 
 #[cfg(test)]
@@ -348,6 +503,74 @@ mod tests {
             assert_eq!(
                 toml.map_err(|error| error.code),
                 Err(codes::AUTHOR_FILES_ABSENT)
+            );
+        }
+    }
+
+    #[test]
+    fn levels_of_cores_simulate_a_topology() {
+        let fact = |given| read_fact(given, 0).map(|(_, value)| value);
+        let Ok(FactValue::Levels(levels)) = fact(
+            "cpu.levels=[{\"name\": \"performance\", \"available\": 2, \"max\": 8, \
+             \"l1d_bytes\": 131072, \"l2_bytes\": 16777216, \"cores_per_l2\": 4}, \
+             {\"name\": \"efficiency\", \"available\": 4, \"max\": 4, \"l1d_bytes\": 65536, \
+             \"l2_bytes\": 4194304, \"cores_per_l2\": 4}]",
+        ) else {
+            panic!("two levels read");
+        };
+        assert_eq!(levels.len(), 2);
+        assert_eq!(
+            (levels[0].name.as_str(), levels[0].available, levels[0].max),
+            ("performance", 2, 8)
+        );
+        assert_eq!(
+            (
+                levels[1].l1d_bytes,
+                levels[1].l2_bytes,
+                levels[1].cores_per_l2
+            ),
+            (65_536, 4_194_304, 4)
+        );
+        assert_eq!(fact("cpu.levels=null"), Ok(FactValue::Absent));
+        // Each refusal says the level, the key and the fault.
+        let full = "\"available\": 1, \"max\": 1, \"l1d_bytes\": 1, \"l2_bytes\": 1, \
+                    \"cores_per_l2\": 1";
+        for (wrong, said) in [
+            (String::from("cpu.levels=8"), "an array of levels"),
+            (
+                String::from("cpu.levels=[{\"name\": \"p\"}]"),
+                "level 0: `available`: missing",
+            ),
+            (
+                format!("cpu.levels=[{{\"name\": \"p\", {full}, \"speed\": 3}}]"),
+                "level 0: `speed`: not a key of a level",
+            ),
+            (
+                format!("cpu.levels=[{{\"name\": \"Not A Key\", {full}}}]"),
+                "level 0: `name`: a name of the engine",
+            ),
+            (
+                format!("cpu.levels=[{{\"name\": \"p\", {full}, \"max\": 2}}]"),
+                "level 0: `max`: written twice",
+            ),
+            (
+                String::from(
+                    "cpu.levels=[{\"name\": \"p\", \"available\": -1, \"max\": 1, \
+                     \"l1d_bytes\": 1, \"l2_bytes\": 1, \"cores_per_l2\": 1}]",
+                ),
+                "level 0: `available`: a count of 32 bits, from 0",
+            ),
+            (String::from("cpu.levels=[1, 2"), "cpu.levels"),
+        ] {
+            let error = read_fact(&wrong, 0).err();
+            assert_eq!(
+                error.as_ref().map(|error| error.code),
+                Some(codes::ARGUMENT_INVALID),
+                "{wrong}"
+            );
+            assert!(
+                error.is_some_and(|error| error.message.contains(said)),
+                "{wrong}: {said}"
             );
         }
     }

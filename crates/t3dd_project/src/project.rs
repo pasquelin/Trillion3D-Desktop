@@ -1,6 +1,7 @@
 //! A game project, as the `project.module.*` commands see it: its root, the engine it is
 //! built against, the catalogue of that engine's modules, the target it is built for, the
-//! allocator it chooses there, and how many build marks its list may hold.
+//! allocator it chooses there, how many build marks its list may hold and the blocks its
+//! binaries are read by.
 
 use std::ffi::OsString;
 use std::path::{Component, MAIN_SEPARATOR_STR, Path, PathBuf, Prefix};
@@ -13,19 +14,10 @@ use t3dd_base::EngineError;
 use crate::catalog::ModuleCatalog;
 use crate::game_manifest::{GameManifest, MANIFEST_FILE};
 use crate::programs::{RustTools, TargetFacts, whole_target};
+use crate::settings::ProjectSettings;
 
 /// The file of the generated module list, relative to the root of the game.
 pub const ENGINE_MODULES_FILE: &str = "src/engine_modules.rs";
-
-/// The default of `project.build_mark.max_variants`: the most sets of a game's features
-/// that change its graph the generated list holds a build mark for (amendment 14).
-pub const DEFAULT_MAX_BUILD_VARIANTS: u32 = 64;
-
-/// The lowest value of `project.build_mark.max_variants`: one, a game without options.
-pub const MAX_BUILD_VARIANTS_LOWEST: u32 = 1;
-
-/// The highest value of `project.build_mark.max_variants`.
-pub const MAX_BUILD_VARIANTS_HIGHEST: u32 = 4096;
 
 /// A game project.
 #[derive(Debug)]
@@ -41,8 +33,9 @@ pub struct Project<'a> {
     pub tools: &'a RustTools,
     /// The allocator the project chooses for its target (`memory.allocator`).
     pub allocator: AllocatorChoice,
-    /// `project.build_mark.max_variants`, brought within its bounds where it is read.
-    pub max_build_variants: u32,
+    /// The settings `project.build_mark.*`, `project.presence.*` and `project.create.*`,
+    /// checked against their declarations by [`Project::new`].
+    pub(crate) settings: ProjectSettings,
     /// The target the game is built for: a triple, or the whole path of a file of target
     /// specification.
     pub(crate) target: String,
@@ -65,7 +58,7 @@ impl Clone for Project<'_> {
             catalog: self.catalog,
             tools: self.tools,
             allocator: self.allocator,
-            max_build_variants: self.max_build_variants,
+            settings: self.settings,
             target: self.target.clone(),
             facts: OnceLock::new(),
             run_from: self.run_from.clone(),
@@ -76,22 +69,25 @@ impl Clone for Project<'_> {
 impl<'a> Project<'a> {
     /// The project of the game at `root`, built against the engine at `engine_root`, for
     /// `target` (a triple, or a file of target specification, read from the current
-    /// directory as `root` is), with the defaults of `memory.allocator` and
-    /// `project.build_mark.max_variants`.
+    /// directory as `root` is), with the default of `memory.allocator` and the values
+    /// `settings`. A value of `settings` out of the range of its declaration is refused,
+    /// naming the setting and its range.
     pub fn new(
         root: PathBuf,
         engine_root: PathBuf,
         catalog: &'a ModuleCatalog,
         tools: &'a RustTools,
         target: &str,
+        settings: &ProjectSettings,
     ) -> Result<Self, EngineError> {
+        settings.check()?;
         Ok(Self {
             root,
             engine_root,
             catalog,
             tools,
             allocator: DEFAULT_ALLOCATOR,
-            max_build_variants: DEFAULT_MAX_BUILD_VARIANTS,
+            settings: *settings,
             target: whole_target(target)?,
             facts: OnceLock::new(),
             run_from: None,
@@ -144,12 +140,22 @@ impl Project<'_> {
         Ok(self.facts.get_or_init(|| facts))
     }
 
-    /// The most build marks the list may hold, within the bounds of its setting.
+    /// The most build marks the list may hold (`project.build_mark.max_variants`, checked
+    /// when the project was made).
     pub(crate) fn build_variants_limit(&self) -> usize {
-        let limit = self
-            .max_build_variants
-            .clamp(MAX_BUILD_VARIANTS_LOWEST, MAX_BUILD_VARIANTS_HIGHEST);
-        usize::try_from(limit).unwrap_or(usize::MAX)
+        usize::try_from(self.settings.build_mark.max_variants).unwrap_or(usize::MAX)
+    }
+
+    /// The size of the blocks a binary is read by (`project.presence.read_block_bytes`,
+    /// checked when the project was made).
+    pub(crate) fn read_block_bytes(&self) -> usize {
+        usize::try_from(self.settings.presence.read_block_bytes).unwrap_or(usize::MAX)
+    }
+
+    /// How many times a creation opens its lock file again
+    /// (`project.create.lock_reopen_tries`, checked when the project was made).
+    pub(crate) fn lock_reopen_tries(&self) -> u32 {
+        self.settings.create.lock_reopen_tries
     }
 
     /// The path the game's manifest writes for the crate at `crate_path` in the engine's
@@ -343,6 +349,7 @@ mod tests {
             &catalog,
             &tools,
             "aarch64-apple-darwin",
+            &ProjectSettings::default(),
         )?;
         let facts = TargetFacts {
             triple: String::from("aarch64-apple-darwin"),
@@ -359,6 +366,61 @@ mod tests {
         };
         assert!(moved.facts.get().is_none());
         assert!(project.facts.get().is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_value_out_of_its_range_is_refused_never_raised() -> Result<(), EngineError> {
+        use crate::settings::{BuildMarkSettings, CreateSettings, PresenceSettings};
+
+        let catalog = crate::catalog::tests::sample();
+        let tools = RustTools::default();
+        let made = |settings: &ProjectSettings| {
+            Project::new(
+                PathBuf::from("game"),
+                PathBuf::from("engine"),
+                &catalog,
+                &tools,
+                "aarch64-apple-darwin",
+                settings,
+            )
+        };
+        let range = BuildMarkSettings::MAX_VARIANTS_RANGE;
+        let below = ProjectSettings {
+            build_mark: BuildMarkSettings {
+                max_variants: range.start() - 1,
+            },
+            ..ProjectSettings::default()
+        };
+        let refused = made(&below).err();
+        assert_eq!(
+            refused.as_ref().map(|error| error.code),
+            Some(t3dd_settings::codes::OUT_OF_RANGE)
+        );
+        let said = format!("{} to {}", range.start(), range.end());
+        assert!(refused.is_some_and(|error| error.to_string().contains(&said)));
+        // Within the range, the value given is the value used.
+        let most_variants = *BuildMarkSettings::MAX_VARIANTS_RANGE.end();
+        let least_block = crate::build_mark::LEAST_READ_BLOCK_BYTES;
+        let widest = ProjectSettings {
+            build_mark: BuildMarkSettings {
+                max_variants: most_variants,
+            },
+            presence: PresenceSettings {
+                read_block_bytes: least_block,
+            },
+            create: CreateSettings {
+                lock_reopen_tries: 3,
+            },
+        };
+        let project = made(&widest)?;
+        assert_eq!(
+            u32::try_from(project.build_variants_limit()),
+            Ok(most_variants)
+        );
+        assert_eq!(u32::try_from(project.read_block_bytes()), Ok(least_block));
+        assert_eq!(project.lock_reopen_tries(), 3);
+        assert_eq!(project.clone().settings, widest);
         Ok(())
     }
 

@@ -5,14 +5,17 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use t3dd_reflect::Reflect;
-use t3dd_tasks::NodeRank;
+use t3dd_tasks::{NodeKind, NodeRank};
 
 use crate::change::step::one_version;
 use crate::change::{LogReaderId, NodeSet, VersionRange, WorldVersion};
+use crate::deferred::{ApplyNodes, ApplyPoint, AuthorityCheck, apply_nodes};
 use crate::entity::ReflectedValues;
+use crate::entity::world::WorldId;
 use crate::event::EventInbox;
 use crate::query::{Query, QueryRun, QueryState};
 use crate::registry::decl::{Component, ComponentSet};
+use crate::registry::error::codes;
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::TypeRegistry;
 use crate::registry::rules::{EcsFacts, EcsRules};
@@ -195,7 +198,7 @@ fn react(movers: Query<'_, &Speed>, added: RowsAdded<'_, Speed>) -> Result<(), E
 }
 
 /// The facts of a machine of a cache of 32 KiB and pages of 4 KiB.
-fn facts() -> EcsFacts {
+pub(super) fn facts() -> EcsFacts {
     EcsFacts {
         l1d_bytes: Some(32 * 1024),
         page_bytes: 4 * 1024,
@@ -214,7 +217,7 @@ fn world(movers: u32) -> Result<World, EcsError> {
     registry.declare_resources(&UNIT_RESOURCES);
     let types = registry.freeze()?;
     let mut rules = EcsRules::with_rules(facts());
-    rules.chunk_target_bytes = Some(1024);
+    rules.chunk_target_bytes = Some(rules.facts.page_bytes);
     rules.chunk_min_rows = 1;
     let mut world = World::new(&types, &rules)?;
     world.insert_resource(Clock::default())?;
@@ -781,12 +784,34 @@ fn log_held(world: &World) -> Result<u64, EcsError> {
 fn the_world_bounds_the_room_of_its_log() -> Result<(), EcsError> {
     let mut world = world(0)?;
     let rule = log_held(&world)?;
-    // A reader of the world widens the window as far as it may: the bound of the world
-    // (`ecs.log.max_bytes`) stops it, beside the room of the window of the rule.
-    world.require_log_window(LogReaderId("unit.widest"), u32::MAX)?;
+    // A reader of the world widens the window as far as it may, the bound of the declaration:
+    // the bound of the world (`ecs.log.max_bytes`) stops it, beside the room of the window of
+    // the rule.
+    let widest = *crate::settings::EcsLogSettings::RETAINED_TICKS_RANGE.end();
+    world.require_log_window(LogReaderId("unit.widest"), widest)?;
     let wide = log_held(&world)?;
     assert!(wide > rule);
-    assert!(wide <= world.cells.rules.log_max_bytes.saturating_add(rule));
+    assert!(wide <= world.rules.log_max_bytes.saturating_add(rule));
+    // Past the bound: refused, the window of the reader before kept. A room that shrinks goes
+    // back only at a trim, to the room computed last: another reader withdrawing computes it
+    // again from the requests that stand, then a trim; the room is the same only if the request
+    // before still stands.
+    let mut report = t3dd_alloc::TrimReport::new();
+    world.trim(t3dd_alloc::TrimScope::All, &mut report)?;
+    let kept = log_held(&world)?;
+    assert!(matches!(
+        world.require_log_window(LogReaderId("unit.widest"), widest.saturating_add(1)),
+        Err(EcsError::WindowOutOfRange {
+            setting: "ecs.log.retained_ticks",
+            ..
+        })
+    ));
+    // Right after the refusal, the room has not moved.
+    assert_eq!(log_held(&world)?, kept);
+    world.require_log_window(LogReaderId("unit.other"), 0)?;
+    world.trim(t3dd_alloc::TrimScope::All, &mut report)?;
+    assert_eq!(log_held(&world)?, kept);
+    assert!(kept > rule);
     Ok(())
 }
 
@@ -797,10 +822,7 @@ fn the_room_of_the_log_comes_back_with_its_window() -> Result<(), EcsError> {
     let reader = LogReaderId("unit.wide");
     // A reader widens the window, within the bound, then withdraws: the next trim gives the
     // room back to that of the rule.
-    world.require_log_window(
-        reader,
-        world.cells.rules.log_retained_ticks.saturating_mul(8),
-    )?;
+    world.require_log_window(reader, world.log_window.saturating_mul(8))?;
     assert!(log_held(&world)? > rule);
     world.require_log_window(reader, 0)?;
     let mut report = t3dd_alloc::TrimReport::new();
@@ -814,7 +836,7 @@ fn the_first_steps_allocate_nothing() -> Result<(), EcsError> {
     let mut world = world(4)?;
     // Past the window of the change log, and a trim between: opening a step never allocates,
     // even the first ones, nor the boundaries between them.
-    let window = world.cells.rules.log_retained_ticks;
+    let window = world.log_window;
     let rounds = window.saturating_mul(2);
     // A row made at each boundary between two steps, its room and its record made first:
     // the segments of the boundaries are measured with those of the steps.
@@ -854,5 +876,58 @@ fn the_first_steps_allocate_nothing() -> Result<(), EcsError> {
     world.trim(t3dd_alloc::TrimScope::All, &mut report)?;
     reserve(&mut world)?;
     assert_eq!(steps(&mut world)?, 0);
+    Ok(())
+}
+
+/// The node of plan of a point of application binds `world`'s storage: whether it refuses,
+/// and with what code.
+fn plan_binds(
+    world: &World,
+    built_for: WorldId,
+    authority: AuthorityCheck,
+) -> Result<Result<(), t3dd_base::ErrorCode>, EcsError> {
+    let ApplyNodes { plan, .. } = apply_nodes(
+        built_for,
+        world.types(),
+        ApplyPoint::AfterSimulate,
+        authority,
+    );
+    let NodeKind::Exclusive(mut task) = plan.kind else {
+        return Err(EcsError::WrongType);
+    };
+    let mut binding = world.storage_binding()?;
+    Ok(task.bind(&mut binding).map_err(|refused| refused.code))
+}
+
+/// A graph keeps the mode of authority it was built for and compares it itself where it binds
+/// to the world, at its point of application (docs/design/ecs.md amendment 24 points 42 (b)
+/// and 43): a graph whose every system is left out, without any node of system, is refused by
+/// a world of another mode as a system is, with the same code; and by another world.
+#[test]
+fn a_graph_without_a_system_is_refused_by_a_world_of_another_mode() -> Result<(), EcsError> {
+    let mut world = world(1)?;
+    for (built_for, world_in) in [
+        (AuthorityCheck::Off, AuthorityCheck::Off),
+        (AuthorityCheck::Remote, AuthorityCheck::Off),
+        (AuthorityCheck::Off, AuthorityCheck::Remote),
+        (AuthorityCheck::Remote, AuthorityCheck::Remote),
+    ] {
+        world.set_authority_check(world_in)?;
+        let expected = if built_for == world_in {
+            Ok(())
+        } else {
+            Err(codes::BIND_WRONG_VALUE)
+        };
+        assert_eq!(
+            plan_binds(&world, world.id(), built_for)?,
+            expected,
+            "{built_for:?} in {world_in:?}"
+        );
+    }
+    let other = self::world(1)?;
+    assert_eq!(
+        plan_binds(&world, other.id(), world.authority_check())?,
+        Err(codes::BIND_WRONG_VALUE)
+    );
     Ok(())
 }
