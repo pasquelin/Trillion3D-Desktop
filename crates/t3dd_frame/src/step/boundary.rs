@@ -15,12 +15,15 @@ use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFau
 use super::on_world::lot_of;
 use super::variant::ActionSource;
 use crate::clock::SimClock;
+use crate::family::FamilySteps;
 use crate::track::DatedItem;
 
 /// Node 1 of the graph of a step of the world `world`, whose graph has `nodes` nodes.
 pub(crate) struct BoundaryNode {
     pub(crate) world: WorldId,
     pub(crate) actions: ActionSource,
+    /// Whether the graph holds systems of a family: node 1 opens their step.
+    pub(crate) families: bool,
     pub(crate) nodes: u32,
 }
 
@@ -79,7 +82,13 @@ impl ExclusiveTask for BoundaryNode {
             end: WorldVersion(version.saturating_add(u64::from(self.nodes))),
         };
         lot.world.open_step(step).map_err(fault)?;
-        write_clock(&mut lot.world, lot.plan.clock(0));
+        let clock = lot.plan.clock(0);
+        write_clock(&mut lot.world, clock);
+        if self.families
+            && let Ok(mut steps) = lot.world.resource_mut::<FamilySteps>()
+        {
+            steps.begin_step(clock, lot.plan.step.duration_ns);
+        }
         Ok(ExclusiveOutcome::Continue)
     }
 }

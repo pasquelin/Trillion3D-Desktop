@@ -143,9 +143,17 @@ pub fn assemble(world: &World, systems: &[StepSystem], variant: StepVariant) -> 
     }
 }
 
-/// The graph of the steps of `world` with `systems`, compiled and bound.
-pub fn bound_step(rig: &Rig, world: &mut World, systems: &[StepSystem]) -> BoundGraph {
-    let graph = assemble(world, systems, StepVariant::ordinary());
+/// The graph of the steps of `world` with `systems`, from `template`, compiled and bound.
+pub fn bound_step(
+    rig: &Rig,
+    world: &mut World,
+    template: StepTemplate,
+    systems: &[StepSystem],
+) -> BoundGraph {
+    let graph = match template.assemble(world, systems) {
+        Ok(graph) => graph,
+        Err(error) => panic!("the step is assembled: {error}"),
+    };
     let compiled = match graph.compile(&rig.scheduler, None) {
         Ok(compiled) => compiled,
         Err(error) => panic!("the step compiles: {error}"),
@@ -176,9 +184,28 @@ pub fn add_served_track(
     paused: bool,
     service: BoundGraph,
 ) -> (TrackId, WorldId) {
+    add_track_of(
+        rig,
+        name,
+        StepTemplate::ordinary(),
+        systems,
+        paused,
+        service,
+    )
+}
+
+/// Adds a track as `add_served_track` does, whose steps are those of `template`.
+pub fn add_track_of(
+    rig: &mut Rig,
+    name: &str,
+    template: StepTemplate,
+    systems: &[StepSystem],
+    paused: bool,
+    service: BoundGraph,
+) -> (TrackId, WorldId) {
     let mut world = trial_world();
     let id = world.id();
-    let step = bound_step(rig, &mut world, systems);
+    let step = bound_step(rig, &mut world, template, systems);
     let graphs = TrackGraphs {
         step,
         service,
