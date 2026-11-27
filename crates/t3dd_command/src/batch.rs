@@ -339,6 +339,17 @@ fn check_step(
             ),
         ));
     }
+    // A change of players passes alone, at the boundary, where its hook routes it: in a
+    // batch it would escape the hook, and a group of worlds would part.
+    if Some(id) == registry.player_add || Some(id) == registry.player_remove {
+        return Err(built(
+            codes::INVALID_ARGUMENTS,
+            format!(
+                "{} cannot be a step of a batch: a change of players passes alone, at the boundary",
+                decl.name
+            ),
+        ));
+    }
     let confirm = registry.admit(id, decl, grants, true)?;
     registry.check_available(
         decl,

@@ -327,6 +327,36 @@ fn player_removal_unread_fails_the_call() -> Outcome {
 }
 
 #[test]
+fn batch_refuses_a_change_of_players() -> Outcome {
+    let registry = registry()?;
+    let mut track = track_of(&registry, 1)?;
+    let before = players(&mut track)?;
+    let mut source = interface();
+    for atomic in [false, true] {
+        for step in [
+            r#"{"name":"play.player.add","args":{}}"#,
+            r#"{"name":"play.player.remove","args":{"player":0}}"#,
+        ] {
+            let batch = format!(r#"{{"atomic":{atomic},"steps":[{step}]}}"#);
+            let envelope = call_on_track(
+                &registry,
+                &mut track,
+                &mut source,
+                CallRequest::json("command.run_batch", &batch),
+            )?;
+            assert_eq!(
+                envelope.error_code(),
+                Some(codes::INVALID_ARGUMENTS),
+                "{batch}: {envelope:?}"
+            );
+        }
+    }
+    // The players did not change: a change passes alone, at the boundary, past its hook.
+    assert_eq!(players(&mut track)?, before);
+    Ok(())
+}
+
+#[test]
 fn boundary_without_hook_allocates_nothing() -> Outcome {
     let registry = registry()?;
     let mut track = track_of(&registry, 2)?;
