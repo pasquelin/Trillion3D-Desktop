@@ -7,10 +7,10 @@
 //! bounds of each (a constant `Setting bound (<key>):`), the rule of the one that does and
 //! the defaults of its factors (`crate::rules`: the bounds of its share there, those of its
 //! floor and its ceiling the bounds of `journal.rings_max_bytes` here), and the plain values
-//! the facade hands back. The values arrive checked by the registry: none is brought back within its
-//! bounds here. Until the facade applies them, the journal runs on the defaults, and its
-//! rings on the default floor of the rule: the facade applies them before it makes any
-//! thread of the engine.
+//! the facade hands back. The values arrive checked by the registry: none is brought back
+//! within its bounds here. Until the facade applies them, the journal runs on the defaults,
+//! and its rings on the default floor of the rule: the facade applies them before it makes
+//! any thread of the engine.
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
