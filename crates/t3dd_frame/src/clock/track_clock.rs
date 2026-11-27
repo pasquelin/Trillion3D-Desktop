@@ -578,25 +578,20 @@ pub fn lockstep_rate(output: Rate, substeps: NonZeroU32) -> Option<Rate> {
 #[cfg(test)]
 mod tests {
     use super::super::anchor::SimClock;
-    use super::super::catchup::ticks_per_job_for_span;
     use super::*;
+    use crate::conductor::FrameSettings;
 
-    /// The divisor of a variable step the tests take.
-    const FRACTION: NonZeroU32 = NonZeroU32::new(64).unwrap();
+    /// The steps of an image in lockstep: five, the count of 120 per second over a film at
+    /// 24000/1001, which the tests of lockstep play.
+    const LOCKSTEP_SUBSTEPS: u32 = 5;
 
+    /// The settings of a clock in `mode` at `rate`, at the declared defaults but for the steps
+    /// of an image.
     fn settings(mode: ClockMode, rate: Rate) -> ClockSettings {
         ClockSettings {
             mode,
-            speed: SimSpeed::NORMAL,
-            limits: CatchupLimits::derived(
-                ticks_per_job_for_span(rate, 67),
-                crate::settings::FrameSimSettings::BACKLOG_LOTS_DEFAULT,
-            ),
-            variable: VariableBounds {
-                min_step_fraction: FRACTION,
-                max_step_ticks: 8,
-            },
-            lockstep_substeps: 5,
+            lockstep_substeps: LOCKSTEP_SUBSTEPS,
+            ..FrameSettings::default().clock_settings(rate, None)
         }
     }
 

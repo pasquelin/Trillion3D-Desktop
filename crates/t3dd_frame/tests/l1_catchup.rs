@@ -3,38 +3,21 @@
 //! (`docs/design/frame.md` §3.3, §3.6, §12). The conductor is played by the test: it wakes
 //! when told, plans a lot, and the lot ends at once.
 
-use t3dd_base::{Nanos, Rate, TickIndex};
+use t3dd_base::{NS_PER_MS, Nanos, Rate, TickIndex};
 use t3dd_collections::intern;
 use t3dd_frame::clock::{
     CatchupLimits, ClockMode, ClockSettings, DropCause, LotPlan, SimSpeed, StepMode, TimeDropped,
-    TrackClock, VariableBounds, ticks_per_job_for_span,
+    TrackClock,
 };
-use t3dd_frame::settings::FrameSimSettings;
+use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec, TrackState};
 
-/// The lots of lag a track tolerates: the declared default of `frame.sim.backlog_lots`.
-const BACKLOG_LOTS: u32 = FrameSimSettings::BACKLOG_LOTS_DEFAULT;
-
-/// The divisor of a variable step the tests take.
-const MIN_STEP_FRACTION: core::num::NonZeroU32 = core::num::NonZeroU32::new(64).unwrap();
-
-/// The default of `frame.sim.catchup_span_ms` (§9).
-const CATCHUP_SPAN_MS: u32 = 67;
-
-/// Nanoseconds in a millisecond.
-const NS_PER_MS: u64 = 1_000_000;
-
-/// The settings of a clock at `rate`, every catch-up limit `auto`, at `speed`.
+/// The settings of a clock at `rate`, at the declared defaults (every catch-up limit `auto`),
+/// at `speed`.
 fn settings(rate: Rate, speed: SimSpeed) -> ClockSettings {
     ClockSettings {
-        mode: ClockMode::Realtime,
         speed,
-        limits: CatchupLimits::derived(ticks_per_job_for_span(rate, CATCHUP_SPAN_MS), BACKLOG_LOTS),
-        variable: VariableBounds {
-            min_step_fraction: MIN_STEP_FRACTION,
-            max_step_ticks: 8,
-        },
-        lockstep_substeps: 1,
+        ..FrameSettings::default().clock_settings(rate, None)
     }
 }
 
@@ -280,10 +263,7 @@ fn segment_index_never_grows() {
     // The limits back to `auto`, and the rate from 120 to 240: the derived limits double
     // (8 to 16 steps per lot), but only from the reload of the clock and the ring.
     let doubled = Rate::whole(240);
-    let derived = CatchupLimits::derived(
-        ticks_per_job_for_span(doubled, CATCHUP_SPAN_MS),
-        BACKLOG_LOTS,
-    );
+    let derived = FrameSettings::default().catchup_limits(doubled);
     assert_eq!(derived.max_ticks_per_job, 16);
     index.steps.clear();
     let largest = stalled(&mut clock, &mut index, 3_000, 150);

@@ -2,9 +2,18 @@
 //! amendment 11 points 38 to 41): a conductor made without a registry refuses a value out of
 //! the bounds its setting declares, and cites them.
 
+use core::num::NonZeroU32;
+use core::ops::RangeInclusive;
+
 use t3dd_base::NanoDuration;
+use t3dd_frame::clock::SimSpeed;
 use t3dd_frame::conductor::{ConductorDrive, FrameConductor, FrameSettings, ParkWaiter};
-use t3dd_frame::settings::{FrameMailboxSettings, FrameWaitSettings};
+use t3dd_frame::settings::{
+    FrameClockSourceSettings, FrameLockstepSettings, FrameMailboxSettings, FramePipelineSettings,
+    FrameSimSettings, FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings,
+    FrameWaitSettings,
+};
+use t3dd_settings::SettingRef;
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use crate::l2_common::{config, one_level, wakes, within};
@@ -69,4 +78,244 @@ fn conductor_refuses_a_value_out_of_its_bounds() {
         assert!(error.to_string().contains("frame.wait.helper_slice_ms"));
         assert!(made(&FrameSettings::default()).is_none());
     });
+}
+
+/// Just outside `range`: one under its lower bound, or one above its upper bound.
+fn outside_u32(range: &RangeInclusive<u32>, above: bool) -> u32 {
+    if above {
+        *range.end() + 1
+    } else {
+        *range.start() - 1
+    }
+}
+
+/// The same for a bound held in 16 bits, as the conductor counts it.
+fn outside_u16(range: &RangeInclusive<u16>, above: bool) -> usize {
+    if above {
+        usize::from(*range.end()) + 1
+    } else {
+        usize::from(*range.start()) - 1
+    }
+}
+
+/// The same for a bound of 32 bits the conductor counts in `usize`.
+fn outside_count(range: &RangeInclusive<u32>, above: bool) -> usize {
+    usize::try_from(outside_u32(range, above)).unwrap_or(usize::MAX)
+}
+
+/// The smallest step a `SimSpeed` holds, as a number: the smallest speed, found by halving
+/// one until the next half is no speed.
+fn speed_unit() -> f64 {
+    let mut smallest = SimSpeed::NORMAL.as_f64();
+    while SimSpeed::new(smallest / 2.0).is_some() {
+        smallest /= 2.0;
+    }
+    match SimSpeed::new(smallest) {
+        Some(speed) => speed.as_f64(),
+        None => panic!("the smallest speed is a speed"),
+    }
+}
+
+/// A speed just outside the bounds of `frame.time_scale`: one step of a speed away from the
+/// speed of the bound.
+fn outside_speed(above: bool) -> SimSpeed {
+    let range = FrameTimeSettings::TIME_SCALE_RANGE;
+    let away = if above {
+        *range.end() + speed_unit()
+    } else {
+        *range.start() - speed_unit()
+    };
+    match SimSpeed::new(away) {
+        Some(speed) => speed,
+        None => panic!("a speed next to a bound of frame.time_scale"),
+    }
+}
+
+/// Each field of the conductor's values, set just outside its bounds.
+type Outside = fn(&mut FrameSettings, bool);
+
+/// Every line of bounds of `FrameSettings::check`: the setting, how its field is set just
+/// outside its bounds (the lower one with `false`, the upper one with `true`), and whether
+/// both sides can be written: a divisor of a variable step under its lower bound cannot, its
+/// type refuses zero.
+fn every_line() -> [(SettingRef, Outside, bool); 16] {
+    [
+        (
+            FrameTracksSettings::INITIAL,
+            |s, above| s.tracks_initial = outside_u16(&FrameTracksSettings::INITIAL_RANGE, above),
+            true,
+        ),
+        (
+            FrameTracksSettings::LIMIT,
+            |s, above| s.tracks_limit = outside_u16(&FrameTracksSettings::LIMIT_RANGE, above),
+            true,
+        ),
+        (
+            FramePipelineSettings::SLOTS,
+            |s, above| s.pipeline_slots = outside_u16(&FramePipelineSettings::SLOTS_RANGE, above),
+            true,
+        ),
+        (
+            FrameTimeSettings::TIME_SCALE,
+            |s, above| s.time_scale = outside_speed(above),
+            true,
+        ),
+        (
+            FrameSimSettings::CATCHUP_SPAN_MS,
+            |s, above| {
+                s.catchup_span_ms = outside_u32(&FrameSimSettings::CATCHUP_SPAN_MS_RANGE, above)
+            },
+            true,
+        ),
+        (
+            FrameSimSettings::MAX_TICKS_PER_JOB,
+            |s, above| {
+                s.max_ticks_per_job = Some(outside_u32(
+                    &FrameSimSettings::MAX_TICKS_PER_JOB_RANGE,
+                    above,
+                ))
+            },
+            true,
+        ),
+        (
+            FrameSimSettings::MAX_BACKLOG_TICKS,
+            |s, above| {
+                s.max_backlog_ticks = Some(outside_u32(
+                    &FrameSimSettings::MAX_BACKLOG_TICKS_RANGE,
+                    above,
+                ))
+            },
+            true,
+        ),
+        (
+            FrameSimSettings::BACKLOG_LOTS,
+            |s, above| s.backlog_lots = outside_u32(&FrameSimSettings::BACKLOG_LOTS_RANGE, above),
+            true,
+        ),
+        (
+            FramePipelineSettings::MAX_PENDING_TICKS,
+            |s, above| {
+                s.max_pending_ticks = Some(outside_u32(
+                    &FramePipelineSettings::MAX_PENDING_TICKS_RANGE,
+                    above,
+                ))
+            },
+            true,
+        ),
+        (
+            FrameVariableStepSettings::MIN_STEP_FRACTION,
+            |s, _| {
+                let above = outside_u32(&FrameVariableStepSettings::MIN_STEP_FRACTION_RANGE, true);
+                let Some(fraction) = NonZeroU32::new(above) else {
+                    panic!("a divisor above its bounds is not zero");
+                };
+                s.min_step_fraction = fraction;
+            },
+            false,
+        ),
+        (
+            FrameVariableStepSettings::MAX_STEP_TICKS,
+            |s, above| {
+                s.max_step_ticks = Some(outside_u32(
+                    &FrameVariableStepSettings::MAX_STEP_TICKS_RANGE,
+                    above,
+                ))
+            },
+            true,
+        ),
+        (
+            FrameLockstepSettings::SUBSTEPS,
+            |s, above| {
+                s.lockstep_substeps =
+                    Some(outside_u32(&FrameLockstepSettings::SUBSTEPS_RANGE, above))
+            },
+            true,
+        ),
+        (
+            FrameMailboxSettings::MAILBOX_SLOTS,
+            |s, above| {
+                s.settings_mailbox_slots =
+                    outside_u16(&FrameMailboxSettings::MAILBOX_SLOTS_RANGE, above)
+            },
+            true,
+        ),
+        (
+            FrameClockSourceSettings::EXTERNAL_TIMEOUT_PERIODS,
+            |s, above| {
+                s.external_timeout_periods = outside_u32(
+                    &FrameClockSourceSettings::EXTERNAL_TIMEOUT_PERIODS_RANGE,
+                    above,
+                )
+            },
+            true,
+        ),
+        (
+            FrameWaitSettings::PRECISION_WINDOW,
+            |s, above| {
+                s.wait_precision_window =
+                    outside_count(&FrameWaitSettings::PRECISION_WINDOW_RANGE, above)
+            },
+            true,
+        ),
+        (
+            FrameWaitSettings::HELPER_SLICE_MS,
+            |s, above| {
+                s.wait_helper_slice_ms =
+                    outside_u32(&FrameWaitSettings::HELPER_SLICE_MS_RANGE, above)
+            },
+            true,
+        ),
+    ]
+}
+
+/// Each line of `FrameSettings::check` refuses its field just outside each of its bounds,
+/// naming its setting (`frame.md` amendment 11 point 52 (c)): a line forgotten or wrong does
+/// not pass the suite.
+#[test]
+fn each_line_of_the_check_refuses_its_field() {
+    for (setting, outside, both_sides) in every_line() {
+        let Some(name) = setting.decl().map(|decl| decl.name) else {
+            panic!("a setting of the conductor is declared");
+        };
+        let sides: &[bool] = if both_sides { &[false, true] } else { &[true] };
+        for &above in sides {
+            let mut settings = FrameSettings::default();
+            outside(&mut settings, above);
+            let Err(error) = settings.check() else {
+                panic!("{name}, above {above}: refused");
+            };
+            assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE, "{name}");
+            let text = error.to_string();
+            assert!(text.contains(name), "{name}, above {above}: {text}");
+        }
+    }
+}
+
+/// A room at start above the most tracks is refused, both settings named; at the most
+/// tracks, it is taken (`frame.md` amendment 11 point 52 (c)).
+#[test]
+fn initial_above_limit_is_refused() {
+    let most = usize::from(*FrameTracksSettings::LIMIT_RANGE.start());
+    let above = FrameSettings {
+        tracks_initial: most + 1,
+        tracks_limit: most,
+        ..FrameSettings::default()
+    };
+    let Err(error) = above.check() else {
+        panic!("a room at start above the most tracks is refused");
+    };
+    assert_eq!(error.code, t3dd_settings::codes::INVALID_COMBINATION);
+    let text = error.to_string();
+    for setting in [FrameTracksSettings::INITIAL, FrameTracksSettings::LIMIT] {
+        let Some(decl) = setting.decl() else {
+            panic!("a setting of the conductor is declared");
+        };
+        assert!(text.contains(decl.name), "{text}");
+    }
+    let equal = FrameSettings {
+        tracks_initial: most,
+        tracks_limit: most,
+        ..FrameSettings::default()
+    };
+    assert!(equal.check().is_ok());
 }

@@ -1,30 +1,24 @@
 //! The table of tracks grows while tracks run, an allocation off the steady state at each
 //! doubling only; identifiers, limit and groups (`docs/design/frame.md` §3.4, §3.15, §12).
 
-use t3dd_base::{Nanos, Rate, TrackId};
+use t3dd_base::{NS_PER_MS, Nanos, Rate, TrackId};
 use t3dd_collections::{InlineVec, intern};
 use t3dd_ecs::World;
-use t3dd_frame::clock::{
-    CatchupLimits, ClockMode, ClockSettings, SimSpeed, StepMode, VariableBounds,
-    ticks_per_job_for_span,
-};
-use t3dd_frame::settings::FrameSimSettings;
+use t3dd_frame::clock::StepMode;
+use t3dd_frame::conductor::FrameSettings;
+use t3dd_frame::settings::FrameTracksSettings;
 use t3dd_frame::track::{
     FrameError, GroupCheck, SimTrack, TrackGroup, TrackRole, TrackSpec, TrackTable, codes,
 };
 
-/// The lots of lag a track tolerates: the declared default of `frame.sim.backlog_lots`.
-const BACKLOG_LOTS: u32 = FrameSimSettings::BACKLOG_LOTS_DEFAULT;
-
-/// The divisor of a variable step the tests take.
-const MIN_STEP_FRACTION: core::num::NonZeroU32 = core::num::NonZeroU32::new(64).unwrap();
-
-/// `frame.tracks.initial` and `frame.tracks.limit` at their defaults (§9).
-const TRACKS_INITIAL: usize = 4;
-const TRACKS_LIMIT: usize = 256;
-
-/// Nanoseconds in a millisecond.
-const NS_PER_MS: u64 = 1_000_000;
+/// A table of tracks at the declared defaults of `frame.tracks.initial` and
+/// `frame.tracks.limit`.
+fn table_at_defaults() -> TrackTable {
+    TrackTable::new(
+        usize::from(FrameTracksSettings::INITIAL_DEFAULT),
+        usize::from(FrameTracksSettings::LIMIT_DEFAULT),
+    )
+}
 
 /// A track named `name`, awake, at 120 per second, born at `now`.
 fn track(name: &str, now: Nanos) -> SimTrack {
@@ -36,17 +30,11 @@ fn track(name: &str, now: Nanos) -> SimTrack {
         paused: false,
         role: TrackRole::Authority,
     };
-    let settings = ClockSettings {
-        mode: ClockMode::Realtime,
-        speed: SimSpeed::NORMAL,
-        limits: CatchupLimits::derived(ticks_per_job_for_span(rate, 67), BACKLOG_LOTS),
-        variable: VariableBounds {
-            min_step_fraction: MIN_STEP_FRACTION,
-            max_step_ticks: 8,
-        },
-        lockstep_substeps: 1,
-    };
-    SimTrack::new(spec, settings, now)
+    SimTrack::new(
+        spec,
+        FrameSettings::default().clock_settings(rate, None),
+        now,
+    )
 }
 
 /// The world of a track, kept beside the table as the conductor keeps the real ones: a
@@ -69,7 +57,7 @@ fn cycle(table: &mut TrackTable, worlds: &mut [FakeWorld], now: Nanos) {
 
 #[test]
 fn tracks_grow_without_restart() {
-    let mut table = TrackTable::new(TRACKS_INITIAL, TRACKS_LIMIT);
+    let mut table = table_at_defaults();
     let mut worlds: Vec<FakeWorld> = (0..32).map(|_| FakeWorld::default()).collect();
     let main = table.add(track("l1.main", Nanos(0)));
     assert_eq!(main.map(TrackId::to_raw), Ok(0));
@@ -153,7 +141,7 @@ impl GroupCheck for CountWorlds {
 
 #[test]
 fn groups_hold_their_tracks() {
-    let mut table = TrackTable::new(TRACKS_INITIAL, TRACKS_LIMIT);
+    let mut table = table_at_defaults();
     let ids: Vec<TrackId> = ["l1.group_a", "l1.group_b", "l1.group_c"]
         .iter()
         .filter_map(|name| table.add(track(name, Nanos(0))).ok())

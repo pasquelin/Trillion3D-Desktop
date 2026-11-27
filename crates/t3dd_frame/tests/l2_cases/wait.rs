@@ -4,11 +4,12 @@
 use core::time::Duration;
 use std::time::Instant;
 
-use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
+use t3dd_base::{MonotonicClock, NS_PER_MS, NanoDuration, Nanos};
 use t3dd_frame::conductor::{
     ConductorWaiter, FrameSettings, HelperSleep, HelperSleepWaiter, ParkWaiter, WaitMethod,
     WakeCause,
 };
+use t3dd_frame::settings::FrameWaitSettings;
 use t3dd_tasks::Scheduler;
 
 use crate::l2_common::{MS, config, one_level, wait_for, wakes, within};
@@ -49,6 +50,35 @@ fn helper_sleep_waiter_refuses_no_helper() {
             panic!("a wait with no helper is refused");
         };
         assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
+    });
+}
+
+/// A slice of the helpers under the lower bound of `frame.wait.helper_slice_ms` is refused,
+/// its key and bounds cited, and the lower bound itself is taken: a slice of no time used to
+/// be raised to a nanosecond in silence (`frame.md` amendment 11 point 52 (a)).
+#[test]
+fn helper_sleep_waiter_refuses_a_slice_under_its_bounds() {
+    within(|| {
+        let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("{error}"),
+        };
+        let slices = FrameWaitSettings::HELPER_SLICE_MS_RANGE;
+        let shortest = NanoDuration(u64::from(*slices.start()) * NS_PER_MS);
+        let under = NanoDuration(shortest.0 - 1);
+        let Err(error) = HelperSleepWaiter::new(&scheduler, 1, under, wakes(16)) else {
+            panic!("a slice under its bounds is refused");
+        };
+        assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
+        let text = error.to_string();
+        assert!(text.contains("frame.wait.helper_slice_ms"), "{text}");
+        assert!(
+            text.contains(&format!("{} to {}", slices.start(), slices.end())),
+            "{text}"
+        );
+        if let Err(error) = HelperSleepWaiter::new(&scheduler, 1, shortest, wakes(16)) {
+            panic!("the lower bound is taken: {error}");
+        }
     });
 }
 
