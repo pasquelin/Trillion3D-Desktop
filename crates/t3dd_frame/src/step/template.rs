@@ -300,7 +300,8 @@ fn check_passes_in_one_phase(
 
 /// Refuses a constraint of order of `system` with a system of another phase that the order of
 /// the phases contradicts: after a system of a later phase, or before one of an earlier phase.
-/// A constraint on a system the graph does not hold binds nothing.
+/// A constraint on a system the graph does not hold binds nothing; one on a module binds only
+/// the systems of its phase (`in_module_of_phase`), never refused here.
 fn check_across_phases(system: &StepSystem, systems: &[StepSystem]) -> Result<(), FrameError> {
     let phase = PhaseName::of_system(system.decl.phase);
     for constraint in system.decl.order {
@@ -322,6 +323,14 @@ fn check_across_phases(system: &StepSystem, systems: &[StepSystem]) -> Result<()
         }
     }
     Ok(())
+}
+
+/// Whether the constraint of `declaring` that names `module` aims at `other`: a name of one
+/// segment names a module, and aims at every system of it placed in the phase of `declaring`;
+/// those of another phase are ordered by the phases already (amendment 13 point 88 (a)).
+fn in_module_of_phase(module: &str, declaring: &StepSystem, other: &StepSystem) -> bool {
+    other.decl.module == module
+        && PhaseName::of_system(other.decl.phase) == PhaseName::of_system(declaring.decl.phase)
 }
 
 /// Appends the nodes of the point of application `point`: its two exclusive nodes run on the
@@ -410,21 +419,33 @@ impl Placing<'_, '_> {
         node.presence.clone_from(&system.presence);
         // Its constraints with the systems placed before it, all edges forward, each to the
         // last node placed of the name: « after S » follows the last pass of S, and in a family
-        // the member B of a pass follows the member A of the same pass.
+        // the member B of a pass follows the member A of the same pass. « After M », M a module,
+        // follows every system of M placed in its phase; « before M » puts every system of M of
+        // its phase after it. Made once, at the assembly.
         let spec = &*self.spec;
         let placed_at = |name: &str| spec.nodes.iter().rposition(|placed| placed.name == name);
         for constraint in system.decl.order {
-            if let SystemOrder::After(other) = *constraint
-                && let Some(at) = placed_at(other)
-            {
+            let SystemOrder::After(other) = *constraint else {
+                continue;
+            };
+            if let Some(at) = placed_at(other) {
                 node.order.push(OrderConstraint::After(at));
+            }
+            for aimed in self
+                .systems
+                .iter()
+                .filter(|aimed| in_module_of_phase(other, system, aimed))
+            {
+                if let Some(at) = placed_at(aimed.decl.name) {
+                    node.order.push(OrderConstraint::After(at));
+                }
             }
         }
         for other in self.systems {
-            let precedes = other
-                .decl
-                .order
-                .contains(&SystemOrder::Before(system.decl.name));
+            let precedes = other.decl.order.iter().any(|constraint| {
+                matches!(*constraint, SystemOrder::Before(name)
+                    if name == system.decl.name || in_module_of_phase(name, other, system))
+            });
             if precedes && let Some(at) = placed_at(other.decl.name) {
                 node.order.push(OrderConstraint::After(at));
             }
@@ -462,8 +483,10 @@ impl Placing<'_, '_> {
 /// The units of `phase`, in the order their constraints and their declaration give: a unit
 /// after every unit of the phase it must follow, ties broken by the order of the declarations,
 /// a family of several passes taking the place of its first member and the union of the
-/// constraints of its members with the systems outside it. A constraint on a system the phase
-/// does not hold binds nothing; a cycle between units, or inside a family, is refused.
+/// constraints of its members with the systems outside it. A constraint on a module aims at its
+/// systems of the phase. A constraint on a system or a module the phase does not hold binds
+/// nothing; a cycle between units, or inside a family, is refused, and so is a system ordered
+/// against itself or its own module.
 fn order_of<'s>(
     phase: PhaseName,
     systems: &'s [StepSystem],
@@ -507,25 +530,30 @@ fn order_of<'s>(
     let mut inner: Vec<Vec<usize>> = vec![Vec::new(); members.len()];
     for (place, member) in members.iter().enumerate() {
         for constraint in member.decl.order {
-            let (first, then) = match *constraint {
-                SystemOrder::After(other) => match at(other) {
-                    Some(other) => (other, place),
-                    None => continue,
-                },
-                SystemOrder::Before(other) => match at(other) {
-                    Some(other) => (place, other),
-                    None => continue,
-                },
+            let (other, member_first) = match *constraint {
+                SystemOrder::After(other) => (other, false),
+                SystemOrder::Before(other) => (other, true),
             };
-            // A system after or before itself: a cycle of one.
-            if first == then {
-                return Err(errors::order_cycle(member.decl.name));
-            }
-            let (first_unit, then_unit) = (unit_of[first], unit_of[then]);
-            if first_unit == then_unit {
-                inner[then].push(first);
-            } else {
-                before[then_unit].push(first_unit);
+            // The system of that name, or every system of that module in the phase.
+            let aimed = members.iter().enumerate().filter(|(_, aimed)| {
+                aimed.decl.name == other || in_module_of_phase(other, member, aimed)
+            });
+            for (other, _) in aimed {
+                let (first, then) = if member_first {
+                    (place, other)
+                } else {
+                    (other, place)
+                };
+                // A system after or before itself, or its own module: a cycle of one.
+                if first == then {
+                    return Err(errors::order_cycle(member.decl.name));
+                }
+                let (first_unit, then_unit) = (unit_of[first], unit_of[then]);
+                if first_unit == then_unit {
+                    inner[then].push(first);
+                } else {
+                    before[then_unit].push(first_unit);
+                }
             }
         }
     }

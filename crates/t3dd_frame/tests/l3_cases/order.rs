@@ -1,8 +1,8 @@
-//! The order of a phase (`docs/design/frame.md` §3.7, amendment 13 points 74 and 77): a
-//! family of several passes is one unit, placed pass by pass; an edge goes to the last node of
-//! a name; a cycle, inside a phase or through a family, is refused; ties keep the order of the
-//! list; a phase unknown is said before any constraint; a family of several passes holds in
-//! one phase.
+//! The order of a phase (`docs/design/frame.md` §3.7, amendment 13 points 74, 77 and 88 (a)):
+//! a family of several passes is one unit, placed pass by pass; an edge goes to the last node
+//! of a name; a name of one segment names a module, whose systems of the phase it aims at; a
+//! cycle, inside a phase or through a family, is refused; ties keep the order of the list; a
+//! phase unknown is said before any constraint; a family of several passes holds in one phase.
 
 use core::num::NonZeroU32;
 
@@ -232,5 +232,129 @@ fn system_after_itself_is_refused() {
     within(|| {
         let refused = try_assemble(&[core(&SELFISH)]);
         assert!(matches!(refused, Err(error) if error.code == codes::ORDER_CYCLE));
+    });
+}
+
+#[system(module = "trial_body")]
+fn body_a(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|_| {})
+}
+
+#[system(module = "trial_body")]
+fn body_b(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|_| {})
+}
+
+#[system(module = "trial_body", phase = "react")]
+fn body_late(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|_| {})
+}
+
+#[system(module = "trial", after = "trial_body")]
+fn after_body(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|_| {})
+}
+
+#[system(module = "trial", before = "trial_body")]
+fn before_body(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|_| {})
+}
+
+#[system(module = "trial", phase = "react", after = "trial_body")]
+fn late_after_body(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|_| {})
+}
+
+#[system(module = "trial", phase = "react", before = "trial_body")]
+fn late_before_body(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|_| {})
+}
+
+#[system(module = "trial", after = "trial_gone")]
+fn after_gone(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|_| {})
+}
+
+#[system(module = "trial_body", after = "trial_body")]
+fn body_inward(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|_| {})
+}
+
+#[test]
+fn after_a_module_follows_its_last_system() {
+    within(|| {
+        // Declared first, it runs after both systems of the module, each by an edge.
+        let graph = assembled(&[core(&AFTER_BODY), core(&BODY_A), core(&BODY_B)]);
+        let after = place(&graph, "trial.after_body", 0);
+        for name in ["trial_body.body_a", "trial_body.body_b"] {
+            let aimed = place(&graph, name, 0);
+            assert!(after > aimed, "{name}");
+            assert!(follows(&graph, after, aimed), "{name}");
+        }
+    });
+}
+
+#[test]
+fn before_a_module_precedes_its_first_system() {
+    within(|| {
+        // Declared last, it runs before both systems of the module, each by an edge.
+        let graph = assembled(&[core(&BODY_A), core(&BODY_B), core(&BEFORE_BODY)]);
+        let before = place(&graph, "trial.before_body", 0);
+        for name in ["trial_body.body_a", "trial_body.body_b"] {
+            let aimed = place(&graph, name, 0);
+            assert!(before < aimed, "{name}");
+            assert!(follows(&graph, aimed, before), "{name}");
+        }
+    });
+}
+
+#[test]
+fn order_to_a_module_absent_or_of_another_phase_binds_nothing() {
+    within(|| {
+        // A module the project does not hold: the order of the declarations.
+        let graph = assembled(&[core(&AFTER_GONE), core(&U)]);
+        let gone = place(&graph, "trial.after_gone", 0);
+        assert!(gone < place(&graph, "trial.u", 0));
+        // After a module whose systems run in an earlier phase: no edge to them.
+        let graph = assembled(&[core(&BODY_A), core(&LATE_AFTER_BODY)]);
+        let late = place(&graph, "trial.late_after_body", 0);
+        assert!(!follows(
+            &graph,
+            late,
+            place(&graph, "trial_body.body_a", 0)
+        ));
+        // Before a module whose systems run in a later phase: no edge from them.
+        let graph = assembled(&[core(&BEFORE_BODY), core(&BODY_LATE)]);
+        let late = place(&graph, "trial_body.body_late", 0);
+        assert!(!follows(
+            &graph,
+            late,
+            place(&graph, "trial.before_body", 0)
+        ));
+        // Before a module whose systems run in an earlier phase: not refused, no edge.
+        let graph = assembled(&[core(&BODY_A), core(&LATE_BEFORE_BODY)]);
+        let late = place(&graph, "trial.late_before_body", 0);
+        assert!(!follows(
+            &graph,
+            place(&graph, "trial_body.body_a", 0),
+            late
+        ));
+    });
+}
+
+#[test]
+fn system_ordered_against_its_own_module_is_refused() {
+    within(|| {
+        for systems in [
+            vec![core(&BODY_INWARD)],
+            vec![core(&BODY_A), core(&BODY_INWARD)],
+        ] {
+            let refused = try_assemble(&systems);
+            let Err(error) = refused else {
+                panic!("a system ordered against its own module is refused");
+            };
+            assert_eq!(error.code, codes::ORDER_CYCLE);
+            assert!(error.to_string().contains("trial_body.body_inward"));
+        }
     });
 }
