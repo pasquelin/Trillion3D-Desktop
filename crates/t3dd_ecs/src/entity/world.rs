@@ -2120,6 +2120,27 @@ pub(crate) fn replaces_held<'h>(
     decl.replace_recorded && held().is_some_and(|held| changes_bits(decl, held, source))
 }
 
+/// Whether `source` replaces by other bits the value the row at `location` holds of the dense
+/// type `key`, read in its column held by `change`, before it is replaced: for a type
+/// `replace_recorded`, at once by one type and by several. One test of the flag for any other
+/// type, nothing read.
+#[inline]
+fn replaces_row(
+    change: &mut Change<'_>,
+    decl: &ComponentDecl,
+    key: ComponentKey,
+    location: Location,
+    source: &BundleValue<'_>,
+) -> Result<bool, EcsError> {
+    let mut changes = false;
+    if decl.replace_recorded {
+        change.read(key, location.archetype, location.row, &mut |held| {
+            changes = changes_bits(decl, held, source);
+        })?;
+    }
+    Ok(changes)
+}
+
 /// Gives the dense type `key` to `entity`: replaced in place when it has it, else the entity
 /// moves to the archetype with it. The value is converted and its bounds checked once, into
 /// its store, and the columns of the entity are held, before any row moves; the value is
@@ -2145,14 +2166,7 @@ fn insert_dense(
     if had && !has_store {
         return Ok(Inserted::default());
     }
-    // The value held, compared before it is replaced: only for a type that records its
-    // replacements, one test of its flag for any other.
-    let mut replaced = false;
-    if had && decl.replace_recorded {
-        change.read(key, location.archetype, location.row, &mut |held| {
-            replaced = changes_bits(decl, held, &source);
-        })?;
-    }
+    let replaced = had && replaces_row(change, decl, key, location, &source)?;
     if has_store {
         change.stage(key, source)?;
     }
@@ -2787,13 +2801,7 @@ impl AddValues<'_, '_> {
             // A marker it has: nothing to give.
             return Ok(());
         }
-        let mut changes = false;
-        if had && decl.replace_recorded {
-            self.change
-                .read(key, self.from.archetype, self.from.row, &mut |held| {
-                    changes = changes_bits(decl, held, &value);
-                })?;
-        }
+        let changes = had && replaces_row(self.change, decl, key, self.from, &value)?;
         if has_store {
             self.change.stage(key, value)?;
             self.staged.push(key);
