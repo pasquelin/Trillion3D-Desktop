@@ -243,20 +243,16 @@ impl fmt::Display for SettingsError {
                 suggested,
             } => {
                 write!(f, "argument {argument} refused")?;
-                // Every refusal has a code but an absent module, whose reason is said.
+                // An absent module has no code of the domain: its reason names it.
                 if let Refusal::ModuleAbsent { module } = refusal {
-                    write!(
+                    return write!(
                         f,
                         ": the module `{}` that declares this setting is not in the project",
                         module.0
-                    )?;
-                } else {
-                    write_refusal(f, refusal)?;
+                    );
                 }
-                if !suggested.is_empty() {
-                    write!(f, " (close names: {})", suggested.join(", "))?;
-                }
-                Ok(())
+                let close: Vec<&str> = suggested.iter().map(|name| &**name).collect();
+                write_refusal(f, refusal, &close)
             }
             Self::UserProfileExists(id) => {
                 write!(f, "the user profile `{}` exists already", id.0.as_str())
@@ -280,27 +276,21 @@ impl fmt::Display for SettingsError {
                     module.0,
                     key.as_str()
                 )?;
-                write_refusal(f, refusal)
+                write_refusal(f, refusal, &[])
             }
             Self::BadKeySet { keys, fault } => write!(f, "the set of keys `{keys}`: {fault}"),
         }
     }
 }
 
-/// Writes the code of `refusal` and, for a value out of its bounds, what the setting admits,
-/// by the text the commands give it (REG-6).
-fn write_refusal(f: &mut fmt::Formatter<'_>, refusal: &Refusal) -> fmt::Result {
+/// Writes the code of `refusal`, when it has one, then its text, the one the commands give
+/// it: what the setting admits, or what to write instead (REG-6); `close` are the names close
+/// to an unknown one.
+fn write_refusal(f: &mut fmt::Formatter<'_>, refusal: &Refusal, close: &[&str]) -> fmt::Result {
     if let Some(code) = refusal.code() {
         write!(f, ": {code}")?;
     }
-    match refusal {
-        Refusal::OutOfRange { admitted } => write!(
-            f,
-            "; it admits {}",
-            crate::commands::admitted_text(*admitted)
-        ),
-        _ => Ok(()),
-    }
+    write!(f, ": {}", crate::commands::refusal_text(refusal, close))
 }
 
 impl std::error::Error for SettingsError {}

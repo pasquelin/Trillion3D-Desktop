@@ -10,8 +10,9 @@ use t3dd_reflect::{Reflect, Reflected};
 use t3dd_settings::commands::forms::{CoverageResult, Description, GetResult, ProvenanceResult};
 use t3dd_settings::commands::{SettingsCatalog, SettingsSearch, settings_manual};
 use t3dd_settings::{
-    ClearRequest, ClearWhat, DeclaredKey, DefaultRule, EntryValue, FactView, KeyDefault,
-    KeySetFault, SettingChoice, SettingDecl, SettingSetDecl, SettingTarget, SettingType,
+    ClearRequest, ClearWhat, CommandLineSetting, DeclaredKey, DefaultRule, EntryValue, FactView,
+    FileLayer, FileLimit, FileOrigin, FilePosition, KeyDefault, KeySetFault, Lookup,
+    ParsedSettingsFile, SettingChoice, SettingDecl, SettingSetDecl, SettingTarget, SettingType,
     SettingValue, Settings, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsError,
     SettingsRegistry, Source, VersionOut, WriteRequest, codes,
 };
@@ -50,6 +51,24 @@ fn freeze_lanes(
     keys: &[&[DeclaredKey]],
     sets: &[&'static SettingSetDecl],
 ) -> Result<SettingsRegistry, SettingsError> {
+    launch_lanes(keys, sets, &Launch::default())
+}
+
+/// What a launch of the lanes gives besides their declarations, each by the name of its
+/// setting: values of the command line, in the order of the arguments, and the greatest
+/// values a platform file that applies allows the device.
+#[derive(Default)]
+struct Launch<'a> {
+    command_line: &'a [(&'a str, SettingValue)],
+    device_max: &'a [(&'a str, SettingValue)],
+}
+
+/// The registry of the lanes as [`freeze_lanes`] makes it, with what `launch` gives.
+fn launch_lanes(
+    keys: &[&[DeclaredKey]],
+    sets: &[&'static SettingSetDecl],
+    launch: &Launch<'_>,
+) -> Result<SettingsRegistry, SettingsError> {
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
     for keys in keys {
         builder.declare_keys(LANE_KINDS, keys);
@@ -57,6 +76,46 @@ fn freeze_lanes(
     for set in sets {
         builder.add_set(LANE_MODULE, set)?;
     }
+    if !launch.device_max.is_empty() {
+        // The project lists the platform of the device, which applies on every machine.
+        let device = lane_key("device");
+        let origin = |layer, path: &str| FileOrigin {
+            layer,
+            path: Box::from(path),
+            content: t3dd_collections::ContentHash::of(path.as_bytes()),
+        };
+        let mut project =
+            ParsedSettingsFile::new(origin(FileLayer::Project, "settings/project.toml"));
+        project.platform_order = Some(vec![device]);
+        let mut platform = ParsedSettingsFile::new(origin(
+            FileLayer::Platform(device),
+            "settings/platforms/device.toml",
+        ));
+        for (name, max) in launch.device_max {
+            let Lookup::Found { key, .. } = builder.decl_index().lookup(name) else {
+                panic!("{name} is declared");
+            };
+            platform.limits.push(FileLimit {
+                key,
+                min: None,
+                max: Some(max.clone()),
+                at: FilePosition::default(),
+            });
+        }
+        builder.add_source_file(project);
+        builder.add_source_file(platform);
+    }
+    let arguments: Vec<CommandLineSetting> = launch
+        .command_line
+        .iter()
+        .zip(1..)
+        .map(|((target, value), argument)| CommandLineSetting {
+            target: Box::from(*target),
+            value: EntryValue::Value(value.clone()),
+            argument,
+        })
+        .collect();
+    builder.add_command_line(&arguments);
     builder.freeze().map(|(registry, _)| registry)
 }
 
@@ -302,38 +361,53 @@ fn keyed_default_out_of_bounds_is_refused_at_freeze() {
             "{message}"
         );
     }
-    // Past its bounds, the refusal says what the setting admits, by the text of the commands;
-    // and so does a value of the command line the freeze refuses.
-    let past = SettingValue::Unsigned(51);
-    let keys = [DeclaredKey::with_default(
-        lane_key("fast"),
-        swift(past.clone()),
-    )];
-    let refused = freeze_lanes(&[&keys], &[&LANE_SET]).err();
-    assert_eq!(
-        refused.map(|error| error.to_string()).as_deref(),
-        Some(
+    // Every refusal of the freeze says what the setting admits, by the text of the commands:
+    // a default of a key past its bounds or of another kind, a value of the command line past
+    // its bounds or beyond the limit a platform file gives the device.
+    let past = SettingValue::Unsigned(u64::from(*LaneSettings::WEIGHT_RANGE.end()) + 1);
+    let given = |value: SettingValue| [DeclaredKey::with_default(lane_key("fast"), swift(value))];
+    let device = u64::from(FAST_LANE_WEIGHT);
+    let refusals = [
+        (
+            freeze_lanes(&[&given(past.clone())], &[&LANE_SET]),
             "the default the module `swift` gives the key `fast` of `lane.*.weight` is refused: \
-             setting.out_of_range; it admits 1 to 50"
-        )
-    );
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.declare_keys(LANE_KINDS, &lane_keys());
-    let added = builder.add_set(LANE_MODULE, &LANE_SET);
-    assert!(added.is_ok(), "{added:?}");
-    builder.add_command_line(&[t3dd_settings::CommandLineSetting {
-        target: Box::from(SLOW),
-        value: EntryValue::Value(past),
-        argument: 1,
-    }]);
-    assert_eq!(
-        builder
-            .freeze()
-            .err()
-            .map(|error| error.to_string())
-            .as_deref(),
-        Some("argument 1 refused: setting.out_of_range; it admits 1 to 50")
-    );
+             setting.out_of_range: out of its bounds; it admits 1 to 50",
+        ),
+        (
+            freeze_lanes(&[&given(SettingValue::Bool(true))], &[&LANE_SET]),
+            "the default the module `swift` gives the key `fast` of `lane.*.weight` is refused: \
+             setting.wrong_type: a value of another kind; it holds u32, never converted",
+        ),
+        (
+            launch_lanes(
+                &[&lane_keys()],
+                &[&LANE_SET],
+                &Launch {
+                    command_line: &[(SLOW, past)],
+                    ..Launch::default()
+                },
+            ),
+            "argument 1 refused: setting.out_of_range: out of its bounds; it admits 1 to 50",
+        ),
+        (
+            launch_lanes(
+                &[&lane_keys()],
+                &[&LANE_SET],
+                &Launch {
+                    command_line: &[(SLOW, SettingValue::Unsigned(device + 1))],
+                    device_max: &[(SLOW, SettingValue::Unsigned(device))],
+                },
+            ),
+            "argument 1 refused: setting.beyond_device_limit: beyond the limit of this device \
+             (- to 9); setting.platform.list says which file sets it",
+        ),
+    ];
+    for (frozen, said) in refusals {
+        assert_eq!(
+            frozen.err().map(|error| error.to_string()).as_deref(),
+            Some(said)
+        );
+    }
 }
 
 #[test]

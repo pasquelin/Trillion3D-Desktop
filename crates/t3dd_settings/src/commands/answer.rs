@@ -87,91 +87,102 @@ pub(crate) fn read_service<R>(
         .map_err(|_| no_service())?
 }
 
-/// The error a refusal of the registry gives a command that named `name`.
+/// The error a refusal of the registry gives a command that named `name`: the name, then the
+/// text of the refusal; a refusal judged line by line names its own lines.
 pub(crate) fn refusal_error(
     registry: &SettingsRegistry,
     name: &str,
     refusal: &Refusal,
 ) -> CommandError {
     let code = refusal.code().unwrap_or(t3dd_command::codes::MODULE_ABSENT);
-    let text = match refusal {
+    let close: Vec<&str> = match refusal {
         Refusal::Unknown { suggestions } => {
-            let close: Vec<&str> = suggestions.iter().map(|key| registry.name(key)).collect();
+            suggestions.iter().map(|key| registry.name(key)).collect()
+        }
+        _ => Vec::new(),
+    };
+    let text = refusal_text(refusal, &close);
+    let text = match refusal {
+        Refusal::Judged { .. } => text,
+        _ => format!("{name}: {text}"),
+    };
+    failure(code, text)
+}
+
+/// The text of a refusal, without the name of its setting: what it admits, or what to do
+/// instead. One text for the commands and the refusals of the freeze; `close` are the names
+/// close to an unknown one. Made only for a refusal.
+pub(crate) fn refusal_text(refusal: &Refusal, close: &[&str]) -> String {
+    match refusal {
+        Refusal::Unknown { .. } => {
             if close.is_empty() {
-                format!("{name}: no setting of this name; setting.search finds one by its words")
+                String::from("no setting of this name; setting.search finds one by its words")
             } else {
-                format!(
-                    "{name}: no setting of this name; close names: {}",
-                    close.join(", ")
-                )
+                format!("no setting of this name; close names: {}", close.join(", "))
             }
         }
         Refusal::ModuleAbsent { module } => {
-            format!("{name}: a setting of the module {module}, which the project does not take")
+            format!("a setting of the module {module}, which the project does not take")
         }
         Refusal::SourceNotAllowed { allowed } => {
-            format!("{name}: this source does not give it a value; it comes from {allowed}")
+            format!("this source does not give it a value; it comes from {allowed}")
         }
         Refusal::NotWritableByPlayer => {
-            format!("{name}: a shipped game writes only the settings declared for the player")
+            String::from("a shipped game writes only the settings declared for the player")
         }
         Refusal::WrongType { expected } => format!(
-            "{name}: a value of another kind; it holds {}, never converted",
+            "a value of another kind; it holds {}, never converted",
             kind_text(*expected)
         ),
         Refusal::OutOfRange { admitted } => {
-            format!(
-                "{name}: out of its bounds; it admits {}",
-                admitted_text(*admitted)
-            )
+            format!("out of its bounds; it admits {}", admitted_text(*admitted))
         }
         Refusal::NotInChoices => {
-            format!("{name}: not one of its choices; setting.describe lists them")
+            String::from("not one of its choices; setting.describe lists them")
         }
         Refusal::ProfileUnknown => {
-            format!("{name}: no file declares this profile; setting.profile.list lists them")
+            String::from("no file declares this profile; setting.profile.list lists them")
         }
         Refusal::BeyondDeviceLimit { min, max, .. } => format!(
-            "{name}: beyond the limit of this device ({} to {}); setting.platform.list says which file sets it",
+            "beyond the limit of this device ({} to {}); setting.platform.list says which file sets it",
             min.as_ref()
                 .map_or_else(|| String::from("-"), ToString::to_string),
             max.as_ref()
                 .map_or_else(|| String::from("-"), ToString::to_string),
         ),
-        Refusal::BuildTime => format!(
-            "{name}: fixed by the build; project.build_setting.set changes the configuration of the build"
+        Refusal::BuildTime => String::from(
+            "fixed by the build; project.build_setting.set changes the configuration of the build",
         ),
-        Refusal::InvalidCombination { error } => format!("{name}: {error}"),
+        Refusal::InvalidCombination { error } => error.to_string(),
         Refusal::Judged { refused } => refused
             .iter()
             .map(|(path, error)| line_refusal_text(path, error))
             .collect::<Vec<_>>()
             .join("; "),
         Refusal::TextTooLong { max } => {
-            format!("{name}: a text past {max} bytes (setting.max_text_bytes)")
+            format!("a text past {max} bytes (setting.max_text_bytes)")
         }
         Refusal::ListTooLong { max } => {
-            format!("{name}: a list past {max} items (setting.max_list_items)")
+            format!("a list past {max} items (setting.max_list_items)")
         }
-        Refusal::NotPerTrack => format!("{name}: no value per world; write it without `@`"),
-        Refusal::UnknownTrack => format!("{name}: no live world of this name or number"),
-        Refusal::NotPerOutput => format!("{name}: no value per output stage"),
-        Refusal::UnknownOutput => format!("{name}: no live output stage of this name"),
-        Refusal::NotPerUser => format!("{name}: no value per user profile"),
+        Refusal::NotPerTrack => String::from("no value per world; write it without `@`"),
+        Refusal::UnknownTrack => String::from("no live world of this name or number"),
+        Refusal::NotPerOutput => String::from("no value per output stage"),
+        Refusal::UnknownOutput => String::from("no live output stage of this name"),
+        Refusal::NotPerUser => String::from("no value per user profile"),
         Refusal::UnknownUser => {
-            format!("{name}: no live user profile of this name; setting.user.list lists them")
+            String::from("no live user profile of this name; setting.user.list lists them")
         }
         Refusal::ImposedByAuthority { authority } => {
-            format!("{name}: imposed on this world by the world {authority}, which decides")
+            format!("imposed on this world by the world {authority}, which decides")
         }
-        Refusal::AddressInvalid => format!("{name}: {}", crate::address::AddressInvalid),
-    };
-    failure(code, text)
+        Refusal::AddressInvalid => crate::address::AddressInvalid.to_string(),
+    }
 }
 
 /// What a field admits, for a person: `1 to 64`, `a length of 1 to 256`, `a text matching …`,
 /// `a value of kind u32`.
-pub(crate) fn admitted_text(admitted: Admitted) -> String {
+fn admitted_text(admitted: Admitted) -> String {
     match admitted {
         Admitted::Range(NumericRange::Signed { min, max }) => format!("{min} to {max}"),
         Admitted::Range(NumericRange::Unsigned { min, max }) => format!("{min} to {max}"),
