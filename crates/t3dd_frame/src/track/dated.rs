@@ -40,6 +40,21 @@ impl DatedQueue {
         }
     }
 
+    /// An empty queue reserved for `capacity` entries: the queue of a track, reserved at its
+    /// birth, which node 1 fills no further than this room, so that a step never makes it grow
+    /// (`docs/design/frame.md` amendment 13 point 79).
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            entries: VecDeque::with_capacity(capacity),
+        }
+    }
+
+    /// The entries it takes before it would grow.
+    #[inline]
+    pub fn free(&self) -> usize {
+        self.entries.capacity().saturating_sub(self.entries.len())
+    }
+
     /// A version of the settings for this track (entry « version v »): dated at the first
     /// step the track has not begun, `first_unbegun`, unless the version carries its own
     /// step — values imposed by an authority, or the step a replay forces, which is the one

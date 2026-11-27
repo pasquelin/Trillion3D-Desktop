@@ -51,8 +51,14 @@ impl ExclusiveTask for BoundaryNode {
         // The step of this boundary: the plan of the lot counts its steps down as they close.
         let tick = lot.plan.first;
         // The buffers delivered while the track was home, at this step at the earliest: the
-        // first step of the lot, since nothing fills the mailbox while the lot is out.
-        while let Some((delta, at)) = lot.mailbox.pop() {
+        // first step of the lot, since nothing fills the mailbox while the lot is out. As many
+        // as the dated queue holds without growing; the rest wait in the mailbox for the next
+        // lot, dated at its first step (amendment 13 point 79). An empty mailbox costs the read
+        // of its length.
+        while !lot.mailbox.is_empty()
+            && lot.queue.free() > 0
+            && let Some((delta, at)) = lot.mailbox.pop()
+        {
             lot.queue.push_settings(delta, at.max(tick));
         }
         // Step (a′): the actions of the step, only in a lot that opens it; a lot with no step
