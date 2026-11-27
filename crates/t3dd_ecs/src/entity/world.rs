@@ -2385,7 +2385,9 @@ struct Target {
     staged: Option<ComponentKey>,
     /// Whether the entity holds the type staged and it has a switch: its row moves with its
     /// switch and its mark, then takes the value, rather than being dropped and pushed again
-    /// as at a birth (docs/design/ecs.md amendment 27 point 22 (g)).
+    /// as at a birth (docs/design/ecs.md amendment 27 point 22 (g)). A caller gives `held &&
+    /// decl.toggle`; a change of group gives `decl.toggle` alone, the two being equal there:
+    /// only a type the entity holds changes its group. A type added gives `false`.
     keeps_switch: bool,
     companion: Option<ComponentKey>,
 }
@@ -2730,7 +2732,9 @@ struct Inserting {
     keyed: bool,
     /// Whether the entity holds it and it has a switch: its row moves with its switch and its
     /// mark, then takes the value, rather than being dropped and pushed again as at a birth
-    /// (docs/design/ecs.md amendment 27 point 22 (g)).
+    /// (docs/design/ecs.md amendment 27 point 22 (g)). Given `had && decl.toggle`, never
+    /// `decl.toggle` alone: a value given here may be of a type the entity lacks; `false` for
+    /// a keyed value and a companion.
     keeps_switch: bool,
     /// Its record: `Add`, `Replace`, or none for a value replaced that writes none.
     kind: Option<StructureKind>,

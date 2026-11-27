@@ -294,7 +294,9 @@ struct Staged {
     value: Option<(ComponentKey, ValueAt, bool)>,
     /// Whether the row holds the type of `value` and it has a switch: its row moves with its
     /// switch and its mark, then takes the value, rather than being dropped and pushed again
-    /// as at a birth (docs/design/ecs.md amendment 27 point 22 (g)).
+    /// as at a birth (docs/design/ecs.md amendment 27 point 22 (g)). A caller gives `held &&
+    /// decl.toggle`; a change of group gives `decl.toggle` alone, the two being equal there:
+    /// only a type the row holds changes its group. A type added gives `false`.
     keeps_switch: bool,
     companion: Option<(ComponentKey, ValueAt)>,
 }
