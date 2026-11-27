@@ -1826,12 +1826,7 @@ fn insert_dense(
     given: Given<'_>,
     source: BundleValue<'_>,
 ) -> Result<bool, EcsError> {
-    let Given {
-        entity,
-        location,
-        key,
-        decl,
-    } = given;
+    let Given { location, key, .. } = given;
     let mut graph = cells.archetypes_mut()?;
     let has_store = change.has_store(key);
     let had = graph.get(location.archetype)?.has(key);
@@ -1842,10 +1837,7 @@ fn insert_dense(
         change.stage(key, source)?;
     }
     let insertion = Insertion {
-        entity,
-        location,
-        key,
-        decl,
+        given,
         had,
         staged: has_store.then_some(key),
     };
@@ -1867,12 +1859,9 @@ struct Given<'a> {
     decl: &'a ComponentDecl,
 }
 
-/// What `insert_dense` read of one insertion.
+/// What `insert_dense` read of one insertion: what `insert` gave, then what the graph holds.
 struct Insertion<'a> {
-    entity: EntityHandle,
-    location: Location,
-    key: ComponentKey,
-    decl: &'a ComponentDecl,
+    given: Given<'a>,
     /// Whether the entity had the type.
     had: bool,
     /// The type, when its value is staged in its column.
@@ -1888,10 +1877,13 @@ fn place_dense(
     insertion: &Insertion<'_>,
 ) -> Result<bool, EcsError> {
     let Insertion {
-        entity,
-        location,
-        key,
-        decl,
+        given:
+            Given {
+                entity,
+                location,
+                key,
+                decl,
+            },
         had,
         staged,
     } = *insertion;

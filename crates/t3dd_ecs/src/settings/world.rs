@@ -359,8 +359,7 @@ pub struct EcsArchetypeSettings {
     /// chunks that hold rows that the rows left empty in their last chunks may take. Past it,
     /// and with at least `ecs.archetype.warn_tail_min_bytes` left empty, at the close of a step,
     /// the journal says it once per crossing upward (`ecs.archetype_tail_fragmented`), in one
-    /// line: the
-    /// fragmentation then costs as much as that share of memory more to walk.
+    /// line: the fragmentation then costs as much as that share of memory more to walk.
     #[reflect(range(0.05..=1.0), unit = "ratio")]
     #[setting(default = 0.25, machine = none,
               origin = "reasoning: a ratio of memories, a quarter more to walk",
@@ -617,12 +616,13 @@ impl EcsSettings {
 mod tests {
     use core::sync::atomic::Ordering;
     use t3dd_alloc::{TrimReport, TrimScope};
-    use t3dd_base::{GIB, HostKind, HostProfile, KIB, MIB, ModuleName, NameKey};
+    use t3dd_base::{GIB, HostKind, HostProfile, KIB, MIB, ModuleName, NameKey, TrackId};
     use t3dd_collections::ContentHash;
     use t3dd_settings::{
-        Address, CpuLevel, DefaultRule, EntryValue, FactSet, FactValue, FileLayer, FileOrigin,
-        FilePosition, Lookup, ParsedSettingsFile, SettingRef, SettingsBuilder, SettingsError,
-        SettingsPublisher, SettingsRegistry,
+        Address, CpuLevel, DeclIndex, DefaultRule, EntryValue, FactSet, FactValue, FileLayer,
+        FileOrigin, FilePosition, Lookup, ParsedSettingsFile, PublishTarget, SettingRef,
+        SettingsBatch, SettingsBuilder, SettingsEntry, SettingsError, SettingsPublisher,
+        SettingsRegistry, SourceSnapshot, TrackDelta, VersionOut, prepare_source,
     };
 
     use t3dd_base::NanoDuration;
@@ -681,22 +681,35 @@ mod tests {
             builder.add_set(ModuleName("ecs"), set)?;
         }
         builder.add_facts(facts);
-        let path = "settings/project.toml";
+        let parsed = project_file(
+            builder.decl_index(),
+            values,
+            ContentHash::of(b"settings/project.toml"),
+        );
+        builder.add_source_file(parsed);
+        builder.freeze().map(|(registry, _)| registry)
+    }
+
+    /// The project file giving `values`, named through `index`, of the content `content`.
+    fn project_file(
+        index: &DeclIndex,
+        values: &[(&str, SettingValue)],
+        content: ContentHash,
+    ) -> ParsedSettingsFile {
         let mut parsed = ParsedSettingsFile::new(FileOrigin {
             layer: FileLayer::Project,
-            path: Box::from(path),
-            content: ContentHash::of(path.as_bytes()),
+            path: Box::from("settings/project.toml"),
+            content,
         });
         for (line, (name, value)) in (1..).zip(values) {
             parsed.push_value(
-                builder.decl_index(),
+                index,
                 name,
                 EntryValue::Value(value.clone()),
                 FilePosition { line, column: 1 },
             );
         }
-        builder.add_source_file(parsed);
-        builder.freeze().map(|(registry, _)| registry)
+        parsed
     }
 
     /// The effective common value of `name`.
@@ -1939,37 +1952,25 @@ mod tests {
     /// source the registry holds, the new one after.
     fn swapped_delta(
         registry: &mut SettingsRegistry,
-        held: &mut t3dd_settings::SourceSnapshot,
-        track: t3dd_base::TrackId,
+        held: &mut SourceSnapshot,
+        track: TrackId,
         values: &[(&str, SettingValue)],
-    ) -> Result<t3dd_settings::TrackDelta, Box<dyn std::error::Error>> {
-        let path = "settings/project.toml";
-        let mut parsed = ParsedSettingsFile::new(FileOrigin {
-            layer: FileLayer::Project,
-            path: Box::from(path),
-            content: ContentHash::of(format!("{values:?}").as_bytes()),
-        });
-        for (line, (name, value)) in (1..).zip(values) {
-            parsed.push_value(
-                registry.decl_index(),
-                name,
-                EntryValue::Value(value.clone()),
-                FilePosition { line, column: 1 },
-            );
-        }
-        let prepared = t3dd_settings::prepare_source(held, parsed);
-        *held = prepared.snapshot.clone();
-        let mut batch = t3dd_settings::SettingsBatch::new();
-        batch.push(
-            1,
-            t3dd_settings::SettingsEntry::SwapSource(Box::new(prepared)),
+    ) -> Result<TrackDelta, Box<dyn std::error::Error>> {
+        let parsed = project_file(
+            registry.decl_index(),
+            values,
+            ContentHash::of(format!("{values:?}").as_bytes()),
         );
-        let mut out = t3dd_settings::VersionOut::new();
+        let prepared = prepare_source(held, parsed);
+        *held = prepared.snapshot.clone();
+        let mut batch = SettingsBatch::new();
+        batch.push(1, SettingsEntry::SwapSource(Box::new(prepared)));
+        let mut out = VersionOut::new();
         let mut version = registry
             .apply_batch(&mut batch, &mut out)
             .ok_or_else(|| format!("no version: {:?}", out.replies))?;
         Ok(version
-            .take_delta(t3dd_settings::PublishTarget::Track(track))
+            .take_delta(PublishTarget::Track(track))
             .ok_or("no delta")?)
     }
 
@@ -1979,10 +1980,10 @@ mod tests {
     #[test]
     fn a_delta_of_the_settings_of_the_world_allocates_nothing() -> Outcome {
         let mut registry = registry(FactSet::new())?;
-        let track = t3dd_base::TrackId::from_raw(0);
+        let track = TrackId::from_raw(0);
         let mut world = world_of(&EcsSettings::default())?;
         world.install_settings(registry.track_born(track, None, None))?;
-        let mut held = t3dd_settings::SourceSnapshot::default();
+        let mut held = SourceSnapshot::default();
         let spare = |count: u32| {
             [(
                 "ecs.chunk.spare_per_column",
