@@ -496,11 +496,11 @@ impl SettingsRegistry {
     // `dry_values` then `dry_verdict`, on two supports: the reference itself where the caller
     // holds the registry to write (`judge_tried`, through `check_posed`, the check of the
     // judgment, the value tried moved in and given back, nothing copied of the set nor
-    // allocated for scalars), a copy where it only reads it
-    // (`judge_tried_on_copy`, for `try_write`); and the steps of a dry run are written once,
-    // `dry_run_steps`, for both (point 58 (f)). What it does not play again, and leaves to the
-    // judgment of the series: another line that would leave in place of the one written, and
-    // the derived defaults that read the setting written.
+    // allocated for scalars), a copy where it only reads it (`judge_tried_on_copy`, for
+    // `try_write`); and the steps of a dry run are written once, `dry_run_steps`, for both
+    // (point 58 (f)). What it does not play again, and leaves to the judgment of the series:
+    // another line that would leave in place of the one written, and the derived defaults that
+    // read the setting written.
 
     /// The values the check of `set` in `ctx` is given, each to `pose`: every member whose
     /// resolved value differs from the running one, and, for a dry run, for each setting of
@@ -4620,7 +4620,7 @@ fn candidate_of(entry: &EntryValue) -> CandidateRef<'_> {
 enum DryValue<'v> {
     /// A resolved value of the registry: read, or copied.
     Resolved(&'v SettingValue),
-    /// A value tried: taken, then given back, never copied.
+    /// A value tried: in place, taken, then given back, never copied; on a copy, read.
     Tried(&'v mut SettingValue),
 }
 
