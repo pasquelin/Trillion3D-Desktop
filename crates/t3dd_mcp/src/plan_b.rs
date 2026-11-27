@@ -15,7 +15,7 @@ use crate::host::McpHost;
 use crate::pages::Page;
 use crate::places::{Place, Places};
 use crate::server::{
-    Changed, Completion, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_REQUEST, LIST_CHANGED, Listed,
+    Changed, Completion, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_REQUEST, LIST_CHANGED,
     METHOD_NOT_FOUND, McpServer, Opened, Outcome, PARSE_ERROR, PreparedCall, RpcError, answer,
     answer_error, cancel_job, list_head, list_tail, progress_notification, request_revision,
     served, watch, zero_waits,
@@ -257,8 +257,11 @@ fn tools_call(
     params: &Value,
     lines: &mut Vec<Line>,
 ) -> Option<Work> {
-    let latest = request_revision(params).unwrap_or_default();
-    changed_lines(server.refresh().unwrap_or_default(), latest, lines);
+    let changed = server.refresh().unwrap_or_default();
+    // The revision read only when there is a change to tell.
+    if changed != Changed::default() {
+        changed_lines(changed, request_revision(params).unwrap_or_default(), lines);
+    }
     let call = server.prepare(id, params);
     to_serve(server, id, call, lines)
 }
@@ -316,18 +319,10 @@ pub(crate) fn resources(
         return None;
     }
     let opened = match method {
-        "resources/list" => match server.prepare_resources_list(id, params) {
-            Ok(Listed::Now(page, latest)) => {
-                lines.push(listed(id, page, latest));
-                return None;
-            }
-            Ok(Listed::Read(call)) => return to_serve(server, id, Ok(*call), lines),
-            Err(error) => Err(error),
-        },
-        "resources/read" => {
-            let call = server.prepare_read(id, params);
-            return to_serve(server, id, call, lines);
-        }
+        "resources/list" => server.prepare_resources_list(id, params),
+        "resources/read" => server
+            .prepare_read(id, params)
+            .map(|call| Opened::Read(Box::new(call))),
         "subscriptions/listen" => server.prepare_listen(id, params),
         "resources/subscribe" => server.prepare_subscribe(id, params),
         "resources/unsubscribe" => server
@@ -980,10 +975,7 @@ fn serve_loop(
         }
         output.flush()?;
     }
-    match stopped.or(unwatched) {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
+    stopped.or(unwatched).map_or(Ok(()), Err)
 }
 
 /// Ends `call`, never served, as the server takes no call more: its answer says so, unless its

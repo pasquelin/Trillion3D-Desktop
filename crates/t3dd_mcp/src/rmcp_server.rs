@@ -1079,8 +1079,10 @@ pub async fn serve_rmcp(
                 return Err(io::Error::other("the writer of the output stopped"));
             }
         }
-        // Its answers handed: a stream it opened at once is acknowledged, then told.
-        {
+        // Its answers handed: a stream it opened at once is acknowledged, then told. No stream
+        // is open before the watcher starts (at the first request that opens or ends one): a
+        // connection that never sent one never takes the lock here.
+        if watcher.is_some() {
             let mut server = lock(&server);
             server.handed_now();
             kick.wake(&mut server);
@@ -1130,11 +1132,7 @@ pub async fn serve_rmcp(
     }
     let mut ends = Vec::new();
     lock(&server).close_subscriptions(&mut ends);
-    for end in ends {
-        if lines.send(Line::Bytes(end)).await.is_err() {
-            break;
-        }
-    }
+    let _told = tell(&lines, &mut ends).await;
     // Should `rmcp` have stopped of itself (a write it refused, the `ping` it never took, or
     // its end before the answer to the `ping`), the requests it left unanswered are answered
     // now; otherwise none is: a request its client cancelled gets no answer.

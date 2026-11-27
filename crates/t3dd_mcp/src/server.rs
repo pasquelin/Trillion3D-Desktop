@@ -819,12 +819,12 @@ impl McpServer {
         &self,
         id: &Value,
         params: &Value,
-    ) -> Result<Listed, RpcError> {
+    ) -> Result<Opened, RpcError> {
         let latest = request_revision(params)?;
         let cursor = params["cursor"].as_str();
         let served = self.served()?;
         if let Some(page) = served.resources_page(cursor).map_err(unknown_cursor)? {
-            return Ok(Listed::Now(page, latest));
+            return Ok(Opened::Now(Outcome::Page(page)));
         }
         let call = PreparedCall::of_resources(
             id,
@@ -836,7 +836,7 @@ impl McpServer {
                 generation: served.generation,
             },
         );
-        Ok(Listed::Read(Box::new(call)))
+        Ok(Opened::Read(Box::new(call)))
     }
 
     /// `subscriptions/listen` of the request `id` (revision `2026-07-28`): the subscription it
@@ -926,9 +926,7 @@ impl McpServer {
             let notice = self
                 .subscriptions
                 .open(&opening, OPENED_NOW, &[], &self.settings)?;
-            return Ok(Opened::Now(
-                notice.map_or_else(|| Outcome::Result(json!({})), Outcome::Notice),
-            ));
+            return Ok(Opened::Now(opened_outcome(notice)));
         }
         Ok(Opened::Read(Box::new(PreparedCall::of_resources(
             id,
@@ -1206,15 +1204,12 @@ impl McpServer {
             && let (Some(envelope), Some((uri, _))) = (envelopes.first(), opening.uris.first())
             && envelope["status"] != "done"
         {
-            if envelope["error"]["code"] == codes::NOT_FOUND.as_str() {
-                return Err(unknown_resource(uri, false));
-            }
-            return Err(unreadable_events(envelope.clone()));
+            return Err(refused_read(envelope, uri, false));
         }
         let notice = self
             .subscriptions
             .open(opening, call.number, &lasts, &self.settings)?;
-        Ok(notice.map_or_else(|| Outcome::Result(json!({})), Outcome::Notice))
+        Ok(opened_outcome(notice))
     }
 
     /// The contents of the resource `uri` of `topic`, read by `call`, from `envelope`: the
@@ -1228,11 +1223,7 @@ impl McpServer {
         envelope: &Value,
     ) -> Result<Outcome, RpcError> {
         if envelope["status"] != "done" {
-            let code = envelope["error"]["code"].as_str();
-            if code == Some(codes::NOT_FOUND.as_str()) {
-                return Err(unknown_resource(uri, call.latest));
-            }
-            return Err(unreadable_events(envelope.clone()));
+            return Err(refused_read(envelope, uri, call.latest));
         }
         let page = &envelope["result"];
         self.subscriptions
@@ -1319,22 +1310,20 @@ impl McpServer {
     }
 }
 
-/// How the opening of a subscription goes on: `Read`, the first read of its topics through the
-/// host; `Now`, answered at once.
+/// How a request of the resources goes on (the opening of a subscription, a page of
+/// `resources/list`): `Read`, a call of the host first (the first read of its topics, the
+/// listing of the topics); `Now`, answered at once.
 pub(crate) enum Opened {
-    /// The first read of its topics, to make through the host.
+    /// The call of the host to make first.
     Read(Box<PreparedCall>),
-    /// Opened now, or open already: its outcome.
+    /// Answered now (opened now, open already, a page of the topics listed): its outcome.
     Now(Outcome),
 }
 
-/// The page of `resources/list`: `Now`, served from the pages of the catalogue, to a request of
-/// the revision of its flag; `Read`, the topics to list through the host first.
-pub(crate) enum Listed {
-    /// The page, and whether the request is of the revision `2026-07-28`.
-    Now(Page, bool),
-    /// The listing of the topics, to make through the host.
-    Read(Box<PreparedCall>),
+/// The outcome of a subscription opened: the acknowledgment of its stream, `notice`, or, for
+/// `resources/subscribe`, its empty result.
+fn opened_outcome(notice: Option<Vec<u8>>) -> Outcome {
+    notice.map_or_else(|| Outcome::Result(json!({})), Outcome::Notice)
 }
 
 /// The error of a host that answered no envelope.
@@ -1364,6 +1353,15 @@ fn unreadable_events(envelope: Value) -> RpcError {
     );
     error.data = Some(envelope);
     error
+}
+
+/// The error of the read of the resource `uri` the host refused (`envelope` says why), to a
+/// request of the revision `latest`: a topic it does not know is a resource unknown.
+fn refused_read(envelope: &Value, uri: &str, latest: bool) -> RpcError {
+    if envelope["error"]["code"] == codes::NOT_FOUND.as_str() {
+        return unknown_resource(uri, latest);
+    }
+    unreadable_events(envelope.clone())
 }
 
 /// The job `envelope` says its call launched (`pending` with its ticket).
