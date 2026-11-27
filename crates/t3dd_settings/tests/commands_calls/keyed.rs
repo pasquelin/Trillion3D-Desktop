@@ -1,0 +1,426 @@
+//! A setting per key whose keys may each have a default of their own, given by a module
+//! (`docs/design/reglages.md`, amendment 20): resolved and explained key by key, refused at
+//! the freeze when it breaks a rule, kept by a registry made again for another machine, named
+//! for the check of the constants, and free after the freeze.
+
+use serde_json::json;
+use t3dd_base::{HostKind, HostProfile, NameKey};
+use t3dd_command::Status;
+use t3dd_reflect::Reflect;
+use t3dd_settings::commands::SettingsSearch;
+use t3dd_settings::commands::forms::{CoverageResult, Description, GetResult, ProvenanceResult};
+use t3dd_settings::{
+    ClearRequest, ClearWhat, DeclaredKey, DefaultRule, EntryValue, FactView, KeyDefault,
+    KeySetFault, SettingDecl, SettingSetDecl, SettingTarget, SettingValue, Settings, SettingsBatch,
+    SettingsBuilder, SettingsEntry, SettingsError, SettingsRegistry, Source, VersionOut,
+    WriteRequest, codes,
+};
+
+use crate::host::{
+    FAST_LANE_WEIGHT, Host, LANE_KINDS, LANE_MODULE, LANE_SET, LaneSettings, Outcome, SWIFT_MODULE,
+    Start, lane_keys, value,
+};
+
+/// The name of the fast lane, whose default the module `swift` gives.
+const FAST: &str = "lane.fast.weight";
+
+/// The name of the slow lane, which takes the default of the declaration.
+const SLOW: &str = "lane.slow.weight";
+
+/// A host with the lanes.
+fn keyed_host() -> Host {
+    Host::new(Start {
+        keyed: true,
+        ..Start::default()
+    })
+}
+
+/// The key `text`.
+fn key(text: &str) -> NameKey {
+    match NameKey::new(text) {
+        Ok(key) => key,
+        Err(error) => panic!("{text} is a key: {error:?}"),
+    }
+}
+
+/// The default `value` the module `swift` gives a key.
+fn swift(value: SettingValue) -> KeyDefault {
+    KeyDefault {
+        value,
+        module: SWIFT_MODULE,
+        text: "FAST_LANE_WEIGHT",
+    }
+}
+
+/// A registry of the lanes: each list of keys declared in turn under [`LANE_KINDS`], then
+/// `sets`, each of the module of the lanes.
+fn freeze_lanes(
+    keys: &[&[DeclaredKey]],
+    sets: &[&'static SettingSetDecl],
+) -> Result<SettingsRegistry, SettingsError> {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    for keys in keys {
+        builder.declare_keys(LANE_KINDS, keys);
+    }
+    for set in sets {
+        builder.add_set(LANE_MODULE, set)?;
+    }
+    builder.freeze().map(|(registry, _)| registry)
+}
+
+/// The default of `name` and the module that gives it, as `setting.describe` says them.
+fn described(host: &mut Host, name: &str) -> Result<(String, String), Box<dyn std::error::Error>> {
+    let envelope = host.run("setting.describe", &json!({ "name": name }).to_string());
+    let description = envelope.result_as::<Description>().ok_or("a description")?;
+    Ok((
+        description.default.clone(),
+        description.default_module.clone(),
+    ))
+}
+
+/// The value and the origin of the position of the default of `name`, as
+/// `setting.source.list` gives it for the common value.
+fn default_row(
+    host: &mut Host,
+    name: &str,
+) -> Result<(String, String), Box<dyn std::error::Error>> {
+    let envelope = host.run("setting.source.list", &json!({ "name": name }).to_string());
+    let provenance = envelope
+        .result_as::<ProvenanceResult>()
+        .ok_or("a provenance")?;
+    let row = provenance.rows.first().ok_or("the common row")?;
+    let default = row
+        .candidates
+        .iter()
+        .find(|candidate| candidate.position == "default")
+        .ok_or("the position of the default")?;
+    Ok((default.value.clone(), default.origin.clone()))
+}
+
+#[test]
+fn keyed_default_per_key_is_explained() -> Outcome {
+    let mut host = keyed_host();
+    let fast = FAST_LANE_WEIGHT.to_string();
+    let declared = LaneSettings::WEIGHT_DEFAULT.to_string();
+    // Each key runs its own default: the module's, or the declaration's.
+    assert_eq!(value(&mut host, FAST)?, fast);
+    assert_eq!(value(&mut host, SLOW)?, declared);
+    // The description says the default of the key and the module that gave it.
+    assert_eq!(
+        described(&mut host, FAST)?,
+        (fast.clone(), String::from("swift"))
+    );
+    assert_eq!(
+        described(&mut host, SLOW)?,
+        (declared.clone(), String::new())
+    );
+    // The provenance says where the default comes from.
+    assert_eq!(
+        default_row(&mut host, FAST)?,
+        (fast.clone(), String::from("module swift"))
+    );
+    assert_eq!(
+        default_row(&mut host, SLOW)?,
+        (declared, String::from("code"))
+    );
+    // Written, then cleared: the key comes back to its own default.
+    let set = host.run(
+        "setting.set",
+        &json!({ "name": FAST, "value": "20" }).to_string(),
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    assert_eq!(value(&mut host, FAST)?, "20");
+    let cleared = host.run("setting.clear", &json!({ "names": [FAST] }).to_string());
+    assert_eq!(cleared.status, Status::Done, "{cleared:?}");
+    assert_eq!(value(&mut host, FAST)?, fast);
+    Ok(())
+}
+
+/// The rounds that make the buffers of the task, before the rounds measured.
+const WARM_ROUNDS: u64 = 4;
+
+/// The rounds measured.
+const MEASURED_ROUNDS: u64 = 8;
+
+#[test]
+fn keyed_default_costs_nothing_after_the_freeze() -> Outcome {
+    let mut registry = freeze_lanes(&[&lane_keys()], &[&LANE_SET])?;
+    let mut batch = SettingsBatch::new();
+    let mut out = VersionOut::new();
+    let fast = || SettingTarget::Name(Box::from(FAST));
+    for step in 0..WARM_ROUNDS + MEASURED_ROUNDS {
+        // A write of the key, then its clear: back to the default its module gives.
+        batch.push(
+            step,
+            SettingsEntry::Write(WriteRequest {
+                target: fast(),
+                value: EntryValue::Value(SettingValue::Unsigned(
+                    u64::from(FAST_LANE_WEIGHT) + 1 + step % 2,
+                )),
+                source: Source::Session,
+                dry_run: false,
+            }),
+        );
+        batch.push(
+            step,
+            SettingsEntry::Clear(ClearRequest {
+                what: ClearWhat::One(fast()),
+                source: Source::Session,
+            }),
+        );
+        let mut version = None;
+        let counted = allocation_counter::measure(|| {
+            version = registry.apply_batch(&mut batch, &mut out);
+        });
+        // What the task released, the names read included, is freed off the frame, as the
+        // service batch does between two batches.
+        if let Some(version) = version {
+            batch.give_back_version(version);
+        }
+        out.free_released();
+        if step >= WARM_ROUNDS {
+            assert_eq!(
+                (counted.count_total, counted.count_current),
+                (0, 0),
+                "round {step}: a write and a clear of a key allocate and free nothing"
+            );
+        }
+        let lanes = registry.current(&LANE_SET, None).ok_or("the lanes")?;
+        assert_eq!(
+            lanes.read_keyed(LaneSettings::WEIGHT.field, 0),
+            SettingValue::Unsigned(u64::from(FAST_LANE_WEIGHT)),
+            "round {step}: the clear gives back the default of the key"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn keyed_default_out_of_bounds_is_refused_at_freeze() {
+    let refusals = [
+        (SettingValue::Unsigned(u64::MAX), codes::OUT_OF_RANGE),
+        (SettingValue::Bool(true), codes::WRONG_TYPE),
+    ];
+    for (given, code) in refusals {
+        let keys = [DeclaredKey::with_default(key("fast"), swift(given.clone()))];
+        let Err(error) = freeze_lanes(&[&keys], &[&LANE_SET]) else {
+            panic!("{given:?} is refused");
+        };
+        assert!(
+            matches!(
+                &error,
+                SettingsError::KeyDefaultRefused { setting: "lane.*.weight", key: refused, module, .. }
+                    if *refused == key("fast") && *module == SWIFT_MODULE
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.code(), Some(code), "{error}");
+        let message = error.to_string();
+        assert!(
+            message.contains("`swift`") && message.contains("`fast`"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn key_given_twice_is_refused() {
+    let other = KeyDefault {
+        module: LANE_MODULE,
+        ..swift(SettingValue::Unsigned(u64::from(FAST_LANE_WEIGHT)))
+    };
+    let given = swift(SettingValue::Unsigned(u64::from(FAST_LANE_WEIGHT)));
+    let cases = [
+        // Two modules, two defaults.
+        (
+            [
+                DeclaredKey::with_default(key("fast"), given.clone()),
+                DeclaredKey::with_default(key("fast"), other),
+            ],
+            (Some(SWIFT_MODULE), Some(LANE_MODULE)),
+        ),
+        // Once with a default, once without.
+        (
+            [
+                DeclaredKey::with_default(key("fast"), given),
+                DeclaredKey::plain(key("fast")),
+            ],
+            (Some(SWIFT_MODULE), None),
+        ),
+    ];
+    for (keys, (first, second)) in cases {
+        let error = freeze_lanes(&[&keys], &[&LANE_SET]).err();
+        assert_eq!(
+            error,
+            Some(SettingsError::BadKeySet {
+                keys: LANE_KINDS,
+                fault: KeySetFault::KeyTwice {
+                    key: key("fast"),
+                    first,
+                    second,
+                },
+            })
+        );
+    }
+}
+
+#[test]
+fn key_set_declared_again_differently_is_refused() -> Outcome {
+    let keys = lane_keys();
+    // The same keys twice: nothing changes.
+    let registry = freeze_lanes(&[&keys, &keys], &[&LANE_SET])?;
+    let lanes = registry.current(&LANE_SET, None).ok_or("the lanes")?;
+    assert_eq!(
+        lanes.read_keyed(LaneSettings::WEIGHT.field, 0),
+        SettingValue::Unsigned(u64::from(FAST_LANE_WEIGHT))
+    );
+    // Another default the second time: refused.
+    let other = [
+        DeclaredKey::plain(key("fast")),
+        DeclaredKey::plain(key("slow")),
+    ];
+    assert_eq!(
+        freeze_lanes(&[&keys, &other], &[&LANE_SET]).err(),
+        Some(SettingsError::BadKeySet {
+            keys: LANE_KINDS,
+            fault: KeySetFault::DeclaredTwiceDifferently,
+        })
+    );
+    Ok(())
+}
+
+/// The weight of a lane by a rule on the machine: the fast weight wherever it runs.
+fn fast_weight(_: &FactView<'_>) -> SettingValue {
+    SettingValue::Unsigned(u64::from(FAST_LANE_WEIGHT))
+}
+
+/// The weight of the lanes, its default by a rule.
+static RULED_WEIGHT: [SettingDecl; 1] = [SettingDecl {
+    name: "lane.*.weight",
+    default: DefaultRule::Derived {
+        rule: fast_weight,
+        reads: &[],
+    },
+    ..LaneSettings::DECL.settings[0]
+}];
+
+/// The lanes whose weight follows a rule.
+static RULED_SET: SettingSetDecl = SettingSetDecl {
+    settings: &RULED_WEIGHT,
+    ..*LaneSettings::DECL
+};
+
+#[test]
+fn keyed_default_on_a_rule_is_refused() {
+    assert_eq!(
+        freeze_lanes(&[&lane_keys()], &[&RULED_SET]).err(),
+        Some(SettingsError::BadKeySet {
+            keys: LANE_KINDS,
+            fault: KeySetFault::DefaultOnRule {
+                setting: "lane.*.weight",
+                key: key("fast"),
+            },
+        })
+    );
+}
+
+#[test]
+fn keyed_defaults_serve_one_setting() {
+    // Two settings per key of the lanes: `lane.*.weight` and `lane.weight.*`.
+    let both: [&'static SettingSetDecl; 2] = [&LANE_SET, LaneSettings::DECL];
+    assert_eq!(
+        freeze_lanes(&[&lane_keys()], &both).err(),
+        Some(SettingsError::BadKeySet {
+            keys: LANE_KINDS,
+            fault: KeySetFault::DefaultsShared {
+                first: "lane.*.weight",
+                second: "lane.weight.*",
+            },
+        })
+    );
+    // Keys without defaults of their own serve both, as before.
+    let plain = lane_keys().map(|declared| DeclaredKey::plain(declared.key));
+    assert!(freeze_lanes(&[&plain], &both).is_ok());
+}
+
+#[test]
+fn machine_check_keeps_keyed_defaults() -> Outcome {
+    let mut host = keyed_host();
+    // A preview on another machine makes a registry again from the declarations: the lanes,
+    // named with their key in the middle, with the default the module gives the fast one.
+    let preview = host.run(
+        "setting.get",
+        &json!({
+            "names": [FAST, SLOW],
+            "facts": [{"name": "cpu.allowed_units", "value": "16"}],
+        })
+        .to_string(),
+    );
+    assert_eq!(preview.status, Status::Done, "{preview:?}");
+    let states = &preview
+        .result_as::<GetResult>()
+        .ok_or("the preview")?
+        .states;
+    let values: Vec<(&str, &str)> = states
+        .iter()
+        .map(|state| (state.name.as_str(), state.value.as_str()))
+        .collect();
+    let fast = FAST_LANE_WEIGHT.to_string();
+    let declared = LaneSettings::WEIGHT_DEFAULT.to_string();
+    assert_eq!(values, [(FAST, fast.as_str()), (SLOW, declared.as_str())]);
+    Ok(())
+}
+
+#[test]
+fn keyed_default_constant_is_named() -> Outcome {
+    let mut host = keyed_host();
+    let coverage = host.run("setting.coverage.check", "{}");
+    let named = &coverage
+        .result_as::<CoverageResult>()
+        .ok_or("the coverage")?
+        .named_constants;
+    // The path of the constant, as written, under the full name of the key; the key without
+    // a default of its own names none.
+    assert!(
+        named
+            .iter()
+            .any(|line| line == "lane.fast.weight (default) <- crate::host::FAST_LANE_WEIGHT"),
+        "{named:?}"
+    );
+    assert!(
+        !named.iter().any(|line| line.starts_with(SLOW)),
+        "{named:?}"
+    );
+    // The line of a declaration reads its own default, even when its first key has one of its
+    // own: a default of the declaration out of its bounds is still said.
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    builder.declare_keys(LANE_KINDS, &lane_keys());
+    builder.add_set(LANE_MODULE, WideSettings::DECL)?;
+    let (registry, _) = builder.freeze()?;
+    let coverage = SettingsSearch::coverage_of(&registry);
+    assert!(
+        coverage
+            .incomplete
+            .iter()
+            .any(|row| row.name == "wide.weight.*"
+                && row
+                    .lacks
+                    .iter()
+                    .any(|lack| lack == "a default within its bounds")),
+        "{:?}",
+        coverage.incomplete
+    );
+    Ok(())
+}
+
+/// A weight per lane whose declaration gives a default out of its bounds.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "wide.settings", version = 1, default)]
+#[settings(domain = "wide", group = none)]
+struct WideSettings {
+    /// The weight of a lane.
+    #[reflect(range(1..=50), unit = "none")]
+    #[setting(default = 99, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player, keys = "lane_kinds")]
+    weight: t3dd_settings::KeyedSetting<u32>,
+}
