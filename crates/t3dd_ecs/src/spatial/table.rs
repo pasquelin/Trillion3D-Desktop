@@ -929,9 +929,9 @@ impl HierarchyTable {
         }
     }
 
-    /// Closes each page of `closing` once: the slots taken off by `take_run_off` leave it, those
-    /// left are placed again from the first that moves, then each page is weighed once for a
-    /// merge.
+    /// Closes each page of `closing` once: the slots taken off by `take_run_off` leave it from the
+    /// first of them, those left after it are placed again, then each page is weighed once for
+    /// a merge.
     pub(crate) fn close_pages(&mut self, closing: &mut Vec<u32>) {
         for &page in closing.iter() {
             let Self { pages, nodes, .. } = &mut *self;
@@ -949,7 +949,21 @@ impl HierarchyTable {
                 .iter()
                 .position(|slot| !live(slot))
                 .unwrap_or(found.slots.len());
-            found.slots.retain(|slot| live(slot));
+            // From the first dead slot on only: those before it are neither read again nor
+            // moved (docs/design/ecs.md amendment 31 point 13 (b)).
+            let mut kept = from;
+            for at in from.saturating_add(1)..found.slots.len() {
+                let Some(&slot) = found.slots.get(at) else {
+                    break;
+                };
+                if live(&slot) {
+                    if let Some(to) = found.slots.get_mut(kept) {
+                        *to = slot;
+                    }
+                    kept = kept.saturating_add(1);
+                }
+            }
+            found.slots.truncate(kept);
             self.reseat(page, from);
         }
         for &page in closing.iter() {
