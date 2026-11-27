@@ -231,6 +231,20 @@ impl FrozenResources {
         self.key_of::<T>().ok_or(EcsError::UnknownType)
     }
 
+    /// Why the resource of `key` is not a `T` the world holds, read on a refusal only:
+    /// `WrongType` when `key` is the key of another type, `NoComponent` when the world has
+    /// no `T` now.
+    fn missing<T: Resource>(&self, key: ResourceKey) -> EcsError {
+        let holds_t = self
+            .decl(key)
+            .is_some_and(|decl| decl.value_type() == TypeId::of::<T>());
+        if holds_t {
+            EcsError::NoComponent
+        } else {
+            EcsError::WrongType
+        }
+    }
+
     /// The count of types of resources.
     pub fn len(&self) -> usize {
         self.table.len()
@@ -388,7 +402,10 @@ impl WorldCells {
         self.draw_key.store(draw_key, Ordering::Release);
     }
 
-    /// The resource `T` of the key `key`, borrowed in shared mode, without waiting.
+    /// The resource `T` of the key `key`, borrowed in shared mode, without waiting: `Busy`
+    /// while it is written, `WrongType` for the key of another type, `NoComponent` when the
+    /// world has none now. The type is checked by the cast of the value; the declaration of
+    /// the key is read on a refusal only.
     fn read_resource<T: Resource>(&self, key: ResourceKey) -> Result<AtomicRef<'_, T>, EcsError> {
         let value = self
             .resources
@@ -397,11 +414,11 @@ impl WorldCells {
             .try_borrow()
             .map_err(|_| EcsError::Busy)?;
         AtomicRef::filter_map(value, |value| value.as_deref()?.downcast_ref::<T>())
-            .ok_or(EcsError::NoComponent)
+            .ok_or_else(|| self.types.resources().missing::<T>(key))
     }
 
     /// The resource `T` of the key `key`, borrowed in exclusive mode, without waiting, and its
-    /// version.
+    /// version: the refusals of `read_resource`, `Busy` while it is borrowed elsewhere.
     fn write_resource<T: Resource>(
         &self,
         key: ResourceKey,
@@ -410,7 +427,7 @@ impl WorldCells {
         let value = slot.value.try_borrow_mut().map_err(|_| EcsError::Busy)?;
         let value =
             AtomicRefMut::filter_map(value, |value| value.as_deref_mut()?.downcast_mut::<T>())
-                .ok_or(EcsError::NoComponent)?;
+                .ok_or_else(|| self.types.resources().missing::<T>(key))?;
         Ok((value, &slot.version))
     }
 }
@@ -464,7 +481,15 @@ impl StorageShare {
     /// The resource `T`, to read: `Busy` while it is written, `NoComponent` when the world
     /// has none now.
     pub fn resource_read<T: Resource>(&self) -> Result<ResourceRead<'_, T>, EcsError> {
-        let key = self.cells.types.resources().key_or_unknown::<T>()?;
+        self.resource_read_at::<T>(self.cells.types.resources().key_or_unknown::<T>()?)
+    }
+
+    /// `resource_read` by the key of `T` found once (`FrozenResources::key_of`), without a
+    /// search by type: the same refusals, `WrongType` for the key of another type.
+    pub fn resource_read_at<T: Resource>(
+        &self,
+        key: ResourceKey,
+    ) -> Result<ResourceRead<'_, T>, EcsError> {
         Ok(ResourceRead {
             value: self.cells.read_resource::<T>(key)?,
         })
@@ -542,7 +567,15 @@ impl World {
 
     /// The resource `T`, to read.
     pub fn resource<T: Resource>(&self) -> Result<ResourceRead<'_, T>, EcsError> {
-        let key = self.cells.types.resources().key_or_unknown::<T>()?;
+        self.resource_at::<T>(self.cells.types.resources().key_or_unknown::<T>()?)
+    }
+
+    /// `resource` by the key of `T` found once (`FrozenResources::key_of`), without a search
+    /// by type: the same refusals, `WrongType` for the key of another type.
+    pub fn resource_at<T: Resource>(
+        &self,
+        key: ResourceKey,
+    ) -> Result<ResourceRead<'_, T>, EcsError> {
         Ok(ResourceRead {
             value: self.cells.read_resource::<T>(key)?,
         })
@@ -554,8 +587,18 @@ impl World {
     /// write of a command and the restoration of a rollback, so that the key of the generator
     /// follows it.
     pub fn resource_mut<T: Resource>(&mut self) -> Result<ResourceWrite<'_, T>, EcsError> {
+        let key = self.cells.types.resources().key_or_unknown::<T>()?;
+        self.resource_mut_at::<T>(key)
+    }
+
+    /// `resource_mut` by the key of `T` found once (`FrozenResources::key_of`), without a
+    /// search by type: the same refusals, the same versions marked, `WrongType` for the key
+    /// of another type.
+    pub fn resource_mut_at<T: Resource>(
+        &mut self,
+        key: ResourceKey,
+    ) -> Result<ResourceWrite<'_, T>, EcsError> {
         let resources = self.cells.types.resources();
-        let key = resources.key_or_unknown::<T>()?;
         if resources.is_seed(key) {
             return Err(EcsError::WrongType);
         }
