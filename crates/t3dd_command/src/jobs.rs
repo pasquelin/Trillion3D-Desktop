@@ -1520,7 +1520,7 @@ impl Registry {
                     priority,
                 };
                 // Only a wake that comes from now on takes it again: an old one is spent.
-                slot.storage_woken.store(false, Ordering::Release);
+                slot.forget_storage_wake();
                 if self.sleep_until(job, track, t3dd_base::TickIndex(next)) {
                     return self.park(slot, task, false);
                 }
