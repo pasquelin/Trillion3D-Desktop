@@ -450,11 +450,7 @@ fn sent_calls_draw_track_identities() -> Outcome {
 }
 
 /// A global command of test: sets the value of what the service lot lends.
-fn global_tune(
-    raw: &dyn Reflect,
-    out: &mut dyn Reflect,
-    ctx: &mut ControlCtx<'_>,
-) -> HandlerResult {
+fn global_set(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
     let value = value_as::<ValueArgs>(raw)
         .ok_or_else(crate::gate::internal)?
         .value;
@@ -465,12 +461,12 @@ fn global_tune(
     Ok(Applied::Done)
 }
 
-static GLOBAL_TUNE: CommandDecl = CommandDecl::new(
+static GLOBAL_SET: CommandDecl = CommandDecl::new(
     "gi.set",
     "Set the value every track shares.",
     desc!(ValueArgs),
     desc!(ValueResult),
-    Entry::Control(global_tune),
+    Entry::Control(global_set),
 )
 .examples(&[Example {
     args: "{\"value\":1}",
@@ -481,7 +477,7 @@ static GLOBAL_TUNE: CommandDecl = CommandDecl::new(
 
 static GLOBAL_SET_OF: CommandSet = CommandSet {
     module: Some(ModuleName("gi")),
-    commands: &[&GLOBAL_TUNE],
+    commands: &[&GLOBAL_SET],
     topics: &[],
 };
 
@@ -522,16 +518,7 @@ fn global_commands_open_once_and_never_grow() -> Outcome {
     // Warm: what the storage of test makes at its first service is made.
     counted_pass(&registry, &mut global, &mut main, &mut lent, TickIndex(0));
     // The outbound queue full: every answer of a pass waits in its table.
-    while registry
-        .outbound
-        .push(Box::new(Envelope::new(
-            crate::ids::InvocationId::NONE,
-            MAIN,
-            CallOrigin::Local,
-            crate::ids::Author::FIRST_PERSON,
-        )))
-        .is_ok()
-    {}
+    while registry.outbound.push(filler()).is_ok() {}
     let mut source = interface();
     let places = registry.global_queue.capacity();
     for round in 0..2 {
@@ -555,20 +542,29 @@ fn global_commands_open_once_and_never_grow() -> Outcome {
         let counted = counted_pass(&registry, &mut global, &mut main, &mut lent, played);
         assert_eq!(counted, 0, "round {round}");
         let out = drain(&registry);
-        assert_eq!((out.len(), global.waiting()), (places, 0));
-        assert!(out.iter().all(|envelope| envelope.status == Status::Done));
+        assert_eq!(global.waiting(), 0);
+        let values: Vec<i64> = out
+            .iter()
+            .filter_map(|envelope| envelope.result_as::<ValueResult>().map(|set| set.value))
+            .collect();
+        assert_eq!(values, (0..i64::try_from(places)?).collect::<Vec<_>>());
         // Full again for the next round.
         for _ in 0..out.len() {
             registry
                 .outbound
-                .push(Box::new(Envelope::new(
-                    crate::ids::InvocationId::NONE,
-                    MAIN,
-                    CallOrigin::Local,
-                    crate::ids::Author::FIRST_PERSON,
-                )))
+                .push(filler())
                 .map_err(|_| "a place out")?;
         }
     }
     Ok(())
+}
+
+/// An envelope that only takes a place in the outbound queue.
+fn filler() -> Box<Envelope> {
+    Box::new(Envelope::new(
+        crate::ids::InvocationId::NONE,
+        MAIN,
+        CallOrigin::Local,
+        crate::ids::Author::FIRST_PERSON,
+    ))
 }
