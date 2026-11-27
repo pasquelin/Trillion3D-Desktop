@@ -188,16 +188,15 @@ fn resolve(count: Count, auto: u32) -> u32 {
     }
 }
 
-/// `count`, or the places `rule` gives over `places` places, within `range`, the range of
-/// the setting it stands for (the function of the registry).
+/// `count`, or the places `rule` gives over `reserved` participants (`reserve_participants`),
+/// within `range`, the range of the setting it stands for (the function of the registry).
 fn per_place(
     count: Count,
-    places: usize,
+    reserved: u32,
     rule: ReserveRule,
     range: core::ops::RangeInclusive<u32>,
 ) -> NonZeroUsize {
-    let places = u32::try_from(places).unwrap_or(u32::MAX);
-    let wanted = resolve(count, rule.places_within(places, range));
+    let wanted = resolve(count, rule.places_within(reserved, range));
     NonZeroUsize::new(usize::try_from(wanted).unwrap_or(usize::MAX)).unwrap_or(NonZeroUsize::MIN)
 }
 
@@ -562,6 +561,10 @@ impl Scheduler {
         super::check::check_resolved(config, counts.frame, participants, topology, None)?;
         let workers = participants.max(counts.frame + counts.service).max(1) as usize;
         let places = workers + config.attached_participants_max as usize;
+        // The participants the reserves count, the count the registry reads too (amendment 26
+        // point 20 (b)).
+        let reserved =
+            crate::commands::reserve_participants(participants, config.attached_participants_max);
         // The policy of the arenas, read once for the lock of its writers and for its words.
         let policy = arena_policy(config);
         let account = declare_account("task.arena").map_err(|_| TaskError::AccountsFull)?;
@@ -588,20 +591,20 @@ impl Scheduler {
             domain_masks: (0..domains).map(|_| ParticipantMask::new(places)).collect(),
             globals: GlobalQueues::new(per_place(
                 config.global_queue_slots,
-                places,
+                reserved,
                 config.global_queue_rule,
                 crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE,
             )),
             pool: TaskPool::new(
                 per_place(
                     config.fixed_task_slots,
-                    places,
+                    reserved,
                     config.fixed_task_rule,
                     crate::commands::TaskSettings::FIXED_TASK_SLOTS_RANGE,
                 ),
                 per_place(
                     config.boxed_task_slots,
-                    places,
+                    reserved,
                     config.global_queue_rule,
                     crate::commands::TaskSettings::BOXED_TASK_SLOTS_RANGE,
                 ),
@@ -690,7 +693,7 @@ impl Scheduler {
             graphs: crate::graph::GraphRuntime::new(&config.graph, places),
             lanes,
             timers: crate::timer::TimerTable::new(&config.timers),
-            jobs: crate::job::JobTable::new(&config.jobs, places, lane_cases),
+            jobs: crate::job::JobTable::new(&config.jobs, places, reserved, lane_cases),
             signals: crate::diagnostics::TaskSignals::new(config),
         });
         tune(&shared.tunables, config, &resolved);

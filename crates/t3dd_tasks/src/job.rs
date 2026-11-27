@@ -30,12 +30,22 @@ use crate::participant::{
 use crate::queue::{Band, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token};
 
 // The largest table of the jobs the settings admit — the most places of the commands
-// (`job.max_running`), one more per possible participant, the most places of the jobs in
+// (`job.max_running`), one more per place of participant, the most places of the jobs in
 // steps — holds in the place of a token: a step never names another place.
 const _: () = {
     let (_, most_commands) = t3dd_command::settings::bounds::JOB_MAX_RUNNING;
-    let participants = *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64
-        + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64;
+    let (most, frame, service) = (
+        *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64,
+        *TaskSettings::FRAME_WORKERS_RANGE.end() as u64,
+        *TaskSettings::SERVICE_WORKERS_RANGE.end() as u64,
+    );
+    // The places of the participants: the most participants, or the workers past them.
+    let workers = if most > frame + service {
+        most
+    } else {
+        frame + service
+    };
+    let participants = workers + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64;
     assert!(
         most_commands as u64 + participants + JOB_SLOTS_MOST as u64
             <= crate::queue::TOKEN_PLACE_MASK + 1
@@ -633,21 +643,22 @@ fn free_places(range: core::ops::Range<u32>) -> BoundedQueue<u32> {
 }
 
 impl JobTable {
-    /// The reserves of `config`, for `participants` possible participants and `lanes` lanes:
-    /// its values within the bounds of their declarations, which `Scheduler::start` checked
-    /// first. Off the frame: at start.
-    pub(crate) fn new(config: &JobConfig, participants: usize, lanes: u32) -> Self {
+    /// The reserves of `config`, for `participants` places of participants, `reserved`
+    /// participants counted by the reserves (`reserve_participants`, the count the registry
+    /// reads too) and `lanes` lanes: its values within the bounds of their declarations,
+    /// which `Scheduler::start` checked first. Off the frame: at start.
+    pub(crate) fn new(config: &JobConfig, participants: usize, reserved: u32, lanes: u32) -> Self {
         let participants = u32::try_from(participants).unwrap_or(u32::MAX);
         let stepped = match config.job_slots {
             Count::Auto => config
                 .job_slots_rule
-                .places_within(participants, TaskSettings::JOB_SLOTS_RANGE),
+                .places_within(reserved, TaskSettings::JOB_SLOTS_RANGE),
             Count::Set(slots) => slots,
         };
         // A job of a command that ends, or is parked, gives its place back to the registry
         // before the place of this reserve: each participant that may play a step at once
         // holds one more (amendment 23 point 1). `job.max_running`, which `t3dd_command`
-        // declares and checks, is taken as it is.
+        // declares, was checked within its bounds at start.
         let command = config.command_places.saturating_add(participants);
         let total = command.saturating_add(stepped);
         Self {

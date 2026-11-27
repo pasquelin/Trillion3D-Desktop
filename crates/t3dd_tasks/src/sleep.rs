@@ -141,11 +141,18 @@ impl Sleep {
     /// One searcher stops; whether it was the last.
     #[inline]
     pub(crate) fn end_search(&self, family: Family) -> bool {
-        self.searching[family.index()]
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
-                Some(count.saturating_sub(1))
-            })
-            .is_ok_and(|before| before == 1)
+        let before = self.searching[family.index()].try_update(
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+            |count| Some(count.saturating_sub(1)),
+        );
+        debug_assert!(
+            before != Ok(0),
+            "a search ended that nobody counted: every end of a search follows its start, and a \
+             count that went wrong would leave a poster believing a searcher is out there, a \
+             wake lost (amendment 26 point 20 (a))"
+        );
+        before.is_ok_and(|before| before == 1)
     }
 
     /// The cost of a wake calibrated at start.
@@ -790,6 +797,23 @@ mod tests {
         };
         assert!(setter.join().is_ok() && taker.join().is_ok());
         assert!(taken <= ROUNDS);
+    }
+
+    /// Amendment 26 point 20 (a): a search ended and begun in turn counts down to the last
+    /// searcher; an end that nobody began is said in a build of development.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn an_end_of_a_search_nobody_began_is_said() {
+        use crate::participant::Family;
+
+        let sleep = Sleep::new(1);
+        sleep.begin_search(Family::Frame);
+        sleep.begin_search(Family::Frame);
+        assert!(!sleep.end_search(Family::Frame));
+        assert!(sleep.end_search(Family::Frame));
+        let ended =
+            std::thread::scope(|scope| scope.spawn(|| sleep.end_search(Family::Frame)).join());
+        assert!(ended.is_err(), "the count already at zero went unsaid");
     }
 
     /// The race that lost a deadline, played step by step: a deadline due is taken while a

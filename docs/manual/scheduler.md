@@ -114,7 +114,9 @@ Every value is a setting of the domain `task`, read and written with `setting.ge
 
 A setting whose default depends on the machine has a rule, not a number: `setting.get`
 shows the rule and the facts it reads. The scheduler applies the same rules on the
-topology it reads itself; it takes a value of yours only when you set one.
+topology it reads itself; it takes a value of yours only when you set one. A value of yours
+that a combination refuses (more frame workers than the participants leave room for, say)
+is not taken: the rule decides, and the refusal says why.
 
 The full list of the settings and of the commands, with their bounds and units, is generated
 from the engine's registries: see the reference of the settings and the reference of the

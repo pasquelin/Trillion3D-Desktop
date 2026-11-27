@@ -222,7 +222,8 @@ pub struct SchedulerConfig {
     pub local_queue_slots: u32,
     /// `task.attached_inbox_slots`.
     pub attached_inbox_slots: u32,
-    /// `task.frame_class`.
+    /// `task.frame_class`, or in an editor `task.editor.class_while_playing`: the field admits
+    /// the choices of both, each judged by its declaration (amendment 26 point 20 (c)).
     pub frame_class: ThreadClass,
     /// `task.conductor_class`: the conductor and the attached threads that participate.
     pub conductor_class: ThreadClass,

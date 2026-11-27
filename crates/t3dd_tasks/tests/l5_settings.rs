@@ -538,7 +538,8 @@ fn the_rules_of_the_reserves_change_their_places() {
             "{reserve}"
         );
     }
-    // Twelve participants possible on the machine of measure: per participant, past the least.
+    // Per participant the reserves count (the participants and the attached threads), past
+    // the least.
     let per = registry_with(
         HostProfile::Development,
         reference_facts(),
@@ -548,8 +549,8 @@ fn the_rules_of_the_reserves_change_their_places() {
         )],
     );
     assert_eq!(
-        value(&per, "task.fixed_task_slots"),
-        SettingValue::Unsigned(12_000)
+        count_of(&per, "task.fixed_task_slots"),
+        1_000 * reserved(&per)
     );
     let mut sets = TaskSettingSets::default();
     sets.job_slots.least = 1_024;
@@ -791,8 +792,7 @@ fn a_derived_reserve_stays_within_its_range() {
             max: u64::from(*TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.end()),
         })
     );
-    // Per participant, past the least: twelve participants possible on the machine of
-    // measure, a thousand places each.
+    // Per participant the reserves count, past the least: a thousand places each.
     for (rule, reserve) in [
         (
             "task.global_queue_slots.per_participant",
@@ -805,6 +805,78 @@ fn a_derived_reserve_stays_within_its_range() {
             reference_facts(),
             &[(rule, SettingValue::Unsigned(1_000))],
         );
-        assert_eq!(count_of(&per, reserve), 12_000, "{rule}");
+        assert_eq!(count_of(&per, reserve), 1_000 * reserved(&per), "{rule}");
     }
+}
+
+/// The participants the reserves of `registry` count: `task.max_participants` and
+/// `task.attached_participants_max`, as the scheduler counts them.
+fn reserved(registry: &SettingsRegistry) -> u64 {
+    count_of(registry, "task.max_participants")
+        + count_of(registry, "task.attached_participants_max")
+}
+
+/// Amendment 26 point 20 (b): on a machine whose levels sum past `task.max_participants`,
+/// the registry and the scheduler give the reserves the same places, counted on the
+/// participants of the scheduler and its attached threads.
+#[test]
+fn the_registry_and_the_scheduler_reserve_the_same_places() {
+    let units: u16 = 64;
+    let participants: u32 = 8;
+    let per: u32 = 1_000;
+    let registry = registry_with(
+        HostProfile::Development,
+        machine_of(u32::from(units)),
+        &[
+            ("task.frame_workers", SettingValue::Unsigned(1)),
+            ("task.service_workers", SettingValue::Unsigned(1)),
+            (
+                "task.max_participants",
+                SettingValue::Unsigned(u64::from(participants)),
+            ),
+            (
+                "task.global_queue_slots.per_participant",
+                SettingValue::Unsigned(u64::from(per)),
+            ),
+            (
+                "task.job_slots.per_participant",
+                SettingValue::Unsigned(u64::from(per)),
+            ),
+        ],
+    );
+    assert!(
+        u64::from(units) > reserved(&registry),
+        "the levels sum past the participants"
+    );
+    let mut config = SchedulerConfig {
+        frame_workers: Count::Set(1),
+        service_workers: Count::Set(1),
+        max_participants: Count::Set(participants),
+        service_class: Some(t3dd_topology::ThreadClass::Standard),
+        ..SchedulerConfig::default()
+    };
+    config.throttle.probe = false;
+    config.global_queue_rule.per_participant = per;
+    config.jobs.job_slots_rule.per_participant = per;
+    let machine = match CpuTopology::from_description(&TopologyDescription::of_levels(
+        vec![LevelDescription::cores("performance", units)],
+        0,
+        0,
+    )) {
+        Ok(machine) => machine,
+        Err(error) => panic!("{error}"),
+    };
+    let scheduler = match t3dd_tasks::Scheduler::start(&config, &machine) {
+        Ok(scheduler) => scheduler,
+        Err(error) => panic!("{error}"),
+    };
+    let status = scheduler.status();
+    assert_eq!(
+        u64::try_from(status.global_queue_slots).ok(),
+        Some(count_of(&registry, "task.global_queue_slots"))
+    );
+    assert_eq!(
+        u64::from(status.jobs.stepped_places),
+        count_of(&registry, "task.job_slots")
+    );
 }

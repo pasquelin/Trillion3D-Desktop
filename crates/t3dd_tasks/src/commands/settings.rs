@@ -326,16 +326,46 @@ fn reserve_of(
     }
 }
 
-/// The places a reserve of `rule` holds on the facts: its places per participant possible,
-/// at least its least, within `range`, the range of the setting it stands for.
+/// The participants the reserves count: `task.max_participants` resolved and
+/// `task.attached_participants_max`, the count of the scheduler (amendment 26 point 20 (b)).
+/// The registry and the scheduler read it here.
+pub(crate) fn reserve_participants(max_participants: u32, attached: u32) -> u32 {
+    max_participants.saturating_add(attached)
+}
+
+/// The participants a rule of a reserve reads besides its own settings.
+const MAX_PARTICIPANTS: &str = "task.max_participants";
+/// The attached threads a rule of a reserve reads besides its own settings.
+const ATTACHED_PARTICIPANTS_MAX: &str = "task.attached_participants_max";
+
+/// The participants the reserves count, as the view gives them: `task.max_participants` and
+/// `task.attached_participants_max` resolved. Where the view has no setting (a view of facts
+/// alone, in a test), the fewest participants and the default of the attached threads: the
+/// registry always gives both.
+fn reserved_of(view: &FactView<'_>) -> u32 {
+    reserve_participants(
+        whole_setting(
+            view,
+            MAX_PARTICIPANTS,
+            *TaskSettings::MAX_PARTICIPANTS_RANGE.start(),
+        ),
+        whole_setting(
+            view,
+            ATTACHED_PARTICIPANTS_MAX,
+            TaskSettings::ATTACHED_PARTICIPANTS_MAX_DEFAULT,
+        ),
+    )
+}
+
+/// The places a reserve of `rule` holds: its places per participant the reserves count
+/// (`reserved_of`), at least its least, within `range`, the range of the setting it stands
+/// for.
 fn per_participant(
     view: &FactView<'_>,
     rule: ReserveRule,
     range: RangeInclusive<u32>,
 ) -> SettingValue {
-    SettingValue::Unsigned(u64::from(
-        rule.places_within(participants_possible(view), range),
-    ))
+    SettingValue::Unsigned(u64::from(rule.places_within(reserved_of(view), range)))
 }
 
 /// The rule of `task.global_queue_slots` and of `task.boxed_task_slots`
@@ -853,33 +883,36 @@ pub struct TaskSettings {
               takes_effect = reload(host, reason = "the places of the participants are reserved at start"))]
     pub attached_participants_max: u32,
 
-    /// The places of each global queue: `task.global_queue_slots.per_participant` per possible
-    /// participant, at least `task.global_queue_slots.least`.
+    /// The places of each global queue: `task.global_queue_slots.per_participant` per
+    /// participant counted (`task.max_participants` and `task.attached_participants_max`), at
+    /// least `task.global_queue_slots.least`.
     #[reflect(range(GLOBAL_QUEUE_SLOTS_LEAST..=GLOBAL_QUEUE_SLOTS_MOST), unit = "count(slots)")]
-    #[setting(default = derived(global_queue_rule, reads = ["cpu.levels", "task.global_queue_slots.*"]),
+    #[setting(default = derived(global_queue_rule, reads = ["task.max_participants", "task.attached_participants_max", "task.global_queue_slots.*"]),
               origin = "fact: cpu.levels", sources = "project", writer = author,
               takes_effect = reload(host, reason = "the global queues are made at start"))]
     pub global_queue_slots: u32,
 
     /// The tasks of fixed payload in flight: `task.fixed_task_slots.per_participant` per
-    /// possible participant, at least `task.fixed_task_slots.least`.
+    /// participant counted (`task.max_participants` and `task.attached_participants_max`), at
+    /// least `task.fixed_task_slots.least`.
     #[reflect(range(64..=4194304), unit = "count(tasks)")]
-    #[setting(default = derived(fixed_slots_rule, reads = ["cpu.levels", "task.fixed_task_slots.*"]),
+    #[setting(default = derived(fixed_slots_rule, reads = ["task.max_participants", "task.attached_participants_max", "task.fixed_task_slots.*"]),
               origin = "fact: cpu.levels", sources = "project", writer = author,
               takes_effect = reload(host, reason = "the reserve of tasks is made at start"))]
     pub fixed_task_slots: u32,
 
     /// The boxed tasks in flight: the rule of the global queues.
     #[reflect(range(64..=1048576), unit = "count(tasks)")]
-    #[setting(default = derived(boxed_slots_rule, reads = ["cpu.levels", "task.global_queue_slots.*"]),
+    #[setting(default = derived(boxed_slots_rule, reads = ["task.max_participants", "task.attached_participants_max", "task.global_queue_slots.*"]),
               origin = "fact: cpu.levels", sources = "project", writer = author,
               takes_effect = reload(host, reason = "the reserve of boxed tasks is made at start"))]
     pub boxed_task_slots: u32,
 
     /// The places of the jobs in steps of the engine: `task.job_slots.per_participant` per
-    /// possible participant, at least `task.job_slots.least`.
+    /// participant counted (`task.max_participants` and `task.attached_participants_max`), at
+    /// least `task.job_slots.least`.
     #[reflect(range(JOB_SLOTS_LEAST..=JOB_SLOTS_MOST), unit = "count(jobs)")]
-    #[setting(default = derived(job_slots_rule, reads = ["cpu.levels", "task.job_slots.*"]),
+    #[setting(default = derived(job_slots_rule, reads = ["task.max_participants", "task.attached_participants_max", "task.job_slots.*"]),
               origin = "fact: cpu.levels", sources = "project", writer = author,
               takes_effect = reload(host, reason = "the places of the jobs are made at start"))]
     pub job_slots: u32,
