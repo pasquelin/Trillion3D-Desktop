@@ -18,6 +18,7 @@ use atomic_refcell::AtomicRefCell;
 use t3dd_tasks::{NodeRank, WorkPlan};
 
 use crate::change::{VersionRange, WorldVersion};
+use crate::deferred::AuthorityCheck;
 use crate::deferred::DeferredWriter;
 use crate::entity::EntityHandle;
 use crate::entity::observer::StructureKind;
@@ -30,7 +31,7 @@ use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::resource::{Random, Resource, ResourceKey, ResourceRead, ResourceWrite};
 use crate::stage::access::{AccessKey, AccessList};
-use crate::stage::decl::SystemSetup;
+use crate::stage::decl::{SystemDecl, SystemSetup};
 use crate::stage::graph::GraphSlot;
 use crate::stage::node::{EventReaders, ReaderRequest};
 
@@ -65,6 +66,15 @@ pub trait SystemNeed {
         Ok(())
     }
 
+    /// Whether the system may run at this plan: read once, before the versions are compared,
+    /// so that a node whose gate is shut plans no block for the cost of this read (a family
+    /// of systems off its cadence, or whose quota of the step is zero: `StepQuota` of
+    /// `frame.md`). Open by default.
+    fn gate(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
+        let _ = (state, plan);
+        true
+    }
+
     /// What a task receives.
     ///
     /// # Errors
@@ -80,8 +90,12 @@ pub trait SystemNeed {
 /// accesses and what the node must do for them.
 pub struct NeedBuild<'s> {
     setup: SystemSetup<'s>,
-    system: &'static str,
+    decl: &'static SystemDecl,
     pub(crate) accesses: AccessList,
+    /// The types the queries of a system `predicted` require or exclude (`With<T>`,
+    /// `Without<T>`): what its classes are checked against beside its accesses, never an
+    /// access (amendment 24 point 35 (c)). Empty for any other system.
+    pub(crate) shape: Vec<ComponentKey>,
     /// Whether the first query, which gives the blocks of the node, is taken.
     pub(crate) driven: bool,
     pub(crate) readers: EventReaders,
@@ -91,12 +105,13 @@ pub struct NeedBuild<'s> {
 }
 
 impl<'s> NeedBuild<'s> {
-    /// The building of the system `system` for `setup`.
-    pub(crate) fn new(setup: SystemSetup<'s>, system: &'static str) -> Self {
+    /// The building of the system of `decl` for `setup`.
+    pub(crate) fn new(setup: SystemSetup<'s>, decl: &'static SystemDecl) -> Self {
         Self {
             setup,
-            system,
+            decl,
             accesses: AccessList::new(),
+            shape: Vec::new(),
             driven: false,
             readers: EventReaders::default(),
             deadline: None,
@@ -121,7 +136,29 @@ impl<'s> NeedBuild<'s> {
 
     /// The stable name of the system being built.
     pub fn system(&self) -> &'static str {
-        self.system
+        self.decl.name
+    }
+
+    /// The family of systems of a cadence and a budget the system is a member of
+    /// (`SystemDecl::family`): what the quota of the family reads to find its own.
+    pub fn family(&self) -> Option<&'static str> {
+        self.decl.family
+    }
+
+    /// The rank of the pass of the step the node is built for (`SystemSetup::pass`): what the
+    /// gate of a family of several passes per step compares with their count.
+    pub fn pass(&self) -> u32 {
+        self.setup.pass
+    }
+
+    /// Whether the queries of the system that write keep the rows of the entities predicted
+    /// only: a system `predicted`, not `derived`, in a resimulation in the scope `marked` or in
+    /// the step of a world whose authority is elsewhere (docs/design/ecs.md §3.17.1, amendment
+    /// 24 point 34). A query that only reads sees every entity.
+    pub fn keeps_predicted_rows(&self) -> bool {
+        self.decl.classes.predicted
+            && !self.decl.classes.derived
+            && (self.setup.resim || self.setup.authority == AuthorityCheck::Remote)
     }
 
     /// Where the parameter writes its accesses.
@@ -227,7 +264,17 @@ where
         'b: 'a;
 
     fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
-        let state = QueryState::<D, F>::new(need.types())?;
+        // The filter of the entities predicted joins the query's own at its construction, for
+        // a query that writes.
+        let state = if need.keeps_predicted_rows() {
+            QueryState::<D, F>::predicted_only(need.types())?
+        } else {
+            QueryState::<D, F>::new(need.types())?
+        };
+        if need.decl.classes.predicted {
+            let shape = &mut need.shape;
+            state.shape(&mut |key| shape.push(key));
+        }
         let accesses = need.accesses();
         let mut writes = false;
         state.accesses(&mut |key, mode| {
@@ -458,8 +505,10 @@ impl<'x, 'y> SystemNeed for &'x mut DeferredWriter<'y> {
         'b: 'a;
 
     fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
-        need.accesses()
-            .push(AccessKey::Structural, AccessMode::Write);
+        let accesses = need.accesses();
+        accesses.push(AccessKey::Structural, AccessMode::Write);
+        // Unlike an outbox, it may create and destroy entities and change their types.
+        accesses.changes_structure();
         Ok(())
     }
 
