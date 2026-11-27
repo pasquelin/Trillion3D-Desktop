@@ -65,7 +65,7 @@ fn a_predicted_system_reads_the_unpredicted_world() -> Outcome {
     // of a body switched off or received is refused, the switch named; the players received
     // are read by their handles as by the walk.
     let mut remote = scene()?;
-    remote.set_authority_check(AuthorityCheck::Remote);
+    remote.set_authority_check(AuthorityCheck::Remote)?;
     remote.run(&BUMP)?;
     assert_eq!(moved(&mut remote)?, (4, 5));
     assert_eq!(
@@ -188,7 +188,7 @@ fn a_query_of_eight_filters_is_walked_with_the_filter_of_the_engine() -> Outcome
     // marks made with the entities, at the boundary the first run compares with, are no change:
     // nothing moves.
     let mut remote = gauged()?;
-    remote.set_authority_check(AuthorityCheck::Remote);
+    remote.set_authority_check(AuthorityCheck::Remote)?;
     remote.run(&GAUGE)?;
     assert_eq!(gauged_moved(&mut remote)?, 0);
     let moved = |world: &mut t3dd_ecs::World| -> Result<Vec<f32>, EcsError> {

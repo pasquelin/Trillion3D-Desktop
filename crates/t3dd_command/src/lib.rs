@@ -126,7 +126,10 @@ pub use decl::{
     SystemSendable, TopicDecl, TypedCommand, UndoKind, WhenModuleOff,
 };
 pub use endpoint::{CallSource, Grants};
-pub use envelope::{Envelope, RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings};
+pub use envelope::{
+    Envelope, MAX_WARNINGS_DEFAULT, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST, MAX_WARNINGS_SETTING,
+    RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings,
+};
 pub use error::{CommandError, RegistrationError};
 pub use events::{
     EVENT_PAYLOAD_WORDS, EventRecord, EventSorter, EventsRead, SubscriptionId, TopicId,

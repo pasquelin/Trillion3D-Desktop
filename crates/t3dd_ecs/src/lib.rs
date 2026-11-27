@@ -95,7 +95,7 @@ pub use registry::decl::{
     RelationOrder, RelationTargets, Role, Storage, Tracking,
 };
 pub use registry::detached::DetachedColumn;
-pub use registry::error::{CellKeyPart, EcsError, codes};
+pub use registry::error::{BoundValue, CellKeyPart, EcsError, codes};
 pub use registry::frozen::{FrozenTypes, TypeRegistry};
 pub use registry::rules::{EcsFacts, EcsRules};
 pub use registry::rules::{RuleField, RuleFields, RulesApplied};

@@ -590,7 +590,8 @@ fn settings_applied_without_allocation() -> Outcome {
             .count_total;
     assert_eq!(allocations, 0);
     assert_eq!(refused, crate::settings::CommandSettingsChanged::default());
-    // A path that is not text is refused with its code, and `apply` says it.
+    // A path that is not text is refused with its code, at its write and in the checks of
+    // the construction: `apply` receives a copy without it.
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -600,9 +601,7 @@ fn settings_applied_without_allocation() -> Outcome {
             .ok_or("a path not text passes")?;
         assert_eq!(error.code(), codes::PATH_NOT_TEXT);
         values.persist_backup_dir = Some(not_text);
-        let changed = crate::settings::CommandSettingsChanged::default()
-            .with(crate::settings::SettingField::PersistBackupDir);
-        assert_eq!(registry.apply_settings(&values, &changed), changed);
+        assert!(values.out_of_range().is_some());
     }
     let mut source = interface();
     let unknown = ready(registry.call(&mut source, CallRequest::json("demo.sett", "{}")))?;
@@ -623,7 +622,7 @@ fn approved_call_outlives_its_time_and_is_approved_once() -> Outcome {
     // A lifetime long enough for the approval to come well within it, on any machine.
     let mut short = settings();
     short.confirmation_ttl_ms = 200;
-    let registry = registry_with(&short, host(true), |_| Ok(()))?;
+    let registry = registry_past_bounds(&short, host(true), |_| Ok(()))?;
     let mut track = Track::open(&registry, MAIN)?;
     track.world.value = 7;
     let mut agent = CallSource::new(

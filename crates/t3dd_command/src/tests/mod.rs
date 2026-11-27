@@ -58,17 +58,20 @@ pub(crate) struct TestWorld {
 }
 
 impl TestWorld {
-    pub(crate) fn new(limits: &PlayLimits, inbound: u32) -> Self {
-        let mut players = PlayerTable::new(limits);
-        players.add(true);
+    /// A world of a solo player; limits out of their ranges leave it without a table of
+    /// players, which its tests find missing.
+    pub(crate) fn new(limits: &PlayLimits, inbound: core::num::NonZeroUsize) -> Self {
+        let mut resources: Vec<Box<dyn Any + Send + Sync>> =
+            vec![Box::new(BoundaryReads::new(inbound))];
+        if let Ok(mut players) = PlayerTable::new(limits) {
+            players.add(true);
+            resources.push(Box::new(players));
+        }
+        resources.push(Box::new(OpenDocuments::default()));
         Self {
             value: 0,
             moves: Vec::with_capacity(4096),
-            resources: vec![
-                Box::new(BoundaryReads::new(inbound)),
-                Box::new(players),
-                Box::new(OpenDocuments::default()),
-            ],
+            resources,
         }
     }
 
@@ -576,6 +579,20 @@ pub(crate) static DIRECTORY: &[KnownModule] = &[
 
 pub(crate) const STEPS_PER_SECOND: u32 = 120;
 pub(crate) const STEP_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND as u64;
+/// The least places of the inbound queue of a track (`command.inbound_capacity`), in the type
+/// that excludes none: the worlds the tests make beside a track.
+pub(crate) const LEAST_INBOUND_PLACES: core::num::NonZeroUsize =
+    match core::num::NonZeroUsize::new(crate::settings::bounds::INBOUND_CAPACITY_LEAST as usize) {
+        Some(places) => places,
+        None => panic!("a queue holds at least one place"),
+    };
+
+/// The same rate, never zero.
+pub(crate) const STEPS_NONZERO: core::num::NonZeroU32 =
+    match core::num::NonZeroU32::new(STEPS_PER_SECOND) {
+        Some(rate) => rate,
+        None => panic!("a rate of steps is at least one a second"),
+    };
 pub(crate) const MAIN: TrackId = TrackId::from_raw(0);
 
 pub(crate) fn host(caller_may_wait: bool) -> HostFacts {
@@ -600,16 +617,35 @@ pub(crate) fn registry() -> Result<Registry, crate::error::RegistrationError> {
     registry_with(&settings(), host(true), |_| Ok(()))
 }
 
+/// The builder of a registry of the foundation, the module `demo` and `more`, not frozen.
+fn builder_with(
+    settings: &CommandSettingsValues,
+    host: HostFacts,
+    more: impl FnOnce(&mut RegistryBuilder) -> Result<(), crate::error::RegistrationError>,
+) -> Result<RegistryBuilder, crate::error::RegistrationError> {
+    let mut builder = RegistryBuilder::new(DIRECTORY, settings, host);
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.add_set(&DEMO_SET_OF)?;
+    more(&mut builder)?;
+    Ok(builder)
+}
+
 pub(crate) fn registry_with(
     settings: &CommandSettingsValues,
     host: HostFacts,
     more: impl FnOnce(&mut RegistryBuilder) -> Result<(), crate::error::RegistrationError>,
 ) -> Result<Registry, crate::error::RegistrationError> {
-    let mut builder = RegistryBuilder::new(DIRECTORY, settings, host);
-    builder.add_set(&crate::commands::CORE_SET)?;
-    builder.add_set(&DEMO_SET_OF)?;
-    more(&mut builder)?;
-    builder.freeze()
+    builder_with(settings, host, more)?.freeze()
+}
+
+/// A registry whose settings may be out of their ranges: a table of a few places, smaller
+/// than any value a project may set, to see it full.
+pub(crate) fn registry_past_bounds(
+    settings: &CommandSettingsValues,
+    host: HostFacts,
+    more: impl FnOnce(&mut RegistryBuilder) -> Result<(), crate::error::RegistrationError>,
+) -> Result<Registry, crate::error::RegistrationError> {
+    builder_with(settings, host, more)?.freeze_past_bounds()
 }
 
 /// A track of test: its world, what its boundary holds, its history.
@@ -628,11 +664,11 @@ impl Track {
         registry: &Registry,
         id: TrackId,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
-        let commands = registry.open_track(id, &limits).ok_or("a track opens")?;
+        let limits = PlayLimits::with_rules(STEPS_NONZERO);
+        let commands = registry.open_track(id, &limits)?;
         Ok(Self {
             id,
-            world: TestWorld::new(&limits, settings().inbound_capacity),
+            world: TestWorld::new(&limits, commands.inbound_places()),
             commands,
             history: HistoryStore::new(HistoryBounds {
                 max_steps: 1000,
@@ -869,8 +905,9 @@ impl crate::persist::StorageBackend for SharedStorage {
     fn create_locked(
         &self,
         path: &crate::persist::StoragePath,
+        attempts: u32,
     ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
-        self.0.create_locked(path)
+        self.0.create_locked(path, attempts)
     }
 }
 

@@ -5,11 +5,13 @@ use core::any::{Any, TypeId};
 
 use t3dd_alloc::MemoryAccount;
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
+use t3dd_settings::SettingChoice;
 
 use crate::deferred::values::{ValueQueue, value_queue_cloned_for, value_queue_for};
 use crate::entity::keyed::{KeyedColumn, keyed_column_for};
 use crate::entity::pairs::{PairColumn, pair_column_for};
 use crate::registry::detached::{DetachedColumn, detached_cloned_for, detached_moved_for};
+use crate::settings::DEFAULT_TRACKING;
 use crate::storage::{ColumnBox, column_for};
 
 /// Where the rows of a type live.
@@ -22,12 +24,14 @@ pub enum Storage {
     Keyed,
 }
 
-/// What the world marks when a row of a type changes.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// What the world marks when a row of a type changes; the choice of the build setting
+/// `ecs.change.default_tracking`, the marks of a type that does not say its own.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, SettingChoice, Reflect)]
+#[reflect(name = "ecs.tracking")]
 pub enum Tracking {
     /// A mark per row, as well as per chunk.
     Rows,
-    /// A mark per chunk only (`ecs.change.default_tracking`).
+    /// A mark per chunk only: the default of `ecs.change.default_tracking`.
     Chunks,
 }
 
@@ -204,7 +208,8 @@ pub struct ComponentDecl {
 }
 
 impl ComponentDecl {
-    /// The declaration of `T`: dense, marked per chunk, without switch, of role `runtime`,
+    /// The declaration of `T`: dense, marked as the build says (`DEFAULT_TRACKING`: per chunk
+    /// by default), without switch, of role `runtime`,
     /// neither replicated nor predicted. Its detached column moves values but does not copy
     /// them (`EcsError::NotCopyable`): a type of role `authored` is declared by
     /// `of_cloneable`.
@@ -230,7 +235,7 @@ impl ComponentDecl {
         Self {
             desc,
             storage: Storage::Dense,
-            tracking: Tracking::Chunks,
+            tracking: DEFAULT_TRACKING,
             toggle: false,
             role: Role::Runtime,
             replicated: false,
@@ -430,4 +435,30 @@ pub struct ComponentSet {
     pub module: &'static str,
     /// The declarations.
     pub components: &'static [&'static ComponentDecl],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The build setting `ecs.change.default_tracking`: a type that says nothing takes the
+    /// marks of the build, `Rows` with the option `row-tracking-default`, `Chunks` without it;
+    /// a type that says its marks keeps them.
+    #[test]
+    fn a_type_that_says_nothing_takes_the_marks_of_the_build() {
+        let built = if cfg!(feature = "row-tracking-default") {
+            Tracking::Rows
+        } else {
+            Tracking::Chunks
+        };
+        assert_eq!(DEFAULT_TRACKING, built);
+        assert_eq!(ComponentDecl::of::<f32>().tracking, built);
+        assert_eq!(ComponentDecl::of_cloneable::<f32>().tracking, built);
+        for said in [Tracking::Rows, Tracking::Chunks] {
+            assert_eq!(
+                ComponentDecl::of::<f32>().with_tracking(said).tracking,
+                said
+            );
+        }
+    }
 }

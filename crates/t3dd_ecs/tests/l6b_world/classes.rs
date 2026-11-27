@@ -257,7 +257,7 @@ fn remote_world_runs_no_authority_only_system() -> Outcome {
     // The authority elsewhere: the system that writes a type `replicated` is out of the graph
     // and listed, the one that writes a local type runs.
     let mut remote = duel()?;
-    remote.set_authority_check(AuthorityCheck::Remote);
+    remote.set_authority_check(AuthorityCheck::Remote)?;
     create(
         &mut remote,
         2,
@@ -337,7 +337,7 @@ fn resim_setup_filters_predicted() -> Outcome {
     // The step of a world whose authority is elsewhere filters as a resimulation does: only
     // the bodies predicted here move, neither those switched off nor the players received (their
     // archetype walked first).
-    world.set_authority_check(AuthorityCheck::Remote);
+    world.set_authority_check(AuthorityCheck::Remote)?;
     world.run(&SWING)?;
     world.run(&STRETCH)?;
     let moved: Vec<f32> = values::<Body>(&mut world)?

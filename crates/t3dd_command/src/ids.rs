@@ -138,7 +138,7 @@ pub enum CallOrigin {
 }
 
 impl CallOrigin {
-    /// Every origin.
+    /// Fixed (structure): every origin.
     pub const ALL: [CallOrigin; 7] = [
         Self::Local,
         Self::Link,

@@ -8,7 +8,7 @@ mod machine;
 use t3dd_alloc::{TrimReport, TrimScope, declare_account};
 use t3dd_ecs::{
     Component, ComponentDecl, ComponentSet, ENTITIES_ACCOUNT, ReflectedValues, ReplicationGroup,
-    STORAGE_ACCOUNT, Storage, TypeRegistry, World,
+    STORAGE_ACCOUNT, Storage, Tracking, TypeRegistry, World,
 };
 use t3dd_reflect::{
     Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor, boxed_default, value_as,
@@ -92,8 +92,13 @@ fn world_blocks_counted_in_their_accounts() -> Result<(), Box<dyn std::error::Er
     }
     // Three chunks, each a block of its column and a block of the list of its entities, and
     // the table of the cells of the chunks of the column (one cache line each); one block of
-    // the table of entities.
-    let chunk = 1024 * 4 + 1024 * 8;
+    // the table of entities. A type of the foundation says nothing of its marks: marked per
+    // row by the build (`DEFAULT_TRACKING`), its chunk holds an offset of 32 bits per row too.
+    let marks = match t3dd_ecs::settings::DEFAULT_TRACKING {
+        Tracking::Rows => 1024 * 4,
+        Tracking::Chunks => 0,
+    };
+    let chunk = 1024 * 4 + marks + 1024 * 8;
     assert_eq!(world.status()?.chunks, 3);
     assert_eq!(storage.stats().blocks - storage_before.blocks, 7);
     let table = storage.stats().reserved_bytes - storage_before.reserved_bytes - 3 * chunk;
