@@ -503,6 +503,25 @@ fn sent_commands_rank_before_surface_calls() -> Outcome {
 }
 
 #[test]
+fn second_sink_of_a_step_goes_on_with_its_ranks() -> Outcome {
+    let registry = registry()?;
+    let mut track = track_of(&registry, 1)?;
+    let mut ui = interface();
+    let _ = registry.call(&mut ui, CallRequest::json("demo.set", "{\"value\":2}"));
+    let tick = track.tick;
+    // Two sinks for the same step, then its boundary: one order, no rank twice.
+    send_from_systems(&registry, &mut track);
+    send_from_systems(&registry, &mut track);
+    track.step_with(&registry, None);
+    let numbers: Vec<u32> = ranks_at(&registry, tick)
+        .iter()
+        .map(|(rank, ..)| *rank)
+        .collect();
+    assert_eq!(numbers, [0, 1, 2, 3, 4]);
+    Ok(())
+}
+
+#[test]
 fn same_ranks_and_identities_on_replay() -> Outcome {
     let played = PlayedStep::play()?.outcome();
     assert_eq!(played.0.len(), 4);

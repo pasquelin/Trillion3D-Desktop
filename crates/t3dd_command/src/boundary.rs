@@ -328,7 +328,8 @@ impl TrackCommands {
     /// by node 1 of step `tick` before the game actions (`World::drain_sent_commands`): they
     /// draw on the source of identities of the track, take the first ranks of the boundary
     /// and enter its record. It opens the boundary: the ranks start again from zero, and
-    /// `apply_surface_writes` of the same step goes on after them.
+    /// `apply_surface_writes` of the same step goes on after them; a second sink of the same
+    /// step goes on after the first.
     pub fn sent_calls<'a>(
         &'a mut self,
         registry: &'a Registry,
@@ -336,8 +337,10 @@ impl TrackCommands {
         track: TrackId,
         documents: &'a mut dyn StepSink,
     ) -> SentCalls<'a> {
-        self.rank = 0;
-        self.opened_at = Some(tick);
+        if self.opened_at != Some(tick) {
+            self.rank = 0;
+            self.opened_at = Some(tick);
+        }
         SentCalls {
             commands: self,
             registry,
