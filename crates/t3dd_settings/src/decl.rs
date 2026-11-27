@@ -307,8 +307,9 @@ impl DefaultRule {
 pub struct SettingDecl {
     /// The full name, `domain.path`: the grammar of the commands, 64 bytes at most.
     pub name: &'static str,
-    /// The ranks of the reflection from the set down to the field (one rank for a field of
-    /// the set, more for a field of a nested structure).
+    /// The ranks of the reflection from the set down to the field: one rank, a field of the
+    /// set (a structure nested in a set is refused, `docs/design/reglages.md`, amendment 19,
+    /// point 45 (a)).
     pub path: &'static [u32],
     /// How the default is made.
     pub default: DefaultRule,

@@ -898,9 +898,11 @@ impl SettingsRegistry {
                     .imposed
                     .binary_search_by_key(&key, |(held, _)| *held)
                     .is_ok()
-                    || context.imposed_before.as_ref().is_some_and(|before| {
-                        before.binary_search_by_key(&key, |(held, _)| *held).is_ok()
-                    })
+                    || (context.before_kept
+                        && context
+                            .imposed_before
+                            .binary_search_by_key(&key, |(held, _)| *held)
+                            .is_ok())
             });
             if !held {
                 continue;
@@ -913,12 +915,15 @@ impl SettingsRegistry {
                 continue;
             };
             // The former value of this imposition, taken: the next refusal takes none.
-            let former = context.imposed_before.as_mut().and_then(|before| {
+            let former = if context.before_kept {
+                let before = &mut context.imposed_before;
                 before
                     .binary_search_by_key(&key, |(held, _)| *held)
                     .ok()
                     .map(|at| before.remove(at).1)
-            });
+            } else {
+                None
+            };
             // Writing in a string does not fail.
             let refused = match (
                 context
@@ -1234,27 +1239,10 @@ impl SettingsRegistry {
         same && in_context && posed
     }
 
-    /// The strength of `position`, the strongest first: the order the resolution walks the
-    /// positions in (`visit_candidates`).
+    /// The strength of `position`, the strongest first: its place in the walk of the
+    /// resolution (`Place`), then, in one place, the last platform of the order of the project
+    /// or the first free profile of the order of the book.
     fn strength(&self, position: Position) -> (u8, u16) {
-        /// The places of a resolution, from the strongest.
-        enum Tier {
-            Imposed,
-            SessionAimed,
-            Session,
-            SessionProfile,
-            UserAimed,
-            User,
-            UserProfile,
-            Scene,
-            SceneProfile,
-            Platform,
-            PlatformProfile,
-            Project,
-            ProjectProfile,
-            DeclaredProfile,
-            Default,
-        }
         let profile_rank = |selector: SettingKey| {
             let order = &self.book.free_order;
             let at = order
@@ -1263,38 +1251,17 @@ impl SettingsRegistry {
                 .unwrap_or(order.len());
             u16::try_from(at).unwrap_or(u16::MAX)
         };
-        let (tier, rank) = match position {
-            Position::Imposed { .. } => (Tier::Imposed, 0),
+        let rank = match position {
+            // The last platform of the order of the project is the strongest.
             Position::Direct {
-                source,
-                addressed,
+                source: Source::Platform,
                 platform,
                 ..
-            } => match (source, addressed) {
-                (Source::Session, true) => (Tier::SessionAimed, 0),
-                (Source::Session, false) => (Tier::Session, 0),
-                (Source::User, true) => (Tier::UserAimed, 0),
-                (Source::User, false) => (Tier::User, 0),
-                (Source::Scene, _) => (Tier::Scene, 0),
-                // The last platform of the order of the project is the strongest.
-                (Source::Platform, _) => (Tier::Platform, u16::MAX - platform),
-                (Source::Project, _) => (Tier::Project, 0),
-                (Source::Declared, _) => (Tier::Default, 0),
-            },
-            Position::Profile { source, selector } => {
-                let tier = match source {
-                    Source::Session => Tier::SessionProfile,
-                    Source::User => Tier::UserProfile,
-                    Source::Scene => Tier::SceneProfile,
-                    Source::Platform => Tier::PlatformProfile,
-                    Source::Project => Tier::ProjectProfile,
-                    Source::Declared => Tier::DeclaredProfile,
-                };
-                (tier, profile_rank(selector))
-            }
-            Position::Default { .. } => (Tier::Default, 0),
+            } => u16::MAX - platform,
+            Position::Profile { selector, .. } => profile_rank(selector),
+            _ => 0,
         };
-        (tier as u8, rank)
+        (place_of(position) as u8, rank)
     }
 
     /// Takes out the line of `key` in `ctx` that `line` says, and the path of its file. With
@@ -2993,8 +2960,10 @@ impl SettingsRegistry {
             return;
         }
         let mut leaving = core::mem::take(&mut self.leaving);
+        // The values leave to be freed off the frame; the buffer stays with its world.
         for context in &mut self.tracks {
-            for (_, value) in context.imposed_before.take().into_iter().flatten() {
+            context.before_kept = false;
+            for (_, value) in context.imposed_before.drain(..) {
                 if !value.is_scalar() {
                     leaving.push(value);
                 }
@@ -3822,7 +3791,8 @@ impl SettingsRegistry {
             session: Vec::new(),
             own,
             imposed: Vec::new(),
-            imposed_before: None,
+            imposed_before: Vec::new(),
+            before_kept: false,
             authority: None,
             apply_at: None,
             references,
@@ -4070,7 +4040,7 @@ impl SettingsRegistry {
         let Some(context) = self.context_mut(ctx) else {
             return Err(SettingsError::UnknownTrack(track));
         };
-        let former = core::mem::replace(&mut context.imposed, imposed);
+        let mut former = core::mem::replace(&mut context.imposed, imposed);
         context.authority = Some(values.authority);
         context.apply_at = Some(tick);
         let keys: Vec<SettingKey> = former
@@ -4081,8 +4051,12 @@ impl SettingsRegistry {
         // What was imposed before this series comes back when a check refuses the imposition
         // (`docs/design/reglages.md`, amendment 19, point 50): kept, moved, never copied; a
         // second imposition in the same series keeps the first former one.
-        if context.imposed_before.is_none() {
-            context.imposed_before = Some(former);
+        // Moved into the buffer the world keeps: `former`, emptied, is freed here, off the
+        // task, as before the series kept it.
+        if !context.before_kept {
+            context.before_kept = true;
+            context.imposed_before.clear();
+            context.imposed_before.append(&mut former);
             self.judging.imposed_kept = true;
         } else {
             for (_, value) in former {
@@ -4226,53 +4200,60 @@ fn check_on_reference(
 /// new profile of a group (a free profile, once).
 const CHOSEN_PROFILES: usize = 2;
 
-/// The rank of a position in the order the resolution walks them, from the strongest: where
-/// a tried entry of the session or of the user takes its place.
-fn position_rank(position: Position) -> u8 {
-    /// The positions, from the strongest: the rank of each is its place in the walk.
-    #[derive(Clone, Copy)]
-    enum Rank {
-        Imposed,
-        SessionAddressed,
-        Session,
-        SessionProfile,
-        UserAddressed,
-        User,
-        UserProfile,
-        Weaker,
+/// The places of the resolution, from the strongest: the one table of their order, which
+/// `visit_candidates` walks, `strength` ranks the lines by and `position_rank` reads.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Place {
+    Imposed,
+    SessionAimed,
+    Session,
+    SessionProfile,
+    UserAimed,
+    User,
+    UserProfile,
+    Scene,
+    SceneProfile,
+    Platform,
+    PlatformProfile,
+    Project,
+    ProjectProfile,
+    DeclaredProfile,
+    Default,
+}
+
+/// The place of `position` in the walk of the resolution.
+fn place_of(position: Position) -> Place {
+    match position {
+        Position::Imposed { .. } => Place::Imposed,
+        Position::Direct {
+            source, addressed, ..
+        } => match (source, addressed) {
+            (Source::Session, true) => Place::SessionAimed,
+            (Source::Session, false) => Place::Session,
+            (Source::User, true) => Place::UserAimed,
+            (Source::User, false) => Place::User,
+            (Source::Scene, _) => Place::Scene,
+            (Source::Platform, _) => Place::Platform,
+            (Source::Project, _) => Place::Project,
+            (Source::Declared, _) => Place::Default,
+        },
+        Position::Profile { source, .. } => match source {
+            Source::Session => Place::SessionProfile,
+            Source::User => Place::UserProfile,
+            Source::Scene => Place::SceneProfile,
+            Source::Platform => Place::PlatformProfile,
+            Source::Project => Place::ProjectProfile,
+            Source::Declared => Place::DeclaredProfile,
+        },
+        Position::Default { .. } => Place::Default,
     }
-    (match position {
-        Position::Imposed { .. } => Rank::Imposed,
-        Position::Direct {
-            source: Source::Session,
-            addressed: true,
-            ..
-        } => Rank::SessionAddressed,
-        Position::Direct {
-            source: Source::Session,
-            addressed: false,
-            ..
-        } => Rank::Session,
-        Position::Profile {
-            source: Source::Session,
-            ..
-        } => Rank::SessionProfile,
-        Position::Direct {
-            source: Source::User,
-            addressed: true,
-            ..
-        } => Rank::UserAddressed,
-        Position::Direct {
-            source: Source::User,
-            addressed: false,
-            ..
-        } => Rank::User,
-        Position::Profile {
-            source: Source::User,
-            ..
-        } => Rank::UserProfile,
-        _ => Rank::Weaker,
-    }) as u8
+}
+
+/// The rank of a position in the order the resolution walks them, from the strongest: where
+/// a tried entry of the session or of the user takes its place. The places under the user's
+/// are one rank on purpose: such an entry is stronger than all of them alike.
+fn position_rank(position: Position) -> u8 {
+    place_of(position).min(Place::Scene) as u8
 }
 
 /// A clear removes entries of the session or of the user only.
@@ -4491,7 +4472,8 @@ pub(crate) struct JudgeScratch {
     arriving: Option<Arriving>,
     /// Whether only the lines of a context may leave: its birth.
     own_only: bool,
-    /// The settings an import into the session posed.
+    /// The settings the change that arrives posed: the key of a write, the entries an import
+    /// into the session posed, and the selectors a file that replaces another one changes.
     arriving_keys: Vec<SettingKey>,
     /// The entries a change replaced, until the judgment ends.
     stash: Vec<(SettingKey, SourceEntry)>,

@@ -10,8 +10,38 @@ use t3dd_settings::{
     VersionOut, WriteRequest, prepare_source,
 };
 
+use t3dd_reflect::Reflect;
+use t3dd_settings::{CombinationError, SettingSetValue, Settings};
+
 use crate::sets::{FRAME_SET, LEVEL_SET, SHADOW_SET, THROTTLE_SET, key as name_key, name};
-use crate::{builder, entry, file, freeze, key, names, origin, position};
+use crate::{builder, entry, file, freeze, key, names, origin, position, under};
+
+/// A stride an authority imposes on a world, under a cap: a set with a check that the value
+/// imposed passes each round.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "stride.settings", version = 1, default)]
+#[settings(domain = "stride", group = none, check = stride_valid)]
+pub struct StrideSettings {
+    /// The stride, a value of the simulation.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, scene, session", writer = author, simulation)]
+    pub rate: u32,
+    /// The cap.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 8, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, scene, session", writer = player)]
+    pub cap: u32,
+}
+
+/// The stride under the cap.
+fn stride_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    under(
+        set.read(StrideSettings::RATE.field).as_unsigned(),
+        set.read(StrideSettings::CAP.field).as_unsigned(),
+        &["stride.rate", "stride.cap"],
+    )
+}
 
 /// A write of the session by constant: no name to read, no text.
 fn scalar_write(reference: SettingRef, address: Address, value: SettingValue) -> SettingsEntry {
@@ -130,6 +160,10 @@ fn settings_task_allocates_nothing_in_steady_state() {
         })
         .collect();
     let mut second = builder(HostProfile::Development);
+    if let Err(error) = second.add_set(t3dd_base::ModuleName("stride"), StrideSettings::DECL) {
+        panic!("the stride is declared: {error}");
+    }
+    let stride = key(second.decl_index(), "stride.rate");
     for parsed in [project(1), platform(1.0), user(1.0), profiles] {
         second.add_source_file(parsed);
     }
@@ -234,13 +268,21 @@ fn settings_task_allocates_nothing_in_steady_state() {
             held.clone_from(&prepared.snapshot);
             batch.push(step, SettingsEntry::SwapSource(Box::new(prepared)));
         }
+        // A stride its authority imposes on the main world, which the check of its set admits:
+        // posed off the task, applied and judged in it (`docs/design/reglages.md`, amendment
+        // 19, point 50 (a)).
+        let mut imposed = t3dd_settings::ImposedValues::new(tracks[1]);
+        imposed.push(stride, SettingValue::Unsigned(2 + parity));
+        if let Err(error) = registry.impose(tracks[0], &imposed, t3dd_base::TickIndex(step)) {
+            panic!("imposed: {error}");
+        }
         let (task, step_1c) = apply(&mut registry, &tracks, &mut worlds, batch, out);
         if measured {
             assert_eq!(
                 (task.count_total, task.count_current),
                 (0, 0),
                 "round {step}: the task allocates and frees nothing for scalars, clears, \
-                 profiles, color spaces and files"
+                 profiles, color spaces, files and a value imposed"
             );
             assert_eq!(step_1c, 0, "round {step}: step 1c allocates nothing");
         }

@@ -13,8 +13,10 @@
 //! the `machine = none` that come from a measure and the constants the declarations name; it
 //! computes none of them itself.
 //!
-//! Run by the step `settings-coverage` of `tools/check.sh` (`dev.settings_coverage.check`),
-//! alone, with `--ignored`: `cargo test -p t3dd_settings --test commands_coverage -- --ignored`.
+//! Run alone, with `--ignored`: `cargo test -p t3dd_settings --features author-files --test
+//! commands_coverage -- --ignored`. A step of `tools/check.sh` that runs it
+//! (`settings-coverage`) comes with a later lot; until then, it is run by hand at each lot that
+//! declares settings.
 
 // The table of the synthetic machines is a check of the author, built with its files.
 #![cfg(feature = "author-files")]

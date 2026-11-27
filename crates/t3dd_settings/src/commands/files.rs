@@ -1290,7 +1290,9 @@ fn machine_prepare_with(
     args: &MachineCheckArgs,
     ctx: &mut ControlCtx<'_>,
 ) -> Result<Prepared, CommandError> {
-    let mut machines = crate::synthetic::synthetic_machines();
+    // A table that does not read is said, with its line: never no machine in silence.
+    let mut machines =
+        crate::synthetic::machine_table().map_err(|why| failure(codes::FILE_INVALID, why))?;
     if !args.machines.is_empty() {
         machines.retain(|machine| args.machines.iter().any(|name| name == machine.name));
         if machines.is_empty() {

@@ -141,8 +141,10 @@ each command; `setting.describe` gives everything about one setting.
 
 **A value is written as on the command line**: JSON when it is JSON (`4`, `true`, `"fast"`,
 `[1, 2]`), a plain text otherwise (`fast`, `24000/1001`), and `auto` for the rule of a default
-that follows the machine. Answers give values back in the same form, as the player's file
-writes them, so an answer can be given back to a command or written in a file as it is.
+that follows the machine. The empty value of a setting that may hold nothing is written
+`null` in a command and in the player's file, and `{}` in a file of the author; `auto` is not
+the empty value. Answers give values back in the same form, as the player's file writes them,
+so an answer can be given back to a command or written in a file as it is.
 
 ```
 t3dd call setting.set --args '{"name": "setting.list_page_size", "value": "50"}'

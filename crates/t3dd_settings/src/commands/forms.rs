@@ -16,7 +16,8 @@ pub(crate) use crate::commands::declared::PAGE_SIZE_MAX;
 
 /// Fixed (format): the characters of a name of profile or of platform at most: those of a
 /// `NameKey`, whose characters are ASCII, one byte each.
-pub(crate) const NAME_CHARS: u32 = t3dd_base::NAME_KEY_MAX_BYTES as u32;
+pub(crate) const NAME_CHARS: u32 =
+    crate::commands::declared::in_32_bits(t3dd_base::NAME_KEY_MAX_BYTES as u64);
 
 /// Fixed (format): the characters of a name of setting at most, its address included
 /// (`calls.steps@world`), or of a name of the catalogue that selects some (a prefix, a module,
@@ -38,9 +39,10 @@ pub(crate) const FACT_NAME_CHARS: u32 = 128;
 /// the commands: a few words, never a document.
 pub(crate) const SEARCH_CHARS: u32 = 1024;
 
-/// Fixed (standard): the bytes of a path, `root:path`, at most: `PATH_MAX` of Linux, 4 096
-/// bytes, as the default of `setting.max_text_bytes` (§9). Checked in bytes when the path is
-/// read (`edit::path_fits`): a character takes up to four.
+/// Fixed (standard): the bytes of a path, `root:path`, at most, on every system the engine
+/// aims at: the longest limit of a path among them (4 096 bytes, that of Linux), as the
+/// default of `setting.max_text_bytes` (§9). Checked in bytes when the path is read
+/// (`edit::path_fits`): a character takes up to four.
 pub(crate) const PATH_BYTES: usize = 4096;
 
 /// The same bound in characters, as `length` and the schema count them: never stricter than

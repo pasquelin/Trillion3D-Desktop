@@ -73,9 +73,8 @@ pub use source::{
     FileOrigin, FilePosition, KeptEntry, ParsedSettingsFile, PreparedSource, ProfileDef,
     SourceEntry, SourceSnapshot, ValueOrigin, prepare_source,
 };
-pub use synthetic::SyntheticMachine;
 #[cfg(feature = "author-files")]
-pub use synthetic::synthetic_machines;
+pub use synthetic::{SyntheticMachine, synthetic_machines};
 pub use t3dd_base::{TickIndex, TrackId};
 pub use t3dd_settings_macros::{SettingChoice, Settings};
 pub use value::{KindMismatch, PackedKey, SettingType, SettingValue, choice_value};

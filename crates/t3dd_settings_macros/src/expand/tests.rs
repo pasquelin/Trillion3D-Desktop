@@ -199,6 +199,51 @@ fn constants_and_texts_of_defaults_and_bounds_are_written() -> Result<(), String
 }
 
 #[test]
+fn a_bound_written_with_the_suffix_of_its_type_is_a_number() -> Result<(), String> {
+    // `0u64`, `0.5f64`, `-4i64`: numbers, as the reflection reads them, written in the type
+    // of their field (`docs/design/reglages.md`, amendment 19, point 55 (c)).
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            /// An integer bound with its suffix.
+            #[reflect(range(0u64..=8u64), unit = "none")]
+            #[setting(default = 2, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            count: u32,
+            /// A float bound with its suffix.
+            #[reflect(range(0.5f64..=2.0f64), unit = "ratio")]
+            #[setting(default = 1.0, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            scale: f32,
+            /// A negative bound with its suffix.
+            #[reflect(range(-4i64..=4i64), unit = "none")]
+            #[setting(default = 0, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            lean: i32,
+            /// A length with its suffix.
+            #[reflect(length(0u64..=8u64))]
+            #[setting(default = String::new(), machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            label: String,
+        }
+    };
+    let code = written(&input)?;
+    for part in [
+        "const COUNT_RANGE : :: core :: ops :: RangeInclusive < u32 > = :: core :: ops :: \
+         RangeInclusive :: new (0 , 8) ;",
+        "const SCALE_RANGE : :: core :: ops :: RangeInclusive < f32 > = :: core :: ops :: \
+         RangeInclusive :: new (0.5 , 2.0) ;",
+        "const LEAN_RANGE : :: core :: ops :: RangeInclusive < i32 > = :: core :: ops :: \
+         RangeInclusive :: new (- 4 , 4) ;",
+        "const LABEL_LENGTH : :: core :: ops :: RangeInclusive < u32 > = :: core :: ops :: \
+         RangeInclusive :: new (0 , 8) ;",
+    ] {
+        holds(&code, part)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_constant_is_written_only_where_it_computes() -> Result<(), String> {
     // An operator on a vector of the maths is no constant function: no constant of its
     // default, which the `Default` of the set computes; on a number, one. A written bound the

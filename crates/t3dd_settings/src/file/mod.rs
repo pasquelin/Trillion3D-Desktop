@@ -73,7 +73,7 @@ pub use storage::{
 // is written as the player's file writes it, the same text a command, a file and the command
 // line read.
 #[cfg(any(test, feature = "author-files"))]
-pub(crate) use command_line::read_fact;
+pub(crate) use command_line::{ASSIGN, read_fact};
 pub(crate) use meaning::ValueReader;
 pub(crate) use text::json_value;
 

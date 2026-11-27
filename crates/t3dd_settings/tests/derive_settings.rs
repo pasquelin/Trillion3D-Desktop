@@ -281,6 +281,36 @@ pub struct TiltSettings {
     pub lean: Option<i16>,
 }
 
+/// Bounds written with the suffix of their type: numbers, as the reflection reads them.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "suffix.settings", version = 1, default)]
+#[settings(domain = "suffix", group = none)]
+pub struct SuffixSettings {
+    /// A count.
+    #[reflect(range(0u64..=8u64), unit = "none")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author)]
+    pub count: u32,
+    /// A scale.
+    #[reflect(range(0.5f64..=2.0f64), unit = "ratio")]
+    #[setting(default = 1.0, machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author)]
+    pub scale: f32,
+    /// A label.
+    #[reflect(length(0u64..=8u64))]
+    #[setting(default = String::new(), machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author)]
+    pub label: String,
+}
+
+#[test]
+fn a_bound_written_with_its_suffix_compiles_as_a_number() {
+    // `docs/design/reglages.md`, amendment 19, point 55 (c).
+    assert_eq!(SuffixSettings::COUNT_RANGE, 0..=8);
+    assert_eq!(SuffixSettings::SCALE_RANGE, 0.5..=2.0);
+    assert_eq!(SuffixSettings::LABEL_LENGTH, 0..=8);
+}
+
 #[test]
 fn constants_at_the_end_of_their_type_and_of_an_optional_operator_stay() {
     assert_eq!(TiltSettings::TILT_RANGE, i8::MIN..=i8::MAX);

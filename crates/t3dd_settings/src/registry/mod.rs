@@ -170,7 +170,10 @@ pub(crate) struct Context {
     /// The values imposed before the imposition not yet judged, sorted: what comes back when
     /// the check of a set refuses it (`docs/design/reglages.md`, amendment 19, point 50). Kept
     /// from `impose` to the end of the series that applies it.
-    pub(crate) imposed_before: Option<Vec<(SettingKey, SettingValue)>>,
+    pub(crate) imposed_before: Vec<(SettingKey, SettingValue)>,
+    /// Whether `imposed_before` holds the imposition of before this series: its buffer stays
+    /// with the world from one series to the next, never freed in the task.
+    pub(crate) before_kept: bool,
     pub(crate) authority: Option<TrackId>,
     pub(crate) apply_at: Option<TickIndex>,
     /// The running values of the sets with fields of its scope.
@@ -680,7 +683,8 @@ impl SettingsRegistry {
 
     // ----- resolution ------------------------------------------------------------------
 
-    /// Walks the positions of `key` in `ctx`, from the strongest, until `visit` says stop.
+    /// Walks the positions of `key` in `ctx`, from the strongest, until `visit` says stop: the
+    /// order of the places of the engine (`Place`, in `engine.rs`), which its rankings read.
     pub(crate) fn visit_candidates(
         &self,
         key: SettingKey,

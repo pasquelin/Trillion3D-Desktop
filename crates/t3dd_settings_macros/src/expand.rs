@@ -54,7 +54,8 @@ const NUMBER_TYPES: &[&str] = &[
 ];
 /// Fixed (standard): the unsigned number types among them, which hold no negative bound.
 const UNSIGNED_TYPES: &[&str] = &["u8", "u16", "u32", "u64"];
-/// The type of the booleans, whose operators a constant computes.
+/// Fixed (standard): the type of the booleans of the Rust language, whose operators a constant
+/// computes.
 const BOOL_TYPE: &str = "bool";
 /// Fixed (standard): the floating-point types of the Rust language, whose bounds are written
 /// as floats.
@@ -849,12 +850,16 @@ fn range_bound(expr: &Expr, ty: &Type, number: &str) -> Option<TokenStream> {
             let float = syn::LitFloat::new(&text, int.span());
             quote!(#float)
         } else {
+            let int = unsuffixed_int(int);
             quote!(#int)
         }),
         Expr::Lit(syn::ExprLit {
-            lit: syn::Lit::Float(_),
+            lit: syn::Lit::Float(written),
             ..
-        }) => float.then(|| quote!(#expr)),
+        }) => float.then(|| {
+            let written = syn::LitFloat::new(written.base10_digits(), written.span());
+            quote!(#written)
+        }),
         // A written integer negated holds once negated, at the end of its type too
         // (`range(-128..=127)` for an `i8`; point 48 (b)): written as it is, never checked
         // again as the positive integer it negates.
@@ -871,7 +876,15 @@ fn range_bound(expr: &Expr, ty: &Type, number: &str) -> Option<TokenStream> {
                 })
             ) =>
         {
-            Some(quote!(#expr))
+            let Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Int(int),
+                ..
+            }) = &**inner
+            else {
+                return None;
+            };
+            let int = unsuffixed_int(int);
+            Some(quote!(-#int))
         }
         Expr::Unary(syn::ExprUnary {
             op: syn::UnOp::Neg(_),
@@ -883,6 +896,13 @@ fn range_bound(expr: &Expr, ty: &Type, number: &str) -> Option<TokenStream> {
         Expr::Group(group) => range_bound(&group.expr, ty, number),
         _ => None,
     }
+}
+
+/// The written integer `int` without the suffix of its type (`8u64` is `8`): a number, as the
+/// reflection reads it, which the constant writes in the type of its field
+/// (`docs/design/reglages.md`, amendment 19, point 55 (c)).
+fn unsuffixed_int(int: &syn::LitInt) -> syn::LitInt {
+    syn::LitInt::new(int.base10_digits(), int.span())
 }
 
 /// Whether the written integer `int`, negated or not, lies within the integer type `number`.
@@ -945,7 +965,10 @@ fn length_bound(expr: &Expr) -> Option<TokenStream> {
         Expr::Lit(syn::ExprLit {
             lit: syn::Lit::Int(int),
             ..
-        }) => Some(quote!(#int)),
+        }) => {
+            let int = unsuffixed_int(int);
+            Some(quote!(#int))
+        }
         Expr::Path(_) => Some(quote!(#expr)),
         Expr::Paren(paren) => length_bound(&paren.expr),
         Expr::Group(group) => length_bound(&group.expr),
