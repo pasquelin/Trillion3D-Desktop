@@ -52,9 +52,9 @@ impl ThreadClass {
     }
 
     /// The order of the classes of the system, from `Idle` (0) to `Critical` (4); the two
-    /// classes outside the system's classes rank above them: its place in `BY_RANK`.
+    /// classes outside the system's classes rank above them.
     /// A `match` without a joker: a class added fails to build here (a test keeps it in
-    /// accord with `BY_RANK`).
+    /// accord with the table `BY_RANK` of the tests).
     pub const fn rank(self) -> u8 {
         match self {
             Self::Idle => IDLE_RANK,

@@ -907,7 +907,9 @@ mod calibration_tests {
 
     /// `task.spin_calibration.max_ms` (amendment 26 point 16 (j)): a pinger that no ponger
     /// answers calibrates as long as its bound, and no shorter: the shortest bound the setting
-    /// admits ends it sooner than the default. Lower bounds only, safe on a loaded machine.
+    /// admits ends it sooner than the default. Bounded below by each bound, and above by the
+    /// default for the shortest: a margin of the default less the shortest, kept on a loaded
+    /// machine.
     #[test]
     fn the_calibration_lasts_its_bound() -> Result<(), TaskError> {
         use crate::commands::TaskSpinCalibrationSettings;

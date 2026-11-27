@@ -248,14 +248,20 @@ fn conductor_never_runs_the_probe() {
         let started = Instant::now();
         let mut played = 0;
         loop {
+            assert!(
+                started.elapsed() < crate::l2_common::INNER_LIMIT,
+                "the probe ran, on the workers"
+            );
             played += frames;
             let counting = Arc::clone(&probe);
             let target = played;
-            rig.run_until(crate::l2_common::INNER_LIMIT, move || {
-                counting.count_of(track) > target
-            });
+            // One bound for the whole wait: each window has what the loop has left.
+            let left = crate::l2_common::INNER_LIMIT.saturating_sub(started.elapsed());
+            rig.run_until(left, move || counting.count_of(track) > target);
+            // A window cut by the bound is said at the head of the loop, by what it waited for.
             assert!(
-                probe.count_of(track) > played,
+                probe.count_of(track) > played
+                    || started.elapsed() >= crate::l2_common::INNER_LIMIT,
                 "the track played in real time"
             );
             let status = rig.scheduler.status();
@@ -266,10 +272,6 @@ fn conductor_never_runs_the_probe() {
             if probes > 0 {
                 break;
             }
-            assert!(
-                started.elapsed() < crate::l2_common::INNER_LIMIT,
-                "the probe ran, on the workers"
-            );
         }
         // The conductor has no place of participant: it runs no task, the probe neither.
         let threads = rig.scheduler.thread_list();

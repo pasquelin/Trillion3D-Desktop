@@ -3,6 +3,11 @@
 //! follow the facts, its combinations are checked, and what the facade passes the scheduler is
 //! an author's value or the scheduler's rule.
 
+/// The bound of time of the tests of lot L5, alone: this program needs nothing else of
+/// `l5_common`.
+#[path = "l5_common/bound.rs"]
+mod bound;
+
 use t3dd_base::{HostKind, HostProfile, NameKey, NanoDuration};
 use t3dd_collections::ContentHash;
 use t3dd_reflect::{NumericRange, Reflected};
@@ -624,6 +629,14 @@ fn the_combinations_of_the_new_settings_are_checked() {
     assert!(check(TaskPerfHintSettings::DECL, &hint).is_err());
     hint.wake_fill_fraction = one_place;
     assert!(check(TaskPerfHintSettings::DECL, &hint).is_ok());
+    // One place exactly, a hair under one in reals: taken, as the engine takes it after the
+    // tolerance of its rounding (amendment 26 point 19 (e)).
+    let edge = TaskPerfHintSettings {
+        queue_slots: 49,
+        wake_fill_fraction: 1.0 / 49.0,
+    };
+    assert!(edge.wake_fill_fraction * f64::from(edge.queue_slots) < 1.0);
+    assert!(check(TaskPerfHintSettings::DECL, &edge).is_ok());
     let mut throttle = TaskThrottleSettings {
         calibration_runs: 4,
         ..TaskThrottleSettings::default()
@@ -692,9 +705,14 @@ fn written_frame_workers_raise_the_participants() {
             ("task.max_participants", SettingValue::Unsigned(8)),
         ],
     );
-    assert!(
-        count_of(&registry, "task.frame_workers") < count_of(&registry, "task.max_participants")
+    let (frame, participants) = (
+        count_of(&registry, "task.frame_workers"),
+        count_of(&registry, "task.max_participants"),
     );
+    // The registry takes off the line of `task.max_participants`, which falls back to its
+    // rule: the frame workers written, and the place of the conductor (zone 2 T2 of the
+    // second review).
+    assert_eq!((frame, participants), (8, 9));
 }
 
 /// Without a registry, a combination one side of which is left to its rule is judged once
@@ -816,6 +834,50 @@ fn reserved(registry: &SettingsRegistry) -> u64 {
         + count_of(registry, "task.attached_participants_max")
 }
 
+/// Zone 2 T1 of the second review: a write of `task.max_participants` while the registry
+/// lives moves the reserves it shows, at once, by the count of the scheduler.
+#[test]
+fn a_write_of_the_participants_moves_the_reserves_shown() {
+    use t3dd_base::Nanos;
+    use t3dd_settings::{
+        ReplyOutcome, SettingTarget, SettingsEntry, Source, VersionOut, WriteRequest,
+    };
+
+    let per = 1_000;
+    let mut registry = registry_with(
+        HostProfile::Development,
+        reference_facts(),
+        &[(
+            "task.global_queue_slots.per_participant",
+            SettingValue::Unsigned(per),
+        )],
+    );
+    let before = count_of(&registry, "task.global_queue_slots");
+    assert_eq!(before, per * reserved(&registry));
+    let written = count_of(&registry, "task.max_participants") * 2;
+    let mut out = VersionOut::new();
+    registry.open_pass(Nanos(1), false, &mut out);
+    let outcome = registry.apply_entry(
+        1,
+        SettingsEntry::Write(WriteRequest {
+            target: SettingTarget::Name(Box::from("task.max_participants")),
+            value: EntryValue::Value(SettingValue::Unsigned(written)),
+            source: Source::Session,
+            dry_run: false,
+        }),
+        &mut out,
+    );
+    assert!(
+        matches!(outcome, ReplyOutcome::Written(Ok(_))),
+        "{outcome:?}"
+    );
+    let _ = registry.close_pass(&mut out);
+    assert_eq!(count_of(&registry, "task.max_participants"), written);
+    let after = count_of(&registry, "task.global_queue_slots");
+    assert_eq!(after, per * reserved(&registry));
+    assert!(after > before, "{before} then {after}");
+}
+
 /// Amendment 26 point 20 (b): on a machine whose levels sum past `task.max_participants`,
 /// the registry and the scheduler give the reserves the same places, counted on the
 /// participants of the scheduler and its attached threads.
@@ -866,11 +928,13 @@ fn the_registry_and_the_scheduler_reserve_the_same_places() {
         Ok(machine) => machine,
         Err(error) => panic!("{error}"),
     };
-    let scheduler = match t3dd_tasks::Scheduler::start(&config, &machine) {
-        Ok(scheduler) => scheduler,
-        Err(error) => panic!("{error}"),
-    };
-    let status = scheduler.status();
+    // The start, the reading and the stop of the scheduler, under the bound of the tests.
+    let status = bound::within(
+        move || match t3dd_tasks::Scheduler::start(&config, &machine) {
+            Ok(scheduler) => scheduler.status(),
+            Err(error) => panic!("{error}"),
+        },
+    );
     assert_eq!(
         u64::try_from(status.global_queue_slots).ok(),
         Some(count_of(&registry, "task.global_queue_slots"))

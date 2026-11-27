@@ -206,6 +206,13 @@ pub(crate) struct LaneTable {
     stopped: ParticipantMask,
 }
 
+// The most lanes the settings admit hold in the place of a token: a drain never names
+// another lane.
+const _: () = assert!(
+    *crate::commands::TaskSettings::MAX_LANES_RANGE.end() as u64
+        <= crate::queue::TOKEN_PLACE_MASK + 1
+);
+
 impl LaneTable {
     /// The table of `config`, made at start: `task.max_lanes` within the bounds of its
     /// declaration, which `Scheduler::start` checked first.

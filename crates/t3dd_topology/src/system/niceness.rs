@@ -128,7 +128,8 @@ mod tests {
     use super::*;
 
     /// The table the library poses under Linux, fixed here as `gdt-cpus` 0.2606.1 gives it:
-    /// a change of the library that moves it fails this test, to be read again (amendment 26
+    /// our constants are compared to a copy written here, which reads nothing of the library:
+    /// it fixes our table, and is to be read again at each update of `gdt-cpus` (amendment 26
     /// point 19 (j)).
     #[test]
     fn the_table_is_the_one_the_library_poses() {

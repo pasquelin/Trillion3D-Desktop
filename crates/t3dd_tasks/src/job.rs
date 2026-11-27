@@ -322,12 +322,17 @@ const RESUME_PLACES: [usize; 5] = [
 ];
 
 /// The background shelves that have a list of resumes: one per place, each place below
-/// their count (checked when this compiles).
+/// their count and no two shelves on one place (checked when this compiles).
 const RESUMED_SHELVES: usize = {
     let count = RESUME_PLACES.len();
     let mut at = 0;
     while at < count {
         assert!(RESUME_PLACES[at] < count);
+        let mut other = at + 1;
+        while other < count {
+            assert!(RESUME_PLACES[at] != RESUME_PLACES[other]);
+            other += 1;
+        }
         at += 1;
     }
     count

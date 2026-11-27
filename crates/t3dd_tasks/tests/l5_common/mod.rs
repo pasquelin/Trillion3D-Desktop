@@ -2,9 +2,11 @@
 //! rather than read, the settings of a quiet scheduler held as the facade holds it, and a
 //! registry with the commands `task.*`, the scheduler published when given.
 
-use core::time::Duration;
+pub mod bound;
+
 use std::sync::Arc;
-use std::sync::mpsc;
+
+pub use bound::within;
 
 use t3dd_base::{HostKind, HostProfile, SessionSeed};
 use t3dd_command::{
@@ -12,31 +14,6 @@ use t3dd_command::{
 };
 use t3dd_tasks::{Count, Scheduler, SchedulerConfig, SchedulerHandle, TASK_SET, ThrottleConfig};
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
-
-/// The bound of time of a test: past it, the test fails instead of hanging.
-pub const LIMIT: Duration = Duration::from_secs(60);
-
-/// Runs `body` on a thread of its own, and fails if it does not end within `LIMIT`; what it
-/// gives back.
-pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
-    let (sender, receiver) = mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        let made = body();
-        let _ = sender.send(());
-        made
-    });
-    match receiver.recv_timeout(LIMIT) {
-        Ok(()) => match thread.join() {
-            Ok(made) => made,
-            Err(payload) => std::panic::resume_unwind(payload),
-        },
-        Err(mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
-            Err(payload) => std::panic::resume_unwind(payload),
-            Ok(_) => panic!("the test ended without its result"),
-        },
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!("the test did not end within {LIMIT:?}"),
-    }
-}
 
 /// A machine given rather than read: one level of `cores` cores.
 pub fn one_level(cores: u16) -> CpuTopology {

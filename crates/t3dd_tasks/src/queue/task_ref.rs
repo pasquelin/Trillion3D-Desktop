@@ -52,7 +52,8 @@ const TOKEN_LANE: u64 = 2;
 /// Fixed (structure): the bits of the place of a token.
 const TOKEN_PLACE_SHIFT: u32 = 40;
 /// Fixed (structure): the width of the place of a token, in bits: more than the most places of
-/// the jobs and of the lanes the settings admit (checked where they are made).
+/// the jobs and of the lanes the settings admit (checked when it compiles, in `job.rs` and
+/// `lane.rs`).
 const TOKEN_PLACE_BITS: u32 = 20;
 /// The mask of the place of a token.
 pub(crate) const TOKEN_PLACE_MASK: u64 = (1 << TOKEN_PLACE_BITS) - 1;

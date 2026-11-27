@@ -1670,13 +1670,16 @@ fn perf_hint_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 }
 
 /// The fill that wakes the owner of the session of the performance hint: one place of its
-/// queue at least.
+/// queue at least. The product is read after the tolerance of the rounding of the engine
+/// (`t3dd_base::noise::whole_of`, the one `whole_rounded_up` shares, amendment 26 point
+/// 19 (e)): a part of exactly one place in reals, 1/49 of 49 places, is one place, as the
+/// engine takes it.
 pub(crate) fn wake_fill_valid(
     slots: Option<f64>,
     fraction: Option<f64>,
 ) -> Result<(), CombinationError> {
     if let (Some(slots), Some(fraction)) = (slots, fraction)
-        && fraction * slots < 1.0
+        && t3dd_base::noise::whole_of(fraction * slots) == 0
     {
         return Err(CombinationError {
             settings: &[

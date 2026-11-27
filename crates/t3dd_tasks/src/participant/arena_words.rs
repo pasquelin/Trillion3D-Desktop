@@ -119,22 +119,32 @@ mod tests {
     fn a_read_never_mixes_two_policies() {
         let [first, second] = policies();
         let words = ArenaPolicyWords::new(first);
-        let done = AtomicBool::new(false);
+        let (reading, done) = (AtomicBool::new(false), AtomicBool::new(false));
         std::thread::scope(|scope| {
             scope.spawn(|| {
+                // The writes begin once the reader reads: on a loaded machine, or on one
+                // core, the writer could otherwise end before the reader starts.
+                while !reading.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
                 for turn in 0..100_000_u32 {
                     words.write(if turn & 1 == 0 { second } else { first });
                 }
                 done.store(true, Ordering::Release);
             });
+            reading.store(true, Ordering::Release);
             let mut read = 0_u64;
-            while !done.load(Ordering::Acquire) {
+            loop {
+                // Read, then look at `done`: the read after the last write is always whole.
+                let finished = done.load(Ordering::Acquire);
                 if let Some((policy, _)) = words.read() {
                     assert!(policy == first || policy == second, "{policy:?}");
                     read += 1;
                 }
+                if finished {
+                    break;
+                }
             }
-            // In a hundred thousand writes, the reader wins one read at least.
             assert!(read > 0);
         });
         let (last, sequence) = words.read_whole();

@@ -200,6 +200,15 @@ fn per_place(
     NonZeroUsize::new(usize::try_from(wanted).unwrap_or(usize::MAX)).unwrap_or(NonZeroUsize::MIN)
 }
 
+/// The participants of `config` on `topology` for `frame` frame workers resolved: written, or
+/// the rule of the registry (`participants_within`). The start and `apply` read it here.
+fn participants_of(config: &SchedulerConfig, topology: &CpuTopology, frame: u32) -> u32 {
+    resolve(
+        config.max_participants,
+        crate::commands::participants_within(topology.units_max(), frame),
+    )
+}
+
 /// A choice: `Auto` gives `rule`.
 fn choose(choice: Choice, rule: bool) -> bool {
     match choice {
@@ -554,10 +563,7 @@ impl Scheduler {
         // The participants by the rule of the registry: the units, and the frame workers
         // resolved and the place of the conductor; the combinations judged once the rules are
         // resolved, as the registry judges them (amendment 26 point 19 (d)).
-        let participants = resolve(
-            config.max_participants,
-            crate::commands::participants_within(topology.units_max(), counts.frame),
-        );
+        let participants = participants_of(config, topology, counts.frame);
         super::check::check_resolved(config, counts.frame, participants, topology, None)?;
         let workers = participants.max(counts.frame + counts.service).max(1) as usize;
         let places = workers + config.attached_participants_max as usize;
@@ -897,10 +903,7 @@ impl Scheduler {
         super::check::check_resolved(
             config,
             frame,
-            resolve(
-                config.max_participants,
-                crate::commands::participants_within(topology.units_max(), frame),
-            ),
+            participants_of(config, topology, frame),
             topology,
             shared.throttle.measured(),
         )?;
@@ -1845,5 +1848,8 @@ mod tests {
         // (e)): 50 × 0.14 is 7.000000000000001 in reals.
         let fifty = NonZeroUsize::new(50).unwrap_or(NonZeroUsize::MIN);
         assert_eq!(perf_hint_wake_at(fifty, 0.14), 7);
+        // One place exactly, a hair under one in reals: one place, as the check takes it.
+        let places = NonZeroUsize::new(49).unwrap_or(NonZeroUsize::MIN);
+        assert_eq!(perf_hint_wake_at(places, 1.0 / 49.0), 1);
     }
 }

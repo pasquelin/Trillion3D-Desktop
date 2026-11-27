@@ -67,7 +67,8 @@ fn within<T: Number>(
     if range.contains(&value) {
         return Ok(());
     }
-    within_named(name_of(setting), value, range)
+    // The name is read from the declaration at the refusal only.
+    Err(out_of_range(name_of(setting), value, range))
 }
 
 /// `value` within `range`, the range of the setting named `setting`.
@@ -79,12 +80,17 @@ fn within_named<T: Number>(
     if range.contains(&value) {
         return Ok(());
     }
-    Err(TaskError::SettingOutOfRange {
+    Err(out_of_range(setting, value, range))
+}
+
+/// The refusal of `value`, out of `range`, the range of the setting named `setting`.
+fn out_of_range<T: Number>(setting: &'static str, value: T, range: RangeInclusive<T>) -> TaskError {
+    TaskError::SettingOutOfRange {
         setting,
         value: value.number(),
         lowest: range.start().number(),
         highest: range.end().number(),
-    })
+    }
 }
 
 /// A count an author set within `range`; the rule (`Auto`) is not judged here.
@@ -729,11 +735,11 @@ const fn every_field_is_judged(config: &SchedulerConfig) {
         max_blocking: _,
         max_participants: _,
         attached_participants_max: _,
-        worker_rules: _,
+        worker_rules,
         global_queue_slots: _,
-        global_queue_rule: _,
+        global_queue_rule,
         fixed_task_slots: _,
-        fixed_task_rule: _,
+        fixed_task_rule,
         boxed_task_slots: _,
         // Every placement is a choice of `task.pin_workers`.
         pin_workers: _,
@@ -807,7 +813,7 @@ const fn every_field_is_judged(config: &SchedulerConfig) {
         level_calibration: _,
         level_interrupt_factor: _,
         level_least_durations: _,
-        noise: _,
+        noise,
         confirmations: _,
         max_probe_age: _,
         max_probe_age_intervals: _,
@@ -838,12 +844,36 @@ const fn every_field_is_judged(config: &SchedulerConfig) {
     } = timers;
     let JobConfig {
         job_slots: _,
-        job_slots_rule: _,
+        job_slots_rule,
         command_places: _,
         step_overruns_before_demotion: _,
         respect_energy: _,
         pause_at_thermal: _,
     } = jobs;
+    // The structures within, to their last field (amendment 26 point 19 (f)).
+    let t3dd_topology::WorkerRules {
+        frame_min_share: _,
+        service_min_share: _,
+        fast_level_min_capacity: _,
+        blocking_share: _,
+        count_hardware_threads: _,
+    } = worker_rules;
+    let t3dd_base::noise::NoiseRule {
+        iqrs: _,
+        clock_steps: _,
+    } = noise;
+    let ReserveRule {
+        per_participant: _,
+        least: _,
+    } = global_queue_rule;
+    let ReserveRule {
+        per_participant: _,
+        least: _,
+    } = fixed_task_rule;
+    let ReserveRule {
+        per_participant: _,
+        least: _,
+    } = job_slots_rule;
 }
 
 #[cfg(test)]

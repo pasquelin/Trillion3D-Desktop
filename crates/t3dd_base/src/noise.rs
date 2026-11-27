@@ -115,6 +115,12 @@ pub fn whole_of(value: f64) -> u64 {
 /// first rounded to the nearest nanosecond of a duration, so that a product that falls a
 /// hair above a whole number gives that number (50 × 0.14 gives 7, not 8). None at or below
 /// zero, `u64::MAX` past what a count holds. The one writing of it.
+///
+/// Zero is a whole number too: a positive value under half a nanosecond's worth of the
+/// tolerance (below 5 × 10⁻¹⁰) gives 0, not 1. No caller reaches a different outcome by it:
+/// the floors of the rule of the workers it gives are raised to one worker after it
+/// (`t3dd_topology`), and the fill that wakes the owner of the performance hint is refused
+/// under one place before it is rounded (`t3dd_tasks`).
 #[must_use]
 pub fn whole_rounded_up(value: f64) -> u64 {
     if value.is_nan() || value <= 0.0 {
@@ -186,6 +192,8 @@ mod tests {
         assert_eq!(whole_rounded_up(-1.0), 0);
         assert_eq!(whole_rounded_up(f64::NAN), 0);
         assert_eq!(whole_rounded_up(f64::INFINITY), u64::MAX);
+        // Under the tolerance, a positive value is the whole number 0.
+        assert_eq!(whole_rounded_up(f64::EPSILON), 0);
     }
 
     #[test]
