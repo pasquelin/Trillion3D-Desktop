@@ -325,16 +325,14 @@ struct Inline<'a> {
     stable: Option<ComponentKey>,
     authority: Option<ComponentKey>,
     predicted: Option<ComponentKey>,
-    recorded: &'a [ComponentKey],
+    /// Every key above, by key: one read per step (amendment 27 point 22 (g)).
+    replayed: &'a BitSet,
 }
 
 impl Inline<'_> {
     /// Whether the steps of `key` are replayed at once.
     fn has(self, key: ComponentKey) -> bool {
-        Some(key) == self.stable
-            || Some(key) == self.authority
-            || Some(key) == self.predicted
-            || self.recorded.contains(&key)
+        self.replayed.contains(key.index())
     }
 }
 
@@ -496,7 +494,11 @@ impl World {
             stable: cells.stable_key,
             authority: remote.then(|| cells.types.key_of::<Authority>()).flatten(),
             predicted: remote.then(|| cells.types.key_of::<Predicted>()).flatten(),
-            recorded: &cells.replace_recorded,
+            replayed: if remote {
+                &cells.replayed_remote
+            } else {
+                &cells.replayed
+            },
         };
         let check = hooks.record_check.is_some();
         let mut planner = Planner {

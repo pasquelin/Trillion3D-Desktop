@@ -41,9 +41,9 @@ use crate::entity::observer::{AppliedFrom, StructureKind, StructureObserver, Str
 use crate::entity::pairs::{Linked, PairColumn};
 use crate::entity::table::{EntityTable, Location};
 use crate::event::EventCells;
-use crate::identity::StableIdentity;
 use crate::identity::WorldSeed;
 use crate::identity::stable_index::StableIndex;
+use crate::identity::{Authority, Predicted, StableIdentity};
 use crate::registry::archetype::{Archetype, ArchetypeGraph, EMPTY_ARCHETYPE};
 use crate::registry::decl::{BundleValue, Component, ComponentDecl, OnTargetDestroyed, Storage};
 use crate::registry::error::{BorrowNow, EcsError, codes};
@@ -142,10 +142,14 @@ pub(crate) struct WorldCells {
     pub(crate) relations_by_name: Box<[ComponentKey]>,
     /// The keyed types: what a destruction empties, without a look at the other types.
     pub(crate) keyed_keys: Box<[ComponentKey]>,
-    /// The dense types declared `replace_recorded`: their stores are replayed by the plan of
-    /// an application at once, so that it compares a value given with the value held
-    /// (docs/design/ecs.md amendment 27 point 11). Most worlds hold one or none.
-    pub(crate) replace_recorded: Box<[ComponentKey]>,
+    /// The types whose stores the plan of an application replays at once, by key: the
+    /// stable identity, and the dense types declared `replace_recorded`, so that the plan
+    /// compares a value given with the value held (docs/design/ecs.md amendment 27 points 11
+    /// and 22 (g)). Built once: one read per step of the plan, whatever the count of types.
+    pub(crate) replayed: BitSet,
+    /// The same, with the authority and the switch of the predicted entities, which a world in
+    /// `remote` reads in its plan too.
+    pub(crate) replayed_remote: BitSet,
     /// The key of the companion of each type, by key (docs/design/ecs.md amendment 27 point
     /// 15): `None` for a type without one, read only for a type whose declaration has one.
     pub(crate) companions: Box<[Option<ComponentKey>]>,
@@ -484,12 +488,15 @@ impl World {
         let mut pairs = Vec::with_capacity(types.len());
         let mut relations = Vec::new();
         let mut keyed_keys = Vec::new();
-        let mut replace_recorded = Vec::new();
+        let mut replayed = BitSet::with_capacity(types.len());
+        if let Some(stable) = types.key_of::<StableIdentity>() {
+            replayed.insert(stable.index());
+        }
         let mut companions = Vec::with_capacity(types.len());
         for key in types.keys() {
             let decl = types.decl(key)?;
             if decl.replace_recorded && decl.has_column() {
-                replace_recorded.push(key);
+                replayed.insert(key.index());
             }
             // A companion outside this build would never be given, nor one of a type kept out
             // of the archetypes (a declaration written by hand that changes its storage after
@@ -556,7 +563,8 @@ impl World {
             stable_key: types.key_of::<StableIdentity>(),
             relations_by_name: relations.into_boxed_slice(),
             keyed_keys: keyed_keys.into_boxed_slice(),
-            replace_recorded: replace_recorded.into_boxed_slice(),
+            replayed_remote: replayed_remote(&replayed, types),
+            replayed,
             companions: companions.into_boxed_slice(),
             outside_by_name: outside.into_boxed_slice(),
             identity_order: AtomicRefCell::new(Vec::new()),
@@ -2978,6 +2986,19 @@ fn unstage_all(cells: &WorldCells, change: &mut Change<'_>, staged: &[ComponentK
             let _ = change.unstage(key);
         }
     }
+}
+
+/// The types a world in `remote` replays at once (`WorldCells::replayed_remote`): those of
+/// `replayed`, the authority and the switch of the predicted entities.
+fn replayed_remote(replayed: &BitSet, types: &FrozenTypes) -> BitSet {
+    let mut remote = replayed.clone();
+    for key in [types.key_of::<Authority>(), types.key_of::<Predicted>()]
+        .into_iter()
+        .flatten()
+    {
+        remote.insert(key.index());
+    }
+    remote
 }
 
 /// The bytes of `capacity` values of `size` bytes.
