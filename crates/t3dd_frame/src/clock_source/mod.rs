@@ -136,16 +136,17 @@ pub(crate) struct ExternalClockFeed {
 }
 
 impl ExternalClockFeed {
-    /// Starts `source` on a peripheral thread of `scheduler`, with a ring for twice the beats
-    /// of the delay of loss (`timeout_periods`, `frame.clock.external_timeout_periods`):
-    /// beats wait there for the conductor, which reads them at each cycle. The delay of loss
-    /// starts at `now`, the instant of the pose in the conductor's own time (amendment 9,
-    /// point 9): never its last cycle.
+    /// Starts `source` on a peripheral thread of `scheduler`, with a ring for
+    /// `BEATS_PER_TIMEOUT_PERIOD` beats per period of the delay of loss (`periods`,
+    /// `frame.clock.external_timeout_periods`, checked against the bounds of the setting when
+    /// the conductor was made): beats wait there for the conductor, which reads them at each
+    /// cycle. The delay of loss starts at `now`, the instant of the pose in the conductor's
+    /// own time (amendment 9, point 9): never its last cycle.
     pub(crate) fn start(
         scheduler: &Scheduler,
         mut source: Box<dyn ExternalClockSource>,
         wake: WakeHandle,
-        timeout_periods: u32,
+        periods: u32,
         now: Nanos,
     ) -> Result<Self, FrameError> {
         let cadence = source.cadence();
@@ -159,8 +160,6 @@ impl ExternalClockFeed {
             restorations: 0,
             last: None,
         };
-        // Checked against the bounds of the setting when the conductor was made.
-        let periods = timeout_periods;
         let timeout_ns = u64::try_from(cadence.instant_ns(u64::from(periods))).unwrap_or(u64::MAX);
         let capacity = usize::try_from(periods)
             .ok()
