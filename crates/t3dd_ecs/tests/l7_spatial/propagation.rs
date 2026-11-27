@@ -778,3 +778,50 @@ fn moving_siblings_read_their_parent_once_in_series() -> Outcome {
     all_exact(&mut world, &tree)?;
     Ok(())
 }
+
+/// In series, under a root that does not move, fifty children that move alternate in the walk
+/// with fifty children that stay, each with a child that moves: the dirty roots alternate
+/// between the root and the fifty children that stay. Each frame of the stack says whose it is:
+/// the root is read once in the step, and each child that stays once, for its child
+/// (docs/design/ecs.md amendment 31 point 13 (d)).
+#[test]
+fn alternating_dirty_roots_read_their_parent_once() -> Outcome {
+    let mut world = world()?;
+    world.set_propagation_costs(DIRTY_TREES)?;
+    let root = spawn(&mut world, placement([1.0; 3], 0.1, [1.0; 3]), None)?;
+    let mut tree = vec![root];
+    let mut moving = Vec::new();
+    for at in 0..50_u32 {
+        let x = f64::from(at);
+        let moves = spawn(
+            &mut world,
+            placement([x, 0.0, 0.0], 0.2, [1.0; 3]),
+            Some(root),
+        )?;
+        let stays = spawn(
+            &mut world,
+            placement([x, 1.0, 0.0], 0.2, [1.0; 3]),
+            Some(root),
+        )?;
+        let below = spawn(
+            &mut world,
+            placement([x, 2.0, 0.0], 0.3, [1.0; 3]),
+            Some(stays),
+        )?;
+        tree.extend([moves, stays, below]);
+        moving.extend([moves, below]);
+    }
+    world.run(&PROPAGATE)?;
+    let before = world.hierarchy_status()?;
+    for (at, &entity) in moving.iter().enumerate() {
+        let x = f64::from(u32::try_from(at)?);
+        place(&mut world, entity, placement([x, 5.0, 0.0], 0.4, [1.0; 3]))?;
+    }
+    world.run(&PROPAGATE)?;
+    let after = world.hierarchy_status()?;
+    assert_eq!(after.dirty_tree_runs - before.dirty_tree_runs, 1);
+    assert_eq!(after.nodes_computed - before.nodes_computed, 100);
+    assert_eq!(after.parents_located - before.parents_located, 1 + 50);
+    all_exact(&mut world, &tree)?;
+    Ok(())
+}

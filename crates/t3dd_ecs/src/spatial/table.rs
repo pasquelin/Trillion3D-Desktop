@@ -54,6 +54,16 @@ pub(crate) const UNPLACED: u32 = u32::MAX - 1;
 /// fall.
 const PAGE_PARTS: usize = 2;
 
+/// A parent widened for its children in the series, with the number of the node it is: the
+/// frame of a depth says whose it is (docs/design/ecs.md amendment 31 point 13 (d)).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OwnedFrame {
+    /// The node whose global placement it is.
+    pub(crate) owner: u32,
+    /// Its global placement, widened.
+    pub(crate) frame: ParentFrame,
+}
+
 /// Fixed (format): the deepest depth a slot holds, the greatest its field of 16 bits says.
 const DEEPEST: u16 = u16::MAX;
 
@@ -315,8 +325,9 @@ pub struct HierarchyTable {
     pub(crate) counters: PropagationCounters,
     /// The decision of the step: written by the plan of the propagation, read by its tasks.
     pub(crate) step: AtomicRefCell<StepWork>,
-    /// The parent of the node being computed at each depth, widened, for the task in series.
-    pub(crate) frames: AtomicRefCell<Vec<Option<ParentFrame>>>,
+    /// The parent of the node being computed at each depth, widened, with its number, for the
+    /// task in series.
+    pub(crate) frames: AtomicRefCell<Vec<Option<OwnedFrame>>>,
     /// The room of the chunks the task in series keeps, one per depth.
     pub(crate) held: HeldRoom,
     /// The lists of work of the keeper, kept with their room from one application to the next.
@@ -503,9 +514,11 @@ impl HierarchyTable {
             .get(index(entry.position))
     }
 
-    /// The slot of the parent of the node `number`.
-    pub(crate) fn parent_slot(&self, number: u32) -> Option<&Slot> {
-        self.slot_of(self.nodes.get(index(number))?.parent)
+    /// The number of the parent of the node `number`; `NONE` for a root.
+    pub(crate) fn parent_of(&self, number: u32) -> u32 {
+        self.nodes
+            .get(index(number))
+            .map_or(NONE, |entry| entry.parent)
     }
 
     /// The bit of the node `number` in the set of the dirty nodes.
@@ -1098,7 +1111,7 @@ impl HierarchyTable {
             .saturating_add(bytes(self.number_of.capacity(), size_of::<u32>()))
             .saturating_add(bytes(self.depth_counts.capacity(), size_of::<u32>()));
         if let Ok(frames) = self.frames.try_borrow() {
-            room = room.saturating_add(bytes(frames.capacity(), size_of::<Option<ParentFrame>>()));
+            room = room.saturating_add(bytes(frames.capacity(), size_of::<Option<OwnedFrame>>()));
         }
         room = room.saturating_add(self.held.room_bytes());
         if let Ok(step) = self.step.try_borrow() {

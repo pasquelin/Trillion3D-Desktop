@@ -67,7 +67,9 @@ use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{
     GlobalPlacement, HierarchyLinks, ParentFrame, ParentLink, Placement,
 };
-use crate::spatial::table::{HierarchyTable, PropagationCosts, PropagationCounters, Slot, index};
+use crate::spatial::table::{
+    HierarchyTable, OwnedFrame, PropagationCosts, PropagationCounters, Slot, index,
+};
 use crate::stage::{AccessKey, NeedBuild, NeedPlan, RunCtx, SystemNeed};
 use crate::storage::{
     BlockIndex, ChunkExclusive, ChunkShared, LayoutsGuard, MetaShared, StoreGuard,
@@ -1189,64 +1191,77 @@ fn by_dirty_subtrees(task: TreeTask<'_, '_>, ran: &mut Ran) -> Result<(), EcsErr
 
 /// The walk of `by_dirty_subtrees`: for each dirty node, its slot and the deeper slots that
 /// follow it, from page to page. The parent of a slot is the last one seen a depth above: the
-/// slot just before it when it is the first child, widened then, once, for all its children;
-/// the parent of the root of a subtree is read by the table.
+/// slot just before it when it is the first child, widened then, once, for all its children.
+/// The parent of the root of a subtree is read by the table, unless the frame of its depth is
+/// its own already: each frame says whose it is, so that a parent that does not move is read
+/// once in the step, whatever the order of the dirty roots under it (docs/design/ecs.md
+/// amendment 31 point 13 (d)).
 fn walk_dirty_subtrees<'s>(
     task: TreeTask<'s, '_>,
-    frames: &mut [Option<ParentFrame>],
+    frames: &mut [Option<OwnedFrame>],
     held: &mut [DepthHeld<'s>],
     ran: &mut Ran,
 ) -> Result<(), EcsError> {
     let (run, step, stores, trees) = task;
     let table = run.table;
-    // The parent whose frame is on the stack, and its depth: the next dirty root under it reads
-    // it no more (docs/design/ecs.md amendment 31 point 4). The children of a parent all lie in
-    // its run, before any slot at its depth or above: once the walk is past them the parent
-    // never comes back, so its number alone says the frame is still its own.
-    let mut known: Option<(u32, u16)> = None;
-    // The depth and the global placement of the slot computed last.
-    let mut last: Option<(u16, GlobalPlacement)> = None;
+    // The depth, the node and the global placement of the slot computed last.
+    let mut last: Option<(u16, u32, GlobalPlacement)> = None;
     walk_dirty(table, &step.dirty, |slot, root| {
         let depth = slot.depth;
         if root {
             if let Some(above) = depth.checked_sub(1) {
-                let parent = table.parent_slot(slot.node).ok_or(EcsError::NoSuchRow)?;
-                if known != Some((parent.node, above)) {
-                    let place = place_of(trees, parent)?;
-                    let frame =
-                        read_global(stores, place, held.get(usize::from(above)))?.as_parent();
-                    if let Some(at) = frames.get_mut(usize::from(above)) {
-                        *at = Some(frame);
+                // The number of the parent first: its slot is looked for only when the frame
+                // of its depth is another's.
+                let parent = table.parent_of(slot.node);
+                let at = usize::from(above);
+                if frames
+                    .get(at)
+                    .copied()
+                    .flatten()
+                    .is_none_or(|held| held.owner != parent)
+                {
+                    let parent_slot = table.slot_of(parent).ok_or(EcsError::NoSuchRow)?;
+                    let place = place_of(trees, parent_slot)?;
+                    let frame = read_global(stores, place, held.get(at))?.as_parent();
+                    if let Some(slot) = frames.get_mut(at) {
+                        *slot = Some(OwnedFrame {
+                            owner: parent,
+                            frame,
+                        });
                     }
                     ran.parents_located = ran.parents_located.saturating_add(1);
-                    known = Some((parent.node, above));
                 }
             }
-        } else if let Some((computed, global)) = last
+        } else if let Some((computed, owner, global)) = last
             && depth.checked_sub(1) == Some(computed)
             && let Some(frame) = frames.get_mut(usize::from(computed))
         {
             // The first child of the slot just computed: its parent widened once, for all.
-            *frame = Some(global.as_parent());
+            *frame = Some(OwnedFrame {
+                owner,
+                frame: global.as_parent(),
+            });
         }
-        last = Some(compute_slot(task, slot, frames, held, ran)?);
+        let global = compute_slot(task, slot, frames, held, ran)?;
+        last = Some((depth, slot.node, global));
         Ok(true)
     })
 }
 
 /// Computes the node of `slot` under the parent widened for its depth, its chunks kept in
-/// `held`; its depth and its global placement.
+/// `held`; its global placement.
 fn compute_slot<'s>(
     task: TreeTask<'s, '_>,
     slot: &Slot,
-    frames: &[Option<ParentFrame>],
+    frames: &[Option<OwnedFrame>],
     held: &mut [DepthHeld<'s>],
     ran: &mut Ran,
-) -> Result<(u16, GlobalPlacement), EcsError> {
+) -> Result<GlobalPlacement, EcsError> {
     let depth = slot.depth;
     let parent = usize::from(depth)
         .checked_sub(1)
-        .and_then(|above| frames.get(above).copied().flatten());
+        .and_then(|above| frames.get(above).copied().flatten())
+        .map(|held| held.frame);
     let place = place_of(task.3, slot)?;
     let kept = held
         .get_mut(usize::from(depth))
@@ -1257,7 +1272,7 @@ fn compute_slot<'s>(
         ran.written = ran.written.saturating_add(1);
     }
     ran.nodes = ran.nodes.saturating_add(1);
-    Ok((depth, global))
+    Ok(global)
 }
 
 /// The global placement at `place`: from the chunk kept for its depth, when it is that one,
