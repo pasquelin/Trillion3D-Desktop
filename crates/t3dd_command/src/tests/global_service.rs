@@ -2783,3 +2783,57 @@ fn prepared_command_keeps_the_bound_of_the_waiting_table() -> Outcome {
     assert_eq!(seen, [holder, retried, newer]);
     Ok(())
 }
+
+#[test]
+fn start_held_again_is_counted_once() -> Outcome {
+    let settings = settings_with(|values| {
+        values.inbound_capacity = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+        values.outbound_capacity = 1;
+    });
+    let mut host = Prepared3::with(&settings, true, &WITNESSES_UNCOUNTED)?;
+    let room = host.registry.global_queue.capacity();
+    host.waiting = VecDeque::with_capacity(room);
+    let by_room = |registry: &Registry| {
+        registry
+            .counters
+            .deferred_by_room
+            .load(core::sync::atomic::Ordering::Relaxed)
+    };
+    // The one place out taken: the start of the prepared command is held, and counted.
+    fill_the_place_out(&host)?;
+    queued(
+        host.registry
+            .call(&mut host.source, CallRequest::json("gi.save_as", "{}")),
+    )?;
+    host.lot();
+    assert_eq!(host.registry.held_starts.len(), 1);
+    assert_eq!(by_room(&host.registry), 1);
+    // The table at its reserve, the place out made again. The start is tried: emptying the
+    // table takes the place first, its `pending` finds none, and it goes back to its list.
+    while host.waiting.len() < room {
+        host.waiting.push_back(filler());
+    }
+    host.registry.take_outbound().ok_or("a place made")?;
+    let played = TickIndex(host.main.tick);
+    let mut pass = crate::boundary::ServicePass::start(
+        &host.registry,
+        crate::boundary::GlobalInput {
+            lent: &mut host.lent,
+            steps: &mut host.main.history,
+            tick: played,
+            waiting: &mut host.waiting,
+            ids: &mut host.main.commands.ids,
+            record: host.record.as_mut(),
+            deadline: t3dd_base::Nanos(u64::MAX),
+        },
+        false,
+    );
+    pass.restart_held();
+    pass.count_left();
+    assert_eq!(host.registry.held_starts.len(), 1, "held again");
+    // A pass with the outbound queue full leaves it again: still counted once.
+    host.lot();
+    assert_eq!(host.registry.held_starts.len(), 1);
+    assert_eq!(by_room(&host.registry), 1);
+    Ok(())
+}

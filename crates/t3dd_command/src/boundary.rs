@@ -1919,7 +1919,7 @@ struct LeftAtHead {
 
 /// What node S2 holds for one pass: what the lot lends, and the rank of the next command
 /// applied, in the order of the main track.
-struct ServicePass<'w> {
+pub(crate) struct ServicePass<'w> {
     registry: &'w Registry,
     lent: &'w mut dyn WorldAccess,
     steps: &'w mut dyn StepSink,
@@ -1953,7 +1953,7 @@ struct ServicePass<'w> {
 impl<'w> ServicePass<'w> {
     /// A pass begins: its number drawn, the retry the last pass carried taken, what the
     /// last pass counted at the head of each list read.
-    fn start(registry: &'w Registry, input: GlobalInput<'w>, woke: bool) -> Self {
+    pub(crate) fn start(registry: &'w Registry, input: GlobalInput<'w>, woke: bool) -> Self {
         let GlobalInput {
             lent,
             steps,
@@ -2089,7 +2089,7 @@ impl<'w> ServicePass<'w> {
     /// Counts what the pass left at the head of each list, each element once however many
     /// passes it waits: in `deferred_by_room` when no place was left for its answer, in
     /// `deferred_by_budget` otherwise; and keeps how many are counted there.
-    fn count_left(&mut self) {
+    pub(crate) fn count_left(&mut self) {
         let (mut newly_budget, mut newly_room) = (0_u64, 0_u64);
         let (mut budget_now, mut room_now) = (0_usize, 0_usize);
         for (list, left) in self.left.iter().enumerate() {
@@ -2306,7 +2306,7 @@ impl<'w> ServicePass<'w> {
     /// outbound queue full, or past the deadline, those still held wait for the next pass and
     /// are counted, each once; a start whose `pending` finds no room after all is held again
     /// behind the others, still counted. A call that tried each start leaves none at the head.
-    fn restart_held(&mut self) {
+    pub(crate) fn restart_held(&mut self) {
         let registry = self.registry;
         for _ in 0..registry.held_starts.len() {
             if registry.outbound.is_full() {
