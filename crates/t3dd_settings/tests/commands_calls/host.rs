@@ -153,7 +153,11 @@ impl StorageBackend for Shared {
     ) -> Result<Option<StorageLock>, StorageError> {
         self.0.write_locked(path, bytes, sync)
     }
-    fn create_locked(&self, path: &StoragePath, attempts: u32) -> Result<StorageLock, StorageError> {
+    fn create_locked(
+        &self,
+        path: &StoragePath,
+        attempts: u32,
+    ) -> Result<StorageLock, StorageError> {
         self.0.create_locked(path, attempts)
     }
     fn pending_names(&self) -> Option<&t3dd_command::persist::PendingNames> {
