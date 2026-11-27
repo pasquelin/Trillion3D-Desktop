@@ -226,8 +226,8 @@ impl FrozenResources {
         self.seed == Some(key)
     }
 
-    /// The key of `T`, or `UnknownType`.
-    fn key_or_unknown<T: Resource>(&self) -> Result<ResourceKey, EcsError> {
+    /// The key of `T`, or `UnknownType` when no module declared it.
+    pub(crate) fn key_or_unknown<T: Resource>(&self) -> Result<ResourceKey, EcsError> {
         self.key_of::<T>().ok_or(EcsError::UnknownType)
     }
 
