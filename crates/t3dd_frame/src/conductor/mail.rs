@@ -52,9 +52,9 @@ pub struct SettingsMailbox {
 }
 
 impl SettingsMailbox {
-    /// A mailbox of `capacity` places, at least one, reserved now.
+    /// A mailbox of `capacity` places, reserved now: `frame.settings.mailbox_slots`, which
+    /// arrives checked against its bounds (`FrameSettings::check`); nothing is raised here.
     pub fn new(capacity: usize) -> Self {
-        let capacity = capacity.max(1);
         Self {
             slots: VecDeque::with_capacity(capacity),
             capacity,
@@ -116,9 +116,9 @@ pub struct SettingsReturns {
 }
 
 impl SettingsReturns {
-    /// A list of `capacity` places, at least one, reserved now.
+    /// A list of `capacity` places, reserved now: `RETURNS_PER_MAILBOX_SLOT` times the places
+    /// of a mailbox, checked with them; nothing is raised here.
     pub fn new(capacity: usize) -> Self {
-        let capacity = capacity.max(1);
         Self {
             applied: Vec::with_capacity(capacity),
             capacity,
@@ -271,5 +271,24 @@ impl SettingsRoute {
                 at += 1;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A mailbox and a list of returns hold the places asked, never more: the value arrives
+    /// checked, and is no longer raised to one (amendment 11 point 41).
+    #[test]
+    fn mailbox_and_returns_hold_the_places_asked() {
+        assert_eq!(SettingsMailbox::new(0).capacity(), 0);
+        assert!(SettingsMailbox::new(0).is_full());
+        assert_eq!(SettingsReturns::new(0).capacity(), 0);
+        assert_eq!(SettingsMailbox::new(8).capacity(), 8);
+        assert_eq!(
+            SettingsReturns::new(8 * RETURNS_PER_MAILBOX_SLOT).capacity(),
+            8 * RETURNS_PER_MAILBOX_SLOT
+        );
     }
 }

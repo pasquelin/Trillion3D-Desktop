@@ -9,7 +9,11 @@ use t3dd_frame::clock::{
     CatchupLimits, ClockMode, ClockSettings, DropCause, LotPlan, SimSpeed, StepMode, TimeDropped,
     TrackClock, VariableBounds, ticks_per_job_for_span,
 };
+use t3dd_frame::settings::FrameSimSettings;
 use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec, TrackState};
+
+/// The lots of lag a track tolerates: the declared default of `frame.sim.backlog_lots`.
+const BACKLOG_LOTS: u32 = FrameSimSettings::BACKLOG_LOTS_DEFAULT;
 
 /// The default of `frame.sim.catchup_span_ms` (§9).
 const CATCHUP_SPAN_MS: u32 = 67;
@@ -22,7 +26,7 @@ fn settings(rate: Rate, speed: SimSpeed) -> ClockSettings {
     ClockSettings {
         mode: ClockMode::Realtime,
         speed,
-        limits: CatchupLimits::derived(ticks_per_job_for_span(rate, CATCHUP_SPAN_MS)),
+        limits: CatchupLimits::derived(ticks_per_job_for_span(rate, CATCHUP_SPAN_MS), BACKLOG_LOTS),
         variable: VariableBounds {
             min_step_fraction: 64,
             max_step_ticks: 8,
@@ -273,7 +277,10 @@ fn segment_index_never_grows() {
     // The limits back to `auto`, and the rate from 120 to 240: the derived limits double
     // (8 to 16 steps per lot), but only from the reload of the clock and the ring.
     let doubled = Rate::whole(240);
-    let derived = CatchupLimits::derived(ticks_per_job_for_span(doubled, CATCHUP_SPAN_MS));
+    let derived = CatchupLimits::derived(
+        ticks_per_job_for_span(doubled, CATCHUP_SPAN_MS),
+        BACKLOG_LOTS,
+    );
     assert_eq!(derived.max_ticks_per_job, 16);
     index.steps.clear();
     let largest = stalled(&mut clock, &mut index, 3_000, 150);

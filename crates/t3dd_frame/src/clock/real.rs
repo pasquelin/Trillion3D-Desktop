@@ -38,11 +38,11 @@ impl SimSpeed {
     /// The speed `scale`, rounded to the nearest unit. `None` unless `scale` is finite,
     /// positive, and between one unit and 2³⁰: `frame.time_scale` is bounded well inside
     /// (0.001 to 64), so a value its registry gives is always taken.
-    pub fn new(scale: f64) -> Option<Self> {
+    pub const fn new(scale: f64) -> Option<Self> {
         // Exact powers of two, below 2⁵³.
         let units = (scale * SPEED_ONE as f64).round();
-        // A NaN is in no range: refused with the rest.
-        if !(1.0..=SPEED_MAX_UNITS as f64).contains(&units) {
+        // A NaN compares false: refused with the rest.
+        if !(units >= 1.0 && units <= SPEED_MAX_UNITS as f64) {
             return None;
         }
         Some(Self {

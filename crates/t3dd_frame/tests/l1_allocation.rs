@@ -9,7 +9,11 @@ use t3dd_frame::clock::{
     CatchupLimits, ClockMode, ClockSettings, Due, SimSpeed, StepMode, VariableBounds, tick_at,
     tick_start, ticks_per_job_for_span,
 };
+use t3dd_frame::settings::FrameSimSettings;
 use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec};
+
+/// The lots of lag a track tolerates: the declared default of `frame.sim.backlog_lots`.
+const BACKLOG_LOTS: u32 = FrameSimSettings::BACKLOG_LOTS_DEFAULT;
 
 /// Nanoseconds in a millisecond.
 const NS_PER_MS: u64 = 1_000_000;
@@ -27,7 +31,7 @@ fn lot_cycle_allocates_nothing() {
     let settings = ClockSettings {
         mode: ClockMode::Realtime,
         speed: SimSpeed::NORMAL,
-        limits: CatchupLimits::derived(ticks_per_job_for_span(rate, 67)),
+        limits: CatchupLimits::derived(ticks_per_job_for_span(rate, 67), BACKLOG_LOTS),
         variable: VariableBounds {
             min_step_fraction: 64,
             max_step_ticks: 8,

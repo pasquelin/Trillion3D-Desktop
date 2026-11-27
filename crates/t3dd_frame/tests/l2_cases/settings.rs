@@ -9,6 +9,7 @@ use std::sync::Arc;
 use t3dd_base::{Nanos, Rate, TrackId};
 use t3dd_frame::clock::{ClockMode, StepMode};
 use t3dd_frame::conductor::{FrameSettings, LockstepPhase, MAIN_OUTPUT};
+use t3dd_frame::settings::FrameMailboxSettings;
 use t3dd_frame::track::TrackState;
 
 use crate::l2_common::settings::key;
@@ -435,13 +436,21 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
     });
 }
 
+/// The fewest places of a mailbox that `frame.settings.mailbox_slots` admits.
+fn fewest_places() -> u16 {
+    *FrameMailboxSettings::MAILBOX_SLOTS_RANGE.start()
+}
+
 #[test]
 fn full_mailbox_of_the_master_never_blocks_lockstep() {
     within(|| {
+        let places = fewest_places();
+        // Two versions more than the mailbox has places.
+        let versions = u64::from(places) + 2;
         let settings = FrameSettings {
             clock_mode: ClockMode::Lockstep,
             lockstep_substeps: Some(1),
-            settings_mailbox_slots: 1,
+            settings_mailbox_slots: usize::from(places),
             ..FrameSettings::default()
         };
         let mut rig = Rig::new(2, &settings);
@@ -465,12 +474,12 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
         if let Some(input) = rig.conductor.image_input(stage) {
             input.copies = copies;
         }
-        for value in 50..53 {
+        for value in 50..50 + versions {
             script.write("trial.output.rate", value);
             script.write("trial.track.weight@other", value);
         }
-        // Lots of service each asking for the next, three versions for the master's mailbox of
-        // one place and three for the other track: a lot of steps between two lots of service
+        // Lots of service each asking for the next, two versions more than the master's mailbox
+        // has places, and as many for the other track: a lot of steps between two lots of service
         // (§3.8). The other track held, no image leaves: a version waits on the route, and holds
         // the service back (point 3).
         script.ask_again.store(true, Ordering::Release);
@@ -485,32 +494,37 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
         holding.store(false, Ordering::Release);
         wait_for("the versions shown, the steps and the images on", || {
             rig.cycle(start);
-            locked(&script.versions).len() >= 6
+            locked(&script.versions).len() >= 2 * usize::from(places) + 4
                 && probe.count_of(main) >= 3
                 && images.images_count() >= 3
-                && images.applied_count() >= 3
-                && locked(&other_probe.applied).len() >= 3
+                && images.applied_count() >= u32::from(places) + 2
+                && locked(&other_probe.applied).len() >= usize::from(places) + 2
         });
         script.ask_again.store(false, Ordering::Release);
-        assert_eq!(locked(&script.versions).len(), 6);
+        assert_eq!(locked(&script.versions).len(), 2 * usize::from(places) + 4);
     });
 }
 
 /// The main track held back for its service, its own mailbox empty, never holds the image of
 /// its turn back in lockstep (`frame.md` amendment 9, point 24): a second stage that shows
 /// every step is stopped, so that every slot waits for it and the main track cannot play its
-/// turn. A lot of service puts a version in the master's mailbox of one place; the next, behind
-/// steps that found no slot, puts the next version on the route, where it waits for the
+/// turn. Lots of service fill the master's mailbox, of the fewest places its setting admits;
+/// the next, behind steps that found no slot, puts the next version on the route, where it
+/// waits for the
 /// master's image: the service is held back, the main track with it. Only the image of the turn
 /// empties the master's mailbox: it leaves, and the versions on the route reach it; once the
 /// second stage goes on, the steps and the last version too.
 #[test]
 fn a_main_track_held_for_its_service_never_holds_the_image_back() {
     within(|| {
+        let places = fewest_places();
+        // Twice the places of the mailbox, and one: the mailbox filled twice, each time with a
+        // version on the route behind it.
+        let versions = 2 * u64::from(places) + 1;
         let settings = FrameSettings {
             clock_mode: ClockMode::Lockstep,
             lockstep_substeps: Some(1),
-            settings_mailbox_slots: 1,
+            settings_mailbox_slots: usize::from(places),
             ..FrameSettings::default()
         };
         let mut rig = Rig::new(2, &settings);
@@ -554,8 +568,8 @@ fn a_main_track_held_for_its_service_never_holds_the_image_back() {
             LockstepPhase::Steps,
             "the turn waits for a slot"
         );
-        // Three versions for the master, each lot of service asking for the next.
-        for value in 50..53 {
+        // The versions for the master, each lot of service asking for the next.
+        for value in 50..50 + versions {
             script.write("trial.output.rate", value);
         }
         script.ask_again.store(true, Ordering::Release);
@@ -563,7 +577,7 @@ fn a_main_track_held_for_its_service_never_holds_the_image_back() {
         // A lot of service is always out: one cycle at a time, each lot back before the next.
         // Without the hold of the main track counted (point 24), no image leaves: the bound.
         let mut cycles = 0;
-        while images.applied_count() < 2 {
+        while images.applied_count() < 2 * u32::from(places) {
             now += STEP_120;
             cycle_then_back(&mut rig, Nanos(now));
             cycles += 1;
@@ -581,8 +595,12 @@ fn a_main_track_held_for_its_service_never_holds_the_image_back() {
         }
         script.ask_again.store(false, Ordering::Release);
         assert!(probe.count_of(main) >= played + 3, "the steps went on");
-        assert_eq!(images.applied_count(), 3, "every version shown");
-        assert_eq!(locked(&script.versions).len(), 3);
+        assert_eq!(
+            images.applied_count(),
+            2 * u32::from(places) + 1,
+            "every version shown"
+        );
+        assert_eq!(locked(&script.versions).len(), 2 * usize::from(places) + 1);
     });
 }
 

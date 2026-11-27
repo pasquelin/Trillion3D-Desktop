@@ -159,7 +159,8 @@ impl ExternalClockFeed {
             restorations: 0,
             last: None,
         };
-        let periods = timeout_periods.max(1);
+        // Checked against the bounds of the setting when the conductor was made.
+        let periods = timeout_periods;
         let timeout_ns = u64::try_from(cadence.instant_ns(u64::from(periods))).unwrap_or(u64::MAX);
         let capacity = usize::try_from(periods)
             .ok()

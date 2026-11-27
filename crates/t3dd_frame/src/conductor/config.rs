@@ -1,16 +1,26 @@
 //! What the conductor reads of the settings of the domain `frame` (`docs/design/frame.md`
-//! §9), at their defaults until frame-L6 declares them and feeds their values.
+//! §9, amendment 11 points 38 to 41): plain values, read from the declarations of
+//! `crate::settings` by `FrameSettings::read`, and checked against their declared bounds
+//! when a conductor is made, so that a conductor made without a registry refuses a value out
+//! of its range and never brings it back in silence.
 
-use t3dd_base::{NS_PER_MS, NameKey, Rate};
+use core::ops::RangeInclusive;
+
+use t3dd_base::{
+    BuiltDetail, EngineError, ErrorMessage, MessageTemplate, NS_PER_MS, NameKey, Rate,
+};
+use t3dd_settings::SettingRef;
 
 use crate::clock::{
     CatchupLimits, ClockMode, ClockSettings, SimSpeed, VariableBounds, lockstep_substeps,
     ticks_per_job_for_span,
 };
-
-/// The bounds of `frame.wait.helper_slice_ms` (§9, amendment 9 point 15), until frame-L6
-/// declares them.
-const HELPER_SLICE_MS: (u32, u32) = (1, 1_000);
+use crate::settings::{
+    FrameClockSourceSettings, FrameConductorSettings, FrameLockstepSettings, FrameMailboxSettings,
+    FramePipelineSettings, FrameSimSettings, FrameTimeSettings, FrameTracksSettings,
+    FrameVariableStepSettings, FrameWaitSettings,
+};
+use crate::track::FrameError;
 
 /// How the conductor is driven (§3.17 point 9).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -22,13 +32,20 @@ pub enum ConductorDrive {
     Host,
 }
 
-/// The name of the main output stage: `frame.output.phase_master` names it by default.
+/// The name of the main output stage: `frame.output.phase_master` names it when empty.
 pub const MAIN_OUTPUT: NameKey = match NameKey::new("main") {
     Ok(key) => key,
     Err(_) => panic!("`main` is a name key"),
 };
 
-/// The values the conductor reads, each that of a setting of §9 at its default.
+/// The speed of the declared default of `frame.time_scale`; a default outside the speeds a
+/// `SimSpeed` holds stops the compilation.
+const DEFAULT_TIME_SCALE: SimSpeed = match SimSpeed::new(FrameTimeSettings::TIME_SCALE_DEFAULT) {
+    Some(speed) => speed,
+    None => panic!("the default of frame.time_scale is a speed"),
+};
+
+/// The values the conductor reads, each that of a setting of §9.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct FrameSettings {
     /// `frame.tracks.initial`: the room of the table of tracks at start.
@@ -48,6 +65,8 @@ pub struct FrameSettings {
     pub max_ticks_per_job: Option<u32>,
     /// `frame.sim.max_backlog_ticks`; `None`: `auto`.
     pub max_backlog_ticks: Option<u32>,
+    /// `frame.sim.backlog_lots`: the factor of the `auto` rule of `max_backlog_ticks`.
+    pub backlog_lots: u32,
     /// `frame.pipeline.max_pending_ticks`; `None`: `auto`.
     pub max_pending_ticks: Option<u32>,
     /// `frame.sim.variable.min_step_fraction`.
@@ -60,7 +79,8 @@ pub struct FrameSettings {
     pub settings_mailbox_slots: usize,
     /// `frame.clock.external_timeout_periods`.
     pub external_timeout_periods: u32,
-    /// `frame.output.phase_master`.
+    /// `frame.output.phase_master`: the main stage when the setting is empty, or names no
+    /// stage a key can name.
     pub phase_master: NameKey,
     /// `frame.pacing.markers`.
     pub pacing_markers: bool,
@@ -68,44 +88,263 @@ pub struct FrameSettings {
     /// precision of the wait is measured, the window a host gives the waiter it builds.
     pub wait_precision_window: usize,
     /// `frame.wait.helper_slice_ms` (amendment 9, point 15): under Windows and Xbox, the
-    /// longest sleep of a helper of the wait, the stop read between two; 1 to 1 000.
+    /// longest sleep of a helper of the wait, the stop read between two.
     pub wait_helper_slice_ms: u32,
 }
 
 impl Default for FrameSettings {
+    /// The declared defaults of every setting the conductor reads.
     fn default() -> Self {
-        Self {
-            tracks_initial: 4,
-            tracks_limit: 256,
-            pipeline_slots: 3,
-            clock_mode: ClockMode::Realtime,
-            time_scale: SimSpeed::NORMAL,
-            catchup_span_ms: 67,
-            max_ticks_per_job: None,
-            max_backlog_ticks: None,
-            max_pending_ticks: None,
-            min_step_fraction: 64,
-            max_step_ticks: None,
-            lockstep_substeps: None,
-            settings_mailbox_slots: 8,
-            external_timeout_periods: 4,
-            phase_master: MAIN_OUTPUT,
-            pacing_markers: true,
-            wait_precision_window: 1_024,
-            wait_helper_slice_ms: 50,
-        }
+        Self::convert(&FrameConductorSettings::default(), DEFAULT_TIME_SCALE)
     }
 }
 
+/// A count of the declarations, which hold it in a narrower width, for the conductor, which
+/// counts in `usize`: never narrower than 16 bits.
+#[inline]
+fn count(value: u16) -> usize {
+    usize::from(value)
+}
+
+/// A count of 32 bits for the conductor; a target whose `usize` holds less is not one the
+/// engine runs on, and the value is checked against its bounds after.
+#[inline]
+fn wide_count(value: u32) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
+}
+
+/// The name of `setting`, for a message.
+fn name_of(setting: SettingRef) -> &'static str {
+    setting.decl().map_or("", |decl| decl.name)
+}
+
+/// The template of a value outside the bounds of its setting: its text is made when the
+/// conductor is made, off the frame, so that a long name is never cut.
+static OUT_OF_BOUNDS: MessageTemplate = MessageTemplate::checked(
+    "{setting} is {value}, outside its bounds {least} to {most}",
+    &["setting", "value", "least", "most"],
+    Some("give a value within its bounds"),
+    Some("setting.describe"),
+);
+
+/// A value of a setting, as a message carries it.
+trait AsDetail: Copy + PartialOrd {
+    /// The detail of the value.
+    fn detail(self) -> BuiltDetail;
+}
+
+impl AsDetail for u32 {
+    fn detail(self) -> BuiltDetail {
+        BuiltDetail::Unsigned(u64::from(self))
+    }
+}
+
+impl AsDetail for u64 {
+    fn detail(self) -> BuiltDetail {
+        BuiltDetail::Unsigned(self)
+    }
+}
+
+impl AsDetail for f64 {
+    fn detail(self) -> BuiltDetail {
+        BuiltDetail::Float(self)
+    }
+}
+
+/// The refusal of `value` of `setting`, outside `range`, which it cites.
+fn out_of_range<T: AsDetail>(
+    setting: SettingRef,
+    value: T,
+    range: &RangeInclusive<T>,
+) -> FrameError {
+    let name = name_of(setting);
+    let (value, least, most) = (value.detail(), range.start().detail(), range.end().detail());
+    let text = format!("{name} is {value}, outside its bounds {least} to {most}");
+    let details = vec![
+        ("setting", BuiltDetail::Text(String::from(name))),
+        ("value", value),
+        ("least", least),
+        ("most", most),
+    ];
+    EngineError::new(
+        t3dd_settings::codes::OUT_OF_RANGE,
+        ErrorMessage::built(&OUT_OF_BOUNDS, text, details),
+    )
+}
+
+/// `value` of `setting` within `range`, or the refusal that cites the range.
+fn within<T: AsDetail>(
+    setting: SettingRef,
+    value: T,
+    range: &RangeInclusive<T>,
+) -> Result<(), FrameError> {
+    if range.contains(&value) {
+        Ok(())
+    } else {
+        Err(out_of_range(setting, value, range))
+    }
+}
+
+/// A count of the conductor of `setting` within `range`, declared in a narrower width.
+fn count_within<T: Copy + Into<u64>>(
+    setting: SettingRef,
+    value: usize,
+    range: &RangeInclusive<T>,
+) -> Result<(), FrameError> {
+    let wide = (*range.start()).into()..=(*range.end()).into();
+    within(setting, u64::try_from(value).unwrap_or(u64::MAX), &wide)
+}
+
+/// An optional value of `setting`, empty or within `range`.
+fn optional_within(
+    setting: SettingRef,
+    value: Option<u32>,
+    range: &RangeInclusive<u32>,
+) -> Result<(), FrameError> {
+    value.map_or(Ok(()), |value| within(setting, value, range))
+}
+
 impl FrameSettings {
+    /// The values of `sets`, the settings the host resolved, checked against their bounds.
+    ///
+    /// # Errors
+    ///
+    /// `setting.out_of_range`, naming the setting and its bounds: a value its registry would
+    /// have refused.
+    pub fn read(sets: &FrameConductorSettings) -> Result<Self, FrameError> {
+        let scale = sets.time.time_scale;
+        let range = FrameTimeSettings::TIME_SCALE_RANGE;
+        // Every speed within the bounds is one a `SimSpeed` holds.
+        let speed = SimSpeed::new(scale)
+            .filter(|_| range.contains(&scale))
+            .ok_or_else(|| out_of_range(FrameTimeSettings::TIME_SCALE, scale, &range))?;
+        let read = Self::convert(sets, speed);
+        read.check()?;
+        Ok(read)
+    }
+
+    /// The values of `sets`, the time scale at `speed`.
+    fn convert(sets: &FrameConductorSettings, speed: SimSpeed) -> Self {
+        let phase_master = sets
+            .output
+            .phase_master
+            .and_then(|name| NameKey::new(name.text()).ok())
+            .unwrap_or(MAIN_OUTPUT);
+        Self {
+            tracks_initial: count(sets.tracks.initial),
+            tracks_limit: count(sets.tracks.limit),
+            pipeline_slots: count(sets.pipeline.slots),
+            clock_mode: sets.time.clock_mode,
+            time_scale: speed,
+            catchup_span_ms: sets.sim.catchup_span_ms,
+            max_ticks_per_job: sets.sim.max_ticks_per_job,
+            max_backlog_ticks: sets.sim.max_backlog_ticks,
+            backlog_lots: sets.sim.backlog_lots,
+            max_pending_ticks: sets.pipeline.max_pending_ticks,
+            min_step_fraction: sets.variable.min_step_fraction,
+            max_step_ticks: sets.variable.max_step_ticks,
+            lockstep_substeps: sets.lockstep.substeps,
+            settings_mailbox_slots: count(sets.mailbox.mailbox_slots),
+            external_timeout_periods: sets.clock_source.external_timeout_periods,
+            phase_master,
+            pacing_markers: sets.pacing.markers,
+            wait_precision_window: wide_count(sets.wait.precision_window),
+            wait_helper_slice_ms: sets.wait.helper_slice_ms,
+        }
+    }
+
+    /// Whether every value is within the bounds its setting declares: what a conductor made
+    /// without a registry checks first (`reglages.md` amendment 19 point 14).
+    ///
+    /// # Errors
+    ///
+    /// `setting.out_of_range`, naming the first setting out of its bounds and the bounds.
+    pub fn check(&self) -> Result<(), FrameError> {
+        count_within(
+            FrameTracksSettings::INITIAL,
+            self.tracks_initial,
+            &FrameTracksSettings::INITIAL_RANGE,
+        )?;
+        count_within(
+            FrameTracksSettings::LIMIT,
+            self.tracks_limit,
+            &FrameTracksSettings::LIMIT_RANGE,
+        )?;
+        count_within(
+            FramePipelineSettings::SLOTS,
+            self.pipeline_slots,
+            &FramePipelineSettings::SLOTS_RANGE,
+        )?;
+        within(
+            FrameTimeSettings::TIME_SCALE,
+            self.time_scale.as_f64(),
+            &FrameTimeSettings::TIME_SCALE_RANGE,
+        )?;
+        within(
+            FrameSimSettings::CATCHUP_SPAN_MS,
+            self.catchup_span_ms,
+            &FrameSimSettings::CATCHUP_SPAN_MS_RANGE,
+        )?;
+        optional_within(
+            FrameSimSettings::MAX_TICKS_PER_JOB,
+            self.max_ticks_per_job,
+            &FrameSimSettings::MAX_TICKS_PER_JOB_RANGE,
+        )?;
+        optional_within(
+            FrameSimSettings::MAX_BACKLOG_TICKS,
+            self.max_backlog_ticks,
+            &FrameSimSettings::MAX_BACKLOG_TICKS_RANGE,
+        )?;
+        within(
+            FrameSimSettings::BACKLOG_LOTS,
+            self.backlog_lots,
+            &FrameSimSettings::BACKLOG_LOTS_RANGE,
+        )?;
+        optional_within(
+            FramePipelineSettings::MAX_PENDING_TICKS,
+            self.max_pending_ticks,
+            &FramePipelineSettings::MAX_PENDING_TICKS_RANGE,
+        )?;
+        within(
+            FrameVariableStepSettings::MIN_STEP_FRACTION,
+            self.min_step_fraction,
+            &FrameVariableStepSettings::MIN_STEP_FRACTION_RANGE,
+        )?;
+        optional_within(
+            FrameVariableStepSettings::MAX_STEP_TICKS,
+            self.max_step_ticks,
+            &FrameVariableStepSettings::MAX_STEP_TICKS_RANGE,
+        )?;
+        optional_within(
+            FrameLockstepSettings::SUBSTEPS,
+            self.lockstep_substeps,
+            &FrameLockstepSettings::SUBSTEPS_RANGE,
+        )?;
+        count_within(
+            FrameMailboxSettings::MAILBOX_SLOTS,
+            self.settings_mailbox_slots,
+            &FrameMailboxSettings::MAILBOX_SLOTS_RANGE,
+        )?;
+        within(
+            FrameClockSourceSettings::EXTERNAL_TIMEOUT_PERIODS,
+            self.external_timeout_periods,
+            &FrameClockSourceSettings::EXTERNAL_TIMEOUT_PERIODS_RANGE,
+        )?;
+        count_within(
+            FrameWaitSettings::PRECISION_WINDOW,
+            self.wait_precision_window,
+            &FrameWaitSettings::PRECISION_WINDOW_RANGE,
+        )?;
+        within(
+            FrameWaitSettings::HELPER_SLICE_MS,
+            self.wait_helper_slice_ms,
+            &FrameWaitSettings::HELPER_SLICE_MS_RANGE,
+        )
+    }
+
     /// The longest sleep of a helper of the wait, from `frame.wait.helper_slice_ms`.
     pub fn helper_slice(&self) -> t3dd_base::NanoDuration {
-        t3dd_base::NanoDuration(
-            u64::from(
-                self.wait_helper_slice_ms
-                    .clamp(HELPER_SLICE_MS.0, HELPER_SLICE_MS.1),
-            ) * NS_PER_MS,
-        )
+        t3dd_base::NanoDuration(u64::from(self.wait_helper_slice_ms) * NS_PER_MS)
     }
 
     /// The bounds of catching up of a track at `rate`: the values set, or their `auto`
@@ -113,15 +352,14 @@ impl FrameSettings {
     pub fn catchup_limits(&self, rate: Rate) -> CatchupLimits {
         let job = self
             .max_ticks_per_job
-            .unwrap_or_else(|| ticks_per_job_for_span(rate, self.catchup_span_ms))
-            .max(1);
-        let mut limits = CatchupLimits::derived(job);
+            .unwrap_or_else(|| ticks_per_job_for_span(rate, self.catchup_span_ms));
+        let mut limits = CatchupLimits::derived(job, self.backlog_lots);
         if let Some(backlog) = self.max_backlog_ticks {
-            limits.max_backlog_ticks = backlog.max(1);
-            limits.max_pending_ticks = backlog.max(1);
+            limits.max_backlog_ticks = backlog;
+            limits.max_pending_ticks = backlog;
         }
         if let Some(pending) = self.max_pending_ticks {
-            limits.max_pending_ticks = pending.max(1);
+            limits.max_pending_ticks = pending;
         }
         limits
     }
@@ -136,11 +374,11 @@ impl FrameSettings {
         )
     }
 
-    /// The steps per image in lockstep: the value set, or its `auto` rule from `output`.
+    /// The steps per image in lockstep: the value set, or its `auto` rule from `output`;
+    /// without a master stage, one step per image.
     pub(crate) fn substeps(&self, rate: Rate, output: Option<Rate>) -> u32 {
         self.lockstep_substeps
             .unwrap_or_else(|| output.map_or(1, |output| lockstep_substeps(rate, output)))
-            .max(1)
     }
 
     /// In lockstep, `asked` raised to `substeps` when it is lower.
@@ -168,5 +406,96 @@ impl FrameSettings {
             },
             lockstep_substeps: substeps,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::FrameOutputSettings;
+
+    /// The conductor's defaults are the declared ones, read through the one reader.
+    #[test]
+    fn defaults_are_the_declared_ones() {
+        let declared = FrameConductorSettings::default();
+        let Ok(read) = FrameSettings::read(&declared) else {
+            panic!("the declared defaults are within their bounds");
+        };
+        assert_eq!(read, FrameSettings::default());
+        assert_eq!(
+            read.tracks_initial,
+            usize::from(FrameTracksSettings::INITIAL_DEFAULT)
+        );
+        assert_eq!(read.backlog_lots, FrameSimSettings::BACKLOG_LOTS_DEFAULT);
+        assert_eq!(read.time_scale, SimSpeed::NORMAL);
+        assert_eq!(read.phase_master, MAIN_OUTPUT);
+        assert_eq!(read.max_ticks_per_job, None);
+        assert!(read.check().is_ok());
+    }
+
+    /// A value the registry would refuse is refused by the reader, with its bounds.
+    #[test]
+    fn reader_refuses_a_value_out_of_its_bounds() {
+        let mut sets = FrameConductorSettings::default();
+        sets.time.time_scale = *FrameTimeSettings::TIME_SCALE_RANGE.end() * 2.0;
+        let Err(error) = FrameSettings::read(&sets) else {
+            panic!("a time scale past its bounds is refused");
+        };
+        assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
+        assert!(error.to_string().contains("frame.time_scale"));
+        let mut sets = FrameConductorSettings::default();
+        sets.sim.max_ticks_per_job = Some(*FrameSimSettings::MAX_TICKS_PER_JOB_RANGE.end() + 1);
+        assert!(FrameSettings::read(&sets).is_err());
+    }
+
+    /// `frame.sim.backlog_lots` sets the lag a track tolerates: three lots of 8 steps at 120
+    /// per second are 24 steps, where two gave 16 (amendment 11 point 40).
+    #[test]
+    fn backlog_lots_sets_the_lag_tolerated() {
+        let settings = FrameSettings {
+            backlog_lots: 3,
+            ..FrameSettings::default()
+        };
+        let limits = settings.catchup_limits(Rate::whole(120));
+        assert_eq!(limits.max_ticks_per_job, 8);
+        assert_eq!(limits.max_backlog_ticks, 24);
+        assert_eq!(limits.max_pending_ticks, 24);
+        assert_eq!(
+            FrameSettings::default()
+                .catchup_limits(Rate::whole(120))
+                .max_backlog_ticks,
+            16
+        );
+    }
+
+    /// The master stage: `main` when the setting is empty, the stage named otherwise.
+    #[test]
+    fn phase_master_is_main_unless_named() {
+        let Ok(side) = t3dd_collections::intern("side") else {
+            panic!("a name interns");
+        };
+        let sets = FrameConductorSettings {
+            output: FrameOutputSettings {
+                phase_master: Some(side),
+            },
+            ..FrameConductorSettings::default()
+        };
+        let Ok(read) = FrameSettings::read(&sets) else {
+            panic!("a named master is read");
+        };
+        assert_eq!(read.phase_master.as_str(), "side");
+    }
+
+    /// The slice of the helpers is the value set, no longer brought back within its bounds:
+    /// a value past them is refused by `check`, not shortened.
+    #[test]
+    fn helper_slice_is_never_brought_back() {
+        let most = *FrameWaitSettings::HELPER_SLICE_MS_RANGE.end();
+        let settings = FrameSettings {
+            wait_helper_slice_ms: most + 1,
+            ..FrameSettings::default()
+        };
+        assert_eq!(settings.helper_slice().0, u64::from(most + 1) * NS_PER_MS);
+        assert!(settings.check().is_err());
     }
 }

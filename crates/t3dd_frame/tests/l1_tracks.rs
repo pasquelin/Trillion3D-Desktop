@@ -8,9 +8,13 @@ use t3dd_frame::clock::{
     CatchupLimits, ClockMode, ClockSettings, SimSpeed, StepMode, VariableBounds,
     ticks_per_job_for_span,
 };
+use t3dd_frame::settings::FrameSimSettings;
 use t3dd_frame::track::{
     FrameError, GroupCheck, SimTrack, TrackGroup, TrackRole, TrackSpec, TrackTable, codes,
 };
+
+/// The lots of lag a track tolerates: the declared default of `frame.sim.backlog_lots`.
+const BACKLOG_LOTS: u32 = FrameSimSettings::BACKLOG_LOTS_DEFAULT;
 
 /// `frame.tracks.initial` and `frame.tracks.limit` at their defaults (§9).
 const TRACKS_INITIAL: usize = 4;
@@ -32,7 +36,7 @@ fn track(name: &str, now: Nanos) -> SimTrack {
     let settings = ClockSettings {
         mode: ClockMode::Realtime,
         speed: SimSpeed::NORMAL,
-        limits: CatchupLimits::derived(ticks_per_job_for_span(rate, 67)),
+        limits: CatchupLimits::derived(ticks_per_job_for_span(rate, 67), BACKLOG_LOTS),
         variable: VariableBounds {
             min_step_fraction: 64,
             max_step_ticks: 8,

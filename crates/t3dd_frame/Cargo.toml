@@ -21,8 +21,10 @@ web-target = true
 # t3dd_ecs through the worlds a group checks before it resumes. t3dd_settings through the
 # versions of the settings a dated queue holds. t3dd_tasks through the scheduler the
 # conductor launches its lots on, their inputs and their port of end; t3dd_command through
-# the global ring of the record of calls that the main track's service lot carries.
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_ecs", "t3dd_settings", "t3dd_tasks", "t3dd_command"]
+# the global ring of the record of calls that the main track's service lot carries;
+# t3dd_reflect through the sets of settings `frame.*`, each a reflected value (levee-frame,
+# frame.md amendment 11 points 38 and 49).
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_ecs", "t3dd_settings", "t3dd_tasks", "t3dd_command", "t3dd_reflect"]
 
 # The two options of the crate for multiplayer (docs/design/frame.md §3.2, §3.15; DEC-136),
 # off by default: a solo game does not take them, and without them their code is not
@@ -39,8 +41,10 @@ rollback = ["t3dd_ecs/rollback", "t3dd_command/rollback"]
 # queue holds. The conductor (frame-L2): the scheduler its lots run on, the record of calls
 # whose global ring the main service lot carries (and, with it, the two options of the
 # commands forwarded, frame.md amendment 2), the zones of the profiler, and the journal,
-# which says what the conductor decides for a track (frame.md amendment 8, point 9). Each
-# later lot adds what it uses (DEC-234).
+# which says what the conductor decides for a track (frame.md amendment 8, point 9). The
+# lifting of the hard-coded values (levee-frame): the reflection, which the code that
+# `#[derive(Settings)]` writes names, for the sets of settings `frame.*`. Each later lot
+# adds what it uses (DEC-234).
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
@@ -48,6 +52,7 @@ t3dd_command = { path = "../t3dd_command" }
 t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_journal = { path = "../t3dd_journal" }
 t3dd_profiling = { path = "../t3dd_profiling" }
+t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }
 
@@ -57,12 +62,10 @@ t3dd_tasks = { path = "../t3dd_tasks" }
 rustix = { workspace = true }
 
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
-# for the tests that prove the paths of a frame allocate nothing; the reflection of the set
-# of settings a test declares by hand; a machine given rather than read, for the scheduler
-# the conductor's tests start.
+# for the tests that prove the paths of a frame allocate nothing; a machine given rather
+# than read, for the scheduler the conductor's tests start.
 [dev-dependencies]
 allocation-counter = { workspace = true }
-t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_topology = { path = "../t3dd_topology" }
 
 [lints]

@@ -29,12 +29,14 @@
 
 use std::collections::VecDeque;
 
-use t3dd_base::{TickIndex, TrackId};
+use t3dd_base::{EngineError, TickIndex, TrackId, message};
+
+use crate::track::FrameError;
 
 /// Fixed (structure): the fewest slots of a ring, one in a lot of steps, one published for
 /// the output. With fewer, every lot would wait for an image to give its slot back. The
-/// lower bound of `frame.pipeline.slots` names it.
-pub const MIN_RING_SLOTS: usize = 2;
+/// lower bound of `frame.pipeline.slots` names it, in the type of that setting.
+pub const MIN_RING_SLOTS: u16 = 2;
 
 /// A slot of frame: the steps it holds and the index of their segments.
 #[derive(Debug)]
@@ -183,12 +185,24 @@ pub struct FrameRing {
 }
 
 impl FrameRing {
-    /// The ring of `track`: `slots` slots (at least `MIN_RING_SLOTS`), each holding `capacity`
-    /// steps (`max_pending_ticks`), its slots passing through the stages of `order`, all
-    /// reserved now.
-    pub fn new(track: TrackId, slots: usize, capacity: usize, order: RingOrder) -> Self {
-        let slots = slots.max(MIN_RING_SLOTS);
-        Self {
+    /// The ring of `track`: `slots` slots, each holding `capacity` steps
+    /// (`max_pending_ticks`), its slots passing through the stages of `order`, all reserved
+    /// now.
+    ///
+    /// # Errors
+    ///
+    /// `setting.out_of_range`: fewer slots than `MIN_RING_SLOTS`, the least a ring works with;
+    /// the message cites it. Nothing is raised in silence.
+    pub fn new(
+        track: TrackId,
+        slots: usize,
+        capacity: usize,
+        order: RingOrder,
+    ) -> Result<Self, FrameError> {
+        if slots < usize::from(MIN_RING_SLOTS) {
+            return Err(too_few_slots(slots));
+        }
+        Ok(Self {
             track,
             free: (0..slots)
                 .map(|_| FrameSlot::new(track, capacity))
@@ -198,7 +212,7 @@ impl FrameRing {
             capacity,
             order,
             pending_ticks: 0,
-        }
+        })
     }
 
     /// The slots of the ring.
@@ -532,11 +546,47 @@ impl FrameRing {
     }
 }
 
+/// The refusal of a ring of `slots` slots, fewer than `MIN_RING_SLOTS`.
+fn too_few_slots(slots: usize) -> FrameError {
+    EngineError::new(
+        t3dd_settings::codes::OUT_OF_RANGE,
+        message!("a ring of frame slots holds at least {least} slots: {slots} asked",
+                 least = MIN_RING_SLOTS, slots = slots;
+                 hint = "raise frame.pipeline.slots"; hint_command = "setting.set"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const TRACK: TrackId = TrackId::from_raw(0);
+
+    /// The ring of `TRACK`, of `slots` slots of 16 steps, through the stages of `order`.
+    fn ring_of(slots: usize, order: RingOrder) -> FrameRing {
+        match FrameRing::new(TRACK, slots, 16, order) {
+            Ok(ring) => ring,
+            Err(error) => panic!("a ring of {slots} slots: {error}"),
+        }
+    }
+
+    /// A ring of fewer slots than `MIN_RING_SLOTS` is refused, the least cited; it used to be
+    /// raised to it in silence.
+    #[test]
+    fn a_ring_of_too_few_slots_is_refused() {
+        let fewest = usize::from(MIN_RING_SLOTS);
+        let refused = FrameRing::new(TRACK, fewest - 1, 16, ONE);
+        let Err(error) = refused else {
+            panic!("a ring under the fewest slots is refused");
+        };
+        assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("at least {fewest} slots"))
+        );
+        assert_eq!(ring_of(fewest, ONE).slots(), fewest);
+    }
 
     /// One stage, the phase master.
     const ONE: RingOrder = RingOrder::new(1, 1);
@@ -572,7 +622,7 @@ mod tests {
 
     #[test]
     fn a_slot_passes_through_every_stage_then_is_free() {
-        let mut ring = FrameRing::new(TRACK, 3, 16, KEPT);
+        let mut ring = ring_of(3, KEPT);
         publish_lot(&mut ring, 0, 4);
         assert_eq!(ring.pending_ticks(), 4);
         let mut read = Vec::new();
@@ -598,7 +648,7 @@ mod tests {
 
     #[test]
     fn without_a_free_slot_to_spare_the_last_published_is_continued() {
-        let mut ring = FrameRing::new(TRACK, 2, 16, ONE);
+        let mut ring = ring_of(2, ONE);
         publish_lot(&mut ring, 0, 1);
         // One free slot left: it stays in reserve, the published one is continued.
         let Some(mut slot) = ring.take_for_steps(TickIndex(1)) else {
@@ -625,7 +675,7 @@ mod tests {
     /// newest slot of the first; the lot of steps continues that one.
     #[test]
     fn with_two_stages_the_newest_of_the_first_is_continued() {
-        let mut ring = FrameRing::new(TRACK, 2, 16, KEPT);
+        let mut ring = ring_of(2, KEPT);
         publish_lot(&mut ring, 0, 1);
         // The first stage takes the older slot; the newer is published while its image runs.
         let mut read = Vec::new();
@@ -660,7 +710,7 @@ mod tests {
     /// long image never holds the steps (`frame.md` amendment 9, point 27).
     #[test]
     fn an_image_never_takes_the_reserve() {
-        let mut ring = FrameRing::new(TRACK, 3, 16, ONE);
+        let mut ring = ring_of(3, ONE);
         let mut first = TickIndex(0);
         // Four lots while no image runs: two slots published, one kept free.
         for _ in 0..4 {
@@ -682,7 +732,7 @@ mod tests {
         assert_eq!(taken.len(), 2);
         assert!(ring.take_for_steps(first).is_some(), "never blocked");
         // Grown when a stage is added: new free slots.
-        let mut ring = FrameRing::new(TRACK, 3, 16, ONE);
+        let mut ring = ring_of(3, ONE);
         ring.grow_to(4);
         assert_eq!(ring.slots(), 4);
         assert_eq!(ring.free_slots(), 4);
@@ -693,7 +743,7 @@ mod tests {
     /// counted as pending (point 29).
     #[test]
     fn a_slot_waiting_for_a_later_stage_is_taken_back() {
-        let mut ring = FrameRing::new(TRACK, 2, 16, SKIPPING);
+        let mut ring = ring_of(2, SKIPPING);
         publish_lot(&mut ring, 0, 1);
         assert_eq!(ring.pending_ticks(), 1, "the master has not taken it");
         // The master reads it: it waits for the second stage, and no longer counts.
@@ -722,7 +772,7 @@ mod tests {
     /// leave the track nothing to write in, it stays behind (point 28).
     #[test]
     fn an_image_of_a_later_stage_takes_only_its_newest_slot() {
-        let mut ring = FrameRing::new(TRACK, 3, 16, SKIPPING);
+        let mut ring = ring_of(3, SKIPPING);
         // Two slots read by the master, waiting for the second stage; the third in a lot.
         for first in 0..2 {
             publish_lot(&mut ring, first * 10, 1);
@@ -767,7 +817,7 @@ mod tests {
     /// when that stage never skips.
     #[test]
     fn a_slot_given_back_unread_waits_first_again() {
-        let mut ring = FrameRing::new(TRACK, 3, 16, ONE);
+        let mut ring = ring_of(3, ONE);
         publish_lot(&mut ring, 0, 2);
         publish_lot(&mut ring, 2, 1);
         let mut taken = Vec::new();
@@ -788,7 +838,7 @@ mod tests {
     /// waiting follow the new order, and count by their new rank (amendment 9, point 29).
     #[test]
     fn a_new_order_moves_the_slots_waiting() {
-        let mut ring = FrameRing::new(TRACK, 3, 16, SKIPPING);
+        let mut ring = ring_of(3, SKIPPING);
         publish_lot(&mut ring, 0, 1);
         assert_eq!(image(&mut ring, 0), vec![0]);
         publish_lot(&mut ring, 1, 2);
@@ -817,7 +867,7 @@ mod tests {
     /// point 30). With a slot the track may take back, it takes everything.
     #[test]
     fn an_image_of_the_master_spares_the_last_slot() {
-        let mut ring = FrameRing::new(TRACK, 2, 16, ONE);
+        let mut ring = ring_of(2, ONE);
         // Two slots published for the master, steps that do not follow: nothing free.
         publish_lot(&mut ring, 0, 1);
         publish_lot(&mut ring, 5, 1);
@@ -837,7 +887,7 @@ mod tests {
         };
         assert_eq!((continued.first(), continued.ticks()), (TickIndex(5), 1));
         // A slot of a stage that may skip to take back: the master takes everything.
-        let mut ring = FrameRing::new(TRACK, 3, 16, SKIPPING);
+        let mut ring = ring_of(3, SKIPPING);
         publish_lot(&mut ring, 0, 1);
         assert_eq!(image(&mut ring, 0), vec![0]);
         publish_lot(&mut ring, 1, 1);

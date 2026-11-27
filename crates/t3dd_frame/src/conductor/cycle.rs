@@ -28,7 +28,7 @@ use super::waiter::{ConductorWaiter, WaitPrecision, WakeCause, WakeHandle};
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
-use crate::ring::{FrameRing, FrameSlot, MIN_RING_SLOTS, RingOrder};
+use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
 
 /// The graphs a track is born with, compiled off the frame and bound: its steps, its service,
@@ -455,7 +455,9 @@ impl FrameConductor {
     ///
     /// # Errors
     ///
-    /// The table of ports is full (`task.port_table_full`).
+    /// A value of `settings` outside the bounds of its setting (`setting.out_of_range`, the
+    /// bounds cited: `FrameSettings::check`); the table of ports is full
+    /// (`task.port_table_full`).
     pub fn new(
         settings: &FrameSettings,
         waiter: Box<dyn ConductorWaiter>,
@@ -463,6 +465,7 @@ impl FrameConductor {
         scheduler: &Scheduler,
         drive: ConductorDrive,
     ) -> Result<Self, FrameError> {
+        settings.check()?;
         let wake = waiter.wake_handle();
         let capacity =
             NonZeroUsize::new(settings.tracks_limit.saturating_add(1)).unwrap_or(NonZeroUsize::MIN);
@@ -891,18 +894,24 @@ impl FrameConductor {
                 return Err(error);
             }
         };
-        if let Err(error) = self.ensure_port(scheduler, self.stages.len()) {
-            Self::release_slots(scheduler, slots.all());
-            let _ = self.tracks.remove(id);
-            return Err(error);
-        }
+        let ring = self
+            .ensure_port(scheduler, self.stages.len())
+            .and_then(|()| FrameRing::new(id, self.slots_for(spec_rate), pending, self.ring_order));
+        let ring = match ring {
+            Ok(ring) => ring,
+            Err(error) => {
+                Self::release_slots(scheduler, slots.all());
+                let _ = self.tracks.remove(id);
+                return Err(error);
+            }
+        };
         let mailbox_slots = self.settings.settings_mailbox_slots;
         let carrier: Box<dyn RunInput> =
             Box::new(TrackLot::new(id, world, anchor, step, mailbox_slots));
         let entry = TrackEntry {
             carrier: Some(carrier),
             slots,
-            ring: FrameRing::new(id, self.slots_for(spec_rate), pending, self.ring_order),
+            ring,
             version_base: VersionBase::default(),
             flight: None,
             hook: None,
@@ -1032,8 +1041,7 @@ impl FrameConductor {
             .flatten()
             .map(|entry| entry.ring.slots())
             .max()
-            .unwrap_or(self.settings.pipeline_slots)
-            .max(MIN_RING_SLOTS);
+            .unwrap_or(self.settings.pipeline_slots);
         self.tracks.capacity().saturating_mul(most)
     }
 
@@ -1135,7 +1143,7 @@ impl FrameConductor {
         ));
         self.reserve_owners();
         self.retarget(scheduler);
-        self.follow_master_in_lockstep();
+        self.follow_master_in_lockstep()?;
         Ok(output)
     }
 
@@ -1143,7 +1151,7 @@ impl FrameConductor {
     /// added (amendment 9, point 5): a track added before its stage does not run at a
     /// fraction of its speed. `max_pending_ticks` is raised with them, once the ring of the
     /// track is home (its slots are reserved again then), and the journal says so.
-    fn follow_master_in_lockstep(&mut self) {
+    fn follow_master_in_lockstep(&mut self) -> Result<(), FrameError> {
         let master = self.master_rate();
         let order = self.ring_order;
         for (id, track) in self.tracks.iter_mut() {
@@ -1157,7 +1165,8 @@ impl FrameConductor {
                 && let Some(entry) = entry_in(&mut self.entries, id)
             {
                 let raised = usize::try_from(substeps).unwrap_or(usize::MAX);
-                let ring = FrameRing::new(id, entry.ring.slots(), raised, order);
+                // A ring that lives has its slots checked: the same count is never refused.
+                let ring = FrameRing::new(id, entry.ring.slots(), raised, order)?;
                 entry.pending_raise = Some((substeps, ring));
                 take_raised_ring(track, entry);
                 // Replaced here, off the frame: the old ring goes at once.
@@ -1165,6 +1174,7 @@ impl FrameConductor {
                 journal_raise(pending, substeps, entry.pending_raise.is_none());
             }
         }
+        Ok(())
     }
 
     /// Drives the tracks in the external mode by `source`, started now on a peripheral
@@ -1287,7 +1297,7 @@ impl FrameConductor {
     /// steps of an image come from the exact cadences; a master without a cadence counts one.
     /// Without a stage, the slot is free again as soon as it is published: the value asked.
     fn slots_for(&self, rate: Rate) -> usize {
-        let asked = self.settings.pipeline_slots.max(MIN_RING_SLOTS);
+        let asked = self.settings.pipeline_slots;
         if self.stages.is_empty() {
             return asked;
         }

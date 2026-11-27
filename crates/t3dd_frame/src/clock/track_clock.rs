@@ -9,9 +9,14 @@ use t3dd_base::{NS_PER_SECOND, Nanos, Rate, TickIndex};
 use super::anchor::{RateAnchor, SimInstant, SimStep, nearest_quotient, tick_at, tick_start};
 use super::catchup::{CatchupLimits, DropCause, DropTotals, LotPlan, TimeDropped};
 use super::real::{RealAnchor, SimSpeed};
+use crate::settings::FrameLockstepSettings;
 
-/// How a track's steps become due: `frame.clock_mode`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// How a track's steps become due: `frame.clock_mode`, a choice named by its variants in
+/// `snake_case` (`realtime`, `as_fast_as_possible`, `lockstep`, `external`).
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, t3dd_settings::SettingChoice, t3dd_reflect::Reflect,
+)]
+#[reflect(name = "frame.clock_mode_choice")]
 pub enum ClockMode {
     /// Each step is due at the start of its interval in real time, at the track's speed.
     Realtime,
@@ -530,14 +535,16 @@ impl TrackClock {
 }
 
 /// The `auto` rule of `frame.lockstep.substeps`: the whole number nearest to the ratio of
-/// the project's rate to the output's (a half rounded up), at least one. 120 per second
-/// over an output at 24000/1001 gives 5.
+/// the project's rate to the output's (a half rounded up), within the bounds the setting
+/// declares: at least one, at most 1 024 (amendment 11 point 49 (b)). 120 per second over
+/// an output at 24000/1001 gives 5.
 pub fn lockstep_substeps(project: Rate, output: Rate) -> u32 {
+    let bounds = FrameLockstepSettings::SUBSTEPS_RANGE;
     let above = u128::from(project.num()) * u128::from(output.den());
     let below = u128::from(project.den()) * u128::from(output.num());
     u32::try_from(nearest_quotient(above, below))
         .unwrap_or(u32::MAX)
-        .max(1)
+        .clamp(*bounds.start(), *bounds.end())
 }
 
 /// The rate a track runs at in lockstep: `substeps` times the output's rate, so that a
@@ -570,7 +577,10 @@ mod tests {
         ClockSettings {
             mode,
             speed: SimSpeed::NORMAL,
-            limits: CatchupLimits::derived(ticks_per_job_for_span(rate, 67)),
+            limits: CatchupLimits::derived(
+                ticks_per_job_for_span(rate, 67),
+                crate::settings::FrameSimSettings::BACKLOG_LOTS_DEFAULT,
+            ),
             variable: VariableBounds {
                 min_step_fraction: 64,
                 max_step_ticks: 8,
@@ -585,6 +595,12 @@ mod tests {
         assert_eq!(lockstep_substeps(Rate::whole(120), film), 5);
         assert_eq!(lockstep_substeps(Rate::whole(120), Rate::whole(60)), 2);
         assert_eq!(lockstep_substeps(Rate::whole(30), Rate::whole(60)), 1);
+        // The rule keeps within the bounds of `frame.lockstep.substeps`: 1 000 steps per
+        // second over an image every two seconds would be 2 000.
+        assert_eq!(
+            lockstep_substeps(Rate::whole(1_000), Rate::new_const(1, 2)),
+            *FrameLockstepSettings::SUBSTEPS_RANGE.end()
+        );
         let Some(five) = NonZeroU32::new(5) else {
             panic!("five is not zero");
         };
