@@ -619,22 +619,38 @@ mod tests {
         }
     }
 
-    /// The adapter of the machine that meets the floor, and whether it takes Metal 4.
-    fn adapter() -> AdapterInfo {
-        adapters()
+    /// The adapter of the machine that meets the floor, and whether it takes Metal 4. On a
+    /// machine without one (a virtual machine, a Mac below the floor), `None`, said by the test:
+    /// a test of a device is then skipped, never failed.
+    fn adapter() -> Option<AdapterInfo> {
+        let found = adapters()
             .into_iter()
-            .find(|adapter| adapter.floor == FloorVerdict::Meets)
-            .must()
+            .find(|adapter| adapter.floor == FloorVerdict::Meets);
+        if found.is_none() {
+            eprintln!("skipped: no adapter of this machine meets the floor");
+        }
+        found
     }
 
+    /// A device of the path `api`, on a machine whose adapter meets the floor ([`paths`] is
+    /// empty otherwise).
     fn open_on(api: ApiPath) -> OpenedDevice {
-        open(adapter().registry_id, &options(api)).must()
+        open(adapter().must().registry_id, &options(api)).must()
     }
 
-    /// The paths of the machine: Metal 3 always, Metal 4 where the adapter takes it.
+    /// A device of the Metal 3 path, or `None` on a machine without an adapter at the floor.
+    fn metal3() -> Option<OpenedDevice> {
+        adapter().map(|adapter| open(adapter.registry_id, &options(ApiPath::Metal3)).must())
+    }
+
+    /// The paths of the machine: Metal 3 always, Metal 4 where the adapter takes it; none on a
+    /// machine without an adapter at the floor.
     fn paths() -> Vec<ApiPath> {
+        let Some(adapter) = adapter() else {
+            return Vec::new();
+        };
         let mut paths = vec![ApiPath::Metal3];
-        if adapter().metal4 {
+        if adapter.metal4 {
             paths.push(ApiPath::Metal4);
         }
         paths
@@ -733,9 +749,13 @@ mod tests {
         moved::<crate::encode::SpentBatch>();
     }
 
+    /// The adapter of the machine is read and meets the floor; on a machine without one, the
+    /// test says so (`skipped: …`), and so does every test of a device.
     #[test]
     fn the_adapter_of_the_machine_is_read_and_meets_the_floor() {
-        let adapter = adapter();
+        let Some(adapter) = adapter() else {
+            return;
+        };
         assert!(
             adapter
                 .family
@@ -914,8 +934,9 @@ mod tests {
     /// readback slot of one is refused by the other.
     #[test]
     fn wrong_device_is_refused() {
-        let a = open_on(ApiPath::Metal3);
-        let b = open_on(ApiPath::Metal3);
+        let (Some(a), Some(b)) = (metal3(), metal3()) else {
+            return;
+        };
         assert_ne!(a.device.id(), b.device.id());
         let usage = BufferUsage::COPY_SOURCE.with(BufferUsage::SHADER_READ);
         let slot = buffer(&a.device, MemoryKind::Device, usage);
@@ -962,7 +983,9 @@ mod tests {
     /// processor sees; a view that only reads is.
     #[test]
     fn upload_memory_refuses_writable_view() {
-        let opened = open_on(ApiPath::Metal3);
+        let Some(opened) = metal3() else {
+            return;
+        };
         let device = &opened.device;
         let usage = BufferUsage::SHADER_READ.with(BufferUsage::SHADER_WRITE);
         for (case, kind) in [MemoryKind::Upload, MemoryKind::DeviceVisible]
@@ -1010,7 +1033,9 @@ mod tests {
     /// after that write.
     #[test]
     fn a_view_keeps_its_resource_and_empties_its_case_first() {
-        let mut opened = open_on(ApiPath::Metal3);
+        let Some(mut opened) = metal3() else {
+            return;
+        };
         let device = &opened.device;
         let texture = target(
             device,
@@ -1066,7 +1091,9 @@ mod tests {
     /// resource placed in it lives; a placement past the heap, or misaligned, is refused.
     #[test]
     fn heap_kept_while_resource_placed() {
-        let mut opened = open_on(ApiPath::Metal3);
+        let Some(mut opened) = metal3() else {
+            return;
+        };
         let heap = opened
             .device
             .create_heap(&HeapDesc {
@@ -1126,7 +1153,9 @@ mod tests {
     /// batch thrown away frees its pool.
     #[test]
     fn a_pool_waits_for_its_last_batch() {
-        let opened = open_on(ApiPath::Metal3);
+        let Some(opened) = metal3() else {
+            return;
+        };
         let device = &opened.device;
         let queue = device.queue(0).must();
         let mut pool = device.create_pool(queue, 1, 1).must();
@@ -1393,7 +1422,9 @@ mod tests {
     /// that left since its last commit, the release never.
     #[test]
     fn resource_leaves_the_set_before_it_goes() {
-        let mut opened = open_on(ApiPath::Metal3);
+        let Some(mut opened) = metal3() else {
+            return;
+        };
         let usage = BufferUsage::COPY_SOURCE;
         let slots = [
             buffer(&opened.device, MemoryKind::Device, usage),
@@ -1433,7 +1464,9 @@ mod tests {
     #[test]
     fn watcher_outlives_its_notifications() {
         for reached in [true, false] {
-            let opened = open_on(ApiPath::Metal3);
+            let Some(opened) = metal3() else {
+                return;
+            };
             let OpenedDevice {
                 device, watcher, ..
             } = opened;
@@ -1463,7 +1496,9 @@ mod tests {
     /// a retired object is stale.
     #[test]
     fn a_kept_form_naming_a_retired_object_is_stale() {
-        let opened = open_on(ApiPath::Metal3);
+        let Some(opened) = metal3() else {
+            return;
+        };
         let device = &opened.device;
         let slot = buffer(device, MemoryKind::Device, BufferUsage::COPY_SOURCE);
         let queue = device.queue(0).must();
