@@ -359,12 +359,18 @@ fn check_across_phases(system: &StepSystem, index: &OrderIndex<'_>) -> Result<()
 
 /// Where the constraints of order find the systems they name, made once per assembly: the
 /// places of the systems in `systems` sorted by name, and sorted by module, then phase, then
-/// place. A constraint costs a search in each and the systems it aims at, never a walk of the
-/// systems nor of the nodes placed.
+/// place; and, for each system, the places of the systems whose « before » aims at it. A
+/// constraint costs a search in each and the systems it aims at, never a walk of the systems
+/// nor of the nodes placed; what a constraint aims at is said here alone (`aimed`).
 struct OrderIndex<'s> {
     systems: &'s [StepSystem],
     by_name: Vec<usize>,
     by_module: Vec<usize>,
+    /// Where the run of each system in `preceding` starts, and, past the last, its end.
+    preceding_start: Vec<usize>,
+    /// The places of the systems whose « before » aims at a system, system by system, each run
+    /// in the order of the places.
+    preceding: Vec<usize>,
 }
 
 impl<'s> OrderIndex<'s> {
@@ -377,10 +383,46 @@ impl<'s> OrderIndex<'s> {
             let decl = systems[place].decl;
             (decl.module, PhaseName::of_system(decl.phase), place)
         });
-        Self {
+        let mut index = Self {
             systems,
             by_name,
             by_module,
+            preceding_start: Vec::new(),
+            preceding: Vec::new(),
+        };
+        // The pairs (system aimed, system whose « before » aims at it), once each, in their
+        // order: the reverse of the « before » of every system, read once per edge.
+        let mut pairs: Vec<(usize, usize)> = Vec::new();
+        for (declaring, system) in systems.iter().enumerate() {
+            let phase = PhaseName::of_system(system.decl.phase);
+            for constraint in system.decl.order {
+                if let SystemOrder::Before(name) = *constraint {
+                    pairs.extend(index.aimed(name, phase).map(|aimed| (aimed, declaring)));
+                }
+            }
+        }
+        pairs.sort_unstable();
+        pairs.dedup();
+        let mut start = vec![0; systems.len() + 1];
+        for &(aimed, _) in &pairs {
+            start[aimed + 1] += 1;
+        }
+        for place in 0..systems.len() {
+            start[place + 1] += start[place];
+        }
+        index.preceding_start = start;
+        index.preceding = pairs.into_iter().map(|(_, declaring)| declaring).collect();
+        index
+    }
+
+    /// The places of the systems whose « before » aims at the system at `place`.
+    fn preceding(&self, place: usize) -> &[usize] {
+        match (
+            self.preceding_start.get(place),
+            self.preceding_start.get(place + 1),
+        ) {
+            (Some(&start), Some(&end)) => self.preceding.get(start..end).unwrap_or(&[]),
+            _ => &[],
         }
     }
 
@@ -419,20 +461,6 @@ fn run_of<K: Ord>(sorted: &[usize], at: K, key: impl Fn(usize) -> K) -> &[usize]
     let start = sorted.partition_point(|&place| key(place) < at);
     let end = sorted.partition_point(|&place| key(place) <= at);
     &sorted[start..end]
-}
-
-/// Whether the constraint of `declaring` that names `module` aims at `other`: a name of one
-/// segment names a module, and aims at every system of it placed in the phase of `declaring`;
-/// those of another phase are ordered by the phases already (amendment 13 point 88 (a)).
-fn in_module_of_phase(module: &str, declaring: &StepSystem, other: &StepSystem) -> bool {
-    other.decl.module == module
-        && PhaseName::of_system(other.decl.phase) == PhaseName::of_system(declaring.decl.phase)
-}
-
-/// Whether the constraint of `declaring` that names `name` aims at `other`: the system of that
-/// name, or a system of that module in the phase of `declaring`.
-fn aims(name: &str, declaring: &StepSystem, other: &StepSystem) -> bool {
-    other.decl.name == name || in_module_of_phase(name, declaring, other)
 }
 
 /// Appends the nodes of the point of application `point`: its two exclusive nodes run on the
@@ -556,11 +584,8 @@ impl Placing<'_, '_> {
                 }
             }
         }
-        for (other_place, other) in index.systems.iter().enumerate() {
-            let precedes = other.decl.order.iter().any(|constraint| {
-                matches!(*constraint, SystemOrder::Before(name) if aims(name, other, system))
-            });
-            if precedes && let Some(at) = last[other_place] {
+        for &other in index.preceding(place) {
+            if let Some(at) = last[other] {
                 node.order.push(OrderConstraint::After(at));
             }
         }
