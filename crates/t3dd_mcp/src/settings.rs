@@ -146,7 +146,8 @@ pub struct RefusedName {
 }
 
 /// What the pages of `tools/list` hold of the settings that change while a session stays open
-/// (`McpSettings::pages_in_session`): two settings that give the same make the same pages.
+/// (`McpSettings::pages_in_session`): two settings that differ only in what changes in a
+/// session, and give the same, make the same pages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PagesInSession {
     list_ttl_ms: u64,
@@ -675,8 +676,9 @@ impl McpSettings {
     }
 
     /// What the pages of `tools/list` hold of the settings that change while a session stays
-    /// open ([`McpSettings::with_changed_in_session`]): the one place that knows it. Pages made
-    /// under settings that give the same are the pages of the others.
+    /// open ([`McpSettings::with_changed_in_session`]): the one place that knows it. Of two
+    /// settings that differ only in what changes in a session, pages made under one are those
+    /// of the other when both give the same.
     pub(crate) fn pages_in_session(&self) -> PagesInSession {
         PagesInSession {
             list_ttl_ms: self.list_ttl_ms,

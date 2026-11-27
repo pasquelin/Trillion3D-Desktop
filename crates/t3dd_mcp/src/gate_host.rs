@@ -83,6 +83,9 @@ struct Table {
     /// The router found the source held by a call on its way through the gate: that call wakes
     /// it once it gave the source back, to serve the waits of the source.
     waits_due: bool,
+    /// The calls asleep until a place is given back, every place taken: counted by those calls
+    /// alone, never by a call that finds a place.
+    waiting_for_place: usize,
 }
 
 /// Where the router's thread stands.
@@ -106,8 +109,8 @@ struct Router {
     woken: AtomicBool,
     /// The gate closed: its last round, then it ends.
     closing: AtomicBool,
-    /// The rounds it ended: one per wake, never one on its own, counted once the round is over
-    /// (its waits served too).
+    /// The rounds it ended (`GateHost::router_rounds`): the first, then one for the wakes that
+    /// came since the last round began; counted once the round is over (its waits served too).
     rounds: AtomicU64,
     /// The times it fell asleep, no wake waiting: counted once each, by the router alone.
     sleeps: AtomicU64,
@@ -150,6 +153,7 @@ impl Answers {
                 closed: false,
                 held: None,
                 waits_due: false,
+                waiting_for_place: 0,
             }),
             called: (0..places).map(|_| Condvar::new()).collect(),
             room: Condvar::new(),
@@ -181,25 +185,24 @@ impl Answers {
     }
 
     /// A free place, the caller asleep until one is given back; `None` once the gate closed.
+    /// Only a call that finds no place counts itself among those waiting for one.
     fn reserve(&self) -> Option<usize> {
         let mut table = self.table();
-        loop {
-            if table.closed {
-                return None;
-            }
-            if let Some(rank) = table
-                .slots
-                .iter()
-                .position(|slot| matches!(slot, Slot::Free))
-            {
-                table.slots[rank] = Slot::Reserved;
-                return Some(rank);
-            }
+        if let Some(asked) = take_place(&mut table) {
+            return asked;
+        }
+        table.waiting_for_place += 1;
+        let asked = loop {
             table = self
                 .room
                 .wait(table)
                 .unwrap_or_else(PoisonError::into_inner);
-        }
+            if let Some(asked) = take_place(&mut table) {
+                break asked;
+            }
+        };
+        table.waiting_for_place -= 1;
+        asked
     }
 
     /// Gives back the place `rank`, to a call that waits for one.
@@ -439,6 +442,20 @@ impl Answers {
     }
 }
 
+/// What a call that asks a place of `table` gets now: a free place, taken (`Some(Some(rank))`);
+/// `Some(None)` once the gate closed; `None` when it must wait for one.
+fn take_place(table: &mut Table) -> Option<Option<usize>> {
+    if table.closed {
+        return Some(None);
+    }
+    let rank = table
+        .slots
+        .iter()
+        .position(|slot| matches!(slot, Slot::Free))?;
+    table.slots[rank] = Slot::Reserved;
+    Some(Some(rank))
+}
+
 /// The source, when no call holds it; a poisoned lock is taken as it is.
 fn first_look(source: &Mutex<CallSource>) -> Option<MutexGuard<'_, CallSource>> {
     match source.try_lock() {
@@ -603,9 +620,16 @@ impl GateHost {
         self.gate.answers.router.rounds.load(Ordering::Acquire)
     }
 
-    /// The times the router fell asleep: once each time a round ends with no wake waiting
-    /// (wakes that came during a round give one more round first, and one sleep after it);
-    /// written by the router alone, never by a call (amendment 33 point 13 (e)).
+    /// The calls asleep until a place of the table is given back, every place taken; counted
+    /// under the lock of the table by those calls alone, never by a call that finds a place.
+    pub fn calls_waiting_for_a_place(&self) -> usize {
+        self.gate.answers.table().waiting_for_place
+    }
+
+    /// The times the router fell asleep: once each time a round ends with no wake waiting, but
+    /// the last round, that of the close, after which it ends without sleeping (wakes that
+    /// came during a round give one more round first, and one sleep after it); written by the
+    /// router alone, never by a call (amendment 33 point 13 (e)).
     pub fn router_sleeps(&self) -> u64 {
         self.gate.answers.router.sleeps.load(Ordering::Acquire)
     }

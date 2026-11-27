@@ -1251,7 +1251,7 @@ fn no_line_written_is_a_request() -> Outcome {
 }
 
 /// What the tests of a cancelled call rest on: the least `mcp.concurrent_calls` read is the
-/// least admitted, one call served at once.
+/// least admitted, and it is one call served at once.
 #[test]
 fn the_least_concurrent_calls_read_is_the_least_admitted() -> Outcome {
     let least = u32::try_from(least_unsigned(McpSettings::CONCURRENT_CALLS)?)?;
@@ -1259,6 +1259,7 @@ fn the_least_concurrent_calls_read_is_the_least_admitted() -> Outcome {
     if let Some(fewer) = least.checked_sub(1) {
         assert!(McpSettings::default().with_concurrent_calls(fewer).is_err());
     }
+    assert_eq!(least, 1, "the tests of a cancelled call rest on one place");
     Ok(())
 }
 
@@ -1566,6 +1567,12 @@ fn gate_host_close_answers_the_calls_waiting_for_a_place() -> Outcome {
         })
         .collect();
     boundary.apply(&registry, places)?;
+    // Every call more asleep, waiting for a place, before the close: none finds it closed on
+    // its way, without needing a wake.
+    let more = usize::try_from(places + 2)?;
+    until("the calls more, asleep waiting for a place", || {
+        gate.calls_waiting_for_a_place() == more
+    })?;
     let closing = {
         let gate = gate.clone();
         std::thread::spawn(move || gate.close())
@@ -1582,6 +1589,8 @@ fn gate_host_close_answers_the_calls_waiting_for_a_place() -> Outcome {
             String::from_utf8_lossy(&answer)
         );
     }
+    // Each answered: none counted as waiting for a place any more.
+    assert_eq!(gate.calls_waiting_for_a_place(), 0);
     go.send(())?;
     joined(closing, "the end of the close")?;
     Ok(())
