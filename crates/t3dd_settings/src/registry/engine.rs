@@ -689,13 +689,12 @@ impl SettingsRegistry {
                 // A setting with a value per context resolves again there; the others read
                 // their common value in it, already resolved.
                 let mut released = core::mem::take(&mut self.leaving);
-                for (rank, (key, after)) in tried.iter_mut().enumerate() {
+                for (rank, ((key, after), &(_, at))) in tried.iter_mut().zip(run).enumerate() {
                     let at_ctx = self.ctx_for(*key, ctx);
-                    let Some((_, entry)) = run
-                        .get(rank)
-                        .and_then(|&(_, at)| entries.get(at))
-                        .filter(|_| at_ctx != Ctx::Common)
-                    else {
+                    if at_ctx == Ctx::Common {
+                        continue;
+                    }
+                    let Some((_, entry)) = entries.get(at) else {
                         continue;
                     };
                     let place = with_auto(posed, entry);
@@ -716,16 +715,12 @@ impl SettingsRegistry {
                     }
                 }
             }
-            let refused_by = judgment
-                .as_ref()
-                .err()
-                .map(|refusal| self.refused_by(&tried, refusal, first));
+            let judgment =
+                judgment.map_err(|refusal| (self.refused_by(&tried, &refusal, first), refusal));
             for (_, after) in tried.drain(..) {
                 self.release_value(after.value);
             }
-            if let (Err(refusal), Some(key)) = (judgment, refused_by) {
-                return Err((key, refusal));
-            }
+            judgment?;
         }
         Ok(())
     }

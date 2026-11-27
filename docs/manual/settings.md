@@ -194,15 +194,16 @@ platform file or a file of profiles edits only the lines it changes, keeps the c
 order of the file, and keeps the former version (`backup.restore` gives it back). Its value is
 checked by the registry before anything is written, as a dry run checks it: in its place among
 the sources, with the other values in effect, so that a value the session masks is not refused,
-`auto` by the value its rule gives, in each world, output or user profile that keeps its own
-copy of the settings as in common, and each set once however many of its settings the command
-writes. A value for a platform file that does not apply on this machine takes no part in the
-values in effect here: only its kind and its bounds are checked, and its combination is judged
-on the machines where that file applies. If the file was changed by hand and not read again,
-both changes are taken in, and the answer warns `setting.file_changed_on_disk`. If the
-registry refuses the value once the file is written (its state changed meanwhile), the answer
-is `setting.written_not_applied`: the line stays in the file, read as refused. Two commands on
-the files of the author never run at the same time: the second waits for the first.
+`auto` by the value its rule gives, a common value checked again in each world, output or user
+profile that keeps its own copy of the settings, and each set once however many of its
+settings the command writes. A value for a platform file that does not apply on this machine
+takes no part in the values in effect here: only its kind and its bounds are checked, and its
+combination is judged on the machines where that file applies. If the file was changed by hand
+and not read again, both changes are taken in, and the answer warns
+`setting.file_changed_on_disk`. If the registry refuses the value once the file is written (its
+state changed meanwhile), the answer is `setting.written_not_applied`: the line stays in the
+file, read as refused. Two commands on the files of the author never run at the same time: the
+second waits for the first.
 
 **A dry run** of any of them answers what the call would do and writes nothing, files
 included. A dry run of `setting.set` gives the verdict of the write: admitted or refused alike,
