@@ -1403,11 +1403,13 @@ impl Planner<'_> {
         let mut archetype = EMPTY_ARCHETYPE;
         let mut group = 0;
         let mut identity = None;
+        let mut asks_companion = false;
         for item in items {
             let decl = cells.types.decl(item.key)?;
             if decl.relation.is_some() {
                 return Ok(false);
             }
+            asks_companion |= decl.companion.is_some();
             if Some(item.key) == self.inline.stable {
                 if copy {
                     // One identity cannot be given to many entities.
@@ -1452,9 +1454,11 @@ impl Planner<'_> {
             }
         }
         // The companion of each type given that has one, when the creation gives none: in the
-        // same row, by the edge kept (amendment 27 point 15).
+        // same row, by the edge kept (amendment 27 point 15). Nothing walked for a creation
+        // without such a type.
         self.st.companions.clear();
-        for item in items {
+        let asking = if asks_companion { items } else { &[] };
+        for item in asking {
             let decl = cells.types.decl(item.key)?;
             let Some((companion, _)) = cells.companion_of(item.key, decl) else {
                 continue;
