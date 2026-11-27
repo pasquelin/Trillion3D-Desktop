@@ -39,10 +39,23 @@ pub(super) enum SlotTaken {
     Chunk(u32),
 }
 
+/// The bytes of the chunks of an archetype that hold rows, and those of their rows left empty
+/// (docs/design/ecs.md amendment 25 point 3).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Tail {
+    /// The bytes of the columns of the chunks that hold rows.
+    pub(crate) used: u64,
+    /// The bytes of the rows of those chunks left empty: the room past the rows of the last
+    /// chunk of each group, the one chunk of a group that is partial.
+    pub(crate) empty: u64,
+}
+
 /// The layout of the rows of one archetype.
 #[derive(Debug)]
 pub(super) struct ArchetypeLayout {
     shift: u32,
+    /// The bytes of a row in the columns of the archetype: what a row left empty costs.
+    row_bytes: u64,
     groups: Vec<GroupRows>,
     /// The counts of rows of the groups, summed by ranges (a tree of partial sums, by the rank
     /// of the group): the rows of the groups before one, in a logarithmic count of reads, kept
@@ -74,10 +87,12 @@ pub(super) struct ArchetypeLayout {
 }
 
 impl ArchetypeLayout {
-    /// An empty layout of chunks of `1 << shift` rows, its blocks counted in `account`.
-    pub(super) fn new(shift: u32, account: MemoryAccount) -> Self {
+    /// An empty layout of chunks of `1 << shift` rows of `row_bytes` bytes in the columns, its
+    /// blocks counted in `account`.
+    pub(super) fn new(shift: u32, row_bytes: u64, account: MemoryAccount) -> Self {
         Self {
             shift,
+            row_bytes,
             groups: Vec::new(),
             row_sums: PartialSums::default(),
             chunk_sums: PartialSums::default(),
@@ -467,6 +482,26 @@ impl ArchetypeLayout {
     /// The chunks that hold rows: the count of chunks of the groups, kept up to date.
     pub(super) fn used_chunks(&self) -> u32 {
         self.used_chunks
+    }
+
+    /// The bytes of its chunks that hold rows and of their rows left empty, from the counts
+    /// kept up to date (the chunks used and the rows), without a walk: only the last chunk of
+    /// a group is partial, so the rows left empty are those of the chunks used past the rows.
+    pub(super) fn tail(&self) -> Tail {
+        let rows = u64::from(self.used_chunks) << self.shift;
+        Tail {
+            used: rows.saturating_mul(self.row_bytes),
+            empty: rows
+                .saturating_sub(u64::from(self.len))
+                .saturating_mul(self.row_bytes),
+        }
+    }
+
+    /// Exchanges the rows of `self` and `other` (of the same rows per chunk), each keeping the
+    /// bytes of its own rows: the rows of one become those of the other, without a move.
+    pub(super) fn exchange_rows(&mut self, other: &mut Self) {
+        core::mem::swap(self, other);
+        core::mem::swap(&mut self.row_bytes, &mut other.row_bytes);
     }
 
     /// The chunks in the order of the rows from the chunk of rank `first` in that order, with

@@ -18,9 +18,10 @@ use crate::entity::observer::StructureRecord;
 use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::event::EventCells;
 use crate::registry::ComponentKey;
-use crate::registry::error::{BorrowNow, EcsError};
+use crate::registry::error::{BorrowNow, EcsError, codes};
 use crate::stage::GraphSlot;
 use crate::stage::KeptReader;
+use crate::storage::Tail;
 
 /// The nodes of a graph that ran in a step, by rank, and the graph they are of: what the end
 /// of the step gives `written_in`. A world plays several graphs whose ranks overlap (the step,
@@ -389,6 +390,13 @@ impl RunVersions {
     }
 }
 
+/// Whether `tail` leaves more than `fraction` of the bytes of its chunks empty; never without a
+/// chunk that holds rows.
+fn passes(tail: Tail, fraction: f64) -> bool {
+    tail.used > 0
+        && t3dd_base::noise::real(tail.empty) > fraction * t3dd_base::noise::real(tail.used)
+}
+
 /// The version `version` alone: the boundary out of a step, or the step of a run alone.
 pub(crate) fn one_version(version: u64) -> VersionRange {
     VersionRange {
@@ -585,6 +593,9 @@ impl World {
 
     /// The step open ends: the current version is its end, the version of the boundary.
     /// A step that alone passed `ecs.log.max_bytes` is counted here, once (`log_oversized_steps`).
+    /// The rows left empty in the last chunks of the archetypes are compared with the chunks
+    /// that hold rows, two sums kept up to date: past `ecs.archetype.warn_tail_fraction`, and
+    /// not past it at the step before, the journal says it (`ecs.archetype_tail_fragmented`).
     fn end_step(&mut self, turn_events: bool) {
         self.apply.point_in_step = None;
         if let Some(step) = self.step.take() {
@@ -596,6 +607,72 @@ impl World {
             }
             if turn_events {
                 self.cells.events.next_step();
+            }
+            self.compare_tails();
+        }
+    }
+
+    /// Whether the rows left empty in the last chunks pass the share of the chunks that hold
+    /// rows `ecs.archetype.warn_tail_fraction` gives: once per step, two reads and a
+    /// comparison; said in the journal when they pass it and did not at the step before.
+    fn compare_tails(&mut self) {
+        let fraction = self.cells.rules.archetype_warn_tail_fraction;
+        let tail = self.cells.stores.tail_bytes();
+        let fragmented = passes(tail, fraction);
+        if fragmented && !self.tail_fragmented {
+            self.tail_fragmented_warnings = self.tail_fragmented_warnings.saturating_add(1);
+            self.say_tails(tail, fraction);
+        }
+        self.tail_fragmented = fragmented;
+    }
+
+    /// Says the warning: the sums, then each archetype whose own rows left empty pass the
+    /// share, its types and the type of the key of its groups. A walk of the archetypes, only
+    /// when the world passes the share upward.
+    fn say_tails(&self, tail: Tail, fraction: f64) {
+        let code = codes::ARCHETYPE_TAIL_FRAGMENTED.as_str();
+        t3dd_journal::journal!(
+            warn,
+            "ecs",
+            "{}: the last chunks of the archetypes leave {} of their {} bytes empty, past {} of them (ecs.archetype.warn_tail_fraction)",
+            code,
+            tail.empty,
+            tail.used,
+            fraction
+        );
+        let Ok(archetypes) = self.cells.archetypes() else {
+            return;
+        };
+        let types = &self.cells.types;
+        for (id, archetype) in archetypes.iter() {
+            let Ok(own) = self.cells.stores.tail_of(id) else {
+                continue;
+            };
+            if !passes(own, fraction) {
+                continue;
+            }
+            let group_key = archetype
+                .group_key()
+                .map_or("none", |key| types.name_of(key));
+            t3dd_journal::journal!(
+                warn,
+                "ecs",
+                "{}: the archetype {} leaves {} of its {} bytes empty in its last chunks; the key of its groups: {}",
+                code,
+                id.raw(),
+                own.empty,
+                own.used,
+                group_key
+            );
+            for &key in archetype.by_name() {
+                t3dd_journal::journal!(
+                    warn,
+                    "ecs",
+                    "{}: the archetype {} holds {}",
+                    code,
+                    id.raw(),
+                    types.name_of(key)
+                );
             }
         }
     }

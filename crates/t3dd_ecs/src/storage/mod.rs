@@ -44,6 +44,7 @@ use column::{Chunk, DenseStore, ErasedColumns};
 use layout::{ArchetypeLayout, SlotTaken};
 
 pub(crate) use column::ChunkMeta;
+pub(crate) use layout::Tail;
 pub(crate) use replay::{ReplaySource, SinkParts, SinkSlot, StoreOp, ValueAt, set_entity};
 
 /// A row of an archetype: the slot of its chunk and its offset in the chunk, packed in 32
@@ -161,6 +162,10 @@ pub(crate) struct Stores {
     room: AtomicRefCell<Vec<Held<'static>>>,
     /// The memory account of the lists of entities of the layouts.
     account: MemoryAccount,
+    /// The bytes of the chunks that hold rows and of their rows left empty, summed over the
+    /// archetypes, alone on their cache line: written by the change of structure being made
+    /// (one writer), by the difference each operation makes, read once when a step closes.
+    tails: CacheAligned<TailSums>,
     /// The writes of the versions of the types, counted for the tests only: one per node and
     /// per type, the version read before it is written (docs/design/ecs.md amendment 24
     /// point 1).
@@ -203,6 +208,7 @@ impl Stores {
             changing: CacheAligned(AtomicBool::new(false)),
             room: AtomicRefCell::new(Vec::new()),
             account,
+            tails: CacheAligned(TailSums::default()),
             #[cfg(test)]
             type_version_writes: AtomicU64::new(0),
         })
@@ -300,6 +306,20 @@ impl Stores {
         self.stores
             .get(key.index())
             .is_some_and(|slot| slot.0.cell.is_some())
+    }
+
+    /// The bytes of the chunks that hold rows and of their rows left empty, over every
+    /// archetype: two reads, no walk (docs/design/ecs.md amendment 25 point 3).
+    pub(crate) fn tail_bytes(&self) -> Tail {
+        self.tails.0.read()
+    }
+
+    /// The same, for `archetype` alone.
+    pub(crate) fn tail_of(&self, archetype: ArchetypeId) -> Result<Tail, EcsError> {
+        self.layouts()?
+            .get(archetype.index())
+            .map(ArchetypeLayout::tail)
+            .ok_or(EcsError::UnknownArchetype)
     }
 
     /// The count of chunks of `archetype`, used or kept in reserve.
@@ -453,6 +473,40 @@ impl Stores {
     }
 }
 
+/// The bytes of the chunks that hold rows and of their rows left empty, summed over the
+/// archetypes of a world, kept up to date by the difference each change of a layout makes:
+/// an addition per row taken or freed, and its chunk when the count of chunks changes; never
+/// counted again by a walk.
+#[derive(Default)]
+struct TailSums {
+    used: AtomicU64,
+    empty: AtomicU64,
+}
+
+impl TailSums {
+    /// The sums.
+    fn read(&self) -> Tail {
+        Tail {
+            used: self.used.load(Ordering::Relaxed),
+            empty: self.empty.load(Ordering::Relaxed),
+        }
+    }
+
+    /// A layout went from `before` to `after`. One writer, the change of structure being made,
+    /// which holds every layout: a load and a store, no read-modify-write.
+    fn moved(&self, before: Tail, after: Tail) {
+        for (sum, old, new) in [
+            (&self.used, before.used, after.used),
+            (&self.empty, before.empty, after.empty),
+        ] {
+            if old != new {
+                let value = sum.load(Ordering::Relaxed).saturating_sub(old);
+                sum.store(value.saturating_add(new), Ordering::Relaxed);
+            }
+        }
+    }
+}
+
 /// A store held in exclusive mode by a change, with its type.
 type Held<'s> = (ComponentKey, AtomicRefMut<'s, Box<dyn ErasedColumns>>);
 
@@ -547,13 +601,14 @@ impl Change<'_> {
         held_store(&mut self.held, self.stores, key)
     }
 
-    /// Makes the layout of the new archetype `archetype` and the column of each type of
-    /// `columns` in it.
+    /// Makes the layout of the new archetype `archetype`, of rows of `row_bytes` bytes in its
+    /// columns, and the column of each type of `columns` in it.
     pub(crate) fn create_archetype(
         &mut self,
         archetype: ArchetypeId,
         columns: &[ComponentKey],
         rows_per_chunk: u32,
+        row_bytes: u64,
     ) -> Result<(), EcsError> {
         let shift = shift_of(rows_per_chunk);
         if self.layouts.len() != archetype.index() {
@@ -564,7 +619,8 @@ impl Change<'_> {
             self.store(key)?.add_column(archetype, shift);
         }
         let account = self.stores.account;
-        self.layouts.push(ArchetypeLayout::new(shift, account));
+        self.layouts
+            .push(ArchetypeLayout::new(shift, row_bytes, account));
         Ok(())
     }
 
@@ -635,7 +691,9 @@ impl Change<'_> {
         let layout = layouts
             .get_mut(archetype.index())
             .ok_or(EcsError::UnknownArchetype)?;
+        let before = layout.tail();
         let (row, taken) = layout.allocate(group, entity)?;
+        stores.tails.0.moved(before, layout.tail());
         if let SlotTaken::Chunk(slot) = taken {
             for &key in columns {
                 held_store(held, stores, key)?.ensure_chunk(archetype, slot);
@@ -696,7 +754,10 @@ impl Change<'_> {
             let target = kept.then_some((to.archetype, to.row));
             held_store(held, stores, key)?.take_into(from.archetype, from.row, last, target)?;
         }
-        layout.free(from.row, last)
+        let before = layout.tail();
+        let moved = layout.free(from.row, last)?;
+        stores.tails.0.moved(before, layout.tail());
+        Ok(moved)
     }
 
     /// Removes the row `row` of `archetype`, dropping its values; the last row of its group
@@ -728,19 +789,15 @@ impl Change<'_> {
                 None => store.take_into(archetype, row, last, None)?,
             }
         }
-        layout.free(row, last)
+        let before = layout.tail();
+        let moved = layout.free(row, last)?;
+        stores.tails.0.moved(before, layout.tail());
+        Ok(moved)
     }
 
     /// The version the change is made at.
     pub(crate) fn version(&self) -> u64 {
         self.version
-    }
-
-    /// The layout of `archetype`, to write.
-    fn layout_mut(&mut self, archetype: ArchetypeId) -> Result<&mut ArchetypeLayout, EcsError> {
-        self.layouts
-            .get_mut(archetype.index())
-            .ok_or(EcsError::UnknownArchetype)
     }
 
     /// The layout of `archetype`.
@@ -759,7 +816,14 @@ impl Change<'_> {
         group: u128,
         entity: EntityHandle,
     ) -> Result<(Row, Option<u32>), EcsError> {
-        let (row, taken) = self.layout_mut(archetype)?.allocate(group, entity)?;
+        let tails = &self.stores.tails.0;
+        let layout = self
+            .layouts
+            .get_mut(archetype.index())
+            .ok_or(EcsError::UnknownArchetype)?;
+        let before = layout.tail();
+        let (row, taken) = layout.allocate(group, entity)?;
+        tails.moved(before, layout.tail());
         Ok(match taken {
             SlotTaken::Chunk(slot) => (row, Some(slot)),
             SlotTaken::None => (row, None),
@@ -779,7 +843,15 @@ impl Change<'_> {
         row: Row,
         last: Row,
     ) -> Result<Option<RowMove>, EcsError> {
-        self.layout_mut(archetype)?.free(row, last)
+        let tails = &self.stores.tails.0;
+        let layout = self
+            .layouts
+            .get_mut(archetype.index())
+            .ok_or(EcsError::UnknownArchetype)?;
+        let before = layout.tail();
+        let moved = layout.free(row, last)?;
+        tails.moved(before, layout.tail());
+        Ok(moved)
     }
 
     /// The value of the group key of the group of `row` of `archetype`; zero without a group
@@ -831,7 +903,14 @@ impl Change<'_> {
     /// Empties the layout of `archetype` at once (the whole archetype destroyed); the columns
     /// replay it later (`StoreOp::Clear`).
     pub(crate) fn clear_layout(&mut self, archetype: ArchetypeId) -> Result<(), EcsError> {
-        self.layout_mut(archetype)?.clear();
+        let tails = &self.stores.tails.0;
+        let layout = self
+            .layouts
+            .get_mut(archetype.index())
+            .ok_or(EcsError::UnknownArchetype)?;
+        let before = layout.tail();
+        layout.clear();
+        tails.moved(before, layout.tail());
         Ok(())
     }
 
@@ -846,10 +925,14 @@ impl Change<'_> {
         if low == high {
             return Ok(());
         }
+        let tails = &self.stores.tails.0;
         let (first, rest) = self.layouts.split_at_mut(high);
         match (first.get_mut(low), rest.first_mut()) {
             (Some(one), Some(other)) if one.shift() == other.shift() => {
-                mem::swap(one, other);
+                let (one_before, other_before) = (one.tail(), other.tail());
+                one.exchange_rows(other);
+                tails.moved(one_before, one.tail());
+                tails.moved(other_before, other.tail());
                 Ok(())
             }
             (Some(_), Some(_)) => Err(EcsError::WrongType),

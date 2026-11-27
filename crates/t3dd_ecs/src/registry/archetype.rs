@@ -24,6 +24,8 @@ pub(crate) struct Archetype {
     columns: Box<[ComponentKey]>,
     /// The rows of a chunk: a power of two, chosen at the creation of the archetype.
     rows_per_chunk: u32,
+    /// The bytes of a row in the columns: what a row left empty in a chunk costs.
+    row_bytes: u64,
     /// The type that groups the rows, if the archetype carries one.
     group_key: Option<ComponentKey>,
     /// The archetype reached by adding (`key << 1 | 1`) or removing (`key << 1`) a type.
@@ -44,6 +46,11 @@ impl Archetype {
     /// The rows of a chunk.
     pub(crate) fn rows_per_chunk(&self) -> u32 {
         self.rows_per_chunk
+    }
+
+    /// The bytes of a row in the columns.
+    pub(crate) fn row_bytes(&self) -> u64 {
+        self.row_bytes
     }
 
     /// The type that groups the rows.
@@ -195,6 +202,7 @@ impl ArchetypeGraph {
             by_name: by_name.into_boxed_slice(),
             columns: columns.into_boxed_slice(),
             rows_per_chunk,
+            row_bytes: u64::try_from(row_bytes).unwrap_or(u64::MAX),
             group_key,
             edges: FastMap::default(),
         });

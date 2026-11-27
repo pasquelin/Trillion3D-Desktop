@@ -350,8 +350,11 @@ fn log_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError>
 #[reflect(name = "ecs.archetype_settings", version = 1, default)]
 #[settings(domain = "ecs.archetype", group = none)]
 pub struct EcsArchetypeSettings {
-    /// The threshold of the fragmentation of the archetypes: the share of the memory of the
-    /// chunks that the empty rows of their last chunks may take.
+    /// The threshold of the fragmentation of the archetypes: the share of the bytes of the
+    /// chunks that hold rows that the rows left empty in their last chunks may take. Past it, at
+    /// the close of a step, the journal says it once (`ecs.archetype_tail_fragmented`), with
+    /// the archetypes that pass it, their types and the type of the key of their groups: the
+    /// fragmentation then costs as much as that share of memory more to walk.
     #[reflect(range(0.05..=1.0), unit = "ratio")]
     #[setting(default = 0.25, machine = none,
               origin = "reasoning: a ratio of memories, a quarter more to walk",
@@ -407,9 +410,7 @@ pub struct EcsDeferredSettings {
 
 /// The settings of the world: one set per domain. A world is made of them as the registry
 /// resolved them (`EcsRules::from_settings`); a world without a registry is made by
-/// `EcsRules::with_rules`, which runs the rules of the machine on its facts. Nothing in this
-/// crate reads `ecs.authority.check` nor `ecs.archetype.warn_tail_fraction` yet: their readers
-/// come with the lot levee-ecs-b.
+/// `EcsRules::with_rules`, which runs the rules of the machine on its facts.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct EcsSettings {
     /// `ecs.chunk.*`.
@@ -456,9 +457,12 @@ mod tests {
     };
 
     use super::*;
+    use crate::change::{VersionRange, WorldVersion};
+    use crate::registry::rules::rows_per_chunk_rule;
+    use crate::storage::Tail;
     use crate::{
-        Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, ReflectedValues,
-        TypeRegistry, World,
+        Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, GroupKey,
+        ReflectedValues, TypeRegistry, World,
     };
 
     type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -960,6 +964,164 @@ mod tests {
             world.status()?.chunk_target_bytes,
             settings.chunk.target_bytes
         );
+        Ok(())
+    }
+
+    /// A ring: the key of the groups of the rows of the sparks that carry it.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "glow.ring")]
+    struct Ring {
+        at: u32,
+    }
+
+    impl GroupKey for Ring {
+        fn group_value(&self) -> u128 {
+            u128::from(self.at)
+        }
+    }
+
+    impl Component for Ring {
+        const DECL: &'static ComponentDecl =
+            &ComponentDecl::of_cloneable::<Ring>().with_group_key::<Ring>();
+    }
+
+    static RING_TYPES: ComponentSet = ComponentSet {
+        module: "glow",
+        components: &[Spark::DECL, Ring::DECL],
+    };
+
+    /// A world of the sparks and the rings, made of `settings`.
+    fn ring_world(settings: &EcsSettings) -> Result<World, EcsError> {
+        let mut types = TypeRegistry::new();
+        types.declare(&RING_TYPES);
+        World::new(
+            &types.freeze()?,
+            &EcsRules::from_settings(settings, facts()),
+        )
+    }
+
+    /// Closes a step of `world`: where the rows left empty are compared.
+    fn close_a_step(world: &mut World) -> Result<(), EcsError> {
+        let start = world.version().0.saturating_add(1);
+        world.open_step(VersionRange {
+            start: WorldVersion(start),
+            end: WorldVersion(start.saturating_add(1)),
+        })?;
+        world.abandon_step();
+        Ok(())
+    }
+
+    /// The sums the world keeps are those a count made again, archetype by archetype, gives;
+    /// returns them.
+    fn kept_tails(world: &World) -> Result<Tail, EcsError> {
+        let mut counted = Tail::default();
+        for (id, _) in world.cells.archetypes()?.iter() {
+            let own = world.cells.stores.tail_of(id)?;
+            counted.used += own.used;
+            counted.empty += own.empty;
+        }
+        let status = world.status()?;
+        assert_eq!(
+            (status.chunk_used_bytes, status.tail_empty_bytes),
+            (counted.used, counted.empty)
+        );
+        Ok(counted)
+    }
+
+    /// The rows of a chunk of an archetype of rows of `row_bytes` bytes, at `settings`.
+    fn rows_of(settings: &EcsSettings, row_bytes: usize) -> u32 {
+        rows_per_chunk_rule(
+            settings.chunk.target_bytes,
+            row_bytes,
+            settings.chunk.min_rows,
+            settings.chunk.max_rows,
+        )
+    }
+
+    /// `ecs.archetype.warn_tail_fraction` is read (amendment 25 point 3): past it, at the close
+    /// of a step, the world says it once, and again only once it fell under it and passed it
+    /// again; the setting alone moves where.
+    #[test]
+    fn fragmented_world_warns_once() -> Outcome {
+        let warnings = |fraction: f64| -> Result<Vec<u64>, Box<dyn std::error::Error>> {
+            let mut settings = EcsSettings::default();
+            settings.archetype.warn_tail_fraction = fraction;
+            let mut world = ring_world(&settings)?;
+            let spark = Spark { heat: 1.0 };
+            let rows = rows_of(&settings, size_of::<Spark>());
+            let mut said = Vec::new();
+            // One spark: its chunk nearly empty.
+            world.create_now(&mut ReflectedValues(&[(Spark::DECL, &spark)]))?;
+            close_a_step(&mut world)?;
+            said.push(world.status()?.tail_fragmented);
+            // Still past it, step after step: said once.
+            for _ in 0..3 {
+                close_a_step(&mut world)?;
+            }
+            said.push(world.status()?.tail_fragmented);
+            // The chunk filled: no row left empty.
+            for _ in 1..rows {
+                world.create_now(&mut ReflectedValues(&[(Spark::DECL, &spark)]))?;
+            }
+            assert_eq!(kept_tails(&world)?.empty, 0);
+            close_a_step(&mut world)?;
+            said.push(world.status()?.tail_fragmented);
+            // One more: a second chunk, all its rows but one empty, nearly half the bytes.
+            world.create_now(&mut ReflectedValues(&[(Spark::DECL, &spark)]))?;
+            let tail = kept_tails(&world)?;
+            assert_eq!(tail.used, 2 * u64::from(rows) * 4);
+            assert_eq!(tail.empty, (u64::from(rows) - 1) * 4);
+            close_a_step(&mut world)?;
+            said.push(world.status()?.tail_fragmented);
+            Ok(said)
+        };
+        assert_eq!(
+            warnings(EcsArchetypeSettings::WARN_TAIL_FRACTION_DEFAULT)?,
+            [1, 1, 1, 2]
+        );
+        // At one half, the second chunk does not pass it.
+        assert_eq!(warnings(0.5)?, [1, 1, 1, 1]);
+        Ok(())
+    }
+
+    /// The rows left empty are those of the last chunk of each group, kept up to date by each
+    /// change of structure, never counted again: what a count made again gives.
+    #[test]
+    fn the_rows_left_empty_follow_every_change() -> Outcome {
+        let settings = EcsSettings::default();
+        let mut world = ring_world(&settings)?;
+        let spark = Spark { heat: 1.0 };
+        // Three groups of one row each: three chunks, each with one row.
+        let mut ringed = Vec::new();
+        for at in 0..3 {
+            ringed.push(world.create_now(&mut ReflectedValues(&[
+                (Spark::DECL, &spark),
+                (Ring::DECL, &Ring { at }),
+            ]))?);
+        }
+        let row = size_of::<Spark>() + size_of::<Ring>();
+        let rows = u64::from(rows_of(&settings, row));
+        let bytes = u64::try_from(row)?;
+        assert_eq!(
+            kept_tails(&world)?,
+            Tail {
+                used: 3 * rows * bytes,
+                empty: 3 * (rows - 1) * bytes,
+            }
+        );
+        // A row that moves from an archetype to another, then back.
+        let plain = world.create_now(&mut ReflectedValues(&[(Spark::DECL, &spark)]))?;
+        kept_tails(&world)?;
+        world.insert_now(plain, Ring { at: 1 })?;
+        kept_tails(&world)?;
+        let ring = world.type_by_name("glow.ring")?;
+        world.remove_now(plain, ring)?;
+        kept_tails(&world)?;
+        // Everything destroyed: no chunk holds a row.
+        for entity in ringed.into_iter().chain([plain]) {
+            world.destroy_now(entity)?;
+        }
+        assert_eq!(kept_tails(&world)?, Tail::default());
         Ok(())
     }
 

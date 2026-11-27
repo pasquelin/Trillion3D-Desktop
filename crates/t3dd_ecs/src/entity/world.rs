@@ -254,6 +254,11 @@ pub struct World {
     pub(crate) node_resources: NodeResources,
     /// The counters of the creation batches.
     pub(crate) batch_counters: BatchCounters,
+    /// Whether the rows left empty in the last chunks passed `ecs.archetype.warn_tail_fraction`
+    /// when the last step closed: the warning is said when it goes from false to true.
+    pub(crate) tail_fragmented: bool,
+    /// The times it went from false to true, each said once in the journal.
+    pub(crate) tail_fragmented_warnings: u64,
 }
 
 /// Where an entity is: its archetype, its chunk and its row in the chunk.
@@ -326,6 +331,15 @@ pub struct WorldStatus {
     pub world_batch_over_budget: u64,
     /// The events lost by their readers, summed (the detail by `World::event_readers`).
     pub events_lost: u64,
+    /// The bytes of the rows left empty in the last chunks of the archetypes, counted in the
+    /// columns (`tail_empty_bytes`).
+    pub tail_empty_bytes: u64,
+    /// The bytes of the columns of the chunks that hold rows (`chunk_used_bytes`).
+    pub chunk_used_bytes: u64,
+    /// The times the rows left empty in the last chunks passed
+    /// `ecs.archetype.warn_tail_fraction` of the chunks that hold rows, upward, at the close of
+    /// a step, each said once in the journal (`ecs.archetype_tail_fragmented`).
+    pub tail_fragmented: u64,
 }
 
 /// A value of the world read through the reflection, borrowed while it lives. Its store is
@@ -382,6 +396,11 @@ impl World {
             "the size ecs.chunk.target_bytes gives"
         };
         let rules = rules.bounded();
+        // The ring of the journal of this thread, made off the frame: the close of a step run
+        // here (a tool, a host, a system run alone) that says the fragmentation of the
+        // archetypes then allocates nothing; a worker of the scheduler has its own from its
+        // creation. A thread that cannot have one writes no record, as the journal says.
+        let _ = t3dd_journal::register_current_thread();
         if !rules.chunk_rule_read_the_cache() {
             t3dd_journal::journal!(
                 warn,
@@ -430,6 +449,7 @@ impl World {
             EMPTY_ARCHETYPE,
             empty.columns(),
             empty.rows_per_chunk(),
+            empty.row_bytes(),
         )?;
         let cells = WorldCells {
             id: id.0,
@@ -491,6 +511,8 @@ impl World {
             hooks: Hooks::default(),
             node_resources: NodeResources::default(),
             batch_counters: BatchCounters::default(),
+            tail_fragmented: false,
+            tail_fragmented_warnings: 0,
         };
         // The mode of authority of its settings, before any graph is prepared for it.
         world.hooks.authority = rules.authority_check;
@@ -1324,6 +1346,7 @@ impl World {
             let count = keyed.shared()?.len();
             keyed_values = keyed_values.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
         }
+        let tail = cells.stores.tail_bytes();
         let mut links = 0_u64;
         for pairs in cells.pairs.iter().flatten() {
             let count = pairs.shared()?.len();
@@ -1356,6 +1379,9 @@ impl World {
             oversized_groups: self.batch_counters.oversized_groups,
             world_batch_over_budget: self.batch_counters.over_budget,
             events_lost: cells.events.lost(),
+            tail_empty_bytes: tail.empty,
+            chunk_used_bytes: tail.used,
+            tail_fragmented: self.tail_fragmented_warnings,
         })
     }
 }
@@ -1582,7 +1608,12 @@ pub(crate) fn step_archetype(
     })?;
     if created {
         let archetype = graph.get(to)?;
-        change.create_archetype(to, archetype.columns(), archetype.rows_per_chunk())?;
+        change.create_archetype(
+            to,
+            archetype.columns(),
+            archetype.rows_per_chunk(),
+            archetype.row_bytes(),
+        )?;
     }
     Ok(to)
 }

@@ -174,7 +174,12 @@ pub mod codes {
         &COSMETIC_WRITE_REFUSED,
         &DERIVED_WRITE_REFUSED,
         &UI_TYPE_PREDICTED,
+        &ARCHETYPE_TAIL_FRAGMENTED,
     ];
+
+    /// The codes the world says in its journal without refusing anything: the end of `ALL`,
+    /// after the codes of its errors.
+    pub static WARNED: &[&ErrorCode] = &[&ARCHETYPE_TAIL_FRAGMENTED];
 
     t3dd_base::error_code!(
         /// A node of the world bound with a value that is not the binding of its world, or a
@@ -239,6 +244,13 @@ pub mod codes {
         /// of the photo of the world. Refused by the derivation, and at the freeze for a
         /// declaration written by hand.
         pub UI_TYPE_PREDICTED = "ecs.ui_type_predicted"
+    );
+    t3dd_base::error_code!(
+        /// A warning, never a refusal: the rows left empty in the last chunks of the
+        /// archetypes passed `ecs.archetype.warn_tail_fraction` of the chunks that hold rows,
+        /// said once each time they pass it upward, with the archetypes that fragment, their
+        /// types and the type of the key of their groups.
+        pub ARCHETYPE_TAIL_FRAGMENTED = "ecs.archetype_tail_fragmented"
     );
 }
 
@@ -786,7 +798,9 @@ mod tests {
             },
             EcsError::UiTypePredicted { ty: "ui.b" },
         ];
-        assert_eq!(all.len(), codes::ALL.len());
+        // The codes of the errors, then those the world only says.
+        assert_eq!(all.len() + codes::WARNED.len(), codes::ALL.len());
+        assert_eq!(codes::ALL.get(all.len()..), Some(codes::WARNED));
         for (error, code) in all.iter().zip(codes::ALL) {
             assert_eq!(error.code(), **code);
             assert!(!error.to_string().is_empty());
