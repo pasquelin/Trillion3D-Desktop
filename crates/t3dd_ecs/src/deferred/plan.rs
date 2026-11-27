@@ -32,7 +32,7 @@ use crate::entity::observer::{AppliedFrom, StructureKind, StructureRecord};
 use crate::entity::pairs::Linked;
 use crate::entity::table::{EntityTable, Location};
 use crate::entity::world::{
-    World, WorldCells, changes_bits, link_records, step_archetype, step_companions,
+    World, WorldCells, changes_bits, link_records, relocate_moved, step_archetype, step_companions,
 };
 use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, Predicted, StableIdentity};
@@ -1936,20 +1936,14 @@ impl Planner<'_> {
         self.moved_one();
         self.change.touch(self.graph.get(from)?.by_name());
         self.change.touch(self.graph.get(to)?.by_name());
-        self.entities
-            .relocate(entity, Location { archetype: to, row })?;
-        self.st.moved.note(entity);
-        if let Some(moved) = moved {
-            self.entities.relocate(
-                moved.entity,
-                Location {
-                    archetype: from,
-                    row: moved.to,
-                },
-            )?;
-            self.st.moved.note(moved.entity);
-        }
-        Ok(())
+        relocate_moved(
+            &mut self.entities,
+            entity,
+            Location { archetype: to, row },
+            from,
+            moved,
+            &mut self.st.moved,
+        )
     }
 
     /// Writes `handle` in the field at the path `path` of the component `key` of `entity`.

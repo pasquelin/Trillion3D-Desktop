@@ -2496,7 +2496,7 @@ fn move_entity(
 
 /// Writes where `entity` is after its move, `at`, and where the entity whose row took its old
 /// one in `left` is, if a row moved: both noted in the moves.
-fn relocate_moved(
+pub(crate) fn relocate_moved(
     entities: &mut EntityTable,
     entity: EntityHandle,
     at: Location,
