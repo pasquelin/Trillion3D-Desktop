@@ -2823,3 +2823,37 @@ fn start_held_again_is_counted_once() -> Outcome {
     assert_eq!(deferred_by_room(&host.registry), 1);
     Ok(())
 }
+
+#[test]
+fn start_left_then_served_in_one_pass_is_not_counted() -> Outcome {
+    let mut host = host_with_one_place_out(&WITNESSES_UNCOUNTED)?;
+    // The holder takes the tool and its job starts; the second waits for the tool.
+    host.save(1, false)?;
+    host.save(2, false)?;
+    host.lot();
+    assert_eq!(host.registry.later.len(), 1);
+    drain(&host.registry);
+    // The holder's end gives the tool back in a pass whose one place out is taken: the
+    // second, prepared again after the last try of the starts held, waits there, not
+    // counted yet.
+    host.runner.run_once(&host.registry);
+    fill_the_place_out(&host)?;
+    host.lot();
+    assert_eq!(host.registry.held_starts.len(), 1);
+    assert_eq!(deferred_by_room(&host.registry), 0);
+    // A pass begins with the place out taken and leaves the start; a reader takes an answer,
+    // and the same pass serves it: it waited no pass more, nothing is counted.
+    let played = TickIndex(host.main.tick);
+    let (registry, input) = host.input(played, t3dd_base::Nanos(u64::MAX));
+    let mut pass = crate::boundary::ServicePass::start(registry, input, false);
+    pass.restart_held();
+    registry.take_outbound().ok_or("a place made")?;
+    pass.restart_held();
+    pass.count_left();
+    assert!(host.registry.held_starts.is_empty());
+    assert_eq!(
+        (deferred(&host.registry), deferred_by_room(&host.registry)),
+        (0, 0)
+    );
+    Ok(())
+}

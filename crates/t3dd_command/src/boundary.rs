@@ -1892,29 +1892,27 @@ fn mark_waiting<T>(
 }
 
 /// What node S2 leaves at the head of a list it serves, each element counted once per
-/// wait, in `deferred_by_budget` or in `deferred_by_room`, however many passes it waits.
-/// The global queue, which the boundaries of the tracks fill meanwhile and which never
-/// changes its order, is counted by places: how many at its head were counted, less those
-/// taken. The three lists node S2 alone fills and empties (the ends in slices, the starts
-/// held, the commands waiting for a retry), whose order a start held again or a retry
-/// changes, are counted by the element itself: the mark `Envelope::counted`, set when it is
-/// counted, cleared when it enters its list.
+/// wait, in `deferred_by_budget` or in `deferred_by_room`, however many passes it waits,
+/// and only when it still waits at the end of the pass. The global queue, which the
+/// boundaries of the tracks fill meanwhile and which never changes its order, is counted by
+/// places: how many at its head were counted, less those taken. The three lists node S2
+/// alone fills and empties (the ends in slices, the starts held, the commands waiting for a
+/// retry), whose order a start held again or a retry changes, are counted by the element
+/// itself: the mark `Envelope::counted`, set when it is counted, cleared when it enters its
+/// list.
 #[derive(Clone, Copy)]
 struct LeftAtHead {
-    /// What the last pass kept: for the global queue, how many at its head were counted;
-    /// for the others, how many of its elements carry the mark.
+    /// How many of the list are counted already, as the last pass kept it: at the head of
+    /// the global queue, or carrying the mark in the others.
     read: usize,
     /// The same, as this pass goes.
     counted: usize,
     /// How many it took from the head of the global queue in this pass.
     taken: usize,
-    /// How many the pass left at its head, when it did.
+    /// How many the last refusal of the pass left at its head, when one did.
     left: Option<usize>,
-    /// Whether it left them for want of a place for their answers, not by the budget.
+    /// Whether that refusal was for want of a place for their answers, not the budget.
     by_room: bool,
-    /// The elements of a list of node S2 alone marked in this pass, by the budget and for
-    /// want of a place.
-    newly: (u64, u64),
 }
 
 /// What node S2 holds for one pass: what the lot lends, and the rank of the next command
@@ -1987,7 +1985,6 @@ impl<'w> ServicePass<'w> {
                     taken: 0,
                     left: None,
                     by_room: false,
-                    newly: (0, 0),
                 }
             }),
             refused_by_room: false,
@@ -2029,42 +2026,62 @@ impl<'w> ServicePass<'w> {
     }
 
     /// `count` elements stay at the head of `list`, for the reason the last refusal gave.
-    /// In a list of node S2 alone, the elements among them not counted yet are marked and
-    /// counted now.
+    /// Only the last call of the pass for a list says what it leaves: a later call that
+    /// serves them takes it back. They are counted at the end of the pass (`count_left`).
     fn leave(&mut self, list: usize, count: usize) {
-        let registry = self.registry;
         let left = &mut self.left[list];
         left.left = Some(count);
         left.by_room = self.refused_by_room;
+    }
+
+    /// The global queue, counted by places: how many the pass leaves at its head not counted
+    /// yet; those at its head counted already, less those taken, are kept.
+    fn count_places(&mut self) -> u64 {
+        let left = &mut self.left[LEFT_GLOBAL];
+        let still = left.counted.saturating_sub(left.taken);
+        match left.left {
+            Some(count) => {
+                left.counted = count;
+                u64::try_from(count.saturating_sub(still)).unwrap_or(u64::MAX)
+            }
+            None => {
+                left.counted = still;
+                0
+            }
+        }
+    }
+
+    /// A list of node S2 alone, counted by the element: marks, among those the pass leaves at
+    /// its head, the ones not counted yet; how many.
+    fn mark_left(&mut self, list: usize) -> u64 {
+        let registry = self.registry;
+        let left = &mut self.left[list];
+        let Some(head) = left.left else {
+            return 0;
+        };
         let (newly, lost) = match list {
             LEFT_POSES => {
-                let (newly, lost) =
-                    mark_waiting(&registry.poses, count, &mut left.counted, |end| {
-                        &mut end.counted
-                    });
+                let (newly, lost) = mark_waiting(&registry.poses, head, &mut left.counted, |end| {
+                    &mut end.counted
+                });
                 (newly, lost.map(Waiting::Call))
             }
             LEFT_LATER => {
                 let (newly, lost) =
-                    mark_waiting(&registry.later, count, &mut left.counted, |call| {
+                    mark_waiting(&registry.later, head, &mut left.counted, |call| {
                         &mut call.counted
                     });
                 (newly, lost.map(Waiting::Call))
             }
             LEFT_HELD => {
                 let (newly, lost) =
-                    mark_waiting(&registry.held_starts, count, &mut left.counted, |held| {
+                    mark_waiting(&registry.held_starts, head, &mut left.counted, |held| {
                         &mut held.pending.counted
                     });
                 (newly, lost.map(Waiting::Start))
             }
             _ => (0, None),
         };
-        if self.refused_by_room {
-            left.newly.1 += newly;
-        } else {
-            left.newly.0 += newly;
-        }
         match lost {
             Some(Waiting::Call(mut back)) => {
                 self.forget_mark(list, &mut back);
@@ -2076,6 +2093,7 @@ impl<'w> ServicePass<'w> {
             }
             None => {}
         }
+        newly
     }
 
     /// An element leaves its list of node S2 alone: its mark goes, and the list counts one
@@ -2092,40 +2110,30 @@ impl<'w> ServicePass<'w> {
         self.left[list].counted = self.left[list].counted.saturating_sub(1);
     }
 
-    /// Counts what the pass left at the head of each list, each element once however many
-    /// passes it waits: in `deferred_by_room` when no place was left for its answer, in
-    /// `deferred_by_budget` otherwise; and keeps how many are counted there.
+    /// Counts what the pass leaves at the head of each list at its end, each element once
+    /// however many passes it waits: in `deferred_by_room` when no place was left for its
+    /// answer, in `deferred_by_budget` otherwise; and keeps how many are counted there.
     pub(crate) fn count_left(&mut self) {
         let (mut newly_budget, mut newly_room) = (0_u64, 0_u64);
         let (mut budget_now, mut room_now) = (0_usize, 0_usize);
-        for (list, left) in self.left.iter().enumerate() {
-            let (newly, counted) = if list == LEFT_GLOBAL {
-                // By places: those at its head counted already, less those taken.
-                let still = left.counted.saturating_sub(left.taken);
-                match left.left {
-                    Some(count) => {
-                        let newly = u64::try_from(count.saturating_sub(still)).unwrap_or(u64::MAX);
-                        let newly = if left.by_room { (0, newly) } else { (newly, 0) };
-                        (newly, count)
-                    }
-                    None => ((0, 0), still),
-                }
+        for list in 0..LEFT_LISTS {
+            let newly = if list == LEFT_GLOBAL {
+                self.count_places()
             } else {
-                // By the element: those marked in this pass, as they were.
-                (left.newly, left.counted)
+                self.mark_left(list)
             };
-            newly_budget = newly_budget.saturating_add(newly.0);
-            newly_room = newly_room.saturating_add(newly.1);
+            let left = self.left[list];
             if let Some(count) = left.left {
-                let now = if left.by_room {
-                    &mut room_now
+                let (newly_of, now) = if left.by_room {
+                    (&mut newly_room, &mut room_now)
                 } else {
-                    &mut budget_now
+                    (&mut newly_budget, &mut budget_now)
                 };
+                *newly_of = newly_of.saturating_add(newly);
                 *now = now.saturating_add(count);
             }
-            if counted != left.read {
-                self.registry.left_counted[list].store(counted, Ordering::Relaxed);
+            if left.counted != left.read {
+                self.registry.left_counted[list].store(left.counted, Ordering::Relaxed);
             }
         }
         if newly_budget > 0 {
