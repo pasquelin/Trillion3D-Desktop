@@ -455,9 +455,11 @@ mod tests {
         FilePosition, Lookup, ParsedSettingsFile, SettingRef, SettingsBuilder, SettingsError,
         SettingsRegistry,
     };
+    use t3dd_tasks::NodeRank;
 
     use super::*;
     use crate::change::{VersionRange, WorldVersion};
+    use crate::deferred::SystemId;
     use crate::registry::rules::rows_per_chunk_rule;
     use crate::storage::Tail;
     use crate::{
@@ -1117,11 +1119,34 @@ mod tests {
         let ring = world.type_by_name("glow.ring")?;
         world.remove_now(plain, ring)?;
         kept_tails(&world)?;
-        // Everything destroyed: no chunk holds a row.
+        // The same changes deferred, applied by the node of plan.
+        let writer = world.add_writer(SystemId(NodeRank(1)))?;
+        world.begin_writes(writer, 1)?;
+        let (first, second) = (ringed[0], ringed[1]);
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            deferred.create(&mut ReflectedValues(&[
+                (Spark::DECL, &spark),
+                (Ring::DECL, &Ring { at: 7 }),
+            ]));
+            deferred.insert(plain, Ring { at: 2 });
+            deferred.remove(first, ring);
+            deferred.destroy(second);
+        })?;
+        let applied = world.write_queued_now()?;
+        assert_eq!((applied.created, applied.destroyed), (1, 1));
+        kept_tails(&world)?;
+        ringed.retain(|entity| *entity != second);
+        // Everything destroyed but the spark the deferred changes made: one chunk, one row.
         for entity in ringed.into_iter().chain([plain]) {
             world.destroy_now(entity)?;
         }
-        assert_eq!(kept_tails(&world)?, Tail::default());
+        assert_eq!(
+            kept_tails(&world)?,
+            Tail {
+                used: rows * bytes,
+                empty: (rows - 1) * bytes,
+            }
+        );
         Ok(())
     }
 
