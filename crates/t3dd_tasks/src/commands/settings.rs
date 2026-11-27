@@ -261,9 +261,12 @@ fn resolved_count(view: &FactView<'_>, name: &str) -> Option<u32> {
 /// (amendment 26 point 19 (c)), and within the most places of participant less `service`, the
 /// service workers retained — the author's or the rule's (`service_workers_within`): past the
 /// most places, the frame family yields and the service keeps its count, so that the frame
-/// workers derived always hold beside the service within the places, and one value written
+/// workers derived always hold beside the service within the places, and a service written
 /// is never refused; while the two hold within the places, nothing is taken (point 22 (g)).
-/// What the registry shows and what the scheduler resolves, by this one function.
+/// The service does not yield to frame workers written (each rule would read the other, a
+/// cycle): frame workers written past the most places less the service retained are refused,
+/// the three keys named (`workers_valid`). What the registry
+/// shows and what the scheduler resolves, by this one function.
 pub(crate) fn frame_workers_within(frame: u32, service: u32) -> u32 {
     let range = TaskSettings::FRAME_WORKERS_RANGE;
     let beside = TaskSettings::MAX_PARTICIPANTS_RANGE

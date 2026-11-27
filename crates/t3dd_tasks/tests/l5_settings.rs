@@ -730,7 +730,8 @@ fn count_of(registry: &SettingsRegistry, name: &str) -> u64 {
 
 /// `task.max_participants` reads `task.frame_workers` (amendment 26 point 19 (d)): frame
 /// workers written past the units of the machine are taken, the participants rising to one
-/// more than them; only two values written in disagreement are refused.
+/// more than them; here, only two values written in disagreement are refused (frame workers
+/// written past the most places less the service retained are refused alone, point 22 (g)).
 #[test]
 fn written_frame_workers_raise_the_participants() {
     for (facts, units) in [(machine_of(4), 4), (FactSet::new(), 0)] {
