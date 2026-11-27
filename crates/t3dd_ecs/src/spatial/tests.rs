@@ -7,7 +7,7 @@ use t3dd_tasks::NodeRank;
 
 use crate::change::NodeSet;
 use crate::change::step::one_version;
-use crate::entity::world::World;
+use crate::entity::world::{StorageShare, World};
 use crate::entity::{EntityHandle, ReflectedValues};
 use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
@@ -18,7 +18,7 @@ use crate::spatial::calibrate::calibrate;
 use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{GlobalPlacement, HierarchyLinks, ParentLink, Placement};
 use crate::spatial::propagate::{Propagation, PropagationState};
-use crate::spatial::rows::write_row;
+use crate::spatial::rows::{read_row, write_row};
 use crate::spatial::table::{HierarchyTable, PropagationCosts, TreeNode};
 use crate::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
 use crate::stage::{NeedPlan, SystemNeed};
@@ -374,5 +374,124 @@ fn calibration_settings_shape_the_tree() -> Result<(), EcsError> {
     // One untimed run, then the rounds: the runs of each form.
     assert_eq!(one.runs, 2 * 2);
     assert_eq!(three.runs, 2 * 4);
+    Ok(())
+}
+
+/// The global placement of `entity` computed from its root, by the one composition.
+fn recursive(
+    world: &World,
+    keys: SpatialKeys,
+    entity: EntityHandle,
+) -> Result<GlobalPlacement, EcsError> {
+    let own = read_row::<Placement>(&world.cells, keys.placement, entity)?
+        .ok_or(EcsError::NoComponent)?;
+    match world.parent_of(entity)? {
+        None => Ok(GlobalPlacement::of_root(&own)),
+        Some(parent) => Ok(recursive(world, keys, parent)?.then_local(&own)),
+    }
+}
+
+/// Whether every entity of `entities` holds the global placement of the recursive
+/// computation, to the bit.
+fn all_exact(
+    world: &World,
+    keys: SpatialKeys,
+    entities: &[EntityHandle],
+) -> Result<bool, EcsError> {
+    for &entity in entities {
+        let held = read_row::<GlobalPlacement>(&world.cells, keys.global, entity)?
+            .ok_or(EcsError::NoComponent)?;
+        if !crate::query::SameBits::same_bits(&held, &recursive(world, keys, entity)?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// One step: `moved` placed anew, then the plans of the passes `passes` one after the other,
+/// each followed by its tasks, one block each, when `tasks`; the step closed when its tasks
+/// ran, abandoned otherwise. The blocks of each pass.
+fn play(
+    world: &mut World,
+    share: &StorageShare,
+    passes: &mut [PropagationState],
+    moved: &[EntityHandle],
+    turn: u16,
+    tasks: bool,
+) -> Result<Vec<u32>, EcsError> {
+    let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
+    let step = one_version(world.version().0.saturating_add(1));
+    world.open_step(step)?;
+    for (at, entity) in moved.iter().enumerate() {
+        let shift = u16::try_from(at % 50).unwrap_or(0);
+        let placement = local(
+            f64::from(turn),
+            f32::from(turn.wrapping_add(shift) % 200) / 100.0,
+        );
+        write_row(
+            &world.cells,
+            keys.placement,
+            *entity,
+            placement,
+            step.start.0,
+        )?;
+    }
+    world
+        .cells
+        .stores
+        .raise_type_version(keys.placement, step.start.0);
+    let mut blocks_of_passes = Vec::new();
+    for state in passes.iter_mut() {
+        let mut plan = NeedPlan {
+            share,
+            version: step.start,
+            work: None,
+        };
+        Propagation::plan(state, &mut plan)?;
+        let blocks = plan.work.map_or(0, |work| work.blocks);
+        blocks_of_passes.push(blocks);
+        if tasks {
+            let table = share.resource_read::<HierarchyTable>()?;
+            for block in 0..blocks {
+                Propagation::for_blocks(state, share, step.start, block..block + 1).run(&table)?;
+            }
+        }
+    }
+    if tasks {
+        let mut ran = NodeSet::with_capacity(1);
+        ran.insert(NodeRank(0));
+        world.written_in(step, &ran);
+    } else {
+        world.abandon_step();
+    }
+    Ok(blocks_of_passes)
+}
+
+/// The share of the storage of `world`.
+fn share_of(world: &World) -> Result<StorageShare, EcsError> {
+    let mut binding = world.storage_binding()?;
+    Ok(binding.share())
+}
+
+/// A step whose propagation is planned, then abandoned before its tasks, then a step where
+/// nothing moves: the rows moved in the abandoned step are computed all the same, in each
+/// form.
+#[test]
+fn an_abandoned_step_loses_no_row() -> Result<(), EcsError> {
+    for costs in [IN_SERIES, BY_DEPTHS] {
+        let mut world = world(1024)?;
+        world.set_propagation_costs(costs)?;
+        let made = forest(&mut world)?;
+        let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
+        let share = share_of(&world)?;
+        let mut passes = [PropagationState::for_keys(keys)];
+        play(&mut world, &share, &mut passes, &[], 0, true)?;
+        assert!(all_exact(&world, keys, &made)?);
+        let moved: Vec<EntityHandle> = made.iter().step_by(7).copied().collect();
+        play(&mut world, &share, &mut passes, &moved, 1, false)?;
+        assert!(!all_exact(&world, keys, &made)?);
+        play(&mut world, &share, &mut passes, &[], 2, true)?;
+        assert!(all_exact(&world, keys, &made)?);
+    }
     Ok(())
 }

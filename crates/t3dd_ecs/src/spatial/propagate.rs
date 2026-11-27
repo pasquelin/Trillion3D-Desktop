@@ -33,6 +33,7 @@
 //! the entities it receives as of those it predicts.
 
 use core::ops::Range;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use atomic_refcell::AtomicRef;
 use t3dd_collections::BitSet;
@@ -102,8 +103,15 @@ impl PropagationForm {
 pub(crate) struct StepWork {
     /// The dirty nodes, by their bit in the table: the room made by the keeper.
     pub(crate) dirty: BitSet,
-    /// The version of the last plan; none before the first.
+    /// The version of the last decision whose blocks all finished: what a run compares with;
+    /// none before the first (docs/design/ecs.md amendment 27 point 20 (b)).
     since: Option<u64>,
+    /// The version of the last decision, until it is known to have finished.
+    pending: Option<u64>,
+    /// The blocks the last decision planned.
+    planned: u32,
+    /// The blocks of the last decision its tasks finished: one addition per task.
+    finished: AtomicU32,
     /// The version this run compares with: a row changed after it is computed again.
     compare: u64,
     /// Whether this run computes every row: the first one (a row made at the first version of
@@ -194,9 +202,15 @@ type HeldGlobal<'a> = Held<(ChunkExclusive<'a, GlobalPlacement>, bool)>;
 pub(crate) fn plan_run(run: &Run<'_>, step: &mut StepWork) -> Result<u32, EcsError> {
     let table = run.table;
     match_archetypes(run, step)?;
+    // The comparison moves on only past a decision all of whose blocks finished: a step
+    // abandoned after the plan, or a task that failed, loses no row.
+    if let Some(pending) = step.pending.take()
+        && step.finished.load(Ordering::Acquire) == step.planned
+    {
+        step.since = Some(pending);
+    }
     step.every = step.since.is_none();
     step.compare = step.since.unwrap_or(0);
-    step.since = Some(run.version);
     let placement = run.cells.stores.borrow_store(run.keys.placement)?;
     let layouts = run.cells.stores.read_layouts()?;
     plan_alone(run, step, &placement, &layouts)?;
@@ -234,6 +248,9 @@ pub(crate) fn plan_run(run: &Run<'_>, step: &mut StepWork) -> Result<u32, EcsErr
     let blocks = u32::try_from(step.lone.len())
         .unwrap_or(u32::MAX)
         .saturating_add(trees);
+    step.pending = Some(run.version);
+    step.planned = blocks;
+    step.finished.store(0, Ordering::Release);
     PropagationCounters::add(&counters.runs, u64::from(blocks > 0));
     PropagationCounters::add(
         &counters.dirty_tree_runs,
@@ -258,7 +275,7 @@ pub(crate) fn plan_trees(
     match_archetypes(run, step)?;
     step.every = false;
     step.compare = compare;
-    step.since = Some(run.version);
+    step.pending = None;
     step.lone.clear();
     step.form = Some(form);
     step.passes = table
@@ -1018,6 +1035,10 @@ impl Propagation<'_> {
             table,
         };
         let ran = run_blocks(&run, &step, self.blocks.clone())?;
+        step.finished.fetch_add(
+            self.blocks.end.saturating_sub(self.blocks.start),
+            Ordering::AcqRel,
+        );
         if ran.written > 0 {
             cells
                 .stores
