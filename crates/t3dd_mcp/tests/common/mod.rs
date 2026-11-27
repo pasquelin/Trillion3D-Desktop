@@ -692,6 +692,29 @@ impl std::io::BufRead for ChannelInput {
     }
 }
 
+/// The next line the plan B writes, waited for at most [`FACT_WAIT`]; `None` once it stopped.
+fn next_written(
+    written: &std::sync::mpsc::Receiver<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
+    match written.recv_timeout(FACT_WAIT) {
+        Ok(line) => Ok(Some(line)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            Err("no message of the server in time".into())
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Ok(None),
+    }
+}
+
+/// Why the plan B served by `serving` stopped before the message a step waits for: its own
+/// error.
+fn stopped(serving: std::thread::JoinHandle<Result<(), String>>) -> Box<dyn std::error::Error> {
+    match serving.join() {
+        Ok(Err(error)) => error.into(),
+        Ok(Ok(())) => "the server stopped before the message waited for".into(),
+        Err(_) => "the server panicked".into(),
+    }
+}
+
 /// [`steps`] on the plan B: `serve_lines` runs on a thread of its own over an input the test
 /// feeds in time, as a client does.
 fn plan_b_steps(
@@ -721,19 +744,8 @@ fn plan_b_steps(
                 let mut got = Vec::new();
                 if let Some(id) = message.get("id") {
                     loop {
-                        let line = match written.recv_timeout(FACT_WAIT) {
-                            Ok(line) => line,
-                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                                return Err("no answer in time".into());
-                            }
-                            // The server stopped: its own error says why.
-                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                                return Err(match serving.join() {
-                                    Ok(Err(error)) => error.into(),
-                                    Ok(Ok(())) => "the server stopped before its answer".into(),
-                                    Err(_) => "the server panicked".into(),
-                                });
-                            }
+                        let Some(line) = next_written(&written)? else {
+                            return Err(stopped(serving));
                         };
                         let value: Value = serde_json::from_slice(&line)?;
                         let done = value.get("id") == Some(id);
@@ -756,9 +768,9 @@ fn plan_b_steps(
             Step::Await(count) => {
                 let mut got = Vec::new();
                 for _ in 0..count {
-                    let line = written
-                        .recv_timeout(FACT_WAIT)
-                        .map_err(|_| "no message of the server in time")?;
+                    let Some(line) = next_written(&written)? else {
+                        return Err(stopped(serving));
+                    };
                     got.push(serde_json::from_slice(&line)?);
                 }
                 out.push(got);

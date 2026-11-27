@@ -28,6 +28,7 @@ use t3dd_mcp::{
     McpServer, McpSettings, TextMirror, TraceContext, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, answer_http,
     finish_http, serve_lines,
 };
+use t3dd_settings::SettingRef;
 
 // The servers a test drives: both, with the option `rmcp`; the plan B alone without it.
 #[cfg(feature = "rmcp")]
@@ -75,13 +76,17 @@ fn call_latest(id: u64, name: &str, arguments: Value) -> Value {
     call_with_meta(id, name, arguments, meta_latest())
 }
 
+/// The object `object` with the members of `more`.
+fn extended(mut object: Value, more: Value) -> Value {
+    if let (Some(members), Value::Object(more)) = (object.as_object_mut(), more) {
+        members.extend(more);
+    }
+    object
+}
+
 /// The `_meta` of the revision `2026-07-28`, with `more`.
 fn meta_with(more: Value) -> Value {
-    let mut meta = meta_latest();
-    if let (Some(meta), Value::Object(more)) = (meta.as_object_mut(), more) {
-        meta.extend(more);
-    }
-    meta
+    extended(meta_latest(), more)
 }
 
 /// The code of the error of the envelope of a result.
@@ -315,9 +320,7 @@ fn new_tool_needs_approval() -> Outcome {
             "{served:?}"
         );
         assert!(
-            lines[2]
-                .iter()
-                .any(|line| line["method"] == "notifications/tools/list_changed"),
+            told_changed(&lines[2]),
             "{served:?}: the client is told before its list: {:?}",
             lines[2]
         );
@@ -366,10 +369,7 @@ fn a_changed_list_is_told_even_when_the_call_fails() -> Outcome {
         assert_eq!(answer_of(&lines[4])?["error"]["code"], -32602, "{served:?}");
         let told = notices(&lines, "notifications/tools/list_changed");
         assert_eq!(told.len(), 1, "{served:?}: {told:?}");
-        assert_eq!(
-            told[0]["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"], 5,
-            "{served:?}: never out of a stream: {told:?}"
-        );
+        assert_eq!(stream_of(told[0]), 5, "{served:?}: never out of a stream: {told:?}");
     }
     Ok(())
 }
@@ -556,7 +556,7 @@ fn a_list_stays_fresh_for_mcp_list_ttl_ms() -> Outcome {
             // At 2025-11-25, a result goes without its hints of cache (amendment 32 point 18
             // (e)).
             let older = &answer_of(&lines[1])?["result"];
-            for key in ["resultType", "ttlMs", "cacheScope"] {
+            for key in CACHE_HINTS {
                 assert!(older.get(key).is_none(), "{served:?}: {key}: {older}");
             }
             assert_eq!(older["tools"], answer["result"]["tools"], "{served:?}");
@@ -2586,7 +2586,7 @@ impl McpHost for EventHost {
             Waits::AtOnce => return self.inner.call(&HostCall::new(call.name, &now)),
             Waits::Pending => return br#"{"status": "pending", "result": null}"#.to_vec(),
         }
-        let until = std::time::Instant::now() + Duration::from_millis(wait);
+        let until = Instant::now() + Duration::from_millis(wait);
         loop {
             let seen = *lock(&self.published.count);
             let answer = self.inner.call(&HostCall::new(call.name, &now));
@@ -2596,7 +2596,7 @@ impl McpHost for EventHost {
                     .as_array()
                     .is_some_and(|found| !found.is_empty())
             };
-            let left = until.saturating_duration_since(std::time::Instant::now());
+            let left = until.saturating_duration_since(Instant::now());
             if found("events") || found("gaps") || left.is_zero() {
                 return answer;
             }
@@ -2611,17 +2611,13 @@ impl McpHost for EventHost {
 
 /// Settings whose read that watches waits the least its declaration admits.
 fn watching_settings() -> Result<McpSettings, Box<dyn std::error::Error>> {
-    let least = least_unsigned(McpSettings::EVENT_WATCH_MS)?;
-    Ok(McpSettings::default().with_event_watch_ms(u32::try_from(least)?)?)
+    Ok(McpSettings::default().with_event_watch_ms(least_u32(McpSettings::EVENT_WATCH_MS)?)?)
 }
 
 /// The request `subscriptions/listen` of `id` (a number or a text) for `uris`, with the
 /// members `more` of its filter.
 fn listen(id: Value, uris: &[String], more: Value) -> Value {
-    let mut notifications = json!({"resourceSubscriptions": uris});
-    if let (Some(notifications), Value::Object(more)) = (notifications.as_object_mut(), more) {
-        notifications.extend(more);
-    }
+    let notifications = extended(json!({"resourceSubscriptions": uris}), more);
     json!({"jsonrpc": "2.0", "id": id, "method": "subscriptions/listen",
            "params": {"notifications": notifications, "_meta": meta_latest()}})
 }
@@ -2636,13 +2632,44 @@ fn initialize() -> Value {
     )
 }
 
-/// The request `resources/read` of `uri`, of the revision `2026-07-28` when `latest`.
-fn read_resource(id: u64, uri: &str, latest: bool) -> Value {
-    let mut params = json!({"uri": uri});
+/// `params`, of the revision `2026-07-28` when `latest`.
+fn at_revision(mut params: Value, latest: bool) -> Value {
     if latest {
         params["_meta"] = meta_latest();
     }
-    request(id, "resources/read", params)
+    params
+}
+
+/// The request `method` (`resources/subscribe`, `resources/unsubscribe`) of `uri`.
+fn on_resource(id: u64, method: &str, uri: &str) -> Value {
+    request(id, method, json!({"uri": uri}))
+}
+
+/// The request `resources/read` of `uri`, of the revision `2026-07-28` when `latest`.
+fn read_resource(id: u64, uri: &str, latest: bool) -> Value {
+    request(id, "resources/read", at_revision(json!({"uri": uri}), latest))
+}
+
+/// The key of `_meta` that names the stream of a message.
+const STREAM_ID: &str = "io.modelcontextprotocol/subscriptionId";
+
+/// The stream a notification names.
+fn stream_of(line: &Value) -> &Value {
+    &line["params"]["_meta"][STREAM_ID]
+}
+
+/// The hints of cache a result carries at `2026-07-28` alone.
+const CACHE_HINTS: [&str; 3] = ["resultType", "ttlMs", "cacheScope"];
+
+/// The page of `event.read` the result `result` of `resources/read` carries as its text.
+fn page_of(result: &Value) -> Result<Value, Box<dyn std::error::Error>> {
+    let text = result["contents"][0]["text"].as_str().ok_or("a text")?;
+    Ok(serde_json::from_str(text)?)
+}
+
+/// The least value `setting`, a setting of `mcp.*` of 32 bits without a sign, admits.
+fn least_u32(setting: SettingRef) -> Result<u32, Box<dyn std::error::Error>> {
+    Ok(u32::try_from(least_unsigned(setting)?)?)
 }
 
 /// The notifications `method` among `lines`.
@@ -2669,13 +2696,7 @@ fn events_listed_as_resources() -> Outcome {
     for served in BOTH {
         for latest in [true, false] {
             let (server, host) = EventHost::over(&[], &settings)?;
-            let meta = |params: Value| -> Value {
-                let mut params = params;
-                if latest {
-                    params["_meta"] = meta_latest();
-                }
-                params
-            };
+            let meta = |params: Value| at_revision(params, latest);
             let mut script = Vec::new();
             if !latest {
                 script.push(Step::Send(initialize()));
@@ -2701,7 +2722,7 @@ fn events_listed_as_resources() -> Outcome {
             let contents = &read["contents"][0];
             assert_eq!(contents["uri"], uri(FINISHED), "{served:?}: {read}");
             assert_eq!(contents["mimeType"], "application/json");
-            let page: Value = serde_json::from_str(contents["text"].as_str().ok_or("a text")?)?;
+            let page = page_of(read)?;
             assert_eq!(page["events"].as_array().map(Vec::len), Some(2), "{page}");
             // The form of a result follows the revision of its request.
             for result in [&listed["result"], templates, read] {
@@ -2710,7 +2731,7 @@ fn events_listed_as_resources() -> Outcome {
                     assert_eq!(result["cacheScope"], "private", "{result}");
                     assert!(result["ttlMs"].is_u64(), "{result}");
                 } else {
-                    for key in ["resultType", "ttlMs", "cacheScope"] {
+                    for key in CACHE_HINTS {
                         assert!(result.get(key).is_none(), "{served:?}: {key}: {result}");
                     }
                 }
@@ -2800,10 +2821,7 @@ fn resource_update_notified_on_both_revisions() -> Outcome {
             "{served:?}"
         );
         assert_eq!(updated["params"]["uri"], uri(FINISHED));
-        assert_eq!(
-            updated["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"], 7,
-            "{updated}"
-        );
+        assert_eq!(stream_of(updated), 7, "{updated}");
         // 2025-11-25: `resources/subscribe`, answered, then told.
         let (server, host) = EventHost::over(&[], &settings)?;
         let lines = steps(
@@ -2811,11 +2829,7 @@ fn resource_update_notified_on_both_revisions() -> Outcome {
             server,
             vec![
                 Step::Send(initialize()),
-                Step::Send(request(
-                    2,
-                    "resources/subscribe",
-                    json!({"uri": uri(FINISHED)}),
-                )),
+                Step::Send(on_resource(2, "resources/subscribe", &uri(FINISHED))),
                 host.step_publish(FINISHED, 1),
                 Step::Await(1),
             ],
@@ -2857,14 +2871,10 @@ fn listen_acknowledged_first_with_its_id() -> Outcome {
                 first["method"], "notifications/subscriptions/acknowledged",
                 "{served:?}: {first}"
             );
-            let params = &first["params"];
             // The identifier of the request, as it was given; only what is honoured.
+            assert_eq!(stream_of(first), &id);
             assert_eq!(
-                params["_meta"]["io.modelcontextprotocol/subscriptionId"],
-                id
-            );
-            assert_eq!(
-                params["notifications"],
+                first["params"]["notifications"],
                 json!({"resourceSubscriptions": [uri(FINISHED)], "resourcesListChanged": true}),
                 "{served:?}"
             );
@@ -2873,10 +2883,7 @@ fn listen_acknowledged_first_with_its_id() -> Outcome {
             assert!(notices(&lines, "notifications/resources/updated").is_empty());
             let end = answer_to(last, &id)?;
             assert_eq!(end["result"]["resultType"], "complete", "{served:?}: {end}");
-            assert_eq!(
-                end["result"]["_meta"]["io.modelcontextprotocol/subscriptionId"],
-                id
-            );
+            assert_eq!(end["result"]["_meta"][STREAM_ID], id);
         }
     }
     Ok(())
@@ -2906,22 +2913,19 @@ fn only_asked_notifications_are_sent() -> Outcome {
                 Step::Await(1),
             ],
         )?;
-        let id_of = |line: &Value| {
-            line["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"].clone()
-        };
         let updated = &lines[5][0];
         assert_eq!(
             updated["method"], "notifications/resources/updated",
             "{served:?}"
         );
         assert_eq!(updated["params"]["uri"], uri(FINISHED));
-        assert_eq!(id_of(updated), 1);
+        assert_eq!(stream_of(updated), 1);
         let changed = &lines[8][0];
         assert_eq!(
             changed["method"], "notifications/resources/list_changed",
             "{served:?}: {changed}"
         );
-        assert_eq!(id_of(changed), 2);
+        assert_eq!(stream_of(changed), 2);
         // Nothing else, to either stream, up to their end.
         let told: Vec<&Value> = lines
             .iter()
@@ -2949,7 +2953,7 @@ fn unknown_resource_code_follows_the_revision() -> Outcome {
                 initialize(),
                 read_resource(4, &unknown[0], false),
                 read_resource(5, &unknown[1], false),
-                request(6, "resources/subscribe", json!({"uri": unknown[0]})),
+                on_resource(6, "resources/subscribe", &unknown[0]),
             ],
         )?;
         for (rank, code) in [
@@ -3067,11 +3071,7 @@ fn rereading_a_full_topic_notifies_nothing_new() -> Outcome {
             "{served:?}: {lines:?}"
         );
         // A read of the resource gives the newest events its topic keeps, the last one its level.
-        let read = answer_of(&lines[5])?;
-        let text = read["result"]["contents"][0]["text"]
-            .as_str()
-            .ok_or("a text")?;
-        let page: Value = serde_json::from_str(text)?;
+        let page = page_of(&answer_of(&lines[5])?["result"])?;
         let events = page["events"].as_array().ok_or("events")?;
         let newest = events.last().ok_or("an event")?;
         assert_eq!(
@@ -3179,7 +3179,7 @@ fn the_acknowledgement_is_first_on_both_servers() -> Outcome {
         let stream: Vec<&str> = lines
             .iter()
             .flatten()
-            .filter(|line| line["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"] == 1)
+            .filter(|line| stream_of(line) == 1)
             .filter_map(|line| line["method"].as_str())
             .collect();
         assert_eq!(
@@ -3203,12 +3203,9 @@ fn the_acknowledgement_is_first_on_both_servers() -> Outcome {
 
 #[test]
 fn subscriptions_bounded_by_their_settings() -> Outcome {
-    let least = |setting| -> Result<u32, Box<dyn std::error::Error>> {
-        Ok(u32::try_from(least_unsigned(setting)?)?)
-    };
     let settings = watching_settings()?
-        .with_open_subscriptions(least(McpSettings::OPEN_SUBSCRIPTIONS)?)?
-        .with_subscription_uris(least(McpSettings::SUBSCRIPTION_URIS)?)?;
+        .with_open_subscriptions(least_u32(McpSettings::OPEN_SUBSCRIPTIONS)?)?
+        .with_subscription_uris(least_u32(McpSettings::SUBSCRIPTION_URIS)?)?;
     let past = |answer: &Value, setting: &str| {
         assert_eq!(answer["error"]["code"], -32602, "{answer}");
         assert_eq!(answer["error"]["data"]["code"], "command.limit_exceeded");
@@ -3237,9 +3234,9 @@ fn subscriptions_bounded_by_their_settings() -> Outcome {
             server,
             &[
                 initialize(),
-                request(2, "resources/subscribe", json!({"uri": uri(FINISHED)})),
-                request(3, "resources/subscribe", json!({"uri": uri(FINISHED)})),
-                request(4, "resources/subscribe", json!({"uri": uri(PROGRESS)})),
+                on_resource(2, "resources/subscribe", &uri(FINISHED)),
+                on_resource(3, "resources/subscribe", &uri(FINISHED)),
+                on_resource(4, "resources/subscribe", &uri(PROGRESS)),
             ],
         )?;
         assert_eq!(answer_of(&lines[2])?["result"], json!({}), "{served:?}");
@@ -3286,17 +3283,14 @@ fn closed_subscription_keeps_nothing() -> Outcome {
         }
         // At 2025-11-25: unsubscribed, nothing told.
         let (server, host) = EventHost::over(&[], &settings)?;
-        let subscription = |id: u64, method: &str, topic: &str| {
-            Step::Send(request(id, method, json!({"uri": uri(topic)})))
-        };
         let lines = steps(
             served,
             server,
             vec![
                 Step::Send(initialize()),
-                subscription(2, "resources/subscribe", FINISHED),
-                subscription(3, "resources/subscribe", PROGRESS),
-                subscription(4, "resources/unsubscribe", FINISHED),
+                Step::Send(on_resource(2, "resources/subscribe", &uri(FINISHED))),
+                Step::Send(on_resource(3, "resources/subscribe", &uri(PROGRESS))),
+                Step::Send(on_resource(4, "resources/unsubscribe", &uri(FINISHED))),
                 host.step_publish(FINISHED, 1),
                 host.step_publish(PROGRESS, 1),
                 Step::Await(1),
@@ -3440,7 +3434,7 @@ fn mcp_domains_taken_while_the_session_stays_open() -> Outcome {
 
 #[test]
 fn mcp_list_page_size_taken_while_the_session_stays_open() -> Outcome {
-    let least = u32::try_from(least_unsigned(McpSettings::LIST_PAGE_SIZE)?)?;
+    let least = least_u32(McpSettings::LIST_PAGE_SIZE)?;
     let older = all_by(least)?;
     for served in BOTH {
         let newer = older.clone().with_list_page_size(least + 1)?;
