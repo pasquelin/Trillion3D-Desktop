@@ -259,6 +259,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_tags_of_the_fingerprint_keep_their_numbers() {
+        // A number changed would change, in silence, the fingerprint of every type that holds
+        // its kind, and so the comparison with every document already written.
+        let types = [
+            (TypeKindTag::Structure as u8, 1),
+            (TypeKindTag::Enumeration as u8, 2),
+            (TypeKindTag::Tuple as u8, 3),
+            (TypeKindTag::Opaque as u8, 4),
+        ];
+        let values = [
+            (ValueKindTag::Boolean as u8, 1),
+            (ValueKindTag::Int as u8, 2),
+            (ValueKindTag::Float as u8, 3),
+            (ValueKindTag::Text as u8, 4),
+            (ValueKindTag::Name as u8, 5),
+            (ValueKindTag::StableId as u8, 6),
+            (ValueKindTag::EntityHandle as u8, 7),
+            (ValueKindTag::WorldPosition as u8, 8),
+            (ValueKindTag::Composite as u8, 9),
+            (ValueKindTag::List as u8, 10),
+            (ValueKindTag::Optional as u8, 11),
+            (ValueKindTag::Relation as u8, 12),
+            (ValueKindTag::AssetRef as u8, 13),
+            (ValueKindTag::Rate as u8, 14),
+            (ValueKindTag::Timecode as u8, 15),
+            (ValueKindTag::TimecodeFormat as u8, 16),
+            (ValueKindTag::CellKey as u8, 17),
+            (ValueKindTag::TextKey as u8, 18),
+        ];
+        for (tag, number) in types.into_iter().chain(values) {
+            assert_eq!(tag, number);
+        }
+    }
+
+    #[test]
     fn fnv_matches_the_published_vectors() {
         // FNV-1a 64 of the empty text and of "a", from the published test vectors.
         assert_eq!(Fnv(FNV_OFFSET_BASIS).0, 0xcbf2_9ce4_8422_2325);

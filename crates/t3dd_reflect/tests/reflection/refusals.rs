@@ -601,7 +601,9 @@ fn a_pattern_outside_the_subset_says_so() -> Outcome {
 #[test]
 fn a_pattern_too_big_says_so() -> Outcome {
     // One repetition more than the room of the build: each an instruction, and one to end.
-    let huge: &'static str = String::leak(format!("a{{{PATTERN_PROGRAM_CAPACITY}}}"));
+    static HUGE: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| format!("a{{{PATTERN_PROGRAM_CAPACITY}}}"));
+    let huge: &'static str = &HUGE;
     assert!(pattern_is_supported(huge).is_err());
     let field = TRACK_FIELDS[14].with_pattern(huge);
     assert_eq!(

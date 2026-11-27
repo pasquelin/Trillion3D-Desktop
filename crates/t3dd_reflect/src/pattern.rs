@@ -297,8 +297,7 @@ pub const PATTERN_STACK_ROOM_BYTES: usize = STACK_ROOM_SETTING.value_usize();
 /// patterns and one more compiled pattern. This holds for the profiles the workspace builds
 /// with, its dev profile (optimization level 1) and release, as the test of a check at its
 /// worst on a thread given this room and what the platform keeps of its stack shows; a build
-/// without any optimization (level 0)
-/// copies far more, and is not covered. Not counted: the frames of the descent of the compiler
+/// without any optimization (level 0) copies far more, and is not covered. Not counted: the frames of the descent of the compiler
 /// of patterns, as deep as the groups nested in a pattern written in the source code. The other
 /// walks hold less: the reader keeps its patterns in a box, and `pattern_matches` holds one
 /// compiled pattern and one search, which the kept patterns already hold.
@@ -716,9 +715,12 @@ mod tests {
         // One pattern more than the walk keeps: the oldest goes, and is compiled again. Each is
         // its rank between the anchors, at most two digits: within the least program capacity
         // the build settings admit.
-        let patterns: Vec<&'static str> = (0..=PATTERN_KEPT_ON_STACK)
-            .map(|at| &*String::leak(format!("^{at}$")))
-            .collect();
+        static PATTERNS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+            (0..=PATTERN_KEPT_ON_STACK)
+                .map(|at| format!("^{at}$"))
+                .collect()
+        });
+        let patterns: Vec<&'static str> = PATTERNS.iter().map(String::as_str).collect();
         let mut kept = KeptPatterns::default();
         for _ in 0..2 {
             for (at, pattern) in patterns.iter().enumerate() {

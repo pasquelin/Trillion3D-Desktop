@@ -100,6 +100,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cell_has_its_count_of_coordinates() {
+        // Every field named, none left out: a coordinate added or removed stops the compilation.
+        let CellCoords { level: _, x, y, z } = CellCoords::default();
+        assert_eq!([x, y, z].len(), CELL_COORDINATES);
+    }
+
+    #[test]
     fn cell_coords_text_round_trips() -> Result<(), ReflectError> {
         let cell = CellCoords {
             level: 3,

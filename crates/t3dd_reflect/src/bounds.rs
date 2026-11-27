@@ -673,13 +673,14 @@ mod tests {
 
     /// Fixed (standard): what the standard library keeps of the stack of every thread it starts
     /// on Windows, to handle a stack overflow: `SetThreadStackGuarantee(0x5000)`, in
-    /// `reserve_stack` of `library/std/src/sys/pal/windows/stack_overflow.rs`.
+    /// `reserve_stack` of `library/std/src/sys/pal/windows/stack_overflow.rs`, at the tag
+    /// 1.100.0.
     #[cfg(windows)]
     const STD_STACK_GUARANTEE: usize = 0x5000;
 
     /// Fixed (standard): the guard page of a stack on Windows, the last page of its reserve,
-    /// never given to the thread: a page of 4 KiB, on x86-64 and ARM64. Source: « Thread Stack
-    /// Size », in the documentation of Microsoft: the stack grows up to its reserved size minus
+    /// never given to the thread: a page of 4 KiB, on x86-64 and ARM64. Source: "Thread Stack
+    /// Size", in the documentation of Microsoft: the stack grows up to its reserved size minus
     /// one page, used as a guard page.
     #[cfg(windows)]
     const STACK_GUARD_PAGE: usize = 0x1000;
@@ -700,21 +701,33 @@ mod tests {
     /// takes more than its room.
     #[test]
     fn a_check_at_its_worst_fits_the_stack_room_of_its_build() {
+        use std::sync::LazyLock;
+
         use crate::pattern::{
             PATTERN_INTERVAL_CAPACITY, PATTERN_KEPT_ON_STACK, PATTERN_PROGRAM_CAPACITY,
             PATTERN_STACK_ROOM_BYTES,
         };
         // The longest pattern the capacities admit: a class of every interval, then as many
-        // characters as the program holds beside the class and the end.
-        let longest = format!(
-            "[{}]a{{{}}}",
-            "a".repeat(PATTERN_INTERVAL_CAPACITY),
-            PATTERN_PROGRAM_CAPACITY - 2
-        );
-        assert_eq!(crate::pattern_is_supported(&longest), Ok(()));
-        // As many as the check keeps, and one more: the oldest goes, and is compiled again.
-        let fields: Vec<FieldDesc> = (0..=PATTERN_KEPT_ON_STACK)
-            .map(|_| FieldDesc::of::<String>("text").with_pattern(String::leak(longest.clone())))
+        // characters as the program holds beside the class and the end. As many copies as the
+        // check keeps, and one more, each its own text (a kept pattern is known by its text's
+        // place): the oldest goes, and is compiled again.
+        static LONGEST: LazyLock<Vec<String>> = LazyLock::new(|| {
+            (0..=PATTERN_KEPT_ON_STACK)
+                .map(|_| {
+                    format!(
+                        "[{}]a{{{}}}",
+                        "a".repeat(PATTERN_INTERVAL_CAPACITY),
+                        PATTERN_PROGRAM_CAPACITY - 2
+                    )
+                })
+                .collect()
+        });
+        for longest in LONGEST.iter() {
+            assert_eq!(crate::pattern_is_supported(longest), Ok(()));
+        }
+        let fields: Vec<FieldDesc> = LONGEST
+            .iter()
+            .map(|longest| FieldDesc::of::<String>("text").with_pattern(longest))
             .collect();
         let text = String::from("b");
         let checks = std::thread::Builder::new()
