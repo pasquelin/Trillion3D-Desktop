@@ -2256,6 +2256,42 @@ mod tests {
         }
     }
 
+    /// The last batch of a submission signals its value, never an earlier one (F18): two batches
+    /// in one submission, the second held on the GPU; the value is not reached while it is held,
+    /// whatever the time. Metal 3 only: there the hold is in the second batch's own command
+    /// buffer, where under Metal 4 it is the queue's and holds both.
+    #[test]
+    fn the_last_batch_of_a_submission_signals() {
+        let Some(opened) = metal3() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let (mut pool_a, mut pool_b) = (
+            device.create_pool(queue, 1).must(),
+            device.create_pool(queue, 1).must(),
+        );
+        let first = device.open_batch(&mut pool_a, BatchKind::Frame).must();
+        let second = device.open_batch(&mut pool_b, BatchKind::Frame).must();
+        let held = second.hold_on_gpu(device);
+        let mut batches = vec![first, second];
+        let mut spent = Vec::with_capacity(2);
+        let value = device.submit(&mut batches, &[], &mut spent).must();
+        // The first batch is free to end; were the value its, it would be reached.
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_millis(100) {
+            assert!(
+                device.completed(queue) < value,
+                "the value came before the last batch"
+            );
+            std::thread::yield_now();
+        }
+        held.setSignaledValue(1);
+        wait_done(&opened, queue, value);
+        pool_b.recycle(spent.pop().must()).must();
+        pool_a.recycle(spent.pop().must()).must();
+    }
+
     /// A kept form is checked in the guard of the batch that executes it again: one that names
     /// a retired object is stale.
     #[test]

@@ -213,6 +213,11 @@ impl BatchParts {
     /// Metal 3, a command buffer that holds only the waits is committed, and kept by these parts
     /// until their value. Each wait was checked against this device's queues. The caller holds
     /// the queue's token.
+    ///
+    /// A command buffer of Metal 3 made without references does not retain the event it waits
+    /// on: every event awaited here is a queue's, owned by the device, which gives it back only
+    /// after the one wait of its destruction, and keeps it otherwise (F3); a batch let go in
+    /// flight lets no event go. No line of the audit says it yet (P74 speaks of the value).
     fn commit_waits(
         &mut self,
         waits: &[NativeWait],
