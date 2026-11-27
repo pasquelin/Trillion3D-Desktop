@@ -426,12 +426,12 @@ impl SettingsRegistry {
 
     /// Checks a value for `key`: its kind, its width, the caps of texts and lists, the
     /// profile a selector names, its bounds through the reflection, and, when `direct`, the
-    /// limits of the device and the check of the set on the running values, the value posed
-    /// (`docs/design/reglages.md` §3.8). Leaves the value in the canonical form of its kind.
+    /// limits of the device and the check of the set on the running values of the common
+    /// context, the value posed (`docs/design/reglages.md` §3.8). Leaves the value in the
+    /// canonical form of its kind.
     pub(crate) fn check_value(
         &mut self,
         key: SettingKey,
-        ctx: Ctx,
         value: &mut SettingValue,
         direct: bool,
     ) -> Result<(), Refusal> {
@@ -441,7 +441,7 @@ impl SettingsRegistry {
         } else {
             None
         };
-        self.check_in_reference(ctx, &plan, value, check)
+        self.check_in_reference(Ctx::Common, &plan, value, check)
     }
 
     /// Checks the value a command writes for `key`, before it is posed: what `check_value`
@@ -636,7 +636,7 @@ impl SettingsRegistry {
             };
             let checked = match posed {
                 Some(_) => self.check_written(*key, Ctx::Common, value),
-                None => self.check_value(*key, Ctx::Common, value, false),
+                None => self.check_value(*key, value, false),
             };
             checked.map_err(|refusal| (*key, refusal))?;
         }
@@ -2809,7 +2809,7 @@ impl SettingsRegistry {
         match value {
             EntryValue::Auto if derived => None,
             EntryValue::Auto => Some(codes::WRONG_TYPE),
-            EntryValue::Value(value) => match self.check_value(key, Ctx::Common, value, false) {
+            EntryValue::Value(value) => match self.check_value(key, value, false) {
                 Ok(()) => None,
                 Err(refusal) => refusal.code(),
             },
