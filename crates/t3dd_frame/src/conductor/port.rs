@@ -56,8 +56,8 @@ impl core::fmt::Debug for LotKinds {
 impl LotKinds {
     /// No kind.
     pub(crate) const NONE: LotKinds = LotKinds(0);
-    /// Every kind: one bit for each of `LotKind::ALL` (a ninth kind would not fit a byte, and
-    /// the shift would stop the compilation).
+    /// Every kind: one bit for each of `LotKind::ALL` (from an eighth kind, the shift would
+    /// overflow a byte and stop the compilation).
     pub(crate) const ALL: LotKinds = LotKinds((1 << LotKind::ALL.len()) - 1);
 
     /// The set with `kind` too.
