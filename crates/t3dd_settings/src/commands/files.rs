@@ -20,7 +20,7 @@ use crate::codes;
 use crate::commands::answer::{
     ValueTexts, catalog, failure, no_service, position_text, read_value, settings_file_error,
 };
-use crate::commands::edit::{AuthorWork, FileChange, FileWork, path_fits, storage_path};
+use crate::commands::edit::{AuthorWork, FileChange, FileWork, project_path_fits, storage_path};
 use crate::commands::forms::{
     CheckResult, ConflictRow, DiffArgs, DiffResult, DiffSide, ExportArgs, ExportInclude,
     ExportResult, Exported, FileWritten, Finding, GetArgs, GetResult, ImportArgs, ImportResult,
@@ -529,6 +529,21 @@ pub(crate) fn refused_entry(index: &DeclIndex, error: &FileError) -> RefusedEntr
     }
 }
 
+/// A line the judgment of a change refused, from any file, as an entry refused: its setting,
+/// its code, its file and its place (`docs/design/reglages.md`, amendment 19, point 47 (c)).
+pub(crate) fn refused_line(
+    index: &DeclIndex,
+    (path, error): &(Box<str>, FileError),
+) -> RefusedEntry {
+    RefusedEntry {
+        name: error
+            .key
+            .map_or_else(String::new, |key| String::from(index.name(key))),
+        code: error.code.to_string(),
+        message: crate::registry::types::line_refusal_text(path, error),
+    }
+}
+
 /// The end applied of `setting.import {path}`: the file swapped into the session, in the pass.
 pub(crate) fn import_apply(
     result: &mut ImportResult,
@@ -562,6 +577,9 @@ pub(crate) fn import_apply(
                 .iter()
                 .map(|error| refused_entry(index, error)),
         );
+        result
+            .refused
+            .extend(swapped.refused.iter().map(|line| refused_line(index, line)));
         Ok(())
     })
     .map_err(|_| no_service())??;
@@ -678,6 +696,9 @@ fn side_of(
     }
     Ok(Side::Values(values))
 }
+
+/// Fixed (structure): the sides a diff compares, `a` and `b`.
+const DIFF_SIDES: usize = 2;
 
 /// What `setting.diff` carries to its job.
 pub(crate) struct DiffWork {
@@ -972,9 +993,6 @@ fn conflicts_of(_text: &str, _file: &str) -> Vec<Finding> {
 
 // ----- setting.file.merge ------------------------------------------------------------------
 
-/// Fixed (structure): the sides a diff compares, `a` and `b`.
-const DIFF_SIDES: usize = 2;
-
 /// What `setting.file.merge` carries to its job.
 pub(crate) struct MergeWork {
     paths: [StoragePath; crate::commands::work::MERGE_VERSIONS],
@@ -1253,6 +1271,23 @@ pub(crate) struct MachineWork {
 pub(crate) fn machine_prepare(
     args: &MachineCheckArgs,
     _result: &mut MachineCheck,
+    ctx: &mut ControlCtx<'_>,
+) -> Result<Prepared, CommandError> {
+    // The table of the machines is a check of the author: a build without its files has none
+    // (`docs/design/reglages.md`, amendment 19, point 42 (a)).
+    #[cfg(not(feature = "author-files"))]
+    {
+        let _ = (args, ctx);
+        Err(crate::commands::answer::author_files_absent())
+    }
+    #[cfg(feature = "author-files")]
+    machine_prepare_with(args, ctx)
+}
+
+/// `machine_prepare`, with the table of the machines.
+#[cfg(feature = "author-files")]
+fn machine_prepare_with(
+    args: &MachineCheckArgs,
     ctx: &mut ControlCtx<'_>,
 ) -> Result<Prepared, CommandError> {
     let mut machines = crate::synthetic::synthetic_machines();
@@ -1658,7 +1693,7 @@ pub(crate) fn schema_generate_prepare(
             })
             .map_err(|_| no_service())?,
     };
-    path_fits(&path)?;
+    project_path_fits(&path)?;
     Ok(Prepared::Job(Box::new(SchemaPlace(path))))
 }
 
@@ -1669,10 +1704,11 @@ pub(crate) fn schema_generate(
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
     let catalog = catalog(ctx.registry())?;
+    // The job ends at this step, whatever it gives: the path moves out of its place.
     let place = ctx
         .handed()
         .and_then(|handed| handed.downcast_mut::<SchemaPlace>())
-        .map(|place| place.0.clone())
+        .map(|place| core::mem::take(&mut place.0))
         .ok_or_else(internal)?;
     let file = schema_file(catalog, &place).map_err(|error| settings_file_error(&error))?;
     let (path, bytes, fingerprint) = (file.path.clone(), file.bytes.to_vec(), file.fingerprint);

@@ -3,6 +3,7 @@
 //! machines, the values imposed by an authority, the settings task in a steady state.
 
 mod allocation;
+mod caused;
 mod imposed;
 mod judged;
 mod kit;
@@ -16,7 +17,7 @@ mod writes;
 use t3dd_base::{HostKind, HostProfile, ModuleName, Nanos};
 use t3dd_collections::ContentHash;
 use t3dd_settings::{
-    DeclIndex, EntryValue, FactSet, FileEntry, FileLayer, FileOrigin, FilePosition,
+    DeclIndex, EntryValue, FactSet, FileEntry, FileError, FileLayer, FileOrigin, FilePosition,
     ParsedSettingsFile, PreparedSource, Refusal, ReplyOutcome, SettingKey, SettingTarget,
     SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, SettingsVersion,
     Source, SourceSnapshot, VersionOut, WriteOutcome, WriteRequest, prepare_source,
@@ -142,6 +143,121 @@ pub fn prepared(parsed: ParsedSettingsFile) -> Box<PreparedSource> {
     Box::new(prepare_source(&SourceSnapshot::default(), parsed))
 }
 
+/// The errors of the one swap of `replies`: code and line.
+pub fn swap_errors(replies: &[ReplyOutcome]) -> Vec<(t3dd_base::ErrorCode, u32)> {
+    let [ReplyOutcome::Swapped(swap)] = replies else {
+        panic!("one swap: {replies:?}");
+    };
+    swap.errors
+        .iter()
+        .chain(swap.refused.iter().map(|(_, error)| error))
+        .map(|error| (error.code, error.at.line))
+        .collect()
+}
+
+/// A file of `layer` with `lines`, each at the line and the column it gives.
+pub fn file_at(
+    registry_index: &t3dd_settings::DeclIndex,
+    (layer, path): (FileLayer, &str),
+    lines: &[(&str, SettingValue, u32, u32)],
+) -> ParsedSettingsFile {
+    let mut parsed = ParsedSettingsFile::new(origin(layer, path));
+    for (name, value, line, column) in lines {
+        parsed.push_value(
+            registry_index,
+            name,
+            EntryValue::Value(value.clone()),
+            FilePosition {
+                line: *line,
+                column: *column,
+            },
+        );
+    }
+    parsed
+}
+
+/// The lines refused, each by its file, its code, its line and its column: the one reading of
+/// a refusal of the judgment, whichever answer carries it.
+pub fn refusals<'r>(
+    lines: impl IntoIterator<Item = &'r (Box<str>, FileError)>,
+) -> Vec<(String, t3dd_base::ErrorCode, u32, u32)> {
+    lines
+        .into_iter()
+        .map(|(path, error)| {
+            (
+                String::from(&**path),
+                error.code,
+                error.at.line,
+                error.at.column,
+            )
+        })
+        .collect()
+}
+
+/// The lines the judgment of the one swap of `replies` refused.
+pub fn swap_refused(replies: &[ReplyOutcome]) -> Vec<(String, t3dd_base::ErrorCode, u32, u32)> {
+    let [ReplyOutcome::Swapped(swap)] = replies else {
+        panic!("one swap: {replies:?}");
+    };
+    refusals(&swap.refused)
+}
+
+/// Swaps in `parsed` compared to `held`, the version before, which it then holds; the
+/// replies of the batch.
+pub fn swap_held(
+    registry: &mut SettingsRegistry,
+    held: &mut SourceSnapshot,
+    parsed: ParsedSettingsFile,
+) -> Vec<ReplyOutcome> {
+    let prepared = prepare_source(held, parsed);
+    held.clone_from(&prepared.snapshot);
+    let (replies, _, _) = run(
+        registry,
+        vec![SettingsEntry::SwapSource(Box::new(prepared))],
+        0,
+    );
+    replies
+}
+
+/// The refusals of the check of a set that `out` notes, by their text: a change no answer
+/// carries (a fact, an authority) says them there.
+pub fn noted_refusals(out: &VersionOut) -> Vec<&str> {
+    out.notes
+        .iter()
+        .filter(|note| note.code == t3dd_settings::codes::INVALID_COMBINATION)
+        .map(|note| &*note.message)
+        .collect()
+}
+
+/// Two bounds that must stay ordered, the low one under the high one: the refusal names both
+/// by their full names, `settings`.
+pub fn under<T: PartialOrd>(
+    low: Option<T>,
+    high: Option<T>,
+    settings: &'static [&'static str],
+) -> Result<(), t3dd_settings::CombinationError> {
+    match (low, high) {
+        (Some(low), Some(high)) if low >= high => Err(t3dd_settings::CombinationError {
+            settings,
+            reason: "the low bound must stay under the high bound",
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Swaps in `parsed`, compared to nothing; the errors of its swap.
+pub fn swap_in(
+    registry: &mut SettingsRegistry,
+    parsed: ParsedSettingsFile,
+) -> Vec<(t3dd_base::ErrorCode, u32)> {
+    let (replies, _, _) = run(
+        registry,
+        vec![SettingsEntry::SwapSource(prepared(parsed))],
+        0,
+    );
+    swap_errors(&replies)
+}
+
 /// Runs one batch of `entries` at `now`; the replies and the version.
 pub fn run(
     registry: &mut SettingsRegistry,
@@ -198,4 +314,14 @@ pub fn value(registry: &SettingsRegistry, name: &str) -> SettingValue {
         .effective(key(registry, name), t3dd_settings::Address::Common)
         .cloned()
         .unwrap_or_else(|| panic!("{name} has a value"))
+}
+
+/// The value of `name` in the world `world`.
+pub fn in_world(registry: &SettingsRegistry, name: &str, world: &str) -> SettingValue {
+    let address =
+        t3dd_settings::Address::Track(t3dd_settings::TrackName::Named(crate::sets::key(world)));
+    registry
+        .effective(key(registry, name), address)
+        .cloned()
+        .unwrap_or_else(|| panic!("{name} has a value in {world}"))
 }

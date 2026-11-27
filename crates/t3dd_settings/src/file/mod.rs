@@ -72,6 +72,7 @@ pub use storage::{
 // The one writer of the values of the settings, for the commands (lot L4b): a value answered
 // is written as the player's file writes it, the same text a command, a file and the command
 // line read.
+#[cfg(any(test, feature = "author-files"))]
 pub(crate) use command_line::read_fact;
 pub(crate) use meaning::ValueReader;
 pub(crate) use text::json_value;
@@ -90,8 +91,8 @@ pub(crate) const SELECT: &str = "select";
 /// format.
 pub(crate) const AUTO: &str = "auto";
 
-/// The greatest integer a float of 64 bits holds exactly, 2⁵³: an integer past it is refused
-/// where a float would hold it.
+/// Fixed (standard): the greatest integer a float of 64 bits holds exactly, 2⁵³ (IEEE 754
+/// binary64): an integer past it is refused where a float would hold it.
 const EXACT_FLOAT_INTEGER: u64 = 1 << f64::MANTISSA_DIGITS;
 
 /// A fact written as an integer, from `--fact` as from `[match]` (amendment 15, point 6):
@@ -112,7 +113,8 @@ fn exact_fact_integer(value: i128) -> Option<FactValue> {
 /// The prefix of the identifier, before the number of its version.
 const FORMAT_PREFIX: &str = "t3dd.settings.v";
 
-/// The version of the format this engine reads and writes: the number in `FORMAT`.
+/// Fixed (format): the version of the format this engine reads and writes, the number in
+/// `FORMAT`, written in `format_version` of the file of the player.
 const FORMAT_VERSION: u32 = 1;
 
 /// What the `format` of a file says.
@@ -215,14 +217,23 @@ impl Default for FileLimits {
     /// The defaults of `setting.file_max_depth` and `setting.file_max_bytes`, as their
     /// declaration writes them, once (`FileSettings`).
     fn default() -> Self {
-        Self {
-            max_depth: usize::try_from(FileSettings::FILE_MAX_DEPTH_DEFAULT).unwrap_or(usize::MAX),
-            max_bytes: usize::try_from(FileSettings::FILE_MAX_BYTES_DEFAULT).unwrap_or(usize::MAX),
-        }
+        Self::of(
+            FileSettings::FILE_MAX_DEPTH_DEFAULT,
+            FileSettings::FILE_MAX_BYTES_DEFAULT,
+        )
     }
 }
 
 impl FileLimits {
+    /// The limits of a depth and a size the settings give in 32 bits: the one conversion of
+    /// them, a size past what the machine addresses read as all it addresses.
+    pub(crate) fn of(max_depth: u32, max_bytes: u32) -> Self {
+        Self {
+            max_depth: usize::try_from(max_depth).unwrap_or(usize::MAX),
+            max_bytes: usize::try_from(max_bytes).unwrap_or(usize::MAX),
+        }
+    }
+
     /// The error of a text of `length` bytes when it is past `max_bytes`, at its start: given
     /// before its lines are counted, so that a text past the limit costs only a scan for its
     /// format (`check_size`).
@@ -269,7 +280,7 @@ impl From<Oversize> for SettingsFileError {
     }
 }
 
-/// The byte-order mark, in UTF-8.
+/// Fixed (standard): the byte-order mark, in UTF-8 (U+FEFF).
 const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
 
 /// `text` without its byte-order mark: positions count from after it, as an editor shows

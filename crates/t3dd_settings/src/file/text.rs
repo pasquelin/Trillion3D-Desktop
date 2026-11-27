@@ -211,7 +211,7 @@ impl ValueVisitor for PlainVisitor {
         self.put(Plain::Text(value.to_string()));
     }
 
-    fn world_position(&mut self, value: [f64; WORLD_AXES]) {
+    fn world_position(&mut self, value: [f64; t3dd_math::AXES]) {
         self.put(Plain::List(
             value
                 .iter()
@@ -247,9 +247,6 @@ impl ValueVisitor for PlainVisitor {
         self.put(Plain::Text(String::from(value)));
     }
 }
-
-/// Fixed (math): the axes of a position in the world, as the reflection visits it.
-const WORLD_AXES: usize = 3;
 
 /// Fixed (standard): the width of a float of 64 bits, IEEE 754 binary64: a world position, a
 /// number of a file of the author.

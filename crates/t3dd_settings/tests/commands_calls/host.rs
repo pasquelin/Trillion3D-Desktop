@@ -25,7 +25,9 @@ use t3dd_settings::commands::{
     SETTING_COMMANDS, SettingsCatalog, SettingsSearch, SettingsService, declare_sets,
 };
 use t3dd_settings::file::UserFilePlace;
-use t3dd_settings::{FactView, SettingValue, Settings, SettingsBuilder};
+use t3dd_settings::{
+    CombinationError, FactView, SettingSetValue, SettingValue, Settings, SettingsBuilder,
+};
 
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -64,7 +66,7 @@ pub struct CallSettings {
     pub workers: u32,
 
     /// The tier of quality: the profile of the group `calls_tier` chosen.
-    #[setting(default = mid(), machine = none, origin = "reasoning: a test",
+    #[setting(default = interned("mid"), machine = none, origin = "reasoning: a test",
               sources = "project, platform, user, session", writer = player,
               selects = group("calls_tier"))]
     pub tier: NameId,
@@ -76,12 +78,20 @@ pub struct CallSettings {
     pub night: bool,
 }
 
-/// The tier chosen when nothing chooses.
-fn mid() -> NameId {
-    match t3dd_collections::intern("mid") {
+/// The name `name`, interned: the tier and the budget chosen when nothing chooses.
+fn interned(name: &str) -> NameId {
+    match t3dd_collections::intern(name) {
         Ok(id) => id,
-        Err(error) => panic!("the name mid interns: {error:?}"),
+        Err(error) => panic!("the name {name} interns: {error:?}"),
     }
+}
+
+/// Whether a machine runs the profile `turbo`: with two units or more.
+fn turbo_of(view: &FactView<'_>) -> SettingValue {
+    SettingValue::Bool(
+        view.unsigned("cpu.allowed_units")
+            .is_some_and(|units| units >= 2),
+    )
 }
 
 /// What a tier of quality sets: a group of levels.
@@ -102,10 +112,16 @@ pub struct TierSettings {
     pub detail: u32,
 
     /// A budget, chosen in its own group, which each tier chooses in turn.
-    #[setting(default = mid(), machine = none, origin = "reasoning: a test",
+    #[setting(default = interned("mid"), machine = none, origin = "reasoning: a test",
               sources = "project, platform, user, session", writer = player,
               selects = group("calls_budget"))]
     pub budget: NameId,
+
+    /// A free choice by a rule on the machine, which a tier may leave to its rule (`auto`).
+    #[setting(default = derived(turbo_of, reads = ["cpu.allowed_units"]),
+              origin = "fact: cpu.allowed_units", sources = "project, platform, user, session",
+              writer = player, selects = free("turbo"))]
+    pub turbo: bool,
 }
 
 /// Half the units the machine allows, one at least.
@@ -115,6 +131,41 @@ fn half_units(view: &FactView<'_>) -> SettingValue {
             .map_or(1, |units| (units / 2).max(1)),
     )
 }
+
+/// Two bounds that hold together: the low one under the high one, written by the player in
+/// its file and in the session.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "duo.settings", version = 1, default)]
+#[settings(domain = "duo", group = none, check = duo_valid)]
+pub struct DuoSettings {
+    /// The low bound.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test",
+              sources = "project, user, session", writer = player)]
+    pub low: u32,
+    /// The high bound.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 8, machine = none, origin = "reasoning: a test",
+              sources = "project, user, session", writer = player)]
+    pub high: u32,
+}
+
+/// The low bound under the high one.
+fn duo_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    match (
+        set.read(DuoSettings::LOW.field).as_unsigned(),
+        set.read(DuoSettings::HIGH.field).as_unsigned(),
+    ) {
+        (Some(low), Some(high)) if low >= high => Err(CombinationError {
+            settings: &["duo.low", "duo.high"],
+            reason: "the low bound must stay under the high bound",
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// The module of the bounds that hold together.
+pub const DUO_MODULE: ModuleName = ModuleName("duo");
 
 /// The module of the settings of the tests.
 pub const CALLS_MODULE: ModuleName = ModuleName("calls");
@@ -349,6 +400,7 @@ impl Host {
         declare_sets(&mut builder)?;
         builder.add_set(CALLS_MODULE, CallSettings::DECL)?;
         builder.add_set(CALLS_MODULE, TierSettings::DECL)?;
+        builder.add_set(DUO_MODULE, DuoSettings::DECL)?;
         // The files of the author, read as the facade reads them at the start; a build
         // without them has none.
         #[cfg(feature = "author-files")]

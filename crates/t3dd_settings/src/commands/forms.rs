@@ -447,6 +447,9 @@ pub struct Written {
     /// What wins over the value written, when it is masked.
     #[reflect(untrusted)]
     pub masked_by: Option<String>,
+    /// The lines of other sources the check of their set refused once the value was written,
+    /// each with its file and its place.
+    pub refused: Vec<RefusedEntry>,
 }
 
 /// What a clear did.
@@ -458,6 +461,9 @@ pub struct Cleared {
     pub removed: u32,
     /// The settings named, and the value that shows again.
     pub states: Vec<SettingState>,
+    /// The lines the check of their set refused once the entries were removed, each with its
+    /// file and its place.
+    pub refused: Vec<RefusedEntry>,
 }
 
 /// A fact given, by name.
@@ -1064,9 +1070,10 @@ pub struct SelectorRow {
     /// The worlds, outputs or profiles that choose another profile.
     #[reflect(untrusted)]
     pub departing: Vec<String>,
-    /// For a group selector inside a group: the profile the level of that group, as chosen
-    /// in common, chooses for it; empty when it belongs to no group or that profile leaves
-    /// it.
+    /// For a selector inside a group, of a group or of a free profile: the value the profile
+    /// the level of that group chooses in common gives it; empty when it belongs to no group
+    /// or that profile leaves it. Only a group selector departs from it
+    /// (`SelectorList::departing_groups`).
     #[reflect(untrusted)]
     pub level_chooses: String,
 }

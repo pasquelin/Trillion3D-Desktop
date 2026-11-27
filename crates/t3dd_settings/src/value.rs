@@ -37,19 +37,18 @@ pub enum SettingValue {
     /// A name key kept in place, without heap: a color space a project names
     /// (`named:<key>`). Its text is made only when a command reads it.
     Key(PackedKey),
+    /// A name key of the foundation (`NameKey`), kept in place the same way: what names a
+    /// stage or an output (`docs/design/reglages.md`, amendment 19, point 45 (b)).
+    NameKey(PackedKey),
     /// A text.
     Text(Box<str>),
     /// A list of values of one kind.
     List(Box<[SettingValue]>),
 }
 
-/// The lanes of the small vector of the maths `T`: its floats, as it is stored.
-pub(crate) const fn lanes_of<T>() -> usize {
-    size_of::<T>() / size_of::<f32>()
-}
-
-/// The lanes a value of a vector holds: those of the widest vector admitted.
-pub(crate) const VECTOR_LANES: usize = lanes_of::<Vec4>();
+/// The lanes a value of a vector holds: those of the widest vector admitted, as `t3dd_math`
+/// publishes its dimensions.
+pub(crate) const VECTOR_LANES: usize = t3dd_math::VEC4_AXES;
 
 /// Fixed (structure): the most bytes of a value, the invariant of the dense stores, which hold
 /// one per setting. Exactly this on a target of 64-bit pointers; less where pointers are
@@ -71,7 +70,7 @@ impl PartialEq for SettingValue {
             (Self::Choice(a), Self::Choice(b)) => a == b,
             (Self::Rate(a), Self::Rate(b)) => a == b,
             (Self::Name(a), Self::Name(b)) => a == b,
-            (Self::Key(a), Self::Key(b)) => a == b,
+            (Self::Key(a), Self::Key(b)) | (Self::NameKey(a), Self::NameKey(b)) => a == b,
             (Self::Vector(a), Self::Vector(b)) => {
                 a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
             }
@@ -195,6 +194,10 @@ impl fmt::Display for SettingValue {
             Self::Key(key) => match key.unpack() {
                 Some(key) => write!(f, "named:{key}"),
                 None => f.write_str("named:?"),
+            },
+            Self::NameKey(key) => match key.unpack() {
+                Some(key) => f.write_str(key.as_str()),
+                None => f.write_str("?"),
             },
             Self::Vector([x, y, z, w]) => write!(f, "[{x:?}, {y:?}, {z:?}, {w:?}]"),
             Self::Text(text) => write!(f, "{text:?}"),
@@ -362,6 +365,19 @@ impl SettingType for NameId {
     fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
         match *value {
             SettingValue::Name(name) => Ok(name),
+            _ => Err(KindMismatch),
+        }
+    }
+}
+
+impl SettingType for NameKey {
+    /// Kept in place, packed: never a text, never a heap.
+    fn to_value(&self) -> SettingValue {
+        SettingValue::NameKey(PackedKey::pack(*self))
+    }
+    fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+        match value {
+            SettingValue::NameKey(key) => key.unpack().ok_or(KindMismatch),
             _ => Err(KindMismatch),
         }
     }
@@ -612,16 +628,16 @@ impl<T: SettingType> SettingType for Option<T> {
 /// Implements `SettingType` for a small vector of the maths: its lanes, the unused ones at
 /// zero; finite, never converted from anything else.
 macro_rules! vector_setting {
-    ($ty:ty) => {
+    ($ty:ty, $lanes:expr) => {
         impl SettingType for $ty {
             fn to_value(&self) -> SettingValue {
-                const LANES: usize = lanes_of::<$ty>();
+                const LANES: usize = $lanes;
                 let mut lanes = [0.0; VECTOR_LANES];
                 lanes[..LANES].copy_from_slice(&self.to_array());
                 SettingValue::Vector(lanes)
             }
             fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
-                const LANES: usize = lanes_of::<$ty>();
+                const LANES: usize = $lanes;
                 let SettingValue::Vector(lanes) = value else {
                     return Err(KindMismatch);
                 };
@@ -637,11 +653,12 @@ macro_rules! vector_setting {
     };
 }
 
-vector_setting!(Vec3);
-vector_setting!(Vec4);
+vector_setting!(Vec3, t3dd_math::AXES);
+vector_setting!(Vec4, t3dd_math::VEC4_AXES);
 
-/// The value of a closed choice of `rank`, for the choices the derivation `SettingChoice`
-/// writes, and for a choice written by hand.
+/// The value of the closed choice of `rank`, the one the derivation `SettingChoice` writes
+/// (`SettingValue::Choice`), for a choice written by hand and for a test; `Empty` past a rank
+/// of 16 bits.
 pub fn choice_value(rank: usize) -> SettingValue {
     u16::try_from(rank).map_or(SettingValue::Empty, SettingValue::Choice)
 }
@@ -767,6 +784,11 @@ mod tests {
         let Ok(key) = NameKey::new("studio_log") else {
             panic!("a valid key");
         };
+        // A name key is kept in place, its own kind: never taken for a named space.
+        assert_eq!(NameKey::from_value(&key.to_value()), Ok(key));
+        assert_eq!(key.to_value().to_string(), "studio_log");
+        assert!(ColorSpace::from_value(&key.to_value()).is_err());
+        assert!(NameKey::from_value(&SettingValue::Text("studio_log".into())).is_err());
         let named = ColorSpace::Named(key);
         assert_eq!(ColorSpace::from_value(&named.to_value()), Ok(named));
         assert!(named.to_value().is_scalar());
