@@ -4,14 +4,13 @@
 //! `frame.reload.max_pause_steps` nominal steps and its photo of reload by
 //! `frame.reload.snapshot_max_permille` of a nominal step, both read in the copies of the main
 //! world at the swap; past a cap, the steps start again late, the swap is counted and the
-//! journal says which part overran (`frame.reload_overran`). The reloader is P7's; without it
-//! the hook is empty, one test of an empty `Option` per lot of service.
+//! journal says which part overran (`frame.reload_overran`). The pause is that of the swap
+//! alone, from just before it to its return (amendment 13 point 85). The reloader is P7's;
+//! without it the hook is empty, one test of an empty `Option` per lot of service; with it and
+//! nothing waiting, one look, the clock not read.
 //!
 //! The hook is kept in the state of the service of the main track (`MainServiceLoad::hook`),
 //! which the lot of service reaches in `&mut` through its input.
-
-use core::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
 use t3dd_base::{MonotonicClock, PERMILLE, TrackId};
 use t3dd_ecs::World;
@@ -40,9 +39,13 @@ pub struct SwapReport {
 
 /// The swap of the game code (P7's reloader), between two steps.
 pub trait CodeSwap: Send {
-    /// Swaps the code when there is code to swap: the photo of reload, the code replaced, the
-    /// modules touched stopped and installed again, their fields read back. `None`: nothing to
-    /// swap at this lot, nothing counted.
+    /// Whether code waits to be swapped: a look without cost (one read), at each lot of
+    /// service. `false`: neither `swap` nor the clock is called.
+    fn has_pending(&self) -> bool;
+
+    /// Swaps the code, called when `has_pending` said some waits: the photo of reload, the
+    /// code replaced, the modules touched stopped and installed again, their fields read back.
+    /// `None`: what waited went away, nothing counted.
     ///
     /// # Errors
     ///
@@ -59,8 +62,6 @@ pub enum ServiceHook {
 /// The node of the hook of the service lot of the main track.
 pub(crate) struct ServiceHookNode {
     pub(crate) clock: MonotonicClock,
-    /// The instant node S1 began the lot.
-    pub(crate) lot_started: Arc<AtomicU64>,
 }
 
 /// The caps of a swap in the copies of `world`: the declared defaults where it has none.
@@ -98,19 +99,23 @@ impl ExclusiveTask for ServiceHookNode {
         let Some(hook) = load.hook.as_mut() else {
             return Ok(ExclusiveOutcome::Continue);
         };
-        let result = match hook {
-            ServiceHook::CodeSwap(swap) => swap.swap(&mut ServiceContext { track, world }),
-        };
-        // Nothing to swap: nothing counted, no cap read, the clock not read.
+        let ServiceHook::CodeSwap(swap) = hook;
+        // Nothing waits: neither the swap nor the clock is called.
+        if !swap.has_pending() {
+            return Ok(ExclusiveOutcome::Continue);
+        }
+        // The pause of the swap alone, from just before it to its return: never the work of
+        // the lot before it (the settings applied, the publications).
+        let started = self.clock.now();
+        let result = swap.swap(&mut ServiceContext { track, world });
         let snapshot = match &result {
+            // What waited went away: nothing counted, no cap read.
             Ok(None) => return Ok(ExclusiveOutcome::Continue),
             Ok(Some(report)) => report.snapshot_ns,
+            // A failed swap has no photo: compared with the cap of the pause only.
             Err(_) => 0,
         };
-        // A swap tried, made or failed: its whole pause, from the instant node S1 began the
-        // lot, is compared with its caps.
-        let started = self.lot_started.load(Ordering::Relaxed);
-        let pause = self.clock.now().0.saturating_sub(started);
+        let pause = self.clock.now().0.saturating_sub(started.0);
         match &result {
             Ok(_) => load.swaps = load.swaps.saturating_add(1),
             Err(error) => {

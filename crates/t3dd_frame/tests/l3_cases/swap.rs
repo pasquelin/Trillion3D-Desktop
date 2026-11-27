@@ -18,14 +18,16 @@ use super::commands::test_commands;
 use super::trial::{SECOND, TestSettings, add_served_track, core, ran, service_graph};
 use crate::l2_common::{Lift, Rig, STEP_120, locked, wait_for, within};
 
-/// A double of the reloader: says, at each call, whether the world was out of a step and how
-/// many steps it had opened; sleeps `sleep`, says its photo took `snapshot_ns`; while `hold`
-/// is set, waits before it ends; while `idle` is set, has nothing to swap; while `fail` is
+/// A double of the reloader. Its look says `pending`, after it waits while `hold` is set: the
+/// work of the lot before the swap, as long as the test wants. Its swap says, at each call,
+/// whether the world was out of a step and how many steps it had opened; while `idle` is set,
+/// finds nothing to swap; sleeps `sleep`, says its photo took `snapshot_ns`; while `fail` is
 /// set, fails.
 struct Reloader {
     calls: Arc<Mutex<Vec<(bool, u64)>>>,
     sleep: Duration,
     snapshot_ns: u64,
+    pending: Arc<AtomicBool>,
     hold: Arc<AtomicBool>,
     entered: Arc<AtomicBool>,
     idle: Arc<AtomicBool>,
@@ -39,6 +41,7 @@ impl Reloader {
             calls: Arc::clone(calls),
             sleep: Duration::ZERO,
             snapshot_ns: 0,
+            pending: Arc::new(AtomicBool::new(true)),
             hold: Arc::new(AtomicBool::new(false)),
             entered: Arc::new(AtomicBool::new(false)),
             idle: Arc::new(AtomicBool::new(false)),
@@ -48,8 +51,15 @@ impl Reloader {
 }
 
 impl CodeSwap for Reloader {
-    fn swap(&mut self, ctx: &mut ServiceContext<'_>) -> Result<Option<SwapReport>, FrameError> {
+    fn has_pending(&self) -> bool {
         self.entered.store(true, Ordering::Release);
+        while self.hold.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        self.pending.load(Ordering::Acquire)
+    }
+
+    fn swap(&mut self, ctx: &mut ServiceContext<'_>) -> Result<Option<SwapReport>, FrameError> {
         locked(&self.calls).push((ctx.world.step().is_none(), ctx.world.steps_opened()));
         if self.idle.load(Ordering::Acquire) {
             return Ok(None);
@@ -60,9 +70,6 @@ impl CodeSwap for Reloader {
                 t3dd_frame::track::codes::UNKNOWN_TRACK,
                 t3dd_base::message!("the double of the reloader fails"),
             ));
-        }
-        while self.hold.load(Ordering::Acquire) {
-            std::thread::yield_now();
         }
         Ok(Some(SwapReport {
             snapshot_ns: self.snapshot_ns,
@@ -200,7 +207,9 @@ fn service_hook_placed_while_out_waits_for_the_return() {
         rig.settle(start);
         rig.ask_service(main);
         rig.cycle(start);
-        wait_for("the swap began", || entered.load(Ordering::Acquire));
+        wait_for("the look of the hook began", || {
+            entered.load(Ordering::Acquire)
+        });
         // The state of the service is out, in the lot: the hook placed now is kept.
         assert!(rig.conductor.main_service_load().is_none());
         let second = Arc::new(Mutex::new(Vec::new()));
@@ -224,14 +233,22 @@ fn swap_counted_only_when_code_swapped() {
         let (mut rig, main, _, _settings) = main_rig();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let reloader = Reloader::new(&calls);
+        let pending = Arc::clone(&reloader.pending);
         let idle = Arc::clone(&reloader.idle);
         let fail = Arc::clone(&reloader.fail);
-        idle.store(true, Ordering::Release);
+        pending.store(false, Ordering::Release);
         rig.conductor
             .set_service_hook(Some(ServiceHook::CodeSwap(Box::new(reloader))));
         let start = rig.conductor.time();
         rig.settle(start);
-        // Called, nothing to swap: nothing counted.
+        // Nothing waits: the swap is not called, nothing counted.
+        rig.ask_service(main);
+        rig.settle(start);
+        assert!(locked(&calls).is_empty());
+        assert_eq!(counts(&mut rig), (0, 0, 0));
+        // Called, what waited went away: nothing counted.
+        pending.store(true, Ordering::Release);
+        idle.store(true, Ordering::Release);
         rig.ask_service(main);
         rig.settle(start);
         assert_eq!(locked(&calls).len(), 1);
@@ -281,5 +298,50 @@ fn failed_swap_compared_with_its_caps() {
         rig.settle(start);
         // Failed, and past its cap of one step: both are said.
         assert_eq!(counts(&mut rig), (0, 1, 1));
+    });
+}
+
+/// The cap of the pause of the test below, in nominal steps: the work of the lot before the
+/// swap lasts past it, and the swap after it, without a sleep, stays far under it whatever the
+/// load of the machine.
+const HELD_STEPS: u64 = 20;
+
+#[test]
+fn swap_pause_leaves_out_the_work_of_the_lot_before_it() {
+    within(|| {
+        let (mut rig, main, _, mut settings) = main_rig();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let reloader = Reloader::new(&calls);
+        let hold = Arc::clone(&reloader.hold);
+        let entered = Arc::clone(&reloader.entered);
+        rig.conductor
+            .set_service_hook(Some(ServiceHook::CodeSwap(Box::new(reloader))));
+        settings.write(
+            &mut rig,
+            main,
+            "frame.reload.max_pause_steps",
+            SettingValue::Unsigned(HELD_STEPS),
+        );
+        let start = rig.conductor.time();
+        rig.settle(start);
+        // The lot of service works, before the swap, past the cap of the pause: the look of the
+        // double is held until the clock of the engine has passed it.
+        let lift = Lift::holding(&hold);
+        rig.ask_service(main);
+        rig.cycle(start);
+        wait_for("the look of the hook began", || {
+            entered.load(Ordering::Acquire)
+        });
+        let clock = rig.scheduler.clock();
+        let held_from = clock.now().0;
+        let cap = HELD_STEPS * STEP_120;
+        wait_for("the work before the swap passed the cap", || {
+            clock.now().0.saturating_sub(held_from) > cap
+        });
+        drop(lift);
+        rig.settle(start);
+        // A swap made, short: under its cap, nothing said overran.
+        assert_eq!(locked(&calls).len(), 1);
+        assert_eq!(counts(&mut rig), (1, 0, 0));
     });
 }

@@ -2,7 +2,6 @@
 //! order, each after the one before, compiled off the frame and bound without a share of the
 //! storage (none of its nodes takes one).
 
-use core::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
 use t3dd_base::{HasErrorCode, MonotonicClock};
@@ -35,9 +34,6 @@ const END_NODE: &str = "frame.service.end";
 struct MainService {
     commands: Arc<Registry>,
     clock: MonotonicClock,
-    /// The instant node S1 began the lot, which the node of the hook measures the pause of a
-    /// swap from: the clock is read once per lot, never by the hook when it has nothing to swap.
-    lot_started: Arc<AtomicU64>,
 }
 
 /// The template of the graph of service of a track.
@@ -56,11 +52,7 @@ impl ServiceTemplate {
     /// engine's.
     pub fn main(commands: Arc<Registry>, clock: MonotonicClock) -> Self {
         Self {
-            main: Some(MainService {
-                commands,
-                clock,
-                lot_started: Arc::new(AtomicU64::new(0)),
-            }),
+            main: Some(MainService { commands, clock }),
         }
     }
 
@@ -74,7 +66,6 @@ impl ServiceTemplate {
                 Box::new(SettingsIntake {
                     commands: Arc::clone(&main.commands),
                     clock: main.clock,
-                    lot_started: Arc::clone(&main.lot_started),
                 }),
             );
             push_after(
@@ -87,10 +78,7 @@ impl ServiceTemplate {
             push_after(
                 &mut spec,
                 HOOK_NODE,
-                Box::new(ServiceHookNode {
-                    clock: main.clock,
-                    lot_started: Arc::clone(&main.lot_started),
-                }),
+                Box::new(ServiceHookNode { clock: main.clock }),
             );
         }
         push_after(&mut spec, TRIM_NODE, Box::new(ServiceTrim));
