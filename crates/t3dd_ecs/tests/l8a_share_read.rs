@@ -346,11 +346,16 @@ fn resource_by_key_matches_by_type() -> Outcome {
         world.resource_mut_at::<WorldSeed>(keys.seed).err(),
         Some(EcsError::WrongType)
     );
-    // A read through the share during a write answers `Busy`, by its type or by its key.
+    // A read through the share during a write answers `Busy`, by its type or by its key,
+    // and so does the key of another type: the borrow is refused before the type is checked.
     let written = world.resource_mut_at::<Score>(keys.score)?;
     assert_eq!(share.resource_read::<Score>().err(), Some(EcsError::Busy));
     assert_eq!(
         share.resource_read_at::<Score>(keys.score).err(),
+        Some(EcsError::Busy)
+    );
+    assert_eq!(
+        share.resource_read_at::<Bonus>(keys.score).err(),
         Some(EcsError::Busy)
     );
     drop(written);
