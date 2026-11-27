@@ -1177,8 +1177,8 @@ fn choice_shapes_refused() -> Result<(), String> {
 }
 
 #[test]
-fn keyed_former_name_ends_with_its_key() -> Result<(), String> {
-    // Without `.*`, every key would read the same former name, and the freeze would refuse
+fn keyed_former_name_holds_its_key_once() -> Result<(), String> {
+    // Without its `*`, every key would read the same former name, and the freeze would refuse
     // the set for a name given twice (amendment 11, point 9).
     let keyed = |renamed: &str, replaced_by: &str| -> DeriveInput {
         parse_quote! {
