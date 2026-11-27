@@ -1,10 +1,32 @@
-//! The messages and lines of MCP both programs of tests write and read (`surface`, through
-//! `common`, and `gate_host`): a request, the `_meta` of the revision `2026-07-28`, a
-//! cancellation, and an output that hands each line written to the test.
+//! What both programs of tests share (`surface`, through `common`, and `gate_host`): the
+//! messages and lines of MCP they write and read (a request, the `_meta` of the revision
+//! `2026-07-28`, a cancellation, an output that hands each line written to the test), and the
+//! least value a setting of `mcp.*` admits.
 
 use std::sync::mpsc::Sender;
 
 use serde_json::{Value, json};
+use t3dd_mcp::McpSettings;
+use t3dd_reflect::{NumericRange, Reflected};
+use t3dd_settings::SettingRef;
+
+/// The least value `setting`, a setting of `mcp.*` without a sign, admits, as its declaration
+/// gives it.
+pub fn least_unsigned(setting: SettingRef) -> Result<u64, String> {
+    let declared = setting.decl();
+    let range = declared
+        .and_then(|decl| decl.path.first())
+        .and_then(|rank| usize::try_from(*rank).ok())
+        .and_then(|rank| McpSettings::TYPE_DESC.fields.get(rank))
+        .and_then(|field| field.range);
+    match range {
+        Some(NumericRange::Unsigned { min, .. }) => Ok(min),
+        other => Err(format!(
+            "{} has unsigned bounds: {other:?}",
+            declared.map_or("the setting", |decl| decl.name)
+        )),
+    }
+}
 
 /// A request of JSON-RPC.
 pub fn request(id: u64, method: &str, params: Value) -> Value {

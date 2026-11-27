@@ -15,9 +15,9 @@ use std::time::Duration;
 
 use common::{
     MODULES, Outcome, PLANT_NAME, RegistryHost, Served, Step, answer_of, answer_to,
-    approve_every_waiting, bytes_then_closed, cancel, every_tool, input_of, lines_of, meta_latest,
-    plan_b_exchange, registry, request, session, session_unwaited, steps, written_bytes,
-    written_then_closed,
+    approve_every_waiting, bytes_then_closed, cancel, every_tool, input_of, least_unsigned,
+    lines_of, meta_latest, plan_b_exchange, registry, request, session, session_unwaited, steps,
+    written_bytes, written_then_closed,
 };
 use serde_json::{Value, json};
 use t3dd_command::{envelope_schema, grammar::domain_of};
@@ -26,7 +26,6 @@ use t3dd_mcp::{
     McpServer, McpSettings, TextMirror, TraceContext, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, answer_http,
     finish_http, serve_lines,
 };
-use t3dd_reflect::{NumericRange, Reflected};
 
 // The servers a test drives: both, with the option `rmcp`; the plan B alone without it.
 #[cfg(feature = "rmcp")]
@@ -42,20 +41,6 @@ fn mcp_over(
 ) -> Result<(McpServer, RegistryHost), Box<dyn std::error::Error>> {
     let host = RegistryHost::new(registry(present, None)?, &settings);
     Ok((McpServer::new(Box::new(host.clone()), settings), host))
-}
-
-/// The least bound of a message `mcp.max_message_bytes` admits, as its declaration gives it.
-fn least_message_bytes() -> Result<u64, Box<dyn std::error::Error>> {
-    let range = McpSettings::MAX_MESSAGE_BYTES
-        .decl()
-        .and_then(|decl| decl.path.first())
-        .and_then(|rank| usize::try_from(*rank).ok())
-        .and_then(|rank| McpSettings::TYPE_DESC.fields.get(rank))
-        .and_then(|field| field.range);
-    match range {
-        Some(NumericRange::Unsigned { min, .. }) => Ok(min),
-        other => Err(format!("mcp.max_message_bytes has unsigned bounds: {other:?}").into()),
-    }
 }
 
 /// Settings that list every tool, `size` a page.
@@ -195,7 +180,7 @@ fn plan_b_refuses_what_is_not_a_request() -> Outcome {
 
 #[test]
 fn a_message_too_long_is_refused_and_the_server_goes_on() -> Outcome {
-    let least = least_message_bytes()?;
+    let least = least_unsigned(McpSettings::MAX_MESSAGE_BYTES)?;
     let settings = McpSettings::default().with_max_message_bytes(least)?;
     let padding = "x".repeat(usize::try_from(least)?);
     for served in BOTH {
@@ -747,7 +732,7 @@ fn http_of_the_plan_b() -> Outcome {
     let step = answer_http(&mut server, &exchange("POST", None, notification));
     assert_eq!(answered_http(step, &mut server).status, 202);
     // A body longer than `mcp.max_message_bytes` is refused unread.
-    let least = least_message_bytes()?;
+    let least = least_unsigned(McpSettings::MAX_MESSAGE_BYTES)?;
     let mut small = McpServer::new(
         Box::new(Jobs::default()),
         McpSettings::default().with_max_message_bytes(least)?,
@@ -1674,7 +1659,7 @@ fn a_call_cancelled_before_its_place_never_reaches_the_host() -> Outcome {
 
 #[test]
 fn a_message_of_exactly_the_bound_is_read() -> Outcome {
-    let least = least_message_bytes()?;
+    let least = least_unsigned(McpSettings::MAX_MESSAGE_BYTES)?;
     let max = usize::try_from(least)?;
     let settings = McpSettings::default().with_max_message_bytes(least)?;
     let mut list = request(1, "tools/list", json!({"_meta": meta_latest(), "pad": ""}));

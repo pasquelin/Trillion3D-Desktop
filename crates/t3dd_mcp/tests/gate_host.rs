@@ -24,14 +24,13 @@ use t3dd_mcp::{
     GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads, SettingsInbox, StdThreads,
     TextMirror, serve_lines_on,
 };
-use t3dd_reflect::{NumericRange, Reflected};
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 #[path = "common/lines.rs"]
 mod lines;
 
-use lines::{ChannelOutput, cancel, meta_latest, request};
+use lines::{ChannelOutput, cancel, least_unsigned, meta_latest, request};
 
 /// A value carried by a call and given back by it.
 #[command_args]
@@ -1248,20 +1247,6 @@ fn no_line_written_is_a_request() -> Outcome {
     Ok(())
 }
 
-/// The least `mcp.concurrent_calls` its declaration admits.
-fn least_concurrent_calls() -> Result<u32, Box<dyn std::error::Error>> {
-    let range = McpSettings::CONCURRENT_CALLS
-        .decl()
-        .and_then(|decl| decl.path.first())
-        .and_then(|rank| usize::try_from(*rank).ok())
-        .and_then(|rank| McpSettings::TYPE_DESC.fields.get(rank))
-        .and_then(|field| field.range);
-    match range {
-        Some(NumericRange::Unsigned { min, .. }) => Ok(u32::try_from(min)?),
-        other => Err(format!("mcp.concurrent_calls has unsigned bounds: {other:?}").into()),
-    }
-}
-
 #[test]
 fn a_cancelled_call_gets_nothing_and_its_place_comes_back_with_its_envelope() -> Outcome {
     let (registry, mut boundary) = registry()?;
@@ -1269,7 +1254,9 @@ fn a_cancelled_call_gets_nothing_and_its_place_comes_back_with_its_envelope() ->
     // one.
     let settings = McpSettings::default()
         .with_grants(&[Effect::Observe, Effect::Control], false, &[])
-        .with_concurrent_calls(least_concurrent_calls()?)?;
+        .with_concurrent_calls(u32::try_from(least_unsigned(
+            McpSettings::CONCURRENT_CALLS,
+        )?)?)?;
     let (go, router) = HeldRouter::held();
     let (mut serving, gate, _inbox) = served_gate_on(&registry, settings, &router)?;
     serving.send(&call(1, "relay.value.set", json!({"value": 1})))?;
@@ -1545,9 +1532,11 @@ fn gate_host_close_answers_the_calls_waiting_for_a_place() -> Outcome {
         &threads,
     )?;
     // Every place of the table taken by a call that waits for its envelope (the router not
-    // started), and one call more, which waits for a place.
+    // started), and more calls waiting for a place than the close gives places back: each
+    // place given back wakes one of them, which finds the gate closed and wakes no other; only
+    // the wake of the close itself reaches the rest.
     let places = u32::try_from(McpSettings::default().call_threads())?;
-    let callers: Vec<_> = (0..=places)
+    let callers: Vec<_> = (0..=2 * places)
         .map(|value| {
             let gate = gate.clone();
             std::thread::spawn(move || {
@@ -1691,7 +1680,9 @@ fn a_cancelled_call_whose_envelope_comes_only_at_the_close_gets_nothing() -> Out
     let (registry, mut boundary) = registry()?;
     let settings = McpSettings::default()
         .with_grants(&[Effect::Observe, Effect::Control], false, &[])
-        .with_concurrent_calls(least_concurrent_calls()?)?;
+        .with_concurrent_calls(u32::try_from(least_unsigned(
+            McpSettings::CONCURRENT_CALLS,
+        )?)?)?;
     let (go, router) = HeldRouter::held();
     let (mut serving, gate, _inbox) = served_gate_on(&registry, settings, &router)?;
     serving.send(&call(1, "relay.value.set", json!({"value": 1})))?;
