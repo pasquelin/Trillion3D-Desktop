@@ -8,6 +8,7 @@ macro_rules! desc {
 }
 
 mod boundary;
+mod boundary_hooks;
 mod catalog;
 mod events;
 mod gate;
@@ -685,6 +686,15 @@ impl Track {
 
     /// One step: node 1, then node 2 with every read.
     pub(crate) fn step(&mut self, registry: &Registry) -> BoundaryReport {
+        self.step_with(registry, None)
+    }
+
+    /// One step, node 1 with `hook`, then node 2 with every read.
+    pub(crate) fn step_with(
+        &mut self,
+        registry: &Registry,
+        hook: Option<&mut dyn crate::play::BoundaryHook>,
+    ) -> BoundaryReport {
         let report = crate::boundary::apply_surface_writes(
             registry,
             BoundaryInput {
@@ -695,6 +705,11 @@ impl Track {
                 budget: self.budget,
                 play_limits: self.limits,
                 commands: &mut self.commands,
+                // Lent for this boundary only.
+                hook: match hook {
+                    Some(hook) => Some(&mut *hook),
+                    None => None,
+                },
             },
         );
         let reads = crate::boundary::boundary_read_count(&self.world);
@@ -864,6 +879,109 @@ pub(crate) mod gate_extra {
 pub(crate) fn interface() -> CallSource {
     CallSource::interface(1)
 }
+
+/// An agent's source linked through the tool, every class granted.
+pub(crate) fn linked_agent(number: u32) -> CallSource {
+    CallSource::new(
+        number,
+        crate::ids::CallOrigin::Link,
+        crate::endpoint::Grants::NONE.grant_all(),
+        (crate::ids::AuthorKind::Agent, 1),
+        false,
+    )
+}
+
+/// Queues a move of `dx` from `source`; its invocation.
+pub(crate) fn moved(
+    registry: &Registry,
+    source: &mut CallSource,
+    dx: i32,
+) -> Result<crate::ids::InvocationId, Box<dyn std::error::Error>> {
+    match registry.call(
+        source,
+        crate::gate::CallRequest::json("demo.move", &format!("{{\"dx\":{dx}}}")),
+    ) {
+        crate::gate::CallTicket::Queued(invocation) => Ok(invocation),
+        crate::gate::CallTicket::Ready(envelope) => Err(format!("{envelope:?}").into()),
+    }
+}
+
+/// An envelope that only takes a place in a queue.
+pub(crate) fn filler() -> Box<Envelope> {
+    Box::new(Envelope::new(
+        crate::ids::InvocationId::NONE,
+        MAIN,
+        crate::ids::CallOrigin::Local,
+        crate::ids::Author::FIRST_PERSON,
+    ))
+}
+
+/// An envelope of test of no command, the call `seq` of the live source `source`, for the
+/// main track: answered, in its turn, wherever it waits.
+pub(crate) fn numbered(source: u32, seq: u32) -> Box<Envelope> {
+    Box::new(Envelope::new(
+        crate::ids::InvocationId {
+            source: crate::ids::SourceId::live(source),
+            seq,
+        },
+        MAIN,
+        crate::ids::CallOrigin::Local,
+        crate::ids::Author::FIRST_PERSON,
+    ))
+}
+
+/// The global queue and the outbound queue at their least places.
+pub(crate) fn least_queues(values: &mut crate::settings::CommandSettingsValues) {
+    values.inbound_capacity = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+}
+
+/// The value of the state a service lot lends, read.
+pub(crate) fn lent_value(world: Option<&dyn WorldRead>) -> Result<i64, CommandError> {
+    world
+        .and_then(|world| world.as_any().downcast_ref::<TestWorld>())
+        .map(|world| world.value)
+        .ok_or_else(crate::context::no_world)
+}
+
+fn gi_set(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+    let value = value_as::<ValueArgs>(raw)
+        .ok_or_else(crate::gate::internal)?
+        .value;
+    world_of(ctx.world()?)?.value = value;
+    value_as_mut::<ValueResult>(out)
+        .ok_or_else(crate::gate::internal)?
+        .value = value;
+    Ok(Applied::Done)
+}
+
+/// The plan of `gi.set`: what the value is now, read on what the lot lends, and what it
+/// would become.
+fn gi_set_plan(raw: &dyn Reflect, ctx: &mut ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    let value = value_as::<ValueArgs>(raw)
+        .ok_or_else(crate::gate::internal)?
+        .value;
+    let now = lent_value(ctx.world())?;
+    Ok(Plan {
+        summary: format!("{now} to {value}"),
+        ..Plan::default()
+    })
+}
+
+/// A global command of test: sets the value every track shares, on what the lot lends.
+pub(crate) static GI_SET: CommandDecl = CommandDecl::new(
+    "gi.set",
+    "Set the value every track shares.",
+    desc!(ValueArgs),
+    desc!(ValueResult),
+    Entry::Control(gi_set),
+)
+.examples(&[Example {
+    args: "{\"value\":1}",
+    result: None,
+}])
+.plan(gi_set_plan)
+.global();
 
 /// The player 0.
 pub(crate) const PLAYER_0: PlayerId = PlayerId::FIRST_LOCAL;

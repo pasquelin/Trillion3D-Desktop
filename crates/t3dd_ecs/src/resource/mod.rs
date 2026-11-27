@@ -226,9 +226,23 @@ impl FrozenResources {
         self.seed == Some(key)
     }
 
-    /// The key of `T`, or `UnknownType`.
-    fn key_or_unknown<T: Resource>(&self) -> Result<ResourceKey, EcsError> {
+    /// The key of `T`, or `UnknownType` when no module declared it.
+    pub(crate) fn key_or_unknown<T: Resource>(&self) -> Result<ResourceKey, EcsError> {
         self.key_of::<T>().ok_or(EcsError::UnknownType)
+    }
+
+    /// Why the resource of `key` is not a `T` the world holds, read on a refusal only:
+    /// `WrongType` when `key` is the key of another type, `NoComponent` when the world has
+    /// no `T` now.
+    fn missing<T: Resource>(&self, key: ResourceKey) -> EcsError {
+        let holds_t = self
+            .decl(key)
+            .is_some_and(|decl| decl.value_type() == TypeId::of::<T>());
+        if holds_t {
+            EcsError::NoComponent
+        } else {
+            EcsError::WrongType
+        }
     }
 
     /// The count of types of resources.
@@ -388,8 +402,14 @@ impl WorldCells {
         self.draw_key.store(draw_key, Ordering::Release);
     }
 
-    /// The resource `T` of the key `key`, borrowed in shared mode, without waiting.
-    fn read_resource<T: Resource>(&self, key: ResourceKey) -> Result<AtomicRef<'_, T>, EcsError> {
+    /// The resource `T` of the key `key`, borrowed in shared mode, without waiting: `Busy`
+    /// while it is written, `WrongType` for the key of another type, `NoComponent` when the
+    /// world has none now. The type is checked by the cast of the value; the declaration of
+    /// the key is read on a refusal only.
+    fn read_resource<T: Resource>(
+        &self,
+        key: ResourceKey,
+    ) -> Result<ResourceRead<'_, T>, EcsError> {
         let value = self
             .resources
             .slot(key)?
@@ -397,11 +417,12 @@ impl WorldCells {
             .try_borrow()
             .map_err(|_| EcsError::Busy)?;
         AtomicRef::filter_map(value, |value| value.as_deref()?.downcast_ref::<T>())
-            .ok_or(EcsError::NoComponent)
+            .map(|value| ResourceRead { value })
+            .ok_or_else(|| self.types.resources().missing::<T>(key))
     }
 
     /// The resource `T` of the key `key`, borrowed in exclusive mode, without waiting, and its
-    /// version.
+    /// version: the refusals of `read_resource`, `Busy` while it is borrowed elsewhere.
     fn write_resource<T: Resource>(
         &self,
         key: ResourceKey,
@@ -410,7 +431,7 @@ impl WorldCells {
         let value = slot.value.try_borrow_mut().map_err(|_| EcsError::Busy)?;
         let value =
             AtomicRefMut::filter_map(value, |value| value.as_deref_mut()?.downcast_mut::<T>())
-                .ok_or(EcsError::NoComponent)?;
+                .ok_or_else(|| self.types.resources().missing::<T>(key))?;
         Ok((value, &slot.version))
     }
 }
@@ -464,21 +485,42 @@ impl StorageShare {
     /// The resource `T`, to read: `Busy` while it is written, `NoComponent` when the world
     /// has none now.
     pub fn resource_read<T: Resource>(&self) -> Result<ResourceRead<'_, T>, EcsError> {
-        let key = self.cells.types.resources().key_or_unknown::<T>()?;
-        Ok(ResourceRead {
-            value: self.cells.read_resource::<T>(key)?,
-        })
+        self.resource_read_at::<T>(self.cells.types.resources().key_or_unknown::<T>()?)
+    }
+
+    /// `resource_read` by the key of `T` found once (`FrozenResources::key_of`), without a
+    /// search by type: the same refusals.
+    ///
+    /// The refusals of `World::resource_at`, in its order.
+    pub fn resource_read_at<T: Resource>(
+        &self,
+        key: ResourceKey,
+    ) -> Result<ResourceRead<'_, T>, EcsError> {
+        self.cells.read_resource::<T>(key)
     }
 
     /// The resource `T`, to write at `version` (the version of the node of the task):
-    /// `Busy` while it is borrowed elsewhere.
+    /// `Busy` while it is borrowed elsewhere. The key is found first: an unknown type is
+    /// refused before a version out of the step.
     pub fn resource_write<T: Resource>(
         &self,
         version: WorldVersion,
     ) -> Result<ResourceWrite<'_, T>, EcsError> {
+        self.resource_write_at::<T>(self.cells.types.resources().key_or_unknown::<T>()?, version)
+    }
+
+    /// `resource_write` by the key of `T` found once (`FrozenResources::key_of`), without a
+    /// search by type: the same refusals, the same versions marked.
+    ///
+    /// The refusals: `VersionOutOfStep` for a version out of the step open, first; then those
+    /// of `World::resource_mut_at`, in its order.
+    pub fn resource_write_at<T: Resource>(
+        &self,
+        key: ResourceKey,
+        version: WorldVersion,
+    ) -> Result<ResourceWrite<'_, T>, EcsError> {
         self.cells.run_versions.check(version, version)?;
         let resources = self.cells.types.resources();
-        let key = resources.key_or_unknown::<T>()?;
         // The seed is written by the world only (`set_world_seed`, `insert_resource`,
         // `remove_resource`, the write of a command, the restoration of a rollback), so that
         // the key of the generator follows it (amendment 23 point 8).
@@ -493,12 +535,6 @@ impl StorageShare {
             version: version.0,
             marked: false,
         })
-    }
-
-    /// Calls `f` with the resource found by `id`, borrowed in shared mode; `false` when the
-    /// world has none.
-    pub fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        self.cells.with_resource_any(id, f)
     }
 
     /// The generator of the world: no state, the key of the world.
@@ -548,10 +584,23 @@ impl World {
 
     /// The resource `T`, to read.
     pub fn resource<T: Resource>(&self) -> Result<ResourceRead<'_, T>, EcsError> {
-        let key = self.cells.types.resources().key_or_unknown::<T>()?;
-        Ok(ResourceRead {
-            value: self.cells.read_resource::<T>(key)?,
-        })
+        self.resource_at::<T>(self.cells.types.resources().key_or_unknown::<T>()?)
+    }
+
+    /// `resource` by the key of `T` found once (`FrozenResources::key_of`), without a search
+    /// by type: the same refusals.
+    ///
+    /// The refusals of every read and write by key, in this order: `UnknownType` for a key
+    /// out of the table, never a panic; `Busy` while the resource is borrowed in a way the
+    /// access cannot share (written, for a read; borrowed elsewhere, for a write); `WrongType`
+    /// for the key of another type, checked on the value after the borrow, so that a key of
+    /// another type answers `Busy` while that resource is borrowed, then `WrongType`;
+    /// `NoComponent` when the world has none now.
+    pub fn resource_at<T: Resource>(
+        &self,
+        key: ResourceKey,
+    ) -> Result<ResourceRead<'_, T>, EcsError> {
+        self.cells.read_resource::<T>(key)
     }
 
     /// The resource `T`, to write at the current version (an exclusive node, a command): its
@@ -560,8 +609,20 @@ impl World {
     /// write of a command and the restoration of a rollback, so that the key of the generator
     /// follows it.
     pub fn resource_mut<T: Resource>(&mut self) -> Result<ResourceWrite<'_, T>, EcsError> {
+        let key = self.cells.types.resources().key_or_unknown::<T>()?;
+        self.resource_mut_at::<T>(key)
+    }
+
+    /// `resource_mut` by the key of `T` found once (`FrozenResources::key_of`), without a
+    /// search by type: the same refusals, the same versions marked.
+    ///
+    /// The refusals: `WrongType` for the key of `WorldSeed`, first; then those of
+    /// `resource_at`, in its order.
+    pub fn resource_mut_at<T: Resource>(
+        &mut self,
+        key: ResourceKey,
+    ) -> Result<ResourceWrite<'_, T>, EcsError> {
         let resources = self.cells.types.resources();
-        let key = resources.key_or_unknown::<T>()?;
         if resources.is_seed(key) {
             return Err(EcsError::WrongType);
         }
@@ -684,9 +745,7 @@ impl World {
         }
         step.contains(WorldVersion(
             self.cells.resources.written_out.0.load(Ordering::Acquire),
-        )) || step.contains(WorldVersion(
-            self.cells.settings_version.load(Ordering::Acquire),
-        ))
+        )) || step.contains(self.settings_changed_at())
     }
 
     /// Gives back what each resource whose declaration says so gives back at `trim`.

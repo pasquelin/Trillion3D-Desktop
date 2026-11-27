@@ -1,0 +1,849 @@
+//! The boundary as the loop of the engine sees it (docs/design/commandes.md, amendment 34):
+//! the hook called around each game action and before each change of players, the sink of
+//! the commands the systems send and its one order of ranks, what node S2 holds of its own.
+
+use t3dd_base::{Nanos, StableId};
+
+use super::*;
+use crate::boundary::{GlobalCommands, SentCommandSink, apply_global_writes, run_sent_erased};
+use crate::codes;
+use crate::decl::{CommandId, PlayArgs};
+use crate::envelope::Status;
+use crate::gate::{CallRequest, CallTicket};
+use crate::ids::{InvocationId, SourceId};
+use crate::play::{BoundaryHook, ChangeRoute, PlayStamp, PlayerChange};
+
+/// What a hook of test saw, its tables reserved before the boundary.
+struct RecordingHook {
+    /// The stamps of the actions before they are applied.
+    before: Vec<PlayStamp>,
+    /// The stamps and moves of the actions applied.
+    after: Vec<(PlayStamp, i32)>,
+    /// The changes of players asked, each with its call.
+    changes: Vec<(InvocationId, PlayerChange)>,
+    /// The player whose actions it refuses.
+    refused: Option<PlayerId>,
+    /// Where it sends a change of players.
+    route: ChangeRoute,
+}
+
+/// Places of the tables of a hook of test, past what a test sends.
+const HOOK_PLACES: usize = 512;
+
+impl RecordingHook {
+    fn new(route: ChangeRoute) -> Self {
+        Self {
+            before: Vec::with_capacity(HOOK_PLACES),
+            after: Vec::with_capacity(HOOK_PLACES),
+            changes: Vec::with_capacity(HOOK_PLACES),
+            refused: None,
+            route,
+        }
+    }
+}
+
+impl BoundaryHook for RecordingHook {
+    fn before_input(&mut self, stamp: &PlayStamp, _command: CommandId) -> Result<(), CommandError> {
+        self.before.push(*stamp);
+        if self.refused == Some(stamp.player) {
+            return Err(CommandError::new(
+                codes::PAIR_QUEUE_FULL,
+                t3dd_base::message!("no place left in the queue of the pair"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn after_input(&mut self, stamp: &PlayStamp, command: CommandId, args: &dyn PlayArgs) {
+        assert_eq!(args.command(), command);
+        let dx = args
+            .as_any()
+            .downcast_ref::<MoveArgs>()
+            .map_or(i32::MIN, |args| args.dx);
+        self.after.push((*stamp, dx));
+    }
+
+    fn player_change(&mut self, call: InvocationId, change: &PlayerChange) -> ChangeRoute {
+        self.changes.push((call, *change));
+        self.route
+    }
+}
+
+/// An agent's source linked through the tool, bound to `player` on the main track; its
+/// author is `linked_agent`'s, which none of these tests reads.
+fn agent(number: u32, player: u32) -> CallSource {
+    let mut source = linked_agent(number);
+    source.bindings.set(MAIN, PlayerId::from_raw(player));
+    source
+}
+
+/// A track of `players` players, its first boundary passed (what a first call makes is made).
+fn track_of(registry: &Registry, players: u32) -> Result<Track, Box<dyn std::error::Error>> {
+    let mut track = Track::open(registry, MAIN)?;
+    {
+        let table = track.world.resource::<PlayerTable>().ok_or("players")?;
+        for _ in 1..players {
+            table.add(true).ok_or("a place for a player")?;
+        }
+    }
+    let mut warm = interface();
+    moved(registry, &mut warm, 0)?;
+    track.step(registry);
+    let _ = drain(registry);
+    track.world.moves.clear();
+    Ok(track)
+}
+
+#[test]
+fn boundary_hook_sees_each_action_in_stamp_order() -> Outcome {
+    let registry = registry()?;
+    let mut track = track_of(&registry, 4)?;
+    let mut sources: Vec<CallSource> = (0..4).map(|player| agent(30 + player, player)).collect();
+    // Sent from the last player to the first, two rounds: the stamps order them back.
+    for round in 0..2 {
+        for player in (0..4_u32).rev() {
+            let dx = i32::try_from(player)? * 10 + round;
+            moved(&registry, &mut sources[usize::try_from(player)?], dx)?;
+        }
+    }
+    let mut hook = RecordingHook::new(ChangeRoute::Here);
+    let report = track.step_with(&registry, Some(&mut hook));
+    assert_eq!(report.play_applied, 8);
+    assert_eq!(hook.before.len(), 8);
+    assert!(
+        hook.before
+            .windows(2)
+            .all(|pair| pair[0].order_key() < pair[1].order_key()),
+        "before each action, in the order of the stamps: {:?}",
+        hook.before
+    );
+    // After each, in the same order, with its own arguments; the world saw the same order.
+    let stamps: Vec<PlayStamp> = hook.after.iter().map(|(stamp, _)| *stamp).collect();
+    assert_eq!(stamps, hook.before);
+    let moves: Vec<(u32, i32)> = hook
+        .after
+        .iter()
+        .map(|(stamp, dx)| (stamp.player.to_raw(), *dx))
+        .collect();
+    assert_eq!(moves, track.world.moves);
+    Ok(())
+}
+
+#[test]
+fn boundary_hook_refusal_fails_the_call() -> Outcome {
+    let registry = registry()?;
+    let mut track = track_of(&registry, 3)?;
+    let mut sources: Vec<CallSource> = (0..3).map(|player| agent(40 + player, player)).collect();
+    let mut invocations = Vec::new();
+    for player in 0..3_u32 {
+        invocations.push(moved(
+            &registry,
+            &mut sources[usize::try_from(player)?],
+            i32::try_from(player)? + 1,
+        )?);
+    }
+    let mut hook = RecordingHook::new(ChangeRoute::Here);
+    hook.refused = Some(PlayerId::from_raw(1));
+    let report = track.step_with(&registry, Some(&mut hook));
+    assert_eq!((report.play_applied, report.play_refused), (2, 1));
+    let out = drain(&registry);
+    let refused = out
+        .iter()
+        .find(|envelope| envelope.invocation == invocations[1])
+        .ok_or("the refused call is answered")?;
+    assert_eq!(refused.status, Status::Failed);
+    assert_eq!(refused.error_code(), Some(codes::PAIR_QUEUE_FULL));
+    // Applied nowhere: neither the world nor the hook after it.
+    assert_eq!(track.world.moves, [(0, 1), (2, 3)]);
+    assert!(
+        hook.after
+            .iter()
+            .all(|(stamp, _)| stamp.player != PlayerId::from_raw(1))
+    );
+    for applied in [invocations[0], invocations[2]] {
+        let envelope = out
+            .iter()
+            .find(|envelope| envelope.invocation == applied)
+            .ok_or("answered")?;
+        assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+    }
+    Ok(())
+}
+
+/// The players of the world of `track`, removed ones included.
+fn players(track: &mut Track) -> Result<Vec<(u32, bool)>, Box<dyn std::error::Error>> {
+    Ok(track
+        .world
+        .resource::<PlayerTable>()
+        .ok_or("players")?
+        .rows()
+        .iter()
+        .map(|row| (row.id.to_raw(), row.removed))
+        .collect())
+}
+
+/// Calls `request` and runs one boundary of `track` with `hook`; the envelope of the call.
+fn change_players(
+    registry: &Registry,
+    track: &mut Track,
+    request: CallRequest<'_>,
+    hook: &mut RecordingHook,
+) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+    let mut source = interface();
+    let CallTicket::Queued(invocation) = registry.call(&mut source, request) else {
+        return Err("a change of players waits for a boundary".into());
+    };
+    track.step_with(registry, Some(hook));
+    drain(registry)
+        .into_iter()
+        .find(|envelope| envelope.invocation == invocation)
+        .ok_or_else(|| "no envelope".into())
+}
+
+#[test]
+fn player_change_dated_for_group_is_not_applied_here() -> Outcome {
+    let registry = registry()?;
+    let mut track = track_of(&registry, 1)?;
+    let before = players(&mut track)?;
+    let mut group = RecordingHook::new(ChangeRoute::DatedForGroup);
+    let added = change_players(
+        &registry,
+        &mut track,
+        CallRequest::json("play.player.add", "{}"),
+        &mut group,
+    )?;
+    let removed = change_players(
+        &registry,
+        &mut track,
+        CallRequest::json("play.player.remove", "{\"player\":0}"),
+        &mut group,
+    )?;
+    // Handed to the hook under the invocation of each call, answered `pending` (its end
+    // comes when the dated change applies), this world left as it is.
+    assert_eq!(
+        group.changes,
+        [
+            (added.invocation, PlayerChange::Add),
+            (removed.invocation, PlayerChange::Remove(PLAYER_0))
+        ]
+    );
+    assert_eq!(
+        (added.status, removed.status),
+        (Status::Pending, Status::Pending)
+    );
+    assert_eq!(players(&mut track)?, before);
+    // Applied here when the hook says so.
+    let mut here = RecordingHook::new(ChangeRoute::Here);
+    let added = change_players(
+        &registry,
+        &mut track,
+        CallRequest::json("play.player.add", "{}"),
+        &mut here,
+    )?;
+    assert_eq!(added.status, Status::Done, "{added:?}");
+    assert_eq!(here.changes, [(added.invocation, PlayerChange::Add)]);
+    assert_eq!(players(&mut track)?, [(0, false), (1, false)]);
+    // A command that changes no player never reaches the hook.
+    let set = change_players(
+        &registry,
+        &mut track,
+        CallRequest::json("demo.set", "{\"value\":4}"),
+        &mut here,
+    )?;
+    assert_eq!(set.status, Status::Done);
+    assert_eq!(here.changes.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn registry_finds_the_player_commands_at_its_freeze() -> Outcome {
+    let registry = registry()?;
+    // Found once, by their declarations: the same numbers as their names give.
+    assert!(registry.player_add.is_some() && registry.player_remove.is_some());
+    assert_eq!(registry.player_add, registry.find("play.player.add"));
+    assert_eq!(registry.player_remove, registry.find("play.player.remove"));
+    Ok(())
+}
+
+#[test]
+fn player_removal_unread_fails_the_call() -> Outcome {
+    let registry = registry()?;
+    let mut track = track_of(&registry, 1)?;
+    let before = players(&mut track)?;
+    // A removal whose arguments hold no player: a call no gate lets through, put in the
+    // queue of the track by hand.
+    let mut envelope = numbered(70, 1);
+    let invocation = envelope.invocation;
+    envelope.command = registry.find("play.player.remove");
+    envelope.args = Some(Box::new(MoveArgs { dx: 1 }));
+    envelope.result = Some(Box::new(crate::commands::PlayerList::default()));
+    registry
+        .track(MAIN)
+        .ok_or("the track")?
+        .inbound
+        .push(envelope)
+        .map_err(|_| "a place in the queue")?;
+    let mut group = RecordingHook::new(ChangeRoute::DatedForGroup);
+    let report = track.step_with(&registry, Some(&mut group));
+    let answered = drain(&registry)
+        .into_iter()
+        .find(|envelope| envelope.invocation == invocation)
+        .ok_or("answered")?;
+    // Refused: applied nowhere, never past the hook.
+    assert_eq!(answered.status, Status::Failed, "{answered:?}");
+    assert_eq!(report.applied, 0);
+    assert!(group.changes.is_empty());
+    assert_eq!(players(&mut track)?, before);
+    Ok(())
+}
+
+#[test]
+fn batch_refuses_a_change_of_players() -> Outcome {
+    let registry = registry()?;
+    let mut track = track_of(&registry, 1)?;
+    let before = players(&mut track)?;
+    let mut source = interface();
+    for atomic in [false, true] {
+        for step in [
+            r#"{"name":"play.player.add","args":{}}"#,
+            r#"{"name":"play.player.remove","args":{"player":0}}"#,
+        ] {
+            let batch = format!(r#"{{"atomic":{atomic},"steps":[{step}]}}"#);
+            let envelope = call_on_track(
+                &registry,
+                &mut track,
+                &mut source,
+                CallRequest::json("command.run_batch", &batch),
+            )?;
+            assert_eq!(
+                envelope.error_code(),
+                Some(codes::INVALID_ARGUMENTS),
+                "{batch}: {envelope:?}"
+            );
+            // The refusal says why, in both kinds of batch.
+            assert!(
+                envelope
+                    .to_json(&registry)
+                    .contains("a change of players passes alone, at the boundary"),
+                "{batch}: {envelope:?}"
+            );
+        }
+    }
+    // The players did not change: a change passes alone, at the boundary, past its hook.
+    assert_eq!(players(&mut track)?, before);
+    Ok(())
+}
+
+#[test]
+fn boundary_with_and_without_hook_allocates_nothing() -> Outcome {
+    let registry = registry()?;
+    let mut track = track_of(&registry, 2)?;
+    let mut first = agent(50, 0);
+    let mut second = agent(51, 1);
+    let mut source = interface();
+    let mut hook = RecordingHook::new(ChangeRoute::Here);
+    for round in 0..32 {
+        moved(&registry, &mut first, 1)?;
+        moved(&registry, &mut second, -1)?;
+        let _ = registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &format!("{{\"value\":{}}}", round + 2)),
+        );
+        // Every other step through a hook that allocates nothing: neither does the boundary.
+        let counted = if round % 2 == 0 {
+            allocation_counter::measure(|| {
+                track.step(&registry);
+            })
+        } else {
+            allocation_counter::measure(|| {
+                track.step_with(&registry, Some(&mut hook));
+            })
+        }
+        .count_total;
+        assert_eq!(counted, 0, "round {round}");
+        let _ = drain(&registry);
+        hook.before.clear();
+        hook.after.clear();
+    }
+    // An empty boundary does nothing either.
+    let counted = allocation_counter::measure(|| {
+        track.step(&registry);
+    })
+    .count_total;
+    assert_eq!(counted, 0);
+    Ok(())
+}
+
+/// Runs, as the systems of `track` sent them for the step it begins, a move then a set;
+/// the identity a system drew through the sink first.
+fn send_from_systems(registry: &Registry, track: &mut Track) -> StableId {
+    let tick = TickIndex(track.tick);
+    let mut sink = track
+        .commands
+        .sent_calls(registry, tick, track.id, &mut track.history);
+    let drawn = sink.ids().next();
+    let mut moved = crate::commands::NoResult::default();
+    run_sent_erased(
+        &DEMO_MOVE,
+        &MoveArgs { dx: 5 },
+        &mut moved,
+        &mut track.world,
+        &mut sink,
+    );
+    let mut set = ValueResult::default();
+    run_sent_erased(
+        &DEMO_SET,
+        &ValueArgs { value: 9 },
+        &mut set,
+        &mut track.world,
+        &mut sink,
+    );
+    drawn
+}
+
+/// One record of a step: its rank, its source, whether it carries a stamp, the number of
+/// the stamp.
+type RankedCall = (u32, SourceId, bool, u32);
+
+/// The records of `tick` on the main track, by rank.
+fn ranks_at(registry: &Registry, tick: u64) -> Vec<RankedCall> {
+    let mut ranks: Vec<RankedCall> = registry
+        .calls_page(MAIN, 0, usize::MAX)
+        .calls
+        .iter()
+        .filter(|call| call.tick == tick)
+        .map(|call| {
+            (
+                call.rank,
+                SourceId::from_word(call.source),
+                call.stamped,
+                call.stamp_seq,
+            )
+        })
+        .collect();
+    ranks.sort_by_key(|(rank, ..)| *rank);
+    ranks
+}
+
+/// One step played on a fresh registry: the commands of the systems, then a game action of
+/// an agent and a call of the interface.
+struct PlayedStep {
+    registry: Registry,
+    track: Track,
+    ui: CallSource,
+    player: CallSource,
+    /// The step played.
+    tick: u64,
+    /// The identity a system drew through the sink.
+    drawn: StableId,
+}
+
+impl PlayedStep {
+    fn play() -> Result<Self, Box<dyn std::error::Error>> {
+        let registry = registry()?;
+        let mut track = track_of(&registry, 1)?;
+        let mut ui = interface();
+        let mut player = agent(60, 0);
+        let _ = registry.call(&mut ui, CallRequest::json("demo.set", "{\"value\":2}"));
+        moved(&registry, &mut player, 1)?;
+        let tick = track.tick;
+        // (a) the commands of the systems, then (a′) and (b) at the same boundary.
+        let drawn = send_from_systems(&registry, &mut track);
+        track.step_with(&registry, None);
+        Ok(Self {
+            registry,
+            track,
+            ui,
+            player,
+            tick,
+            drawn,
+        })
+    }
+
+    /// What a replay must give again: the ranks of the step, the identity a system drew, the
+    /// identity the track draws next.
+    fn outcome(&mut self) -> (Vec<RankedCall>, StableId, StableId) {
+        (
+            ranks_at(&self.registry, self.tick),
+            self.drawn,
+            self.track.commands.ids.next(),
+        )
+    }
+}
+
+#[test]
+fn sent_commands_rank_before_surface_calls() -> Outcome {
+    let PlayedStep {
+        registry,
+        mut track,
+        mut ui,
+        player,
+        tick,
+        ..
+    } = PlayedStep::play()?;
+    let ranks = ranks_at(&registry, tick);
+    let numbers: Vec<u32> = ranks.iter().map(|(rank, ..)| *rank).collect();
+    assert_eq!(numbers, [0, 1, 2, 3], "one order, no rank twice: {ranks:?}");
+    // The systems' first: the move numbered by its rank, then the set.
+    assert_eq!(ranks[0], (0, SourceId::SYSTEM, true, 0));
+    assert_eq!(ranks[1], (1, SourceId::SYSTEM, false, 0));
+    // Then the game action of the agent, stamped, then the call of the interface.
+    assert_eq!(ranks[2], (2, player.id(), true, 0));
+    assert_eq!(ranks[3], (3, ui.id(), false, 0));
+    // A boundary no sink opened starts its ranks again.
+    let _ = registry.call(&mut ui, CallRequest::json("demo.set", "{\"value\":3}"));
+    let next = track.tick;
+    track.step_with(&registry, None);
+    let numbers: Vec<u32> = ranks_at(&registry, next)
+        .iter()
+        .map(|(rank, ..)| *rank)
+        .collect();
+    assert_eq!(numbers, [0]);
+    Ok(())
+}
+
+#[test]
+fn second_sink_of_a_step_goes_on_with_its_ranks() -> Outcome {
+    let registry = registry()?;
+    let mut track = track_of(&registry, 1)?;
+    let mut ui = interface();
+    let _ = registry.call(&mut ui, CallRequest::json("demo.set", "{\"value\":2}"));
+    let tick = track.tick;
+    // Two sinks for the same step, then its boundary: one order, no rank twice.
+    send_from_systems(&registry, &mut track);
+    send_from_systems(&registry, &mut track);
+    track.step_with(&registry, None);
+    let numbers: Vec<u32> = ranks_at(&registry, tick)
+        .iter()
+        .map(|(rank, ..)| *rank)
+        .collect();
+    assert_eq!(numbers, [0, 1, 2, 3, 4]);
+    Ok(())
+}
+
+#[test]
+fn same_ranks_and_identities_on_replay() -> Outcome {
+    let played = PlayedStep::play()?.outcome();
+    assert_eq!(played.0.len(), 4);
+    // Played again from the start: the same ranks, sources, stamps, identities.
+    assert_eq!(PlayedStep::play()?.outcome(), played);
+    Ok(())
+}
+
+#[test]
+fn sent_calls_allocate_nothing() -> Outcome {
+    let registry = registry()?;
+    let mut track = track_of(&registry, 1)?;
+    let mut ui = interface();
+    let mut player = agent(61, 0);
+    // Warm: a first step that begins with commands of the systems.
+    send_from_systems(&registry, &mut track);
+    track.step_with(&registry, None);
+    let _ = drain(&registry);
+    for round in 0..16 {
+        let _ = registry.call(
+            &mut ui,
+            CallRequest::json("demo.set", &format!("{{\"value\":{}}}", round + 2)),
+        );
+        moved(&registry, &mut player, 1)?;
+        let counted = allocation_counter::measure(|| {
+            send_from_systems(&registry, &mut track);
+            track.step_with(&registry, None);
+        })
+        .count_total;
+        assert_eq!(counted, 0, "round {round}");
+        let _ = drain(&registry);
+    }
+    Ok(())
+}
+
+/// Four identities of a fresh track: the first three drawn by its systems through the sink
+/// (or, `through_sink` false, by its boundary), the last by its boundary.
+fn drawn_on_a_fresh_track(through_sink: bool) -> Result<Vec<StableId>, Box<dyn std::error::Error>> {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let tick = TickIndex(track.tick);
+    let mut drawn: Vec<StableId> = if through_sink {
+        let mut sink = track
+            .commands
+            .sent_calls(&registry, tick, MAIN, &mut track.history);
+        (0..3).map(|_| sink.ids().next()).collect()
+    } else {
+        (0..3).map(|_| track.commands.ids.next()).collect()
+    };
+    drawn.push(track.commands.ids.next());
+    Ok(drawn)
+}
+
+#[test]
+fn sent_calls_draw_track_identities() -> Outcome {
+    let drawn = drawn_on_a_fresh_track(true)?;
+    // Replayed: the same identities, in the same order.
+    assert_eq!(drawn_on_a_fresh_track(true)?, drawn);
+    // They are the track's own: the same as its boundary would draw, and it goes on after.
+    assert_eq!(drawn_on_a_fresh_track(false)?, drawn);
+    Ok(())
+}
+
+static GLOBAL_SET_OF: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&GI_SET],
+    topics: &[],
+};
+
+/// One pass of node S2 on what `global` holds, measured: its allocations.
+fn counted_pass(
+    registry: &Registry,
+    global: &mut GlobalCommands,
+    main: &mut Track,
+    lent: &mut TestWorld,
+    tick: TickIndex,
+) -> u64 {
+    reported_pass(registry, global, main, lent, tick).0
+}
+
+/// One pass of node S2 on what `global` holds, measured: its allocations and its report.
+fn reported_pass(
+    registry: &Registry,
+    global: &mut GlobalCommands,
+    main: &mut Track,
+    lent: &mut TestWorld,
+    tick: TickIndex,
+) -> (u64, BoundaryReport) {
+    let mut report = BoundaryReport::default();
+    let counted = allocation_counter::measure(|| {
+        report = apply_global_writes(
+            registry,
+            global.input(lent, &mut main.history, tick, None, Nanos(u64::MAX)),
+        );
+    })
+    .count_total;
+    (counted, report)
+}
+
+/// What the page `command.status` counts as left for want of a place for answers: the
+/// field published.
+fn room_on_the_page(registry: &Registry) -> Result<u64, Box<dyn std::error::Error>> {
+    let mut source = interface();
+    let page = registry
+        .call(&mut source, CallRequest::json("command.status", "{}"))
+        .ready()
+        .ok_or("read at once")?;
+    let page: serde_json::Value = serde_json::from_str(&page.to_json(registry))?;
+    // A number of 64 bits travels as text.
+    Ok(page
+        .pointer("/result/deferred_by_room")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("the count on the page")?
+        .parse()?)
+}
+
+/// The parts of a service lot of test: the registry, its main track, what the lot lends,
+/// what node S2 holds.
+struct BoundedService {
+    registry: Registry,
+    main: Track,
+    lent: TestWorld,
+    global: GlobalCommands,
+}
+
+impl BoundedService {
+    /// A registry whose global queue and outbound queue hold their least places, its main
+    /// track, what the lot lends, and what node S2 holds, opened once and warmed (what the
+    /// storage of test makes at its first service is made).
+    fn open() -> Result<Self, Box<dyn std::error::Error>> {
+        let mut values = settings();
+        least_queues(&mut values);
+        let registry = registry_with(&values, host(true), |builder| {
+            builder.add_set(&GLOBAL_SET_OF)
+        })?;
+        let mut main = Track::open(&registry, MAIN)?;
+        let mut lent = TestWorld::new(&main.limits, LEAST_INBOUND_PLACES);
+        let mut global = registry.open_global().ok_or("a range of identities")?;
+        counted_pass(&registry, &mut global, &mut main, &mut lent, TickIndex(0));
+        Ok(Self {
+            registry,
+            main,
+            lent,
+            global,
+        })
+    }
+
+    /// One pass of node S2, measured: its allocations and its report.
+    fn pass(&mut self) -> (u64, BoundaryReport) {
+        let played = TickIndex(self.main.tick);
+        reported_pass(
+            &self.registry,
+            &mut self.global,
+            &mut self.main,
+            &mut self.lent,
+            played,
+        )
+    }
+
+    /// The table full: the outbound queue filled, then as many answers as the global queue
+    /// holds calls, left in the table by a pass.
+    fn fill_the_table(&mut self) -> Outcome {
+        while self.registry.outbound.push(filler()).is_ok() {}
+        let mut source = interface();
+        for value in 0..i64::try_from(self.registry.global_queue.capacity())? {
+            let _ = self.registry.call(
+                &mut source,
+                CallRequest::json("gi.set", &format!("{{\"value\":{value}}}")),
+            );
+        }
+        self.main.step(&self.registry);
+        self.pass();
+        assert_eq!(self.global.waiting(), self.registry.global_queue.capacity());
+        Ok(())
+    }
+}
+
+#[test]
+fn global_table_bound_holds_for_ends_and_retries() -> Outcome {
+    let mut service = BoundedService::open()?;
+    service.fill_the_table()?;
+    let registry = &service.registry;
+    // Ends applied in slices, and commands that wait for a retry, while the table is full.
+    for number in 1..=3 {
+        registry
+            .poses
+            .push(numbered(80, number))
+            .map_err(|_| "a pose")?;
+    }
+    for number in 4..=5 {
+        registry
+            .later
+            .push(numbered(80, number))
+            .map_err(|_| "a place")?;
+    }
+    registry
+        .retry_carried
+        .store(true, core::sync::atomic::Ordering::Release);
+    let (counted, report) = service.pass();
+    assert_eq!(counted, 0);
+    // Each stays in its list, in its order; each counted, once, as left for want of a
+    // place: the three ends and the two retries.
+    let registry = &service.registry;
+    assert_eq!((registry.poses.len(), registry.later.len()), (3, 2));
+    assert_eq!((report.deferred_by_room, report.deferred_by_budget), (5, 0));
+    assert_eq!(service.global.waiting(), registry.global_queue.capacity());
+    // Room made: the table goes out, then they come, the retry first, each list in order.
+    let _ = drain(registry);
+    let (counted, _) = service.pass();
+    assert_eq!(counted, 0);
+    let _ = drain(&service.registry);
+    service.pass();
+    let came: Vec<u32> = drain(&service.registry)
+        .iter()
+        .map(|envelope| envelope.invocation.seq)
+        .collect();
+    assert_eq!(came, [4, 5, 1, 2, 3]);
+    Ok(())
+}
+
+#[test]
+fn global_commands_open_once_and_never_grow() -> Outcome {
+    let BoundedService {
+        registry,
+        mut main,
+        mut lent,
+        mut global,
+    } = BoundedService::open()?;
+    // Opened once, before the first lot of service; its identities are a range of its own.
+    let drawn = global
+        .input(&mut lent, &mut main.history, TickIndex(0), None, Nanos(0))
+        .ids
+        .next();
+    assert_ne!(drawn, main.commands.ids.next());
+    // The outbound queue full: every answer of a pass waits in its table.
+    while registry.outbound.push(filler()).is_ok() {}
+    let mut source = interface();
+    let places = registry.global_queue.capacity();
+    let batch = i64::try_from(places)?;
+    // A batch of calls of the main track for S2, its values from `first` on: the global
+    // queue full.
+    let mut queue_batch = |main: &mut Track, first: i64| -> Outcome {
+        for value in first..first + batch {
+            let _ = registry.call(
+                &mut source,
+                CallRequest::json("gi.set", &format!("{{\"value\":{value}}}")),
+            );
+        }
+        main.step(&registry);
+        assert_eq!(registry.global_queue.len(), places);
+        Ok(())
+    };
+    for round in 0..2 {
+        let played = TickIndex(main.tick);
+        queue_batch(&mut main, 0)?;
+        // As many answers as the global queue held calls: the table reserved holds them.
+        let counted = counted_pass(&registry, &mut global, &mut main, &mut lent, played);
+        assert_eq!(counted, 0, "round {round}");
+        assert_eq!(global.waiting(), places);
+        // A second batch while the table and the outbound queue are full: it waits in the
+        // global queue, the table never grows.
+        queue_batch(&mut main, batch)?;
+        let counted_before = room_on_the_page(&registry)?;
+        for pass in 0..3 {
+            let (counted, report) =
+                reported_pass(&registry, &mut global, &mut main, &mut lent, played);
+            assert_eq!(counted, 0, "round {round}, pass {pass}");
+            assert_eq!(global.waiting(), places);
+            assert_eq!(registry.global_queue.len(), places);
+            // Left for want of a place, never by the budget.
+            assert_eq!(
+                (report.deferred_by_room, report.deferred_by_budget),
+                (u32::try_from(places)?, 0)
+            );
+        }
+        // Counted once however many passes they wait.
+        assert_eq!(
+            room_on_the_page(&registry)? - counted_before,
+            u64::try_from(places)?
+        );
+        // Room made: the first batch goes out in its order, the second takes the table.
+        let _ = drain(&registry);
+        let counted = counted_pass(&registry, &mut global, &mut main, &mut lent, played);
+        assert_eq!(counted, 0, "round {round}");
+        assert_eq!(global.waiting(), places);
+        assert_eq!(
+            set_values(&drain(&registry)),
+            (0..batch).collect::<Vec<_>>()
+        );
+        // Then the second, in its order.
+        let counted = counted_pass(&registry, &mut global, &mut main, &mut lent, played);
+        assert_eq!(counted, 0, "round {round}");
+        assert_eq!(global.waiting(), 0);
+        let out = drain(&registry);
+        assert_eq!(set_values(&out), (batch..2 * batch).collect::<Vec<_>>());
+        // Full again for the next round.
+        for _ in 0..out.len() {
+            registry
+                .outbound
+                .push(filler())
+                .map_err(|_| "a place out")?;
+        }
+    }
+    Ok(())
+}
+
+/// The values the answers of `gi.set` among `out` set, in their order.
+fn set_values(out: &[Box<Envelope>]) -> Vec<i64> {
+    out.iter()
+        .filter_map(|envelope| envelope.result_as::<ValueResult>().map(|set| set.value))
+        .collect()
+}
+
+#[test]
+fn code_outside_the_registry_is_recorded_as_no_code() -> Outcome {
+    let registry = registry()?;
+    let outside = t3dd_base::ErrorCode::declare("demo.never_declared");
+    // The one marker of the record, whoever writes it.
+    assert_eq!(registry.code_rank(outside), crate::record::NO_CODE);
+    assert_ne!(
+        registry.code_rank(codes::INVALID_ARGUMENTS),
+        crate::record::NO_CODE
+    );
+    Ok(())
+}

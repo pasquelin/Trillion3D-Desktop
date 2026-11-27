@@ -174,7 +174,10 @@ pub struct Envelope {
     pub(crate) group: StepGroup,
     /// How it reached the boundary.
     pub(crate) kind: CallKind,
-    /// Counted once in `deferred_by_budget`.
+    /// Its wait counted already, once, in `deferred_by_budget` or `deferred_by_room`: left by
+    /// the budget of the boundary of its track, or in a list of node S2 (the ends in slices,
+    /// the starts held, the commands waiting for a retry), where it is cleared when the call
+    /// enters the list and kept while the call stays there, whatever its place.
     pub(crate) counted: bool,
     /// Written once to the record of the global commands, by node S2: a prepared command at
     /// its preparation, never again at its end.

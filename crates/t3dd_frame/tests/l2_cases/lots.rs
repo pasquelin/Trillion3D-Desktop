@@ -228,25 +228,50 @@ fn lockstep_alternates_steps_and_images() {
 fn conductor_never_runs_the_probe() {
     within(|| {
         let mut rig = Rig::with(
-            &config(2, Some(1)),
+            &config(
+                2,
+                Some(t3dd_tasks::ThrottleConfig::SHORTEST_INTERVAL.0 / t3dd_base::NS_PER_MS),
+            ),
             &FrameSettings::default(),
             ConductorDrive::Owned,
         );
         let probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.probe", Rate::whole(120), false, &probe, service);
-        // Stopped once the track played in real time: a state, not a pause.
-        let counting = Arc::clone(&probe);
-        rig.run_until(Duration::from_secs(10), move || {
-            counting.count_of(track) > 10
-        });
-        assert!(probe.count_of(track) > 10, "the track played in real time");
-        let status = rig.scheduler.status();
-        let probes = Counter::ALL
-            .iter()
-            .position(|counter| *counter == Counter::ProbesRun)
-            .map_or(0, |at| status.counters[at]);
-        assert!(probes > 0, "the probe ran, on the workers");
+        // Stopped once the track played in real time for two intervals of the probe, the
+        // shortest its setting admits: a state, not a pause.
+        let interval = t3dd_tasks::ThrottleConfig::SHORTEST_INTERVAL.0;
+        let frames =
+            usize::try_from(2 * 120 * interval / t3dd_base::NS_PER_SECOND).unwrap_or(usize::MAX);
+        // Played by windows of two intervals until the probe ran: a loaded machine may leave
+        // no rest to the workers within one window, so the fact is waited for, under a bound.
+        let (started, limit) = (Instant::now(), crate::l2_common::INNER_LIMIT);
+        let mut played = 0;
+        loop {
+            played += frames;
+            let counting = Arc::clone(&probe);
+            let target = played;
+            // One bound for the whole wait: each window has what the loop has left.
+            rig.run_until(limit.saturating_sub(started.elapsed()), move || {
+                counting.count_of(track) > target
+            });
+            // Both facts read, then judged: the bound fails the test, it never excuses one.
+            let reached = probe.count_of(track) > played;
+            let status = rig.scheduler.status();
+            let probes = Counter::ALL
+                .iter()
+                .position(|counter| *counter == Counter::ProbesRun)
+                .map_or(0, |at| status.counters[at]);
+            // What is missing, said before any exit: the probe at the bound, or else the track.
+            assert!(
+                probes > 0 || started.elapsed() < limit,
+                "the probe ran, on the workers"
+            );
+            assert!(reached, "the track played in real time");
+            if probes > 0 {
+                break;
+            }
+        }
         // The conductor has no place of participant: it runs no task, the probe neither.
         let threads = rig.scheduler.thread_list();
         let conductor = threads
@@ -374,11 +399,13 @@ fn lockstep_raise_of_pending_ticks_is_journaled() {
     });
 }
 
-/// A scheduler of one worker of frame whose queues hold four tasks: what `jam` fills.
+/// A scheduler of one worker of frame whose queues hold the fewest tasks their settings admit:
+/// what `jam` fills.
 fn short_queues() -> t3dd_tasks::SchedulerConfig {
     let mut config = config(1, None);
-    config.global_queue_slots = Count::Set(4);
-    config.local_queue_slots = 4;
+    config.global_queue_slots =
+        Count::Set(*t3dd_tasks::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start());
+    config.local_queue_slots = *t3dd_tasks::TaskSettings::LOCAL_QUEUE_SLOTS_RANGE.start();
     config
 }
 

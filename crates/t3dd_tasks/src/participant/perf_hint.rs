@@ -18,25 +18,23 @@ use super::{Occupant, Shared};
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct OsThreadId(pub u64);
 
-/// What the system said of the session.
+/// Fixed (structure): what the system said of the session, by the byte the scheduler stores
+/// it in.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
 pub enum PerfHintState {
     /// No session: the empty sink, or `task.perf_hint` off.
-    Absent,
+    Absent = 0,
     /// A session runs.
-    Active,
+    Active = 1,
     /// The system refused it.
-    Refused,
+    Refused = 2,
 }
 
 impl PerfHintState {
     /// Its stored value.
     pub(crate) const fn to_u8(self) -> u8 {
-        match self {
-            Self::Absent => 0,
-            Self::Active => 1,
-            Self::Refused => 2,
-        }
+        self as u8
     }
 
     /// From its stored value.
@@ -150,14 +148,18 @@ pub(crate) fn serve_perf_hint(shared: &Shared) {
             state = PerfHintState::Absent;
         }
         let wanted = shared.tunables.perf_hint.load(Ordering::Acquire);
+        let period = shared.tunables.frame_period_ns.load(Ordering::Relaxed);
         if wanted && state != PerfHintState::Active {
-            let threads: Vec<OsThreadId> = shared.slots[..shared.worker_places]
-                .iter()
-                .filter(|slot| slot.occupant() == Occupant::FrameWorker)
-                .map(|slot| OsThreadId(slot.state.os_id.load(Ordering::Acquire)))
-                .collect();
-            let period = shared.tunables.frame_period_ns.load(Ordering::Relaxed);
-            state = session.sink.open(&threads, period);
+            // A session opens with its target: while the period is unknown (amendment 26
+            // point 16 (h)), none; the first `set_target_frame_period` asks again.
+            if period != 0 {
+                let threads: Vec<OsThreadId> = shared.slots[..shared.worker_places]
+                    .iter()
+                    .filter(|slot| slot.occupant() == Occupant::FrameWorker)
+                    .map(|slot| OsThreadId(slot.state.os_id.load(Ordering::Acquire)))
+                    .collect();
+                state = session.sink.open(&threads, period);
+            }
         } else if !wanted && state == PerfHintState::Active {
             session.sink.close();
             state = PerfHintState::Absent;

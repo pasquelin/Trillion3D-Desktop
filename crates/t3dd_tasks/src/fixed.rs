@@ -25,7 +25,11 @@ pub struct TaskKind {
 /// The payload of a task of fixed payload: four words (handles, indices, small numbers),
 /// never a reference. Four words: an invariant of the structure of the reserve (§9).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct TaskPayload(pub [u64; 4]);
+pub struct TaskPayload(pub [u64; PAYLOAD_WORDS]);
+
+/// Fixed (structure): the words of the payload of a task of fixed payload: an invariant of
+/// the structure of the reserve (§9).
+pub(crate) const PAYLOAD_WORDS: usize = 4;
 
 /// What a boxed task declares of itself (§3.10, §3.13).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -116,12 +120,16 @@ fn free_list(range: core::ops::Range<u32>) -> BoundedQueue<u32> {
     free
 }
 
+/// Fixed (structure): the slots of one reserve whose count does not hold in the numbers of a
+/// slot: half of them, so that the two reserves hold together.
+const HALF_THE_SLOTS: u32 = u32::MAX / 2;
+
 impl TaskPool {
     /// A reserve of `fixed` slots of fixed payload and `boxed` slots of boxed tasks, all
     /// reserved now.
     pub(crate) fn new(fixed: NonZeroUsize, boxed: NonZeroUsize) -> Self {
-        let boxed_count = u32::try_from(boxed.get()).unwrap_or(u32::MAX / 2);
-        let fixed_count = u32::try_from(fixed.get()).unwrap_or(u32::MAX / 2);
+        let boxed_count = u32::try_from(boxed.get()).unwrap_or(HALF_THE_SLOTS);
+        let fixed_count = u32::try_from(fixed.get()).unwrap_or(HALF_THE_SLOTS);
         let total = boxed_count.saturating_add(fixed_count);
         Self {
             slots: (0..total)

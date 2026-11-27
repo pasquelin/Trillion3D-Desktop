@@ -1766,6 +1766,7 @@ dependencies = [
 name = "t3dd_mcp"
 version = "0.0.0"
 dependencies = [
+ "allocation-counter",
  "jsonschema",
  "rmcp",
  "serde",

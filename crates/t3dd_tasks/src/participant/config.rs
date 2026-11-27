@@ -1,11 +1,19 @@
 //! The values of the settings `task.*` the scheduler runs with (§9), resolved by the facade
 //! (the settings are declared by lot L5, through `reglages.md`): a plain value, read at
 //! start and at each change (`Scheduler::apply`), never by name on a hot path. Each default
-//! below is the one §9 declares; a value the rule of the machine gives is `Auto` here and
-//! derived from the topology by the rules of t3dd_topology.
+//! is written once, in the declaration of its setting (`TaskSettingSets`, amendment 26 point
+//! 1): `SchedulerConfig::default()` is the configuration of the declared defaults. A value
+//! the rule of the machine gives is `Auto` here and derived from the topology by the rules of
+//! t3dd_topology.
 
-use t3dd_base::NanoDuration;
-use t3dd_topology::{Placement, ThreadClass};
+use core::ops::RangeInclusive;
+
+use t3dd_alloc::settings::ArenaRetention;
+use t3dd_base::noise::NoiseRule;
+use t3dd_base::{NS_PER_MS, NanoDuration};
+use t3dd_topology::{Placement, ThreadClass, WorkerRules};
+
+use crate::commands::TaskThrottleSettings;
 
 /// A count the author may set, or leave to the rule of the machine.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -76,6 +84,34 @@ impl ProbeValue {
     }
 }
 
+/// The rule of a reserve made at start (`task.job_slots.*`, `task.global_queue_slots.*`,
+/// `task.fixed_task_slots.*`, amendment 26 point 4): places per participant possible, at
+/// least `least`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ReserveRule {
+    /// The places per participant possible.
+    pub per_participant: u32,
+    /// The fewest places, whatever the machine.
+    pub least: u32,
+}
+
+impl ReserveRule {
+    /// The places of the reserve for `participants` participants possible.
+    pub fn places(&self, participants: u32) -> u32 {
+        participants
+            .saturating_mul(self.per_participant)
+            .max(self.least)
+    }
+
+    /// The places of the reserve for `participants` participants possible, within `range`,
+    /// the range of the setting the rule stands for: what the registry shows and what the
+    /// scheduler reserves, by this one function (amendment 26 point 19 (c)).
+    pub(crate) fn places_within(&self, participants: u32, range: RangeInclusive<u32>) -> u32 {
+        self.places(participants)
+            .clamp(*range.start(), *range.end())
+    }
+}
+
 /// The speed probe and the measure of the ratio of the levels (§3.25 point 3, `task.throttle.*`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ThrottleConfig {
@@ -90,6 +126,8 @@ pub struct ThrottleConfig {
     pub least_iterations: u32,
     /// `task.throttle.min_resolution_multiple`.
     pub min_resolution_multiple: u32,
+    /// `task.throttle.calibration_runs`: the runs timed at each length tried.
+    pub calibration_runs: u32,
     /// `task.throttle.slowdown_factor`: the rule, the author's number, or empty.
     pub slowdown_factor: ProbeValue,
     /// `task.throttle.release_factor`: the rule, the author's number, or empty.
@@ -105,82 +143,52 @@ pub struct ThrottleConfig {
     pub level_interrupt_factor: f64,
     /// `task.throttle.level_least_durations`.
     pub level_least_durations: u32,
+    /// `task.noise.*`: the rule the slowest group and the fastest part beyond.
+    pub noise: NoiseRule,
     /// `task.throttle.confirmations`.
     pub confirmations: u32,
-    /// `task.throttle.max_probe_age_ms`; `None`: the rule, ten intervals.
+    /// `task.throttle.max_probe_age_ms`; `None`: the rule, `max_probe_age_intervals`
+    /// intervals.
     pub max_probe_age: Option<NanoDuration>,
+    /// `task.throttle.max_probe_age_intervals`: what the rule of the age counts.
+    pub max_probe_age_intervals: u32,
     /// `task.throttle.confined_probes`: 0 is off.
     pub confined_probes: u32,
 }
 
-/// Milliseconds in nanoseconds.
-const MS: u64 = 1_000_000;
-
-/// `task.topology.reread_interval_ms`, default, in milliseconds: 2 000 (§3.25 point 8); the
-/// setting declares it from here.
-pub const DEFAULT_REREAD_INTERVAL_MS: u32 = 2_000;
-/// The same, as a duration.
-pub const DEFAULT_REREAD_INTERVAL: NanoDuration =
-    NanoDuration(DEFAULT_REREAD_INTERVAL_MS as u64 * MS);
-/// `task.throttle.factor_margin`, default: 0.25 (TM-3); the setting declares it from here.
-pub const DEFAULT_FACTOR_MARGIN: f64 = 0.25;
-/// The bounds of `task.throttle.max_probe_age_ms`, in milliseconds: what the rule of ten
-/// intervals gives is kept within them, as the setting declares them.
-pub const PROBE_AGE_LEAST_MS: u64 = 1_000;
-/// See `PROBE_AGE_LEAST_MS`.
-pub const PROBE_AGE_MOST_MS: u64 = 3_600_000;
-
 /// The age past which the probe is too old, in milliseconds, for an interval of rereading of
-/// `interval_ms` (`probe_age_rule`): ten intervals, within the bounds of the setting. One rule
-/// for the setting and for the scheduler.
-pub fn probe_age_rule_ms(interval_ms: u64) -> u64 {
+/// `interval_ms` (`probe_age_rule`): `intervals` intervals, within the bounds of the setting
+/// `task.throttle.max_probe_age_ms`. One rule for the setting and for the scheduler.
+pub fn probe_age_rule_ms(interval_ms: u64, intervals: u32) -> u64 {
+    let bounds = TaskThrottleSettings::MAX_PROBE_AGE_MS_RANGE;
     interval_ms
-        .saturating_mul(PROBE_AGE_INTERVALS)
-        .clamp(PROBE_AGE_LEAST_MS, PROBE_AGE_MOST_MS)
-}
-/// `task.throttle.level_calibration_ms`, default: 20 ms (TM-2).
-pub const DEFAULT_LEVEL_CALIBRATION: NanoDuration = NanoDuration(20 * MS);
-/// The intervals of rereading past which the probe is too old (`probe_age_rule`): ten.
-pub const PROBE_AGE_INTERVALS: u64 = 10;
-
-impl Default for ThrottleConfig {
-    fn default() -> Self {
-        Self {
-            probe: true,
-            interval: DEFAULT_REREAD_INTERVAL,
-            most_iterations: 1_048_576,
-            least_iterations: 256,
-            min_resolution_multiple: 100,
-            slowdown_factor: ProbeValue::Rule,
-            release_factor: ProbeValue::Rule,
-            factor_margin: DEFAULT_FACTOR_MARGIN,
-            level_ratio: ProbeValue::Rule,
-            level_calibration: DEFAULT_LEVEL_CALIBRATION,
-            level_interrupt_factor: 2.0,
-            level_least_durations: 64,
-            confirmations: 3,
-            max_probe_age: None,
-            confined_probes: 0,
-        }
-    }
+        .saturating_mul(u64::from(intervals))
+        .clamp(u64::from(*bounds.start()), u64::from(*bounds.end()))
 }
 
 impl ThrottleConfig {
-    /// The age past which the fact `cpu.throttled` is absent: the author's, or ten intervals
-    /// within the bounds of the setting, as `setting.get` shows it.
+    /// The shortest interval of the probe its setting admits (`task.topology.reread_interval_ms`),
+    /// besides 0, which runs nothing: the bound its check holds, read from there.
+    pub const SHORTEST_INTERVAL: NanoDuration =
+        NanoDuration(crate::commands::REREAD_INTERVAL_LEAST_MS * NS_PER_MS);
+
+    /// The age past which the fact `cpu.throttled` is absent: the author's, or
+    /// `max_probe_age_intervals` intervals within the bounds of the setting, as `setting.get`
+    /// shows it.
     pub fn probe_age_limit(&self) -> NanoDuration {
         self.max_probe_age.unwrap_or_else(|| {
-            NanoDuration(probe_age_rule_ms(self.interval.0 / MS).saturating_mul(MS))
+            NanoDuration(
+                probe_age_rule_ms(self.interval.0 / NS_PER_MS, self.max_probe_age_intervals)
+                    .saturating_mul(NS_PER_MS),
+            )
         })
     }
 }
 
-/// The period of the image aimed at before the conductor gives its own
-/// (`set_target_frame_period`): the default rhythm of `frame.md`, 120 steps per second
-/// (DEC-116). Budgets are fractions of it, never fixed durations.
-pub const DEFAULT_FRAME_PERIOD: NanoDuration = NanoDuration(8_333_333);
-
-/// The values of the settings `task.*` the scheduler runs with.
+/// The values of the settings `task.*` the scheduler runs with, and the few values of other
+/// domains it reads (the arena of each participant, the clock, the period of the image, the
+/// places of the jobs of the commands). `Default` is the configuration of the declared
+/// defaults (`TaskSettingSets::default`), the values of other domains at theirs.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct SchedulerConfig {
     /// `task.frame_workers` (0: the caller alone, §3.24 point 6).
@@ -193,10 +201,17 @@ pub struct SchedulerConfig {
     pub max_participants: Count,
     /// `task.attached_participants_max`.
     pub attached_participants_max: u32,
+    /// `task.rule.*`: the values of the rule of the numbers of workers, read at start.
+    pub worker_rules: WorkerRules,
     /// `task.global_queue_slots`.
     pub global_queue_slots: Count,
+    /// `task.global_queue_slots.*`: the rule of `Auto`, for the global queues and the boxed
+    /// tasks.
+    pub global_queue_rule: ReserveRule,
     /// `task.fixed_task_slots`.
     pub fixed_task_slots: Count,
+    /// `task.fixed_task_slots.*`: the rule of `Auto`.
+    pub fixed_task_rule: ReserveRule,
     /// `task.boxed_task_slots` (amendment 5, point 3): the boxed tasks in flight; `Auto`
     /// follows the rule of `task.global_queue_slots`.
     pub boxed_task_slots: Count,
@@ -207,17 +222,19 @@ pub struct SchedulerConfig {
     pub local_queue_slots: u32,
     /// `task.attached_inbox_slots`.
     pub attached_inbox_slots: u32,
-    /// `task.frame_class`.
+    /// `task.frame_class`, or in an editor `task.editor.class_while_playing`: the field admits
+    /// the choices of both, each judged by its declaration (amendment 26 point 20 (c)).
     pub frame_class: ThreadClass,
     /// `task.conductor_class`: the conductor and the attached threads that participate.
     pub conductor_class: ThreadClass,
     /// `task.service_class`; `None`: the rule (`service_class_rule`).
     pub service_class: Option<ThreadClass>,
-    /// `task.dedicated_class.<role>` of a thread of service, when its spec names none.
+    /// `task.dedicated_class.link`: the class of a dedicated thread of the role `Service`
+    /// whose spec names none.
     pub dedicated_class: ThreadClass,
-    /// `task.dedicated_class.peripheral`.
+    /// `task.dedicated_class.peripheral`: the role `Peripheral`.
     pub peripheral_class: ThreadClass,
-    /// `task.dedicated_class.peripheral_clock`.
+    /// `task.dedicated_class.peripheral_clock`: the role `Peripheral` of a clock.
     pub peripheral_clock_class: ThreadClass,
     /// `task.realtime_audio_fallback_class` (amendment 25 point 4): the class a thread asked
     /// in `RealtimeAudio` takes when the system refuses it; taken when the thread is made.
@@ -240,6 +257,11 @@ pub struct SchedulerConfig {
     pub spin_max_dispersion: f64,
     /// `task.spin_calibration.fallback_percentile`.
     pub spin_fallback_percentile: u32,
+    /// `task.spin_calibration.max_ms`: the longest the calibration of the spinning lasts.
+    pub spin_calibration_max: NanoDuration,
+    /// `task.spins_before_yield`: the turns a wait on another thread spins before it gives
+    /// the hand back, taken at the next rest of each worker.
+    pub spins_before_yield: u32,
     /// `task.wake_policy`.
     pub wake_policy: WakePolicy,
     /// `task.wake_burst_ratio`.
@@ -263,23 +285,45 @@ pub struct SchedulerConfig {
     pub stack_bytes_frame: usize,
     /// `task.stack_bytes.service`.
     pub stack_bytes_service: usize,
-    /// `task.stack_bytes.dedicated.<role>`, when a spec names none.
+    /// `task.stack_bytes.dedicated.link`: the stack of a dedicated thread of the link whose
+    /// spec names none.
     pub stack_bytes_dedicated: usize,
+    /// `task.stack_bytes.dedicated.peripheral`: the same, for a thread that waits for a
+    /// device.
+    pub stack_bytes_peripheral: usize,
+    /// `task.stack_bytes.dedicated.peripheral_clock`: the same, for a thread of a device
+    /// whose clock leads the loop.
+    pub stack_bytes_peripheral_clock: usize,
     /// `task.max_dedicated_threads`.
     pub max_dedicated_threads: u32,
+    /// `task.threads.per_place`: the threads the list keeps per place of participant.
+    pub threads_per_place: u32,
     /// `task.perf_hint`: `false` is `off`.
     pub perf_hint: bool,
     /// `task.perf_hint.queue_slots`: the places of the queue of the reports to the owner of
-    /// the session, from `PERF_HINT_QUEUE_SLOTS_MIN` to `PERF_HINT_QUEUE_SLOTS_MAX`; applied
-    /// at start.
+    /// the session; applied at start.
     pub perf_hint_queue_slots: u32,
+    /// `task.perf_hint.wake_fill_fraction`: the part of that queue filled that wakes its
+    /// owner; applied at start.
+    pub perf_hint_wake_fill_fraction: f64,
+    /// `task.topology.same_level_ratio`: how the topology tells levels apart where it reads
+    /// numbers (the dry run of `task.topology.reread` reads with it).
+    pub same_level_ratio: f64,
     /// `memory.arena.initial_bytes` (core.md §9): the arena of each participant; `None`:
     /// its rule, four pages read (amendment 6, point 2).
     pub arena_initial_bytes: Option<usize>,
+    /// `memory.arena.retention` (core.md amendment 24 point 11): what each arena of a worker
+    /// keeps after its stage, passed to it at its next rest (`WorkerArena::set_policy`).
+    pub arena_retention: ArenaRetention,
+    /// `memory.arena.high_water_window_s`, as a duration: passed with the retention.
+    pub arena_high_water_window: NanoDuration,
     /// The fact `clock.resolution_ns`: the step of the monotonic clock.
     pub clock_resolution: NanoDuration,
-    /// The period of the image until the conductor gives its own.
-    pub initial_frame_period: NanoDuration,
+    /// The period of the image until the conductor gives its own (`set_target_frame_period`):
+    /// the facade fills it with the rate of the main track (`frame.sim.rate_hz`). `None`: the
+    /// period is unknown, and the budgets that are fractions of it do not apply (amendment
+    /// 26 point 9).
+    pub initial_frame_period: Option<NanoDuration>,
     /// The speed probe.
     pub throttle: ThrottleConfig,
     /// The graphs (lot L3, amendment 12 point 1).
@@ -292,79 +336,10 @@ pub struct SchedulerConfig {
     pub jobs: crate::job::JobConfig,
 }
 
-/// Bytes in a mebibyte.
-const MIB: usize = 1 << 20;
-/// Bytes in a kibibyte.
-const KIB: usize = 1 << 10;
-
 impl Default for SchedulerConfig {
+    /// The declared defaults of every setting `task.*`, none written by an author: the rules
+    /// of the machine are left to the scheduler (`Auto`).
     fn default() -> Self {
-        Self {
-            frame_workers: Count::Auto,
-            service_workers: Count::Auto,
-            max_blocking: Count::Auto,
-            max_participants: Count::Auto,
-            attached_participants_max: 4,
-            global_queue_slots: Count::Auto,
-            fixed_task_slots: Count::Auto,
-            boxed_task_slots: Count::Auto,
-            pin_workers: None,
-            local_queue_slots: 256,
-            attached_inbox_slots: 256,
-            frame_class: ThreadClass::Critical,
-            conductor_class: ThreadClass::Critical,
-            service_class: None,
-            dedicated_class: ThreadClass::Economy,
-            peripheral_class: ThreadClass::Prompt,
-            peripheral_clock_class: ThreadClass::Critical,
-            realtime_audio_fallback_class: ThreadClass::Critical,
-            service_helps_frame: Choice::Auto,
-            tail_fast_only: Choice::Auto,
-            steal_domain_first: Choice::Auto,
-            spin_ratio_frame: 1.0,
-            spin_ratio_service: None,
-            spin_max_fraction: 1.0 / 256.0,
-            spin_round_trips: 200,
-            spin_max_dispersion: 4.0,
-            spin_fallback_percentile: 10,
-            wake_policy: WakePolicy::Chain,
-            wake_burst_ratio: 0.5,
-            max_searching_ratio: 0.5,
-            steal_retries: 1,
-            batch_budget_fraction: 1.0 / 16.0,
-            background_step_budget_fraction: 1.0 / 16.0,
-            frame_helps_background: FrameHelpsBackground::BetweenRuns,
-            counters: true,
-            overflow_report_interval: NanoDuration(1_000 * MS),
-            stack_bytes_frame: 2 * MIB,
-            stack_bytes_service: MIB,
-            stack_bytes_dedicated: 256 * KIB,
-            max_dedicated_threads: 16,
-            perf_hint: true,
-            perf_hint_queue_slots: 64,
-            arena_initial_bytes: None,
-            clock_resolution: NanoDuration(1),
-            initial_frame_period: DEFAULT_FRAME_PERIOD,
-            throttle: ThrottleConfig::default(),
-            graph: crate::graph::GraphConfig::default(),
-            lanes: crate::lane::LaneConfig::default(),
-            timers: crate::timer::TimerConfig::default(),
-            jobs: crate::job::JobConfig::default(),
-        }
+        crate::commands::TaskSettingSets::default().defaults_config()
     }
 }
-
-/// The least places of the queue of the performance hint (`task.perf_hint.queue_slots`).
-pub const PERF_HINT_QUEUE_SLOTS_MIN: u32 = 8;
-/// The most places of the queue of the performance hint.
-pub const PERF_HINT_QUEUE_SLOTS_MAX: u32 = 4_096;
-
-/// `GLOBAL_SLOTS_PER_PARTICIPANT` (§9, constants): a global queue holds 16 slots per
-/// possible participant...
-pub const GLOBAL_SLOTS_PER_PARTICIPANT: u32 = 16;
-/// ...and at least `GLOBAL_SLOTS_MIN`, the posts of a start (the modules of a rank).
-pub const GLOBAL_SLOTS_MIN: u32 = 1_024;
-/// `FIXED_TASKS_PER_PARTICIPANT`: the reserve holds 64 tasks per possible participant...
-pub const FIXED_TASKS_PER_PARTICIPANT: u32 = 64;
-/// ...and at least `FIXED_TASKS_MIN`.
-pub const FIXED_TASKS_MIN: u32 = 4_096;

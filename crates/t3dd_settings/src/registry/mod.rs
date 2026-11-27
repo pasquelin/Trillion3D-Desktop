@@ -872,9 +872,7 @@ impl SettingsRegistry {
         };
         let value = rule(&FactView::with_settings(&self.facts, reads, &lookup));
         if info.kind.check(&value).is_err() {
-            if !value.is_scalar() {
-                released.push(value);
-            }
+            release_into(value, released);
             return (info.declared.clone(), true);
         }
         match info.leaf.range {
@@ -1205,10 +1203,17 @@ pub(crate) fn put_at(
     }
     let mut moved = value.clone();
     let swapped = set.swap(field, &mut moved);
-    if !moved.is_scalar() {
-        released.push(moved);
-    }
+    release_into(moved, released);
     swapped
+}
+
+/// A value done with, into `released`, when it holds the heap (a text, a list): freed off the
+/// frame, never in it; a scalar holds nothing to free. The one writing of this rule, for the
+/// registry and its modules, which see it here; nothing outside the registry does.
+fn release_into(value: SettingValue, released: &mut Vec<SettingValue>) {
+    if !value.is_scalar() {
+        released.push(value);
+    }
 }
 
 /// Writes the setting at `field` of `set`, or the key `slot` of a setting per key.

@@ -1,14 +1,17 @@
 //! The places of the calls served at once (`mcp.concurrent_calls`, docs/design/commandes.md,
 //! amendment 30, points 5 and 9): one count shared by the three ways of serving, taken at once
 //! (the loop of the plan B), by a thread that waits (an exchange of HTTP), or by a task that
-//! awaits (`rmcp`). Those that wait are served in the order they came: a place given back goes
-//! to the first of them, and wakes it alone.
+//! awaits (`rmcp`, under the option of the same name: amendment 33 point 3). Those that wait are
+//! served in the order they came: a place given back goes to the first of them, and wakes it
+//! alone.
 
 use std::collections::VecDeque;
+#[cfg(feature = "rmcp")]
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
+#[cfg(feature = "rmcp")]
 use tokio::sync::Notify;
 
 /// One that waits for a place: what tells it the place is its own.
@@ -19,6 +22,7 @@ struct Waiter {
     /// Wakes it when it is a thread.
     thread: Condvar,
     /// Wakes it when it is a task.
+    #[cfg(feature = "rmcp")]
     task: Notify,
 }
 
@@ -65,6 +69,7 @@ impl Places {
             Some(waiter) => {
                 waiter.given.store(true, Ordering::Release);
                 waiter.thread.notify_one();
+                #[cfg(feature = "rmcp")]
                 waiter.task.notify_one();
             }
             None => state.free += 1,
@@ -130,6 +135,7 @@ impl Places {
 
     /// A place, the task awaiting in line for it. A task dropped while it waits leaves the
     /// line, and gives back the place it was just handed.
+    #[cfg(feature = "rmcp")]
     pub(crate) async fn take(self: &Arc<Self>) -> Place {
         let waiter = {
             let mut state = self.state();
@@ -160,12 +166,14 @@ impl Places {
 }
 
 /// A task in line for a place: leaves the line when dropped before it is served.
+#[cfg(feature = "rmcp")]
 struct InLine<'a> {
     places: &'a Places,
     waiter: Arc<Waiter>,
     served: bool,
 }
 
+#[cfg(feature = "rmcp")]
 impl Drop for InLine<'_> {
     fn drop(&mut self) {
         if !self.served {
@@ -176,7 +184,9 @@ impl Drop for InLine<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "rmcp")]
     use std::future::Future;
+    #[cfg(feature = "rmcp")]
     use std::task::{Context, Poll, Waker};
 
     use super::*;
@@ -196,6 +206,7 @@ mod tests {
         assert!(places.try_take().is_some());
     }
 
+    #[cfg(feature = "rmcp")]
     #[test]
     fn places_go_in_the_order_of_arrival() {
         let places = Places::new(1);
