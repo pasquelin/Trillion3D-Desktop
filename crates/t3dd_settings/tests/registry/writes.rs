@@ -10,7 +10,7 @@ use t3dd_settings::{
     Source, SourceSnapshot, VersionOut, WriteRequest, WriteStatus, codes, prepare_source,
 };
 
-use crate::{builder, file, freeze, key, prepared, run, set, value, write, write_in};
+use crate::{builder, dry_runs, file, freeze, key, prepared, run, set, value, write, write_in};
 
 #[test]
 fn identical_write_notifies_nobody() {
@@ -436,6 +436,65 @@ fn auto_value_returns_to_rule() {
         &replies[..],
         [ReplyOutcome::Written(Err(Refusal::WrongType { .. }))]
     ));
+}
+
+#[test]
+fn a_dry_run_of_a_masked_write_answers_as_the_write() {
+    // The dry run of the write of `a_masked_write_into_a_checked_set_is_done_and_says_masked`,
+    // outside the task and inside a pass: done, masked by the session, never refused for a
+    // combination the value does not make (`docs/design/reglages.md`, amendment 19, point 56
+    // (a)).
+    let mut registry = freeze(builder(HostProfile::Development));
+    assert!(
+        write(
+            &mut registry,
+            "task.throttle.release_factor",
+            SettingValue::Float(1.2)
+        )
+        .is_ok()
+    );
+    for tried in dry_runs(
+        &mut registry,
+        Source::User,
+        "task.throttle.release_factor",
+        SettingValue::Float(2.0),
+    ) {
+        let Ok(outcome) = tried else {
+            panic!("a masked write is done: {tried:?}");
+        };
+        assert_eq!(outcome.status, WriteStatus::Done);
+        assert!(outcome.dry_run);
+        let Some((position, masking)) = &outcome.masked_by else {
+            panic!("masked: {outcome:?}");
+        };
+        assert_eq!(
+            (position.source(), masking),
+            (Source::Session, &SettingValue::Float(1.2))
+        );
+    }
+}
+
+#[test]
+fn a_dry_run_of_a_wrong_combination_is_refused() {
+    // A release factor over the slowdown factor, in force once written: the dry run refuses it
+    // by the check of its set, which names the field written, outside the task and inside a
+    // pass, and poses nothing.
+    let mut registry = freeze(builder(HostProfile::Development));
+    for tried in dry_runs(
+        &mut registry,
+        Source::Session,
+        "task.throttle.release_factor",
+        SettingValue::Float(2.0),
+    ) {
+        let Err(Refusal::InvalidCombination { error }) = tried else {
+            panic!("refused: {tried:?}");
+        };
+        assert!(error.settings.contains(&"task.throttle.release_factor"));
+    }
+    assert_eq!(
+        value(&registry, "task.throttle.release_factor"),
+        SettingValue::Float(1.1)
+    );
 }
 
 #[test]

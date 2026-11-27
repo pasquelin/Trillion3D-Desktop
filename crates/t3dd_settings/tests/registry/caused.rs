@@ -818,6 +818,19 @@ fn a_write_right_with_a_waiting_value_is_not_refused() {
         panic!("the low bound is written: {replies:?}");
     };
     assert!(written.pending.is_some(), "{written:?}");
+    // Its dry run answers as the write, outside the task and inside a pass (point 56 (a)).
+    for tried in crate::dry_runs(
+        &mut registry,
+        t3dd_settings::Source::Session,
+        "rx.high",
+        SettingValue::Unsigned(5),
+    ) {
+        let Ok(outcome) = tried else {
+            panic!("the dry run admits it: {tried:?}");
+        };
+        assert_eq!(outcome.status, t3dd_settings::WriteStatus::Done);
+        assert_eq!(outcome.value, SettingValue::Unsigned(5));
+    }
     let (replies, version, _) = run(
         &mut registry,
         vec![set("rx.high", SettingValue::Unsigned(5))],

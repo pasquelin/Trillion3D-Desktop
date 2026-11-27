@@ -50,16 +50,27 @@ pub(crate) fn platform_path(platform: NameKey) -> Result<StoragePath, CommandErr
     ))
 }
 
+/// Where a value a command writes to a file of the author is posed, which says how it is
+/// checked before the file is written.
+#[derive(Clone, Copy)]
+pub(crate) enum Posed {
+    /// A value of a profile: checked as a file reads it, its kind and its bounds.
+    InProfile,
+    /// A value of the file of the project, or of the platform named: checked as the dry run
+    /// of a write checks it, the value posed in its source (`docs/design/reglages.md`,
+    /// amendment 19, point 56 (b)).
+    InFile(Option<NameKey>),
+}
+
 /// The value `text` of `name` checked by the registry for a file of `source`, as a command
 /// would write it (`docs/design/reglages.md` §3.8): a common value, the source admits it, the
-/// build does not fix it, its kind, its bounds, the limits of the device, the check of the
-/// set (`direct`; a value of a profile is checked as a file reads it, without them).
+/// build does not fix it, and what `checked_entry` checks.
 pub(crate) fn checked_value(
     registry: &mut SettingsRegistry,
     name: &str,
     text: &str,
     source: Source,
-    direct: bool,
+    posed: Posed,
 ) -> Result<(SettingKey, EntryValue), CommandError> {
     let key = writable_key(registry, name, source)?;
     let value = read_value(
@@ -68,23 +79,30 @@ pub(crate) fn checked_value(
         name,
         text,
     )?;
-    let value = checked_entry(registry, key, name, value, direct)?;
+    let value = checked_entry(registry, (key, source), name, value, posed)?;
     Ok((key, value))
 }
 
-/// The value `value` of `key` checked by the registry (its kind, its bounds, the limits of
-/// the device, the check of the set when `direct`); `auto` passes.
+/// The value `value` of `key` for the file of `source` checked by the registry as `posed`
+/// says; `auto` passes. A value of a file is checked as a dry run checks it: its kind, its
+/// bounds, the limits of the device, and the check of its set on the structure it would give,
+/// so that a value the session masks is not refused.
 fn checked_entry(
     registry: &mut SettingsRegistry,
-    key: SettingKey,
+    (key, source): (SettingKey, Source),
     name: &str,
     mut value: EntryValue,
-    direct: bool,
+    posed: Posed,
 ) -> Result<EntryValue, CommandError> {
     if let EntryValue::Value(value) = &mut value {
-        registry
-            .check_value(key, Ctx::Common, value, direct)
-            .map_err(|refusal| refusal_error(registry, name, &refusal))?;
+        let checked = match posed {
+            Posed::InProfile => registry.check_value(key, Ctx::Common, value, false),
+            Posed::InFile(platform) => {
+                let at = registry.posed_in(source, platform);
+                registry.check_posed(key, Ctx::Common, at, value)
+            }
+        };
+        checked.map_err(|refusal| refusal_error(registry, name, &refusal))?;
     }
     Ok(value)
 }
@@ -223,7 +241,7 @@ pub(crate) fn project_set(
         &args.name,
         &args.value,
         Source::Project,
-        true,
+        Posed::InFile(None),
     )?;
     let registry = service.registry();
     let section = section_of(registry, key);
@@ -299,7 +317,7 @@ pub(crate) fn platform_set(
             &args.name,
             value,
             Source::Platform,
-            true,
+            Posed::InFile(Some(platform)),
         )?;
         let section = section_of(service.registry(), key);
         change.push(FileEdit::Set {
@@ -720,7 +738,7 @@ fn profile_values(
             &given.name,
             &given.value,
             Source::Project,
-            false,
+            Posed::InProfile,
         )?;
         let registry = service.registry();
         if matches!(selects, Selects::Group(_))
@@ -1039,6 +1057,12 @@ pub(crate) fn save_to_file(
         SaveTarget::User => return Err(crate::commands::session::internal()),
     };
     let keys = session_keys(service.registry(), args)?;
+    // The platform named, for a platform file; a name it cannot be is refused below.
+    let posed = Posed::InFile(
+        args.platform
+            .as_deref()
+            .and_then(|name| name_key(name).ok()),
+    );
     let mut change = Vec::with_capacity(keys.len());
     let mut moved = Vec::with_capacity(keys.len());
     for key in &keys {
@@ -1053,9 +1077,15 @@ pub(crate) fn save_to_file(
         writable_key(registry, &name, source)?;
         // The value written is kept to compare at the pose only when it leaves the session.
         let value = if args.keep_in_session {
-            checked_entry(service.registry_mut(), *key, &name, held, true)?
+            checked_entry(service.registry_mut(), (*key, source), &name, held, posed)?
         } else {
-            let value = checked_entry(service.registry_mut(), *key, &name, held.clone(), true)?;
+            let value = checked_entry(
+                service.registry_mut(),
+                (*key, source),
+                &name,
+                held.clone(),
+                posed,
+            )?;
             moved.push((*key, held));
             value
         };

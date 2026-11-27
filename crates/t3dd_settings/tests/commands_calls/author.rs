@@ -753,3 +753,37 @@ fn the_session_given_up_after_a_save_to_the_project_says_its_refusals() -> Outco
     assert!(low < high, "{low} {high}");
     Ok(())
 }
+
+#[test]
+fn a_project_value_the_session_masks_is_written() -> Outcome {
+    // The session holds the low bound; the project is given one over the default high bound,
+    // which the session masks: checked as its dry run checks it, the value posed in the
+    // project, it is no wrong combination, and the file is written (`docs/design/reglages.md`,
+    // amendment 19, point 56 (b)).
+    let mut host = Host::new(Start::default());
+    let set = host.run("setting.set", r#"{"name":"duo.low","value":"2"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let written = host.run("setting.project.set", r#"{"name":"duo.low","value":"9"}"#);
+    assert_eq!(written.status, Status::Done, "{written:?}");
+    let text = host
+        .file(&project_path(PROJECT_FILE))
+        .ok_or("the file of the project")?;
+    assert!(text.contains("\"duo.low\" = 9"), "{text}");
+    assert_eq!(value(&mut host, "duo.low")?, "2");
+    Ok(())
+}
+
+#[test]
+fn a_project_value_that_breaks_its_set_is_refused_before_the_file() -> Outcome {
+    // Nothing masks a high bound of 0 given to the project, under the low bound: refused by
+    // the check of its set before any file is written.
+    let mut host = Host::new(Start::default());
+    let refused = host.run("setting.project.set", r#"{"name":"duo.high","value":"0"}"#);
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_COMBINATION),
+        "{refused:?}"
+    );
+    assert_eq!(host.file(&project_path(PROJECT_FILE)), None);
+    Ok(())
+}

@@ -290,6 +290,29 @@ pub fn write_in(source: Source, name: &str, value: EntryValue) -> SettingsEntry 
     })
 }
 
+/// The verdicts of a dry run of a write of `value` to `name` in `source`: planned outside the
+/// settings task (`try_write`), then inside a pass; nothing is posed.
+pub fn dry_runs(
+    registry: &mut SettingsRegistry,
+    source: Source,
+    name: &str,
+    value: SettingValue,
+) -> [Result<WriteOutcome, Refusal>; 2] {
+    let request = WriteRequest {
+        target: SettingTarget::Name(Box::from(name)),
+        value: EntryValue::Value(value),
+        source,
+        dry_run: true,
+    };
+    let outside = registry.try_write(&request);
+    let (replies, version, _) = run(registry, vec![SettingsEntry::Write(request)], 0);
+    assert!(version.is_none(), "a dry run takes no number");
+    match replies.into_iter().next() {
+        Some(ReplyOutcome::Written(inside)) => [outside, inside],
+        other => panic!("a write answers a write: {other:?}"),
+    }
+}
+
 /// A write of the session, by name.
 pub fn set(name: &str, value: SettingValue) -> SettingsEntry {
     write_in(Source::Session, name, EntryValue::Value(value))
