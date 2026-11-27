@@ -27,6 +27,11 @@ use t3dd_reflect::{NumericRange, Reflected};
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
+#[path = "common/lines.rs"]
+mod lines;
+
+use lines::{ChannelOutput, cancel, meta_latest, request};
+
 /// A value carried by a call and given back by it.
 #[command_args]
 #[reflect(name = "relay.value_args", default)]
@@ -132,7 +137,12 @@ fn facts() -> HostFacts {
 
 /// A registry of the foundation and of `relay`, frozen, in its `Arc`; its main track opened.
 fn registry() -> Result<(Arc<Registry>, Boundary), Box<dyn std::error::Error>> {
-    registry_with(&CommandSettingsValues::with_rules(None, 1 << 30))
+    registry_with(&command_settings())
+}
+
+/// The settings of the commands of the tests: those of their rules, a gibibyte of memory.
+fn command_settings() -> CommandSettingsValues {
+    CommandSettingsValues::with_rules(None, 1 << 30)
 }
 
 /// [`registry`] under the settings of the commands `settings`.
@@ -658,7 +668,7 @@ const LONG_WAIT_MS: u64 = 600_000;
 #[test]
 fn the_router_serves_the_waits_of_its_source() -> Outcome {
     // One wait at most for the source: the least `command.max_waiting_calls` admits.
-    let mut settings = CommandSettingsValues::with_rules(None, 1 << 30);
+    let mut settings = command_settings();
     settings.max_waiting_calls = t3dd_command::settings::bounds::MAX_WAITING_CALLS.0;
     let (registry, mut boundary) = registry_with(&settings)?;
     let gate = gate(&registry)?;
@@ -875,29 +885,6 @@ impl Drop for FedInput {
     }
 }
 
-/// The output of a plan B that hands each line written to the test.
-struct LinesOutput {
-    lines: Sender<Vec<u8>>,
-    line: Vec<u8>,
-}
-
-impl io::Write for LinesOutput {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        for byte in bytes {
-            if *byte == b'\n' {
-                let _gone = self.lines.send(std::mem::take(&mut self.line));
-            } else {
-                self.line.push(*byte);
-            }
-        }
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 /// A plan B served on a thread of the test, fed line by line.
 struct Serving {
     feed: Option<Sender<Vec<u8>>>,
@@ -927,7 +914,7 @@ impl Serving {
             dropped: Arc::clone(&dropped),
         };
         let serving = std::thread::spawn(move || {
-            let mut output = LinesOutput {
+            let mut output = ChannelOutput {
                 lines: out,
                 line: Vec::new(),
             };
@@ -986,11 +973,6 @@ impl Serving {
     }
 }
 
-/// A request of JSON-RPC.
-fn request(id: u64, method: &str, params: Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
-}
-
 /// A call of `name` with `arguments`, of the revision `2026-07-28`.
 fn call(id: u64, name: &str, arguments: Value) -> Value {
     request(
@@ -1000,19 +982,12 @@ fn call(id: u64, name: &str, arguments: Value) -> Value {
     )
 }
 
-/// The `_meta` of a request of the revision `2026-07-28`, of a client that answers elicitations.
+/// The `_meta` of a request of the revision `2026-07-28`, of a client that answers
+/// elicitations.
 fn meta() -> Value {
-    json!({
-        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-        "io.modelcontextprotocol/clientCapabilities": {"elicitation": {}},
-        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
-    })
-}
-
-/// The cancellation of the request `id`.
-fn cancel(id: u64) -> Value {
-    json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
-           "params": {"requestId": id}})
+    let mut meta = meta_latest();
+    meta["io.modelcontextprotocol/clientCapabilities"] = json!({"elicitation": {}});
+    meta
 }
 
 /// The threads of a host of the tests: the tool's, each recorded with its name.

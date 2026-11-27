@@ -18,6 +18,11 @@ use tokio::task::JoinHandle;
 
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
+mod lines;
+
+use lines::ChannelOutput;
+pub use lines::{cancel, meta_latest, request};
+
 /// The arguments of a move.
 #[command_args]
 #[reflect(name = "garden.move_args", default)]
@@ -307,20 +312,6 @@ pub fn approve_every_waiting(registry: &Registry) -> Result<usize, Box<dyn std::
         }
     }
     Ok(waiting.len())
-}
-
-/// A request of JSON-RPC.
-pub fn request(id: u64, method: &str, params: Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
-}
-
-/// The `_meta` of a request of the revision `2026-07-28`.
-pub fn meta_latest() -> Value {
-    json!({
-        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-        "io.modelcontextprotocol/clientCapabilities": {},
-        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
-    })
 }
 
 /// Which server a test drives.
@@ -692,29 +683,6 @@ impl std::io::BufRead for ChannelInput {
 
     fn consume(&mut self, taken: usize) {
         self.read = (self.read + taken).min(self.buffer.len());
-    }
-}
-
-/// An output of the tests that hands each line written to the test.
-struct ChannelOutput {
-    lines: std::sync::mpsc::Sender<Vec<u8>>,
-    line: Vec<u8>,
-}
-
-impl std::io::Write for ChannelOutput {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        for byte in bytes {
-            if *byte == b'\n' {
-                let _gone = self.lines.send(std::mem::take(&mut self.line));
-            } else {
-                self.line.push(*byte);
-            }
-        }
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
     }
 }
 

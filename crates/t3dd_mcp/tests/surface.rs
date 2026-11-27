@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use common::{
     MODULES, Outcome, PLANT_NAME, RegistryHost, Served, Step, answer_of, answer_to,
-    approve_every_waiting, bytes_then_closed, every_tool, input_of, lines_of, meta_latest,
+    approve_every_waiting, bytes_then_closed, cancel, every_tool, input_of, lines_of, meta_latest,
     plan_b_exchange, registry, request, session, session_unwaited, steps, written_bytes,
     written_then_closed,
 };
@@ -95,11 +95,6 @@ fn meta_with(more: Value) -> Value {
         meta.extend(more);
     }
     meta
-}
-
-/// The cancellation of the request `id`.
-fn cancel(id: u64) -> Value {
-    json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}})
 }
 
 /// The code of the error of the envelope of a result.
