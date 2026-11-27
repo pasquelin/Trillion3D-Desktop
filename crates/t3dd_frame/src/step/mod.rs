@@ -54,7 +54,7 @@ pub use on_world::OnWorld;
 pub(crate) use on_world::lot_of;
 pub use phase::PhaseName;
 pub use resources::STEP_RESOURCES;
-pub use state::{BoundarySettingsReader, TrackBoundary};
+pub use state::{BoundaryCommands, BoundarySettingsReader, TrackBoundary};
 pub(crate) use template::FRAME_MODULE;
 pub use template::{
     CompiledStep, STEP_GRAPH, StepBindRefused, StepGraph, StepSettings, StepSystem, StepTarget,
@@ -89,6 +89,10 @@ pub mod codes {
         /// The lot of a track is out, in flight: what waits for it to be home is tried again
         /// when it comes back.
         pub TRACK_LOT_OUT = "frame.track_lot_out"
+    );
+    t3dd_base::error_code!(
+        /// A track whose graph of steps plays no command: its boundary has no table to open.
+        pub TRACK_WITHOUT_COMMANDS = "frame.track_without_commands"
     );
 }
 
@@ -245,6 +249,16 @@ pub(crate) mod errors {
             codes::TRACK_LOT_OUT,
             message!("the lot of the track {track} is out: its boundary opens at home, between two of its lots", track = track.to_raw();
                      hint = "try again once the lot of the track is back"),
+        )
+    }
+
+    /// The graph of steps of `track` plays no command: its boundary is never opened, so that no
+    /// call to it waits for an answer that would never come.
+    pub(crate) fn track_without_commands(track: t3dd_base::TrackId) -> FrameError {
+        EngineError::new(
+            codes::TRACK_WITHOUT_COMMANDS,
+            message!("the graph of steps of the track {track} plays no command: its boundary has no table to open", track = track.to_raw();
+                     hint = "make its template with StepTemplate::with_commands"),
         )
     }
 

@@ -90,11 +90,8 @@ impl Bench {
             service,
             tally_world(),
         );
-        if let Some(reader) = reader
-            && let Err(error) = self
-                .rig
-                .conductor
-                .open_boundary(track, &self.registry, &reader)
+        if reader.is_some()
+            && let Err(error) = self.rig.conductor.open_boundary(track)
         {
             panic!("the boundary opens: {error}");
         }
@@ -443,23 +440,37 @@ fn open_boundary_says_a_lot_is_out() {
         // Its step 0 launched: the lot is out until a cycle takes it back.
         bench.rig.cycle(Nanos(bench.now));
         assert!(bench.rig.conductor.in_flight_of(track));
-        let refused = bench
-            .rig
-            .conductor
-            .open_boundary(track, &bench.registry, &TALLY_READER);
+        let refused = bench.rig.conductor.open_boundary(track);
         assert!(
             matches!(&refused, Err(error) if error.code == codes::TRACK_LOT_OUT),
             "{refused:?}"
         );
         // Back home, it opens.
         bench.step();
-        assert!(
-            bench
-                .rig
-                .conductor
-                .open_boundary(track, &bench.registry, &TALLY_READER)
-                .is_ok()
-        );
+        assert!(bench.rig.conductor.open_boundary(track).is_ok());
         assert!(bench.rig.home_lot(track).boundary.is_open());
+    });
+}
+
+#[test]
+fn open_boundary_refuses_a_track_without_commands() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let service = idle(&bench.rig);
+        let (track, _) = add_track_in(
+            &mut bench.rig,
+            "l3b.no_commands",
+            StepTemplate::ordinary(),
+            &[],
+            false,
+            service,
+            tally_world(),
+        );
+        let refused = bench.rig.conductor.open_boundary(track);
+        assert!(
+            matches!(&refused, Err(error) if error.code == codes::TRACK_WITHOUT_COMMANDS),
+            "{refused:?}"
+        );
+        assert!(!bench.rig.home_lot(track).boundary.is_open());
     });
 }

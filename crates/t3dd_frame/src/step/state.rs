@@ -46,10 +46,23 @@ impl core::fmt::Debug for BoundarySettingsReader {
 }
 
 /// What a template that plays the commands of its tracks holds: the registry of the commands,
-/// which node 1 and node 2 play the calls with, and the reader of the settings of node 1.
-pub(crate) struct BoundaryCommands {
+/// which node 1 and node 2 play the calls with, and the reader of the settings of node 1. The
+/// binding of its graph places a copy in the world of the track (`STEP_RESOURCES`), where the
+/// opening of the boundary takes it: one source for the table and for the nodes. Never read in
+/// a step.
+pub struct BoundaryCommands {
     pub(crate) registry: Arc<Registry>,
     pub(crate) reader: BoundarySettingsReader,
+}
+
+impl BoundaryCommands {
+    /// A copy: the registry shared, the reader copied. Off the frame.
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            registry: Arc::clone(&self.registry),
+            reader: self.reader,
+        }
+    }
 }
 
 /// The state of the boundary of a track, in its lot.
@@ -113,24 +126,29 @@ impl TrackBoundary {
         }
     }
 
-    /// Opens the table of the commands of `track`, whose world is `world`, at `rate`: the
-    /// budget and the bounds read in its copies by `reader`, the table opened with those bounds
-    /// (`Registry::open_track`), and the table of its reads placed in the world, sized by its
-    /// inbound queue. Off the frame, the world out of a step. A table opened again replaces the
-    /// one before, whose calls left answer that the track closed.
+    /// Opens the table of the commands of `track`, whose world is `world`, at `rate`, in the
+    /// registry the graph of steps bound to the world plays (`StepTemplate::with_commands`):
+    /// the budget and the bounds read in its copies by the reader of that graph, the table
+    /// opened with those bounds (`Registry::open_track`), and the table of its reads placed in
+    /// the world, sized by its inbound queue. Off the frame, the world out of a step. A table
+    /// opened again replaces the one before, whose calls left answer that the track closed.
     ///
     /// # Errors
     ///
-    /// The registry refused the table (bounds out of their range, no identifiers left); the
-    /// world refused the table of its reads (a step open, a borrow).
+    /// `frame.track_without_commands` for a world whose graph of steps plays no command; the
+    /// registry refused the table (bounds out of their range, no identifiers left); the world
+    /// refused the table of its reads (a step open, a borrow).
     pub fn open(
         &mut self,
-        registry: &Registry,
-        reader: &BoundarySettingsReader,
         track: TrackId,
         world: &mut World,
         rate: Rate,
     ) -> Result<(), FrameError> {
+        let Ok(source) = world.resource::<BoundaryCommands>() else {
+            return Err(errors::track_without_commands(track));
+        };
+        let (registry, reader) = (Arc::clone(&source.registry), source.reader);
+        drop(source);
         let compared_at = world.version();
         let (budget, play_limits) = (reader.read)(world, rate);
         let commands = registry
@@ -281,20 +299,17 @@ impl Default for TrackBoundary {
 
 impl FrameConductor {
     /// Opens the boundary of `track`, added by the host, at home: the table of its commands in
-    /// `registry`, the budget and the bounds of its node 1 read by `reader` in the copies of its
-    /// world (`TrackBoundary::open`). Off the frame, before its first lot or between two; a
-    /// track born in a lot of service is opened there, before its step 0.
+    /// the registry its graph of steps plays, the budget and the bounds of its node 1 read by
+    /// the reader of that graph in the copies of its world (`TrackBoundary::open`). Off the
+    /// frame, before its first lot or between two; a track born in a lot of service is opened
+    /// there, before its step 0.
     ///
     /// # Errors
     ///
     /// `frame.unknown_track` for a track the table does not hold; `frame.track_lot_out` for one
-    /// whose lot is out, tried again once it is back; the refusals of `TrackBoundary::open`.
-    pub fn open_boundary(
-        &mut self,
-        track: TrackId,
-        registry: &Registry,
-        reader: &BoundarySettingsReader,
-    ) -> Result<(), FrameError> {
+    /// whose lot is out, tried again once it is back; `frame.track_without_commands` for one
+    /// whose graph of steps plays no command; the refusals of `TrackBoundary::open`.
+    pub fn open_boundary(&mut self, track: TrackId) -> Result<(), FrameError> {
         self.tracks().find(track)?;
         let lot = self
             .track_lot(track)
@@ -303,6 +318,6 @@ impl FrameConductor {
         let crate::conductor::TrackLot {
             world, boundary, ..
         } = lot;
-        boundary.open(registry, reader, track, world, rate)
+        boundary.open(track, world, rate)
     }
 }

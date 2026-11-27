@@ -203,6 +203,7 @@ impl StepTemplate {
         } = self.variant;
         let families = self.families;
         let commands = self.commands;
+        let source = commands.as_ref().map(BoundaryCommands::share);
         // The phases of every system first, then the families, then the constraints: a phase
         // unknown is said as such, never as a cycle.
         for system in systems {
@@ -331,6 +332,7 @@ impl StepTemplate {
         }
         Ok(StepGraph {
             spec,
+            commands: source,
             systems: gathered,
             families,
             layout,
@@ -1021,6 +1023,8 @@ fn topological(before: &[Vec<usize>]) -> Result<Vec<usize>, Vec<bool>> {
 /// the nodes of each family are.
 pub struct StepGraph {
     spec: GraphSpec,
+    /// The commands it plays, which its binding places in the world.
+    commands: Option<BoundaryCommands>,
     systems: GraphSystems,
     families: Families,
     layout: Vec<FamilyNodes>,
@@ -1074,6 +1078,7 @@ impl StepGraph {
             .map_err(|error| errors::of_code(error.code(), "the scheduler"))?;
         Ok(CompiledStep {
             graph,
+            commands: self.commands,
             systems: self.systems,
             families: self.families,
             layout: self.layout,
@@ -1087,6 +1092,7 @@ impl StepGraph {
 /// its track (node S6, or S2 for a track being born), out of a step.
 pub struct CompiledStep {
     graph: CompiledGraph,
+    commands: Option<BoundaryCommands>,
     systems: GraphSystems,
     families: Families,
     layout: Vec<FamilyNodes>,
@@ -1109,7 +1115,9 @@ impl CompiledStep {
     /// Prepares `world` for the graph — a lane of deferred changes for each participant of the
     /// scheduler (`World::set_lanes`), then its systems (`World::prepare_systems`) — then binds
     /// it on a binding of its storage (`World::storage_binding`), which is given back once
-    /// bound; the clock of the step is placed in a world that declares it. Out of a step.
+    /// bound; the clock of the step is placed in a world that declares it, and, once bound, the
+    /// commands the graph plays (`BoundaryCommands`), where the boundary of the track opens its
+    /// table. Out of a step.
     ///
     /// # Errors
     ///
@@ -1143,6 +1151,7 @@ impl CompiledStep {
         };
         let Self {
             graph,
+            commands,
             systems,
             families,
             layout,
@@ -1150,7 +1159,10 @@ impl CompiledStep {
             lanes,
         } = self;
         match graph.bind(&mut binding) {
-            Ok(bound) => Ok(bound),
+            Ok(bound) => {
+                place_commands(world, commands);
+                Ok(bound)
+            }
             Err(refused) => Err(Box::new(StepBindRefused {
                 error: EngineError::new(
                     refused.error.code,
@@ -1159,6 +1171,7 @@ impl CompiledStep {
                 ),
                 step: CompiledStep {
                     graph: refused.graph,
+                    commands,
                     systems,
                     families,
                     layout,
@@ -1176,6 +1189,24 @@ impl CompiledStep {
             step: self,
         })
     }
+}
+
+/// The commands the graph just bound plays, placed in a world that declares them, where the
+/// opening of the boundary of its track takes them; none taken out. Off the frame.
+fn place_commands(world: &mut World, commands: Option<BoundaryCommands>) {
+    if world
+        .types()
+        .resources()
+        .key_of::<BoundaryCommands>()
+        .is_none()
+    {
+        return;
+    }
+    // The resource is declared, the world out of a step: neither can fail.
+    let _ = match commands {
+        Some(commands) => world.insert_resource(commands),
+        None => world.remove_resource::<BoundaryCommands>().map(|_| ()),
+    };
 }
 
 #[cfg(test)]

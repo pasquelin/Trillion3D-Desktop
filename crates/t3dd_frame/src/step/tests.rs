@@ -43,7 +43,8 @@ pub(crate) mod tally;
 
 use super::template::FRAME_MODULE;
 use super::{
-    BoundarySettingsReader, STEP_GRAPH, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate,
+    BoundaryCommands, BoundarySettingsReader, STEP_GRAPH, STEP_RESOURCES, StepSystem, StepTarget,
+    StepTemplate,
 };
 use crate::clock::{RateAnchor, SimClock, SimStep};
 use crate::conductor::{LotKind, TrackLot};
@@ -489,8 +490,7 @@ fn boundary_steps_allocate_nothing() -> Outcome {
     let mut before = |lot: &mut TrackLot, round: u32| -> Outcome {
         if round == 0 {
             let (track, rate) = (lot.track(), lot.plan.anchor.rate);
-            lot.boundary
-                .open(&registry, &tally::TALLY_READER, track, &mut lot.world, rate)?;
+            lot.boundary.open(track, &mut lot.world, rate)?;
         }
         for (name, args) in [
             ("tally.digit.add", r#"{"digit": 3}"#),
@@ -948,12 +948,15 @@ fn a_change_at_the_same_version_is_seen() -> Outcome {
     assert_eq!(crowd_budget(&world), Some(250));
     // The boundary: its table opened, then the copies placed at home, and a version applied
     // at its step 1c, after it compared: the next boundary reads it.
-    let registry = tally::tally_commands();
     let rate = Rate::whole(120);
     let mut lot = step_lot(self::world(0)?);
     let (lot_track, reader) = (lot.track(), tally::TALLY_READER);
-    lot.boundary
-        .open(&registry, &reader, lot_track, &mut lot.world, rate)?;
+    // The commands a graph of steps would place at its binding.
+    lot.world.insert_resource(BoundaryCommands {
+        registry: Arc::new(tally::tally_commands()),
+        reader,
+    })?;
+    lot.boundary.open(lot_track, &mut lot.world, rate)?;
     versions.born(&mut lot.world, lot_track)?;
     lot.boundary
         .follow_settings(&lot.world, &reader, rate, true);
