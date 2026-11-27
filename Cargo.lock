@@ -1839,6 +1839,7 @@ dependencies = [
 name = "t3dd_metal_bridge"
 version = "0.0.0"
 dependencies = [
+ "allocation-counter",
  "arc-swap",
  "block2",
  "objc2",

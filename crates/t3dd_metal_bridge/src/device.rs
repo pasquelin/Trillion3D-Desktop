@@ -1492,6 +1492,128 @@ mod tests {
         }
     }
 
+    /// Counts what `act` allocates on this thread, and gives back what it gives.
+    fn allocations<R>(act: impl FnOnce() -> R) -> (u64, R) {
+        let mut result = None;
+        let counted = allocation_counter::measure(|| result = Some(act()));
+        (counted.count_total, result.must())
+    }
+
+    /// `the_path_of_an_image_never_allocates` (C-2): once a worker is primed and its pool's
+    /// parts made, no function of the path of an image allocates: opening a batch, clearing,
+    /// copying, reading back a buffer or a texture, submitting, a refused submission, recycling,
+    /// throwing a batch away into its pool, reading the value reached, trying and dropping a
+    /// borrow. On each path of the machine; each function counted alone.
+    ///
+    /// With debug assertions on, `objc2` checks the signature of every message it sends, and
+    /// that check allocates (it reads the method's encoding into boxes, `src/verify.rs` of
+    /// `objc2` 0.6.5): what is counted then is `objc2`'s, not the boundary's. The test runs where
+    /// they are off, as in a game shipped (`CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false`, or
+    /// `--release`).
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "objc2 checks every message's signature under debug assertions, which allocates"
+    )]
+    fn the_path_of_an_image_never_allocates() {
+        for api in paths() {
+            let mut opened = open_on(api);
+            let device = &opened.device;
+            let texture = target(
+                device,
+                TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+            );
+            let usage = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+            let (from, to) = (
+                buffer(device, MemoryKind::Device, usage),
+                buffer(device, MemoryKind::Device, usage),
+            );
+            opened.service.service(&opened.device).must();
+            let Some(other) = metal3() else {
+                return;
+            };
+            crate::prime_this_thread();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let (slot_a, slot_b) = (
+                device.readback_slot(0).must(),
+                device.readback_slot(1).must(),
+            );
+            let mut pool = device.create_pool(queue, 2, 1).must();
+            let copy = BufferCopy {
+                source: from,
+                source_offset: 0,
+                destination: to,
+                destination_offset: 0,
+                bytes: 256,
+            };
+            let mut last = 0;
+            // The first round makes the pool's parts; the next ones are the image's.
+            for round in 0..3 {
+                let counted = |count: u64, what: &str| {
+                    if round > 0 {
+                        assert_eq!(count, 0, "{api:?}: {what} allocates");
+                    }
+                };
+                let (count, batch) =
+                    allocations(|| device.open_batch(&mut pool, BatchKind::Frame, &[]));
+                counted(count, "open_batch");
+                let mut batch = batch.must();
+                let (count, cleared) =
+                    allocations(|| batch.clear(device, texture, [0.0, 1.0, 0.0, 1.0]));
+                counted(count, "clear");
+                cleared.must();
+                let (count, copied) = allocations(|| batch.copy_buffer(device, &copy));
+                counted(count, "copy_buffer");
+                copied.must();
+                let from_buffer = ReadSource::Buffer {
+                    buffer: to,
+                    offset: 0,
+                    bytes: 256,
+                };
+                let (count, read) = allocations(|| batch.read_back(device, from_buffer, slot_a));
+                counted(count, "read_back of a buffer");
+                read.must();
+                let (count, read) = allocations(|| {
+                    batch.read_back(device, ReadSource::Texture { texture }, slot_b)
+                });
+                counted(count, "read_back of a texture");
+                read.must();
+                let (count, refused) = allocations(|| other.device.submit(batch));
+                counted(count, "a refused submission");
+                let batch = refused.err().must().batch;
+                let (count, submitted) = allocations(|| device.submit(batch));
+                counted(count, "submit");
+                let submitted = submitted.must();
+                last = submitted.value;
+                let (count, recycled) = allocations(|| pool.recycle(submitted.spent));
+                counted(count, "recycle");
+                recycled.must();
+                let (count, _) = allocations(|| device.completed(queue));
+                counted(count, "completed");
+                wait_done(&opened, queue, last);
+                let device = &opened.device;
+                for slot in [slot_a, slot_b] {
+                    let (count, taken) = allocations(|| match device.try_take(slot) {
+                        Ok(ReadOutcome::Ready(borrow)) => borrow.bytes().len(),
+                        _ => 0,
+                    });
+                    counted(count, "try_take and the borrow's death");
+                    assert!(taken > 0);
+                }
+                // The recycled parts are taken again, without being made anew.
+                let (count, batch) =
+                    allocations(|| device.open_batch(&mut pool, BatchKind::Frame, &[]));
+                counted(count, "open_batch after recycle");
+                let batch = batch.must();
+                let (count, discarded) = allocations(|| pool.discard(batch));
+                counted(count, "discard");
+                discarded.must();
+            }
+            assert!(last > 0);
+        }
+    }
+
     /// A kept form is checked in the guard of the batch that executes it again: one that names
     /// a retired object is stale.
     #[test]

@@ -1421,4 +1421,27 @@ mod tests {
         drop(reads);
         assert!(objects.iter().all(|object| counted(object) == 2));
     }
+
+    /// `a_primed_thread_reads_without_allocating` (invariant 5 (a)): on a new thread, primed, the
+    /// first read of the table allocates nothing. (Unprimed, it allocates the thread's node of
+    /// `arc-swap`, unless a thread that ended left one to take again.)
+    #[test]
+    fn a_primed_thread_reads_without_allocating() {
+        let (epochs, table) = table(1);
+        let slot = create(&table);
+        let counted = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    prime_this_thread();
+                    let guard = epochs.open(BatchKind::Frame);
+                    allocation_counter::measure(|| {
+                        drop(table.read(&guard, slot).must());
+                    })
+                    .count_total
+                })
+                .join()
+                .must()
+        });
+        assert_eq!(counted, 0);
+    }
 }

@@ -27,6 +27,11 @@ objc2-foundation = { workspace = true }
 objc2-metal = { workspace = true }
 objc2-quartz-core = { workspace = true }
 
+# For the tests only: the allocations counted on the path of an image
+# (docs/regles/07-conventions-rust.md, "Tout système chaud a un test d'allocation").
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
+allocation-counter = { workspace = true }
+
 # The lints of the workspace, every one, with the one exception a boundary crate is allowed
 # (docs/regles/07-conventions-rust.md, "Les crates-frontière"): `unsafe_code` is not
 # forbidden here. Every `unsafe` block still carries its `// SAFETY:` and holds a single
