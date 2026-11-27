@@ -806,7 +806,9 @@ impl SettingsRegistry {
         // Each set of keys that gives defaults, with the one setting it serves.
         let mut served: Vec<(&'static str, &'static str)> = Vec::new();
         // The rank of the set of keys of the setting walked: the keys of a setting follow each
-        // other from its first, where its set is found by its name, once.
+        // other from its first, where its set is found by its name, once. The rank found at
+        // rank 0 holds for the keys after it because `DeclIndex::add_set` gives the settings of
+        // one setting per key their numbers in a row, its first key first.
         let mut walked = None;
         for at in 0..self.settings.len() {
             let Some(key) = crate::registry::key_at(at) else {
