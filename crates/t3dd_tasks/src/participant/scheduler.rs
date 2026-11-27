@@ -2330,9 +2330,10 @@ mod tests {
     };
 
     /// Amendment 26 point 17: a timer due at the stop never fires after it. The worker of
-    /// service keeps time and wakes for a timer due, held there before it takes it — asleep,
-    /// at rest — while the stop comes: the stop does not wait for it; let go, it takes what
-    /// was due, sees the stop as it goes back to work, and leaves without firing the timer.
+    /// service, the keeper of time, is held as it wakes from a sleep where it kept time,
+    /// before it takes what is due — asleep, at rest — while the stop comes: the stop does
+    /// not wait for it; let go, it takes what is due — the timer, armed before the stop, is
+    /// due by then — sees the stop as it goes back to work, and leaves without firing it.
     #[test]
     fn a_timer_due_at_the_stop_never_fires_after_it() {
         let (scheduler, place) = one_worker_of_service(alone());
@@ -2340,7 +2341,7 @@ mod tests {
         let slot = &shared.slots[place];
         slot.state.hold_after_sleep.store(true, Ordering::Release);
         // Due now, without tolerance: the worker, the keeper of time, sleeps to it at once,
-        // wherever it was, and is held as it wakes, the timer due.
+        // wherever it was, and is held as it wakes, before it takes what is due.
         let armed = scheduler.arm_timer(TimerSpec {
             name: "test.due_at_the_stop",
             module: ModuleName("test"),
