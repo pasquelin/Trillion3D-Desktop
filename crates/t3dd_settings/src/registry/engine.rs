@@ -654,20 +654,13 @@ impl SettingsRegistry {
             .collect();
         judged.sort_unstable();
         let mut tried: Vec<(SettingKey, Resolved)> = Vec::new();
-        let mut start = 0;
-        while let Some(&(set, _)) = judged.get(start) {
-            let end = judged
-                .get(start..)
-                .and_then(|rest| rest.iter().position(|(other, _)| *other != set))
-                .map_or(judged.len(), |run| start + run);
-            let run = judged.get(start..end).unwrap_or(&[]);
-            start = end;
+        for run in judged.chunk_by(|(set, _), (other, _)| set == other) {
+            let Some(&(set, _)) = run.first() else {
+                continue;
+            };
             for ctx in core::iter::once(Ctx::Common).chain(self.copying_contexts(set)) {
-                if ctx != Ctx::Common {
-                    if self.context(ctx).is_none() {
-                        continue;
-                    }
-                    self.catch_up_copy(ctx);
+                if !self.caught_up(ctx) {
+                    continue;
                 }
                 let mut released = core::mem::take(&mut self.leaving);
                 tried.extend(run.iter().filter_map(|&(_, at)| {
@@ -721,8 +714,8 @@ impl SettingsRegistry {
             .or(first)
     }
 
-    /// The contexts beside the common one where a common value of `set` is judged too, as the
-    /// series judges it (`note_judged`): each live context of a scope whose fields the set
+    /// The contexts beside the common one where a common value of `set` is judged too, by the
+    /// series (`note_judged`) as by a dry run: each live context of a scope whose fields the set
     /// holds, which keeps a copy of it. None for a set without such fields. Borrows nothing.
     fn copying_contexts(&self, set: usize) -> impl Iterator<Item = Ctx> + use<> {
         let scoped = self.sets.get(set).map(|state| state.scoped);
@@ -775,27 +768,19 @@ impl SettingsRegistry {
         let Some(set) = self.info(key).map(|info| info.set) else {
             return;
         };
-        let Some(scoped) = self
+        if !self
             .sets
             .get(set)
-            .filter(|state| state.decl.check.is_some())
-            .map(|state| state.scoped)
-        else {
+            .is_some_and(|state| state.decl.check.is_some())
+        {
             return;
-        };
+        }
         self.judging.note(set, ctx);
         if ctx != Ctx::Common {
             return;
         }
-        for scope in [Scope::Track, Scope::Output, Scope::User] {
-            let copied = crate::registry::scope_rank(scope)
-                .and_then(|rank| scoped.get(rank).copied())
-                .unwrap_or(false);
-            if copied {
-                for context in self.contexts_of_scope(scope) {
-                    self.judging.note(set, context);
-                }
-            }
+        for context in self.copying_contexts(set) {
+            self.judging.note(set, context);
         }
     }
 
@@ -888,9 +873,8 @@ impl SettingsRegistry {
     /// line can leave.
     fn judge_set(&mut self, set: usize, ctx: Ctx) -> Option<Removed> {
         let check = self.sets.get(set)?.decl.check?;
-        if ctx != Ctx::Common {
-            self.context(ctx)?;
-            self.catch_up_copy(ctx);
+        if !self.caught_up(ctx) {
+            return None;
         }
         let Some(error) = self.check_posed((set, ctx), None, check) else {
             self.judging.mended(set, ctx);
@@ -3658,6 +3642,19 @@ impl SettingsRegistry {
         pass.caught_max = pass.caught_max.max(end);
     }
 
+    /// Whether a set can be judged in `ctx`: the common context, or a live one, whose copies
+    /// then catch up (`catch_up_copy`).
+    fn caught_up(&mut self, ctx: Ctx) -> bool {
+        if ctx == Ctx::Common {
+            return true;
+        }
+        if self.context(ctx).is_none() {
+            return false;
+        }
+        self.catch_up_copy(ctx);
+        true
+    }
+
     /// Whether the context `ctx` was born in the pass after the value listed at `entry` was
     /// touched: its copies hold that value already, the version does not carry it to it.
     fn born_after(&self, ctx: Ctx, entry: usize) -> bool {
@@ -4580,28 +4577,17 @@ fn tried_position(source: Source, ctx: Ctx, value: &EntryValue) -> Position {
 /// Whether `at` is the place `posed`, whatever says whether its entry is the rule (`auto`): a
 /// value and an `auto` written at one place stand at that place.
 fn same_place(at: Position, posed: Position) -> bool {
-    match (at, posed) {
-        (
-            Position::Direct {
-                source,
-                addressed,
-                platform,
-                ..
-            },
-            Position::Direct {
-                source: posed_source,
-                addressed: posed_addressed,
-                platform: posed_platform,
-                ..
-            },
-        ) => (source, addressed, platform) == (posed_source, posed_addressed, posed_platform),
-        _ => at == posed,
-    }
+    auto_at(at, false) == auto_at(posed, false)
 }
 
 /// The place `posed` of `entry`: `auto` when the entry is the rule.
 fn with_auto(posed: Position, entry: &EntryValue) -> Position {
-    match posed {
+    auto_at(posed, matches!(entry, EntryValue::Auto))
+}
+
+/// `position`, a direct place said `auto` or not as `auto` says; any other place as it is.
+fn auto_at(position: Position, auto: bool) -> Position {
+    match position {
         Position::Direct {
             source,
             addressed,
@@ -4611,7 +4597,7 @@ fn with_auto(posed: Position, entry: &EntryValue) -> Position {
             source,
             addressed,
             platform,
-            auto: matches!(entry, EntryValue::Auto),
+            auto,
         },
         other => other,
     }
@@ -4670,11 +4656,8 @@ impl DrySupport for InPlace<'_> {
         (posed, tried): (Position, &[(SettingKey, Resolved)]),
         _released: &mut Vec<SettingValue>,
     ) -> Result<(), Refusal> {
-        if ctx != Ctx::Common {
-            if self.0.context(ctx).is_none() {
-                return Ok(());
-            }
-            self.0.catch_up_copy(ctx);
+        if !self.0.caught_up(ctx) {
+            return Ok(());
         }
         self.0.judge_tried((set, ctx), (posed, tried))
     }
