@@ -18,7 +18,7 @@ use crate::entity::observer::StructureRecord;
 use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::event::EventCells;
 use crate::registry::ComponentKey;
-use crate::registry::error::{BorrowNow, EcsError};
+use crate::registry::error::{BorrowNow, EcsError, codes};
 use crate::stage::GraphSlot;
 use crate::stage::KeptReader;
 
@@ -456,12 +456,12 @@ impl World {
         if step.start.0 <= self.version || step.end.0 <= step.start.0 {
             return Err(EcsError::VersionOutOfStep);
         }
-        let rules = self.cells.rules;
         self.cells.log.exclusive()?.open_step(
             step.start.0,
-            rules.log_retained_ticks,
-            rules.log_max_bytes,
+            self.log_window,
+            self.rules.log_max_bytes,
         );
+        self.take_batch_bounds();
         self.step = Some(step);
         self.version = step.start.0;
         self.cells.run_versions.set(step);
@@ -579,12 +579,16 @@ impl World {
             return;
         }
         self.dropped_in_row = self.dropped_in_row.saturating_add(1);
-        let turn = self.dropped_in_row > self.cells.rules.events_retention_steps;
+        let turn = self.dropped_in_row > self.rules.events_retention_steps;
         self.end_step(turn);
     }
 
     /// The step open ends: the current version is its end, the version of the boundary.
     /// A step that alone passed `ecs.log.max_bytes` is counted here, once (`log_oversized_steps`).
+    /// The rows left empty in the last chunks of the archetypes are compared with the chunks
+    /// that hold rows, from two sums kept up to date: past `ecs.archetype.warn_tail_fraction`
+    /// and at least `ecs.archetype.warn_tail_min_bytes`, and not so at the step before, the
+    /// journal says it (`ecs.archetype_tail_fragmented`).
     fn end_step(&mut self, turn_events: bool) {
         self.apply.point_in_step = None;
         if let Some(step) = self.step.take() {
@@ -592,12 +596,41 @@ impl World {
             self.cells.run_versions.set(one_version(self.version));
             // Read shared: only the world writes the log, and it is here.
             if let Ok(log) = self.cells.log.shared() {
-                log.end_step(self.cells.rules.log_max_bytes);
+                log.end_step(self.rules.log_max_bytes);
             }
             if turn_events {
                 self.cells.events.next_step();
             }
+            self.compare_tails();
         }
+    }
+
+    /// Whether the rows left empty in the last chunks pass the share of the chunks that hold
+    /// rows `ecs.archetype.warn_tail_fraction` gives, and weigh at least
+    /// `ecs.archetype.warn_tail_min_bytes`: once per step, two reads, a subtraction and the
+    /// comparisons; said in one line of the journal when they pass and did not at the step
+    /// before, never with a walk of the archetypes (`world.archetype.list` gives each).
+    fn compare_tails(&mut self) {
+        let tail = self.cells.stores.tail_bytes();
+        let empty = tail.empty();
+        let fraction = self.rules.archetype_warn_tail_fraction;
+        let least = self.rules.archetype_warn_tail_min_bytes;
+        let fragmented = empty >= least
+            && t3dd_base::noise::real(empty) > fraction * t3dd_base::noise::real(tail.used);
+        if fragmented && !self.tail_fragmented {
+            self.tail_fragmented_warnings = self.tail_fragmented_warnings.saturating_add(1);
+            t3dd_journal::journal!(
+                warn,
+                "ecs",
+                "{}: the last chunks of the archetypes leave {} of their {} bytes empty, past {} of them and at least {} bytes (ecs.archetype.warn_tail_fraction, ecs.archetype.warn_tail_min_bytes); world.archetype.list gives each archetype",
+                codes::ARCHETYPE_TAIL_FRAGMENTED.as_str(),
+                empty,
+                tail.used,
+                fraction,
+                least
+            );
+        }
+        self.tail_fragmented = fragmented;
     }
 
     /// Declares the types the node of rank `node` of the graph 0 writes, for `written_in`:
@@ -633,27 +666,36 @@ impl World {
     }
 
     /// A reader of the structure log asks it to keep `ticks` steps finished at least (the
-    /// replication, the rollback): the window kept is the greatest of
-    /// `ecs.log.retained_ticks` and of the requests, each request at most the bound of that
-    /// rule (65 536 steps), always under `ecs.log.max_bytes`. 0 withdraws the request.
+    /// replication, the rollback): the window kept is the greatest of `ecs.log.retained_ticks` and
+    /// of the requests, always under `ecs.log.max_bytes`. 0 withdraws the request. A request past
+    /// the bound of `ecs.log.retained_ticks` is refused (`WindowOutOfRange`, under
+    /// `ecs.rules_out_of_range`: the setting, the value, the range of a request), the request of
+    /// the reader before left in place; who wants the longest reads the bound of the declaration. A
+    /// call of the boundary: refused inside a step (`StepOpen`), so that the room of the log never
+    /// grows in one (docs/design/ecs.md amendment 25 point 34 (a)).
     pub fn require_log_window(&mut self, reader: LogReaderId, ticks: u32) -> Result<(), EcsError> {
-        let rules = self.cells.rules;
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
         self.cells.log.exclusive()?.require_window(
             reader,
             ticks,
-            rules.log_retained_ticks,
-            rules.log_max_bytes,
-        );
-        Ok(())
+            self.log_window,
+            self.rules.log_max_bytes,
+        )
     }
 
     /// Makes room in the structure log for `records` records more, so that writing them
     /// allocates nothing: a loader before a batch of changes of structure that `reserve_rows`
     /// does not cover (destructions, components removed), out of a frame. Never past the
-    /// records `ecs.log.max_bytes` holds; `Full` when the memory is refused.
+    /// records `ecs.log.max_bytes` holds; `Full` when the memory is refused. Refused inside a
+    /// step (`StepOpen`): a call of the boundary (docs/design/ecs.md amendment 25 point 34 (a)).
     pub fn reserve_log(&mut self, records: u32) -> Result<(), EcsError> {
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
         let records = usize::try_from(records).map_err(|_| EcsError::Full)?;
-        let max_bytes = self.cells.rules.log_max_bytes;
+        let max_bytes = self.rules.log_max_bytes;
         self.cells.log.exclusive()?.reserve(records, max_bytes)
     }
 

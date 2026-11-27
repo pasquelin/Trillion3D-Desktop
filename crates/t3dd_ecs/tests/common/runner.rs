@@ -341,7 +341,7 @@ pub fn compile_shape(
             }
             before = this;
         }
-        apply_nodes(world, types, point).append_to(&mut spec);
+        apply_nodes(world, types, point, authority).append_to(&mut spec);
     }
     systems.check()?;
     // The rank of the node that closes the step: after the one that opens it and the phases.

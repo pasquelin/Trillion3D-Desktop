@@ -37,8 +37,12 @@ use crate::identity::{Authority, Predicted, StableIdentity};
 use crate::registry::archetype::{ArchetypeGraph, EMPTY_ARCHETYPE};
 use crate::registry::decl::{BundleValue, OnTargetDestroyed, Storage};
 use crate::registry::error::EcsError;
+use crate::registry::rules::EcsRules;
 use crate::registry::{ArchetypeId, ComponentKey};
 use crate::storage::{Change, ReplaySource, SinkParts, StoreOp, ValueAt};
+
+/// Fixed (math): the bits of a byte, by which the room of a set of bits is counted in bytes.
+const BYTE_BITS: usize = u8::BITS as usize;
 
 /// One insertion, as the plan reads it.
 #[derive(Clone, Copy)]
@@ -183,8 +187,8 @@ impl ApplyState {
             bytes(&self.to_columns),
             bytes(&self.applied),
             // One bit per entry of each set of bits.
-            self.doomed.capacity() / 8,
-            self.touched_set.capacity() / 8,
+            self.doomed.capacity() / BYTE_BITS,
+            self.touched_set.capacity() / BYTE_BITS,
         ];
         let total = lists
             .iter()
@@ -323,6 +327,8 @@ impl ReplaySource for LaneSource<'_> {
 /// The plan of one application, with everything it holds.
 struct Planner<'a> {
     cells: &'a WorldCells,
+    /// The rules of the world: what the archetypes the plan makes are made with.
+    rules: &'a EcsRules,
     change: Change<'a>,
     graph: AtomicRefMut<'a, ArchetypeGraph>,
     entities: AtomicRefMut<'a, EntityTable>,
@@ -352,6 +358,7 @@ impl World {
         let step_start = self.step.map(|step| step.start.0);
         let World {
             cells,
+            rules,
             apply,
             hooks,
             ..
@@ -374,7 +381,7 @@ impl World {
             .writers
             .try_borrow()
             .map_err(|_| EcsError::Busy)?;
-        let remote = matches!(hooks.authority, AuthorityCheck::Remote);
+        let remote = matches!(rules.authority_check, AuthorityCheck::Remote);
         let inline = Inline {
             stable: cells.stable_key,
             authority: remote.then(|| cells.types.key_of::<Authority>()).flatten(),
@@ -383,6 +390,7 @@ impl World {
         let check = hooks.record_check.is_some();
         let mut planner = Planner {
             cells,
+            rules,
             change: cells.stores.begin_change(version)?,
             graph: cells.archetypes_mut()?,
             entities: cells.entities_mut()?,
@@ -898,7 +906,7 @@ impl Planner<'_> {
     fn foreign(&mut self, location: Location) -> Result<bool, EcsError> {
         let (Some(authority), true) = (
             self.inline.authority,
-            matches!(self.hooks.authority, AuthorityCheck::Remote),
+            matches!(self.rules.authority_check, AuthorityCheck::Remote),
         ) else {
             return Ok(false);
         };
@@ -1261,6 +1269,7 @@ impl Planner<'_> {
             if decl.in_archetype() {
                 let to = step_archetype(
                     cells,
+                    self.rules,
                     &mut self.change,
                     &mut self.graph,
                     archetype,
@@ -1506,6 +1515,7 @@ impl Planner<'_> {
         }
         let to = step_archetype(
             cells,
+            self.rules,
             &mut self.change,
             &mut self.graph,
             location.archetype,
@@ -1564,6 +1574,7 @@ impl Planner<'_> {
         }
         let to = step_archetype(
             cells,
+            self.rules,
             &mut self.change,
             &mut self.graph,
             location.archetype,
@@ -2126,7 +2137,8 @@ impl Planner<'_> {
         filter: &'static QueryFilter,
     ) -> Result<(), EcsError> {
         self.matching(filter)?;
-        let fast = !self.hooks.any_sink && matches!(self.hooks.authority, AuthorityCheck::Off);
+        let fast =
+            !self.hooks.any_sink && matches!(self.rules.authority_check, AuthorityCheck::Off);
         let list = core::mem::take(&mut self.st.list);
         let spans = core::mem::take(&mut self.st.spans);
         let mut start = 0;
@@ -2193,7 +2205,7 @@ impl Planner<'_> {
         let cells = self.cells;
         let decl = cells.types.decl(key)?;
         let marker = decl.in_archetype() && !cells.stores.has_store(key);
-        let fast = marker && matches!(self.hooks.authority, AuthorityCheck::Off);
+        let fast = marker && matches!(self.rules.authority_check, AuthorityCheck::Off);
         let list = core::mem::take(&mut self.st.list);
         let spans = core::mem::take(&mut self.st.spans);
         let mut start = 0;
@@ -2261,6 +2273,7 @@ impl Planner<'_> {
         }
         let to = step_archetype(
             self.cells,
+            self.rules,
             &mut self.change,
             &mut self.graph,
             archetype,
