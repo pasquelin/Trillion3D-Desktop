@@ -182,8 +182,8 @@ A `#[cfg(…)]` on the function takes its declaration away with it.
 |-----|--------|
 | `module = "flock"` (required) | the module that owns the system |
 | `name = "flock.advance"` | its stable name, which starts with the module and a dot (refused otherwise); by default the module, a dot, then the function's name |
-| `after = "…"`, `before = "…"` | runs after or before another system, named by its stable name, or after or before a set of systems, named by its one segment (`[a-z][a-z0-9_]*`) |
-| `phase = "…"` | the phase of the frame it runs in |
+| `after = "…"`, `before = "…"` | runs after or before another system, named by its stable name, or after or before every system of a module of its phase, named by the module's one segment (`[a-z][a-z0-9_]*`); see "The order of a step" below |
+| `phase = "…"` | the phase of the step it runs in: `simulate` (the default), `react`, `publish` or `send`; any other name, `boundary` included, is refused when the step is assembled (`frame.unknown_phase`) |
 | `always` | runs at every step, whatever changed |
 | `exclusive` | takes `&mut World` as its only parameter and runs alone: nothing else runs at the same time |
 | `predicted` | replayed by a client that rewinds (see "Prediction and authority" below) |
@@ -197,6 +197,24 @@ exclusive system is neither `cosmetic` nor `derived` (what it writes is not decl
 rule of its class could be checked), nor in a family: refused when your code compiles, on the
 key in cause. A key that takes no value given one (`predicted = true`), `touches = "Body"` or
 `family(npc)` is refused with the form to write.
+
+### The order of a step
+
+A step runs its phases in their order: `simulate`, `react`, `publish`, then `send`; the
+changes deferred in `simulate` and in `react` are applied at the end of their phase. Inside a
+phase, `after` and `before` order the systems:
+
+- by a stable name (`after = "physics.solve"`), the system follows or precedes that system;
+- by a module's name (`after = "physics"`), it follows every system of the module that runs in
+  its own phase, or precedes them all with `before`. The systems of the module in another phase
+  are already ordered by the phases, and are not aimed at.
+
+A constraint towards a system or a module the project does not hold, or a module with no
+system in the phase, binds nothing: the system keeps its place. A constraint towards another phase that the order of the
+phases contradicts (after a system of a later phase, before one of an earlier phase) is
+refused when the step is assembled (`frame.order_cycle`), and so is a cycle, and a system
+ordered against itself or its own module. Two systems without a constraint between them keep
+the order of their declaration.
 
 ### Prediction and authority
 
