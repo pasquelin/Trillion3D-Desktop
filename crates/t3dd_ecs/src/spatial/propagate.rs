@@ -39,7 +39,6 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell};
-use t3dd_collections::BitSet;
 use t3dd_tasks::WorkPlan;
 
 use crate::change::WorldVersion;
@@ -139,7 +138,7 @@ impl PropagationForm {
 #[derive(Debug, Default)]
 pub(crate) struct StepWork {
     /// The dirty nodes, by their bit in the table: the room made by the keeper.
-    pub(crate) dirty: BitSet,
+    pub(crate) dirty: DirtyNodes,
     /// The version of the last decision whose blocks all finished: what a run compares with;
     /// none before the first (docs/design/ecs.md amendment 27 point 20 (b)).
     since: Option<u64>,
@@ -235,6 +234,109 @@ impl StepWork {
     #[cfg(test)]
     pub(crate) fn dirty_room(&self) -> usize {
         self.dirty.capacity()
+    }
+}
+
+/// Fixed (format): the bits of a word of the set of the dirty nodes.
+const WORD_BITS: usize = u64::BITS as usize;
+
+/// The set of the dirty nodes, a bit each: it clears and walks only the words between the
+/// first and the last it set, so that a pass where one node moved pays for that node, not for
+/// every node of the table.
+#[derive(Debug, Default)]
+pub(crate) struct DirtyNodes {
+    words: Vec<u64>,
+    /// The words set, from `low` to before `high`; none when they are equal.
+    low: usize,
+    high: usize,
+}
+
+impl DirtyNodes {
+    /// The words it clears and walks now: those it set since it was last cleared.
+    #[cfg(test)]
+    pub(crate) fn words_in_use(&self) -> usize {
+        self.high.saturating_sub(self.low)
+    }
+
+    /// An empty set with the room of `bits` bits.
+    pub(crate) fn with_capacity(bits: usize) -> Self {
+        Self {
+            words: vec![0; bits.div_ceil(WORD_BITS)],
+            low: 0,
+            high: 0,
+        }
+    }
+
+    /// The bits it holds without growing.
+    pub(crate) fn capacity(&self) -> usize {
+        self.words.len().saturating_mul(WORD_BITS)
+    }
+
+    /// Sets `bit`; whether it was not set. Past the room the keeper made, the set grows: a
+    /// defect of the reservation, which the test of allocation would see.
+    pub(crate) fn insert(&mut self, bit: usize) -> bool {
+        let word = bit / WORD_BITS;
+        if word >= self.words.len() {
+            self.words.resize(word.saturating_add(1), 0);
+        }
+        let mask = 1_u64 << (bit % WORD_BITS);
+        let Some(slot) = self.words.get_mut(word) else {
+            return false;
+        };
+        let was_clear = *slot & mask == 0;
+        *slot |= mask;
+        if self.low == self.high {
+            self.low = word;
+            self.high = word.saturating_add(1);
+        } else {
+            self.low = self.low.min(word);
+            self.high = self.high.max(word.saturating_add(1));
+        }
+        was_clear
+    }
+
+    /// Clears the words set.
+    pub(crate) fn clear(&mut self) {
+        if let Some(used) = self.words.get_mut(self.low..self.high) {
+            used.fill(0);
+        }
+        self.low = 0;
+        self.high = 0;
+    }
+
+    /// The bits set, in increasing order.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        let low = self.low;
+        self.words
+            .get(self.low..self.high)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+            .flat_map(move |(at, &word)| WordBits {
+                word,
+                base: low.saturating_add(at).saturating_mul(WORD_BITS),
+            })
+    }
+}
+
+/// The bits set of one word, in increasing order.
+struct WordBits {
+    word: u64,
+    base: usize,
+}
+
+impl Iterator for WordBits {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        if self.word == 0 {
+            return None;
+        }
+        let bit = self.word.trailing_zeros();
+        self.word &= self.word.wrapping_sub(1);
+        usize::try_from(bit)
+            .ok()
+            .map(|bit| self.base.saturating_add(bit))
     }
 }
 
@@ -715,7 +817,7 @@ fn mark_dirty(
 /// `count`; whether `count` passed `limit`.
 fn mark(
     table: &HierarchyTable,
-    dirty: &mut BitSet,
+    dirty: &mut DirtyNodes,
     node: (u32, u32),
     count: &mut u32,
     limit: f64,

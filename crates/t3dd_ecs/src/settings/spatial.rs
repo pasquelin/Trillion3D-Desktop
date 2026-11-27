@@ -29,10 +29,12 @@ use crate::registry::error::EcsError;
 #[settings(domain = "ecs.spatial", group = none)]
 pub struct EcsSpatialSettings {
     /// The margin of the choice of the form of the propagation: with `d` nodes to compute again
-    /// and `n` nodes attached in all, the propagation goes by levels when `n` times the cost of
-    /// a node by levels is under this margin times `d` times the cost of a node by dirty trees,
-    /// both costs calibrated at start on the machine where the world runs. 1 takes the form
-    /// predicted cheapest, without a bias.
+    /// in series and `n` nodes attached in all, the propagation goes by depths when
+    /// `n × c_levels / W + passes × c_wake` is under this margin times `d × c_dirty`: the cost of
+    /// a node by depths shared among the `W` workers that run them, plus the wake of each pass,
+    /// against the cost of the dirty nodes in series; costs calibrated at start on the machine
+    /// where the world runs (one worker and no wake while the system runs in one pass). 1 takes
+    /// the form predicted cheapest, without a bias.
     #[reflect(range(0.25..=4.0), unit = "ratio")]
     #[setting(default = 1.0, machine = none,
               origin = "reasoning: a multiple of two costs calibrated at start on the machine itself, so its value does not depend on the machine; 1 takes the cheapest form predicted; checked by bench/ecs-hierarchie",

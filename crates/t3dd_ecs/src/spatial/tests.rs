@@ -652,3 +652,45 @@ fn a_growing_world_allocates_nothing_at_the_plan() -> Result<(), EcsError> {
     }
     Ok(())
 }
+
+/// The set of the dirty nodes clears and walks only the words between the first and the last
+/// it set: two bits far apart in a room of a hundred thousand, then one bit after a clear.
+#[test]
+fn the_dirty_set_touches_only_its_words() {
+    let mut dirty = crate::spatial::propagate::DirtyNodes::with_capacity(100_000);
+    assert!(dirty.insert(70));
+    assert!(dirty.insert(200));
+    assert!(!dirty.insert(70));
+    assert_eq!(dirty.iter().collect::<Vec<_>>(), [70, 200]);
+    assert_eq!(dirty.words_in_use(), 3);
+    dirty.clear();
+    assert_eq!(dirty.iter().count(), 0);
+    assert_eq!(dirty.words_in_use(), 0);
+    assert!(dirty.insert(5));
+    assert!(!dirty.insert(5));
+    assert_eq!(dirty.iter().collect::<Vec<_>>(), [5]);
+    assert_eq!(dirty.words_in_use(), 1);
+    dirty.clear();
+    // The bits of the words cleared are gone; a bit below the first set widens the words.
+    assert!(dirty.insert(200));
+    assert_eq!(dirty.iter().collect::<Vec<_>>(), [200]);
+    assert!(dirty.insert(70));
+    assert_eq!(dirty.iter().collect::<Vec<_>>(), [70, 200]);
+}
+
+/// Costs for no worker are refused: the form by depths runs on one at least.
+#[test]
+fn costs_for_no_worker_are_refused() -> Result<(), EcsError> {
+    let mut world = world(1024)?;
+    let none = PropagationCosts {
+        workers: 0,
+        ..IN_SERIES
+    };
+    assert_eq!(
+        world.set_propagation_costs(none),
+        Err(EcsError::Reflect(t3dd_reflect::ReflectError::OutOfRange))
+    );
+    assert_eq!(world.resource::<HierarchyTable>()?.costs, None);
+    world.set_propagation_costs(IN_SERIES)?;
+    Ok(())
+}

@@ -2,7 +2,9 @@
 //! to the bit; only what changed; the shear; the exactness at 2⁴² units from the origin; a
 //! world whose authority is elsewhere; any count of workers.
 
-use t3dd_ecs::spatial::{GlobalPlacement, PROPAGATE, Placement, PropagationCosts, PropagationForm};
+use t3dd_ecs::spatial::{
+    ChildPlace, GlobalPlacement, PROPAGATE, Placement, PropagationCosts, PropagationForm,
+};
 use t3dd_ecs::{AuthorityCheck, SystemSetup, World};
 use t3dd_math::{Mat3, Quat, Vec3, WorldPosition};
 use t3dd_tasks::NodeRank;
@@ -14,15 +16,17 @@ use crate::support::{
 };
 
 /// Builds the same forest in two worlds, one propagated by dirty trees, the other by levels;
-/// then moves the same entities in both, steps after steps; at each, every global placement
-/// of the two worlds and of the recursive computation have the same bits.
+/// then, steps after steps, attaches, detaches and destroys the same entities in both, and
+/// moves others; at each, every global placement of the two worlds and of the recursive
+/// computation have the same bits. The same with the changes made by a system during a step:
+/// `deferred_changes_in_a_step_keep_the_hierarchy`.
 #[test]
 fn propagation_forms_agree() -> Outcome {
     let mut by_dirty = world()?;
     let mut by_levels = world()?;
     by_dirty.set_propagation_costs(DIRTY_TREES)?;
     by_levels.set_propagation_costs(LEVELS)?;
-    let entities = forest(&mut by_dirty, 7, 20, 600)?;
+    let mut entities = forest(&mut by_dirty, 7, 20, 600)?;
     let twins = forest(&mut by_levels, 7, 20, 600)?;
     assert_eq!(entities, twins);
     let mut moves = 11_u64;
@@ -41,6 +45,18 @@ fn propagation_forms_agree() -> Outcome {
             assert!(same_bits(&a, &b), "{entity:?}: {a:?} against {b:?}");
             assert!(same_bits(&a, &r), "{entity:?}: {a:?} against {r:?}");
         }
+        // The structure changes the same way in both worlds: one entity detached, one attached
+        // under an entity made before it (a cycle is refused in both alike), one destroyed.
+        for world in [&mut by_dirty, &mut by_levels] {
+            let at = usize::try_from(step).unwrap_or(0).saturating_mul(37) % entities.len();
+            world.set_parent_now(entities[at], None, ChildPlace::Last)?;
+            let child = entities[(at + 101) % entities.len()];
+            let parent = entities[(at + 17) % entities.len()];
+            world.set_parent_now(child, Some(parent), ChildPlace::First)?;
+            world.destroy_now(entities[(at + 53) % entities.len()])?;
+        }
+        let at = usize::try_from(step).unwrap_or(0).saturating_mul(37) % entities.len();
+        entities.remove((at + 53) % entities.len());
         // A few entities move in both worlds, roots and children alike.
         for _ in 0..25 {
             moves = moves

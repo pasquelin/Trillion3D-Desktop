@@ -20,14 +20,14 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::MemoryAccount;
-use t3dd_collections::{BitSet, FastMap};
+use t3dd_collections::FastMap;
 
 use crate::entity::EntityHandle;
 use crate::registry::ArchetypeId;
 use crate::resource::{Resource, ResourceDecl};
 use crate::settings::SpatialRules;
 use crate::spatial::placement::GlobalPlacement;
-use crate::spatial::propagate::{HeldRoom, StepWork};
+use crate::spatial::propagate::{DirtyNodes, HeldRoom, StepWork};
 use crate::storage::Row;
 
 /// Fixed (structure): the rank of the parent of the root of a segment, which has none.
@@ -247,7 +247,7 @@ impl HierarchyTable {
             trees: Vec::new(),
             free_trees: Vec::new(),
             slots: FastMap::default(),
-            nodes_per_block: (block_bytes / size_of::<TreeNode>()).max(1),
+            nodes_per_block: block_bytes / size_of::<TreeNode>(),
             bits: 0,
             depth_counts: Vec::new(),
             live_nodes: 0,
@@ -551,7 +551,7 @@ impl HierarchyTable {
         if let Ok(mut step) = self.step.try_borrow_mut()
             && step.dirty.capacity() < self.bits
         {
-            step.dirty = BitSet::with_capacity(self.bits);
+            step.dirty = DirtyNodes::with_capacity(self.bits);
         }
         if let Ok(mut segment) = self.segment.try_borrow_mut()
             && segment.capacity() < self.biggest

@@ -20,7 +20,7 @@ use t3dd_reflect::Reflect;
 use crate::machine;
 use crate::runner::{Machine, Runner, Shape};
 use crate::support::{
-    DIRTY_TREES, LEVELS, Outcome, forest, global, placement, recursive, same_bits, spawn,
+    DIRTY_TREES, LEVELS, Outcome, forest, global, place, placement, recursive, same_bits, spawn,
 };
 
 /// An order to the system `rearrange`: what to do to its entity at the next step.
@@ -121,7 +121,9 @@ fn order(world: &mut World, entity: EntityHandle, kind: u8, other: EntityHandle)
 
 /// A forest rearranged by a system during the steps — attachments, detachments, entities
 /// destroyed — then moved: the keeper follows, and the global placements are those of the
-/// recursive computation, the same to the bit by both forms and on 1 and 4 workers.
+/// recursive computation, the same to the bit by both forms and on 1 and 4 workers. The two
+/// forms compared after attachments, detachments and destructions (docs/design/ecs.md
+/// amendment 27): see also `propagation_forms_agree`.
 #[test]
 fn deferred_changes_in_a_step_keep_the_hierarchy() -> Outcome {
     let mut seen: Vec<Vec<GlobalPlacement>> = Vec::new();
@@ -163,6 +165,15 @@ fn deferred_changes_in_a_step_keep_the_hierarchy() -> Outcome {
             }
         }
         machine.play(2)?;
+        // Then some of those left move, roots and children alike.
+        for (at, &entity) in entities.iter().enumerate().step_by(5) {
+            let world = machine.world()?;
+            if world.contains(entity) {
+                let moved = placement([at as f64, 2.0, -1.0], 0.4, [1.0, 1.5, 0.5]);
+                place(world, entity, moved)?;
+            }
+        }
+        machine.play(1)?;
         let world = machine.world()?;
         let after = world.hierarchy_status()?;
         assert!(after.applications > before.applications);

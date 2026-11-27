@@ -74,16 +74,10 @@ pub(crate) fn calibrate(
     wake_ns: f64,
 ) -> Result<Calibration, EcsError> {
     let keys = SpatialKeys::of(types).ok_or(EcsError::UnknownType)?;
-    let nodes = spatial.calibration_nodes.max(1);
+    let nodes = spatial.calibration_nodes;
     let mut world = World::new(types, rules)?;
     world.keep_hierarchy()?;
-    make_tree(
-        &mut world,
-        types,
-        keys,
-        nodes,
-        spatial.calibration_children.max(1),
-    )?;
+    make_tree(&mut world, types, keys, nodes, spatial.calibration_children)?;
     let clock = MonotonicClock::start();
     let mut moves = 0_u32;
     let mut timed = |world: &mut World, form| time(world, keys, form, spatial, &clock, &mut moves);
@@ -138,7 +132,7 @@ fn make_tree(
             .push_reflected(&global)?;
         if let Some(parent) = node
             .checked_sub(1)
-            .map(|before| before / children)
+            .and_then(|before| before.checked_div(children))
             .and_then(|parent| handles.get(usize::try_from(parent).ok()?))
         {
             batch
@@ -226,8 +220,12 @@ fn time(
 
 impl World {
     /// Gives the world the costs of the propagation calibrated on this machine
-    /// (`calibrate_propagation`): the choice of its form reads them from its next run.
+    /// (`calibrate_propagation`): the choice of its form reads them from its next run. Costs
+    /// for no worker are refused (`OutOfRange`): the form by depths runs on one at least.
     pub fn set_propagation_costs(&mut self, costs: PropagationCosts) -> Result<(), EcsError> {
+        if costs.workers == 0 {
+            return Err(EcsError::Reflect(t3dd_reflect::ReflectError::OutOfRange));
+        }
         self.resource_mut::<HierarchyTable>()?.costs = Some(costs);
         Ok(())
     }
