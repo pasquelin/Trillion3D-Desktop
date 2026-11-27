@@ -20,7 +20,7 @@ use crate::server::{
     answer_error, cancel_job, list_head, list_tail, progress_notification, request_revision,
     served, watch, zero_waits,
 };
-use crate::subscriptions::{RESOURCES_LIST_CHANGED, WatchRead};
+use crate::subscriptions::{RESOURCES_LIST_CHANGED, WatchPace, WatchRead};
 
 /// One message the server writes: bytes already made, or the answer of a list whose page is
 /// written as it was serialized.
@@ -157,14 +157,17 @@ pub(crate) enum Work {
     Cancelled(Value),
 }
 
-/// The notifications that a list changed, before the answer of a request of the revision
-/// `latest`: that of the tools; that of the resources at `2025-11-25` alone (at `2026-07-28`, a
-/// stream that asked it is told).
+/// The notifications that a list changed, on the connection, before the answer of a request of
+/// the revision `latest` (amendment 37 point 3): at `2025-11-25`, that of the tools and that of
+/// the resources; at `2026-07-28`, none: a notification goes only on a stream that asked it.
 pub(crate) fn changed_lines(changed: Changed, latest: bool, lines: &mut Vec<Line>) {
+    if latest {
+        return;
+    }
     if changed.tools {
         lines.push(Line::Bytes(LIST_CHANGED.to_vec()));
     }
-    if changed.resources && !latest {
+    if changed.resources {
         let notice = json!({"jsonrpc": "2.0", "method": RESOURCES_LIST_CHANGED});
         lines.push(Line::Bytes(notice.to_string().into_bytes()));
     }
@@ -523,12 +526,14 @@ enum Event {
 }
 
 /// The thread that makes the reads that watch the events of the subscriptions, one at a time,
-/// as the loop gives them: started at the first, on the threads the caller gives; a
-/// connection that subscribes to nothing starts none.
+/// as the loop gives them, each in its time (`pace`): started at the first, on the threads the
+/// caller gives; a connection that subscribes to nothing starts none.
 struct Watcher<'a> {
     threads: &'a dyn ServeThreads,
     host: Arc<dyn McpHost>,
     events: mpsc::Sender<Event>,
+    /// When a read may start, shared with the thread: the loop wakes it, and stops it.
+    pace: Arc<WatchPace>,
     /// Where the reads go, once the thread started.
     reads: Option<mpsc::Sender<WatchRead>>,
     /// The thread did not start: the error, the first time, and no read is made.
@@ -541,6 +546,16 @@ impl Watcher<'_> {
         self.reads.is_some()
     }
 
+    /// The topics watched changed: a read waiting for its period goes now.
+    fn wake(&self) {
+        self.pace.wake();
+    }
+
+    /// The input ended: a read waiting for its period goes without calling the host.
+    fn stop(&self) {
+        self.pace.stop();
+    }
+
     /// Gives `read` to the thread, started at the first read. A thread that does not start
     /// gives the read back, with its error the first time.
     fn give(&mut self, read: WatchRead) -> Result<(), (WatchRead, Option<io::Error>)> {
@@ -551,13 +566,14 @@ impl Watcher<'_> {
             let (reads, queue) = mpsc::channel::<WatchRead>();
             let host = Arc::clone(&self.host);
             let events = self.events.clone();
+            let pace = Arc::clone(&self.pace);
             let spawned = self.threads.spawn(
                 WATCH_THREAD,
                 Box::new(move || {
                     // Made on the thread: a thread that never started says nothing.
                     let leaving = Leaving(events);
                     for read in queue {
-                        let answered = watch(host.as_ref(), &read);
+                        let answered = watch(host.as_ref(), &pace, &read);
                         if leaving
                             .0
                             .send(Event::Watched(Box::new(read), answered))
@@ -567,6 +583,7 @@ impl Watcher<'_> {
                         }
                     }
                     drop(host);
+                    drop(pace);
                     drop(leaving);
                 }),
             );
@@ -828,6 +845,7 @@ pub fn serve_lines_on(
         threads,
         host: server.host(),
         events,
+        pace: Arc::default(),
         reads: None,
         failed: false,
     };
@@ -886,7 +904,6 @@ fn serve_loop(
             break;
         };
         let mut refused = None;
-        let requested = matches!(event, Event::Message(_));
         match event {
             Event::Message(message) if message.iter().all(u8::is_ascii_whitespace) => {}
             Event::Message(message) => match handle(server, &message, &mut lines) {
@@ -938,15 +955,23 @@ fn serve_loop(
         }
         if ended_input {
             // Each stream is answered, its end, once its acknowledgment is written (a stream
-            // opened as the input ended too); nothing of a subscription is kept.
+            // opened as the input ended too); nothing of a subscription is kept, and a read
+            // waiting for its period goes without calling the host.
             server.close_subscriptions(&mut notices);
+            threads.watcher.stop();
         }
-        if let Some(read) = server.next_watch(requested)
+        if server.take_woken() {
+            threads.watcher.wake();
+        }
+        if let Some(read) = server.next_watch()
             && let Err((read, error)) = threads.watcher.give(read)
         {
             server.watched(&read, None, &mut notices);
             unwatched = unwatched.or(error);
         }
+        // The acknowledgment of a stream opened at once is among `lines`, written before the
+        // notices of this turn.
+        server.handed_now();
         server.take_notices(&mut notices);
         lines.extend(notices.drain(..).map(Line::Bytes));
         for line in lines.drain(..) {

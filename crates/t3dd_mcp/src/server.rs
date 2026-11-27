@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use t3dd_base::PERMILLE;
@@ -19,8 +20,8 @@ use crate::result::{Bounded, ToolAnswer, mirror};
 use crate::settings::{McpSettings, PagesInSession, TextMirror};
 use crate::settings_inbox::{Posted, SettingsInbox};
 use crate::subscriptions::{
-    EVENT_READ, EVENTS_MIME_TYPE, LIST_TOPICS, Opening, Stream, Subscriptions, WatchRead, beyond,
-    number_of, past_bound, topic_of,
+    EVENT_READ, EVENTS_MIME_TYPE, LIST_TOPICS, OPENED_NOW, Opening, Stream, Subscriptions,
+    WatchPace, WatchRead, beyond, number_of, past_bound, read_args, topic_of,
 };
 
 /// The revision of MCP this server aims at: sessionless, `server/discover`, metadata in each
@@ -165,7 +166,8 @@ fn unknown_cursor(_: UnknownCursor) -> RpcError {
 pub(crate) struct Changed {
     /// The list of tools: a new generation, or settings that make another list.
     pub(crate) tools: bool,
-    /// The list of resources: other topics of events.
+    /// The list of resources: a new generation of the catalogue (amendment 37 point 3), whose
+    /// topics a client lists again.
     pub(crate) resources: bool,
 }
 
@@ -183,6 +185,14 @@ pub(crate) enum Reply {
         cursor: Option<String>,
         generation: u64,
     },
+}
+
+/// Puts in `result` what a result whole of the revision `2026-07-28` carries: that it is
+/// complete, and how long a client may keep it (`ttl_ms`), for itself alone.
+fn latest_hints(result: &mut Value, ttl_ms: u64) {
+    result["resultType"] = Value::from("complete");
+    result["ttlMs"] = Value::from(ttl_ms);
+    result["cacheScope"] = Value::from("private");
 }
 
 /// The name and version of this server.
@@ -416,9 +426,13 @@ pub(crate) fn served<P>(host: &dyn McpHost, call: &PreparedCall, place: P) -> Op
     answered
 }
 
-/// Makes the read that watches the events, `read`, through `host`, out of the reading loop: what
-/// the host answered, or `None` when its call panicked.
-pub(crate) fn watch(host: &dyn McpHost, read: &WatchRead) -> Option<Vec<u8>> {
+/// Makes the read that watches the events, `read`, through `host`, out of the reading loop, once
+/// `pace` lets it start: what the host answered, or `None` when its call panicked, or was not
+/// made (the server stops).
+pub(crate) fn watch(host: &dyn McpHost, pace: &WatchPace, read: &WatchRead) -> Option<Vec<u8>> {
+    if !pace.start(read) {
+        return None;
+    }
     let _zone = t3dd_profiling::cpu_zone!("mcp.events_watch");
     catch_unwind(AssertUnwindSafe(|| {
         host.call(&HostCall::new(EVENT_READ, &read.args))
@@ -597,7 +611,8 @@ impl McpServer {
     /// only marked stale here, made again by the refresh of the next request (out of the lock of
     /// a server held under one), under the generation of the host then: a list made under
     /// another exposure, pinned list, domains or size of a page is a new list, its cursors of a
-    /// new number, and the next request tells it changed; `mcp.text_mirror`, which the calls
+    /// new number, told changed by the next request (on the connection at `2025-11-25`, on a
+    /// stream that asked it at `2026-07-28`); `mcp.text_mirror`, which the calls
     /// read after this one take; and those of the events, which the next read and the next
     /// subscription take. A call in flight ends with the settings it started with; every other
     /// setting keeps the value the server started with, until the next launch of the host.
@@ -679,8 +694,8 @@ impl McpServer {
     /// Serves the catalogue `fetched`, unless one of its generation is served already, its
     /// pages under the settings of the server. What changed for a client that saw the former
     /// one: the list of tools when its number changed (a new generation, or new settings of the
-    /// list: never pages made again under a new freshness alone), the list of resources when
-    /// the topics did; each stream that asked it is told.
+    /// list: never pages made again under a new freshness alone), the list of resources at each
+    /// new generation of the catalogue; each stream that asked it is told.
     pub(crate) fn install(&mut self, fetched: Fetched) -> Result<Changed, RpcError> {
         // Read out of the lock, it may be older than the host's now, or made under settings
         // of its pages applied since: never put in place, and read again by the next request
@@ -737,15 +752,14 @@ impl McpServer {
 
     /// The result of `server/discover`, over a transport that `streams` or not.
     pub(crate) fn discover(&self, streams: bool) -> Value {
-        json!({
-            "resultType": "complete",
+        let mut result = json!({
             "supportedVersions": PROTOCOL_VERSIONS,
             "capabilities": capabilities(streams),
             "instructions": INSTRUCTIONS,
-            "ttlMs": self.settings.list_ttl_ms(),
-            "cacheScope": "private",
             "_meta": {META_SERVER_INFO: server_info()},
-        })
+        });
+        latest_hints(&mut result, self.settings.list_ttl_ms());
+        result
     }
 
     /// The result of `initialize` for a client that asks `requested`, over a transport that
@@ -770,16 +784,14 @@ impl McpServer {
     pub(crate) fn resource_templates(&self, latest: bool) -> Value {
         let mut result = json!({"resourceTemplates": []});
         if latest {
-            result["resultType"] = Value::from("complete");
-            result["ttlMs"] = Value::from(self.settings.list_ttl_ms());
-            result["cacheScope"] = Value::from("private");
+            latest_hints(&mut result, self.settings.list_ttl_ms());
         }
         result
     }
 
-    /// Reads the parameters of `resources/read` of the request `id`: the read of the page of
-    /// its topic through the host, from the oldest event its ring holds or after the number its
-    /// URI names (`?after=`). A resource that is no topic is refused by the code of the revision
+    /// Reads the parameters of `resources/read` of the request `id`: the read of its topic
+    /// through the host, its newest events, or those after the number its URI names (`?after=`,
+    /// amendment 37 point 1 (b)). A resource that is no topic is refused by the code of the revision
     /// of the request, as is a topic the host does not know, once it said so.
     pub(crate) fn prepare_read(
         &self,
@@ -791,7 +803,7 @@ impl McpServer {
             .as_str()
             .ok_or_else(|| RpcError::new(INVALID_PARAMS, "resources/read needs a uri"))?;
         let (topic, after) = topic_of(uri).ok_or_else(|| unknown_resource(uri, latest))?;
-        let args = json!({"topics": [topic], "after": after.unwrap_or_default()}).to_string();
+        let args = read_args(topic, after);
         let reply = Reply::Resource {
             uri: uri.to_owned(),
             topic: Box::from(topic),
@@ -828,7 +840,7 @@ impl McpServer {
     }
 
     /// `subscriptions/listen` of the request `id` (revision `2026-07-28`): the subscription it
-    /// opens, the first read of each of its topics to make through the host; or, when it names
+    /// opens, the first read of its topics to make through the host (their level); or, when it names
     /// no topic, opened now, its acknowledgment given. A resource that is no topic, or a topic
     /// the host does not know, is left out of what is accepted; more than
     /// `mcp.subscription_uris` are refused.
@@ -873,13 +885,12 @@ impl McpServer {
             }
         }
         let asks = |key: &str| filter.get(key) == Some(&Value::Bool(true));
-        let opening = Opening::new(
-            Stream::Listen(id.clone()),
+        let opening = Opening {
+            stream: Stream::Listen(id.clone()),
             uris,
-            asks("resourcesListChanged"),
-            asks("toolsListChanged"),
-            &self.subscriptions,
-        );
+            resources_list_changed: asks("resourcesListChanged"),
+            tools_list_changed: asks("toolsListChanged"),
+        };
         self.opening(id, opening, true)
     }
 
@@ -898,21 +909,23 @@ impl McpServer {
         if self.subscriptions.has_subscribed(uri) {
             return Ok(Opened::Now(Outcome::Result(json!({}))));
         }
-        let opening = Opening::new(
-            Stream::Subscribed,
-            vec![(uri.to_owned(), Box::from(topic))],
-            false,
-            false,
-            &self.subscriptions,
-        );
+        let opening = Opening {
+            stream: Stream::Subscribed,
+            uris: vec![(uri.to_owned(), Box::from(topic))],
+            resources_list_changed: false,
+            tools_list_changed: false,
+        };
         self.opening(id, opening, false)
     }
 
     /// The opening `opening` of the request `id`: the first read of its topics, or, when it
-    /// names none, opened now.
+    /// names none, opened now, its acknowledgment among the answers of that request
+    /// ([`McpServer::handed_now`]).
     fn opening(&mut self, id: &Value, opening: Opening, latest: bool) -> Result<Opened, RpcError> {
         if opening.uris.is_empty() {
-            let notice = self.subscriptions.open(&opening, 0, &[], &self.settings)?;
+            let notice = self
+                .subscriptions
+                .open(&opening, OPENED_NOW, &[], &self.settings)?;
             return Ok(Opened::Now(
                 notice.map_or_else(|| Outcome::Result(json!({})), Outcome::Notice),
             ));
@@ -940,16 +953,28 @@ impl McpServer {
         self.subscriptions.answered(number);
     }
 
+    /// The answers of a request are handed to the writer: a stream it opened at once is
+    /// acknowledged, and told the changes of a list after.
+    pub(crate) fn handed_now(&mut self) {
+        self.subscriptions.answered(OPENED_NOW);
+    }
+
+    /// Whether the topics watched changed since this was last asked (a subscription answered, a
+    /// topic told read again): the read that watches, waiting for its period, is to be woken.
+    pub(crate) fn take_woken(&mut self) -> bool {
+        self.subscriptions.take_woken()
+    }
+
     /// The server closes: each stream is answered `complete`, nothing kept of any subscription.
     pub(crate) fn close_subscriptions(&mut self, out: &mut Vec<Vec<u8>>) {
         self.subscriptions.close(out);
     }
 
     /// The read that watches the events of the open subscriptions, when there is one to make
-    /// now ([`Subscriptions::next_watch`]); `requested`: a request of the client came.
-    pub(crate) fn next_watch(&mut self, requested: bool) -> Option<WatchRead> {
-        let wait_ms = self.settings.event_watch_ms();
-        self.subscriptions.next_watch(requested, wait_ms)
+    /// ([`Subscriptions::next_watch`]): its period is `mcp.event_watch_ms`.
+    pub(crate) fn next_watch(&mut self) -> Option<WatchRead> {
+        let period = Duration::from_millis(u64::from(self.settings.event_watch_ms()));
+        self.subscriptions.next_watch(period)
     }
 
     /// Whether a read that watches is out of the loop.
@@ -968,8 +993,7 @@ impl McpServer {
         self.subscriptions.watched(read, answered, out);
     }
 
-    /// The read that watches was lost on its way (its task failed): the next one waits for a
-    /// request.
+    /// The read that watches was lost on its way (its task failed): the next one is paced.
     #[cfg(feature = "rmcp")]
     pub(crate) fn watch_lost(&mut self) {
         self.subscriptions.lost();
@@ -1161,9 +1185,9 @@ impl McpServer {
     }
 
     /// The subscriptions `opening` opens, by `call`, from the envelopes of the first read of
-    /// each of its topics (`envelopes`): the number of the last event each holds, what it holds
-    /// being no news; a topic the host does not know is left out of a stream, and refused to
-    /// `resources/subscribe`, by the code of its revision.
+    /// its topics (`envelopes`: one for all, or, when the host refused it, one for each): the
+    /// level each says, what its topics hold being no news; a topic the host does not know is
+    /// left out of a stream, and refused to `resources/subscribe`, by the code of its revision.
     fn finish_opening(
         &mut self,
         call: &PreparedCall,
@@ -1216,9 +1240,7 @@ impl McpServer {
         let mut result = json!({"contents": [{"uri": uri, "mimeType": EVENTS_MIME_TYPE,
                                               "text": page.to_string()}]});
         if call.latest {
-            result["resultType"] = Value::from("complete");
-            result["ttlMs"] = Value::from(self.settings.event_read_ttl_ms());
-            result["cacheScope"] = Value::from("private");
+            latest_hints(&mut result, self.settings.event_read_ttl_ms());
         }
         Ok(Outcome::Result(result))
     }
@@ -1878,7 +1900,7 @@ pub(crate) mod tests {
         let opened = server.prepare_listen(&id, &params);
         opened_through(&mut server, &EmptyTopics, opened)?;
         assert_eq!(server.open_subscriptions(), 1);
-        let read = server.next_watch(false).ok_or("a read that watches")?;
+        let read = server.next_watch().ok_or("a read that watches")?;
         let mut told = Vec::new();
         server.watched(
             &read,
@@ -1888,7 +1910,7 @@ pub(crate) mod tests {
         // Cancelled by its client: nothing kept, nothing more to watch, no answer at the end.
         assert_eq!(server.cancel(&id), None);
         assert_eq!(server.open_subscriptions(), 0);
-        assert!(server.next_watch(true).is_none());
+        assert!(server.next_watch().is_none());
         server.close_subscriptions(&mut told);
         assert!(told.is_empty(), "{told:?}");
         // At 2025-11-25: unsubscribed from its one resource, nothing kept.
@@ -1900,7 +1922,7 @@ pub(crate) mod tests {
             .unsubscribe(&subscribe)
             .map_err(|error| error.message)?;
         assert_eq!(server.open_subscriptions(), 0);
-        assert!(server.next_watch(true).is_none());
+        assert!(server.next_watch().is_none());
         Ok(())
     }
 

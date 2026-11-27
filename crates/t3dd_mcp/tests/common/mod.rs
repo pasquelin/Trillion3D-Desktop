@@ -20,8 +20,8 @@ pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 mod lines;
 
-use lines::{ChannelOutput, FACT_WAIT};
-pub use lines::{cancel, catalogue_of, done, least_unsigned, meta_latest, request};
+use lines::ChannelOutput;
+pub use lines::{FACT_WAIT, cancel, catalogue_of, done, least_unsigned, meta_latest, request};
 
 /// The arguments of a move.
 #[command_args]

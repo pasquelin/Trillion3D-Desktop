@@ -1,22 +1,37 @@
 //! The events of the engine offered as resources (docs/design/commandes.md §3.7.3, §3.12.2,
-//! amendment 32 point 18): each topic is a resource `t3dd://events/<topic>`, listed, read (a page
-//! of `event.read`), and subscribed to, by `subscriptions/listen` at the revision `2026-07-28`
-//! or by `resources/subscribe` at `2025-11-25`; a subscriber is told
-//! `notifications/resources/updated` when its resource changed, and reads it again. What both
-//! servers share, written once: the table of the open subscriptions, what to watch, and the
-//! messages they are told.
+//! amendment 32 point 18, amendment 37 points 1 to 3): each topic is a resource
+//! `t3dd://events/<topic>`, listed, read (its newest events, or those after a number), and
+//! subscribed to, by `subscriptions/listen` at the revision `2026-07-28` or by
+//! `resources/subscribe` at `2025-11-25`; a subscriber is told `notifications/resources/updated`
+//! when its resource has something new, and reads it again. What both servers share, written
+//! once: the table of the open subscriptions, what to watch and when, and the messages they are
+//! told.
 //!
 //! - **A publication pays nothing here.** The server reads the events through the host, by
 //!   `event.read`, a command of observation, on a thread of its own: a publication of the
 //!   engine never waits for this server nor for its client.
+//! - **A subscription starts at the level of its topics**, and is told only what is new: an
+//!   event published after the highest of what it was told and of what its client read.
 //! - **One notification waiting per subscription and topic.** Once told, the topic of a
 //!   subscription leaves the watch until its client reads the resource: a topic that publishes a
 //!   thousand times between two reads is told once, and its events are not even read meanwhile.
 //! - **One read watches every subscription**: the topics not told yet, after the least number
-//!   each read last; it waits in the host (`mcp.event_watch_ms`), and is made again at its end.
-//!   A host that cannot keep a read that waits (it answers `pending`) is read at each request
-//!   instead, never in a loop.
+//!   each knows. After a read that brought nothing, the next one waits for `mcp.event_watch_ms`
+//!   from the start of that one ([`WatchPace`]), whatever the host does: a host that waits
+//!   itself leaves nothing to wait, one that answers at once is read once a period, never in a
+//!   loop; a subscription opened, a resource read or the end of the server wakes it. A host
+//!   that answers a wait `pending` (it holds none) is read without one, until a read brings
+//!   events: one call of the host a period, and the agent told within a period.
+//! - **What a read costs.** Its arguments and the page it gives are made anew at each read
+//!   (a text of a few topics, the page parsed): once a period, or once an event, never once a
+//!   publication; at rest, one call of the host a period and a connection that has a
+//!   subscription, none without.
+//! - **The acknowledgment of a stream is its first message**: nothing is told to a stream, a
+//!   topic nor a list, before it is written.
 //! - **Nothing kept of a closed subscription.**
+
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use t3dd_command::codes;
@@ -39,10 +54,14 @@ pub(crate) const LIST_TOPICS: &str = "event.list_topics";
 /// The key of the `_meta` of a message of a stream that names its subscription.
 const META_SUBSCRIPTION_ID: &str = "io.modelcontextprotocol/subscriptionId";
 
-/// Fixed (structure): the most events the first read of a subscription asks: as many as the
-/// host gives in one read, its own bound (`event.read_limit_max`) taking the place of this one;
-/// what its topics hold already is not news to the subscription.
-const AS_MANY_AS_THE_HOST_GIVES: u32 = u32::MAX;
+/// Fixed (structure): the number of the call of a subscription opened at its request (one that
+/// names no topic: nothing to read first), which no call in flight takes, those being numbered
+/// from one; its acknowledgment is handed to the writer with the answers of that request.
+pub(crate) const OPENED_NOW: u64 = 0;
+
+/// Fixed (structure): the events the first read of a subscription asks: the newest one of its
+/// topics says their level, where the subscription starts.
+const LEVEL_READ_LIMIT: u32 = 1;
 
 /// The resource of the topic `topic`.
 pub(crate) fn uri_of(topic: &str) -> String {
@@ -58,6 +77,16 @@ pub(crate) fn topic_of(uri: &str) -> Option<(&str, Option<u64>)> {
         None => (rest, None),
     };
     (!topic.is_empty() && !topic.contains(['?', '#', '/'])).then_some((topic, after))
+}
+
+/// The arguments of the read of the resource of `topic`: its newest events, or, after a
+/// number (`?after=`), the events after it.
+pub(crate) fn read_args(topic: &str, after: Option<u64>) -> String {
+    match after {
+        None => json!({"topics": [topic], "newest": true}),
+        Some(after) => json!({"topics": [topic], "after": after}),
+    }
+    .to_string()
 }
 
 /// The refusal of what would pass the bound `setting`, at `limit`.
@@ -97,9 +126,9 @@ pub(crate) enum Stream {
     Subscribed,
 }
 
-/// What a client asks when it opens a subscription: its resources that name a topic, each with
-/// the first read of its topic, which says where the subscription starts (what the topic holds
-/// already is not news to it) and whether the host knows that topic.
+/// What a client asks when it opens a subscription: its resources that name a topic, and the
+/// first read of their topics, which says where the subscription starts (what the topics hold
+/// already is not news to it) and whether the host knows those topics.
 pub(crate) struct Opening {
     pub(crate) stream: Stream,
     /// The resources asked that name a topic, as the client wrote them, each once, and their
@@ -109,47 +138,31 @@ pub(crate) struct Opening {
     pub(crate) resources_list_changed: bool,
     /// Whether it asks `notifications/tools/list_changed`.
     pub(crate) tools_list_changed: bool,
-    /// The arguments of the first read of each topic, in the order of `uris`: its events after
-    /// the greatest number a subscription of it read last, as many as the host gives.
-    first_reads: Vec<String>,
 }
 
 impl Opening {
-    /// The opening of `stream` to the resources `uris`, the subscriptions open being
-    /// `subscriptions`.
-    pub(crate) fn new(
-        stream: Stream,
-        uris: Vec<(String, Box<str>)>,
-        resources_list_changed: bool,
-        tools_list_changed: bool,
-        subscriptions: &Subscriptions,
-    ) -> Self {
-        let first_reads = uris
-            .iter()
-            .map(|(_, topic)| {
-                json!({"topics": [topic], "after": subscriptions.read_up_to(topic),
-                       "limit": AS_MANY_AS_THE_HOST_GIVES})
-                .to_string()
-            })
-            .collect();
-        Self {
-            stream,
-            uris,
-            resources_list_changed,
-            tools_list_changed,
-            first_reads,
-        }
-    }
-
-    /// Makes the first read of each of its topics through `host`, one after the other: their
-    /// envelopes, in the order of its resources, as one array of JSON.
+    /// The level of the topics of its resources, read through `host`: one newest read of all of
+    /// them; when the host refuses it (a topic it does not know), one of each, to know which.
+    /// Their envelopes, as one array of JSON: one for all, or one per resource.
     pub(crate) fn read_first(&self, host: &dyn McpHost) -> Vec<u8> {
+        let level = |topics: &[&str]| {
+            let args = json!({"topics": topics, "newest": true, "limit": LEVEL_READ_LIMIT});
+            host.call(&HostCall::new(EVENT_READ, &args.to_string()))
+        };
+        let topics: Vec<&str> = self.uris.iter().map(|(_, topic)| &**topic).collect();
+        let all = level(&topics);
+        let read_all = serde_json::from_slice::<Value>(&all)
+            .is_ok_and(|envelope| envelope["status"] == "done");
         let mut answered = vec![b'['];
-        for (rank, args) in self.first_reads.iter().enumerate() {
-            if rank > 0 {
-                answered.push(b',');
+        if read_all || topics.len() == 1 {
+            answered.extend(all);
+        } else {
+            for (rank, topic) in topics.iter().enumerate() {
+                if rank > 0 {
+                    answered.push(b',');
+                }
+                answered.extend(level(&[topic]));
             }
-            answered.extend(host.call(&HostCall::new(EVENT_READ, args)));
         }
         answered.push(b']');
         answered
@@ -161,7 +174,8 @@ struct Watch {
     /// The resource, as its client wrote it.
     uri: String,
     topic: Box<str>,
-    /// The number of the last event known to the subscription: one after it is news.
+    /// The number of the last event known to the subscription, told or read: one after it is
+    /// news.
     after: u64,
     /// Told, and not read since: no longer watched.
     told: bool,
@@ -180,6 +194,10 @@ struct Subscription {
     /// A change of the list of resources, or of tools, to tell, at most one each.
     tell_resources: bool,
     tell_tools: bool,
+    /// The call that opened the stream, and whether its acknowledgment was handed to the
+    /// writer: no list is told to it before.
+    opened_by: u64,
+    acknowledged: bool,
 }
 
 /// A read that watches the topics of the open subscriptions, given to a thread out of the
@@ -189,20 +207,109 @@ pub(crate) struct WatchRead {
     pub(crate) args: String,
     /// The topics it reads.
     topics: Vec<Box<str>>,
+    /// The read before brought nothing: this one waits for its period ([`WatchPace`]).
+    pub(crate) paced: bool,
+    /// It asks the host to wait for an event, for its period.
+    waits: bool,
+    /// Its period, `mcp.event_watch_ms`.
+    pub(crate) period: Duration,
+}
+
+/// When the read that watches may start: one that follows a read that brought nothing waits
+/// until a period after the start of that one, unless something wakes it first (a subscription
+/// opened, a resource read: the topics watched change) or the server stops. The thread that
+/// makes the read waits here, never the loop that reads the messages.
+#[derive(Default)]
+pub(crate) struct WatchPace {
+    state: Mutex<PaceState>,
+    changed: Condvar,
+}
+
+/// What [`WatchPace`] keeps.
+#[derive(Default)]
+struct PaceState {
+    /// When the last read started.
+    started: Option<Instant>,
+    /// Woken since the last read started.
+    woken: bool,
+    /// The server stops: no read more.
+    stopped: bool,
+}
+
+impl WatchPace {
+    /// Wakes a read that waits for its period: the topics watched changed.
+    pub(crate) fn wake(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .woken = true;
+        self.changed.notify_all();
+    }
+
+    /// The server stops: a read that waits goes without calling the host, and none starts.
+    pub(crate) fn stop(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .stopped = true;
+        self.changed.notify_all();
+    }
+
+    /// Before `read` starts, on the thread that makes it: waits, for a read paced, until a
+    /// period after the start of the read before, a wake or the stop; then counts it started.
+    /// Whether to make it: not once the server stops.
+    pub(crate) fn start(&self, read: &WatchRead) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if read.paced
+            && let Some(until) = state
+                .started
+                .and_then(|started| started.checked_add(read.period))
+        {
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                if state.woken || state.stopped || left.is_zero() {
+                    break;
+                }
+                state = self
+                    .changed
+                    .wait_timeout(state, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        }
+        state.woken = false;
+        state.started = Some(Instant::now());
+        !state.stopped
+    }
 }
 
 /// The open subscriptions of a connection, and their watch.
-#[derive(Default)]
 pub(crate) struct Subscriptions {
     open: Vec<Subscription>,
     /// A read that watches is out of the loop.
     watching: bool,
-    /// The host answers a read that waits at once (`pending`): reads are then made at the
-    /// requests of the client, waiting for nothing.
-    at_once: bool,
-    /// The next read waits for a request: after a read of a host that answers at once, or a
-    /// read that failed; never a loop of reads.
-    parked: bool,
+    /// The last read that watched brought something: the next one goes at once.
+    brought: bool,
+    /// The next read asks the host to wait: yes after a read that brought events, or that
+    /// asked a wait and was answered; no after one answered `pending` (the host holds no wait),
+    /// and none after one that asked none and brought nothing. The same rule at each read.
+    waits: bool,
+    /// The topics watched changed since the read that watches left (a subscription answered, a
+    /// topic told read again): that read, waiting for its period, is woken.
+    woken: bool,
+}
+
+impl Default for Subscriptions {
+    fn default() -> Self {
+        Self {
+            open: Vec::new(),
+            watching: false,
+            // The first read goes at once, and asks a wait.
+            brought: true,
+            waits: true,
+            woken: false,
+        }
+    }
 }
 
 impl Subscriptions {
@@ -216,14 +323,10 @@ impl Subscriptions {
         self.watching
     }
 
-    /// The number of the last event of `topic` its subscriptions all know: the greatest any
-    /// read last, 0 when none watches it.
-    fn read_up_to(&self, topic: &str) -> u64 {
-        self.watches()
-            .filter(|watch| *watch.topic == *topic)
-            .map(|watch| watch.after)
-            .max()
-            .unwrap_or_default()
+    /// Whether the topics watched changed since this was last asked: a read that waits for its
+    /// period is to be woken.
+    pub(crate) fn take_woken(&mut self) -> bool {
+        std::mem::take(&mut self.woken)
     }
 
     /// Every topic watched, of every subscription.
@@ -247,24 +350,30 @@ impl Subscriptions {
             .is_some_and(|subscribed| subscribed.watches.iter().any(|watch| watch.uri == uri))
     }
 
-    /// Opens what `opening` asks, by the call `number`, the first read of each of its topics
-    /// having said the number of the last event it holds (`lasts`, in the order of its
-    /// resources; `None` for a topic the host does not know, or did not read: that resource is
-    /// not accepted). The acknowledgment of a stream, which names what it accepted, or `None`
-    /// for `resources/subscribe`. Refused past `mcp.open_subscriptions` or
-    /// `mcp.subscription_uris`.
+    /// Opens what `opening` asks, by the call `number`, the first read of its topics having
+    /// said their level (`levels`, in the order of its resources, or one for all; `None` for a
+    /// topic the host does not know, or did not read: that resource is not accepted). The
+    /// acknowledgment of a stream, which names what it accepted, or `None` for
+    /// `resources/subscribe`. Refused past `mcp.open_subscriptions` or `mcp.subscription_uris`.
     pub(crate) fn open(
         &mut self,
         opening: &Opening,
         number: u64,
-        lasts: &[Option<u64>],
+        levels: &[Option<u64>],
         settings: &McpSettings,
     ) -> Result<Option<Vec<u8>>, RpcError> {
+        let level_of = |rank: usize| {
+            if levels.len() == opening.uris.len() {
+                levels.get(rank).copied().flatten()
+            } else {
+                levels.first().copied().flatten()
+            }
+        };
         let accepted: Vec<(&str, &str, u64)> = opening
             .uris
             .iter()
-            .zip(lasts)
-            .filter_map(|((uri, topic), last)| Some((uri.as_str(), &**topic, (*last)?)))
+            .enumerate()
+            .filter_map(|(rank, (uri, topic))| Some((uri.as_str(), &**topic, level_of(rank)?)))
             .collect();
         let open_bound = settings.open_subscriptions();
         let uris_bound = settings.subscription_uris();
@@ -275,7 +384,7 @@ impl Subscriptions {
                 }
                 let watches = accepted
                     .iter()
-                    .map(|(uri, topic, last)| self.watch(uri, topic, *last, number))
+                    .map(|(uri, topic, level)| watch(uri, topic, *level, number))
                     .collect();
                 self.open.push(Subscription {
                     stream: opening.stream.clone(),
@@ -284,11 +393,13 @@ impl Subscriptions {
                     tools_list_changed: opening.tools_list_changed,
                     tell_resources: false,
                     tell_tools: false,
+                    opened_by: number,
+                    acknowledged: false,
                 });
                 Ok(Some(acknowledged(id, opening, &accepted)))
             }
             Stream::Subscribed => {
-                let Some(&(uri, topic, last)) = accepted.first() else {
+                let Some(&(uri, topic, level)) = accepted.first() else {
                     return Ok(None);
                 };
                 if self.has_subscribed(uri) {
@@ -302,7 +413,7 @@ impl Subscriptions {
                 if beyond(held + 1, uris_bound) {
                     return Err(past_bound(McpSettings::SUBSCRIPTION_URIS, uris_bound));
                 }
-                let watch = self.watch(uri, topic, last, number);
+                let watch = watch(uri, topic, level, number);
                 match rank {
                     Some(rank) => self.open[rank].watches.push(watch),
                     None => {
@@ -316,6 +427,8 @@ impl Subscriptions {
                             tools_list_changed: false,
                             tell_resources: false,
                             tell_tools: false,
+                            opened_by: number,
+                            acknowledged: false,
                         });
                     }
                 }
@@ -324,31 +437,18 @@ impl Subscriptions {
         }
     }
 
-    /// The watch of `topic`, named `uri`, opened by the call `number`, from the event `last`
-    /// its first read found, or from the one its other subscriptions know when they know more.
-    fn watch(&self, uri: &str, topic: &str, last: u64, number: u64) -> Watch {
-        Watch {
-            uri: uri.to_owned(),
-            topic: Box::from(topic),
-            after: last.max(self.read_up_to(topic)),
-            told: false,
-            opened_by: number,
-            answered: false,
-        }
-    }
-
-    /// The answer of the call `number`, which opened subscriptions, is written: its topics are
-    /// watched from now on, and the watch is looked at again.
+    /// The answer of the call `number`, which opened subscriptions, is handed to the writer: its
+    /// topics are watched from now on, and its stream is told the changes of a list.
     pub(crate) fn answered(&mut self, number: u64) {
-        for watch in self
-            .open
-            .iter_mut()
-            .flat_map(|subscription| &mut subscription.watches)
-            .filter(|watch| watch.opened_by == number)
-        {
-            watch.answered = true;
+        for subscription in &mut self.open {
+            subscription.acknowledged |= subscription.opened_by == number;
+            for watch in &mut subscription.watches {
+                if !watch.answered && watch.opened_by == number {
+                    watch.answered = true;
+                    self.woken = true;
+                }
+            }
         }
-        self.parked = false;
     }
 
     /// Ends the stream of the request `id`, the most recent of that identifier, when one is
@@ -393,16 +493,12 @@ impl Subscriptions {
         }
     }
 
-    /// The read that watches, when there is one to make now: the topics of the open
-    /// subscriptions answered and not told, after the least number each read last; it waits
-    /// `mcp.event_watch_ms` in the host, or nothing in a host that answers at once. `requested`:
-    /// a request of the client came, which a read waits for after one of a host that answers
-    /// at once, or after a read that failed. Nothing allocated while nothing is to watch.
-    pub(crate) fn next_watch(&mut self, requested: bool, wait_ms: u32) -> Option<WatchRead> {
-        if requested {
-            self.parked = false;
-        }
-        if self.watching || self.parked {
+    /// The read that watches, when there is one to make: the topics of the open subscriptions
+    /// answered and not told, after the least number each knows; it waits `period` in the host
+    /// when it asks a wait (see `waits`), and is paced when the read before brought nothing.
+    /// Nothing allocated while nothing is to watch.
+    pub(crate) fn next_watch(&mut self, period: Duration) -> Option<WatchRead> {
+        if self.watching {
             return None;
         }
         let mut after = u64::MAX;
@@ -416,24 +512,34 @@ impl Subscriptions {
         if topics.is_empty() {
             return None;
         }
-        let wait_ms = if self.at_once { 0 } else { wait_ms };
+        let wait_ms = if self.waits {
+            u64::try_from(period.as_millis()).unwrap_or(u64::MAX)
+        } else {
+            0
+        };
         self.watching = true;
         Some(WatchRead {
             args: json!({"topics": topics, "after": after, "wait_ms": wait_ms}).to_string(),
             topics,
+            paced: !self.brought,
+            waits: self.waits,
+            period,
         })
     }
 
-    /// The read that watches was lost on its way: the next one waits for a request.
+    /// The read that watches was lost on its way (its task failed): the next one is paced, as
+    /// after a read that brought nothing.
     #[cfg(feature = "rmcp")]
     pub(crate) fn lost(&mut self) {
         self.watching = false;
-        self.parked = true;
+        self.brought = false;
     }
 
-    /// What the host answered to the read `read` (`None` when its call failed): each topic of
-    /// it that changed for a subscription not told yet is told to it once, in `out`; every
-    /// other topic of the read is known up to the last event read.
+    /// What the host answered to the read `read` (`None` when its call failed, or was not
+    /// made): each topic of it that has news for a subscription not told yet is told to it
+    /// once, in `out`; every topic of the read is then known up to the last event read, the
+    /// level it was told. A read that brought no event, `pending`, or a failure, paces the
+    /// next one; after `pending`, the next one asks no wait, after events, it asks one.
     pub(crate) fn watched(
         &mut self,
         read: &WatchRead,
@@ -441,20 +547,15 @@ impl Subscriptions {
         out: &mut Vec<Vec<u8>>,
     ) {
         self.watching = false;
+        self.brought = false;
         let envelope: Value = answered
             .and_then(|answered| serde_json::from_slice(answered).ok())
             .unwrap_or_default();
-        match envelope["status"].as_str() {
-            Some("done") => self.parked = self.at_once,
-            Some("pending") => {
-                self.at_once = true;
-                self.parked = true;
-                return;
-            }
-            _ => {
-                self.parked = true;
-                return;
-            }
+        if envelope["status"] == "pending" {
+            self.waits = false;
+        }
+        if envelope["status"] != "done" {
+            return;
         }
         let page = &envelope["result"];
         let last = number_of(&page["last"]).unwrap_or_default();
@@ -476,6 +577,8 @@ impl Subscriptions {
                 None => newest.push((topic, seq)),
             }
         }
+        self.brought = !newest.is_empty();
+        self.waits = read.waits || self.brought;
         for subscription in &mut self.open {
             let Subscription {
                 stream, watches, ..
@@ -491,15 +594,15 @@ impl Subscriptions {
                 if news {
                     watch.told = true;
                     out.push(updated(stream, &watch.uri));
-                } else {
-                    watch.after = watch.after.max(last);
                 }
+                watch.after = watch.after.max(last);
             }
         }
     }
 
     /// The client read the resource of `topic` up to the event `last`: what each subscription
-    /// was told of it is read, and the topic is watched again after that event.
+    /// was told of it is read, and the topic is watched again after the highest of what it was
+    /// told and of that event, never from lower.
     pub(crate) fn read(&mut self, topic: &str, last: u64) {
         for watch in self
             .open
@@ -507,10 +610,10 @@ impl Subscriptions {
             .flat_map(|subscription| &mut subscription.watches)
             .filter(|watch| *watch.topic == *topic)
         {
+            self.woken |= watch.told;
             watch.told = false;
             watch.after = watch.after.max(last);
         }
-        self.parked = false;
     }
 
     /// The list of tools, or of resources, changed: each stream that asked it is told, once.
@@ -521,9 +624,10 @@ impl Subscriptions {
         }
     }
 
-    /// The changes of a list still to tell, in `out`.
+    /// The changes of a list still to tell to the streams acknowledged, in `out`: a stream whose
+    /// acknowledgment is not written yet is told after it.
     pub(crate) fn take_notices(&mut self, out: &mut Vec<Vec<u8>>) {
-        for subscription in &mut self.open {
+        for subscription in self.open.iter_mut().filter(|open| open.acknowledged) {
             let Stream::Listen(id) = &subscription.stream else {
                 continue;
             };
@@ -534,6 +638,19 @@ impl Subscriptions {
                 out.push(list_changed(id, TOOLS_LIST_CHANGED));
             }
         }
+    }
+}
+
+/// The watch of `topic`, named `uri`, opened by the call `number`, from the level `level` of its
+/// topic at its opening.
+fn watch(uri: &str, topic: &str, level: u64, number: u64) -> Watch {
+    Watch {
+        uri: uri.to_owned(),
+        topic: Box::from(topic),
+        after: level,
+        told: false,
+        opened_by: number,
+        answered: false,
     }
 }
 
@@ -601,16 +718,15 @@ mod tests {
 
     /// A stream of the identifier `id` that subscribes to `topics`.
     fn opening(id: u64, topics: &[&str]) -> Opening {
-        Opening::new(
-            Stream::Listen(Value::from(id)),
-            topics
+        Opening {
+            stream: Stream::Listen(Value::from(id)),
+            uris: topics
                 .iter()
                 .map(|topic| (uri_of(topic), Box::from(*topic)))
                 .collect(),
-            false,
-            false,
-            &Subscriptions::default(),
-        )
+            resources_list_changed: false,
+            tools_list_changed: false,
+        }
     }
 
     /// A page of `event.read` of the events `events` (topic, number), its last `last`.
@@ -622,6 +738,11 @@ mod tests {
         json!({"status": "done", "result": {"events": events, "last": last, "gaps": []}})
             .to_string()
             .into_bytes()
+    }
+
+    /// The arguments of `read`.
+    fn args_of(read: &WatchRead) -> Result<Value, String> {
+        serde_json::from_str(&read.args).map_err(|error| error.to_string())
     }
 
     #[test]
@@ -647,21 +768,21 @@ mod tests {
     #[test]
     fn a_topic_told_leaves_the_watch_until_it_is_read() -> Result<(), String> {
         let settings = McpSettings::default();
-        let wait = settings.event_watch_ms();
+        let period = Duration::from_millis(u64::from(settings.event_watch_ms()));
         let mut subscriptions = Subscriptions::default();
         let asked = opening(1, &["job.finished", "job.progress"]);
         let number = 7;
         subscriptions
-            .open(&asked, number, &[Some(10), Some(10)], &settings)
+            .open(&asked, number, &[Some(10)], &settings)
             .map_err(|error| error.message)?;
         // Not watched before its acknowledgment is written.
-        assert!(subscriptions.next_watch(false, wait).is_none());
+        assert!(subscriptions.next_watch(period).is_none());
         subscriptions.answered(number);
-        let read = subscriptions.next_watch(false, wait).ok_or("a read")?;
-        let args: Value = serde_json::from_str(&read.args).map_err(|error| error.to_string())?;
-        assert_eq!(args["after"], 10);
+        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        assert_eq!(args_of(&read)?["after"], 10);
+        assert!(!read.paced);
         // One read at a time.
-        assert!(subscriptions.next_watch(true, wait).is_none());
+        assert!(subscriptions.next_watch(period).is_none());
         let mut out = Vec::new();
         subscriptions.watched(
             &read,
@@ -670,23 +791,31 @@ mod tests {
         );
         assert_eq!(out.len(), 1, "one notification for the topic");
         // The topic told is no longer read: the other one alone, after the last event read.
-        let read = subscriptions.next_watch(false, wait).ok_or("a read")?;
-        let args: Value = serde_json::from_str(&read.args).map_err(|error| error.to_string())?;
-        assert_eq!(args["topics"], json!(["job.progress"]));
-        assert_eq!(args["after"], 12);
+        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        assert_eq!(args_of(&read)?["topics"], json!(["job.progress"]));
+        assert_eq!(args_of(&read)?["after"], 12);
+        // It brought something: at once.
+        assert!(!read.paced);
         subscriptions.watched(&read, Some(&page(&[], 12)), &mut out);
-        // Read by the client up to 12: watched again after it.
-        subscriptions.read("job.finished", 12);
-        let read = subscriptions.next_watch(false, wait).ok_or("a read")?;
-        let args: Value = serde_json::from_str(&read.args).map_err(|error| error.to_string())?;
-        assert_eq!(args["topics"], json!(["job.finished", "job.progress"]));
+        // Read by the client, an older page: watched again from what it was told, nothing new.
+        subscriptions.read("job.finished", 11);
+        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        assert_eq!(
+            args_of(&read)?["topics"],
+            json!(["job.finished", "job.progress"])
+        );
+        assert_eq!(args_of(&read)?["after"], 12);
+        // The read before brought nothing: this one waits for its period.
+        assert!(read.paced);
+        subscriptions.watched(&read, Some(&page(&[("job.finished", 12)], 12)), &mut out);
+        assert_eq!(out.len(), 1, "nothing new: nothing told");
         Ok(())
     }
 
     #[test]
-    fn a_host_that_answers_at_once_is_read_at_each_request() -> Result<(), String> {
+    fn a_host_that_holds_no_wait_is_read_without_one_in_its_period() -> Result<(), String> {
         let settings = McpSettings::default();
-        let wait = settings.event_watch_ms();
+        let period = Duration::from_millis(u64::from(settings.event_watch_ms()));
         let mut subscriptions = Subscriptions::default();
         let number = 1;
         subscriptions
@@ -698,19 +827,64 @@ mod tests {
             )
             .map_err(|error| error.message)?;
         subscriptions.answered(number);
-        let read = subscriptions.next_watch(false, wait).ok_or("a read")?;
-        let pending = br#"{"status": "pending", "result": null}"#;
+        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        assert_eq!(args_of(&read)?["wait_ms"], settings.event_watch_ms());
         let mut out = Vec::new();
-        subscriptions.watched(&read, Some(pending), &mut out);
-        // No loop of reads: the next one at a request, waiting for nothing.
-        assert!(subscriptions.next_watch(false, wait).is_none());
-        let read = subscriptions
-            .next_watch(true, wait)
-            .ok_or("a read at a request")?;
-        let args: Value = serde_json::from_str(&read.args).map_err(|error| error.to_string())?;
-        assert_eq!(args["wait_ms"], 0);
+        subscriptions.watched(&read, Some(br#"{"status": "pending"}"#), &mut out);
+        // The next one asks no wait, in its period: never a loop of reads.
+        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        assert_eq!(args_of(&read)?["wait_ms"], 0);
+        assert!(read.paced);
         subscriptions.watched(&read, Some(&page(&[], 0)), &mut out);
-        assert!(subscriptions.next_watch(false, wait).is_none());
+        // Nothing came: one read a period, still asking none.
+        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        assert_eq!(args_of(&read)?["wait_ms"], 0);
+        assert!(read.paced);
+        subscriptions.watched(&read, Some(&page(&[("job.finished", 1)], 1)), &mut out);
+        assert_eq!(out.len(), 1, "told");
+        // The rule is the same at each read: after events, the next one asks the wait again.
+        subscriptions.read("job.finished", 1);
+        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        assert_eq!(args_of(&read)?["wait_ms"], settings.event_watch_ms());
+        assert!(!read.paced);
+        Ok(())
+    }
+
+    #[test]
+    fn a_read_after_nothing_waits_for_its_period_unless_woken() -> Result<(), String> {
+        // A period far longer than the bound of the test: a read that waits for it fails the
+        // test, never holds it.
+        let period = Duration::from_secs(3600);
+        let bound = Duration::from_secs(30);
+        let pace = std::sync::Arc::new(WatchPace::default());
+        // Whether a read, paced or not, starts within the bound, on a thread of its own: `None`
+        // when it still waits.
+        let started = |paced: bool| {
+            let (tell, told) = std::sync::mpsc::channel();
+            let waiting = std::sync::Arc::clone(&pace);
+            std::thread::spawn(move || {
+                let read = WatchRead {
+                    args: String::new(),
+                    topics: Vec::new(),
+                    paced,
+                    waits: true,
+                    period,
+                };
+                let _gone = tell.send(waiting.start(&read));
+            });
+            told.recv_timeout(bound).ok()
+        };
+        assert_eq!(started(false), Some(true));
+        // Woken (a subscription opened): the paced read goes at once.
+        pace.wake();
+        assert_eq!(started(true), Some(true), "a wake goes before the period");
+        // Stopped: a paced read goes, without calling the host.
+        pace.stop();
+        assert_eq!(
+            started(true),
+            Some(false),
+            "the stop goes before the period"
+        );
         Ok(())
     }
 }

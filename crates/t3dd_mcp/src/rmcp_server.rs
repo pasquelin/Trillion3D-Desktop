@@ -45,6 +45,7 @@ use crate::server::{
     fetch, request_revision, served, watch, zero_waits,
 };
 use crate::settings::McpSettings;
+use crate::subscriptions::WatchPace;
 
 /// The identifier of the `ping` the adapter sends `rmcp` once the input ended: answered after
 /// every message before it was taken by `rmcp`. Its answer goes to no client. A client that
@@ -73,20 +74,28 @@ struct Adapter {
     capabilities: Arc<ServerCapabilities>,
 }
 
-/// What wakes the task that watches the events: a request of the client, which a read waits for
-/// after one of a host that answers at once; or a change it has to tell.
+/// What wakes the task that watches the events (a subscription answered, a resource read, a
+/// list changed, the end), and when its read may start (`pace`).
 #[derive(Default)]
 struct Kick {
-    requested: AtomicBool,
     woken: Notify,
+    pace: WatchPace,
 }
 
 impl Kick {
-    /// Wakes the watcher; `requested`: a request of the client came.
-    fn wake(&self, requested: bool) {
-        if requested {
-            self.requested.store(true, Ordering::Release);
+    /// Wakes the watcher after `server` changed; a read waiting for its period goes now when the
+    /// topics watched changed.
+    fn wake(&self, server: &mut McpServer) {
+        if server.take_woken() {
+            self.pace.wake();
         }
+        self.woken.notify_one();
+    }
+
+    /// The server stops: the watcher is woken, and a read waiting for its period goes without
+    /// calling the host.
+    fn stop(&self) {
+        self.pace.stop();
         self.woken.notify_one();
     }
 }
@@ -238,17 +247,28 @@ async fn serve_ours(
             return;
         }
     }
-    if let Some(number) = call.opened() {
-        lock(&server).answered(number);
-    }
     // A subscription opened, or a resource read, changes what is watched.
-    kick.wake(false);
+    let mut server = lock(&server);
+    if let Some(number) = call.opened() {
+        server.answered(number);
+    }
+    kick.wake(&mut server);
+}
+
+/// Hands the messages `out` to the writer, `lines`; whether it still takes them.
+async fn tell(lines: &mpsc::Sender<Line>, out: &mut Vec<Vec<u8>>) -> bool {
+    for notice in out.drain(..) {
+        if lines.send(Line::Bytes(notice)).await.is_err() {
+            return false;
+        }
+    }
+    true
 }
 
 /// The task that watches the events of the subscriptions, as the plan B watches them: one read
-/// at a time, out of `rmcp`'s thread and of the lock; the notifications it makes, and the
-/// changes of a list to tell, go to the writer. Asleep while nothing is to watch, until `kick`;
-/// it ends once `stop` holds.
+/// at a time, each in its time (`kick.pace`), out of `rmcp`'s thread and of the lock; the
+/// notifications it makes, and the changes of a list to tell, go to the writer, those even while
+/// a read is out. Asleep while nothing is to watch, until `kick`; it ends once `stop` holds.
 async fn watch_events(
     server: Arc<Mutex<McpServer>>,
     reading: Arc<Reading>,
@@ -258,20 +278,17 @@ async fn watch_events(
 ) {
     let mut out = Vec::new();
     loop {
-        let requested = kick.requested.swap(false, Ordering::AcqRel);
         let read = {
             let mut server = lock(&server);
             server.take_notices(&mut out);
             if stop.load(Ordering::Acquire) {
                 None
             } else {
-                server.next_watch(requested)
+                server.next_watch()
             }
         };
-        for notice in out.drain(..) {
-            if lines.send(Line::Bytes(notice)).await.is_err() {
-                return;
-            }
+        if !tell(&lines, &mut out).await {
+            return;
         }
         let Some(read) = read else {
             if stop.load(Ordering::Acquire) {
@@ -281,11 +298,20 @@ async fn watch_events(
             continue;
         };
         let host = lock(&server).host();
-        let watched = tokio::task::spawn_blocking(move || {
-            let answered = watch(host.as_ref(), &read);
+        let paced = Arc::clone(&kick);
+        let mut watching = tokio::task::spawn_blocking(move || {
+            let answered = watch(host.as_ref(), &paced.pace, &read);
             (read, answered)
-        })
-        .await;
+        });
+        let watched = loop {
+            if let Some(watched) = first_of(&mut watching, kick.woken.notified()).await {
+                break watched;
+            }
+            lock(&server).take_notices(&mut out);
+            if !tell(&lines, &mut out).await {
+                return;
+            }
+        };
         let stale = {
             let mut server = lock(&server);
             match &watched {
@@ -417,7 +443,7 @@ impl ServerHandler for Adapter {
             for line in told {
                 let _untold = self.lines.send(line).await;
             }
-            self.kick.wake(false);
+            self.kick.wake(&mut self.lock());
         }
         let mut call = prepared.map_err(error_of)?;
         // `rmcp` cancels the token of a request its client cancels before it tells
@@ -1053,8 +1079,12 @@ pub async fn serve_rmcp(
                 return Err(io::Error::other("the writer of the output stopped"));
             }
         }
-        // A request of the client came: a host that answers a read at once is read now.
-        kick.wake(true);
+        // Its answers handed: a stream it opened at once is acknowledged, then told.
+        {
+            let mut server = lock(&server);
+            server.handed_now();
+            kick.wake(&mut server);
+        }
     }
     // The input ended. `rmcp` answers the `ping` once it took every message before it; then
     // every call it handed over, and every cancellation, ends; only then does `rmcp` read the
@@ -1094,7 +1124,7 @@ pub async fn serve_rmcp(
     // nothing of a subscription is kept.
     serving.idle().await;
     stop.store(true, Ordering::Release);
-    kick.wake(false);
+    kick.stop();
     if let Some(watching) = watcher {
         watching.await.map_err(io::Error::other)?;
     }
