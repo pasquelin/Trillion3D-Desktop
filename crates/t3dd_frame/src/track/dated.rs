@@ -25,8 +25,9 @@ pub struct DatedEntry {
 
 /// The dated queue of a track: entries ordered by their step, and, for one step, by the
 /// order they were dated in. It moves into the lot of steps with the world; node 1 of
-/// step k takes the entries of steps up to k, in that order. Its capacity is kept when it
-/// empties, so that a steady state allocates nothing.
+/// step k takes the entries of steps up to k, in that order. The queue of a track is reserved at
+/// its birth and never grows: when it is full, the versions wait in the mailbox for the next
+/// lot (amendment 13 point 79).
 #[derive(Debug, Default)]
 pub struct DatedQueue {
     entries: VecDeque<DatedEntry>,

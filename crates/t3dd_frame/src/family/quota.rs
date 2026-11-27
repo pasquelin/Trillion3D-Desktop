@@ -475,7 +475,9 @@ pub(crate) struct FamilyReads {
 }
 
 /// The reading of the setting `n` of one family of sub-steps, and the version of its copy at
-/// this step: node 1 notes it before it borrows the state of the families.
+/// this step: node 1 notes it before it borrows the state of the families. Node 1 runs through
+/// `&self`, a task of the graph, so the version is kept in an atomic, which node 1 alone writes
+/// and reads, with `NO_COPY` for a world without the copy.
 struct PassesRead {
     family: usize,
     read: FamilyPasses,
