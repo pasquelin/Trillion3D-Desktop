@@ -3325,7 +3325,11 @@ impl<T> core::ops::DerefMut for BlockWrite<'_, T> {
     fn deref_mut(&mut self) -> &mut [T] {
         if !self.marked {
             self.marked = true;
-            self.chunk.parts_mut().1.mark_whole(self.version);
+            self.chunk
+                .parts_mut()
+                .1
+                .marks_mut()
+                .mark_whole(self.version);
             self.chunk.raise_column_version(self.version);
             self.stores.raise_type_version(self.key, self.version);
         }

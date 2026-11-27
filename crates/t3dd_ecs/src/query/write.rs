@@ -6,15 +6,18 @@ use core::ops::{Deref, DerefMut};
 
 use atomic_refcell::AtomicRef;
 
-use crate::change::marks::ChunkMarks;
 use crate::query::same_bits::SameBits;
+use crate::registry::decl::Component;
+use crate::storage::ChunkMeta;
 
 /// A row written through a query, one at a time: its row is marked only when it is taken to
-/// write (`DerefMut`), once; `set_if_changed` compares before it writes. Reading through it
-/// marks nothing.
+/// write (`DerefMut`), once; `set_if_changed` compares before it writes, `set_toggle` flips its
+/// switch. Reading through it marks nothing.
 pub struct TrackedMut<'r, T> {
     pub(crate) value: &'r mut T,
-    pub(crate) marks: &'r mut ChunkMarks,
+    /// The marks and the switches of the chunk of the row: one reference, as for a type
+    /// without a switch (docs/design/ecs.md amendment 27 point 22 (a)).
+    pub(crate) marks: &'r mut ChunkMeta,
     pub(crate) row: usize,
     pub(crate) version: u64,
     pub(crate) marked: bool,
@@ -25,8 +28,44 @@ impl<T> TrackedMut<'_, T> {
     fn mark(&mut self) {
         if !self.marked {
             self.marked = true;
-            self.marks.mark(self.row, self.version);
+            self.marks.marks_mut().mark(self.row, self.version);
         }
+    }
+}
+
+impl<T: Component> TrackedMut<'_, T> {
+    /// Sets the switch of the row (docs/design/ecs.md amendment 27 point 7): the row is marked
+    /// as any write, once, only when the bit changes; returns whether it did. Refused when the
+    /// code compiles for a type without a switch (`toggle`):
+    ///
+    /// ```compile_fail,E0080
+    /// #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
+    /// #[reflect(name = "demo.plain")]
+    /// struct Plain(u32);
+    ///
+    /// fn flip(row: &mut t3dd_ecs::query::TrackedMut<'_, Plain>) -> bool {
+    ///     row.set_toggle(true)
+    /// }
+    /// let _ = flip as fn(&mut t3dd_ecs::query::TrackedMut<'_, Plain>) -> bool;
+    /// ```
+    pub fn set_toggle(&mut self, on: bool) -> bool {
+        const {
+            assert!(
+                T::DECL.toggle,
+                "`set_toggle` flips the switch of a row: the type is not `toggle`"
+            );
+        }
+        let offset = u32::try_from(self.row).unwrap_or(u32::MAX);
+        let changed = self.marks.set_switch(offset, on);
+        if changed {
+            self.mark();
+        }
+        changed
+    }
+
+    /// Whether the switch of the row is on; false for a type without one.
+    pub fn toggle(&self) -> bool {
+        u32::try_from(self.row).is_ok_and(|offset| self.marks.switch(offset))
     }
 }
 
@@ -62,7 +101,8 @@ impl<T> DerefMut for TrackedMut<'_, T> {
 /// A run of rows of one chunk written through a query: a tracked slice by default.
 pub struct ChunkWrite<'r, T> {
     pub(crate) rows: &'r mut [T],
-    pub(crate) marks: &'r mut ChunkMarks,
+    /// The marks and the switches of the chunk.
+    pub(crate) marks: &'r mut ChunkMeta,
     /// The first row of the run in its chunk.
     pub(crate) start: usize,
     /// Whether the run is the whole chunk.
@@ -103,15 +143,18 @@ impl<T> ChunkWrite<'_, T> {
     /// raised everywhere); never by default.
     pub fn write_all(&mut self) -> &mut [T] {
         if self.whole {
-            self.marks.mark_whole(self.version);
+            self.marks.marks_mut().mark_whole(self.version);
         } else if !self.rows.is_empty() {
             // One offset for the run, set in one fill.
-            if self.marks.by_row() {
-                let offset = self.marks.offset_for(self.version);
+            if self.marks.marks_mut().by_row() {
+                let offset = self.marks.marks_mut().offset_for(self.version);
                 let end = self.start.saturating_add(self.rows.len());
-                self.marks.offsets_mut(self.start, end).fill(offset);
+                self.marks
+                    .marks_mut()
+                    .offsets_mut(self.start, end)
+                    .fill(offset);
             }
-            self.marks.note_changed(self.version);
+            self.marks.marks_mut().note_changed(self.version);
         }
         self.rows
     }
@@ -120,16 +163,16 @@ impl<T> ChunkWrite<'_, T> {
     /// first when the version is past the span of its offsets; `None` when nothing changes, so
     /// that a chunk written with its own values is never touched.
     fn offset(&mut self, changes: impl FnOnce(&[T]) -> bool) -> Option<u32> {
-        if self.marks.rebases_at(self.version) && !changes(self.rows) {
+        if self.marks.marks_mut().rebases_at(self.version) && !changes(self.rows) {
             return None;
         }
-        Some(self.marks.offset_for(self.version))
+        Some(self.marks.marks_mut().offset_for(self.version))
     }
 
     /// Notes a change of the chunk when `any` row changed.
     fn note(&mut self, any: bool) {
         if any {
-            self.marks.note_changed(self.version);
+            self.marks.marks_mut().note_changed(self.version);
         }
     }
 }
@@ -142,7 +185,7 @@ impl<T: Copy + SameBits> ChunkWrite<'_, T> {
     /// set: one pass, its chunk marked when a row changed.
     pub fn write_tracked(&mut self, f: impl Fn(&T) -> T) {
         let mut any = false;
-        if !self.marks.by_row() {
+        if !self.marks.marks_mut().by_row() {
             for value in self.rows.iter_mut() {
                 let new = f(value);
                 any |= !new.same_bits(value);
@@ -155,7 +198,7 @@ impl<T: Copy + SameBits> ChunkWrite<'_, T> {
             return;
         };
         let end = self.start.saturating_add(self.rows.len());
-        let marks = self.marks.offsets_mut(self.start, end);
+        let marks = self.marks.marks_mut().offsets_mut(self.start, end);
         for (value, mark) in self.rows.iter_mut().zip(marks.iter_mut()) {
             let new = f(value);
             let changed = !new.same_bits(value);
@@ -171,7 +214,7 @@ impl<T: Copy + SameBits> ChunkWrite<'_, T> {
     /// `other` are left as they are.
     pub fn write_tracked_with<U>(&mut self, other: &[U], f: impl Fn(&T, &U) -> T) {
         let mut any = false;
-        if !self.marks.by_row() {
+        if !self.marks.marks_mut().by_row() {
             for (value, other) in self.rows.iter_mut().zip(other) {
                 let new = f(value, other);
                 any |= !new.same_bits(value);
@@ -188,7 +231,7 @@ impl<T: Copy + SameBits> ChunkWrite<'_, T> {
             return;
         };
         let end = self.start.saturating_add(self.rows.len());
-        let marks = self.marks.offsets_mut(self.start, end);
+        let marks = self.marks.marks_mut().offsets_mut(self.start, end);
         for ((value, mark), other) in self.rows.iter_mut().zip(marks.iter_mut()).zip(other) {
             let new = f(value, other);
             let changed = !new.same_bits(value);

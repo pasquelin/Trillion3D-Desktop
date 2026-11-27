@@ -72,7 +72,20 @@ impl Default for Mark {
 /// Fixed (format): the starting value of a `Mark`, a number of trial no test gives.
 const MARK_AT_START: u32 = 4_242;
 
-static HOLD: ComponentSet = component_set!(hold: Anchor, KeyedAnchor, Plain, Band, Spot, Mark);
+/// A lamp: a switch on at the birth of a row, marked row by row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "hold.lamp")]
+#[component(toggle, tracking = "rows")]
+struct Lamp(u32);
+
+/// A flag: a switch off at the birth of a row, for a rare event.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "hold.flag")]
+#[component(toggle, switched_off_at_birth, tracking = "rows")]
+struct Flag(u32);
+
+static HOLD: ComponentSet =
+    component_set!(hold: Anchor, KeyedAnchor, Plain, Band, Spot, Mark, Lamp, Flag);
 
 /// The types of the trial.
 fn types() -> Result<FrozenTypes, EcsError> {
@@ -727,5 +740,107 @@ fn a_raw_write_of_a_type_replace_recorded_is_refused() -> Outcome {
     drop(binding);
     assert_eq!(read::<Plain>(&world, entity)?, Plain(2));
     assert_eq!(read::<Anchor>(&world, entity)?, Anchor(1));
+    Ok(())
+}
+
+/// Opens a step of base 10 and enters its node of rank 2: what is written there is marked at
+/// 12.
+fn in_a_node(world: &mut World) -> Result<(), EcsError> {
+    world.open_step(t3dd_ecs::change::VersionRange {
+        start: t3dd_ecs::change::WorldVersion(10),
+        end: t3dd_ecs::change::WorldVersion(14),
+    })?;
+    world.enter_node(t3dd_ecs::change::WorldVersion(12))
+}
+
+/// The rows of the type `key` marked after `since`.
+fn changed(world: &World, key: t3dd_ecs::ComponentKey, since: u64) -> Result<u64, EcsError> {
+    Ok(world
+        .changed_rows(key, t3dd_ecs::change::WorldVersion(since))
+        .for_each(&mut |_, _| {})?
+        .rows_read)
+}
+
+#[test]
+fn toggle_through_tracked_mut_marks_once() -> Outcome {
+    let (mut world, _, _) = world()?;
+    let lamp = world.types().key_of::<Lamp>().ok_or("lamp")?;
+    let mut lit = Vec::new();
+    for at in 0..4 {
+        lit.push(world.create_now(&mut ReflectedValues(&[(Lamp::DECL, &Lamp(at))]))?);
+    }
+    in_a_node(&mut world)?;
+    let mut state = t3dd_ecs::query::QueryState::<&mut Lamp>::new(world.types())?;
+    // Its switch as it is: no change, nothing marked.
+    world
+        .query(&mut state, t3dd_ecs::change::WorldVersion(0))?
+        .for_each(|mut row| {
+            assert!(row.toggle());
+            assert!(!row.set_toggle(true));
+        })?;
+    assert_eq!(changed(&world, lamp, 11)?, 0);
+    // The first switched off, twice, then written: its row marked once, and it alone.
+    let mut first = true;
+    world
+        .query(&mut state, t3dd_ecs::change::WorldVersion(0))?
+        .for_each(|mut row| {
+            if first {
+                first = false;
+                assert!(row.set_toggle(false));
+                assert!(!row.set_toggle(false));
+                row.0 += 10;
+            }
+        })?;
+    assert_eq!(changed(&world, lamp, 11)?, 1);
+    let off: Vec<bool> = lit
+        .iter()
+        .map(|&entity| world.is_enabled(entity, lamp))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(off.iter().filter(|on| !**on).count(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_toggle_declared_off_is_off_at_birth() -> Outcome {
+    let (mut world, seen, writer) = world()?;
+    let lamp = world.types().key_of::<Lamp>().ok_or("lamp")?;
+    let flag = world.types().key_of::<Flag>().ok_or("flag")?;
+    // Born at once, in a creation and by an addition; then by the writer.
+    let made = world.create_now(&mut ReflectedValues(&[
+        (Lamp::DECL, &Lamp(1)),
+        (Flag::DECL, &Flag(1)),
+    ]))?;
+    let added = world.create_now(&mut ReflectedValues(&[(Lamp::DECL, &Lamp(2))]))?;
+    world.insert_now(added, Flag(2))?;
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.create(&mut ReflectedValues(&[
+            (Lamp::DECL, &Lamp(3)),
+            (Flag::DECL, &Flag(3)),
+        ]));
+    })?;
+    taken(&seen);
+    world.write_queued_now()?;
+    let mut born = vec![made, added];
+    born.extend(
+        taken(&seen)
+            .iter()
+            .filter(|(kind, _, _)| *kind == StructureKind::Create)
+            .map(|&(_, _, entity)| entity),
+    );
+    assert_eq!(born.len(), 3);
+    for &entity in &born {
+        assert!(!world.is_enabled(entity, flag)?, "a flag is off at birth");
+        assert!(world.is_enabled(entity, lamp)?, "a lamp is on at birth");
+    }
+    // Switched on, it is on; a row born after a row left takes a bit cleared.
+    world.set_enabled_now(made, flag, true)?;
+    assert!(world.is_enabled(made, flag)?);
+    world.destroy_now(made)?;
+    let again = world.create_now(&mut ReflectedValues(&[
+        (Lamp::DECL, &Lamp(4)),
+        (Flag::DECL, &Flag(4)),
+    ]))?;
+    assert!(!world.is_enabled(again, flag)?);
     Ok(())
 }

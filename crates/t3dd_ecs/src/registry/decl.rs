@@ -14,7 +14,7 @@ use crate::query::SameBits;
 use crate::registry::detached::{DetachedColumn, detached_cloned_for, detached_moved_for};
 use crate::registry::error::EcsError;
 use crate::settings::DEFAULT_TRACKING;
-use crate::storage::{ColumnBox, column_for};
+use crate::storage::{ColumnBox, Switches, column_for};
 
 /// Where the rows of a type live.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -155,9 +155,9 @@ pub(crate) struct ComponentOps {
     pub(crate) type_id: fn() -> TypeId,
     /// The bytes of one value.
     pub(crate) size: usize,
-    /// A store of dense columns of the type, with a switch per row when asked, marked row by
-    /// row when asked.
-    pub(crate) column: fn(bool, bool, MemoryAccount) -> ColumnBox,
+    /// A store of dense columns of the type, with the switches asked, marked row by row when
+    /// asked.
+    pub(crate) column: fn(Switches, bool, MemoryAccount) -> ColumnBox,
     /// A store keyed by entity.
     pub(crate) keyed: fn(u32, MemoryAccount) -> Box<dyn KeyedColumn>,
     /// A store of pairs, for a type of link.
@@ -206,6 +206,10 @@ pub struct ComponentDecl {
     pub tracking: Tracking,
     /// Whether rows carry a switch: one bit per row, flipped without moving anything.
     pub toggle: bool,
+    /// Whether the switch of a row is off when the row is born, rather than on
+    /// (docs/design/ecs.md amendment 27 point 7): read once, when the column is made, never at
+    /// a birth. Only with `toggle`.
+    pub switched_off_at_birth: bool,
     /// The role of the type to its module.
     pub role: Role,
     /// Whether the type is sent over the network.
@@ -261,6 +265,7 @@ impl ComponentDecl {
             storage: Storage::Dense,
             tracking: DEFAULT_TRACKING,
             toggle: false,
+            switched_off_at_birth: false,
             role: Role::Runtime,
             replicated: false,
             predicted: false,
@@ -292,6 +297,20 @@ impl ComponentDecl {
     pub const fn toggled(self) -> Self {
         Self {
             toggle: true,
+            ..self
+        }
+    }
+
+    /// The switch of a row off when the row is born (a switch that says a rare event: the
+    /// rows switched on are the few that met it). Only after `toggled`: refused when the
+    /// declaration is made, a constant.
+    pub const fn switched_off_at_birth(self) -> Self {
+        assert!(
+            self.toggle,
+            "a switch off at birth is a switch: declare the type `toggle` first"
+        );
+        Self {
+            switched_off_at_birth: true,
             ..self
         }
     }
@@ -433,6 +452,15 @@ impl ComponentDecl {
             && (self.ops.size > 0 || self.toggle)
     }
 
+    /// The switches of the rows of the type, as its store of columns is made with them.
+    pub(crate) const fn switches(&self) -> Switches {
+        match (self.toggle, self.switched_off_at_birth) {
+            (false, _) => Switches::Without,
+            (true, false) => Switches::BornOn,
+            (true, true) => Switches::BornOff,
+        }
+    }
+
     /// Whether the type is in the archetype: dense and not a link.
     pub(crate) const fn in_archetype(&self) -> bool {
         matches!(self.storage, Storage::Dense) && self.relation.is_none()
@@ -446,6 +474,7 @@ impl core::fmt::Debug for ComponentDecl {
             .field("storage", &self.storage)
             .field("tracking", &self.tracking)
             .field("toggle", &self.toggle)
+            .field("switched_off_at_birth", &self.switched_off_at_birth)
             .field("role", &self.role)
             .field("replicated", &self.replicated)
             .field("predicted", &self.predicted)

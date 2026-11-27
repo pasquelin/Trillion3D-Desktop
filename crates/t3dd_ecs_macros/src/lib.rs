@@ -19,7 +19,8 @@
 //! `#[component(storage = "dense" | "keyed", tracking = "rows" | "chunks", toggle,
 //! role = "authored" | "runtime" | "derived", replicated, no_same_bits, predicted, cosmetic,
 //! derived, group_key, relation(targets = "one" | "many", on_target_destroyed = "remove" |
-//! "destroy_source" | "keep_dangling", ordered), replace_recorded, companion = Type)]`,
+//! "destroy_source" | "keep_dangling", ordered), replace_recorded, companion = Type,
+//! switched_off_at_birth)]`,
 //! every key optional; a key without value
 //! (`predicted`) takes none. `tracking = "chunks"` is refused on a type `authored`,
 //! `replicated` or `predicted`: a type `authored` is marked row by row in every build, the
@@ -29,7 +30,8 @@
 //! `derived` is the role `derived`. A type `cosmetic` is of the role `runtime`, never
 //! `predicted` nor `replicated`. `group_key` asks the type to implement `GroupKey`, and is
 //! dense; an `ordered` link, `RelationOrder`; a link says both its rules, and has neither
-//! `storage` nor `tracking`; a switch (`toggle`) is dense. The rules the freeze holds too (a
+//! `storage` nor `tracking`; a switch (`toggle`) is dense, on at the birth of a row unless
+//! `switched_off_at_birth`, which asks for `toggle`. The rules the freeze holds too (a
 //! type dense, `cosmetic` local, a link never predicted) are asserted from the engine's own
 //! rule (`ShapeRule`), on the key in cause: the two never part. `replace_recorded` (a value
 //! that changes only through an application, each replacement that changes its bits recorded)

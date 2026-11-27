@@ -64,6 +64,8 @@ struct Attrs {
     storage: Option<(StorageKind, Span)>,
     tracking: Option<(TrackingKind, Span)>,
     toggle: Option<Span>,
+    /// Where `switched_off_at_birth` is written.
+    switched_off_at_birth: Option<Span>,
     role: Option<RoleKind>,
     /// Where `role` is written.
     role_at: Option<Span>,
@@ -200,6 +202,8 @@ impl Attrs {
                     )?);
                 } else if meta.path.is_ident("toggle") {
                     flag_at(&mut attrs.toggle, &meta)?;
+                } else if meta.path.is_ident("switched_off_at_birth") {
+                    flag_at(&mut attrs.switched_off_at_birth, &meta)?;
                 } else if meta.path.is_ident("replicated") {
                     flag(&mut attrs.replicated, &meta)?;
                 } else if meta.path.is_ident("no_same_bits") {
@@ -224,7 +228,8 @@ impl Attrs {
                     return Err(meta.error(
                         "a component takes `storage`, `tracking`, `toggle`, `role`, `replicated`, \
                          `no_same_bits`, `predicted`, `cosmetic`, `derived`, `group_key`, \
-                         `relation`, `replace_recorded` and `companion`",
+                         `relation`, `replace_recorded`, `companion` and \
+                         `switched_off_at_birth`",
                     ));
                 }
                 Ok(())
@@ -237,6 +242,12 @@ impl Attrs {
     /// The combinations that cannot hold and only the derivation sees. Those the freeze refuses
     /// too, the rules of shape, are asserted from the engine's own rule (`shape_checks`).
     fn check(&self) -> syn::Result<()> {
+        if let (Some(span), None) = (self.switched_off_at_birth, self.toggle) {
+            return Err(syn::Error::new(
+                span,
+                "a switch off at birth is a switch: write `toggle` too",
+            ));
+        }
         self.check_classes()?;
         self.check_link()?;
         let Some((TrackingKind::Chunks, span)) = self.tracking else {
@@ -433,6 +444,9 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
         Some(RoleKind::Runtime) | None => quote!(),
     };
     let toggle = attrs.toggle.map(|_| quote!(.toggled()));
+    let switched_off = attrs
+        .switched_off_at_birth
+        .map(|_| quote!(.switched_off_at_birth()));
     let shape_checks = shape_checks(&attrs, ty);
     let replicated = attrs.replicated.then(|| quote!(.replicated()));
     let predicted = attrs.predicted.map(|_| quote!(.predicted()));
@@ -468,7 +482,7 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             use ::t3dd_ecs::__support::MovedDecl as _;
             impl ::t3dd_ecs::Component for #ty {
                 const DECL: &'static ::t3dd_ecs::ComponentDecl = &#start
-                    #storage #tracking #role #toggle #replicated #predicted #cosmetic
+                    #storage #tracking #role #toggle #switched_off #replicated #predicted #cosmetic
                     #group_key #relation #replace_recorded #companion;
             }
         };

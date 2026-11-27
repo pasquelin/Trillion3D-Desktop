@@ -74,6 +74,10 @@ fn each_attribute_of_a_component_is_written_in_its_declaration() {
             ". with_companion :: < Mark > ()",
         ),
         (
+            quote!(#[component(toggle, switched_off_at_birth)]),
+            ". toggled () . switched_off_at_birth ()",
+        ),
+        (
             quote!(#[component(companion = crate::zone::Mark)]),
             ". with_companion :: < crate :: zone :: Mark > ()",
         ),
@@ -240,6 +244,10 @@ fn the_attributes_of_a_component_refuse_what_cannot_hold() {
         (
             quote!(#[component(companion)]),
             "`companion` names a type: write `companion = Type`",
+        ),
+        (
+            quote!(#[component(switched_off_at_birth)]),
+            "a switch off at birth is a switch: write `toggle` too",
         ),
         (
             quote!(#[component(companion = Mark, companion = Mark)]),
