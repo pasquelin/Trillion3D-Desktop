@@ -248,10 +248,18 @@ impl DeclIndex {
 
     /// The keys of the set of keys `name`, when it is declared.
     pub(crate) fn keys_of(&self, name: &str) -> Option<&[DeclaredKey]> {
-        self.key_sets
-            .iter()
-            .find(|(held, _)| *held == name)
-            .map(|(_, keys)| &**keys)
+        self.key_set(self.key_set_rank(name)?)
+    }
+
+    /// The rank of the set of keys `name` among those declared: found once by its name, then
+    /// read by `key_set` without a search.
+    pub(crate) fn key_set_rank(&self, name: &str) -> Option<usize> {
+        self.key_sets.iter().position(|(held, _)| *held == name)
+    }
+
+    /// The keys of the set of keys of rank `rank`.
+    pub(crate) fn key_set(&self, rank: usize) -> Option<&[DeclaredKey]> {
+        self.key_sets.get(rank).map(|(_, keys)| &**keys)
     }
 
     /// The sets of keys, in the order they were declared.

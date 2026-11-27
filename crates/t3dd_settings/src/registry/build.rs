@@ -777,6 +777,9 @@ impl SettingsRegistry {
     fn take_key_defaults(&mut self) -> Result<(), SettingsError> {
         // Each set of keys that gives defaults, with the one setting it serves.
         let mut served: Vec<(&'static str, &'static str)> = Vec::new();
+        // The rank of the set of keys of the setting walked: the keys of a setting follow each
+        // other from its first, where its set is found by its name, once.
+        let mut walked = None;
         for at in 0..self.settings.len() {
             let Some(key) = crate::registry::key_at(at) else {
                 continue;
@@ -785,7 +788,10 @@ impl SettingsRegistry {
             let (Some(keys), Some(slot)) = (decl.keys, self.settings[at].key_slot) else {
                 continue;
             };
-            let Some(declared) = self.index.keys_of(keys) else {
+            if slot == 0 {
+                walked = self.index.key_set_rank(keys);
+            }
+            let Some(declared) = walked.and_then(|rank| self.index.key_set(rank)) else {
                 continue;
             };
             // Once per setting, at its first key: whether its set of keys gives defaults, and

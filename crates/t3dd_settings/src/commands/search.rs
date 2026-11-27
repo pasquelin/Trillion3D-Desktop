@@ -349,17 +349,13 @@ fn default_lacks(
     let Some(info) = registry.info(key) else {
         return lacks;
     };
-    let derived;
-    let value = if info.decl.default.is_derived() {
+    let derived = info.decl.default.is_derived().then(|| {
         let (value, brought_within) = registry.derive(key, Ctx::Common, released);
         if brought_within {
             lacks.push(DERIVED_WITHIN);
         }
-        derived = value;
-        &derived
-    } else {
-        &info.declared
-    };
+        value
+    });
     if copies.len() <= info.set {
         copies.resize_with(info.set + 1, || None);
     }
@@ -376,19 +372,24 @@ fn default_lacks(
     };
     // A key whose module gives its default holds that default, checked at the freeze; the
     // declaration's is the one a key without its own reads, at the rank past every key.
-    let index = registry.decl_index();
-    let past_keys = index
-        .key_default(key)
-        .and(info.decl.keys)
-        .and_then(|keys| index.keys_of(keys))
-        .map(<[_]>::len);
+    let own_keys = info
+        .decl
+        .keys
+        .and_then(|keys| registry.decl_index().keys_of(keys))
+        .filter(|declared| {
+            info.key_slot
+                .and_then(|slot| usize::try_from(slot).ok())
+                .and_then(|slot| declared.get(slot))
+                .is_some_and(|declared| declared.default.is_some())
+        });
     let of_declaration;
-    let value = match past_keys {
-        Some(rank) => {
-            of_declaration = copy.read_keyed(info.field, rank);
+    let value = match (&derived, own_keys) {
+        (Some(value), _) => value,
+        (None, Some(declared)) => {
+            of_declaration = copy.read_keyed(info.field, declared.len());
             &of_declaration
         }
-        None => value,
+        (None, None) => &info.declared,
     };
     let checked = write_at(&mut **copy, info.field, info.key_slot, value)
         .map_err(|_| ReflectError::TypeMismatch)
