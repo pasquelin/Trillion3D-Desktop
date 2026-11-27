@@ -62,9 +62,15 @@ impl CpuZone {
     }
 
     pub fn attach_text(&self, text: &str) {
-        let end = text.floor_char_boundary(crate::ZONE_TEXT_MAX_BYTES);
-        self._span.emit_text(text.get(..end).unwrap_or_default());
+        self._span.emit_text(kept_zone_text(text));
     }
+}
+
+/// What a zone keeps of `text`: at most `ZONE_TEXT_MAX_BYTES` bytes, cut at the last
+/// character boundary before them.
+fn kept_zone_text(text: &str) -> &str {
+    let end = text.floor_char_boundary(crate::ZONE_TEXT_MAX_BYTES);
+    text.get(..end).unwrap_or_default()
 }
 
 #[inline]
@@ -225,7 +231,22 @@ mod tests {
     use std::cell::Cell;
     use std::time::Instant;
 
-    use super::{Client, LAST_EVENTS_WAIT, last_events_wait, let_last_events_leave};
+    use super::{
+        Client, LAST_EVENTS_WAIT, kept_zone_text, last_events_wait, let_last_events_leave,
+    };
+
+    /// A zone keeps the length of text its build setting says, cut at a character
+    /// boundary: whatever `T3DD_PROFILING_ZONE_TEXT_MAX_BYTES` the build was given.
+    #[test]
+    fn a_zone_keeps_the_length_of_text_its_build_setting_says() {
+        let most = crate::ZONE_TEXT_MAX_BYTES;
+        let long = "a".repeat(most + 1);
+        assert_eq!(kept_zone_text(&long).len(), most);
+        assert_eq!(kept_zone_text(&long[..most]), &long[..most]);
+        // A character of two bytes across the limit is left out whole.
+        let across = format!("{}é", "a".repeat(most - 1));
+        assert_eq!(kept_zone_text(&across), &across[..most - 1]);
+    }
 
     /// Calls made in a row. On a busy machine one call that returned at once cannot be
     /// told from one that waited: a wait is too short. This many waits cannot be missed.

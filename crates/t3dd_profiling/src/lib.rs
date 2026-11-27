@@ -106,6 +106,9 @@
 
 use std::net::Ipv4Addr;
 
+#[cfg(feature = "instrumentation")]
+use t3dd_base::{BuildSetting, build_setting};
+
 mod cpu;
 mod gpu;
 #[cfg(not(feature = "instrumentation"))]
@@ -139,10 +142,52 @@ pub use sink::macro_support;
 /// A constant: code guarded by it disappears from a build without instrumentation.
 pub const INSTRUMENTED: bool = cfg!(feature = "instrumentation");
 
-/// The longest text [`CpuZone::attach_text`] attaches to a zone, in bytes: a short note, not
-/// a log (the context of trace of a call, `traceparent` and its `tracestate` of at most 512
-/// characters, fits). Longer, it is cut at the last character boundary before this length.
-pub const ZONE_TEXT_MAX_BYTES: usize = 1_024;
+/// Setting default (profiling.zone_text_max_bytes): 1 024 bytes, a short note, not a log (the
+/// context of trace of a call, `traceparent` and its `tracestate` of at most 512 characters,
+/// fits).
+pub const ZONE_TEXT_MAX_BYTES_DEFAULT: u64 = 1_024;
+
+/// Setting bound (profiling.zone_text_max_bytes): one byte, the least text.
+pub const ZONE_TEXT_MAX_BYTES_LEAST: u64 = 1;
+
+/// Setting bound (profiling.zone_text_max_bytes): the most bytes the protocol of the profiler
+/// counts the length of a text in, 16 bits.
+// A widening cast: exact.
+pub const ZONE_TEXT_MAX_BYTES_MOST: u64 = u16::MAX as u64;
+
+/// The build setting `profiling.zone_text_max_bytes`, read once, at compile time, with
+/// instrumentation only: the one build where a text is cut.
+#[cfg(feature = "instrumentation")]
+const ZONE_TEXT_MAX_BYTES_SETTING: BuildSetting = build_setting!(
+    "profiling.zone_text_max_bytes",
+    "T3DD_PROFILING_ZONE_TEXT_MAX_BYTES",
+    ZONE_TEXT_MAX_BYTES_DEFAULT,
+    ZONE_TEXT_MAX_BYTES_LEAST,
+    ZONE_TEXT_MAX_BYTES_MOST
+);
+
+/// The longest text [`CpuZone::attach_text`] attaches to a zone, in bytes, as this build was
+/// compiled with it: the build setting `profiling.zone_text_max_bytes`, given by the variable
+/// `T3DD_PROFILING_ZONE_TEXT_MAX_BYTES` of the build, else its default. Longer, a text is cut
+/// at the last character boundary before this length.
+#[cfg(feature = "instrumentation")]
+const ZONE_TEXT_MAX_BYTES: usize = ZONE_TEXT_MAX_BYTES_SETTING.value_usize();
+
+/// The value this build was compiled with of the build setting `profiling.zone_text_max_bytes`
+/// (the longest text [`CpuZone::attach_text`] attaches to a zone, in bytes), or `None` when
+/// the profiler is not built. With `instrumentation`, the variable
+/// `T3DD_PROFILING_ZONE_TEXT_MAX_BYTES` of the build gives it, else its default, and a value
+/// outside its bounds stops the compilation. Without, no text is ever kept and the setting
+/// is not read: a module turned off judges none of its settings, so any value of the variable
+/// compiles.
+#[cfg(feature = "instrumentation")]
+pub const ZONE_TEXT_MAX_BYTES_BUILT: Option<usize> = Some(ZONE_TEXT_MAX_BYTES);
+
+/// The value this build was compiled with of the build setting `profiling.zone_text_max_bytes`:
+/// none, the profiler is not built, and the setting is not read (see the build with
+/// `instrumentation`).
+#[cfg(not(feature = "instrumentation"))]
+pub const ZONE_TEXT_MAX_BYTES_BUILT: Option<usize> = None;
 
 /// How an executable records: not at all, from its start, or while a profiler is
 /// connected.
@@ -425,6 +470,40 @@ mod tests {
         const {
             assert!(!super::INSTRUMENTATION_ON_DEMAND_BUILT)
         };
+    }
+
+    /// The length of the text of a zone is the build setting `profiling.zone_text_max_bytes`:
+    /// the value its variable gives the build, else its default.
+    #[cfg(feature = "instrumentation")]
+    #[test]
+    fn the_zone_text_length_is_its_build_setting() {
+        let setting = super::ZONE_TEXT_MAX_BYTES_SETTING;
+        assert_eq!(setting.key(), "profiling.zone_text_max_bytes");
+        assert_eq!(setting.variable(), "T3DD_PROFILING_ZONE_TEXT_MAX_BYTES");
+        assert_eq!(setting.default(), super::ZONE_TEXT_MAX_BYTES_DEFAULT);
+        assert_eq!(
+            setting.bounds(),
+            (
+                super::ZONE_TEXT_MAX_BYTES_LEAST,
+                super::ZONE_TEXT_MAX_BYTES_MOST
+            )
+        );
+        let given =
+            option_env!("T3DD_PROFILING_ZONE_TEXT_MAX_BYTES").map(|text| text.parse::<u64>().ok());
+        let expected = given.unwrap_or(Some(super::ZONE_TEXT_MAX_BYTES_DEFAULT));
+        assert_eq!(u64::try_from(super::ZONE_TEXT_MAX_BYTES).ok(), expected);
+        assert_eq!(
+            super::ZONE_TEXT_MAX_BYTES_BUILT,
+            Some(super::ZONE_TEXT_MAX_BYTES)
+        );
+    }
+
+    /// Without the profiler, the build setting is not read: no value is compiled, whatever
+    /// the variable of the build says.
+    #[cfg(not(feature = "instrumentation"))]
+    #[test]
+    fn without_instrumentation_no_zone_text_length_is_compiled() {
+        assert_eq!(super::ZONE_TEXT_MAX_BYTES_BUILT, None);
     }
 
     #[test]
