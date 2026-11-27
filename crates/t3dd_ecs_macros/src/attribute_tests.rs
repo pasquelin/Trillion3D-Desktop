@@ -445,3 +445,19 @@ fn a_method_whose_receiver_is_not_seen_is_said_both_ways() {
         "{message}"
     );
 }
+
+#[test]
+fn an_empty_touches_names_no_type() {
+    let text = system_text(
+        quote!(module = "anim", touches(), destroys_with()),
+        quote!(
+            fn hold() {}
+        ),
+    );
+    for written in [
+        "touches : :: core :: option :: Option :: Some (& [])",
+        "destroys_with : :: core :: option :: Option :: Some (& [])",
+    ] {
+        assert!(text.contains(written), "{written}: {text}");
+    }
+}

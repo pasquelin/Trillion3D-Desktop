@@ -8,8 +8,8 @@ use t3dd_ecs::{AuthorityCheck, EcsError, GraphSlot, GraphSystems, SystemSetup};
 use t3dd_tasks::NodeRank;
 
 use crate::support::{
-    BREED, BREED_SAID, Glow, HERD, Health, LEAN, LISTEN, Outcome, PACE, SCATTER, SPARKLE, SWAY,
-    duel, values,
+    BREED, BREED_SAID, Glow, HERD, HOLD, Health, LEAN, LISTEN, Outcome, PACE, SCATTER, SPARKLE,
+    SWAY, duel, values,
 };
 
 /// What `system` did in a world of the authority `mode`: the blocks of its run, the healths and
@@ -37,12 +37,17 @@ fn remote_world_creates_no_replicated_entity() -> Outcome {
     }
     // Saying it touches a local type only: it runs everywhere.
     assert_eq!(ran_in(AuthorityCheck::Remote, &SPARKLE)?, (1, 0, 1));
+    // Saying it touches no type at all (`touches()`): it runs everywhere too.
+    assert_eq!(ran_in(AuthorityCheck::Remote, &HOLD)?, (1, 0, 0));
     let world = duel()?;
     let types = world.types().clone();
     let setup = SystemSetup::new(world.id(), &types, NodeRank(0));
     assert!(BREED.build_for(&setup)?.authority_only);
     assert!(BREED_SAID.build_for(&setup)?.authority_only);
     assert!(!SPARKLE.build_for(&setup)?.authority_only);
+    let hold = HOLD.build_for(&setup)?;
+    assert!(!hold.authority_only);
+    assert_eq!(hold.accesses.touches(), Some(&[][..]));
     // A system that only sends events changes no structure: it is not of the authority.
     assert!(!SWAY.build_for(&setup)?.authority_only);
     Ok(())

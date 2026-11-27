@@ -293,6 +293,13 @@ pub fn sparkle(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
     Ok(())
 }
 
+/// Takes the deferred writer and says it touches no type: it runs wherever the authority is.
+#[system(module = "duel", always, touches())]
+pub fn hold(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    let _ = deferred;
+    Ok(())
+}
+
 /// Blows the wind: cosmetic.
 #[system(module = "duel", cosmetic, always)]
 pub fn gust(mut wind: ResourceWrite<'_, Wind>) -> Result<(), EcsError> {

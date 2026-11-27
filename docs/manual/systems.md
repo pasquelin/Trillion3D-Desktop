@@ -222,7 +222,9 @@ is not declared). In a world whose authority is elsewhere
 `GraphSystems::left_out` list those left out, and `TestWorld::run` of one runs nothing. A
 system that writes only local types (an effect, the interface), and says so with `touches(…)`
 when it creates entities, runs everywhere; so does one that only sends events, and an
-exclusive system declared `predicted`.
+exclusive system declared `predicted`. An empty `touches()` is admitted: it says the system
+touches no type, so one that takes the deferred writer without changing anything replicated
+runs everywhere.
 
 ### Classes of state: `cosmetic` and `derived`
 

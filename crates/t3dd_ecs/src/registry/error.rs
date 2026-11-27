@@ -350,6 +350,18 @@ pub enum EcsError {
         /// Why, in a sentence.
         reason: &'static str,
     },
+    /// `ecs.query_refused`: a query of more reads or writes than one mask of the types
+    /// changed by a walk holds.
+    QueryTooManyData {
+        /// The most reads or writes of a query.
+        most: usize,
+    },
+    /// `ecs.query_refused`: a filter of more types the query does not read than its stores
+    /// beside those of the data hold.
+    QueryTooManyFiltered {
+        /// The most types a filter tests that the query does not read.
+        most: usize,
+    },
     /// `ecs.bind_wrong_value`.
     BindWrongValue,
     /// `ecs.node_input_not_world`.
@@ -460,7 +472,9 @@ impl HasErrorCode for EcsError {
             Self::ColumnFull => codes::COLUMN_FULL,
             Self::StepOpen => codes::STEP_OPEN,
             Self::VersionOutOfStep => codes::VERSION_OUT_OF_STEP,
-            Self::QueryRefused { .. } => codes::QUERY_REFUSED,
+            Self::QueryRefused { .. }
+            | Self::QueryTooManyData { .. }
+            | Self::QueryTooManyFiltered { .. } => codes::QUERY_REFUSED,
             Self::BindWrongValue => codes::BIND_WRONG_VALUE,
             Self::NodeInputNotWorld => codes::NODE_INPUT_NOT_WORLD,
             Self::RunWrongWorld => codes::RUN_WRONG_WORLD,
@@ -556,6 +570,14 @@ impl fmt::Display for EcsError {
             Self::QueryRefused { ty, reason } => {
                 write!(f, "the query is refused (`{ty}`): {reason}")
             }
+            Self::QueryTooManyData { most } => write!(
+                f,
+                "the query is refused: a query holds {most} reads or writes at most, a type counted at each place: split it into two queries"
+            ),
+            Self::QueryTooManyFiltered { most } => write!(
+                f,
+                "the query is refused: a filter tests {most} types at most that the query does not read: read some of them, or split the filter over two queries"
+            ),
             Self::BindWrongValue => f.write_str(
                 "a node of the world was bound with something other than the binding of its world",
             ),
@@ -700,6 +722,15 @@ mod tests {
                 codes::ALL[..at].iter().all(|earlier| earlier != code),
                 "{code} listed twice"
             );
+        }
+        // The bounds of a query, refused under the code of a query refused, said from the
+        // value they carry.
+        for (error, most) in [
+            (EcsError::QueryTooManyData { most: 7 }, "7"),
+            (EcsError::QueryTooManyFiltered { most: 5 }, "5"),
+        ] {
+            assert_eq!(error.code(), codes::QUERY_REFUSED);
+            assert!(error.to_string().contains(most), "{error}");
         }
         assert_eq!(
             EcsError::from(ReflectError::OutOfRange).code(),

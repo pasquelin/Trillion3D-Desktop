@@ -19,20 +19,13 @@ use crate::registry::{ArchetypeId, ComponentKey};
 
 /// Fixed (structure): the most types a query reads or writes: one bit each in the mask of the
 /// types changed by a walk, a word of 64 bits (a format, as the tuples of eight of
-/// `RowAccess`, §9). The message of its refusal says the same number, which a test compares.
+/// `RowAccess`, §9). Its refusal carries it (`EcsError::QueryTooManyData`).
 pub(crate) const DATA_TYPES_MAX: usize = u64::BITS as usize;
 
 /// Fixed (structure): the most types a filter tests that the query does not read: the stores
 /// borrowed beside those of the data, held in a fixed array, one per filter of a tuple of
-/// eight (`RowFilter`, §9). The message of its refusal says the same number, which a test
-/// compares.
+/// eight (`RowFilter`, §9). Its refusal carries it (`EcsError::QueryTooManyFiltered`).
 pub(crate) const FILTER_STORES_MAX: usize = 8;
-
-/// The refusal of a query of more than `DATA_TYPES_MAX` reads or writes.
-const TOO_MANY_DATA: &str = "a query holds 64 reads or writes at most, a type counted at each place: split it into two queries";
-
-/// The refusal of a filter of more than `FILTER_STORES_MAX` types the query does not read.
-const TOO_MANY_FILTERED: &str = "a filter tests 8 types at most that the query does not read: read some of them, or split the filter over two queries";
 
 /// Where a test of a filter reads the marks and switches of a chunk.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -141,9 +134,8 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             reason,
         };
         if data.len() > DATA_TYPES_MAX {
-            return Err(EcsError::QueryRefused {
-                ty: "",
-                reason: TOO_MANY_DATA,
+            return Err(EcsError::QueryTooManyData {
+                most: DATA_TYPES_MAX,
             });
         }
         for (at, wanted) in data.iter().enumerate() {
@@ -220,9 +212,8 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             });
         }
         if own.len() > FILTER_STORES_MAX {
-            return Err(EcsError::QueryRefused {
-                ty: "",
-                reason: TOO_MANY_FILTERED,
+            return Err(EcsError::QueryTooManyFiltered {
+                most: FILTER_STORES_MAX,
             });
         }
         let mut groups = Vec::new();
@@ -420,8 +411,18 @@ mod tests {
 
     #[test]
     fn the_refusals_say_the_bounds() {
-        // The numbers the messages write are those of the constants.
-        assert!(TOO_MANY_DATA.contains(&format!(" {DATA_TYPES_MAX} ")));
-        assert!(TOO_MANY_FILTERED.contains(&format!(" {FILTER_STORES_MAX} ")));
+        // The messages write the bounds from the constants they carry.
+        let data = EcsError::QueryTooManyData {
+            most: DATA_TYPES_MAX,
+        };
+        assert!(data.to_string().contains(&format!(" {DATA_TYPES_MAX} ")));
+        let filtered = EcsError::QueryTooManyFiltered {
+            most: FILTER_STORES_MAX,
+        };
+        assert!(
+            filtered
+                .to_string()
+                .contains(&format!(" {FILTER_STORES_MAX} "))
+        );
     }
 }

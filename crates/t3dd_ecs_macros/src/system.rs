@@ -11,8 +11,9 @@ use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::meta::ParseNestedMeta;
+use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::{FnArg, ItemFn, LitStr, Path, ReturnType, Signature, Type};
+use syn::{FnArg, ItemFn, LitStr, Path, ReturnType, Signature, Token, Type};
 
 use crate::names::{
     canonical, check_module, engine_check, flag, is_segment, refuse_twice, segments_follow_grammar,
@@ -37,15 +38,13 @@ struct Attrs {
     destroys_with: Option<Vec<Path>>,
 }
 
-/// Reads `(A, B, …)`, the paths of types, refused twice.
+/// Reads `(A, B, …)`, the paths of types, refused twice; `()` is admitted and names no type.
 fn types(slot: &mut Option<Vec<Path>>, meta: &ParseNestedMeta) -> syn::Result<()> {
     refuse_twice(slot, meta)?;
-    let mut paths = Vec::new();
-    meta.parse_nested_meta(|inner| {
-        paths.push(inner.path.clone());
-        Ok(())
-    })?;
-    *slot = Some(paths);
+    let content;
+    syn::parenthesized!(content in meta.input);
+    let paths = Punctuated::<Path, Token![,]>::parse_terminated(&content)?;
+    *slot = Some(paths.into_iter().collect());
     Ok(())
 }
 
