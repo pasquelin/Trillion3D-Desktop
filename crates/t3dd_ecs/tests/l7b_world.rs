@@ -427,8 +427,7 @@ fn an_observer_that_asks_receives_every_move() -> Outcome {
     // last of its group into its row; a change of group alone (no record) moves it too; a
     // removal; the destruction of an entity that is not the last of its group moves the last
     // into its row.
-    let [first, second] = [made.first(), made.get(1)].map(|entity| entity.copied());
-    let (Some(first), Some(second)) = (first, second) else {
+    let (Some(&first), Some(&second)) = (made.first(), made.get(1)) else {
         return Err("made".into());
     };
     let steps: [(&str, bool, &mut Change<'_>); 5] = [

@@ -2616,7 +2616,7 @@ impl StageValues<'_, '_> {
     /// starting value staged, the archetype stepped by the edge kept (docs/design/ecs.md
     /// amendment 27 point 15). Nothing to walk for a bundle without such a type.
     fn add_companions(&mut self) {
-        if self.walked.error.is_some() {
+        if self.walked.error.is_some() || self.wanting.is_empty() {
             return;
         }
         let staged = &mut *self.staged;
@@ -2832,8 +2832,9 @@ impl AddValues<'_, '_> {
 
     /// Adds the companion of each type added that has one, when neither the entity nor the
     /// values have it: its starting value staged, the archetype stepped by the edge kept.
+    /// Nothing to walk for an insertion without such a type.
     fn add_companions(&mut self) {
-        if self.error.is_some() {
+        if self.error.is_some() || self.wanting.is_empty() {
             return;
         }
         let staged = &mut *self.staged;
@@ -3051,18 +3052,19 @@ fn reserve_chunks(
     }
     // The archetype the rows land in: with the companion of each type that has one, as a
     // creation gives it (docs/design/ecs.md amendment 27 point 22 (d)).
-    let asking = if asks_companion { keys } else { &[] };
-    archetype = step_companions(
-        cells,
-        rules,
-        &mut change,
-        &mut archetypes,
-        archetype,
-        &mut asking
-            .iter()
-            .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
-        &mut |_, _, _| Ok(()),
-    )?;
+    if asks_companion {
+        archetype = step_companions(
+            cells,
+            rules,
+            &mut change,
+            &mut archetypes,
+            archetype,
+            &mut keys
+                .iter()
+                .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
+            &mut |_, _, _| Ok(()),
+        )?;
+    }
     let columns = archetypes.get(archetype)?.columns();
     change.reserve(archetype, columns, rows, group)
 }

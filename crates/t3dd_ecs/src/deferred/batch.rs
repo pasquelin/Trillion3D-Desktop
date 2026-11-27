@@ -664,29 +664,31 @@ impl World {
             // The companion of each type that has one, when the section lacks it: in the
             // archetype of its rows, its starting value given to each (amendment 27 point 22
             // (d)). Chosen once per section; nothing walked for a section without such a type.
-            let asking: &[ComponentKey] = if asks_companion { &section.keys } else { &[] };
-            let companions = &mut section.companions;
-            let companion_bytes = &mut section.companion_bytes;
-            *companion_bytes = 0;
-            archetype = step_companions(
-                cells,
-                &self.rules,
-                &mut change,
-                &mut graph,
-                archetype,
-                &mut asking
-                    .iter()
-                    .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
-                &mut |change, companion, decl| {
-                    if change.has_store(companion) {
-                        companions.push((decl, companion));
-                    }
-                    let bytes = decl.companion.map_or(0, ComponentDecl::value_bytes);
-                    *companion_bytes =
-                        companion_bytes.saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
-                    Ok(())
-                },
-            )?;
+            section.companion_bytes = 0;
+            if asks_companion {
+                let companions = &mut section.companions;
+                let companion_bytes = &mut section.companion_bytes;
+                archetype = step_companions(
+                    cells,
+                    &self.rules,
+                    &mut change,
+                    &mut graph,
+                    archetype,
+                    &mut section
+                        .keys
+                        .iter()
+                        .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
+                    &mut |change, companion, decl| {
+                        if change.has_store(companion) {
+                            companions.push((decl, companion));
+                        }
+                        let bytes = decl.companion.map_or(0, ComponentDecl::value_bytes);
+                        *companion_bytes = companion_bytes
+                            .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+                        Ok(())
+                    },
+                )?;
+            }
             section.archetype = Some(archetype);
             section.at.clear();
             section.at.extend(0..section.count);

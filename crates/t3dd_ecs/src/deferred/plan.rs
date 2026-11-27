@@ -1455,22 +1455,23 @@ impl Planner<'_> {
         // same row, by the edge kept (amendment 27 point 15). Nothing walked for a creation
         // without such a type.
         self.st.companions.clear();
-        let asking = if asks_companion { items } else { &[] };
-        let companions = &mut self.st.companions;
-        archetype = step_companions(
-            cells,
-            self.rules,
-            &mut self.change,
-            &mut self.graph,
-            archetype,
-            &mut asking
-                .iter()
-                .map(|item| cells.types.decl(item.key).map(|decl| (item.key, decl))),
-            &mut |_, companion, decl| {
-                companions.push((decl, companion));
-                Ok(())
-            },
-        )?;
+        if asks_companion {
+            let companions = &mut self.st.companions;
+            archetype = step_companions(
+                cells,
+                self.rules,
+                &mut self.change,
+                &mut self.graph,
+                archetype,
+                &mut items
+                    .iter()
+                    .map(|item| cells.types.decl(item.key).map(|decl| (item.key, decl))),
+                &mut |_, companion, decl| {
+                    companions.push((decl, companion));
+                    Ok(())
+                },
+            )?;
+        }
         let (row, slot) = self.change.place_row(archetype, group, handle)?;
         self.copy_columns(archetype, true)?;
         if let Some(slot) = slot {
