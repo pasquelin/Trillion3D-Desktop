@@ -8,6 +8,7 @@
 #[path = "common/machine.rs"]
 mod machine;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_ecs::deferred::SystemId;
@@ -392,6 +393,12 @@ fn moves_of(moved: &MovedLog, entity: EntityHandle) -> usize {
     given.iter().filter(|&&other| other == entity).count()
 }
 
+/// Whether `entity` has the type `T`.
+fn has<T: Component>(world: &World, entity: EntityHandle) -> Result<bool, EcsError> {
+    let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
+    world.has(entity, key)
+}
+
 #[test]
 fn a_birth_gets_its_companion() -> Outcome {
     let (mut world, seen, writer) = world()?;
@@ -486,5 +493,203 @@ fn companion_costs_no_second_move() -> Outcome {
         ]
     );
     assert_eq!(moves_of(&moved, third), 1);
+    Ok(())
+}
+
+#[test]
+fn a_change_of_group_now_is_one_move() -> Outcome {
+    let (mut world, seen, moved, _) = moving_world()?;
+    let entity = world.create_now(&mut ReflectedValues(&[
+        (Band::DECL, &Band(1)),
+        (Plain::DECL, &Plain(1)),
+    ]))?;
+    let archetype = world.place(entity)?.archetype;
+    taken(&seen);
+    world.insert_now(entity, Band(2))?;
+    assert_eq!(moves_of(&moved, entity), 1);
+    assert_eq!(world.place(entity)?.archetype, archetype);
+    assert_eq!(read::<Band>(&world, entity)?, Band(2));
+    assert_eq!(read::<Plain>(&world, entity)?, Plain(1));
+    // A change of group alone writes no record.
+    assert_eq!(taken(&seen), vec![]);
+    Ok(())
+}
+
+#[test]
+fn several_types_now_in_one_move() -> Outcome {
+    let (mut world, seen, moved, _) = moving_world()?;
+    let entity = world.create_now(&mut ReflectedValues(&[
+        (Anchor::DECL, &Anchor(1)),
+        (Band::DECL, &Band(1)),
+    ]))?;
+    let other = world.create_now(&mut ReflectedValues(&[
+        (Anchor::DECL, &Anchor(2)),
+        (Band::DECL, &Band(1)),
+    ]))?;
+    taken(&seen);
+    // Two types added, the companion of one, a value replaced that records it, a new group:
+    // one move.
+    world.insert_all_now(
+        entity,
+        &mut ReflectedValues(&[
+            (Plain::DECL, &Plain(7)),
+            (Anchor::DECL, &Anchor(3)),
+            (Spot::DECL, &Spot(8)),
+            (Band::DECL, &Band(4)),
+        ]),
+    )?;
+    assert_eq!(moves_of(&moved, entity), 1);
+    assert_eq!(read::<Plain>(&world, entity)?, Plain(7));
+    assert_eq!(read::<Anchor>(&world, entity)?, Anchor(3));
+    assert_eq!(read::<Spot>(&world, entity)?, Spot(8));
+    assert_eq!(read::<Mark>(&world, entity)?, Mark(MARK_AT_START));
+    assert_eq!(read::<Band>(&world, entity)?, Band(4));
+    assert_eq!(
+        taken(&seen),
+        vec![
+            (StructureKind::Add, Some("hold.plain"), entity),
+            (StructureKind::Replace, Some("hold.anchor"), entity),
+            (StructureKind::Add, Some("hold.spot"), entity),
+            (StructureKind::Add, Some("hold.mark"), entity),
+        ]
+    );
+    // The entity it left untouched.
+    assert_eq!(read::<Anchor>(&world, other)?, Anchor(2));
+    // Values only, replaced in place: no move, the records of what records its replacements.
+    world.insert_all_now(
+        entity,
+        &mut ReflectedValues(&[(Plain::DECL, &Plain(9)), (Anchor::DECL, &Anchor(3))]),
+    )?;
+    assert_eq!(moves_of(&moved, entity), 0);
+    assert_eq!(read::<Plain>(&world, entity)?, Plain(9));
+    assert_eq!(taken(&seen), vec![]);
+    // A change of group alone, given with a value kept: one move, no record.
+    world.insert_all_now(
+        entity,
+        &mut ReflectedValues(&[(Band::DECL, &Band(5)), (Spot::DECL, &Spot(8))]),
+    )?;
+    assert_eq!(moves_of(&moved, entity), 1);
+    assert_eq!(read::<Band>(&world, entity)?, Band(5));
+    assert_eq!(taken(&seen), vec![]);
+    Ok(())
+}
+
+#[test]
+fn several_types_refused_change_nothing() -> Outcome {
+    let (mut world, seen, moved, _) = moving_world()?;
+    let entity = world.create_now(&mut ReflectedValues(&[(Anchor::DECL, &Anchor(1))]))?;
+    let place = world.place(entity)?;
+    taken(&seen);
+    // A type given twice: refused, every value dropped, the entity where it was.
+    let twice = world.insert_all_now(
+        entity,
+        &mut ReflectedValues(&[
+            (Plain::DECL, &Plain(1)),
+            (Anchor::DECL, &Anchor(2)),
+            (Plain::DECL, &Plain(2)),
+        ]),
+    );
+    assert_eq!(twice, Err(EcsError::DuplicateComponent));
+    // The stable identity is given by `insert_now`, which keeps its index.
+    let identity = world.insert_all_now(
+        entity,
+        &mut ReflectedValues(&[(
+            t3dd_ecs::StableIdentity::DECL,
+            &t3dd_ecs::StableIdentity(t3dd_base::StableId::from_bits(7)),
+        )]),
+    );
+    assert_eq!(identity, Err(EcsError::WrongType));
+    assert_eq!(world.place(entity)?, place);
+    assert_eq!(read::<Anchor>(&world, entity)?, Anchor(1));
+    assert!(!has::<Plain>(&world, entity)?);
+    assert_eq!(taken(&seen), vec![]);
+    assert_eq!(moves_of(&moved, entity), 0);
+    // A value staged and dropped is not given by the next insertion.
+    world.insert_all_now(entity, &mut ReflectedValues(&[(Plain::DECL, &Plain(3))]))?;
+    assert_eq!(read::<Plain>(&world, entity)?, Plain(3));
+    assert_eq!(read::<Anchor>(&world, entity)?, Anchor(1));
+    Ok(())
+}
+
+/// An observer that asks for the moves and counts them, without allocating.
+struct CountedMoves(Arc<AtomicUsize>);
+
+impl StructureObserver for CountedMoves {
+    fn applied(&mut self, _world: &mut World, _records: &[StructureRecord], _from: &AppliedFrom) {}
+
+    fn asks_moves(&self) -> bool {
+        true
+    }
+
+    fn moved(&mut self, _world: &World, entities: &[EntityHandle]) {
+        self.0.fetch_add(entities.len(), Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn the_points_of_hold_allocate_nothing_once_warm() -> Outcome {
+    let types = types()?;
+    let mut world = World::new(&types, &machine::rules_with_chunk(4096, 1))?;
+    let moves = Arc::new(AtomicUsize::new(0));
+    world.add_structure_observer(Box::new(CountedMoves(Arc::clone(&moves))));
+    world.set_lanes(1)?;
+    let writer = world.add_writer(SystemId(NodeRank(1)))?;
+    let spot = world.types().key_of::<Spot>().ok_or("spot")?;
+    let base: Vec<EntityHandle> = (0..40)
+        .map(|at| world.create_now(&mut ReflectedValues(&[(Anchor::DECL, &Anchor(at))])))
+        .collect::<Result<_, _>>()?;
+    // A cycle of each path the lot writes: a companion given at once and by the writer, a
+    // replacement recorded at once and by the writer, several types in one move, a change of
+    // group, the moves given to an observer that asks.
+    let cycle = |world: &mut World, round: u32| -> Result<(), EcsError> {
+        let mut born = [EntityHandle::DANGLING; 16];
+        for (slot, at) in born.iter_mut().zip(0_u32..) {
+            *slot = world.create_now(&mut ReflectedValues(&[
+                (Plain::DECL, &Plain(at)),
+                (Spot::DECL, &Spot(at)),
+            ]))?;
+        }
+        for (&entity, at) in base.iter().zip(0_u16..) {
+            world.insert_now(entity, Spot(u32::from(at)))?;
+            world.insert_now(entity, Anchor(round + u32::from(at)))?;
+            world.insert_all_now(
+                entity,
+                &mut ReflectedValues(&[(Plain::DECL, &Plain(round)), (Band::DECL, &Band(at % 3))]),
+            )?;
+            world.insert_now(entity, Band(at % 2))?;
+            world.remove_now(entity, spot)?;
+        }
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            for (&entity, at) in base.iter().zip(0_u32..) {
+                deferred.insert(entity, Spot(at));
+                deferred.insert(entity, Anchor(round + at + 1));
+            }
+            deferred.create(&mut ReflectedValues(&[(Spot::DECL, &Spot(round))]));
+            for &entity in &born {
+                deferred.destroy(entity);
+            }
+        })?;
+        world.write_queued_now()?;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            for &entity in &base {
+                deferred.remove(entity, spot);
+            }
+        })?;
+        world.write_queued_now()?;
+        Ok(())
+    };
+    for round in 0..3 {
+        cycle(&mut world, round)?;
+    }
+    world.reserve_log(4096)?;
+    let before = moves.load(Ordering::Relaxed);
+    let mut outcome = Ok(());
+    let allocations = allocation_counter::measure(|| outcome = cycle(&mut world, 3)).count_total;
+    outcome?;
+    assert_eq!(allocations, 0);
+    // The cycle measured did move rows, and gave them.
+    assert!(moves.load(Ordering::Relaxed) > before);
     Ok(())
 }

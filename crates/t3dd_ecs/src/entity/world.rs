@@ -298,6 +298,8 @@ pub struct World {
     staged: Vec<ComponentKey>,
     /// The types a creation gives that have a companion (amendment 27 point 15).
     wanting: Vec<ComponentKey>,
+    /// The types an insertion of several gives (amendment 27 point 20).
+    inserting: Vec<Inserting>,
     /// The entities a destruction destroys in cascade, taken out of the world while it runs:
     /// an observer that destroys works on its own list. One destroyed is no longer live, so
     /// that a second mention of it is skipped.
@@ -603,6 +605,7 @@ impl World {
             // A bundle stages each type once at most: room for all of them, made once.
             staged: Vec::with_capacity(types.len()),
             wanting: Vec::with_capacity(types.len()),
+            inserting: Vec::with_capacity(types.len()),
             cascade: Vec::new(),
             sources: Vec::new(),
             records: Vec::new(),
@@ -1007,6 +1010,108 @@ impl World {
             // A change of group alone, which writes no record.
             Inserted { kind: None, .. } => self.notify_moves(),
         }
+        Ok(())
+    }
+
+    /// Gives `entity` every component of `values` at once, in one move of archetype
+    /// (docs/design/ecs.md amendment 27 point 20): the types it lacks added, the companion of
+    /// each with it when neither it nor `values` has one, the types it has replaced, and its
+    /// group changed when a group key is given another value. Each value is converted and its
+    /// bounds checked into its store before any row moves: a refusal drops them all and
+    /// changes nothing. The records come in the order of `values`, then the companions: `Add`
+    /// for a type added, `Replace` for a type `replace_recorded` given other bits. Refused: a
+    /// link (`WrongType`, made by `relate_now`), the stable identity (`WrongType`, given by
+    /// `insert_now`, which keeps its index), a type given twice (`DuplicateComponent`).
+    pub fn insert_all_now(
+        &mut self,
+        entity: EntityHandle,
+        values: &mut dyn ComponentBundle,
+    ) -> Result<(), EcsError> {
+        let mut records = mem::take(&mut self.records);
+        records.clear();
+        let outcome = self.insert_all(entity, values, &mut records);
+        if outcome.is_ok() {
+            if records.is_empty() {
+                self.notify_moves();
+            } else {
+                self.notify(&records, AppliedFrom::Immediate);
+            }
+        }
+        records.clear();
+        self.records = records;
+        outcome
+    }
+
+    /// `insert_all_now`, its records written into `records`.
+    fn insert_all(
+        &mut self,
+        entity: EntityHandle,
+        values: &mut dyn ComponentBundle,
+        records: &mut Vec<StructureRecord>,
+    ) -> Result<(), EcsError> {
+        let Self {
+            cells,
+            rules,
+            seen,
+            staged,
+            wanting,
+            inserting,
+            version,
+            apply,
+            ..
+        } = self;
+        let cells: &WorldCells = cells;
+        let location = cells.entities()?.locate(entity)?;
+        let mut change = cells.stores.begin_change(*version)?;
+        let mut graph = cells.archetypes_mut()?;
+        seen.clear();
+        staged.clear();
+        wanting.clear();
+        inserting.clear();
+        hold_from(cells, &mut change, graph.get(location.archetype)?.columns())?;
+        let mut walk = AddValues {
+            cells,
+            rules,
+            change: &mut change,
+            graph: &mut graph,
+            seen,
+            staged,
+            wanting,
+            inserting,
+            entity,
+            from: location,
+            to: location.archetype,
+            group: None,
+            error: None,
+        };
+        values.visit(&mut walk);
+        walk.add_companions();
+        let (to, group, error) = (walk.to, walk.group, walk.error);
+        let placed = match error {
+            Some(error) => Err(error),
+            None => place_all(
+                cells,
+                &mut change,
+                &graph,
+                Arrival {
+                    entity,
+                    location,
+                    to,
+                    group,
+                },
+                inserting,
+                &mut apply.moved,
+            ),
+        };
+        if placed.is_err() {
+            unstage_all(cells, &mut change, staged);
+            return placed;
+        }
+        records.extend(inserting.iter().filter_map(|inserted| {
+            inserted
+                .kind
+                .map(|kind| StructureRecord::new(entity, Some(inserted.key), kind, 0))
+        }));
         Ok(())
     }
 
@@ -2550,6 +2655,299 @@ fn place_staged(
         index.insert(id, handle)?;
     }
     Ok(handle)
+}
+
+/// One type an insertion of several gives (`World::insert_all_now`), as its move reads it.
+#[derive(Clone, Copy)]
+struct Inserting {
+    key: ComponentKey,
+    /// Whether the entity had it before.
+    had: bool,
+    /// Whether its value waits in its store of columns (a marker has none).
+    staged: bool,
+    /// Whether it is keyed: its value waits in its keyed store.
+    keyed: bool,
+    /// Its record: `Add`, `Replace`, or none for a value replaced that writes none.
+    kind: Option<StructureKind>,
+}
+
+/// The walk of the values of an insertion of several types: each value converted and its
+/// bounds checked into its store, compared first for a type `replace_recorded`; the archetype
+/// of arrival stepped by each type the entity lacks; the group of a group key given read.
+struct AddValues<'a, 's> {
+    cells: &'a WorldCells,
+    rules: &'a EcsRules,
+    change: &'a mut Change<'s>,
+    graph: &'a mut ArchetypeGraph,
+    seen: &'a mut BitSet,
+    staged: &'a mut Vec<ComponentKey>,
+    wanting: &'a mut Vec<ComponentKey>,
+    inserting: &'a mut Vec<Inserting>,
+    entity: EntityHandle,
+    from: Location,
+    to: ArchetypeId,
+    group: Option<u128>,
+    error: Option<EcsError>,
+}
+
+impl AddValues<'_, '_> {
+    /// Takes one value.
+    fn add(
+        &mut self,
+        named: &'static ComponentDecl,
+        value: BundleValue<'_>,
+    ) -> Result<(), EcsError> {
+        let cells = self.cells;
+        let key = cells
+            .types
+            .key_of_decl(named)
+            .ok_or(EcsError::UnknownType)?;
+        let decl = cells.types.decl(key)?;
+        if self.seen.capacity() <= key.index() {
+            return Err(EcsError::UnknownType);
+        }
+        if self.seen.contains(key.index()) {
+            return Err(EcsError::DuplicateComponent);
+        }
+        self.seen.insert(key.index());
+        if decl.relation.is_some() || Some(key) == cells.stable_key {
+            return Err(EcsError::WrongType);
+        }
+        if matches!(decl.storage, Storage::Keyed) {
+            let mut store = cells.keyed(key)?.exclusive()?;
+            let held = store.value(self.entity);
+            let had = held.is_some();
+            let changes =
+                decl.replace_recorded && held.is_some_and(|held| changes_bits(decl, held, &value));
+            store.stage(value)?;
+            self.staged.push(key);
+            self.inserting.push(Inserting {
+                key,
+                had,
+                staged: false,
+                keyed: true,
+                kind: recorded(had, changes),
+            });
+            return Ok(());
+        }
+        let had = self.graph.get(self.from.archetype)?.has(key);
+        let has_store = self.change.has_store(key);
+        if had && !has_store {
+            // A marker it has: nothing to give.
+            return Ok(());
+        }
+        let mut changes = false;
+        if had && decl.replace_recorded {
+            self.change
+                .read(key, self.from.archetype, self.from.row, &mut |held| {
+                    changes = changes_bits(decl, held, &value);
+                })?;
+        }
+        if has_store {
+            self.change.stage(key, value)?;
+            self.staged.push(key);
+            if decl.group_key {
+                self.group = Some(self.change.staged_group(key, group_of_decl(decl)?)?);
+            }
+        }
+        if !had {
+            self.to = step_archetype(
+                cells,
+                self.rules,
+                self.change,
+                self.graph,
+                self.to,
+                key,
+                true,
+            )?;
+            if decl.companion.is_some() {
+                self.wanting.push(key);
+            }
+        }
+        self.inserting.push(Inserting {
+            key,
+            had,
+            staged: has_store,
+            keyed: false,
+            kind: recorded(had, changes),
+        });
+        Ok(())
+    }
+
+    /// Adds the companion of each type added that has one, when neither the entity nor the
+    /// values have it: its starting value staged, the archetype stepped by the edge kept.
+    fn add_companions(&mut self) {
+        if self.error.is_some() {
+            return;
+        }
+        for at in 0..self.wanting.len() {
+            let Some(&key) = self.wanting.get(at) else {
+                break;
+            };
+            if let Err(error) = self.add_companion(key) {
+                self.error = Some(error);
+                return;
+            }
+        }
+    }
+
+    /// Adds the companion of `key`, when neither the entity nor the values have it.
+    fn add_companion(&mut self, key: ComponentKey) -> Result<(), EcsError> {
+        let cells = self.cells;
+        let decl = cells.types.decl(key)?;
+        let Some((companion, _)) = cells.companion_of(key, decl) else {
+            return Ok(());
+        };
+        if self.seen.contains(companion.index()) || self.graph.get(self.to)?.has(companion) {
+            return Ok(());
+        }
+        self.seen.insert(companion.index());
+        let has_store = self.change.has_store(companion);
+        if has_store {
+            stage_companion(self.change, companion, decl)?;
+            self.staged.push(companion);
+        }
+        self.to = step_archetype(
+            cells,
+            self.rules,
+            self.change,
+            self.graph,
+            self.to,
+            companion,
+            true,
+        )?;
+        self.inserting.push(Inserting {
+            key: companion,
+            had: false,
+            staged: has_store,
+            keyed: false,
+            kind: Some(StructureKind::Add),
+        });
+        Ok(())
+    }
+}
+
+impl BundleVisitor for AddValues<'_, '_> {
+    fn component(&mut self, decl: &'static ComponentDecl, value: BundleValue<'_>) {
+        if self.error.is_some() {
+            return;
+        }
+        if let Err(error) = self.add(decl, value) {
+            self.error = Some(error);
+        }
+    }
+}
+
+/// The record of a type given: `Add` when the entity lacked it, `Replace` when its value
+/// changes its bits and it records its replacements, none otherwise.
+fn recorded(had: bool, changes: bool) -> Option<StructureKind> {
+    if !had {
+        Some(StructureKind::Add)
+    } else if changes {
+        Some(StructureKind::Replace)
+    } else {
+        None
+    }
+}
+
+/// Where an insertion of several types takes an entity: the archetype of arrival, and the
+/// value of the group key given, if one is.
+#[derive(Clone, Copy)]
+struct Arrival {
+    entity: EntityHandle,
+    location: Location,
+    to: ArchetypeId,
+    group: Option<u128>,
+}
+
+/// Places the values of an insertion of several types, staged: in place when the archetype
+/// and the group stay, else in one move to the row of `arrival`; then the keyed values. Only
+/// the row taken can refuse, before anything changes.
+fn place_all(
+    cells: &WorldCells,
+    change: &mut Change<'_>,
+    graph: &ArchetypeGraph,
+    arrival: Arrival,
+    inserting: &[Inserting],
+    moved_list: &mut MovedEntities,
+) -> Result<(), EcsError> {
+    let Arrival {
+        entity,
+        location,
+        to,
+        group,
+    } = arrival;
+    let from = location.archetype;
+    // The group of the row, read in the layout: zero without a group key.
+    let current = change.group_at(from, location.row)?;
+    let group = match graph.get(to)?.group_key() {
+        Some(_) => group.unwrap_or(current),
+        None => 0,
+    };
+    let columns = inserting.iter().filter(|inserted| inserted.staged);
+    if to == from && group == current {
+        for inserted in columns {
+            change.assign_staged(inserted.key, from, location.row)?;
+        }
+    } else {
+        let from_archetype = graph.get(from)?;
+        let to_archetype = graph.get(to)?;
+        let mut entities = cells.entities_mut()?;
+        let to_row = change.allocate_row(to, to_archetype.columns(), group, entity)?;
+        // One value replaced takes its new value in the move; the others move, then take it.
+        let replaced = inserting
+            .iter()
+            .find(|inserted| inserted.staged && inserted.had)
+            .map(|inserted| inserted.key);
+        let moved = change.move_row(
+            RowAt {
+                archetype: from,
+                columns: from_archetype.columns(),
+                row: location.row,
+            },
+            RowAt {
+                archetype: to,
+                columns: to_archetype.columns(),
+                row: to_row,
+            },
+            replaced,
+        )?;
+        change.touch(from_archetype.by_name());
+        change.touch(to_archetype.by_name());
+        for inserted in columns {
+            if inserted.had && Some(inserted.key) != replaced {
+                change.assign_staged(inserted.key, to, to_row)?;
+            } else {
+                change.push_staged(inserted.key, to, to_row)?;
+            }
+        }
+        entities.relocate(
+            entity,
+            Location {
+                archetype: to,
+                row: to_row,
+            },
+        )?;
+        moved_list.note(entity);
+        if let Some(moved) = moved {
+            entities.relocate(
+                moved.entity,
+                Location {
+                    archetype: from,
+                    row: moved.to,
+                },
+            )?;
+            moved_list.note(moved.entity);
+        }
+    }
+    for inserted in inserting.iter().filter(|inserted| inserted.keyed) {
+        cells
+            .keyed(inserted.key)?
+            .exclusive()?
+            .insert_staged(entity)?;
+        change.touch(&[inserted.key]);
+    }
+    Ok(())
 }
 
 /// Drops the values a refused creation staged.
