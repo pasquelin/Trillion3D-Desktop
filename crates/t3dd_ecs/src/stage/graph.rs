@@ -103,7 +103,8 @@ impl GraphSystems {
     /// and the next system may be built at its rank. `ecs.bind_wrong_value` for a system built
     /// for another world, other types, another rank or from another declaration; the same code,
     /// naming both modes (`AuthorityMismatch`), for a system built for another mode of
-    /// authority than the systems added before it. An exclusive system in a family was refused
+    /// authority than the systems added before it; there, its `world` field is the mode the
+    /// system added was built for, not the mode of a world. An exclusive system in a family was refused
     /// when it was built (`build_exclusive`).
     pub fn add(
         &mut self,
@@ -124,9 +125,12 @@ impl GraphSystems {
         }
         self.authority = Some(built.authority);
         if built.left_out {
-            // Once, however many passes leave it out.
-            self.left_out.retain(|&name| name != decl.name);
-            self.left_out.push(decl.name);
+            // Once, at its first pass, however many passes leave it out. A name left out is
+            // never placed: being left out depends only on its declaration and on the mode,
+            // and every system of one graph has the same mode (checked just above).
+            if !self.left_out.contains(&decl.name) {
+                self.left_out.push(decl.name);
+            }
             return Ok(());
         }
         let mut components = Vec::new();

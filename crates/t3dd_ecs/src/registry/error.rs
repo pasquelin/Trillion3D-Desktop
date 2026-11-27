@@ -418,7 +418,8 @@ pub enum EcsError {
     AuthorityMismatch {
         /// The mode the systems of the graph were built for.
         graph: AuthorityCheck,
-        /// The mode of the world.
+        /// The mode of the world; from `GraphSystems::add`, the mode the system added was built
+        /// for.
         world: AuthorityCheck,
     },
     /// `ecs.cosmetic_read_by_predicted`: the system `predicted` and the event or the resource
