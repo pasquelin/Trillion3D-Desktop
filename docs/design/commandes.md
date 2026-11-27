@@ -2187,9 +2187,9 @@ impl Registry {
     /// Called by the façade from its `settings_changed`, at the service point (node S3),
     /// for each new settings version. Numbers and
     /// choices go to atomic words read without locks; each of the two paths
-    /// (`persist.backup_dir`, `session.calls_file`) goes through its own one-writer ring of
-    /// `PATH_SETTING_SLOTS` entries (§9.4, constants): the latest value wins, its consumer reads
-    /// the newest entry before its next use, off the frame. Never allocates on the frame.
+    /// (`persist.backup_dir`, `session.calls_file`) goes into its own fixed cell (§9.4,
+    /// constants; amendments 4 point 5 and 6 point 2): the latest value wins, its consumer reads
+    /// it before its next use, off the frame. Never allocates on the frame.
     pub fn apply_settings(&self, values: &CommandSettingsValues, changed: &CommandSettingsChanged);
     pub fn catalog(&self) -> &CatalogBytes;                                       // cached
     pub fn describe(&self, name: &str) -> Result<&[u8], CommandError>;           // cached bytes
@@ -3144,7 +3144,8 @@ la réflexion.
 `current_thread` sur le thread principal, plus au plus deux threads de blocage pour
 l'entrée et la sortie standard (`rmcp` lit l'entrée standard par `tokio`, qui la lit par un
 thread de blocage **sur tous les systèmes** : documentation de `tokio::io::Stdin`, source de
-`tokio` 1.54.1 lu le 2026-11-17 ; `max_blocking_threads` = 2, constante de §9.4). C'est un
+`tokio` 1.54.1 lu le 2026-11-17 ; `max_blocking_threads` = `mcp.concurrent_calls` plus les
+fils que l'exécuteur tient lui-même, `FIXED_BLOCKING_THREADS`, amendement 30 point 10). C'est un
 outil, pas le moteur : la règle « pas de thread
 hors de l'ordonnanceur » ne s'y applique pas. **Dans l'hôte, aucun exécuteur asynchrone
 n'est acquis** : la forme du point d'entrée se tranche par la mesure (§3.1.1), la
