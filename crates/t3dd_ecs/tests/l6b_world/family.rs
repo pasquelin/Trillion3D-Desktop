@@ -13,6 +13,11 @@ use crate::support::{
     values,
 };
 
+/// How many rows of `world` a family served.
+fn served(world: &mut t3dd_ecs::World) -> Result<usize, EcsError> {
+    Ok(values::<Served>(world)?.iter().filter(|s| s.0 > 0).count())
+}
+
 #[test]
 fn family_gate_plans_zero() -> Outcome {
     let mut world = duel()?;
@@ -24,19 +29,12 @@ fn family_gate_plans_zero() -> Outcome {
         set_cadence(&mut world, cadence)?;
         let report = world.run_alone_at(&SERVE, NodeRank(0))?;
         assert_eq!(report.blocks, 0, "{cadence:?}");
-        assert_eq!(
-            values::<Served>(&mut world)?
-                .iter()
-                .filter(|s| s.0 > 0)
-                .count(),
-            0
-        );
+        assert_eq!(served(&mut world)?, 0);
     }
     // Open: it runs, and serves its quota.
     set_cadence(&mut world, shut(true, 100, 1))?;
     assert!(world.run_alone_at(&SERVE, NodeRank(0))?.blocks > 0);
-    let served = values::<Served>(&mut world)?;
-    assert_eq!(served.iter().filter(|s| s.0 > 0).count(), 100);
+    assert_eq!(served(&mut world)?, 100);
     // A system without a gate is not touched by it.
     create(&mut world, 1, &[(Body::DECL, &Body { x: 0.0 })])?;
     set_cadence(&mut world, shut(false, 0, 0))?;

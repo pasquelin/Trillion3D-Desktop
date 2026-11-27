@@ -12,8 +12,9 @@ use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
 use crate::support::{
-    BEND, Body, Cell, ChildOf, GLOW, Glow, HEAL, Health, LISTEN, Outcome, PACE, PEEK, RIPPLE,
-    Reach, STRETCH, SWAY, SWING, Sway, Tether, WAVE, create, duel, values,
+    BEND, BURST, Body, BornIn, Burst, Cell, ChildOf, Cursor, Footstep, GLOW, Glow, HEAL, Health,
+    LISTEN, Outcome, PACE, PEEK, RIPPLE, Reach, Roster, SERVE, STRETCH, SWAY, SWING, Sway, Tether,
+    WAVE, create, duel, values,
 };
 
 #[test]
@@ -225,10 +226,10 @@ fn each_attribute_of_a_component_is_declared() -> Outcome {
         t3dd_ecs::OnTargetDestroyed::DestroySource
     );
     assert!(child.ordered);
-    assert!(<crate::support::Cursor as t3dd_ecs::Resource>::DECL.predicted);
-    assert!(<crate::support::Roster as t3dd_ecs::Resource>::DECL.predicted);
-    assert!(<crate::support::Burst as t3dd_ecs::Event>::DECL.presentation);
-    assert!(!<crate::support::Footstep as t3dd_ecs::Event>::DECL.presentation);
+    assert!(<Cursor as t3dd_ecs::Resource>::DECL.predicted);
+    assert!(<Roster as t3dd_ecs::Resource>::DECL.predicted);
+    assert!(<Burst as t3dd_ecs::Event>::DECL.presentation);
+    assert!(!<Footstep as t3dd_ecs::Event>::DECL.presentation);
     // Every one of them freezes and lives in a world.
     let world = duel()?;
     assert!(world.types().key_of::<ChildOf>().is_some());
@@ -240,7 +241,7 @@ fn each_attribute_of_a_system_is_declared() -> Outcome {
     assert!(SWING.classes.predicted && !SWING.classes.derived);
     assert!(STRETCH.classes.predicted && STRETCH.classes.derived);
     assert!(SWAY.classes.cosmetic);
-    assert_eq!(crate::support::SERVE.family, Some("duel_serve"));
+    assert_eq!(SERVE.family, Some("duel_serve"));
     assert_eq!(SWING.family, None);
     let touched: Vec<&str> = WAVE
         .touches
@@ -256,9 +257,7 @@ fn each_attribute_of_a_system_is_declared() -> Outcome {
     let setup = SystemSetup::new(world.id(), &types, NodeRank(0));
     let wave = WAVE.build_for(&setup)?;
     let body = types.key_of::<Body>().ok_or(EcsError::UnknownType)?;
-    let born = types
-        .key_of::<crate::support::BornIn>()
-        .ok_or(EcsError::UnknownType)?;
+    let born = types.key_of::<BornIn>().ok_or(EcsError::UnknownType)?;
     assert_eq!(wave.accesses.touches(), Some(&[body, born][..]));
     assert_eq!(wave.accesses.destroys_with(), Some(&[body][..]));
     let pace = PACE.build_for(&setup)?;
@@ -335,11 +334,11 @@ fn a_predicted_system_emits_events_of_presentation() -> Outcome {
     let mut world = duel()?;
     let body = Body { x: 5.0 };
     create(&mut world, 3, &[(Body::DECL, &body)])?;
-    world.run(&crate::support::BURST)?;
+    world.run(&BURST)?;
     let key = world
         .types()
         .events()
-        .key_of::<crate::support::Burst>()
+        .key_of::<Burst>()
         .ok_or(EcsError::UnknownType)?;
     assert!(
         world

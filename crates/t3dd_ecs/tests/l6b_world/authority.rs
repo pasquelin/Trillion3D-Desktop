@@ -8,8 +8,8 @@ use t3dd_ecs::{AuthorityCheck, EcsError, GraphSlot, GraphSystems, SystemSetup};
 use t3dd_tasks::NodeRank;
 
 use crate::support::{
-    BREED, BREED_SAID, Glow, HERD, HOLD, Health, LEAN, LISTEN, Outcome, PACE, SCATTER, SPARKLE,
-    SWAY, duel, values,
+    BREED, BREED_SAID, GUST, Glow, HERD, HOLD, Health, LEAN, LISTEN, Outcome, PACE, SCATTER,
+    SPARKLE, SWAY, duel, values,
 };
 
 /// What `system` did in a world of the authority `mode`: the blocks of its run, the healths and
@@ -84,11 +84,7 @@ fn the_classes_cover_the_resources() -> Outcome {
     let types = world.types().clone();
     let setup = |rank| SystemSetup::new(world.id(), &types, NodeRank(rank));
     let mut systems = GraphSystems::new(world.id(), &types);
-    systems.add(
-        NodeRank(1),
-        &crate::support::GUST,
-        &crate::support::GUST.build_for(&setup(1))?,
-    )?;
+    systems.add(NodeRank(1), &GUST, &GUST.build_for(&setup(1))?)?;
     systems.check()?;
     systems.add(NodeRank(2), &LEAN, &LEAN.build_for(&setup(2))?)?;
     assert_eq!(

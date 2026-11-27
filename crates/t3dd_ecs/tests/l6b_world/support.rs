@@ -5,8 +5,9 @@
 use t3dd_ecs::query::{AccessMode, QueryState};
 use t3dd_ecs::{
     AccessKey, Component, ComponentSet, DeferredWriter, EcsError, Event, EventInbox, EventOutbox,
-    GroupKey, NeedBuild, NeedPlan, Query, ReflectedValues, RelationOrder, Resource, ResourceSet,
-    ResourceWrite, RollbackCopy, RunCtx, SystemNeed, TestWorld, World, component_set, system,
+    GroupKey, NeedBuild, NeedPlan, Query, ReflectedValues, RelationOrder, Resource, ResourceRead,
+    ResourceSet, ResourceWrite, RollbackCopy, RunCtx, SystemNeed, TestWorld, World, component_set,
+    system,
 };
 use t3dd_reflect::Reflect;
 
@@ -246,11 +247,13 @@ pub fn glow(mut glows: Query<'_, &mut Glow>) -> Result<(), EcsError> {
     glows.for_each(|mut glow| glow.0 += 1.0)
 }
 
-/// Creates the bodies of a wave and destroys the bodies past the limit: predicted, it says
-/// what it touches.
+/// Creates the bodies of a wave: predicted, it says what it touches and what the entities it
+/// destroys have (built only, never run).
 #[system(module = "duel", predicted, touches(Body, BornIn), destroys_with(Body))]
-pub fn wave(bodies: Query<'_, &Body>, deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
-    let mut bodies = bodies;
+pub fn wave(
+    mut bodies: Query<'_, &Body>,
+    deferred: &mut DeferredWriter<'_>,
+) -> Result<(), EcsError> {
     bodies.for_each(|_| ())?;
     deferred.create(&mut ReflectedValues(&[(Body::DECL, &Body { x: 0.0 })]));
     Ok(())
@@ -295,8 +298,7 @@ pub fn sparkle(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
 
 /// Takes the deferred writer and says it touches no type: it runs wherever the authority is.
 #[system(module = "duel", always, touches())]
-pub fn hold(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
-    let _ = deferred;
+pub fn hold(_deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
     Ok(())
 }
 
@@ -310,8 +312,7 @@ pub fn gust(mut wind: ResourceWrite<'_, Wind>) -> Result<(), EcsError> {
 /// Leans each body in the wind though predicted: refused when its graph is checked with the
 /// system `cosmetic` that writes the wind.
 #[system(module = "duel", predicted)]
-pub fn lean(wind: t3dd_ecs::ResourceRead<'_, Wind>) -> Result<(), EcsError> {
-    let _ = wind.0;
+pub fn lean(_wind: ResourceRead<'_, Wind>) -> Result<(), EcsError> {
     Ok(())
 }
 
@@ -335,16 +336,14 @@ pub fn serve(
     let end = start.saturating_add(quota.units);
     let step = cursor.step.saturating_add(1);
     let mut rank = 0_u32;
-    let mut walked = 0_u32;
     rows.for_each(|mut served| {
         if (start..end).contains(&rank) {
             served.0 = step;
         }
         rank += 1;
-        walked += 1;
     })?;
     // What did not fit waits for the next step; past the last row, the walk starts again.
-    cursor.next = if end >= walked { 0 } else { end };
+    cursor.next = if end >= rank { 0 } else { end };
     cursor.step = step;
     Ok(())
 }
@@ -373,8 +372,7 @@ pub fn tidy(_world: &mut World) -> Result<(), EcsError> {
 
 /// Reads the sway of the cloths though predicted: refused when it is built.
 #[system(module = "duel", predicted)]
-pub fn peek(cloths: Query<'_, &Sway>) -> Result<(), EcsError> {
-    let _ = cloths;
+pub fn peek(_cloths: Query<'_, &Sway>) -> Result<(), EcsError> {
     Ok(())
 }
 
@@ -401,10 +399,9 @@ pub fn listen(mut steps: EventInbox<'_, Footstep>) -> Result<(), EcsError> {
 /// Says a burst at each body: an event of presentation, which a system `predicted` emits.
 #[system(module = "duel", predicted)]
 pub fn burst(
-    bodies: Query<'_, &Body>,
+    mut bodies: Query<'_, &Body>,
     mut bursts: EventOutbox<'_, '_, Burst>,
 ) -> Result<(), EcsError> {
-    let mut bodies = bodies;
     bodies.for_each(|body| bursts.send(Burst { x: body.x }))
 }
 
