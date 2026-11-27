@@ -177,9 +177,9 @@ pub(crate) struct SlotState {
     pub(crate) rank: AtomicU32,
 }
 
-/// A worker that stays.
+/// Fixed (structure): a worker that stays, in the word of its departure.
 pub(crate) const STAYING: u8 = 0;
-/// A worker asked to leave, which has not decided yet: a growth may keep it.
+/// Fixed (structure): a worker asked to leave, which has not decided yet: a growth may keep it.
 pub(crate) const ASKED_TO_LEAVE: u8 = 1;
 /// Fixed (structure): a worker that decided to leave: its place is freed when it has.
 pub(crate) const LEAVING: u8 = 2;

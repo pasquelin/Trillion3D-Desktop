@@ -190,13 +190,14 @@ struct ProbeState {
     last_ratio: Option<f64>,
 }
 
-/// The sign of the main thread: unknown, says no, says yes.
+/// Fixed (structure): the sign of the main thread, in its byte: unknown.
 const SIGN_UNKNOWN: u8 = 0;
+/// Fixed (structure): the sign of the main thread says no.
 const SIGN_NO: u8 = 1;
 /// Fixed (structure): the sign of the main thread says yes.
 const SIGN_YES: u8 = 2;
 
-/// No measure runs.
+/// Fixed (structure): no measure runs, in the word of the epoch that runs.
 pub(crate) const NO_MEASURE: u64 = 0;
 /// The measure that ran is being read by the one that closed it.
 const CLOSING: u64 = u64::MAX;
