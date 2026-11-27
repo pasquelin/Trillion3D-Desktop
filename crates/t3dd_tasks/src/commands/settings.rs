@@ -310,12 +310,15 @@ fn blocking_rule(view: &FactView<'_>) -> SettingValue {
 /// `task.max_participants`: the participants possible, the sum of the most units of the
 /// levels, and at least one more than the frame workers resolved — the author's or the
 /// rule's —, the range of `task.frame_workers` (amendment 26 point 19 (d)), and the workers of
-/// the two families (point 22 (g)).
+/// the two families (point 22 (g)). The plan of the workers, which allocates, is made once at
+/// most, and only for a count the view does not give.
 fn participants_max_rule(view: &FactView<'_>) -> SettingValue {
+    let plan = core::cell::OnceCell::new();
+    let plan = || plan.get_or_init(|| plan_of_facts(view));
     let service = resolved_count(view, "task.service_workers")
-        .unwrap_or_else(|| service_workers_within(plan_of_facts(view).service));
+        .unwrap_or_else(|| service_workers_within(plan().service));
     let frame = resolved_count(view, "task.frame_workers")
-        .unwrap_or_else(|| frame_workers_within(plan_of_facts(view).frame, service));
+        .unwrap_or_else(|| frame_workers_within(plan().frame, service));
     SettingValue::Unsigned(u64::from(participants_within(
         participants_possible(view),
         frame,
@@ -2708,6 +2711,27 @@ mod tests {
             let derived = set_of(participants, frame, service);
             assert_eq!(task_valid(&derived), Ok(()), "{plan:?}");
         }
+    }
+
+    /// Where the view gives neither count, the rule of `task.max_participants` makes the plan
+    /// of the workers once, not once per count: it allocates as one plan does.
+    #[test]
+    fn the_rule_of_the_participants_makes_one_plan() {
+        let facts = facts(
+            vec![level("performance", 8, 8), level("efficiency", 4, 4)],
+            "linux",
+        );
+        let view = FactView::of_facts(&facts, READS);
+        let one_plan = allocation_counter::measure(|| {
+            let _ = plan_of_facts(&view);
+        })
+        .count_total;
+        let rule = allocation_counter::measure(|| {
+            let _ = participants_max_rule(&view);
+        })
+        .count_total;
+        assert!(one_plan > 0);
+        assert_eq!(rule, one_plan);
     }
 
     /// The set `task` with `participants`, `frame` and `service` workers.
