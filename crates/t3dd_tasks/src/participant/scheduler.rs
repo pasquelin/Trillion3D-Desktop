@@ -1579,11 +1579,11 @@ mod tests {
     use t3dd_topology::ThreadClass;
 
     use super::{Scheduler, look_at_workers, perf_hint_wake_at, searchers_of};
-    use crate::fixed::{TaskKind, TaskPayload};
+    use crate::fixed::{TaskKind, TaskPayload, TaskTraits};
     use crate::participant::worker::tests::until;
     use crate::participant::{
-        Count, Family, NoPerfHint, Occupant, OsThreadId, PerfHintSink, PerfHintState,
-        SchedulerConfig, TaskContext, given_machine, lock,
+        Count, Family, Occupant, OsThreadId, PerfHintSink, PerfHintState, SchedulerConfig,
+        TaskContext, given_machine, lock,
     };
     use crate::queue::Band;
     use crate::threads::{DedicatedRole, NoThreads};
@@ -2222,10 +2222,16 @@ mod tests {
         }
     }
 
-    /// A worker of service alone — nobody else takes the work of its band — woken by the
-    /// sink `sink` plugged, then held at its rest, and the stop: it returns at once and counts
-    /// the worker; let go, the worker leaves. What it ran after the stop is the test's to say.
-    fn stopped_while_held_at_rest(sink: Box<dyn PerfHintSink>, posts_a_task: bool) {
+    /// A worker of service alone — nobody else takes the work of its band — brought to its
+    /// point of the tests and held there, at rest; then `meanwhile` gives it something to do
+    /// (a sink, a task), and the stop: it returns at once and counts the worker; let go, the
+    /// worker leaves. What it ran after the stop is the test's to say.
+    ///
+    /// Wherever the worker is when the test asks it held — before its first rest, past its
+    /// point of the tests, spinning, asleep — the task of service posted after the ask brings
+    /// it back to its work, then to its next rest, where it is held: no order of the two
+    /// threads lets it pass the point unheld after the ask.
+    fn stopped_while_held_at_rest(meanwhile: impl FnOnce(&Scheduler)) {
         let mut config = alone();
         config.service_workers = Count::Set(1);
         config.initial_frame_period = Some(IMAGE_PERIOD);
@@ -2244,19 +2250,16 @@ mod tests {
         };
         let slot = &shared.slots[place];
         slot.state.hold_at_rest.store(true, Ordering::Release);
-        // The sink plugged wakes the worker: back at rest, it is held there.
-        scheduler.set_perf_hint(sink);
+        assert!(
+            scheduler
+                .spawn_boxed(Band::Service, TaskTraits::default(), Box::new(|_| {}))
+                .is_ok()
+        );
         assert!(
             until(|| slot.state.held_at_rest.load(Ordering::Acquire)),
             "the worker of service never came to its rest"
         );
-        if posts_a_task {
-            assert!(
-                scheduler
-                    .spawn_fixed(&COUNT_AFTER_THE_STOP, TaskPayload::default(), Band::Service)
-                    .is_ok()
-            );
-        }
+        meanwhile(&scheduler);
         let report = scheduler.stop();
         slot.state.hold_at_rest.store(false, Ordering::Release);
         assert_eq!(
@@ -2274,7 +2277,13 @@ mod tests {
     /// without running the task that waits for it.
     #[test]
     fn stop_never_waits_for_a_worker_of_service_woken_and_kept_off_the_cores() {
-        stopped_while_held_at_rest(Box::new(NoPerfHint), true);
+        stopped_while_held_at_rest(|scheduler| {
+            assert!(
+                scheduler
+                    .spawn_fixed(&COUNT_AFTER_THE_STOP, TaskPayload::default(), Band::Service)
+                    .is_ok()
+            );
+        });
         assert_eq!(
             RAN_AFTER_THE_STOP.load(Ordering::Acquire),
             0,
@@ -2287,7 +2296,8 @@ mod tests {
     #[test]
     fn a_worker_left_by_the_stop_never_serves_the_probe() {
         let calls = Arc::new(AtomicU64::new(0));
-        stopped_while_held_at_rest(Box::new(CountingSink(Arc::clone(&calls))), false);
+        let sink = CountingSink(Arc::clone(&calls));
+        stopped_while_held_at_rest(|scheduler| scheduler.set_perf_hint(Box::new(sink)));
         assert_eq!(
             calls.load(Ordering::Acquire),
             0,
