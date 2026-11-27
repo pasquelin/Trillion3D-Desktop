@@ -4,12 +4,13 @@
 //! predicted, run only where the authority is. And the rules of the classes over the resources
 //! of a graph, checked before a world is prepared for it (point 27).
 
-use t3dd_ecs::{AuthorityCheck, EcsError, GraphSlot, GraphSystems, SystemSetup};
-use t3dd_tasks::NodeRank;
+use t3dd_ecs::{AuthorityCheck, Component, EcsError, GraphSlot, GraphSystems, SystemSetup};
+use t3dd_tasks::{GraphSpec, NodeRank};
 
+use crate::runner::{Machine, Runner, Shape, bound_to, compile, compile_shape, refused_by};
 use crate::support::{
-    BREED, BREED_SAID, GUST, Glow, HERD, HOLD, Health, LEAN, LISTEN, Outcome, PACE, SCATTER,
-    SPARKLE, SWAY, duel, values,
+    BREED, BREED_SAID, GLOW, GUST, Glow, HEAL, HERD, HOLD, Health, LEAN, LISTEN, Outcome, PACE,
+    SCATTER, SPARKLE, SWAY, SWING, create, duel, values,
 };
 
 /// What `system` did in a world of the authority `mode`: the blocks of its run, the healths and
@@ -99,13 +100,18 @@ fn the_classes_cover_the_resources() -> Outcome {
 
 #[test]
 fn a_graph_refused_by_its_classes_is_never_prepared() -> Outcome {
-    let mut world = duel()?;
+    // A graph of `SWAY` alone, prepared, bound and played.
+    let mut runner = Runner::start(0)?;
+    let mut machine = Machine::new(&mut runner, duel()?.into_world(), &[&SWAY])?;
+    machine.play(1)?;
+    let world = machine.world()?;
     let types = world.types().clone();
     let setup = |rank| SystemSetup::new(world.id(), &types, NodeRank(rank));
+    let sway = SWAY.build_for(&setup(1))?;
     let mut systems = GraphSystems::new(world.id(), &types);
-    systems.add(NodeRank(1), &SWAY, &SWAY.build_for(&setup(1))?)?;
+    systems.add(NodeRank(1), &SWAY, &sway)?;
     systems.add(NodeRank(2), &LISTEN, &LISTEN.build_for(&setup(2))?)?;
-    // Not checked by its compiler: the world checks it, and changes nothing.
+    // Not checked by its compiler: the world checks it first, and changes nothing.
     assert_eq!(
         world.prepare_systems(GraphSlot(0), &systems).err(),
         Some(EcsError::CosmeticReadByPredicted {
@@ -113,7 +119,80 @@ fn a_graph_refused_by_its_classes_is_never_prepared() -> Outcome {
             ty: "duel.footstep",
         })
     );
-    let empty = GraphSystems::new(world.id(), &types);
-    world.prepare_systems(GraphSlot(0), &empty)?;
+    // No writer was registered for the system of the graph refused: its node is refused at
+    // the binding, as for a world never prepared for it.
+    let graph = machine
+        .runner
+        .scheduler
+        .compile_graph(GraphSpec::new("test.refused", vec![sway.into_node_spec()]))?;
+    let world = machine.world()?;
+    let refused = refused_by(world, graph, "bound without a writer")?;
+    assert_eq!(refused.error.code, t3dd_ecs::codes::BIND_WRONG_VALUE);
+    // The graph prepared before still runs, its writer and its graph untouched.
+    machine.play(2)?;
+    machine.release()?;
+    Ok(())
+}
+
+#[test]
+fn the_mode_of_authority_is_kept_by_the_graph() -> Outcome {
+    // A test world builds its systems again when the mode changes, in both ways.
+    let mut world = duel()?;
+    create(&mut world, 1, &[(Health::DECL, &Health(1))])?;
+    world.run(&HEAL)?;
+    assert_eq!(values::<Health>(&mut world)?, [Health(2)]);
+    world.set_authority_check(AuthorityCheck::Remote);
+    assert_eq!(world.run_alone_at(&HEAL, NodeRank(0))?.blocks, 0);
+    assert_eq!(values::<Health>(&mut world)?, [Health(2)]);
+    assert_eq!(world.left_out().collect::<Vec<_>>(), ["duel.heal"]);
+    world.set_authority_check(AuthorityCheck::Off);
+    world.run(&HEAL)?;
+    assert_eq!(values::<Health>(&mut world)?, [Health(3)]);
+    assert_eq!(world.left_out().count(), 0);
+    // A graph keeps the mode its systems were built for: a world of another mode refuses it,
+    // in both ways.
+    for (built_for, world_in) in [
+        (AuthorityCheck::Off, AuthorityCheck::Remote),
+        (AuthorityCheck::Remote, AuthorityCheck::Off),
+    ] {
+        let mut world = duel()?;
+        let types = world.types().clone();
+        let systems = [&GLOW, &SWING];
+        let compiled = if built_for == AuthorityCheck::Off {
+            compile(world.id(), &types, &systems)?
+        } else {
+            let shape = Shape {
+                authority: built_for,
+                ..Shape::of(&systems)
+            };
+            compile_shape(world.id(), &types, shape)?
+        };
+        world.set_authority_check(world_in);
+        let refused = world.prepare_systems(GraphSlot(0), &compiled.systems).err();
+        assert_eq!(refused, Some(EcsError::BindWrongValue));
+        assert_eq!(
+            refused.map(|error| t3dd_base::HasErrorCode::code(&error)),
+            Some(t3dd_ecs::codes::BIND_WRONG_VALUE)
+        );
+        // Of its own mode, it is prepared, and bound.
+        world.set_authority_check(built_for);
+        world.prepare_systems(GraphSlot(0), &compiled.systems)?;
+        let runner = Runner::start(0)?;
+        drop(bound_to(
+            &world,
+            runner.scheduler.compile_graph(compiled.spec)?,
+        )?);
+    }
+    // Systems built for two modes are never gathered in one graph.
+    let world = duel()?;
+    let types = world.types().clone();
+    let setup = SystemSetup::new(world.id(), &types, NodeRank(0));
+    let mut systems = GraphSystems::new(world.id(), &types);
+    systems.add(NodeRank(0), &GLOW, &GLOW.build_for(&setup)?)?;
+    let remote = SWING.build_for(&setup.with_authority(AuthorityCheck::Remote))?;
+    assert_eq!(
+        systems.add(NodeRank(0), &SWING, &remote).err(),
+        Some(EcsError::BindWrongValue)
+    );
     Ok(())
 }

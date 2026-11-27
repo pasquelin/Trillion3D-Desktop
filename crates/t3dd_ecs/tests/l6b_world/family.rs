@@ -9,8 +9,8 @@ use t3dd_tasks::NodeRank;
 
 use crate::machine;
 use crate::support::{
-    Body, Cadence, Outcome, SERVE, SWING, Served, TIDY, create, duel, duel_with, set_cadence,
-    values,
+    Body, Cadence, Outcome, SERVE, SWING, Served, TALLY, TIDY, create, duel, duel_with,
+    set_cadence, values,
 };
 
 /// How many rows of `world` a family served.
@@ -21,29 +21,42 @@ fn served(world: &mut t3dd_ecs::World) -> Result<usize, EcsError> {
 #[test]
 fn family_gate_plans_zero() -> Outcome {
     let mut world = duel()?;
-    create(&mut world, 512, &[(Served::DECL, &Served(0))])?;
+    // Three chunks of rows (chunks of one page: 1 024 rows of `Served`).
+    create(&mut world, 3 * 1024, &[(Served::DECL, &Served(0))])?;
     let shut = |due, quota, passes| Cadence { due, quota, passes };
     // Off the cadence, a quota of zero, a pass the step does not make: no block, though the
-    // rows it walks have just been made (the versions are never read).
+    // rows it walks have just been made and the member that is not `always` never ran — its
+    // first plan would be due: the gate is read before the versions.
     for cadence in [shut(false, 100, 1), shut(true, 0, 1), shut(true, 100, 0)] {
         set_cadence(&mut world, cadence)?;
         let report = world.run_alone_at(&SERVE, NodeRank(0))?;
         assert_eq!(report.blocks, 0, "{cadence:?}");
+        let report = world.run_alone_at(&TALLY, NodeRank(1))?;
+        assert_eq!(report.blocks, 0, "{cadence:?}");
         assert_eq!(served(&mut world)?, 0);
     }
-    // Open: it runs, and serves its quota.
+    // Open: the member `always` runs as one task (it writes the cursor) and serves its quota;
+    // the other walks its three chunks, at its first run.
     set_cadence(&mut world, shut(true, 100, 1))?;
-    assert!(world.run_alone_at(&SERVE, NodeRank(0))?.blocks > 0);
+    assert_eq!(world.run_alone_at(&TALLY, NodeRank(1))?.blocks, 3);
+    assert_eq!(world.run_alone_at(&SERVE, NodeRank(0))?.blocks, 1);
+    world.write_queued_now()?;
     assert_eq!(served(&mut world)?, 100);
+    // Open, the rows it reads changed since its run: its three chunks again; unchanged since:
+    // nothing.
+    assert_eq!(world.run_alone_at(&TALLY, NodeRank(1))?.blocks, 3);
+    assert_eq!(world.run_alone_at(&TALLY, NodeRank(1))?.blocks, 0);
     // A system without a gate is not touched by it.
     create(&mut world, 1, &[(Body::DECL, &Body { x: 0.0 })])?;
     set_cadence(&mut world, shut(false, 0, 0))?;
-    assert!(world.run_alone_at(&SWING, NodeRank(1))?.blocks > 0);
+    assert_eq!(world.run_alone_at(&SWING, NodeRank(2))?.blocks, 1);
     Ok(())
 }
 
 #[test]
 fn family_on_exclusive_refused() -> Outcome {
+    // The derivation refuses `exclusive` with `family` on the key; a declaration written by
+    // hand is refused when it is built.
     let mut world = duel()?;
     assert_eq!(
         world.run(&TIDY).err(),
@@ -67,17 +80,26 @@ fn family_on_exclusive_refused() -> Outcome {
     Ok(())
 }
 
-/// The rows a family served, step by step, in a world of `rows` rows of chunks of
-/// `chunk_bytes`: one step in `every`, `quota` rows each time.
+/// The rows a family served, step by step, in the order of the walk, in a world of chunks of
+/// `chunk_bytes`: `rows` rows made, every `gap`-th destroyed and as many made again after them,
+/// so that the order of the walk is not the order of creation; then `steps` steps, one in
+/// `every` due, `quota` rows each time.
 fn served_with(
     chunk_bytes: u32,
     rows: u32,
+    gap: usize,
     steps: u32,
     every: u32,
     quota: u32,
 ) -> Result<Vec<u32>, EcsError> {
     let mut world = duel_with(&machine::rules_with_chunk(chunk_bytes, 1))?;
-    create(&mut world, rows, &[(Served::DECL, &Served(0))])?;
+    let made = create(&mut world, rows, &[(Served::DECL, &Served(0))])?;
+    let gone: Vec<_> = made.iter().step_by(gap).copied().collect();
+    for &entity in &gone {
+        world.destroy_now(entity)?;
+    }
+    let again = u32::try_from(gone.len()).map_err(|_| EcsError::Full)?;
+    create(&mut world, again, &[(Served::DECL, &Served(0))])?;
     for step in 0..steps {
         set_cadence(
             &mut world,
@@ -94,13 +116,14 @@ fn served_with(
 
 #[test]
 fn family_rows_same_any_chunk_size() -> Outcome {
-    // A family of one step in four, a quota of 100, over 10⁴ rows: twelve steps serve three
-    // times, the rows 0 to 299, in the order of the walk.
-    let small = served_with(1024, 10_000, 12, 4, 100)?;
-    let large = served_with(64 * 1024, 10_000, 12, 4, 100)?;
+    // 3 000 rows, a quota of 700 at each due step, one step in two: small chunks of 1 024 rows
+    // cut the quotas at their bounds, large ones hold every row. The fifth service reaches the
+    // end and serves what is left; the sixth starts again at the first row.
+    let small = served_with(1024, 3000, 31, 12, 2, 700)?;
+    let large = served_with(64 * 1024, 3000, 31, 12, 2, 700)?;
     assert_eq!(small, large);
-    let expected: Vec<u32> = (0..10_000_u32)
-        .map(|rank| if rank < 300 { rank / 100 + 1 } else { 0 })
+    let expected: Vec<u32> = (0..3000_u32)
+        .map(|rank| if rank < 700 { 6 } else { rank / 700 + 1 })
         .collect();
     assert_eq!(small, expected);
     Ok(())

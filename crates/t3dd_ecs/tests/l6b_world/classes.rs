@@ -1,20 +1,23 @@
 //! The classes of the systems and of the types (docs/design/ecs.md §3.17.1, §3.20, §3.22.3,
-//! amendment 24 point 9): what a system `predicted`, `cosmetic` or `derived` may read and
-//! write, checked when it is built and over its graph; the systems of the authority left out
-//! of a world whose authority is elsewhere; the filter of the entities predicted a
-//! resimulation adds; the types of the interface never predicted.
+//! amendment 24 points 9, 27 and 35): what a system `predicted`, `cosmetic` or `derived` may
+//! read, filter on and write, checked when it is built and over its graph; the systems of the
+//! authority left out of a world whose authority is elsewhere; the filter of the entities
+//! predicted the queries that write receive; the types of the interface never predicted.
 
+use t3dd_ecs::__support::ShapeRule;
 use t3dd_ecs::{
-    AuthorityCheck, Component, ComponentDecl, ComponentSet, EcsError, GraphSystems, Predicted,
-    ResourceDecl, ResourceSet, Role, SystemSetup, TypeRegistry,
+    AuthorityCheck, Component, ComponentDecl, ComponentSet, EcsError, GraphSystems,
+    OnTargetDestroyed, Predicted, RelationDecl, RelationTargets, ResourceDecl, ResourceSet, Role,
+    SystemSetup, TypeRegistry,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
 use crate::support::{
-    BEND, BURST, Body, BornIn, Burst, Cell, ChildOf, Cursor, Footstep, GLOW, Glow, HEAL, Health,
-    LISTEN, Outcome, PACE, PEEK, RIPPLE, Reach, Roster, SERVE, STRETCH, SWAY, SWING, Sway, Tether,
-    WAVE, create, duel, values,
+    BEND, BURST, Body, BornIn, Burst, Cell, ChildOf, Cursor, DIM, FLUTTER, FRAY, Footstep, GLIMMER,
+    GLOW, GUST, Glow, HEAL, HIDE, Health, LEAN, LISTEN, LOOSE, Outcome, PACE, PEEK, RECKON, RIPPLE,
+    Reach, Roster, SERVE, SHED, SHED_GLOW, SHED_HEALTH, SHOW, SPROUT, SPROUT_BODY, STRETCH, SWAY,
+    SWING, Sway, Tether, WAVE, create, duel, values,
 };
 
 #[test]
@@ -28,12 +31,20 @@ fn cosmetic_never_reaches_predicted() -> Outcome {
             ty: "duel.sway",
         })
     );
-    // A system `cosmetic` that writes a type `predicted`.
+    // A system `cosmetic` that writes a type `predicted`, or a local type that is not
+    // `cosmetic`: it writes only types `cosmetic`.
     assert_eq!(
         world.run(&RIPPLE).err(),
         Some(EcsError::CosmeticWrite {
             system: "duel.ripple",
             ty: "duel.body",
+        })
+    );
+    assert_eq!(
+        world.run(&GLIMMER).err(),
+        Some(EcsError::CosmeticWrite {
+            system: "duel.glimmer",
+            ty: "duel.glow",
         })
     );
     // A system `predicted` that reads an event a system `cosmetic` of its graph emits: each
@@ -53,15 +64,20 @@ fn cosmetic_never_reaches_predicted() -> Outcome {
             ty: "duel.footstep",
         })
     );
-    // ...and by the test world, which keeps its systems as one graph, and keeps it as it was.
+    // ...and by the test world, which keeps its systems as one graph, and keeps it as it was:
+    // the system refused is not kept, and refused again.
     world.run(&SWAY)?;
-    assert_eq!(
-        world.run(&LISTEN).err(),
-        Some(EcsError::CosmeticReadByPredicted {
-            system: "duel.listen",
-            ty: "duel.footstep",
-        })
-    );
+    let kept = format!("{world:?}");
+    for _ in 0..2 {
+        assert_eq!(
+            world.run(&LISTEN).err(),
+            Some(EcsError::CosmeticReadByPredicted {
+                system: "duel.listen",
+                ty: "duel.footstep",
+            })
+        );
+        assert_eq!(format!("{world:?}"), kept);
+    }
     world.run(&SWAY)?;
     // The class B reads the class A: the cloth follows the body.
     let body = Body { x: 3.0 };
@@ -72,6 +88,120 @@ fn cosmetic_never_reaches_predicted() -> Outcome {
     )?;
     world.run(&SWAY)?;
     assert_eq!(values::<Sway>(&mut world)?, vec![Sway(3.0)]);
+    Ok(())
+}
+
+#[test]
+fn a_cosmetic_emitter_is_seen_whatever_its_place() -> Outcome {
+    let world = duel()?;
+    let types = world.types().clone();
+    let setup = |rank| SystemSetup::new(world.id(), &types, NodeRank(rank));
+    // The reader added first, the system `cosmetic` after it: refused all the same, naming the
+    // same system and the same event or resource.
+    for (reader, writer, refused) in [
+        (
+            &LISTEN,
+            &SWAY,
+            EcsError::CosmeticReadByPredicted {
+                system: "duel.listen",
+                ty: "duel.footstep",
+            },
+        ),
+        (
+            &LEAN,
+            &GUST,
+            EcsError::CosmeticReadByPredicted {
+                system: "duel.lean",
+                ty: "duel.wind",
+            },
+        ),
+    ] {
+        let mut systems = GraphSystems::new(world.id(), &types);
+        systems.add(NodeRank(1), reader, &reader.build_for(&setup(1))?)?;
+        systems.check()?;
+        systems.add(NodeRank(2), writer, &writer.build_for(&setup(2))?)?;
+        assert_eq!(systems.check().err(), Some(refused));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cosmetic_system_that_records_changes_says_cosmetic_types() -> Outcome {
+    let mut world = duel()?;
+    // The deferred writer without `touches(…)`: refused when it is built, saying what to do.
+    let unsaid = world.run(&SHED).err();
+    assert_eq!(
+        unsaid,
+        Some(EcsError::CosmeticWriterUnsaid {
+            system: "duel.shed",
+        })
+    );
+    let message = unsaid.map(|error| error.to_string()).unwrap_or_default();
+    assert!(
+        message.contains("declare `touches(…)` of `cosmetic` types"),
+        "{message}"
+    );
+    // Written by hand (the derivation refuses them at compile time): a replicated type, and a
+    // local type that is not `cosmetic`, are refused alike.
+    assert_eq!(
+        world.run(&SHED_HEALTH).err(),
+        Some(EcsError::CosmeticWrite {
+            system: "duel.shed_health",
+            ty: "duel.health",
+        })
+    );
+    assert_eq!(
+        world.run(&SHED_GLOW).err(),
+        Some(EcsError::CosmeticWrite {
+            system: "duel.shed_glow",
+            ty: "duel.glow",
+        })
+    );
+    // Saying a type `cosmetic`: admitted, and what it creates is there once applied.
+    world.run(&FRAY)?;
+    assert_eq!(values::<Sway>(&mut world)?, vec![Sway(1.0)]);
+    // The same for a system `derived`, with types of the role `derived`.
+    assert_eq!(
+        world.run(&SPROUT).err(),
+        Some(EcsError::DerivedWriterUnsaid {
+            system: "duel.sprout",
+        })
+    );
+    assert_eq!(
+        world.run(&SPROUT_BODY).err(),
+        Some(EcsError::DerivedWrite {
+            system: "duel.sprout_body",
+            ty: "duel.body",
+        })
+    );
+    world.run(&RECKON)?;
+    assert_eq!(values::<Reach>(&mut world)?, vec![Reach { x: 1.0 }]);
+    Ok(())
+}
+
+#[test]
+fn a_predicted_system_filters_on_no_cosmetic_type() -> Outcome {
+    let mut world = duel()?;
+    // A filter by presence or by change of a type `cosmetic`: the rows it walks would depend on
+    // what is local to each machine.
+    for (system, name) in [
+        (&HIDE, "duel.hide"),
+        (&SHOW, "duel.show"),
+        (&FLUTTER, "duel.flutter"),
+    ] {
+        assert_eq!(
+            world.run(system).err(),
+            Some(EcsError::CosmeticReadByPredicted {
+                system: name,
+                ty: "duel.sway",
+            })
+        );
+    }
+    // A type that is not `cosmetic`, or a system that is not `predicted`: admitted.
+    create(&mut world, 1, &[(Body::DECL, &Body { x: 0.0 })])?;
+    world.run(&DIM)?;
+    assert_eq!(values::<Body>(&mut world)?, vec![Body { x: 1.0 }]);
+    world.run(&LOOSE)?;
     Ok(())
 }
 
@@ -144,7 +274,8 @@ fn remote_world_runs_no_authority_only_system() -> Outcome {
     Ok(())
 }
 
-/// Bodies, half of them predicted here (their switch on), the other half not.
+/// Bodies, half of those predicted here switched on, the other half off, and two players
+/// received, without `Predicted`.
 fn half_predicted(world: &mut t3dd_ecs::TestWorld) -> Outcome {
     let body = Body { x: 0.0 };
     let reach = Reach::default();
@@ -162,6 +293,7 @@ fn half_predicted(world: &mut t3dd_ecs::TestWorld) -> Outcome {
             world.set_enabled_now(handle, switch, false)?;
         }
     }
+    create(world, 2, &[(Body::DECL, &body), (Reach::DECL, &reach)])?;
     Ok(())
 }
 
@@ -171,8 +303,8 @@ fn resim_setup_filters_predicted() -> Outcome {
     half_predicted(&mut world)?;
     let types = world.types().clone();
     let setup = SystemSetup::new(world.id(), &types, NodeRank(0));
-    // Built for a resimulation, the queries of a system `predicted` keep the rows of
-    // `Predicted`, and read its switch.
+    // Built for a resimulation, the query of a system `predicted` that writes keeps the rows
+    // of `Predicted`, and reads its switch.
     let resim = SWING.build_for(&setup.with_resim(true))?;
     let step = SWING.build_for(&setup)?;
     let predicted = types.key_of::<Predicted>().ok_or(EcsError::UnknownType)?;
@@ -183,11 +315,14 @@ fn resim_setup_filters_predicted() -> Outcome {
             .any(|access| access.key == t3dd_ecs::AccessKey::Component(predicted))
     };
     assert!(reads(&resim) && !reads(&step));
-    // A system `derived` never receives the filter, nor a system that is not predicted.
+    // A query that only reads is given no filter; nor is a system `derived`, nor a system that
+    // is not predicted.
+    assert!(!reads(&BURST.build_for(&setup.with_resim(true))?));
     assert!(!reads(&STRETCH.build_for(&setup.with_resim(true))?));
     assert!(!reads(&GLOW.build_for(&setup.with_resim(true))?));
     // The step of a world whose authority is elsewhere filters as a resimulation does: only
-    // the bodies predicted here move.
+    // the bodies predicted here move, neither those switched off nor the players received (their
+    // archetype walked first).
     world.set_authority_check(AuthorityCheck::Remote);
     world.run(&SWING)?;
     world.run(&STRETCH)?;
@@ -195,13 +330,13 @@ fn resim_setup_filters_predicted() -> Outcome {
         .iter()
         .map(|body| body.x)
         .collect();
-    assert_eq!(moved, [1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]);
+    assert_eq!(moved, [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]);
     // The system `derived` deduces the reach of every entity, those received as well.
     let reached: Vec<f32> = values::<Reach>(&mut world)?
         .iter()
         .map(|reach| reach.x)
         .collect();
-    assert_eq!(reached, [2.0, 1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 1.0]);
+    assert_eq!(reached, [1.0, 1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 1.0]);
     Ok(())
 }
 
@@ -214,17 +349,11 @@ fn each_attribute_of_a_component_is_declared() -> Outcome {
     assert!(Sway::DECL.cosmetic && Sway::DECL.role == Role::Runtime);
     assert!(Cell::DECL.group_key);
     let tether = Tether::DECL.relation.ok_or("a link")?;
-    assert_eq!(tether.targets, t3dd_ecs::RelationTargets::Many);
-    assert_eq!(
-        tether.on_target_destroyed,
-        t3dd_ecs::OnTargetDestroyed::Remove
-    );
+    assert_eq!(tether.targets, RelationTargets::Many);
+    assert_eq!(tether.on_target_destroyed, OnTargetDestroyed::Remove);
     assert!(!tether.ordered);
     let child = ChildOf::DECL.relation.ok_or("a link")?;
-    assert_eq!(
-        child.on_target_destroyed,
-        t3dd_ecs::OnTargetDestroyed::DestroySource
-    );
+    assert_eq!(child.on_target_destroyed, OnTargetDestroyed::DestroySource);
     assert!(child.ordered);
     assert!(<Cursor as t3dd_ecs::Resource>::DECL.predicted);
     assert!(<Roster as t3dd_ecs::Resource>::DECL.predicted);
@@ -250,7 +379,7 @@ fn each_attribute_of_a_system_is_declared() -> Outcome {
         .map(|decl| decl.stable_name())
         .collect();
     assert_eq!(touched, ["duel.body", "duel.born_in"]);
-    assert_eq!(SWING.touches.map(<[_]>::len), None);
+    assert!(SWING.touches.is_none());
     // Built, what it touches and destroys is in its accesses, by the keys of the world.
     let world = duel()?;
     let types = world.types().clone();
@@ -288,15 +417,58 @@ static FOCUS_RESOURCE_PREDICTED: ResourceSet = ResourceSet {
     events: &[],
 };
 
-/// A cloth written by hand, predicted though cosmetic.
+/// A cloth written by hand, against the classes in one way or another.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect)]
 #[reflect(name = "duel.fold")]
 pub struct Fold(pub f32);
 
-static FOLD: ComponentSet = ComponentSet {
-    module: "duel",
-    components: &[&ComponentDecl::of_cloneable::<Fold>().cosmetic().predicted()],
-};
+/// The cloth declared by hand `decl`, alone in its module.
+macro_rules! fold {
+    ($name:ident, $decl:expr) => {
+        static $name: ComponentSet = ComponentSet {
+            module: "duel",
+            components: &[&$decl],
+        };
+    };
+}
+
+fold!(
+    FOLD_PREDICTED,
+    ComponentDecl::of_cloneable::<Fold>().cosmetic().predicted()
+);
+fold!(
+    FOLD_REPLICATED,
+    ComponentDecl::of_cloneable::<Fold>()
+        .cosmetic()
+        .replicated()
+);
+fold!(
+    FOLD_AUTHORED,
+    ComponentDecl::of_cloneable::<Fold>()
+        .cosmetic()
+        .with_role(Role::Authored)
+);
+fold!(
+    FOLD_DERIVED,
+    ComponentDecl::of_cloneable::<Fold>()
+        .cosmetic()
+        .with_role(Role::Derived)
+);
+fold!(
+    FOLD_LINK_PREDICTED,
+    ComponentDecl::of_cloneable::<Fold>()
+        .predicted()
+        .with_relation(RelationDecl::unordered(
+            RelationTargets::One,
+            OnTargetDestroyed::Remove,
+        ))
+);
+fold!(
+    FOLD_COSMETIC,
+    ComponentDecl::of_cloneable::<Fold>()
+        .cosmetic()
+        .with_role(Role::Runtime)
+);
 
 #[test]
 fn the_freeze_refuses_what_a_hand_declares_against_the_classes() -> Outcome {
@@ -319,13 +491,24 @@ fn the_freeze_refuses_what_a_hand_declares_against_the_classes() -> Outcome {
         Some(EcsError::UiTypePredicted { ty: "ui.focus" })
     );
     assert_eq!(freeze(&[&FOCUS], &[]), None);
-    assert!(matches!(
-        freeze(&[&FOLD], &[]),
-        Some(EcsError::DeclarationRefused {
-            ty: "duel.fold",
-            ..
-        })
-    ));
+    // Each refused with the words of the rule the derivation asserts too: one source.
+    for (set, rule) in [
+        (&FOLD_PREDICTED, ShapeRule::CosmeticNotLocal),
+        (&FOLD_REPLICATED, ShapeRule::CosmeticNotLocal),
+        (&FOLD_AUTHORED, ShapeRule::CosmeticNotLocal),
+        (&FOLD_DERIVED, ShapeRule::CosmeticNotLocal),
+        (&FOLD_LINK_PREDICTED, ShapeRule::PredictedLink),
+    ] {
+        assert_eq!(
+            freeze(&[set], &[]),
+            Some(EcsError::DeclarationRefused {
+                ty: "duel.fold",
+                reason: rule.reason(),
+            })
+        );
+    }
+    // A type `cosmetic` of the role `runtime`: admitted.
+    assert_eq!(freeze(&[&FOLD_COSMETIC], &[]), None);
     Ok(())
 }
 

@@ -2,12 +2,14 @@
 //! lot written as a game writes it, so that this file compiling is the compilation that
 //! succeeds of each (docs/design/ecs.md amendment 24 point 9).
 
-use t3dd_ecs::query::{AccessMode, QueryState};
+use core::marker::PhantomData;
+
+use t3dd_ecs::query::{AccessMode, QueryState, RowsChanged, With, Without};
 use t3dd_ecs::{
-    AccessKey, Component, ComponentSet, DeferredWriter, EcsError, Event, EventInbox, EventOutbox,
-    GroupKey, NeedBuild, NeedPlan, Query, ReflectedValues, RelationOrder, Resource, ResourceRead,
-    ResourceSet, ResourceWrite, RollbackCopy, RunCtx, SystemNeed, TestWorld, World, component_set,
-    system,
+    AccessKey, BuiltSystem, Component, ComponentSet, DeferredWriter, EcsError, Event, EventInbox,
+    EventOutbox, GroupKey, NeedBuild, NeedPlan, Query, ReflectedValues, RelationOrder, Resource,
+    ResourceRead, ResourceSet, ResourceWrite, RollbackCopy, RunCtx, SystemClasses, SystemDecl,
+    SystemNeed, SystemSetup, TestWorld, World, component_set, system,
 };
 use t3dd_reflect::Reflect;
 
@@ -91,9 +93,40 @@ pub struct Served(pub u32);
 #[reflect(name = "duel.born_in")]
 pub struct BornIn(pub u32);
 
+/// A wall of the scenery: no one predicts it, no one sends it.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]
+#[reflect(name = "duel.wall")]
+pub struct Wall {
+    pub x: f32,
+}
+
+/// The mark of a body a client does not predict this step (its switch `Predicted` off).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "duel.idle")]
+pub struct Idle(pub u8);
+
+/// Marks of the tests, nine, each its own type: what a filter tests.
+macro_rules! gauges {
+    ($($name:ident $stable:literal),+) => {
+        $(
+            /// A mark a filter tests.
+            #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+            #[reflect(name = $stable)]
+            pub struct $name(pub u8);
+        )+
+    };
+}
+
+gauges!(
+    Gauge0 "duel.gauge0", Gauge1 "duel.gauge1", Gauge2 "duel.gauge2", Gauge3 "duel.gauge3",
+    Gauge4 "duel.gauge4", Gauge5 "duel.gauge5", Gauge6 "duel.gauge6", Gauge7 "duel.gauge7",
+    Gauge8 "duel.gauge8"
+);
+
 /// The components of the tests.
 pub static DUEL: ComponentSet = component_set!(
-    duel: Body, Reach, Health, Glow, Sway, Cell, Tether, ChildOf, Served, BornIn
+    duel: Body, Reach, Health, Glow, Sway, Cell, Tether, ChildOf, Served, BornIn, Wall, Idle,
+    Gauge0, Gauge1, Gauge2, Gauge3, Gauge4, Gauge5, Gauge6, Gauge7, Gauge8
 );
 
 /// The cursor of a family: the rank of the next row to serve, in the order of the walk.
@@ -135,6 +168,26 @@ pub struct Cadence {
 #[reflect(name = "duel.wind")]
 pub struct Wind(pub f32);
 
+/// What a system `predicted` saw of the world it does not predict, at its last run.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
+#[reflect(name = "duel.probe")]
+pub struct Probe {
+    /// The walls and the healths it read.
+    pub seen: u32,
+    /// The players received it read again by their handles.
+    pub found: u32,
+    /// The entities it read whose write by handle was refused, the switch `Predicted` named.
+    pub refused: u32,
+}
+
+/// What each pass of a family saw: its rank, and the place of the first body it read.
+#[derive(Clone, PartialEq, Debug, Default, Reflect, Resource)]
+#[reflect(name = "duel.trail")]
+pub struct Trail {
+    pub passes: Vec<u32>,
+    pub places: Vec<f32>,
+}
+
 /// A step heard by the feet: emitted by a system `cosmetic`.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Event)]
 #[reflect(name = "duel.footstep")]
@@ -158,6 +211,8 @@ pub static DUEL_RESOURCES: ResourceSet = ResourceSet {
         <Roster as Resource>::DECL,
         <Cadence as Resource>::DECL,
         <Wind as Resource>::DECL,
+        <Probe as Resource>::DECL,
+        <Trail as Resource>::DECL,
     ],
     events: &[<Footstep as Event>::DECL, <Burst as Event>::DECL],
 };
@@ -364,9 +419,318 @@ pub fn settle(
     Ok(())
 }
 
-/// An exclusive system declared in a family: refused when it is built.
-#[system(module = "duel", exclusive, family = "duel_tidy")]
-pub fn tidy(_world: &mut World) -> Result<(), EcsError> {
+/// Reads the bodies a pass of the family `settle` moved, only when they changed since its own
+/// last run (not `always`): what each pass saw.
+#[system(module = "duel", family = "duel_settle")]
+pub fn trace(
+    quota: Quota,
+    mut bodies: Query<'_, &Body, RowsChanged<Body>>,
+    mut trail: ResourceWrite<'_, Trail>,
+) -> Result<(), EcsError> {
+    let mut first = None;
+    bodies.for_each(|body| {
+        first.get_or_insert(body.x);
+    })?;
+    if let Some(place) = first {
+        trail.passes.push(quota.pass);
+        trail.places.push(place);
+    }
+    Ok(())
+}
+
+/// Counts the rows of the family `serve`, behind its quota, only when they changed (not
+/// `always`): the gate read before the versions.
+#[system(module = "duel", family = "duel_serve")]
+pub fn tally(_quota: Quota, mut rows: Query<'_, &Served>) -> Result<(), EcsError> {
+    rows.for_each(|_| ())
+}
+
+/// Moves each body it writes to the count of what it reads of the world it does not predict
+/// (the walls, the healths of the players received), and tries to write by handle the bodies it
+/// reads that are not predicted here: predicted.
+#[system(module = "duel", predicted, always)]
+pub fn bump(
+    mut bodies: Query<'_, &mut Body>,
+    mut walls: Query<'_, &Wall>,
+    mut healths: Query<'_, &Health>,
+    mut idle: Query<'_, &Idle>,
+    mut probe: ResourceWrite<'_, Probe>,
+) -> Result<(), EcsError> {
+    let mut seen = 0_u32;
+    walls.for_each(|_| seen += 1)?;
+    let mut received = Vec::new();
+    healths.for_each_chunk(|view| received.extend_from_slice(view.entities()))?;
+    for _ in &received {
+        seen += 1;
+    }
+    let mut found = 0_u32;
+    for &entity in &received {
+        found += u32::from(healths.get(entity).is_ok());
+    }
+    let mut others = received;
+    idle.for_each_chunk(|view| others.extend_from_slice(view.entities()))?;
+    let mut refused = 0_u32;
+    for entity in others {
+        let written = bodies.get_mut(entity, |_| ());
+        if matches!(
+            written,
+            Err(EcsError::QueryRefused {
+                ty: "identity.predicted",
+                ..
+            })
+        ) {
+            refused += 1;
+        }
+    }
+    let place = f32::from(u16::try_from(seen).unwrap_or(u16::MAX));
+    bodies.for_each(|mut body| body.x = place)?;
+    probe.seen = seen;
+    probe.found = found;
+    probe.refused = refused;
+    Ok(())
+}
+
+/// Records changes, cosmetic, without saying what it touches: refused when it is built.
+#[system(module = "duel", cosmetic, always)]
+pub fn shed(_deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    Ok(())
+}
+
+/// Creates a sway at each run, cosmetic, saying so: admitted.
+#[system(module = "duel", cosmetic, always, touches(Sway))]
+pub fn fray(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    deferred.create(&mut ReflectedValues(&[(Sway::DECL, &Sway(1.0))]));
+    Ok(())
+}
+
+/// Records changes, derived, without saying what it touches: refused when it is built.
+#[system(module = "duel", derived, always)]
+pub fn sprout(_deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    Ok(())
+}
+
+/// Creates a reach at each run, derived, saying so: admitted.
+#[system(module = "duel", derived, always, touches(Reach))]
+pub fn reckon(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    deferred.create(&mut ReflectedValues(&[(Reach::DECL, &Reach { x: 1.0 })]));
+    Ok(())
+}
+
+/// Writes the glows though cosmetic: a local type, not `cosmetic`, refused when it is built.
+#[system(module = "duel", cosmetic)]
+pub fn glimmer(mut glows: Query<'_, &mut Glow>) -> Result<(), EcsError> {
+    glows.for_each(|mut glow| glow.0 += 1.0)
+}
+
+/// Moves the bodies without a sway though predicted: refused (its rows depend on a type
+/// `cosmetic`).
+#[system(module = "duel", predicted)]
+pub fn hide(mut bodies: Query<'_, &mut Body, Without<Sway>>) -> Result<(), EcsError> {
+    bodies.for_each(|mut body| body.x += 1.0)
+}
+
+/// Moves the bodies with a sway though predicted: refused.
+#[system(module = "duel", predicted)]
+pub fn show(mut bodies: Query<'_, &mut Body, With<Sway>>) -> Result<(), EcsError> {
+    bodies.for_each(|mut body| body.x += 1.0)
+}
+
+/// Moves the bodies whose sway changed though predicted: refused.
+#[system(module = "duel", predicted)]
+pub fn flutter(mut bodies: Query<'_, &mut Body, RowsChanged<Sway>>) -> Result<(), EcsError> {
+    bodies.for_each(|mut body| body.x += 1.0)
+}
+
+/// Moves the bodies without a glow: predicted, admitted (the glow is not `cosmetic`).
+#[system(module = "duel", predicted)]
+pub fn dim(mut bodies: Query<'_, &mut Body, Without<Glow>>) -> Result<(), EcsError> {
+    bodies.for_each(|mut body| body.x += 1.0)
+}
+
+/// Sways the cloths of no body: cosmetic, admitted (a system `cosmetic` filters on what it
+/// likes).
+#[system(module = "duel", cosmetic)]
+pub fn loose(mut cloths: Query<'_, &mut Sway, Without<Body>>) -> Result<(), EcsError> {
+    cloths.for_each(|mut sway| sway.0 += 1.0)
+}
+
+/// The eight filters of an author, of eight types the query does not read.
+pub type EightGauges = (
+    RowsChanged<Gauge0>,
+    RowsChanged<Gauge1>,
+    RowsChanged<Gauge2>,
+    RowsChanged<Gauge3>,
+    RowsChanged<Gauge4>,
+    RowsChanged<Gauge5>,
+    RowsChanged<Gauge6>,
+    RowsChanged<Gauge7>,
+);
+
+/// Moves the bodies eight filters keep: predicted, admitted everywhere.
+#[system(module = "duel", predicted)]
+pub fn gauge(mut bodies: Query<'_, &mut Body, EightGauges>) -> Result<(), EcsError> {
+    bodies.for_each(|mut body| body.x += 1.0)
+}
+
+/// Moves the bodies nine filters keep: predicted, refused everywhere alike.
+#[system(module = "duel", predicted)]
+pub fn overgauge(
+    mut bodies: Query<'_, &mut Body, (EightGauges, RowsChanged<Gauge8>)>,
+) -> Result<(), EcsError> {
+    bodies.for_each(|mut body| body.x += 1.0)
+}
+
+/// A declaration written by hand, as a game may write one without the derivation: what it
+/// holds, read by the body of `Hand`.
+pub trait Declared: Send + Sync + 'static {
+    /// The declaration.
+    fn decl() -> &'static SystemDecl;
+}
+
+/// The body of a system declared by hand, that takes the deferred writer and does nothing:
+/// built from the declaration `D` says.
+pub struct Hand<D>(PhantomData<fn() -> D>);
+
+impl<D: Declared> t3dd_ecs::__support::SystemBody for Hand<D> {
+    type States = ();
+
+    fn decl() -> &'static SystemDecl {
+        D::decl()
+    }
+
+    fn build(need: &mut NeedBuild<'_>) -> Result<Self::States, EcsError> {
+        <&'static mut DeferredWriter<'static> as SystemNeed>::build(need)
+    }
+
+    fn plan(states: &mut Self::States, plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
+        let _ = (states, plan);
+        Ok(())
+    }
+
+    fn gate(states: &Self::States, plan: &NeedPlan<'_>) -> bool {
+        let _ = (states, plan);
+        true
+    }
+
+    fn run(states: &Self::States, ctx: &RunCtx<'_, '_>) -> Result<(), EcsError> {
+        let _ = (states, ctx);
+        Ok(())
+    }
+}
+
+/// A declaration of a system by hand, of the classes `classes`, touching `touches`.
+const fn by_hand(
+    name: &'static str,
+    build: fn(&SystemSetup<'_>) -> Result<BuiltSystem, EcsError>,
+    classes: SystemClasses,
+    touches: &'static [&'static t3dd_ecs::ComponentDecl],
+) -> SystemDecl {
+    SystemDecl {
+        name,
+        module: "duel",
+        build,
+        exclusive: false,
+        always: true,
+        order: &[],
+        phase: None,
+        classes,
+        family: None,
+        touches: Some(touches),
+        destroys_with: None,
+    }
+}
+
+/// A system `cosmetic` written by hand that says it touches a local type that is not
+/// `cosmetic`.
+pub static SHED_GLOW: SystemDecl = by_hand(
+    "duel.shed_glow",
+    t3dd_ecs::__support::build_system::<Hand<ShedGlow>>,
+    SystemClasses {
+        predicted: false,
+        cosmetic: true,
+        derived: false,
+    },
+    &[<Glow as Component>::DECL],
+);
+
+/// What `SHED_GLOW` is.
+pub struct ShedGlow;
+
+impl Declared for ShedGlow {
+    fn decl() -> &'static SystemDecl {
+        &SHED_GLOW
+    }
+}
+
+/// A system `cosmetic` written by hand that says it touches a replicated type.
+pub static SHED_HEALTH: SystemDecl = by_hand(
+    "duel.shed_health",
+    t3dd_ecs::__support::build_system::<Hand<ShedHealth>>,
+    SystemClasses {
+        predicted: false,
+        cosmetic: true,
+        derived: false,
+    },
+    &[<Health as Component>::DECL],
+);
+
+/// What `SHED_HEALTH` is.
+pub struct ShedHealth;
+
+impl Declared for ShedHealth {
+    fn decl() -> &'static SystemDecl {
+        &SHED_HEALTH
+    }
+}
+
+/// A system `derived` written by hand that says it touches a type that is not `derived`.
+pub static SPROUT_BODY: SystemDecl = by_hand(
+    "duel.sprout_body",
+    t3dd_ecs::__support::build_system::<Hand<SproutBody>>,
+    SystemClasses {
+        predicted: false,
+        cosmetic: false,
+        derived: true,
+    },
+    &[<Body as Component>::DECL],
+);
+
+/// What `SPROUT_BODY` is.
+pub struct SproutBody;
+
+impl Declared for SproutBody {
+    fn decl() -> &'static SystemDecl {
+        &SPROUT_BODY
+    }
+}
+
+/// An exclusive system declared in a family, written by hand (the derivation refuses it on
+/// `family`): refused when it is built.
+pub static TIDY: SystemDecl = SystemDecl {
+    name: "duel.tidy",
+    module: "duel",
+    build: build_tidy,
+    exclusive: true,
+    always: false,
+    order: &[],
+    phase: None,
+    classes: SystemClasses {
+        predicted: false,
+        cosmetic: false,
+        derived: false,
+    },
+    family: Some("duel_tidy"),
+    touches: None,
+    destroys_with: None,
+};
+
+/// The build of `TIDY`.
+fn build_tidy(setup: &SystemSetup<'_>) -> Result<BuiltSystem, EcsError> {
+    t3dd_ecs::__support::build_exclusive(setup, &TIDY, tidy)
+}
+
+/// What `TIDY` runs.
+fn tidy(_world: &mut World) -> Result<(), EcsError> {
     Ok(())
 }
 
@@ -415,6 +779,8 @@ pub fn duel_with(rules: &t3dd_ecs::EcsRules) -> Result<TestWorld, EcsError> {
     let mut world = TestWorld::new(&[&DUEL], &[&DUEL_RESOURCES], rules)?;
     world.insert_resource(Cursor::default())?;
     world.insert_resource(Wind::default())?;
+    world.insert_resource(Probe::default())?;
+    world.insert_resource(Trail::default())?;
     world.insert_resource(Cadence {
         due: true,
         quota: 1,

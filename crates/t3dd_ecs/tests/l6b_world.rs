@@ -10,7 +10,7 @@ mod machine;
 #[path = "l6b_world/support.rs"]
 mod support;
 
-#[path = "l6b_world/runner.rs"]
+#[path = "common/runner.rs"]
 mod runner;
 
 #[path = "l6b_world/classes.rs"]
@@ -24,3 +24,6 @@ mod substeps;
 
 #[path = "l6b_world/authority.rs"]
 mod authority;
+
+#[path = "l6b_world/prediction.rs"]
+mod prediction;
