@@ -536,6 +536,12 @@ pub trait BackgroundRunner: Send + Sync {
     /// Runs `job` on the band of its priority; the job comes back to
     /// `Registry::step_job` until it is over. Refused, the job comes back with the reason.
     fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>>;
+
+    /// `job` was cancelled (`Registry::cancel_job`), once its cancel is written: a runner
+    /// that holds a job aside on its own (paused for energy) gives it its next step, which
+    /// sees the cancel and ends it. Called once per cancel that succeeds, never for a job
+    /// unknown or over; off the frame. Nothing by default.
+    fn cancelled(&self, _job: JobId) {}
 }
 
 /// A job the runner refused, given back with the reason.
@@ -1699,7 +1705,9 @@ impl Registry {
             .map(|(_, envelope)| envelope.duplicate())
     }
 
-    /// Asks a job to stop: `true` when it was still running, `false` when it had ended.
+    /// Asks a job to stop: `true` when it was still running, `false` when it had ended. Its
+    /// runner is told (`BackgroundRunner::cancelled`) once the cancel is written, for a job
+    /// still running only.
     pub fn cancel_job(&self, id: JobId) -> Result<bool, CommandError> {
         let slot = self.jobs.slot(id).ok_or_else(unknown_job)?;
         let state = JobState::from_word(slot.state.load(Ordering::Acquire));
@@ -1715,6 +1723,10 @@ impl Registry {
         if let Some(task) = slot.parked.pop() {
             slot.state.store(JobState::Running as u8, Ordering::Release);
             self.spawn_or_fail(slot, task);
+        }
+        // A job its runner holds aside (paused for energy) is reached through the runner.
+        if let Some(runner) = self.runner.get() {
+            runner.cancelled(id);
         }
         Ok(true)
     }

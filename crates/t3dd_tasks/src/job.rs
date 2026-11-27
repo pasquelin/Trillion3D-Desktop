@@ -1260,6 +1260,12 @@ impl BackgroundRunner for JobRunner {
         start(shared, held, place, generation, work);
         Ok(())
     }
+
+    /// The registry cancelled `job`: paused for energy, it is queued again, so that its last
+    /// step sees the cancel and gives its place back (`Scheduler::command_job_cancelled`).
+    fn cancelled(&self, job: JobId) {
+        command_job_cancelled(&self.shared, job);
+    }
 }
 
 /// What starts the jobs in steps of the engine (amendment 21 point 6): clonable, it holds the

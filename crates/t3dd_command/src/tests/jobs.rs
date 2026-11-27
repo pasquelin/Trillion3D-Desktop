@@ -206,6 +206,59 @@ fn a_cancel_while_a_pause_is_kept_ends_the_job() -> Outcome {
     Ok(())
 }
 
+/// A runner of the tests that keeps its jobs as `SharedRunner` does, and notes each job it is
+/// told was cancelled.
+struct TellingRunner {
+    jobs: SharedRunner,
+    cancelled: std::sync::Arc<std::sync::Mutex<Vec<crate::ids::JobId>>>,
+}
+
+impl BackgroundRunner for TellingRunner {
+    fn spawn(&self, job: JobTask) -> Result<(), Box<crate::jobs::SpawnRefused>> {
+        self.jobs.spawn(job)
+    }
+
+    fn cancelled(&self, job: crate::ids::JobId) {
+        if let Ok(mut cancelled) = self.cancelled.lock() {
+            cancelled.push(job);
+        }
+    }
+}
+
+#[test]
+fn cancelled_job_tells_its_runner() -> Outcome {
+    let registry = registry()?;
+    let runner = std::sync::Arc::new(RecordingRunner::default());
+    let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    registry.set_runner(Box::new(TellingRunner {
+        jobs: SharedRunner(std::sync::Arc::clone(&runner)),
+        cancelled: std::sync::Arc::clone(&told),
+    }));
+    let told_of = || told.lock().map(|told| told.clone()).unwrap_or_default();
+    let job = start(&registry)?;
+    runner.run_once(&registry);
+    assert!(told_of().is_empty(), "told before any cancel");
+    // A cancel that succeeds tells the runner once, after the cancel is written.
+    assert!(registry.cancel_job(job)?);
+    assert_eq!(told_of(), [job]);
+    while runner.run_once(&registry) > 0 {}
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Cancelled)
+    );
+    // A job over is not cancelled, and its runner is not told.
+    assert!(!registry.cancel_job(job)?);
+    assert_eq!(told_of(), [job]);
+    // Nor for a job unknown.
+    let unknown = crate::ids::JobId::from_raw(t3dd_base::RawHandle::new(
+        u32::MAX,
+        core::num::NonZeroU32::MAX,
+    ));
+    assert!(registry.cancel_job(unknown).is_err());
+    assert_eq!(told_of(), [job]);
+    Ok(())
+}
+
 #[test]
 fn job_resumes_from_checkpoint() -> Outcome {
     let registry = registry()?;
