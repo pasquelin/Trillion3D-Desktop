@@ -2554,16 +2554,22 @@ Trouvé en rejouant l'étape `web-target` sur `develop` : elle échoue depuis qu
 construit, où son horloge prend à bon droit celle du système ; l'analyse du web jugeait cette seconde
 compilation avec ses listes et refusait trois appels qui ne tournent jamais dans un navigateur.
 
-1. **Les listes du web ne jugent que ce qui tourne sur le web** : le code d'une crate de la sélection
-   que la condition de compilation exclut de la cible web (`core.md`, la condition de `MonotonicClock`)
-   porte une permission écrite avec sa raison (ce chemin n'est jamais compilé pour le navigateur), là où
-   il appelle ce que les listes refusent. Dans `t3dd_base` : l'horloge monotone et la date, du côté de
-   l'hôte. Rien ne change pour le navigateur, où ces appels restent refusés.
+1. **Les listes du web ne jugent que ce qui tourne sur le web**, sans aucune permission dans le code
+   (la règle « aucun `#[allow]` » reste entière, et une attente `#[expect]` posée à demeure ne serait
+   jamais remplie hors de cette étape) : l'analyse du web dit à la compilation qu'elle est l'analyse du
+   web, par une condition de compilation à elle (`t3dd_web_analysis`, déclarée une fois pour l'espace de
+   travail, que rien d'autre ne pose) ; le code d'une crate de la sélection que la condition de `core.md`
+   exclut de la cible web porte, sous ces deux conditions réunies, une attente écrite avec sa raison
+   (`#[expect(…, reason = "…")]` : ce chemin n'est jamais compilé pour le navigateur), là où il appelle
+   ce que les listes refusent. Dans `t3dd_base` : l'horloge monotone et la date, du côté de l'hôte.
+   Hors de l'analyse du web, l'attribut n'existe pas ; sur la cible web non plus, et ces appels y restent
+   refusés ; une attente qui ne serait plus remplie (l'appel retiré) arrête l'étape.
 2. **L'étape `web-target` ne tourne que nommée** (§15.9) : une fusion ne la voyait pas. L'agent qui
    conduit le chantier la rejoue sur `develop` après chaque fusion, avec le contrôle complet.
 
-Lot : `base-horloge-hote` (`crates/t3dd_base/src/time.rs`, `src/wall.rs`) ; il passe quand
-`tools/check.sh web-target` passe.
+Lot : `base-horloge-hote` (`crates/t3dd_base/src/time.rs`, `src/wall.rs` ; `xtask/src/features.rs`
+pour la condition que l'analyse pose, avec son test ; le `Cargo.toml` de l'espace de travail pour la
+déclarer) ; il passe quand `tools/check.sh web-target` et `tools/check.sh` passent.
 
 ## 16. Validation
 
