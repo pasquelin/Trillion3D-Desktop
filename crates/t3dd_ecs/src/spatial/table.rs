@@ -1249,11 +1249,11 @@ impl HierarchyTable {
             .count()
     }
 
-    /// Where the slots of the first page of the order are in memory.
-    pub(crate) fn first_page_slots(&self) -> Option<*const Slot> {
+    /// The address of the slots of the first page of the order in memory.
+    pub(crate) fn first_page_slots(&self) -> Option<usize> {
         self.pages
             .get(index(self.first_page))
-            .map(|page| page.slots.as_ptr())
+            .map(|page| page.slots.as_ptr().addr())
     }
 
     /// The entities of the slots in the order of the walk, with their depths.
