@@ -487,19 +487,34 @@ fn a_member_left_out_leaves_no_empty_place() {
         let mut world = trial_world();
         world.set_authority_check(AuthorityCheck::Remote);
         let declared = family("trial_left", FamilyCadence::SubSteps(count(2)), None);
-        let (mut rig, _) = track_in(2, &[core(&LEFT_OUT), core(&LEFT_IN)], declared, world);
+        let (mut rig, track) = track_in(2, &[core(&LEFT_OUT), core(&LEFT_IN)], declared, world);
         let start = rig.conductor.time();
-        play(&mut rig, start, 0, 3);
+        for step in 0..3 {
+            play(&mut rig, start, step, step + 1);
+            let quota =
+                steps_of(&mut rig, track, |steps| steps.quota("trial_left")).unwrap_or_default();
+            // The member placed plays both passes of the step, each with a share, and the two
+            // shares hold the whole quota: no place is kept for the member left out.
+            let given: Vec<(u32, u32)> = seen("left.in")
+                .iter()
+                .filter(|(_, tick, _, _)| *tick == step)
+                .map(|(_, _, pass, share)| {
+                    assert!(*share > 0, "step {step} pass {pass}");
+                    (*pass, *share)
+                })
+                .collect();
+            assert_eq!(
+                given.iter().map(|(pass, _)| *pass).collect::<Vec<_>>(),
+                vec![0, 1],
+                "step {step}"
+            );
+            assert_eq!(
+                given.iter().map(|(_, share)| share).sum::<u32>(),
+                quota,
+                "step {step}"
+            );
+        }
         assert!(seen("left.out").is_empty());
-        // The member placed plays both passes of each step, each with a share.
-        let passes: Vec<(u64, u32)> = seen("left.in")
-            .iter()
-            .map(|(_, tick, pass, share)| {
-                assert!(*share > 0, "step {tick} pass {pass}");
-                (*tick, *pass)
-            })
-            .collect();
-        assert_eq!(passes, vec![(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)]);
     });
 }
 
