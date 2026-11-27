@@ -1,26 +1,14 @@
 //! The attributes of lot L6b read as text (docs/design/ecs.md §3.9, §3.17.1, §3.18 to §3.22,
 //! amendment 24): what each writes in its declaration, and what each refuses, with its message.
 //! The refusals of the compiler itself (a type `predicted` that is not `Copy`, a type of the
-//! interface predicted, a name of a family too long) are examples of the documentation of
-//! `t3dd_ecs::stage`.
+//! interface predicted, a name of a family too long, a rule of shape asserted from the engine)
+//! are examples of the documentation of `t3dd_ecs::stage`.
 
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::DeriveInput;
 
-/// The message of the refusal of `expansion`, or a panic when it was not refused.
-fn refused(expansion: syn::Result<TokenStream>) -> String {
-    match expansion {
-        Ok(tokens) => panic!("not refused: {tokens}"),
-        Err(error) => error.to_string(),
-    }
-}
-
-/// The expansion of `#[derive(Component)]` on `input`.
-fn component(input: TokenStream) -> syn::Result<TokenStream> {
-    let input: DeriveInput = syn::parse2(input)?;
-    crate::component::derive(&input)
-}
+use crate::tests::{component, refused};
 
 /// The expansion of `#[derive(Component)]` on `input`, as text; a panic when it is refused.
 fn component_text(input: TokenStream) -> String {
@@ -38,6 +26,11 @@ fn system_text(attr: TokenStream, item: TokenStream) -> String {
     }
 }
 
+/// The message of the refusal of `#[system(attr)]` on `item`.
+fn system_refused(attr: TokenStream, item: TokenStream) -> String {
+    refused(crate::system::expand(attr, item))
+}
+
 /// The input of a derivation.
 fn input(tokens: TokenStream) -> DeriveInput {
     match syn::parse2(tokens) {
@@ -51,6 +44,11 @@ fn each_attribute_of_a_component_is_written_in_its_declaration() {
     for (attrs, written) in [
         (quote!(#[component(predicted)]), ". predicted ()"),
         (quote!(#[component(cosmetic)]), ". cosmetic ()"),
+        // A type `cosmetic` of the role `runtime`, said: admitted.
+        (
+            quote!(#[component(cosmetic, role = "runtime")]),
+            ". cosmetic ()",
+        ),
         (
             quote!(#[component(derived)]),
             ". with_role (:: t3dd_ecs :: Role :: Derived)",
@@ -61,7 +59,7 @@ fn each_attribute_of_a_component_is_written_in_its_declaration() {
         ),
         (
             quote!(#[component(relation(targets = "many", on_target_destroyed = "keep_dangling"))]),
-            "on_target_destroyed : :: t3dd_ecs :: OnTargetDestroyed :: KeepDangling",
+            ". with_relation (:: t3dd_ecs :: RelationDecl :: unordered (:: t3dd_ecs :: RelationTargets :: Many , :: t3dd_ecs :: OnTargetDestroyed :: KeepDangling))",
         ),
         (
             quote!(#[component(relation(targets = "one", on_target_destroyed = "destroy_source", ordered))]),
@@ -87,6 +85,80 @@ fn each_attribute_of_a_component_is_written_in_its_declaration() {
 }
 
 #[test]
+fn the_rules_of_shape_are_asserted_from_the_engine_on_their_key() {
+    let rule = |name: &str| format!(":: t3dd_ecs :: __support :: ShapeRule :: {name}");
+    let assertion = |rules: &[String]| {
+        format!(
+            "refuse_shape (< Zone as :: t3dd_ecs :: Component > :: DECL , & [{}] ,)",
+            rules.join(" , ")
+        )
+    };
+    for (attrs, asserted) in [
+        (
+            quote!(#[component(predicted)]),
+            vec![assertion(&[
+                rule("PredictedLink"),
+                rule("PredictedNotDense"),
+            ])],
+        ),
+        (
+            quote!(#[component(toggle)]),
+            vec![assertion(&[rule("ToggleNotDense")])],
+        ),
+        (
+            quote!(#[component(cosmetic)]),
+            vec![assertion(&[rule("CosmeticNotLocal")])],
+        ),
+        (
+            quote!(#[component(group_key)]),
+            vec![assertion(&[rule("GroupKeyNotDense")])],
+        ),
+        // The combinations the freeze refuses too: asserted, never refused by a text of the
+        // derivation's own, so that the two never part.
+        (
+            quote!(#[component(predicted, relation(targets = "one", on_target_destroyed = "remove"))]),
+            vec![assertion(&[
+                rule("PredictedLink"),
+                rule("PredictedNotDense"),
+            ])],
+        ),
+        (
+            quote!(#[component(toggle, storage = "keyed")]),
+            vec![assertion(&[rule("ToggleNotDense")])],
+        ),
+        (
+            quote!(#[component(predicted, storage = "keyed")]),
+            vec![assertion(&[
+                rule("PredictedLink"),
+                rule("PredictedNotDense"),
+            ])],
+        ),
+        (
+            quote!(#[component(cosmetic, replicated)]),
+            vec![assertion(&[rule("CosmeticNotLocal")])],
+        ),
+        (
+            quote!(#[component(group_key, storage = "keyed")]),
+            vec![assertion(&[rule("GroupKeyNotDense")])],
+        ),
+    ] {
+        let text = component_text(quote! {
+            #attrs
+            struct Zone(u32);
+        });
+        for asserted in asserted {
+            assert!(text.contains(&asserted), "{asserted}: {text}");
+        }
+    }
+    // A key that takes part in no rule of shape asserts nothing.
+    let plain = component_text(quote! {
+        #[component(replicated)]
+        struct Zone(u32);
+    });
+    assert!(!plain.contains("refuse_shape"), "{plain}");
+}
+
+#[test]
 fn the_attributes_of_a_component_refuse_what_cannot_hold() {
     for (attrs, said) in [
         (
@@ -94,32 +166,8 @@ fn the_attributes_of_a_component_refuse_what_cannot_hold() {
             "`tracking = \"chunks\"` is refused on a type `predicted`",
         ),
         (
-            quote!(#[component(predicted, storage = "keyed")]),
-            "a type `predicted` is photographed by its columns",
-        ),
-        (
-            quote!(#[component(cosmetic, predicted)]),
-            "a type `cosmetic` is local to each machine",
-        ),
-        (
-            quote!(#[component(cosmetic, replicated)]),
-            "a type `cosmetic` is local to each machine",
-        ),
-        (
-            quote!(#[component(cosmetic, role = "authored")]),
-            "a type `cosmetic` is local to each machine",
-        ),
-        (
-            quote!(#[component(cosmetic, derived)]),
-            "a type `cosmetic` is local to each machine",
-        ),
-        (
             quote!(#[component(derived, role = "runtime")]),
-            "`derived` is the role `derived`",
-        ),
-        (
-            quote!(#[component(group_key, storage = "keyed")]),
-            "a group key orders the rows of an archetype",
+            "`derived` is the role `derived`: write `derived` or a `role`, not both",
         ),
         (
             quote!(#[component(relation(targets = "many"))]),
@@ -131,10 +179,36 @@ fn the_attributes_of_a_component_refuse_what_cannot_hold() {
         ),
         (
             quote!(#[component(storage = "dense", relation(targets = "one", on_target_destroyed = "remove"))]),
-            "a link lives in its store of pairs",
+            "it has no column, so no `storage`",
         ),
-        (quote!(#[component(predicted, predicted)]), "given twice"),
-        (quote!(#[component(group_key = "yes")]), "expected"),
+        (
+            quote!(#[component(tracking = "chunks", relation(targets = "many", on_target_destroyed = "remove"))]),
+            "it has no column, so no `tracking`",
+        ),
+        (
+            quote!(#[component(relation(targets = "one", on_target_destroyed = "remove", order = "x"))]),
+            "a link takes `targets`, `on_target_destroyed` and `ordered`",
+        ),
+        (
+            quote!(#[component(relation(targets = "one", targets = "many", on_target_destroyed = "remove"))]),
+            "this key is given twice",
+        ),
+        (
+            quote!(#[component(predicted, predicted)]),
+            "this key is given twice",
+        ),
+        (
+            quote!(#[component(group_key = "yes")]),
+            "`group_key` takes no value: write `group_key` alone",
+        ),
+        (
+            quote!(#[component(predicted = true)]),
+            "`predicted` takes no value: write `predicted` alone",
+        ),
+        (
+            quote!(#[component(storage(keyed))]),
+            "`storage` takes a text: write `storage = \"…\"`",
+        ),
     ] {
         let message = refused(component(quote! {
             #attrs
@@ -160,6 +234,7 @@ fn each_attribute_of_a_system_is_written_in_its_declaration() {
         ),
     );
     for written in [
+        "classes : :: t3dd_ecs :: SystemClasses {",
         "predicted : true",
         "cosmetic : false",
         "derived : true",
@@ -171,6 +246,9 @@ fn each_attribute_of_a_system_is_written_in_its_declaration() {
     ] {
         assert!(text.contains(written), "{written}: {text}");
     }
+    // The body carries the declaration alone: its name, its module and `always` are read there.
+    assert!(!text.contains("const NAME"), "{text}");
+    assert!(!text.contains("const ALWAYS"), "{text}");
     // Nothing said: no family, every type touched.
     let plain = system_text(
         quote!(module = "anim", cosmetic),
@@ -188,14 +266,52 @@ fn each_attribute_of_a_system_is_written_in_its_declaration() {
 }
 
 #[test]
+fn what_a_cosmetic_or_derived_system_touches_is_of_its_class() {
+    // Each type of `touches`, asserted of the class of the system from its declaration.
+    let cosmetic = system_text(
+        quote!(module = "anim", cosmetic, touches(Sway, Health)),
+        quote!(
+            fn shed() {}
+        ),
+    );
+    for asserted in [
+        "< Sway as :: t3dd_ecs :: Component > :: DECL . cosmetic , \"a system `cosmetic` touches only types `cosmetic` (`ecs.cosmetic_write_refused`)",
+        "< Health as :: t3dd_ecs :: Component > :: DECL . cosmetic ,",
+    ] {
+        assert!(cosmetic.contains(asserted), "{asserted}: {cosmetic}");
+    }
+    let derived = system_text(
+        quote!(module = "anim", derived, touches(Reach)),
+        quote!(
+            fn reach() {}
+        ),
+    );
+    assert!(
+        derived.contains(
+            ":: core :: matches ! (< Reach as :: t3dd_ecs :: Component > :: DECL . role , :: t3dd_ecs :: Role :: Derived)"
+        ),
+        "{derived}"
+    );
+    // Of no class, or without `touches`, nothing is asserted.
+    for (attrs, name) in [
+        (quote!(module = "anim", touches(Health)), "breed"),
+        (quote!(module = "anim", cosmetic), "sparkle"),
+    ] {
+        let ident = quote::format_ident!("{name}");
+        let text = system_text(attrs, quote!(fn #ident() {}));
+        assert!(!text.contains("touches only types"), "{text}");
+    }
+}
+
+#[test]
 fn the_name_of_a_family_follows_the_grammar_of_a_name_key() {
     for family in ["npc.decide", "Npc", "1st", ""] {
-        let message = refused(crate::system::expand(
+        let message = system_refused(
             quote!(module = "npc", family = #family),
             quote!(
                 fn decide() {}
             ),
-        ));
+        );
         assert!(message.contains("`base.name_key_invalid`"), "{message}");
     }
 }
@@ -205,25 +321,39 @@ fn the_classes_of_a_system_refuse_what_cannot_hold() {
     for (attrs, said) in [
         (
             quote!(module = "anim", predicted, cosmetic),
-            "never both `cosmetic` and `predicted`",
+            "never both `cosmetic` and `predicted`: what is local to each machine is never replayed",
         ),
         (
             quote!(module = "anim", derived, cosmetic),
             "never both `cosmetic` and `derived`",
         ),
-        (quote!(module = "anim", touches = "Body"), "expected"),
+        (
+            quote!(module = "anim", touches = "Body"),
+            "`touches` names types between parentheses: write `touches(A, B)`",
+        ),
+        (
+            quote!(module = "anim", family(npc)),
+            "`family` takes a text: write `family = \"…\"`",
+        ),
+        (
+            quote!(module = "anim", predicted = true),
+            "`predicted` takes no value: write `predicted` alone",
+        ),
         (
             quote!(module = "anim", family = "a", family = "b"),
-            "given twice",
+            "this key is given twice",
         ),
-        (quote!(module = "anim", derived, derived), "given twice"),
+        (
+            quote!(module = "anim", derived, derived),
+            "this key is given twice",
+        ),
     ] {
-        let message = refused(crate::system::expand(
+        let message = system_refused(
             attrs,
             quote!(
                 fn pose() {}
             ),
-        ));
+        );
         assert!(message.contains(said), "{said}: {message}");
     }
 }
@@ -268,16 +398,60 @@ fn a_predicted_system_calls_only_the_maths_of_the_engine() {
             "`.ln(…)`",
             "`t3dd_math::transcendental::ln`",
         ),
+        // The type of the float between angle brackets is its path, not a trait.
+        (
+            quote!(
+                fn turn(x: f64) {
+                    let _ = <f64>::sin(x);
+                }
+            ),
+            "`f64::sin` is the maths of the platform",
+            "`t3dd_math::transcendental::sin`",
+        ),
+        (
+            quote!(
+                fn turn(x: f32) {
+                    let _ = core::primitive::f32::cos(x);
+                }
+            ),
+            "`f32::cos` is the maths of the platform",
+            "`t3dd_math::transcendental::cos`",
+        ),
+        // In a block `async` or `const` of the body.
+        (
+            quote!(
+                fn turn(x: f64) {
+                    let _ = async move { x.exp() };
+                }
+            ),
+            "`.exp(…)`",
+            "`t3dd_math::transcendental::exp`",
+        ),
+        (
+            quote!(
+                fn turn() {
+                    let _ = const { 2.0_f64.cbrt() };
+                }
+            ),
+            "`.cbrt(…)`",
+            "the negative of `pow(-x, 1/3)` for a negative `x`",
+        ),
+        (
+            quote!(
+                fn turn(x: f64, y: f64) {
+                    let _ = x.hypot(y);
+                }
+            ),
+            "`.hypot(…)`",
+            "divided by the larger of the two",
+        ),
     ] {
-        let message = refused(crate::system::expand(
-            quote!(module = "physics", predicted),
-            body,
-        ));
+        let message = system_refused(quote!(module = "physics", predicted), body);
         assert!(message.contains(called), "{called}: {message}");
         assert!(message.contains(instead), "{instead}: {message}");
     }
-    // Not predicted, the same body passes; predicted, the maths of the engine and a field of
-    // the same name pass.
+    // Not predicted, the same body passes; predicted, the maths of the engine, a field of the
+    // same name, and a call through a trait pass.
     assert!(
         crate::system::expand(
             quote!(module = "physics"),
@@ -289,17 +463,21 @@ fn a_predicted_system_calls_only_the_maths_of_the_engine() {
         )
         .is_ok()
     );
-    assert!(
-        crate::system::expand(
-            quote!(module = "physics", predicted),
-            quote!(
-                fn turn(angle: f64, wave: Wave) {
-                    let _ = t3dd_math::transcendental::sin(angle) + wave.sin;
-                }
-            )
-        )
-        .is_ok()
-    );
+    for body in [
+        quote!(
+            fn turn(angle: f64, wave: Wave) {
+                let _ = t3dd_math::transcendental::sin(angle) + wave.sin;
+            }
+        ),
+        quote!(
+            fn turn(angle: f64) {
+                let _ = <f64 as Wave>::sin(angle);
+            }
+        ),
+    ] {
+        let expanded = crate::system::expand(quote!(module = "physics", predicted), body);
+        assert!(expanded.is_ok(), "{expanded:?}");
+    }
 }
 
 #[test]
@@ -320,12 +498,23 @@ fn the_attributes_of_resources_and_events_are_written() {
         "{text}"
     );
     assert!(text.contains("ecs.ui_type_predicted"), "{text}");
-    let twice = input(quote! {
-        #[resource(predicted, predicted)]
-        struct Cursor(u32);
-    });
-    let message = refused(crate::decls::derive_resource(&twice));
-    assert!(message.contains("given twice"), "{message}");
+    for (attrs, said) in [
+        (
+            quote!(#[resource(predicted, predicted)]),
+            "this key is given twice",
+        ),
+        (
+            quote!(#[resource(predicted = "yes")]),
+            "`predicted` takes no value: write `predicted` alone",
+        ),
+    ] {
+        let resource = input(quote! {
+            #attrs
+            struct Cursor(u32);
+        });
+        let message = refused(crate::decls::derive_resource(&resource));
+        assert!(message.contains(said), "{said}: {message}");
+    }
     let event = input(quote! {
         #[event(presentation)]
         struct Burst;
@@ -340,21 +529,25 @@ fn the_attributes_of_resources_and_events_are_written() {
         struct Burst;
     });
     let message = refused(crate::decls::derive_event(&twice));
-    assert!(message.contains("given twice"), "{message}");
+    assert!(message.contains("this key is given twice"), "{message}");
 }
 
 #[test]
-fn an_exclusive_system_is_neither_cosmetic_nor_derived() {
+fn an_exclusive_system_is_neither_cosmetic_nor_derived_nor_in_a_family() {
     for (class, said) in [
         (quote!(cosmetic), "never both `exclusive` and `cosmetic`"),
         (quote!(derived), "never both `exclusive` and `derived`"),
+        (
+            quote!(family = "duel_tidy"),
+            "an exclusive system is never in a family (`ecs.family_on_exclusive`)",
+        ),
     ] {
-        let message = refused(crate::system::expand(
+        let message = system_refused(
             quote!(module = "anim", exclusive, #class),
             quote!(
                 fn settle(world: &mut World) {}
             ),
-        ));
+        );
         assert!(message.contains(said), "{said}: {message}");
     }
     // Predicted, it is admitted.
@@ -371,31 +564,34 @@ fn an_exclusive_system_is_neither_cosmetic_nor_derived() {
 
 #[test]
 fn destroys_with_names_types() {
-    for attrs in [
-        quote!(module = "anim", destroys_with = "Body"),
-        quote!(module = "anim", destroys_with(Body), destroys_with(Mind)),
+    for (attrs, said) in [
+        (
+            quote!(module = "anim", destroys_with = "Body"),
+            "`destroys_with` names types between parentheses: write `destroys_with(A, B)`",
+        ),
+        (
+            quote!(module = "anim", destroys_with(Body), destroys_with(Mind)),
+            "this key is given twice",
+        ),
     ] {
-        let message = refused(crate::system::expand(
+        let message = system_refused(
             attrs,
             quote!(
                 fn cull() {}
             ),
-        ));
-        assert!(
-            message.contains("expected") || message.contains("given twice"),
-            "{message}"
         );
+        assert!(message.contains(said), "{said}: {message}");
     }
 }
 
 #[test]
 fn a_stable_name_of_one_segment_is_refused() {
-    let message = refused(crate::system::expand(
+    let message = system_refused(
         quote!(module = "physics", name = "physics"),
         quote!(
             fn step() {}
         ),
-    ));
+    );
     assert!(
         message.contains("the stable name of a system is `module.system`"),
         "{message}"
@@ -404,14 +600,14 @@ fn a_stable_name_of_one_segment_is_refused() {
 
 #[test]
 fn a_method_whose_receiver_is_not_seen_is_said_both_ways() {
-    let message = refused(crate::system::expand(
+    let message = system_refused(
         quote!(module = "physics", predicted),
         quote!(
             fn note(journal: Journal) {
                 journal.log(2.0);
             }
         ),
-    ));
+    );
     for said in [
         "if its receiver is a float",
         "if the receiver is not a float, write the call by the path of its type",
@@ -432,14 +628,14 @@ fn a_method_whose_receiver_is_not_seen_is_said_both_ways() {
         .is_ok()
     );
     // Written by the path of a float, it is the maths of the platform, said as a fact.
-    let message = refused(crate::system::expand(
+    let message = system_refused(
         quote!(module = "physics", predicted),
         quote!(
             fn turn(x: f64) {
                 let _ = f64::sin(x);
             }
         ),
-    ));
+    );
     assert!(
         message.contains("`f64::sin` is the maths of the platform"),
         "{message}"

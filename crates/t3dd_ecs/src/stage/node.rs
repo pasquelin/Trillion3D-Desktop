@@ -44,16 +44,11 @@ use crate::stage::need::{KeptReader, NO_DEADLINE, NeedBuild, NeedPlan, RunCtx, d
 /// The body of a system, written by `#[system]`: the states of its parameters, built, planned,
 /// and taken by a task to call the function.
 pub trait SystemBody: Send + Sync + 'static {
-    /// The stable name of the system.
-    const NAME: &'static str;
-    /// The module that owns it.
-    const MODULE: &'static str;
-    /// Whether it is declared `always`.
-    const ALWAYS: bool;
     /// The states of its parameters.
     type States: Send + Sync + 'static;
 
-    /// Its declaration: its classes, its family, what it touches.
+    /// Its declaration, the one source of its name, its module, `always`, its classes, its
+    /// family and what it touches.
     fn decl() -> &'static SystemDecl;
 
     /// Builds the states, the accesses written in `need`.

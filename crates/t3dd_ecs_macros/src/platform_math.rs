@@ -3,8 +3,9 @@
 //! library, and the fused multiply-add, may differ in their last bit from one machine to the
 //! next, so a system that two machines replay calls only the maths of `t3dd_math`. The list
 //! is closed: each name, called as a method (`x.sin()`, whatever its receiver, whose type is not
-//! seen: the message says both cases) or through the type of a float (`f64::sin(x)`), is refused
-//! with the path to take instead; a call written by the path of another type passes. The body
+//! seen: the message says both cases) or through the type of a float (`f64::sin(x)`, and
+//! `<f64>::sin(x)`), is refused with the path to take instead; a call written by the path of
+//! another type, or through a trait (`<f64 as Trait>::sin`), passes. The body
 //! is read token by token, the macros it calls with it; a function it calls and a call through
 //! a trait are not seen: the test of the fingerprints between architectures is the guarantee.
 
@@ -12,7 +13,8 @@ use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 use quote::ToTokens;
 use syn::Block;
 
-/// The calls of the maths of the platform, and what a system `predicted` writes instead.
+/// Fixed (standard): the functions of the floats of the standard library whose last bit is not
+/// fixed from one machine to the next, and what a system `predicted` writes instead.
 const REFUSED: &[(&str, &str)] = &[
     ("sin", "`t3dd_math::transcendental::sin`, or `sin_f32`"),
     ("cos", "`t3dd_math::transcendental::cos`, or `cos_f32`"),
@@ -51,10 +53,13 @@ const REFUSED: &[(&str, &str)] = &[
         "log10",
         "`t3dd_math::transcendental::ln`, divided by `LN_10`",
     ),
-    ("cbrt", "`t3dd_math::transcendental::pow` of one third"),
+    (
+        "cbrt",
+        "`t3dd_math::transcendental::pow` of one third for `x >= 0`, and the negative of `pow(-x, 1/3)` for a negative `x`",
+    ),
     (
         "hypot",
-        "`(x * x + y * y).sqrt()`, a root rounded the same everywhere",
+        "`(x * x + y * y).sqrt()`, a root rounded the same everywhere, `x` and `y` first divided by the larger of the two (then multiplied back) when they can be large",
     ),
     (
         "sinh",
@@ -82,7 +87,8 @@ const REFUSED: &[(&str, &str)] = &[
     ),
 ];
 
-/// The names of the types of floats a call can go through: `f64::sin(x)`.
+/// Fixed (standard): the types of floats of the language, a call can go through:
+/// `f64::sin(x)`.
 const FLOATS: &[&str] = &["f32", "f64"];
 
 /// What a system `predicted` writes instead of `name`, when the list refuses it.
@@ -148,21 +154,25 @@ fn is_method_call(before: &[TokenTree], from: &[TokenTree]) -> bool {
 }
 
 /// The type of a float a name after `before` follows, with a path separator: `f64` for
-/// `f64::name`.
+/// `f64::name` and for `<f64>::name` (the type itself between angle brackets, not a trait).
 fn float_path(before: &[TokenTree]) -> Option<&'static str> {
-    let [
-        ..,
-        TokenTree::Ident(float),
-        TokenTree::Punct(first),
-        TokenTree::Punct(second),
-    ] = before
-    else {
+    let [rest @ .., TokenTree::Punct(first), TokenTree::Punct(second)] = before else {
         return None;
     };
     let separator =
         first.as_char() == ':' && first.spacing() == Spacing::Joint && second.as_char() == ':';
-    FLOATS
-        .iter()
-        .copied()
-        .find(|name| separator && float == name)
+    if !separator {
+        return None;
+    }
+    let float = match rest {
+        [
+            ..,
+            TokenTree::Punct(open),
+            TokenTree::Ident(float),
+            TokenTree::Punct(close),
+        ] if open.as_char() == '<' && close.as_char() == '>' => float,
+        [.., TokenTree::Ident(float)] => float,
+        _ => return None,
+    };
+    FLOATS.iter().copied().find(|name| float == name)
 }

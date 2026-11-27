@@ -16,7 +16,8 @@ use syn::spanned::Spanned;
 use syn::{FnArg, ItemFn, LitStr, Path, ReturnType, Signature, Token, Type};
 
 use crate::names::{
-    canonical, check_module, engine_check, flag, is_segment, refuse_twice, segments_follow_grammar,
+    canonical, check_module, engine_check, flag, flag_at, is_segment, refuse_twice,
+    segments_follow_grammar, text_of,
 };
 use crate::platform_math;
 
@@ -28,11 +29,11 @@ struct Attrs {
     phase: Option<LitStr>,
     after: Vec<LitStr>,
     before: Vec<LitStr>,
-    exclusive: bool,
+    exclusive: Option<Span>,
     always: bool,
-    predicted: bool,
-    cosmetic: bool,
-    derived: bool,
+    predicted: Option<Span>,
+    cosmetic: Option<Span>,
+    derived: Option<Span>,
     family: Option<LitStr>,
     touches: Option<Vec<Path>>,
     destroys_with: Option<Vec<Path>>,
@@ -41,6 +42,12 @@ struct Attrs {
 /// Reads `(A, B, …)`, the paths of types, refused twice; `()` is admitted and names no type.
 fn types(slot: &mut Option<Vec<Path>>, meta: &ParseNestedMeta) -> syn::Result<()> {
     refuse_twice(slot, meta)?;
+    if !meta.input.peek(syn::token::Paren) {
+        let key = meta.path.require_ident()?;
+        return Err(meta.error(format!(
+            "`{key}` names types between parentheses: write `{key}(A, B)`, or `{key}()` for none"
+        )));
+    }
     let content;
     syn::parenthesized!(content in meta.input);
     let paths = Punctuated::<Path, Token![,]>::parse_terminated(&content)?;
@@ -48,15 +55,10 @@ fn types(slot: &mut Option<Vec<Path>>, meta: &ParseNestedMeta) -> syn::Result<()
     Ok(())
 }
 
-/// Reads `= "…"`.
-fn text(meta: &ParseNestedMeta) -> syn::Result<LitStr> {
-    meta.value()?.parse()
-}
-
 /// Reads a text, refused twice.
 fn once(slot: &mut Option<LitStr>, meta: &ParseNestedMeta) -> syn::Result<()> {
     refuse_twice(slot, meta)?;
-    *slot = Some(text(meta)?);
+    *slot = Some(text_of(meta)?);
     Ok(())
 }
 
@@ -72,21 +74,21 @@ impl Attrs {
             } else if meta.path.is_ident("phase") {
                 once(&mut attrs.phase, &meta)
             } else if meta.path.is_ident("after") {
-                attrs.after.push(text(&meta)?);
+                attrs.after.push(text_of(&meta)?);
                 Ok(())
             } else if meta.path.is_ident("before") {
-                attrs.before.push(text(&meta)?);
+                attrs.before.push(text_of(&meta)?);
                 Ok(())
             } else if meta.path.is_ident("exclusive") {
-                flag(&mut attrs.exclusive, &meta)
+                flag_at(&mut attrs.exclusive, &meta)
             } else if meta.path.is_ident("always") {
                 flag(&mut attrs.always, &meta)
             } else if meta.path.is_ident("predicted") {
-                flag(&mut attrs.predicted, &meta)
+                flag_at(&mut attrs.predicted, &meta)
             } else if meta.path.is_ident("cosmetic") {
-                flag(&mut attrs.cosmetic, &meta)
+                flag_at(&mut attrs.cosmetic, &meta)
             } else if meta.path.is_ident("derived") {
-                flag(&mut attrs.derived, &meta)
+                flag_at(&mut attrs.derived, &meta)
             } else if meta.path.is_ident("family") {
                 once(&mut attrs.family, &meta)
             } else if meta.path.is_ident("touches") {
@@ -106,36 +108,46 @@ impl Attrs {
         Ok(attrs)
     }
 
-    /// The classes that cannot hold together, and the name of the family.
+    /// The classes that cannot hold together, an exclusive system in a family, and the name
+    /// of the family: each refused on the key in cause, the second of the two a rule names.
     fn check(&self) -> syn::Result<()> {
-        let both = |first: &str, second: &str, why: &str| {
+        let both = |first: &str, (second, at): (&str, Span), why: &str| {
             Err(syn::Error::new(
-                Span::call_site(),
+                at,
                 format!("a system is never both `{first}` and `{second}`: {why}"),
             ))
         };
-        if self.cosmetic && self.predicted {
+        if let (Some(_), Some(predicted)) = (self.cosmetic, self.predicted) {
             return both(
                 "cosmetic",
-                "predicted",
-                "what is local to each machine is never replayed",
+                ("predicted", predicted),
+                "what is local to each machine is never replayed; take one of the two off",
             );
         }
-        if self.cosmetic && self.derived {
+        if let (Some(_), Some(derived)) = (self.cosmetic, self.derived) {
             return both(
                 "cosmetic",
-                "derived",
-                "a type `cosmetic` is of the role `runtime`, so it would write no type",
+                ("derived", derived),
+                "a type `cosmetic` is of the role `runtime`, so it would write no type; take one \
+                 of the two off",
             );
         }
         // What an exclusive system writes is not declared: no rule of a class could be checked.
         let undeclared = "what an exclusive system writes is not declared, so no rule of its \
-                          class could be checked";
-        if self.exclusive && self.cosmetic {
-            return both("exclusive", "cosmetic", undeclared);
+                          class could be checked; make it a parallel system, or take the class off";
+        if let (Some(_), Some(cosmetic)) = (self.exclusive, self.cosmetic) {
+            return both("exclusive", ("cosmetic", cosmetic), undeclared);
         }
-        if self.exclusive && self.derived {
-            return both("exclusive", "derived", undeclared);
+        if let (Some(_), Some(derived)) = (self.exclusive, self.derived) {
+            return both("exclusive", ("derived", derived), undeclared);
+        }
+        if let (Some(_), Some(family)) = (self.exclusive, &self.family) {
+            return Err(syn::Error::new(
+                family.span(),
+                "an exclusive system is never in a family (`ecs.family_on_exclusive`): an \
+                 exclusive node is a barrier, never cut by a quota; take it out of the family, \
+                 or make it a parallel system",
+            ));
         }
         if let Some(family) = &self.family
             && !is_segment(&family.value())
@@ -258,15 +270,15 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
         || quote!(::core::option::Option::None),
         |phase| quote!(::core::option::Option::Some(::t3dd_ecs::PhaseName(#phase))),
     );
-    let exclusive = attrs.exclusive;
+    let exclusive = attrs.exclusive.is_some();
     let always = attrs.always;
-    if attrs.predicted {
+    if attrs.predicted.is_some() {
         platform_math::refuse_in(&function.block)?;
     }
     let (build, body) = if exclusive {
         exclusive_parts(&function, &decl, &name, fallible)?
     } else {
-        parallel_parts(&function, &decl, &name, module, always, fallible)?
+        parallel_parts(&function, &decl, &name, fallible)?
     };
     // The names checked again in constants, with the engine's grammar.
     let support = quote!(::t3dd_ecs::__support);
@@ -303,9 +315,30 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
              engine's grammar, of `NAME_KEY_MAX_BYTES` bytes at most",
         ));
     }
-    let predicted = attrs.predicted;
-    let cosmetic = attrs.cosmetic;
-    let derived = attrs.derived;
+    // What a system `cosmetic` or `derived` touches is of its class: asserted on each type
+    // where it is written, from its declaration (amendment 24 point 38 (a)).
+    for path in attrs.touches.iter().flatten() {
+        let decl = quote!(<#path as ::t3dd_ecs::Component>::DECL);
+        if attrs.cosmetic.is_some() {
+            checks.extend(quote_spanned! {path.span()=>
+                const _: () = ::core::assert!(
+                    #decl.cosmetic,
+                    "a system `cosmetic` touches only types `cosmetic` (`ecs.cosmetic_write_refused`): declare the type `cosmetic`, or take it out of `touches`"
+                );
+            });
+        }
+        if attrs.derived.is_some() {
+            checks.extend(quote_spanned! {path.span()=>
+                const _: () = ::core::assert!(
+                    ::core::matches!(#decl.role, ::t3dd_ecs::Role::Derived),
+                    "a system `derived` touches only types of the role `derived` (`ecs.derived_write_refused`): declare the type `derived`, or take it out of `touches`"
+                );
+            });
+        }
+    }
+    let predicted = attrs.predicted.is_some();
+    let cosmetic = attrs.cosmetic.is_some();
+    let derived = attrs.derived.is_some();
     let family = attrs.family.as_ref().map_or_else(
         || quote!(::core::option::Option::None),
         |family| quote!(::core::option::Option::Some(#family)),
@@ -332,7 +365,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
                     #(::t3dd_ecs::SystemOrder::Before(#before),)*
                 ],
                 phase: #phase,
-                classes: ::t3dd_ecs::stage::SystemClasses {
+                classes: ::t3dd_ecs::SystemClasses {
                     predicted: #predicted,
                     cosmetic: #cosmetic,
                     derived: #derived,
@@ -380,8 +413,6 @@ fn parallel_parts(
     function: &ItemFn,
     decl: &syn::Ident,
     name: &str,
-    module: &LitStr,
-    always: bool,
     fallible: bool,
 ) -> syn::Result<(TokenStream, TokenStream)> {
     let mut types: Vec<Type> = Vec::new();
@@ -412,9 +443,6 @@ fn parallel_parts(
         struct __SystemBody;
 
         impl #support::SystemBody for __SystemBody {
-            const NAME: &'static str = #name;
-            const MODULE: &'static str = #module;
-            const ALWAYS: bool = #always;
             type States = (#(<#types as #need>::State,)*);
 
             fn decl() -> &'static ::t3dd_ecs::SystemDecl {

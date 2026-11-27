@@ -8,7 +8,7 @@ use quote::quote;
 use syn::{DeriveInput, File, Item};
 
 /// The message of the refusal of `expansion`, or a panic when it was not refused.
-fn refused(expansion: syn::Result<TokenStream>) -> String {
+pub(super) fn refused(expansion: syn::Result<TokenStream>) -> String {
     match expansion {
         Ok(tokens) => panic!("not refused: {tokens}"),
         Err(error) => error.to_string(),
@@ -21,7 +21,7 @@ fn system(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
 }
 
 /// The expansion of `#[derive(Component)]` on `input`.
-fn component(input: TokenStream) -> syn::Result<TokenStream> {
+pub(super) fn component(input: TokenStream) -> syn::Result<TokenStream> {
     let input: DeriveInput = syn::parse2(input)?;
     crate::component::derive(&input)
 }

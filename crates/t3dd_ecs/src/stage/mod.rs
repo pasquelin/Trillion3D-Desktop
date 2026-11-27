@@ -184,6 +184,45 @@
 //! struct Focus(u32);
 //! ```
 //!
+//! A link `predicted`, and a switch on a keyed type: rules of shape the freeze holds too,
+//! asserted from the engine's own rule on the key in cause (`ShapeRule`, E0080 with the words
+//! of the freeze):
+//!
+//! ```compile_fail,E0080
+//! #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
+//! #[reflect(name = "demo.tether")]
+//! #[component(predicted, relation(targets = "one", on_target_destroyed = "remove"))]
+//! struct Tether;
+//! ```
+//!
+//! ```compile_fail,E0080
+//! #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
+//! #[reflect(name = "demo.lamp")]
+//! #[component(toggle, storage = "keyed")]
+//! struct Lamp(u32);
+//! ```
+//!
+//! A system `cosmetic` that says it touches a type that is not (`ecs.cosmetic_write_refused`,
+//! asserted on the type):
+//!
+//! ```compile_fail,E0080
+//! #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
+//! #[reflect(name = "demo.health")]
+//! #[component(replicated)]
+//! struct Health(u32);
+//!
+//! #[t3dd_ecs::system(module = "demo", cosmetic, touches(Health))]
+//! fn shed(_writer: &mut t3dd_ecs::DeferredWriter<'_>) {}
+//! ```
+//!
+//! An exclusive system in a family (`ecs.family_on_exclusive`, refused by the macro on
+//! `family`):
+//!
+//! ```compile_fail
+//! #[t3dd_ecs::system(module = "demo", exclusive, family = "demo_tidy")]
+//! fn tidy(_world: &mut t3dd_ecs::World) {}
+//! ```
+//!
 //! A group key whose type does not say its value, and an ordered link whose payload does not say
 //! its key of order:
 //!
@@ -235,6 +274,13 @@
 //! #[t3dd_ecs::system(module = "physics", predicted)]
 //! fn turn() {
 //!     let _ = 1.0_f64.sin();
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! #[t3dd_ecs::system(module = "physics", predicted)]
+//! fn turn() {
+//!     let _ = <f64>::sin(1.0);
 //! }
 //! ```
 

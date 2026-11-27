@@ -8,7 +8,7 @@ use quote::{quote, quote_spanned};
 use syn::meta::ParseNestedMeta;
 use syn::{DeriveInput, LitStr};
 
-use crate::names::{flag, flag_at, refuse_generics, refuse_twice};
+use crate::names::{flag, flag_at, refuse_generics, refuse_twice, text_of};
 use crate::same_bits;
 
 /// Fixed (format): the name of the attribute the derivation reads, which an author writes.
@@ -51,19 +51,19 @@ enum DestroyedKind {
     KeepDangling,
 }
 
-/// What `relation(…)` says, both rules written.
+/// What `relation(…)` says, both rules written; where `ordered` is written, if it is.
 struct RelationAttrs {
     targets: TargetsKind,
     on_target_destroyed: DestroyedKind,
-    ordered: bool,
+    ordered: Option<Span>,
 }
 
 /// What `#[component(…)]` says, each key at most once.
 #[derive(Default)]
 struct Attrs {
-    storage: Option<StorageKind>,
+    storage: Option<(StorageKind, Span)>,
     tracking: Option<(TrackingKind, Span)>,
-    toggle: bool,
+    toggle: Option<Span>,
     role: Option<RoleKind>,
     replicated: bool,
     no_same_bits: bool,
@@ -80,7 +80,7 @@ fn relation(meta: &ParseNestedMeta) -> syn::Result<(RelationAttrs, Span)> {
     let span = meta.path.require_ident()?.span();
     let mut targets = None;
     let mut on_target_destroyed = None;
-    let mut ordered = false;
+    let mut ordered = None;
     meta.parse_nested_meta(|inner| {
         if inner.path.is_ident("targets") {
             refuse_twice(&targets, &inner)?;
@@ -99,7 +99,7 @@ fn relation(meta: &ParseNestedMeta) -> syn::Result<(RelationAttrs, Span)> {
                 ],
             )?);
         } else if inner.path.is_ident("ordered") {
-            flag(&mut ordered, &inner)?;
+            flag_at(&mut ordered, &inner)?;
         } else {
             return Err(inner.error("a link takes `targets`, `on_target_destroyed` and `ordered`"));
         }
@@ -122,7 +122,7 @@ fn relation(meta: &ParseNestedMeta) -> syn::Result<(RelationAttrs, Span)> {
 
 /// Reads `= "…"` among `words`.
 fn word<T: Copy>(meta: &ParseNestedMeta, words: &[(&str, T)]) -> syn::Result<T> {
-    let text: LitStr = meta.value()?.parse()?;
+    let text: LitStr = text_of(meta)?;
     let value = text.value();
     words
         .iter()
@@ -148,10 +148,12 @@ impl Attrs {
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("storage") {
                     refuse_twice(&attrs.storage, &meta)?;
-                    attrs.storage = Some(word(
+                    let span = meta.path.require_ident()?.span();
+                    let kind = word(
                         &meta,
                         &[("dense", StorageKind::Dense), ("keyed", StorageKind::Keyed)],
-                    )?);
+                    )?;
+                    attrs.storage = Some((kind, span));
                 } else if meta.path.is_ident("tracking") {
                     refuse_twice(&attrs.tracking, &meta)?;
                     let span = meta.path.require_ident()?.span();
@@ -174,7 +176,7 @@ impl Attrs {
                         ],
                     )?);
                 } else if meta.path.is_ident("toggle") {
-                    flag(&mut attrs.toggle, &meta)?;
+                    flag_at(&mut attrs.toggle, &meta)?;
                 } else if meta.path.is_ident("replicated") {
                     flag(&mut attrs.replicated, &meta)?;
                 } else if meta.path.is_ident("no_same_bits") {
@@ -204,10 +206,11 @@ impl Attrs {
         Ok(attrs)
     }
 
-    /// The combinations that cannot hold.
+    /// The combinations that cannot hold and only the derivation sees. Those the freeze refuses
+    /// too, the rules of shape, are asserted from the engine's own rule (`shape_checks`).
     fn check(&self) -> syn::Result<()> {
         self.check_classes()?;
-        self.check_places()?;
+        self.check_link()?;
         let Some((TrackingKind::Chunks, span)) = self.tracking else {
             return Ok(());
         };
@@ -237,7 +240,7 @@ impl Attrs {
         Ok(())
     }
 
-    /// The classes of the type: `derived` is its role; `cosmetic` is local to each machine.
+    /// The role: `derived` is the role `derived`.
     fn check_classes(&self) -> syn::Result<()> {
         if let Some(span) = self.derived
             && self.role.is_some()
@@ -247,55 +250,60 @@ impl Attrs {
                 "`derived` is the role `derived`: write `derived` or a `role`, not both",
             ));
         }
-        if let Some(span) = self.cosmetic {
-            let local = self.predicted.is_none()
-                && !self.replicated
-                && self.derived.is_none()
-                && matches!(self.role, None | Some(RoleKind::Runtime));
-            if !local {
-                return Err(syn::Error::new(
-                    span,
-                    "a type `cosmetic` is local to each machine, of role `runtime`: never \
-                     `predicted`, `replicated`, `authored` nor `derived`",
-                ));
-            }
-        }
         Ok(())
     }
 
-    /// Where the rows live: a type `predicted` or a group key is dense; a link lives in its
-    /// store of pairs, outside the archetypes.
-    fn check_places(&self) -> syn::Result<()> {
-        let keyed = self.storage == Some(StorageKind::Keyed);
-        if let Some(span) = self.predicted
-            && keyed
-        {
-            return Err(syn::Error::new(
-                span,
-                "a type `predicted` is photographed by its columns: it is dense, never \
-                 `storage = \"keyed\"`",
-            ));
+    /// A link lives in its store of pairs, outside the archetypes: no place nor marks of a
+    /// column, refused on the key that says one.
+    fn check_link(&self) -> syn::Result<()> {
+        if self.relation.is_none() {
+            return Ok(());
         }
-        if let Some(span) = self.group_key
-            && (keyed || self.relation.is_some())
-        {
+        let said = self
+            .storage
+            .map(|(_, span)| ("storage", span))
+            .or(self.tracking.map(|(_, span)| ("tracking", span)));
+        if let Some((key, span)) = said {
             return Err(syn::Error::new(
                 span,
-                "a group key orders the rows of an archetype: it is dense, never keyed nor a \
-                 link",
-            ));
-        }
-        if let Some((_, span)) = self.relation
-            && (self.storage.is_some() || self.toggle)
-        {
-            return Err(syn::Error::new(
-                span,
-                "a link lives in its store of pairs, outside the archetypes: no `storage` nor \
-                 `toggle`",
+                format!(
+                    "a link lives in its store of pairs, outside the archetypes: it has no \
+                     column, so no `{key}`; take `{key}` off"
+                ),
             ));
         }
         Ok(())
     }
+}
+
+/// The rules of shape the freeze holds too (`ShapeRule`), asserted from the engine's own rule
+/// on the key in cause: the derivation and the freeze never part, and the refusal says the
+/// freeze's words at the key (amendment 24 point 38 (a)).
+fn shape_checks(attrs: &Attrs, ty: &syn::Ident) -> TokenStream {
+    let rule = |name: &str| {
+        let name = quote::format_ident!("{name}");
+        quote!(::t3dd_ecs::__support::ShapeRule::#name)
+    };
+    let keys = [
+        (attrs.toggle, vec![rule("ToggleNotDense")]),
+        (
+            attrs.predicted,
+            vec![rule("PredictedLink"), rule("PredictedNotDense")],
+        ),
+        (attrs.cosmetic, vec![rule("CosmeticNotLocal")]),
+        (attrs.group_key, vec![rule("GroupKeyNotDense")]),
+    ];
+    keys.into_iter()
+        .filter_map(|(span, rules)| span.map(|span| (span, rules)))
+        .map(|(span, rules)| {
+            quote_spanned! {span=>
+                const _: () = ::t3dd_ecs::__support::refuse_shape(
+                    <#ty as ::t3dd_ecs::Component>::DECL,
+                    &[#(#rules),*],
+                );
+            }
+        })
+        .collect()
 }
 
 /// The constructor of the declaration of a link of `relation`, for the type `ty`.
@@ -309,16 +317,10 @@ fn relation_decl(relation: &RelationAttrs, ty: &syn::Ident) -> TokenStream {
         DestroyedKind::KeepDangling => quote!(::t3dd_ecs::OnTargetDestroyed::KeepDangling),
         DestroyedKind::Remove => quote!(::t3dd_ecs::OnTargetDestroyed::Remove),
     };
-    if relation.ordered {
-        quote!(.with_ordered_relation::<#ty>(#targets, #destroyed))
-    } else {
-        quote! {
-            .with_relation(::t3dd_ecs::RelationDecl {
-                targets: #targets,
-                on_target_destroyed: #destroyed,
-                ordered: false,
-            })
-        }
+    match relation.ordered {
+        // Placed on the key: a payload without its key of order is named there.
+        Some(span) => quote_spanned!(span=> .with_ordered_relation::<#ty>(#targets, #destroyed)),
+        None => quote!(.with_relation(::t3dd_ecs::RelationDecl::unordered(#targets, #destroyed))),
     }
 }
 
@@ -357,8 +359,8 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
     });
     let storage = match attrs.storage {
-        Some(StorageKind::Keyed) => quote!(.with_storage(::t3dd_ecs::Storage::Keyed)),
-        Some(StorageKind::Dense) | None => quote!(),
+        Some((StorageKind::Keyed, _)) => quote!(.with_storage(::t3dd_ecs::Storage::Keyed)),
+        Some((StorageKind::Dense, _)) | None => quote!(),
     };
     let tracking = match attrs.tracking {
         Some((TrackingKind::Rows, _)) => quote!(.with_tracking(::t3dd_ecs::Tracking::Rows)),
@@ -369,12 +371,11 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
     let role = match attrs.role {
         Some(RoleKind::Authored) => quote!(.with_role(::t3dd_ecs::Role::Authored)),
         Some(RoleKind::Derived) => quote!(.with_role(::t3dd_ecs::Role::Derived)),
-        Some(RoleKind::Runtime) | None if attrs.derived.is_some() => {
-            quote!(.with_role(::t3dd_ecs::Role::Derived))
-        }
+        None if attrs.derived.is_some() => quote!(.with_role(::t3dd_ecs::Role::Derived)),
         Some(RoleKind::Runtime) | None => quote!(),
     };
-    let toggle = attrs.toggle.then(|| quote!(.toggled()));
+    let toggle = attrs.toggle.map(|_| quote!(.toggled()));
+    let shape_checks = shape_checks(&attrs, ty);
     let replicated = attrs.replicated.then(|| quote!(.replicated()));
     let predicted = attrs.predicted.map(|_| quote!(.predicted()));
     let predicted_checks = attrs.predicted.map(|span| predicted_checks(ty, span));
@@ -395,6 +396,7 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
         const _: () = {
             #authored_bound
             #predicted_checks
+            #shape_checks
             use ::t3dd_ecs::__support::MovedDecl as _;
             impl ::t3dd_ecs::Component for #ty {
                 const DECL: &'static ::t3dd_ecs::ComponentDecl = &#start

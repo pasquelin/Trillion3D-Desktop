@@ -19,13 +19,18 @@
 //! `#[component(storage = "dense" | "keyed", tracking = "rows" | "chunks", toggle,
 //! role = "authored" | "runtime" | "derived", replicated, no_same_bits, predicted, cosmetic,
 //! derived, group_key, relation(targets = "one" | "many", on_target_destroyed = "remove" |
-//! "destroy_source" | "keep_dangling", ordered))]`, every key optional. `tracking = "chunks"` is
-//! refused on a type `authored`, `replicated` or `predicted`: those are marked row by row in
-//! every build. A type `authored` must be `Clone` (the scene copies its rows). A type
-//! `predicted` is `Copy` and dense, and never of the module `ui`. `derived` is the role
-//! `derived`. A type `cosmetic` is of the role `runtime`, never `predicted` nor `replicated`.
-//! `group_key` asks the type to implement `GroupKey`; an `ordered` link, `RelationOrder`; a
-//! link says both its rules, and has neither `storage` nor `toggle`. The derivation implements
+//! "destroy_source" | "keep_dangling", ordered))]`, every key optional; a key without value
+//! (`predicted`) takes none. `tracking = "chunks"` is refused on a type `authored`,
+//! `replicated` or `predicted`: a type `authored` is marked row by row in every build, the
+//! others under their option (`replication`, `rollback`), and the refusal keeps adding that
+//! option from ever breaking a build. A type `authored` must be `Clone` (the scene copies its
+//! rows). A type `predicted` is `Copy` and dense, never a link, and never of the module `ui`.
+//! `derived` is the role `derived`. A type `cosmetic` is of the role `runtime`, never
+//! `predicted` nor `replicated`. `group_key` asks the type to implement `GroupKey`, and is
+//! dense; an `ordered` link, `RelationOrder`; a link says both its rules, and has neither
+//! `storage` nor `tracking`; a switch (`toggle`) is dense. The rules the freeze holds too (a
+//! type dense, `cosmetic` local, a link never predicted) are asserted from the engine's own
+//! rule (`ShapeRule`), on the key in cause: the two never part. The derivation implements
 //! `SameBits` too, unless `no_same_bits`.
 //!
 //! # `#[derive(Resource)]` and `#[derive(Event)]`
@@ -46,7 +51,9 @@
 //! returns `()` or `Result<(), EcsError>`. A `cfg` or a `cfg_attr` on the function is applied
 //! by the compiler before the macro runs: a function taken away never reaches it, nor makes a
 //! `static`. A system is never both `cosmetic` and `predicted`, nor `cosmetic` and `derived`;
-//! an exclusive system is neither `cosmetic` nor `derived`.
+//! an exclusive system is neither `cosmetic` nor `derived`, and never in a family. A type of
+//! `touches(…)` of a system `cosmetic` is `cosmetic`, of a system `derived` of the role
+//! `derived`: asserted on the type where it is written.
 //! The name of a family is a name key (`base.name_key_invalid`). The body of a system
 //! `predicted` calls no function of the closed list of the maths of the platform (`sin`,
 //! `cos`, `exp`, `ln`, `powf`, `mul_add`…): the message names the one of `t3dd_math` to call.

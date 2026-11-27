@@ -49,8 +49,19 @@ pub(crate) fn refuse_twice<T>(slot: &Option<T>, meta: &ParseNestedMeta) -> syn::
     }
 }
 
-/// Reads a key without value, refused twice.
+/// Refuses a value after a key that takes none (`predicted = true`, `group_key("yes")`), saying
+/// the key and its form, rather than the bare words of the parser.
+fn refuse_value(meta: &ParseNestedMeta) -> syn::Result<()> {
+    if meta.input.peek(syn::Token![=]) || meta.input.peek(syn::token::Paren) {
+        let key = meta.path.require_ident()?;
+        return Err(meta.error(format!("`{key}` takes no value: write `{key}` alone")));
+    }
+    Ok(())
+}
+
+/// Reads a key without value, refused twice or with a value.
 pub(crate) fn flag(slot: &mut bool, meta: &ParseNestedMeta) -> syn::Result<()> {
+    refuse_value(meta)?;
     if *slot {
         return Err(meta.error("this key is given twice"));
     }
@@ -58,11 +69,26 @@ pub(crate) fn flag(slot: &mut bool, meta: &ParseNestedMeta) -> syn::Result<()> {
     Ok(())
 }
 
-/// Reads a key without value, refused twice, keeping where it is written.
+/// Reads a key without value, refused twice or with a value, keeping where it is written.
 pub(crate) fn flag_at(slot: &mut Option<Span>, meta: &ParseNestedMeta) -> syn::Result<()> {
+    refuse_value(meta)?;
     refuse_twice(slot, meta)?;
     *slot = Some(meta.path.require_ident()?.span());
     Ok(())
+}
+
+/// Reads `= "…"` after the key, saying the key and its form when another follows it.
+pub(crate) fn text_of(meta: &ParseNestedMeta) -> syn::Result<syn::LitStr> {
+    if !meta.input.peek(syn::Token![=]) {
+        let key = meta.path.require_ident()?;
+        return Err(meta.error(format!("`{key}` takes a text: write `{key} = \"…\"`")));
+    }
+    let value = meta.value()?;
+    if !value.peek(syn::LitStr) {
+        let key = meta.path.require_ident()?;
+        return Err(meta.error(format!("`{key}` takes a text: write `{key} = \"…\"`")));
+    }
+    value.parse()
 }
 
 /// Whether every segment of `text`, the parts between its dots, follows the grammar of a
