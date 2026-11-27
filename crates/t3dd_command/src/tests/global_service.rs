@@ -1815,8 +1815,8 @@ fn deposits_between_two_reads_wake_once() -> Outcome {
     }
     assert_eq!(wakes_of(&wakes), 2);
     main.step(&registry);
-    // A deposit between the lowering of the mark and the read: read by that pass, and it
-    // wakes too, so that the service reads once more; nothing is lost either way.
+    // The mark lowered by that step, a read about to begin again with nothing deposited
+    // changes nothing: the next deposit wakes once, and the next step reads it.
     registry.calls_about_to_be_read(registry.track(MAIN).ok_or("the main track")?);
     deposit(6)?;
     assert_eq!(wakes_of(&wakes), 3);
