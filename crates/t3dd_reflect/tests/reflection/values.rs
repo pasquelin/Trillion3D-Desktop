@@ -82,17 +82,18 @@ fn items_of_containers() -> Outcome {
     Ok(())
 }
 
-/// The numbers `0, 1, 2…`, one per item of a list of `N`.
+/// The numbers `1, 2, 3…`, one per item of a list of `N`: each item holds its rank plus one,
+/// never zero, so that its negation is another number.
 fn ranks<const N: usize>() -> Result<[f32; N], std::num::TryFromIntError> {
     let mut ranks = [0.0; N];
     for (rank, item) in ranks.iter_mut().enumerate() {
-        *item = f32::from(u16::try_from(rank)?);
+        *item = f32::from(u16::try_from(rank + 1)?);
     }
     Ok(ranks)
 }
 
-/// Each item of `value`, built from `ranks`, holds its rank; each one written takes the
-/// negated rank, and nothing is past the last.
+/// Each item of `value`, built from `ranks`, holds the number of its rank; each one written
+/// takes that number negated, and nothing is past the last.
 fn items_at_their_ranks(value: &mut dyn Reflect, ranks: &[f32]) -> Outcome {
     assert_eq!(value.item_count(), ranks.len());
     for (rank, expected) in ranks.iter().enumerate() {
