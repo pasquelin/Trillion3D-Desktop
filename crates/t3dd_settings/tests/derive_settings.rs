@@ -7,9 +7,9 @@ use t3dd_collections::ContentHash;
 use t3dd_math::Vec3;
 use t3dd_reflect::{Reflect, Reflected};
 use t3dd_settings::{
-    Address, DefaultContext, DefaultRule, EntryValue, FactSet, FactValue, FactView, FieldIndex,
-    FileLayer, FileOrigin, FilePosition, GroupName, KeyedSetting, Lookup, MachineRule, OnlyIn,
-    ParsedSettingsFile, Scope, SettingChoice, SettingList, SettingSetValue, SettingType,
+    Address, BoundTexts, DefaultContext, DefaultRule, EntryValue, FactSet, FactValue, FactView,
+    FieldIndex, FileLayer, FileOrigin, FilePosition, GroupName, KeyedSetting, Lookup, MachineRule,
+    OnlyIn, ParsedSettingsFile, Scope, SettingChoice, SettingList, SettingSetValue, SettingType,
     SettingValue, Settings, SettingsBuilder, SettingsRegistry, Source, Writer,
 };
 
@@ -119,9 +119,18 @@ fn light_kinds() -> [NameKey; 2] {
 
 /// A registry of `profile` with the shadow settings, and `facts`.
 fn registry(profile: HostProfile, facts: FactSet) -> SettingsRegistry {
+    registry_of(("shadow", ShadowSettings::DECL), profile, facts)
+}
+
+/// A registry of `profile` with the derived set `set` of `module`, and `facts`.
+fn registry_of(
+    (module, set): (&'static str, &'static t3dd_settings::SettingSetDecl),
+    profile: HostProfile,
+    facts: FactSet,
+) -> SettingsRegistry {
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, profile);
     builder.declare_keys("light_kinds", &light_kinds());
-    if let Err(error) = builder.add_set(ModuleName("shadow"), ShadowSettings::DECL) {
+    if let Err(error) = builder.add_set(ModuleName(module), set) {
         panic!("the derived set is taken: {error}");
     }
     builder.add_facts(facts);
@@ -208,6 +217,217 @@ fn derived_declaration_reads_as_written() {
     // The reflection takes the `Default` the derivation writes.
     assert!(ShadowSettings::starting().is_some());
     assert!(ShadowSettings::TYPE_DESC.default_value.is_some());
+}
+
+/// The greatest bias of a light kind, named by a bound of another type than the field: the
+/// constant of the bounds reads it.
+const MOST_BIAS: u8 = 16;
+
+/// The longest name of a glow, named by a bound of a length.
+const MOST_LABEL_BYTES: u32 = 24;
+
+/// A set whose defaults and bounds the code reads outside the registry.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "glow.settings", version = 1, default)]
+#[settings(domain = "glow", group = none)]
+pub struct GlowSettings {
+    /// The passes of the glow.
+    #[reflect(range(1..=8), unit = "count(passes)")]
+    #[setting(default = 4, machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author)]
+    pub passes: u32,
+
+    /// The strength of the glow, bounded by integers written for a float.
+    #[reflect(range(0..=2), unit = "ratio")]
+    #[setting(default = 1.0 / 2.0, machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author)]
+    pub strength: f32,
+
+    /// The bias of each light kind, its greatest bound named.
+    #[reflect(range(-1..=MOST_BIAS), unit = "none")]
+    #[setting(default = MOST_BIAS as i16, machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author, keys = "light_kinds")]
+    pub bias: KeyedSetting<i16>,
+
+    /// The passes of the glow per light, or none: as many as the glow.
+    #[reflect(range(1..=8), unit = "count(passes)")]
+    #[setting(default = Some(2), machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author)]
+    pub light_passes: Option<u8>,
+
+    /// The name of the glow: a default a constant may not hold.
+    #[reflect(length(1..=MOST_LABEL_BYTES))]
+    #[setting(default = String::from("glow"), machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author)]
+    pub label: String,
+}
+
+/// Bounds at the end of their type and an optional default of an operator: constants that
+/// compiled before the checks of the derivation, and still do (`docs/design/reglages.md`,
+/// amendment 19, point 48 (b)).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "tilt.settings", version = 1, default)]
+#[settings(domain = "tilt", group = none)]
+pub struct TiltSettings {
+    /// The whole width of a byte.
+    #[reflect(range(-128..=127), unit = "none")]
+    #[setting(default = 0, machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author)]
+    pub tilt: i8,
+    /// A lean, or none.
+    #[reflect(range(-8..=8), unit = "none")]
+    #[setting(default = Some(-4), machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author)]
+    pub lean: Option<i16>,
+}
+
+/// Bounds written with the suffix of their type: numbers, as the reflection reads them.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "suffix.settings", version = 1, default)]
+#[settings(domain = "suffix", group = none)]
+pub struct SuffixSettings {
+    /// A count.
+    #[reflect(range(0u64..=8u64), unit = "none")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author)]
+    pub count: u32,
+    /// A scale.
+    #[reflect(range(0.5f64..=2.0f64), unit = "ratio")]
+    #[setting(default = 1.0, machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author)]
+    pub scale: f32,
+    /// A label.
+    #[reflect(length(0u64..=8u64))]
+    #[setting(default = String::new(), machine = none, origin = "reasoning: a test",
+              sources = "project", writer = author)]
+    pub label: String,
+}
+
+#[test]
+fn a_bound_written_with_its_suffix_compiles_as_a_number() {
+    // `docs/design/reglages.md`, amendment 19, point 55 (c).
+    assert_eq!(SuffixSettings::COUNT_RANGE, 0..=8);
+    assert_eq!(SuffixSettings::SCALE_RANGE, 0.5..=2.0);
+    assert_eq!(SuffixSettings::LABEL_LENGTH, 0..=8);
+}
+
+#[test]
+fn constants_at_the_end_of_their_type_and_of_an_optional_operator_stay() {
+    assert_eq!(TiltSettings::TILT_RANGE, i8::MIN..=i8::MAX);
+    assert_eq!(TiltSettings::LEAN_DEFAULT, Some(-4));
+}
+
+#[test]
+fn constants_hold_the_defaults_and_bounds_as_declared() {
+    // The defaults and the bounds read outside the registry, never copied.
+    assert_eq!(GlowSettings::PASSES_DEFAULT, 4);
+    assert_eq!(GlowSettings::PASSES_RANGE, 1..=8);
+    // The bounds of a length: of a text, a number or a named constant; of a list.
+    assert_eq!(GlowSettings::LABEL_LENGTH, 1..=MOST_LABEL_BYTES);
+    assert_eq!(ShadowSettings::LABEL_LENGTH, 1..=32);
+    assert_eq!(ShadowSettings::SPLITS_LENGTH, 0..=8);
+    assert_eq!(ShadowSettings::SPLITS_RANGE, 0.0..=1.0);
+    let label = GlowSettings::TYPE_DESC
+        .fields
+        .iter()
+        .find(|field| field.name == "label")
+        .and_then(|field| field.length);
+    assert_eq!(
+        label.map(|length| length.min..=length.max),
+        Some(GlowSettings::LABEL_LENGTH)
+    );
+    assert_eq!(GlowSettings::STRENGTH_DEFAULT, 0.5);
+    assert_eq!(GlowSettings::STRENGTH_RANGE, 0.0..=2.0);
+    assert_eq!(GlowSettings::BIAS_DEFAULT, 16);
+    assert_eq!(GlowSettings::BIAS_RANGE, -1..=16);
+    assert_eq!(GlowSettings::LIGHT_PASSES_DEFAULT, Some(2));
+    assert_eq!(GlowSettings::LIGHT_PASSES_RANGE, 1..=8);
+    assert_eq!(ShadowSettings::CASCADES_RANGE, 1..=8);
+    assert_eq!(
+        ShadowSettings::EDGE_FILTER_DEFAULT,
+        EdgeFilter::SoftFiltered
+    );
+    assert_eq!(ShadowSettings::TINT_SPACE_DEFAULT, ColorSpace::KNOWN[0]);
+    // They are those the registry checks and starts from.
+    let set = GlowSettings::default();
+    assert_eq!(set.passes, GlowSettings::PASSES_DEFAULT);
+    assert_eq!(*set.bias.default_value(), GlowSettings::BIAS_DEFAULT);
+    let Some(range) = GlowSettings::TYPE_DESC.fields[0].range else {
+        panic!("the passes are bounded");
+    };
+    assert_eq!(
+        range,
+        t3dd_reflect::NumericRange::Unsigned {
+            min: u64::from(*GlowSettings::PASSES_RANGE.start()),
+            max: u64::from(*GlowSettings::PASSES_RANGE.end()),
+        }
+    );
+}
+
+#[test]
+fn declaration_keeps_the_texts_of_its_expressions() {
+    let texts = GlowSettings::DECL_TEXTS;
+    assert_eq!(texts.len(), GlowSettings::DECL.settings.len());
+    assert_eq!(texts[0].default, ["4"]);
+    assert_eq!(
+        texts[0].range,
+        Some(BoundTexts {
+            least: "1",
+            greatest: "8"
+        })
+    );
+    assert_eq!(texts[0].length, None);
+    assert_eq!(texts[1].default, ["1.0/2.0"]);
+    assert_eq!(
+        texts[2].range,
+        Some(BoundTexts {
+            least: "-1",
+            greatest: "MOST_BIAS"
+        })
+    );
+    assert_eq!(texts[2].default, ["MOST_BIAS as i16"]);
+    assert_eq!(texts[3].default, ["Some(2)"]);
+    assert_eq!(texts[4].default, ["String::from(\"glow\")"]);
+    assert_eq!(
+        texts[4].length,
+        Some(BoundTexts {
+            least: "1",
+            greatest: "MOST_LABEL_BYTES"
+        })
+    );
+    // A default by host keeps both values, a derived one none.
+    let shadow = ShadowSettings::DECL_TEXTS;
+    assert_eq!(shadow[2].default, ["250.0", "120.0"]);
+    assert!(shadow[0].default.is_empty());
+    // The registry reaches them through the set: the texts of the declaration themselves, one
+    // static, never a copy.
+    assert!(core::ptr::eq(
+        GlowSettings::default().texts(),
+        GlowSettings::DECL_TEXTS
+    ));
+}
+
+#[test]
+fn the_coverage_names_a_constant_taken_in_an_expression() {
+    // `MOST_BIAS as i16` names `MOST_BIAS` for its default, and `MOST_LABEL_BYTES` bounds the
+    // label: the coverage lists both, for the join of the check of the values in code.
+    let registry = registry_of(
+        ("glow", GlowSettings::DECL),
+        HostProfile::Development,
+        FactSet::new(),
+    );
+    let coverage = t3dd_settings::commands::SettingsSearch::coverage_of(&registry);
+    for named in [
+        "glow.bias.* (default) <- MOST_BIAS",
+        "glow.bias.* (bound) <- MOST_BIAS",
+        "glow.label (bound) <- MOST_LABEL_BYTES",
+    ] {
+        assert!(
+            coverage.named_constants.iter().any(|row| row == named),
+            "{named}: {:?}",
+            coverage.named_constants
+        );
+    }
 }
 
 #[test]

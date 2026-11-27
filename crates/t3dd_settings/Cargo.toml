@@ -31,9 +31,11 @@ public-deps = ["t3dd_base", "t3dd_reflect", "t3dd_collections", "t3dd_math", "t3
 [features]
 default = ["author-files"]
 # The build setting `setting.author_files` (docs/design/reglages.md §3.11, §3.13): the reader
-# and editor of the files of the author. On for the editor, the tool and a game in
-# development; the preparation of a shipped game builds the crate without it, which then
-# reads only the cooked table and the file of the player: `toml_edit` is then not built.
+# and editor of the files of the author, and the checks of the author (the table of the
+# synthetic machines and `setting.machine.check`, amendment 19, point 42 (a)). On for the
+# editor, the tool and a game in development; the preparation of a shipped game builds the
+# crate without it, which then reads only the cooked table and the file of the player:
+# `toml_edit` and the table of the machines are then not built.
 author-files = ["dep:toml_edit"]
 
 # The registry (docs/design/reglages.md §10, §14 lot L1): the foundation types, the one

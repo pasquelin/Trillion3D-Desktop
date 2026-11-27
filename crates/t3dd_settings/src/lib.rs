@@ -12,15 +12,17 @@
 //!   imposed on a world that does not decide (DEC-136); the provenance of each value.
 //! - **The facts** of the machine (`FactSet`), never written by an author; the derived
 //!   defaults follow them when they change; the synthetic machines prove it.
-//! - **The admitted types** (`SettingType`): scalars, rates, color spaces, texts, the small
-//!   vectors of the maths, optional values, lists (`SettingList`, held in the form a version
-//!   moves) and settings per key (`KeyedSetting`, one setting per key of a set known at the
-//!   freeze).
+//! - **The admitted types** (`SettingType`): scalars, rates, color spaces, name keys, texts,
+//!   the small vectors of the maths, optional values, lists (`SettingList`, held in the form
+//!   a version moves) and settings per key (`KeyedSetting`, one setting per key of a set
+//!   known at the freeze).
 //! - **One writer**: the settings task (`SettingsRegistry::apply_batch`) applies a batch of
 //!   writes, clears, swapped sources, facts and reloads, and gives back a version: one buffer
 //!   per world, output or user profile, applied at step 1c through `SettingsPublisher`,
 //!   without resolution, lookup or allocation.
 //! - Nothing happens when nothing changes; no lock, no shared count; no `unsafe`.
+
+extern crate self as t3dd_settings;
 
 mod address;
 pub mod codes;
@@ -41,17 +43,17 @@ mod value;
 pub use address::{Address, AddressInvalid, TrackName, UserProfileId};
 pub use containers::{KeyedSetting, SettingList};
 pub use decl::{
-    CombinationError, DefaultContext, DefaultOrigin, DefaultRule, Deprecation, FieldBits,
-    FieldIndex, GroupName, MachineRule, OnlyIn, ReloadTarget, Scope, Selects, SetCheck,
-    SettingDecl, SettingRef, SettingSetDecl, SettingSetValue, Source, SourceSet, TakesEffect,
-    Writer,
+    BoundTexts, CombinationError, DefaultContext, DefaultOrigin, DefaultRule, Deprecation,
+    FieldBits, FieldIndex, GroupName, MachineRule, OnlyIn, ReloadTarget, Scope, Selects, SetCheck,
+    SettingDecl, SettingRef, SettingSetDecl, SettingSetValue, SettingTexts, Source, SourceSet,
+    TakesEffect, Writer,
 };
 pub use fact::{
     CpuLevel, DEVICE_CLASSES, FactSet, FactValue, FactView, KNOWN_FACTS, KnownFact, Means,
     PRESSURE_LEVELS, THERMAL_STATES,
 };
 pub use index::{DeclIndex, Lookup, SettingKey, Suggestions};
-pub use own::{ProfileLimitPolicy, REGISTRY_SET, RegistrySettings};
+pub use own::{ProfileLimitPolicy, RegistrySettings};
 pub use registry::kind::{ScalarKind, SettingKind, Shape};
 pub use registry::publish::{
     PublishTarget, PublishedCopies, SettingsPublisher, SettingsVersion, TrackDelta,
@@ -71,6 +73,7 @@ pub use source::{
     FileOrigin, FilePosition, KeptEntry, ParsedSettingsFile, PreparedSource, ProfileDef,
     SourceEntry, SourceSnapshot, ValueOrigin, prepare_source,
 };
+#[cfg(feature = "author-files")]
 pub use synthetic::{SyntheticMachine, synthetic_machines};
 pub use t3dd_base::{TickIndex, TrackId};
 pub use t3dd_settings_macros::{SettingChoice, Settings};

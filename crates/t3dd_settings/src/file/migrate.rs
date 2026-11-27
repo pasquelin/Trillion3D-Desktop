@@ -9,8 +9,8 @@ use crate::codes;
 use crate::file::json::{self, JsonKind};
 use crate::file::text::json_string;
 use crate::file::{
-    FORMAT, FileLimits, FormatCheck, LineIndex, SettingsFileError, check_format, newer_format_in,
-    without_byte_order_mark,
+    FORMAT, FileLimits, FormatCheck, LineIndex, SELECT, SettingsFileError, VALUES, check_format,
+    newer_format_in, without_byte_order_mark,
 };
 use crate::index::{DeclIndex, Lookup};
 
@@ -135,7 +135,7 @@ pub fn migrate_player_file(
         let name = document.text(&key_token);
         if key_token.duplicate {
             // Written twice: what it holds is reported, never lost in silence.
-            if matches!(name, "values" | "select") && value.kind == JsonKind::Object {
+            if matches!(name, VALUES | SELECT) && value.kind == JsonKind::Object {
                 for entry in document.members(key + 1) {
                     if let Some(entry_value) = document.tokens.get(entry + 1) {
                         report.drop_entry(
@@ -160,7 +160,7 @@ pub fn migrate_player_file(
         out.push_str(",\n  ");
         json_string(name, &mut out);
         out.push_str(": ");
-        if !matches!(name, "values" | "select") || value.kind != JsonKind::Object {
+        if !matches!(name, VALUES | SELECT) || value.kind != JsonKind::Object {
             out.push_str(slice(value.span));
             continue;
         }

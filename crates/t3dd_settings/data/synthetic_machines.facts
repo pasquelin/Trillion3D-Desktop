@@ -1,0 +1,273 @@
+# The synthetic machines: the proof that no default supposes the machine (DEC-105,
+# docs/design/reglages.md §3.6, amendment 19, points 28 and 36). Every setting of every crate
+# resolves on each, within its bounds; a design that adds a fact adds its line here. The
+# machine of measure is one example among them, never a target.
+#
+# One fact per line, `name=value`, the form of `--fact`; `name=null`, a fact the machine does
+# not say. `[*]` gives the facts every machine starts from; `[<name>]` opens a machine, whose
+# lines set or replace them. `cpu.levels` lists the levels of cores, from the fastest: each
+# says its cores available and in all, its caches of level 1 (data) and 2, in bytes, and the
+# cores that share one cache of level 2.
+#
+# The processor and the memory hold together, as the systems have them: x86-64 with lines of
+# 64 bytes and pages of 4 KiB for Windows, Linux, a console and a browser; ARM with lines of
+# 64 bytes and pages of 4 KiB for a phone; ARM with lines of 128 bytes and pages of 16 KiB
+# for a laptop of the kind the measures run on.
+
+[*]
+cpu.model=synthetic
+cpu.occupied_units=0
+cpu.quota=1.0
+memory.pressure=normal
+memory.returns_to_system=true
+power.low_power_mode=false
+power.thermal_state=cool
+host.caller_may_wait=true
+# A fine clock, in nanoseconds.
+clock.resolution_ns=1
+cpu.throttled=false
+# The smallest period a sound device accepts, in samples, its default one, its greatest, and
+# its rate.
+audio.device.min_period_frames=128
+audio.device.default_period_frames=512
+audio.device.max_period_frames=4096
+audio.device.sample_rate=48000
+# The scale of the text a person chose on the system: none.
+platform.a11y.text_scale=1.0
+platform.a11y.high_contrast=false
+platform.a11y.reduce_motion=false
+platform.a11y.captions=false
+
+[one core]
+os=linux
+arch=x86_64
+cpu.cache_line_bytes=64
+memory.page_bytes=4096
+cpu.levels=[{"name": "cores", "available": 1, "max": 1, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 1}]
+cpu.allowed_units=1
+cpu.available_total=1
+memory.total_bytes=1073741824
+memory.allowed_bytes=1073741824
+device.class=desktop
+audio.device.min_period_frames=32
+
+[two cores]
+os=linux
+arch=x86_64
+cpu.cache_line_bytes=64
+memory.page_bytes=4096
+cpu.levels=[{"name": "cores", "available": 2, "max": 2, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 2}]
+cpu.allowed_units=2
+cpu.available_total=2
+memory.total_bytes=2147483648
+memory.allowed_bytes=2147483648
+device.class=desktop
+
+[four cores, one level]
+os=windows
+arch=x86_64
+cpu.cache_line_bytes=64
+memory.page_bytes=4096
+cpu.levels=[{"name": "cores", "available": 4, "max": 4, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 4}]
+cpu.allowed_units=4
+cpu.available_total=4
+memory.total_bytes=4294967296
+memory.allowed_bytes=4294967296
+device.class=desktop
+audio.device.min_period_frames=480
+
+[the machine of measure]
+os=macos
+arch=aarch64
+cpu.cache_line_bytes=128
+memory.page_bytes=16384
+cpu.levels=[{"name": "performance", "available": 8, "max": 8, "l1d_bytes": 131072, "l2_bytes": 16777216, "cores_per_l2": 4}, {"name": "efficiency", "available": 4, "max": 4, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 4}]
+cpu.allowed_units=12
+cpu.available_total=12
+memory.total_bytes=103079215104
+memory.allowed_bytes=103079215104
+device.class=laptop
+memory.copy_saturation_threads=4
+cpu.level_ratio=4.0
+
+[three levels]
+os=android
+arch=aarch64
+cpu.cache_line_bytes=64
+memory.page_bytes=4096
+cpu.levels=[{"name": "prime", "available": 2, "max": 2, "l1d_bytes": 131072, "l2_bytes": 16777216, "cores_per_l2": 2}, {"name": "performance", "available": 4, "max": 4, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 4}, {"name": "efficiency", "available": 4, "max": 4, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 4}]
+cpu.allowed_units=10
+cpu.available_total=10
+memory.total_bytes=8589934592
+memory.allowed_bytes=8589934592
+device.class=phone
+platform.a11y.text_scale=1.5
+platform.a11y.high_contrast=true
+
+[64 cores]
+os=linux
+arch=x86_64
+cpu.cache_line_bytes=64
+memory.page_bytes=4096
+cpu.levels=[{"name": "cores", "available": 64, "max": 64, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 4}]
+cpu.allowed_units=64
+cpu.available_total=64
+memory.total_bytes=274877906944
+memory.allowed_bytes=274877906944
+device.class=desktop
+
+[192 cores, two levels]
+os=linux
+arch=x86_64
+cpu.cache_line_bytes=64
+memory.page_bytes=4096
+cpu.levels=[{"name": "performance", "available": 128, "max": 128, "l1d_bytes": 131072, "l2_bytes": 16777216, "cores_per_l2": 4}, {"name": "efficiency", "available": 64, "max": 64, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 4}]
+cpu.allowed_units=192
+cpu.available_total=192
+memory.total_bytes=1099511627776
+memory.allowed_bytes=1099511627776
+device.class=desktop
+
+[little memory]
+os=linux
+arch=x86_64
+cpu.cache_line_bytes=64
+memory.page_bytes=4096
+cpu.levels=[{"name": "cores", "available": 4, "max": 4, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 4}]
+cpu.allowed_units=4
+cpu.available_total=4
+memory.total_bytes=536870912
+memory.allowed_bytes=536870912
+device.class=handheld
+
+[narrow container]
+os=linux
+arch=x86_64
+cpu.cache_line_bytes=64
+memory.page_bytes=4096
+cpu.levels=[{"name": "cores", "available": 64, "max": 64, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 4}]
+cpu.allowed_units=2
+cpu.available_total=2
+memory.total_bytes=274877906944
+memory.allowed_bytes=536870912
+device.class=desktop
+cpu.quota=0.5
+
+[critical pressure]
+os=macos
+arch=aarch64
+cpu.cache_line_bytes=128
+memory.page_bytes=16384
+cpu.levels=[{"name": "performance", "available": 8, "max": 8, "l1d_bytes": 131072, "l2_bytes": 16777216, "cores_per_l2": 4}, {"name": "efficiency", "available": 4, "max": 4, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 4}]
+cpu.allowed_units=12
+cpu.available_total=12
+memory.total_bytes=103079215104
+memory.allowed_bytes=103079215104
+device.class=laptop
+memory.pressure=critical
+
+[low power]
+os=macos
+arch=aarch64
+cpu.cache_line_bytes=128
+memory.page_bytes=16384
+cpu.levels=[{"name": "performance", "available": 2, "max": 8, "l1d_bytes": 131072, "l2_bytes": 16777216, "cores_per_l2": 4}, {"name": "efficiency", "available": 4, "max": 4, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 4}]
+cpu.allowed_units=12
+cpu.available_total=6
+memory.total_bytes=103079215104
+memory.allowed_bytes=103079215104
+device.class=laptop
+power.low_power_mode=true
+cpu.throttled=true
+
+[overheat]
+os=macos
+arch=aarch64
+cpu.cache_line_bytes=128
+memory.page_bytes=16384
+cpu.levels=[{"name": "performance", "available": 8, "max": 8, "l1d_bytes": 131072, "l2_bytes": 16777216, "cores_per_l2": 4}, {"name": "efficiency", "available": 4, "max": 4, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 4}]
+cpu.allowed_units=12
+cpu.available_total=12
+memory.total_bytes=103079215104
+memory.allowed_bytes=103079215104
+device.class=laptop
+power.thermal_state=overheat
+
+[unknown chip]
+os=macos
+arch=aarch64
+cpu.cache_line_bytes=128
+memory.page_bytes=16384
+cpu.levels=[{"name": "cores", "available": 8, "max": 8, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 4}]
+cpu.allowed_units=8
+cpu.available_total=8
+memory.total_bytes=17179869184
+memory.allowed_bytes=17179869184
+device.class=desktop
+cpu.model=a chip never seen
+
+# A system that tells nothing but its name and its cores.
+[unknown system]
+os=a system never seen
+cpu.levels=[{"name": "cores", "available": 2, "max": 2, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 2}]
+cpu.model=null
+cpu.occupied_units=null
+cpu.quota=null
+memory.pressure=null
+memory.returns_to_system=null
+power.low_power_mode=null
+power.thermal_state=null
+host.caller_may_wait=null
+clock.resolution_ns=null
+cpu.throttled=null
+audio.device.min_period_frames=null
+audio.device.default_period_frames=null
+audio.device.max_period_frames=null
+audio.device.sample_rate=null
+platform.a11y.text_scale=null
+platform.a11y.high_contrast=null
+platform.a11y.reduce_motion=null
+platform.a11y.captions=null
+
+[empty level]
+os=linux
+arch=x86_64
+cpu.cache_line_bytes=64
+memory.page_bytes=4096
+cpu.levels=[{"name": "performance", "available": 0, "max": 4, "l1d_bytes": 131072, "l2_bytes": 16777216, "cores_per_l2": 4}, {"name": "efficiency", "available": 4, "max": 4, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 4}]
+cpu.allowed_units=4
+cpu.available_total=4
+memory.total_bytes=4294967296
+memory.allowed_bytes=4294967296
+device.class=laptop
+
+[browser]
+os=web
+arch=x86_64
+cpu.cache_line_bytes=64
+memory.page_bytes=4096
+cpu.levels=[{"name": "cores", "available": 4, "max": 4, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 4}]
+cpu.allowed_units=4
+cpu.available_total=4
+memory.total_bytes=4294967296
+memory.allowed_bytes=2147483648
+device.class=browser
+host.caller_may_wait=false
+memory.returns_to_system=false
+# The coarse clock of a browser, 100 µs.
+clock.resolution_ns=100000
+cpu.throttled=null
+
+[console]
+os=console
+arch=x86_64
+cpu.cache_line_bytes=64
+memory.page_bytes=4096
+cpu.levels=[{"name": "cores", "available": 8, "max": 8, "l1d_bytes": 65536, "l2_bytes": 4194304, "cores_per_l2": 4}]
+cpu.allowed_units=7
+cpu.available_total=7
+memory.total_bytes=17179869184
+memory.allowed_bytes=12884901888
+device.class=console
+platform.a11y.reduce_motion=true
+platform.a11y.captions=true

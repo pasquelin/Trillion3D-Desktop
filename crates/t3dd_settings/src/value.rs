@@ -33,18 +33,26 @@ pub enum SettingValue {
     /// An interned name: the profile a selector chooses.
     Name(NameId),
     /// A small vector of the maths (`Vec3`, `Vec4`), its unused lanes at zero.
-    Vector([f32; 4]),
+    Vector([f32; VECTOR_LANES]),
     /// A name key kept in place, without heap: a color space a project names
     /// (`named:<key>`). Its text is made only when a command reads it.
     Key(PackedKey),
+    /// A name key of the foundation (`NameKey`), kept in place the same way: what names a
+    /// stage or an output (`docs/design/reglages.md`, amendment 19, point 45 (b)).
+    NameKey(PackedKey),
     /// A text.
     Text(Box<str>),
     /// A list of values of one kind.
     List(Box<[SettingValue]>),
 }
 
-/// The most bytes of a value: the dense stores hold one per setting. Exactly this on a target
-/// of 64-bit pointers; less where pointers are narrower (the browser).
+/// The lanes a value of a vector holds: those of the widest vector admitted, as `t3dd_math`
+/// publishes its dimensions.
+pub(crate) const VECTOR_LANES: usize = t3dd_math::VEC4_AXES;
+
+/// Fixed (structure): the most bytes of a value, the invariant of the dense stores, which hold
+/// one per setting. Exactly this on a target of 64-bit pointers; less where pointers are
+/// narrower (the browser).
 pub(crate) const SETTING_VALUE_BYTES: usize = 24;
 
 const _: () = assert!(core::mem::size_of::<SettingValue>() <= SETTING_VALUE_BYTES);
@@ -62,7 +70,7 @@ impl PartialEq for SettingValue {
             (Self::Choice(a), Self::Choice(b)) => a == b,
             (Self::Rate(a), Self::Rate(b)) => a == b,
             (Self::Name(a), Self::Name(b)) => a == b,
-            (Self::Key(a), Self::Key(b)) => a == b,
+            (Self::Key(a), Self::Key(b)) | (Self::NameKey(a), Self::NameKey(b)) => a == b,
             (Self::Vector(a), Self::Vector(b)) => {
                 a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
             }
@@ -187,6 +195,10 @@ impl fmt::Display for SettingValue {
                 Some(key) => write!(f, "named:{key}"),
                 None => f.write_str("named:?"),
             },
+            Self::NameKey(key) => match key.unpack() {
+                Some(key) => f.write_str(key.as_str()),
+                None => f.write_str("?"),
+            },
             Self::Vector([x, y, z, w]) => write!(f, "[{x:?}, {y:?}, {z:?}, {w:?}]"),
             Self::Text(text) => write!(f, "{text:?}"),
             Self::List(items) => {
@@ -217,7 +229,15 @@ impl fmt::Display for KindMismatch {
 impl std::error::Error for KindMismatch {}
 
 /// A type a field of a set of settings may have: the closed list of `docs/design/reglages.md`
-/// §3.3. The derivation writes a field through it; no other type is admitted.
+/// §3.3. The derivation writes a field through it; no other type is admitted, a structure of
+/// settings nested in a set neither (amendment 19, points 45 (a), 55 (e)).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a type a setting may have",
+    label = "a field of a set of settings",
+    note = "a setting is a number, a boolean, a text, a name, a choice, a list, a vector, a rate, \
+            or one of these that may be empty; a group of settings of its own is a set apart, \
+            with its own `#[derive(Settings)]`, gathered with the others in an ordinary structure"
+)]
 pub trait SettingType {
     /// The value of the field.
     fn to_value(&self) -> SettingValue;
@@ -358,6 +378,19 @@ impl SettingType for NameId {
     }
 }
 
+impl SettingType for NameKey {
+    /// Kept in place, packed: never a text, never a heap.
+    fn to_value(&self) -> SettingValue {
+        SettingValue::NameKey(PackedKey::pack(*self))
+    }
+    fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+        match value {
+            SettingValue::NameKey(key) => key.unpack().ok_or(KindMismatch),
+            _ => Err(KindMismatch),
+        }
+    }
+}
+
 impl SettingType for ColorSpace {
     /// A known space is a choice, by its rank in `ColorSpace::KNOWN`; a space a project
     /// names is its key, kept in place: never a text, never a heap.
@@ -392,17 +425,23 @@ pub struct PackedKey {
     digits: [u8; PACKED_KEY_BYTES],
 }
 
-/// The bytes of the number of a packed key: 37^31 < 2^168.
+/// Fixed (structure): the bytes of the number of a packed key, the fewest that hold the
+/// greatest: 37^31 < 2^168 (checked below).
 const PACKED_KEY_BYTES: usize = 21;
-/// The letters of a key, in the order of their digits.
-const KEY_LETTERS: &[u8; 37] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
+/// Fixed (format): the letters of a key, in the order of their digits: those of a `NameKey`.
+const KEY_LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
 /// The base of the number: the count of letters.
-const KEY_BASE: u128 = 37;
+const KEY_BASE: u128 = KEY_LETTERS.len() as u128;
+/// The bytes of one limb of the number.
+const LIMB_BYTES: usize = size_of::<u64>();
+/// The limbs of the number of a packed key.
+const LIMBS: usize = PACKED_KEY_BYTES.div_ceil(LIMB_BYTES);
 
 /// Whether the greatest number of a key, 37^`NAME_KEY_MAX_BYTES` − 1, fits the bytes of a
 /// packed key (more than 16 of them, the third limb holding the rest).
 const fn packed_key_fits() -> bool {
-    let mut limbs = [1_u64, 0, 0];
+    let mut limbs = [0_u64; LIMBS];
+    limbs[0] = 1;
     let mut letters = 0;
     while letters < t3dd_base::NAME_KEY_MAX_BYTES {
         let mut carry: u128 = 0;
@@ -411,7 +450,7 @@ const fn packed_key_fits() -> bool {
             let wide = limbs[at] as u128 * KEY_BASE + carry;
             // Truncation wanted: the limb keeps the low 64 bits, the high ones carry on.
             limbs[at] = wide as u64;
-            carry = wide >> 64;
+            carry = wide >> u64::BITS;
             at += 1;
         }
         if carry != 0 {
@@ -419,19 +458,19 @@ const fn packed_key_fits() -> bool {
         }
         letters += 1;
     }
-    let high_bits = PACKED_KEY_BYTES * 8 - 128;
-    high_bits < 64 && limbs[2] < (1_u64 << high_bits)
+    // The bits of the last limb the packed bytes keep.
+    let high_bits = PACKED_KEY_BYTES * u8::BITS as usize - (LIMBS - 1) * u64::BITS as usize;
+    high_bits < u64::BITS as usize && limbs[LIMBS - 1] < (1_u64 << high_bits)
 }
 
-// The alphabet has one letter per digit, and the longest key fits the packed bytes.
-const _: () = assert!(KEY_LETTERS.len() as u128 == KEY_BASE);
-const _: () = assert!(PACKED_KEY_BYTES > 16 && packed_key_fits());
+// The longest key fits the packed bytes, past the first two limbs.
+const _: () = assert!(PACKED_KEY_BYTES > size_of::<u128>() && packed_key_fits());
 
 impl PackedKey {
     /// The key `key`, packed.
     pub fn pack(key: NameKey) -> Self {
         let text = key.as_str().as_bytes();
-        let mut limbs = [0_u64; 3];
+        let mut limbs = [0_u64; LIMBS];
         // The last letter first: the first letter is the lowest digit.
         for byte in text.iter().rev() {
             let digit = KEY_LETTERS
@@ -442,7 +481,7 @@ impl PackedKey {
             let mut carry = digit;
             for limb in &mut limbs {
                 let wide = u128::from(*limb) * KEY_BASE + carry;
-                let [low, high] = split(wide);
+                let (low, high) = split(wide);
                 *limb = low;
                 carry = u128::from(high);
             }
@@ -464,9 +503,9 @@ impl PackedKey {
 
     /// The key, unpacked; always one for a key packed by `pack`.
     pub fn unpack(self) -> Option<NameKey> {
-        let mut limbs = [0_u64; 3];
-        for (at, chunk) in self.digits.chunks(8).enumerate() {
-            let mut bytes = [0_u8; 8];
+        let mut limbs = [0_u64; LIMBS];
+        for (at, chunk) in self.digits.chunks(LIMB_BYTES).enumerate() {
+            let mut bytes = [0_u8; LIMB_BYTES];
             bytes[..chunk.len()].copy_from_slice(chunk);
             limbs[at] = u64::from_le_bytes(bytes);
         }
@@ -475,8 +514,8 @@ impl PackedKey {
         for letter in text.iter_mut().take(len) {
             let mut remainder = 0_u128;
             for limb in limbs.iter_mut().rev() {
-                let wide = (remainder << 64) | u128::from(*limb);
-                let [low, _] = split(wide / KEY_BASE);
+                let wide = (remainder << u64::BITS) | u128::from(*limb);
+                let (low, _) = split(wide / KEY_BASE);
                 *limb = low;
                 remainder = wide % KEY_BASE;
             }
@@ -503,13 +542,13 @@ impl core::fmt::Debug for PackedKey {
 }
 
 /// The low and the high 64 bits of `wide`.
-fn split(wide: u128) -> [u64; 2] {
+fn split(wide: u128) -> (u64, u64) {
     let bytes = wide.to_le_bytes();
-    let mut low = [0_u8; 8];
-    let mut high = [0_u8; 8];
-    low.copy_from_slice(&bytes[..8]);
-    high.copy_from_slice(&bytes[8..]);
-    [u64::from_le_bytes(low), u64::from_le_bytes(high)]
+    let mut low = [0_u8; LIMB_BYTES];
+    let mut high = [0_u8; LIMB_BYTES];
+    low.copy_from_slice(&bytes[..LIMB_BYTES]);
+    high.copy_from_slice(&bytes[LIMB_BYTES..]);
+    (u64::from_le_bytes(low), u64::from_le_bytes(high))
 }
 
 impl SettingType for String {
@@ -597,19 +636,21 @@ impl<T: SettingType> SettingType for Option<T> {
 /// Implements `SettingType` for a small vector of the maths: its lanes, the unused ones at
 /// zero; finite, never converted from anything else.
 macro_rules! vector_setting {
-    ($ty:ty, $lanes:literal) => {
+    ($ty:ty, $lanes:expr) => {
         impl SettingType for $ty {
             fn to_value(&self) -> SettingValue {
-                let mut lanes = [0.0; 4];
-                lanes[..$lanes].copy_from_slice(&self.to_array());
+                const LANES: usize = $lanes;
+                let mut lanes = [0.0; VECTOR_LANES];
+                lanes[..LANES].copy_from_slice(&self.to_array());
                 SettingValue::Vector(lanes)
             }
             fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+                const LANES: usize = $lanes;
                 let SettingValue::Vector(lanes) = value else {
                     return Err(KindMismatch);
                 };
-                let mut used = [0.0; $lanes];
-                used.copy_from_slice(&lanes[..$lanes]);
+                let mut used = [0.0; LANES];
+                used.copy_from_slice(&lanes[..LANES]);
                 if used.iter().all(|lane| lane.is_finite()) {
                     Ok(<$ty>::from_array(used))
                 } else {
@@ -620,21 +661,14 @@ macro_rules! vector_setting {
     };
 }
 
-vector_setting!(Vec3, 3);
-vector_setting!(Vec4, 4);
+vector_setting!(Vec3, t3dd_math::AXES);
+vector_setting!(Vec4, t3dd_math::VEC4_AXES);
 
-/// The value of a closed choice of `rank`, for the choices the derivation `SettingChoice`
-/// writes, and for a choice written by hand.
+/// The value of the closed choice of `rank`, the one the derivation `SettingChoice` writes
+/// (`SettingValue::Choice`), for a choice written by hand and for a test; `Empty` past a rank
+/// of 16 bits.
 pub fn choice_value(rank: usize) -> SettingValue {
     u16::try_from(rank).map_or(SettingValue::Empty, SettingValue::Choice)
-}
-
-/// The rank of the closed choice `value`, below `count`.
-pub(crate) fn choice_rank(value: &SettingValue, count: usize) -> Result<usize, KindMismatch> {
-    match *value {
-        SettingValue::Choice(rank) if usize::from(rank) < count => Ok(usize::from(rank)),
-        _ => Err(KindMismatch),
-    }
 }
 
 #[cfg(test)]
@@ -758,6 +792,11 @@ mod tests {
         let Ok(key) = NameKey::new("studio_log") else {
             panic!("a valid key");
         };
+        // A name key is kept in place, its own kind: never taken for a named space.
+        assert_eq!(NameKey::from_value(&key.to_value()), Ok(key));
+        assert_eq!(key.to_value().to_string(), "studio_log");
+        assert!(ColorSpace::from_value(&key.to_value()).is_err());
+        assert!(NameKey::from_value(&SettingValue::Text("studio_log".into())).is_err());
         let named = ColorSpace::Named(key);
         assert_eq!(ColorSpace::from_value(&named.to_value()), Ok(named));
         assert!(named.to_value().is_scalar());

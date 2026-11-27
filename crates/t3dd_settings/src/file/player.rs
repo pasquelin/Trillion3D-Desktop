@@ -8,11 +8,12 @@ use t3dd_base::ErrorCode;
 use crate::codes;
 use crate::decl::{SettingDecl, Source, TakesEffect};
 use crate::file::json::{self, JsonDocument, JsonKind};
-use crate::file::meaning::{AUTO, EventSink, ValueReader, ValueSyntax};
+use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
 use crate::file::text::{Plain, json_string, json_value};
 use crate::file::{
-    FORMAT, FORMAT_VERSION, FileLimits, FormatCheck, LineIndex, Oversize, SettingsFileError,
-    check_format, newer_format_in, unknown_name_message, without_byte_order_mark,
+    AUTO, FORMAT, FORMAT_VERSION, FileLimits, FormatCheck, LineIndex, Oversize, SELECT,
+    SettingsFileError, VALUES, check_format, newer_format_in, unknown_name_message,
+    without_byte_order_mark,
 };
 use crate::index::{DeclIndex, Lookup, SettingKey};
 use crate::own::RegistrySettings;
@@ -58,8 +59,8 @@ impl PlayerSection {
     /// The key of the object.
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Values => "values",
-            Self::Select => "select",
+            Self::Values => VALUES,
+            Self::Select => SELECT,
         }
     }
 }
@@ -290,8 +291,8 @@ pub fn parse_player_file(
                     .push((Box::from(name), Box::from(lines.slice(value.span))));
                 continue;
             }
-            "values" => PlayerSection::Values,
-            "select" => PlayerSection::Select,
+            VALUES => PlayerSection::Values,
+            SELECT => PlayerSection::Select,
             other => {
                 parsed.errors.push(lines.error(
                     codes::FILE_INVALID,
@@ -484,7 +485,8 @@ pub(crate) fn source_refusal(
     }
     let mut from = String::new();
     for admitted in Source::ALL
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|admitted| *admitted != Source::Declared && decl.sources.contains(*admitted))
     {
         if !from.is_empty() {
