@@ -163,7 +163,7 @@ fn trim_world(world: &mut t3dd_ecs::World) {
         Ok(()) => t3dd_journal::journal!(
             info,
             "frame",
-            "frame.service_trimmed: the world gave back {} bytes",
+            "the trim of the world gave back {} bytes",
             report.total_bytes()
         ),
         Err(error) => t3dd_journal::journal!(
