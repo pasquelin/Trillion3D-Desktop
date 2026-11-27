@@ -263,7 +263,10 @@ fn conductor_never_runs_the_probe() {
                 .position(|counter| *counter == Counter::ProbesRun)
                 .map_or(0, |at| status.counters[at]);
             // What is missing, said before any exit: the probe at the bound, or else the track.
-            assert!(probes > 0 || started.elapsed() < limit, "the probe ran, on the workers");
+            assert!(
+                probes > 0 || started.elapsed() < limit,
+                "the probe ran, on the workers"
+            );
             assert!(reached, "the track played in real time");
             if probes > 0 {
                 break;
