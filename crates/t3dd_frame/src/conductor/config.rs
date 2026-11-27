@@ -202,18 +202,18 @@ static INITIAL_ABOVE_LIMIT: MessageTemplate = MessageTemplate::checked(
 
 /// The refusal of a room at start, `room` tracks, above the most tracks, `most`.
 fn initial_above_limit(room: usize, most: usize) -> FrameError {
-    let count = |value: usize| BuiltDetail::Unsigned(u64::try_from(value).unwrap_or(u64::MAX));
+    let tracks = |value: usize| BuiltDetail::Unsigned(u64::try_from(value).unwrap_or(u64::MAX));
     let details = vec![
         (
             "initial",
             BuiltDetail::Text(String::from(name_of(FrameTracksSettings::INITIAL))),
         ),
-        ("room", count(room)),
+        ("room", tracks(room)),
         (
             "limit",
             BuiltDetail::Text(String::from(name_of(FrameTracksSettings::LIMIT))),
         ),
-        ("most", count(most)),
+        ("most", tracks(most)),
     ];
     built(
         t3dd_settings::codes::INVALID_COMBINATION,
@@ -297,8 +297,8 @@ impl FrameSettings {
                 &fractions,
             )
         })?;
-        // The converted values are checked once, here, as written; `check_converted` is for a
-        // `FrameSettings` made by hand.
+        // The converted values are checked above, as written: `check_converted` is not run
+        // again here (the conductor's `check` runs it, for every `FrameSettings` it is given).
         let read = Self::convert(sets, speed, fraction);
         read.check_plain()?;
         Ok(read)
