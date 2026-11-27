@@ -5,14 +5,14 @@
 use core::num::NonZeroU32;
 use core::ops::RangeInclusive;
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
-use std::sync::Arc;
-use t3dd_base::{HostKind, HostProfile, ModuleName, NanoDuration};
+use t3dd_base::{FrameIndex, HostKind, HostProfile, ModuleName, NanoDuration, Nanos, Rate};
 use t3dd_frame::clock::SimSpeed;
-
 use t3dd_frame::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, MAIN_OUTPUT, ParkWaiter,
 };
+use t3dd_frame::pacing::{PacingMarker, PacingMarkers};
 use t3dd_frame::settings::{
     FrameClockSourceSettings, FrameConductorSettings, FrameLockstepSettings, FrameMailboxSettings,
     FrameOutputSettings, FramePacingSettings, FramePipelineSettings, FrameSimSettings,
@@ -21,7 +21,10 @@ use t3dd_frame::settings::{
 use t3dd_settings::{SettingRef, SettingSetDecl, SettingTexts, SettingsBuilder, SettingsRegistry};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
-use crate::l2_common::{ImageProbe, Rig, TestStage, config, image_graph, one_level, wakes, within};
+use crate::l2_common::{
+    ImageProbe, Probe, Rig, STEP_120, TestStage, config, idle_service, image_graph, one_level,
+    wakes, within,
+};
 
 /// What making a conductor of `settings` gives: its error, if it is refused.
 fn made(settings: &FrameSettings) -> Option<t3dd_frame::track::FrameError> {
@@ -450,4 +453,112 @@ fn phase_master_chooses_the_master_stage() {
             assert_eq!(rig.conductor.phase_master(), Some((leader, false)));
         }
     });
+}
+
+/// Pacing markers that count what they are given.
+struct CountedMarkers(Arc<Mutex<Vec<PacingMarker>>>);
+
+impl PacingMarkers for CountedMarkers {
+    fn mark(&self, marker: PacingMarker, _image: FrameIndex) {
+        if let Ok(mut marks) = self.0.lock() {
+            marks.push(marker);
+        }
+    }
+}
+
+/// `frame.pacing.markers` decides whether the conductor places its markers: with a sink of
+/// markers placed, the steps and images of a track give markers at the declared default, and
+/// none once the setting is off.
+#[test]
+fn pacing_markers_follow_their_setting() {
+    within(|| {
+        let placed = |markers: bool| {
+            let settings = FrameSettings {
+                pacing_markers: markers,
+                ..FrameSettings::default()
+            };
+            let mut rig = Rig::new(2, &settings);
+            let probe = Arc::new(Probe::default());
+            let service = idle_service(&rig.scheduler);
+            rig.add_track("l2.markers", Rate::whole(120), false, &probe, service);
+            let start = rig.conductor.time();
+            let images = Arc::new(ImageProbe::default());
+            let graph = rig.install(image_graph(&rig.scheduler, &images));
+            rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+            let marks = Arc::new(Mutex::new(Vec::new()));
+            rig.conductor
+                .set_pacing_markers(Some(Box::new(CountedMarkers(Arc::clone(&marks)))));
+            for step in 0..10 {
+                rig.settle(Nanos(start.0 + step * STEP_120));
+            }
+            match marks.lock() {
+                Ok(marks) => marks.len(),
+                Err(_) => panic!("the markers are counted"),
+            }
+        };
+        // At the declared default, on: markers placed; off, none.
+        const { assert!(FramePacingSettings::MARKERS_DEFAULT) };
+        assert!(placed(FramePacingSettings::MARKERS_DEFAULT) > 0);
+        assert_eq!(placed(false), 0);
+    });
+}
+
+/// The refusals of the combinations the registry of the set `frame.tracks` makes at its
+/// freeze, given `initial` and `limit` by a file of the project.
+fn tracks_refusals(initial: u16, limit: u16) -> Vec<t3dd_settings::FileError> {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    if let Err(error) = builder.add_set(ModuleName("frame"), FrameTracksSettings::DECL) {
+        panic!("the set frame.tracks is taken: {error}");
+    }
+    let name = |setting: SettingRef| match setting.decl() {
+        Some(decl) => decl.name,
+        None => panic!("a setting of the conductor is declared"),
+    };
+    let path = "settings/project.toml";
+    let mut file = t3dd_settings::ParsedSettingsFile::new(t3dd_settings::FileOrigin {
+        layer: t3dd_settings::FileLayer::Project,
+        path: Box::from(path),
+        content: t3dd_collections::ContentHash::of(path.as_bytes()),
+    });
+    let lines = [
+        (FrameTracksSettings::INITIAL, initial),
+        (FrameTracksSettings::LIMIT, limit),
+    ];
+    for (line, (setting, value)) in (1..).zip(lines) {
+        file.push_value(
+            builder.decl_index(),
+            name(setting),
+            t3dd_settings::EntryValue::Value(t3dd_settings::SettingType::to_value(&value)),
+            t3dd_settings::FilePosition { line, column: 1 },
+        );
+    }
+    builder.add_source_file(file);
+    match builder.freeze() {
+        Ok((_, report)) => report
+            .file_errors
+            .into_iter()
+            .map(|(_, error)| error)
+            .filter(|error| error.code == t3dd_settings::codes::INVALID_COMBINATION)
+            .collect(),
+        Err(error) => panic!("the registry freezes: {error}"),
+    }
+}
+
+/// The registry judges a room at start above the most tracks as the conductor does, by the
+/// same function (`frame.md` amendment 11 point 54 (c)): refused, both settings named; taken
+/// when the two are equal.
+#[test]
+fn the_registry_refuses_a_room_above_the_most_tracks() {
+    let most = *FrameTracksSettings::INITIAL_RANGE.end();
+    let refused = tracks_refusals(most, most - 1);
+    let [error] = refused.as_slice() else {
+        panic!("a room at start above the most tracks is refused: {refused:?}");
+    };
+    for setting in [FrameTracksSettings::INITIAL, FrameTracksSettings::LIMIT] {
+        let Some(decl) = setting.decl() else {
+            panic!("a setting of the conductor is declared");
+        };
+        assert!(error.message.contains(decl.name), "{}", error.message);
+    }
+    assert!(tracks_refusals(most, most).is_empty());
 }

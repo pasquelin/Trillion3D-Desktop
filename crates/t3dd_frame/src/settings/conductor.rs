@@ -9,11 +9,22 @@
 
 use t3dd_base::NameKey;
 use t3dd_reflect::Reflect;
-use t3dd_settings::Settings;
+use t3dd_settings::{CombinationError, SettingRef, SettingSetValue, Settings};
 
 use crate::clock::ClockMode;
-use crate::conductor::MAIN_OUTPUT;
+use crate::conductor::{MAIN_OUTPUT, room_within_limit};
 use crate::ring::MIN_RING_SLOTS;
+
+/// Setting bound (frame.sim.max_ticks_per_job): the most steps one lot plays, and the most
+/// nominal steps of a variable step (`frame.sim.variable.max_step_ticks`), whose rule `auto`
+/// is `max_ticks_per_job`: one bound for both, so that the rule never gives a value past the
+/// bound of the setting it fills.
+pub(crate) const MAX_TICKS_PER_JOB_MOST: u32 = 64;
+
+/// Setting bound (frame.sim.max_backlog_ticks): the most steps due and not begun, and the
+/// most steps pending (`frame.pipeline.max_pending_ticks`), whose rule `auto` is
+/// `max_backlog_ticks`: one bound for both.
+pub(crate) const MAX_BACKLOG_TICKS_MOST: u32 = 4096;
 
 /// The settings `frame.*` of the clock of every track.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -22,9 +33,6 @@ use crate::ring::MIN_RING_SLOTS;
 pub struct FrameTimeSettings {
     /// How the steps of the tracks are due: in real time, as fast as possible, frame by
     /// frame with an output (lockstep), or at the beats of an external source.
-    ///
-    /// Once the conductor reads it while it runs, it takes effect at the next boundary of each
-    /// track (§9).
     #[setting(default = ClockMode::Realtime, machine = none,
               origin = "reasoning: a host follows real time; a script run without recorded time passes to as_fast_as_possible",
               sources = "session", writer = author,
@@ -33,9 +41,6 @@ pub struct FrameTimeSettings {
 
     /// How fast simulated time runs against real time: it spaces the steps out or brings
     /// them closer, never changes their size, so never what the simulation computes.
-    ///
-    /// Once the conductor reads it while it runs, it takes effect at the next boundary, a new
-    /// real anchor at the return of the lot (§9).
     #[reflect(range(0.001..=64.0), unit = "none")]
     #[setting(default = 1.0, machine = none,
               origin = "reasoning: normal speed, which changes only the start time of the steps",
@@ -47,7 +52,7 @@ pub struct FrameTimeSettings {
 /// The settings `frame.tracks.*`: the table of the tracks.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "frame.tracks_settings", version = 1, default)]
-#[settings(domain = "frame.tracks", group = none)]
+#[settings(domain = "frame.tracks", group = none, check = tracks_valid)]
 pub struct FrameTracksSettings {
     /// The room of the table of tracks at start; it grows then.
     #[reflect(range(1..=64), unit = "count(tracks)")]
@@ -57,16 +62,41 @@ pub struct FrameTracksSettings {
               takes_effect = reload(host, reason = "initial capacity"))]
     pub initial: u16,
 
-    /// The most tracks; the port of end holds as many lots, plus one per output stage.
-    ///
-    /// Once the conductor reads it while it runs, it takes effect when the completion port is
-    /// rebuilt, with no lot in flight (§9).
-    #[reflect(range(1..=65535), unit = "count(tracks)")]
+    /// The most tracks; the port of end holds as many lots, plus one per output stage. At most
+    /// as many as there are identifiers of a track.
+    #[reflect(range(1..=u16::MAX), unit = "count(tracks)")]
     #[setting(default = 256, machine = none,
               origin = "reasoning: a guard against a creation without end",
               sources = "project", writer = author,
               takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
     pub limit: u16,
+}
+
+/// The full name of `setting`, at compile time.
+const fn setting_name(setting: SettingRef) -> &'static str {
+    setting.set.settings[setting.field.index()].name
+}
+
+/// The settings a room at start above the most tracks puts in cause.
+const TRACKS_IN_CAUSE: &[&str] = &[
+    setting_name(FrameTracksSettings::INITIAL),
+    setting_name(FrameTracksSettings::LIMIT),
+];
+
+/// The check of the set `frame.tracks`: the room at start within the most tracks, judged by
+/// the one function the conductor's check calls too.
+fn tracks_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    let room = set.read(FrameTracksSettings::INITIAL.field).as_unsigned();
+    let most = set.read(FrameTracksSettings::LIMIT.field).as_unsigned();
+    if let (Some(room), Some(most)) = (room, most)
+        && !room_within_limit(room, most)
+    {
+        return Err(CombinationError {
+            settings: TRACKS_IN_CAUSE,
+            reason: "the room of the table of tracks at start is above the most tracks",
+        });
+    }
+    Ok(())
 }
 
 /// The settings `frame.pipeline.*`: the ring of frame slots of each track.
@@ -75,9 +105,6 @@ pub struct FrameTracksSettings {
 #[settings(domain = "frame.pipeline", group = none)]
 pub struct FramePipelineSettings {
     /// The slots of the ring of each track, at least those a ring needs to work.
-    ///
-    /// Once the conductor reads it while it runs, it takes effect when the ring is resized at a
-    /// service point (§9).
     #[reflect(range(MIN_RING_SLOTS..=16), unit = "count(slots)")]
     #[setting(default = 3, machine = none,
               origin = "reasoning: one written, one read, one published",
@@ -88,10 +115,7 @@ pub struct FramePipelineSettings {
     /// The most steps published and not yet taken by the output, and the capacity of the
     /// segment index of each slot. Empty (`{}` in a file, `null` in JSON): the rule `auto`,
     /// `max_backlog_ticks` of the track.
-    ///
-    /// Once the conductor reads it while it runs, it takes effect when the ring of frame slots
-    /// is reloaded, its segment index reserved for it (§9).
-    #[reflect(range(1..=4096), unit = "ticks")]
+    #[reflect(range(1..=MAX_BACKLOG_TICKS_MOST), unit = "ticks")]
     #[setting(default = None, machine = none,
               origin = "reasoning: empty is the rule auto, back-pressure and dropping together",
               scope = track, sources = "project", writer = author,
@@ -106,9 +130,6 @@ pub struct FramePipelineSettings {
 pub struct FrameSimSettings {
     /// The real time one lot of catching up covers; the rule `auto` of
     /// `max_ticks_per_job` turns it into steps at the rate of the track.
-    ///
-    /// Once the conductor reads it while it runs, it takes effect when the ring of frame slots
-    /// is reloaded (§9).
     #[reflect(range(1..=10000), unit = "ms")]
     #[setting(default = 67, machine = none,
               origin = "to_measure: bench/frame-pipeline (TM-F4); two lots of it, about 133 ms of lag tolerated, at the low end of the published defaults, since time caught up after a hitch is lag shown to the player",
@@ -119,22 +140,16 @@ pub struct FrameSimSettings {
     /// The most steps one lot plays. Empty (`{}` in a file, `null` in JSON): the rule `auto`,
     /// the steps that cover `catchup_span_ms` at the rate of the track, at least one and at
     /// most the upper bound.
-    ///
-    /// Once the conductor reads it while it runs, it takes effect when the ring of frame slots
-    /// is reloaded (§9).
-    #[reflect(range(1..=64), unit = "ticks")]
+    #[reflect(range(1..=MAX_TICKS_PER_JOB_MOST), unit = "ticks")]
     #[setting(default = None, machine = none,
-              origin = "reasoning: empty is the rule auto, the same real time caught up per lot at any rate",
+              origin = "to_measure: bench/frame-pipeline; empty is the rule auto, the same real time caught up per lot at any rate",
               scope = track, sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
     pub max_ticks_per_job: Option<u32>,
 
     /// The most steps due and not begun before the rest is dropped. Empty (`{}` in a file,
     /// `null` in JSON): the rule `auto`, `backlog_lots` lots of `max_ticks_per_job`.
-    ///
-    /// Once the conductor reads it while it runs, it takes effect when the ring of frame slots
-    /// is reloaded (§9).
-    #[reflect(range(1..=4096), unit = "ticks")]
+    #[reflect(range(1..=MAX_BACKLOG_TICKS_MOST), unit = "ticks")]
     #[setting(default = None, machine = none,
               origin = "reasoning: empty is the rule auto, backlog_lots lots of catching up",
               scope = track, sources = "project, session", writer = author,
@@ -143,9 +158,6 @@ pub struct FrameSimSettings {
 
     /// The lots of catching up a track may lag before it drops time: the factor of the rule
     /// `auto` of `max_backlog_ticks`.
-    ///
-    /// Once the conductor reads it while it runs, it takes effect when the ring of frame slots
-    /// is reloaded, as `max_backlog_ticks` (amendment 11 point 40).
     #[reflect(range(1..=16), unit = "count(lots)")]
     #[setting(default = 2, machine = none,
               origin = "reasoning: two lots of catching up of lag tolerated before time is dropped",
@@ -161,9 +173,6 @@ pub struct FrameSimSettings {
 pub struct FrameVariableStepSettings {
     /// A variable step lasts at least the nominal step divided by this: it refuses only a
     /// step of almost no duration.
-    ///
-    /// Once the conductor reads it while it runs, it takes effect at the next boundary of the
-    /// track (§9).
     #[reflect(range(1..=4096), unit = "none")]
     #[setting(default = 64, machine = none,
               origin = "reasoning: a sixty-fourth of a step at 120 per second is 0.13 ms, 7 680 images per second: the bound cuts no real image",
@@ -173,10 +182,7 @@ pub struct FrameVariableStepSettings {
 
     /// A variable step lasts at most this many nominal steps. Empty (`{}` in a file, `null`
     /// in JSON): the rule `auto`, `max_ticks_per_job` of the track.
-    ///
-    /// Once the conductor reads it while it runs, it takes effect at the next boundary of the
-    /// track (§9).
-    #[reflect(range(1..=64), unit = "ticks")]
+    #[reflect(range(1..=MAX_TICKS_PER_JOB_MOST), unit = "ticks")]
     #[setting(default = None, machine = none,
               origin = "reasoning: empty is the rule auto, never more than a lot of catching up",
               scope = track, simulation, sources = "project", writer = author,
@@ -192,9 +198,6 @@ pub struct FrameLockstepSettings {
     /// The steps of each image in lockstep. Empty (`{}` in a file, `null` in JSON): the rule
     /// `auto`, the whole number nearest to the ratio of the rate of the track to the rate of
     /// the master stage, at least one and at most the upper bound.
-    ///
-    /// Once the conductor reads it while it runs, it takes effect when the clock of the track
-    /// takes a new anchor, as the rate (§9).
     #[reflect(range(1..=1024), unit = "ticks")]
     #[setting(default = None, machine = none,
               origin = "reasoning: empty is the rule auto, a whole number of steps per image",
@@ -210,9 +213,6 @@ pub struct FrameLockstepSettings {
 pub struct FrameMailboxSettings {
     /// The versions of the settings the mailbox of a track or a stage holds; past them, the
     /// back-pressure holds the main track's service lot back.
-    ///
-    /// Once the conductor reads it while it runs, it takes effect for the owners born then, and
-    /// for the others when their ring is reloaded (amendment 7 point 12).
     #[reflect(range(2..=1024), unit = "count(versions)")]
     #[setting(default = 8, machine = none,
               origin = "reasoning: eight places cover a track whose lot lasts eight lots of the main track; past them the back-pressure says so",
@@ -228,8 +228,6 @@ pub struct FrameMailboxSettings {
 pub struct FrameClockSourceSettings {
     /// The periods of the source without a beat after which it is lost and its tracks fall
     /// back to real time.
-    ///
-    /// Once the conductor reads it while it runs, it takes effect at the next boundary (§9).
     #[reflect(range(1..=1000), unit = "count(beats)")]
     #[setting(default = 4, machine = none,
               origin = "to_measure: prep-image-par-image and the bench of the real source; four beats missed in a row are a lost source, not a jitter",
@@ -246,8 +244,6 @@ pub struct FrameOutputSettings {
     /// The output stage that locks the phase of the simulation, by the name key of the stage:
     /// the main stage by default. A text that is no name key is refused when it is written; a
     /// key that no living stage has gives the main stage, and the status says so.
-    ///
-    /// Once the conductor reads it while it runs, it takes effect at the next boundary (§9).
     #[setting(default = MAIN_OUTPUT, machine = none,
               origin = "reasoning: one stage locks the phase of the simulation, the main one unless named",
               sources = "project, session", writer = author,
@@ -261,8 +257,6 @@ pub struct FrameOutputSettings {
 #[settings(domain = "frame.pacing", group = none)]
 pub struct FramePacingSettings {
     /// Whether the markers of the pacing of the images are placed.
-    ///
-    /// Once the conductor reads it while it runs, it takes effect at the next boundary (§9).
     #[setting(default = true, machine = none,
               origin = "reasoning: the markers are always placed, so that the measure of latency exists everywhere",
               sources = "project", writer = author,

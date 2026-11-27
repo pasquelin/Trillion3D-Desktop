@@ -33,7 +33,10 @@ pub enum ConductorDrive {
     Host,
 }
 
-/// The name of the main output stage: the default of `frame.output.phase_master`.
+/// Fixed (format): the name of the main output stage, the one an output address names when it
+/// names no other: the default of `frame.output.phase_master` and the stage it falls back to.
+/// Not a setting: it is the name of a stage, as a module's name is; which stage leads is the
+/// setting.
 pub const MAIN_OUTPUT: NameKey = match NameKey::new("main") {
     Ok(key) => key,
     Err(_) => panic!("`main` is a name key"),
@@ -178,7 +181,7 @@ impl AsDetail for f64 {
 }
 
 /// The refusal of `value` of `setting`, outside `range`, which it cites.
-fn out_of_range<T: AsDetail>(
+pub(crate) fn out_of_range<T: AsDetail>(
     setting: SettingRef,
     value: T,
     range: &RangeInclusive<T>,
@@ -190,6 +193,13 @@ fn out_of_range<T: AsDetail>(
         ("most", range.end().detail()),
     ];
     built(t3dd_settings::codes::OUT_OF_RANGE, &OUT_OF_BOUNDS, details)
+}
+
+/// Whether a room at start of `room` tracks fits the most tracks, `most`: the one judgement
+/// of this combination, for the conductor's check and for the check of the set
+/// `frame.tracks` in the registry.
+pub(crate) const fn room_within_limit(room: u64, most: u64) -> bool {
+    room <= most
 }
 
 /// The template of a room at start above the most tracks.
@@ -438,7 +448,8 @@ impl FrameSettings {
             self.wait_helper_slice_ms,
             &FrameWaitSettings::HELPER_SLICE_MS_RANGE,
         )?;
-        if self.tracks_initial > self.tracks_limit {
+        let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
+        if !room_within_limit(count(self.tracks_initial), count(self.tracks_limit)) {
             return Err(initial_above_limit(self.tracks_initial, self.tracks_limit));
         }
         Ok(())
@@ -550,8 +561,8 @@ mod tests {
         assert!(FrameSettings::read(&sets).is_err());
     }
 
-    /// `frame.sim.backlog_lots` sets the lag a track tolerates: three lots of 8 steps at 120
-    /// per second are 24 steps, where two gave 16 (amendment 11 point 40).
+    /// `frame.sim.backlog_lots` sets the lag a track tolerates: three lots of the steps of a
+    /// lot, where the default gives its own count of lots (amendment 11 point 40).
     #[test]
     fn backlog_lots_sets_the_lag_tolerated() {
         let settings = FrameSettings {
@@ -559,14 +570,16 @@ mod tests {
             ..FrameSettings::default()
         };
         let limits = settings.catchup_limits(Rate::whole(120));
-        assert_eq!(limits.max_ticks_per_job, 8);
-        assert_eq!(limits.max_backlog_ticks, 24);
-        assert_eq!(limits.max_pending_ticks, 24);
+        let job =
+            ticks_per_job_for_span(Rate::whole(120), FrameSimSettings::CATCHUP_SPAN_MS_DEFAULT);
+        assert_eq!(limits.max_ticks_per_job, job);
+        assert_eq!(limits.max_backlog_ticks, 3 * job);
+        assert_eq!(limits.max_pending_ticks, 3 * job);
         assert_eq!(
             FrameSettings::default()
                 .catchup_limits(Rate::whole(120))
                 .max_backlog_ticks,
-            16
+            FrameSimSettings::BACKLOG_LOTS_DEFAULT * job
         );
     }
 

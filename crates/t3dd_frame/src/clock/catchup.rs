@@ -44,7 +44,7 @@ impl CatchupLimits {
 /// `rate`, `⌊span_ms × num / (1000 × den)⌋`, within the bounds the setting declares
 /// (`FrameSimSettings::MAX_TICKS_PER_JOB_RANGE`) — 4 at 60 per second, 8 at 120, 16 at 240
 /// with 67 ms. The same real time is caught up per lot at any rate (DEC-116), up to the upper
-/// bound, which a rate of 1 000 per second reaches (amendment 11 point 39).
+/// bound, which the fastest rates reach.
 pub fn ticks_per_job_for_span(rate: Rate, span_ms: u32) -> u32 {
     let bounds = FrameSimSettings::MAX_TICKS_PER_JOB_RANGE;
     let steps =
@@ -56,7 +56,7 @@ pub fn ticks_per_job_for_span(rate: Rate, span_ms: u32) -> u32 {
 
 /// The `auto` rule of `frame.sim.max_backlog_ticks`, and through it of
 /// `frame.pipeline.max_pending_ticks`: `lots` lots of `job` steps (`frame.sim.backlog_lots`).
-pub fn backlog_for_job(job: u32, lots: u32) -> u32 {
+fn backlog_for_job(job: u32, lots: u32) -> u32 {
     job.saturating_mul(lots)
 }
 
@@ -197,19 +197,21 @@ mod tests {
             ticks_per_job_for_span(Rate::whole(120), 67),
             FrameSimSettings::BACKLOG_LOTS_DEFAULT,
         );
-        assert_eq!(limits.max_backlog_ticks, 16);
-        assert_eq!(limits.max_pending_ticks, 16);
+        let backlog = 8 * FrameSimSettings::BACKLOG_LOTS_DEFAULT;
+        assert_eq!(limits.max_backlog_ticks, backlog);
+        assert_eq!(limits.max_pending_ticks, backlog);
     }
 
     /// The rule `auto` of `frame.sim.max_ticks_per_job` keeps within the bounds of the
-    /// setting: 67 steps at 1 000 per second with the default span, brought to the upper
-    /// bound (amendment 11 point 39).
+    /// setting: 67 steps at 1 000 per second with a span of 67 ms, brought to the upper bound
+    /// (amendment 11 point 39); under the bound, the rule is left as it is.
     #[test]
     fn ticks_per_job_capped_at_1000_hz() {
+        // The span of the case the design names, which the rule takes past the bound.
+        const SPAN_MS: u32 = 67;
         let most = *FrameSimSettings::MAX_TICKS_PER_JOB_RANGE.end();
-        let span = FrameSimSettings::CATCHUP_SPAN_MS_DEFAULT;
-        assert_eq!(ticks_per_job_for_span(Rate::whole(1_000), span), most);
-        assert_eq!(ticks_per_job_for_span(Rate::whole(120), span), 8);
+        assert_eq!(ticks_per_job_for_span(Rate::whole(1_000), SPAN_MS), most);
+        assert_eq!(ticks_per_job_for_span(Rate::whole(120), SPAN_MS), 8);
     }
 
     /// The lag tolerated is `frame.sim.backlog_lots` lots: three lots of 8 steps are 24.
@@ -220,7 +222,7 @@ mod tests {
         assert_eq!(limits.max_pending_ticks, 24);
         assert_eq!(
             backlog_for_job(8, FrameSimSettings::BACKLOG_LOTS_DEFAULT),
-            16
+            8 * FrameSimSettings::BACKLOG_LOTS_DEFAULT
         );
     }
 

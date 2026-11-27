@@ -29,6 +29,7 @@ mod service;
 mod waiter;
 
 pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT};
+pub(crate) use config::{out_of_range, room_within_limit};
 pub use cycle::{
     ConductorStatus, ConductorStop, CycleReport, FrameConductor, ImageOutcome, LockstepPhase,
     TrackGraphs, TrackSlots,

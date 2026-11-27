@@ -92,6 +92,15 @@ fn tracks_grow_without_restart() {
     assert!(worlds.iter().take(21).all(|world| world.steps > 0));
 }
 
+/// A limit past the identifiers of a track is a fault of its caller, said where assertions
+/// are on: it is no longer brought back in silence (`frame.md` amendment 11 point 54 (b)).
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "a limit past the identifiers of a track")]
+fn a_limit_past_the_identifiers_is_a_fault() {
+    let _ = TrackTable::new(1, usize::from(u16::MAX) + 1);
+}
+
 #[test]
 fn table_refuses_past_its_limit_and_reuses_places() {
     let mut table = TrackTable::new(1, 2);
@@ -100,14 +109,9 @@ fn table_refuses_past_its_limit_and_reuses_places() {
     assert!(first.is_ok() && second.is_ok());
     let refused = table.add(track("l1.limit_c", Nanos(0)));
     assert_eq!(refused.map_err(|error| error.code), Err(codes::TRACK_LIMIT));
-    // The limit changes while the table runs, never past the identifiers of a track.
-    table.set_limit(usize::MAX);
-    assert_eq!(table.limit(), usize::from(u16::MAX));
-    assert_eq!(
-        TrackTable::new(1, usize::MAX).limit(),
-        usize::from(u16::MAX)
-    );
+    // The limit changes while the table runs, taken as it is given: it arrives checked.
     table.set_limit(3);
+    assert_eq!(table.limit(), 3);
     let third = table.add(track("l1.limit_c", Nanos(0)));
     assert_eq!(third.map(TrackId::to_raw), Ok(2));
     // A removed track's place is given to the next one.

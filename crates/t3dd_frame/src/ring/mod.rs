@@ -29,8 +29,9 @@
 
 use std::collections::VecDeque;
 
-use t3dd_base::{EngineError, TickIndex, TrackId, message};
+use t3dd_base::{TickIndex, TrackId};
 
+use crate::conductor::out_of_range;
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
 
@@ -205,7 +206,7 @@ impl FrameRing {
             return Err(too_few_slots(slots));
         }
         let steps = FramePipelineSettings::MAX_PENDING_TICKS_RANGE;
-        if u64::try_from(capacity).unwrap_or(u64::MAX) < u64::from(*steps.start()) {
+        if wide(capacity) < u64::from(*steps.start()) {
             return Err(too_few_steps(capacity));
         }
         Ok(Self {
@@ -552,25 +553,29 @@ impl FrameRing {
     }
 }
 
-/// The refusal of a ring of `slots` slots, fewer than `MIN_RING_SLOTS`.
+/// `value` as the refusals count it.
+fn wide(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}
+
+/// The refusal of a ring of `slots` slots, fewer than `MIN_RING_SLOTS`, the lower bound of
+/// `frame.pipeline.slots`: the refusal of the conductor's check, the key named from its
+/// declaration.
 fn too_few_slots(slots: usize) -> FrameError {
-    EngineError::new(
-        t3dd_settings::codes::OUT_OF_RANGE,
-        message!("a ring of frame slots holds at least {least} slots: {slots} asked",
-                 least = MIN_RING_SLOTS, slots = slots;
-                 hint = "raise frame.pipeline.slots"; hint_command = "setting.set"),
-    )
+    let bounds = FramePipelineSettings::SLOTS_RANGE;
+    let bounds = u64::from(*bounds.start())..=u64::from(*bounds.end());
+    out_of_range(FramePipelineSettings::SLOTS, wide(slots), &bounds)
 }
 
 /// The refusal of slots of `capacity` steps, fewer than `frame.pipeline.max_pending_ticks`
-/// admits.
+/// admits: the refusal of the conductor's check, the key named from its declaration.
 fn too_few_steps(capacity: usize) -> FrameError {
     let steps = FramePipelineSettings::MAX_PENDING_TICKS_RANGE;
-    EngineError::new(
-        t3dd_settings::codes::OUT_OF_RANGE,
-        message!("a slot of frame holds {capacity} steps, outside the bounds of frame.pipeline.max_pending_ticks, {least} to {most}",
-                 capacity = capacity, least = *steps.start(), most = *steps.end();
-                 hint = "raise frame.pipeline.max_pending_ticks"; hint_command = "setting.set"),
+    let steps = u64::from(*steps.start())..=u64::from(*steps.end());
+    out_of_range(
+        FramePipelineSettings::MAX_PENDING_TICKS,
+        wide(capacity),
+        &steps,
     )
 }
 
@@ -598,11 +603,14 @@ mod tests {
             panic!("a ring under the fewest slots is refused");
         };
         assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
-        assert!(
-            error
-                .to_string()
-                .contains(&format!("at least {fewest} slots"))
-        );
+        // The key named from its declaration, and its bounds.
+        let text = error.to_string();
+        let slots = FramePipelineSettings::SLOTS;
+        let Some(decl) = slots.decl() else {
+            panic!("frame.pipeline.slots is declared");
+        };
+        assert!(text.contains(decl.name), "{text}");
+        assert!(text.contains(&format!("{fewest} to")), "{text}");
         assert_eq!(ring_of(fewest, ONE).slots(), fewest);
     }
 
@@ -622,6 +630,10 @@ mod tests {
             text.contains(&format!("{} to {}", steps.start(), steps.end())),
             "{text}"
         );
+        let Some(decl) = FramePipelineSettings::MAX_PENDING_TICKS.decl() else {
+            panic!("frame.pipeline.max_pending_ticks is declared");
+        };
+        assert!(text.contains(decl.name), "{text}");
         assert!(FrameRing::new(TRACK, fewest_slots, fewest, ONE).is_ok());
         assert_eq!(FrameSlot::new(TRACK, 0).capacity(), 0);
     }
