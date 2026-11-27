@@ -2037,9 +2037,7 @@ impl Planner<'_> {
                 )?;
                 // A reference left by a store replayed at once is refused here, as the node
                 // of a store counts the ones it leaves.
-                if refs.skipped > 0 {
-                    self.refused_n(refs.skipped);
-                }
+                self.refused_n(refs.skipped);
                 if decl.replace_recorded && refs.changed > 0 {
                     self.record(entity, Some(key), StructureKind::Replace);
                 }
