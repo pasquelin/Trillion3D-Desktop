@@ -133,7 +133,7 @@ fn half_units(view: &FactView<'_>) -> SettingValue {
 }
 
 /// Two bounds that hold together: the low one under the high one, written by the player in
-/// its file and in the session.
+/// its file and in the session, and by the author in the project and in a platform file.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "duo.settings", version = 1, default)]
 #[settings(domain = "duo", group = none, check = duo_valid)]
@@ -141,12 +141,12 @@ pub struct DuoSettings {
     /// The low bound.
     #[reflect(range(0..=64), unit = "none")]
     #[setting(default = 1, machine = none, origin = "reasoning: a test",
-              sources = "project, user, session", writer = player)]
+              sources = "project, platform, user, session", writer = player)]
     pub low: u32,
     /// The high bound.
     #[reflect(range(0..=64), unit = "none")]
     #[setting(default = 8, machine = none, origin = "reasoning: a test",
-              sources = "project, user, session", writer = player)]
+              sources = "project, platform, user, session", writer = player)]
     pub high: u32,
 }
 
