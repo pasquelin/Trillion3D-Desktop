@@ -318,13 +318,22 @@ pub trait OutboundWaker: Send + Sync {
 
 /// What the registry calls to tell the service that work waits for it, so that a host at
 /// rest (a host without a track, an editor standing still) answers at once instead of at its
-/// next deadline. It goes after each call the gate deposits in the queue of a track, whichever
-/// it is (a global command enters the queue of the main track), never after a deposit
-/// refused; after each end of a job that enters the queue of its track or the global queue;
-/// and when room was made for what node S2 keeps waiting for it. Whoever is woken decides
-/// what to do (the conductor, the loop of a host without a track). Installed once by the host;
-/// called on the thread of the caller, on the path of every command: lock-free, never
-/// allocates, never blocks.
+/// next deadline. Whoever is woken decides what to do (the conductor, the loop of a host
+/// without a track). Installed once by the host (`Registry::set_service_waker`).
+///
+/// When it goes: after a call the gate deposits in the queue of a track, whichever it is (a
+/// global command enters the queue of the main track), never after a deposit refused; after
+/// an end of a job that enters the queue of its track, or the global queue; and when room was
+/// made for what node S2 keeps waiting for it. The call is in its queue before the wake goes.
+/// The registry gathers the wakes itself: for each track, `wake` is called once at most
+/// between two reads of the queues its boundary reads, however many deposits come between,
+/// so that a burst or a batch of commands costs one wake, never one per command.
+///
+/// The contract of `wake`: it is called from any thread (the caller of the gate, the worker
+/// that ends a job, the service lot, the entry point that takes an envelope); it takes no
+/// lock, allocates nothing and never waits. A wake that comes while the service runs is never
+/// lost: the service reads its queues once more (a flag the next sleep looks at, a permit of
+/// the thread, an event of the system).
 pub trait ServiceWaker: Send + Sync {
     /// Wakes the service.
     fn wake(&self);
