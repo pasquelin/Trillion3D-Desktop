@@ -1737,10 +1737,10 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             break;
         }
         left -= 1;
-        let Some(envelope) = registry.poses.pop() else {
+        let Some(mut envelope) = registry.poses.pop() else {
             break;
         };
-        pass.left[LEFT_POSES].taken += 1;
+        pass.forget_mark(LEFT_POSES, &mut envelope);
         match envelope.command.and_then(|id| registry.decl(id)) {
             Some(decl) => pass.end_applied(envelope, decl),
             None => pass.lost(envelope),
@@ -1847,18 +1847,74 @@ const LEFT_LATER: usize = 3;
 /// applied in several slices, the starts held, the commands waiting for a retry.
 pub(crate) const LEFT_LISTS: usize = 4;
 
-/// What node S2 leaves at the head of a list it serves, counted once per element, in
-/// `deferred_by_budget` or in `deferred_by_room`, over as many passes as it waits.
+/// What a list of node S2 alone could not take back (its places full, which no pass ever
+/// makes): given back by the caller, never lost.
+enum Waiting {
+    Call(Box<Envelope>),
+    Start(HeldStart),
+}
+
+/// Marks counted, among the first `head` elements of `queue`, those not counted yet, the
+/// queue kept in its order: how many it marked, `marked` (how many of its elements carry the
+/// mark) raised by as many. Nothing is done when each element carries it already. `queue`
+/// is a list node S2 alone fills and empties: each element taken goes back at once; one
+/// that does not (the queue full) is handed back.
+fn mark_waiting<T>(
+    queue: &BoundedQueue<T>,
+    head: usize,
+    marked: &mut usize,
+    counted: impl Fn(&mut T) -> &mut bool,
+) -> (u64, Option<T>) {
+    let len = queue.len();
+    if *marked >= len {
+        return (0, None);
+    }
+    let mut newly = 0_usize;
+    let mut lost = None;
+    for rank in 0..len {
+        let Some(mut element) = queue.pop() else {
+            break;
+        };
+        if rank < head {
+            let mark = counted(&mut element);
+            if !*mark {
+                *mark = true;
+                newly += 1;
+            }
+        }
+        if let Err(back) = queue.push(element) {
+            lost = Some(back);
+            break;
+        }
+    }
+    *marked = marked.saturating_add(newly);
+    (u64::try_from(newly).unwrap_or(u64::MAX), lost)
+}
+
+/// What node S2 leaves at the head of a list it serves, each element counted once per
+/// wait, in `deferred_by_budget` or in `deferred_by_room`, however many passes it waits.
+/// The global queue, which the boundaries of the tracks fill meanwhile and which never
+/// changes its order, is counted by places: how many at its head were counted, less those
+/// taken. The three lists node S2 alone fills and empties (the ends in slices, the starts
+/// held, the commands waiting for a retry), whose order a start held again or a retry
+/// changes, are counted by the element itself: the mark `Envelope::counted`, set when it is
+/// counted, cleared when it enters its list.
 #[derive(Clone, Copy)]
 struct LeftAtHead {
-    /// How many elements at its head were counted already, at the start of the pass.
+    /// What the last pass kept: for the global queue, how many at its head were counted;
+    /// for the others, how many of its elements carry the mark.
+    read: usize,
+    /// The same, as this pass goes.
     counted: usize,
-    /// How many it took from its head in this pass.
+    /// How many it took from the head of the global queue in this pass.
     taken: usize,
     /// How many the pass left at its head, when it did.
     left: Option<usize>,
     /// Whether it left them for want of a place for their answers, not by the budget.
     by_room: bool,
+    /// The elements of a list of node S2 alone marked in this pass, by the budget and for
+    /// want of a place.
+    newly: (u64, u64),
 }
 
 /// What node S2 holds for one pass: what the lot lends, and the rank of the next command
@@ -1923,11 +1979,16 @@ impl<'w> ServicePass<'w> {
             deadline,
             number: registry.service_passes.fetch_add(1, Ordering::Relaxed) + 1,
             begun: false,
-            left: core::array::from_fn(|list| LeftAtHead {
-                counted: registry.left_counted[list].load(Ordering::Relaxed),
-                taken: 0,
-                left: None,
-                by_room: false,
+            left: core::array::from_fn(|list| {
+                let read = registry.left_counted[list].load(Ordering::Relaxed);
+                LeftAtHead {
+                    read,
+                    counted: read,
+                    taken: 0,
+                    left: None,
+                    by_room: false,
+                    newly: (0, 0),
+                }
             }),
             refused_by_room: false,
         }
@@ -1968,9 +2029,61 @@ impl<'w> ServicePass<'w> {
     }
 
     /// `count` elements stay at the head of `list`, for the reason the last refusal gave.
+    /// In a list of node S2 alone, the elements among them not counted yet are marked and
+    /// counted now.
     fn leave(&mut self, list: usize, count: usize) {
-        self.left[list].left = Some(count);
-        self.left[list].by_room = self.refused_by_room;
+        let registry = self.registry;
+        let left = &mut self.left[list];
+        left.left = Some(count);
+        left.by_room = self.refused_by_room;
+        let (newly, lost) = match list {
+            LEFT_POSES => {
+                let (newly, lost) =
+                    mark_waiting(&registry.poses, count, &mut left.counted, |end| {
+                        &mut end.counted
+                    });
+                (newly, lost.map(Waiting::Call))
+            }
+            LEFT_LATER => {
+                let (newly, lost) =
+                    mark_waiting(&registry.later, count, &mut left.counted, |call| {
+                        &mut call.counted
+                    });
+                (newly, lost.map(Waiting::Call))
+            }
+            LEFT_HELD => {
+                let (newly, lost) =
+                    mark_waiting(&registry.held_starts, count, &mut left.counted, |held| {
+                        &mut held.pending.counted
+                    });
+                (newly, lost.map(Waiting::Start))
+            }
+            _ => (0, None),
+        };
+        if self.refused_by_room {
+            left.newly.1 += newly;
+        } else {
+            left.newly.0 += newly;
+        }
+        match lost {
+            Some(Waiting::Call(mut back)) => {
+                self.forget_mark(list, &mut back);
+                back.fail(registry.busy(crate::gate::MAIN_TRACK));
+                self.out(back);
+            }
+            Some(Waiting::Start(back)) => {
+                self.hold(back);
+            }
+            None => {}
+        }
+    }
+
+    /// An element leaves its list of node S2 alone: its mark goes, and the list counts one
+    /// marked element less.
+    fn forget_mark(&mut self, list: usize, envelope: &mut Envelope) {
+        if core::mem::take(&mut envelope.counted) {
+            self.left[list].counted = self.left[list].counted.saturating_sub(1);
+        }
     }
 
     /// Counts what the pass left at the head of each list, each element once however many
@@ -1980,22 +2093,32 @@ impl<'w> ServicePass<'w> {
         let (mut newly_budget, mut newly_room) = (0_u64, 0_u64);
         let (mut budget_now, mut room_now) = (0_usize, 0_usize);
         for (list, left) in self.left.iter().enumerate() {
-            let still = left.counted.saturating_sub(left.taken);
-            let counted = match left.left {
-                Some(count) => {
-                    let newly = u64::try_from(count.saturating_sub(still)).unwrap_or(u64::MAX);
-                    let (newly_counted, now) = if left.by_room {
-                        (&mut newly_room, &mut room_now)
-                    } else {
-                        (&mut newly_budget, &mut budget_now)
-                    };
-                    *newly_counted = newly_counted.saturating_add(newly);
-                    *now = now.saturating_add(count);
-                    count
+            let (newly, counted) = if list == LEFT_GLOBAL {
+                // By places: those at its head counted already, less those taken.
+                let still = left.counted.saturating_sub(left.taken);
+                match left.left {
+                    Some(count) => {
+                        let newly = u64::try_from(count.saturating_sub(still)).unwrap_or(u64::MAX);
+                        let newly = if left.by_room { (0, newly) } else { (newly, 0) };
+                        (newly, count)
+                    }
+                    None => ((0, 0), still),
                 }
-                None => still,
+            } else {
+                // By the element: those marked in this pass, as they were.
+                (left.newly, left.counted)
             };
-            if counted != left.counted {
+            newly_budget = newly_budget.saturating_add(newly.0);
+            newly_room = newly_room.saturating_add(newly.1);
+            if let Some(count) = left.left {
+                let now = if left.by_room {
+                    &mut room_now
+                } else {
+                    &mut budget_now
+                };
+                *now = now.saturating_add(count);
+            }
+            if counted != left.read {
                 self.registry.left_counted[list].store(counted, Ordering::Relaxed);
             }
         }
@@ -2079,7 +2202,9 @@ impl<'w> ServicePass<'w> {
             &mut *self.ids,
         );
         if ran == Ran::Again {
-            // A place per job: full only when more ends go on than the table holds jobs.
+            // A new wait: not counted yet. A place per job: full only when more ends go on
+            // than the table holds jobs.
+            envelope.counted = false;
             if let Err(mut envelope) = registry.poses.push(envelope) {
                 envelope.fail(registry.busy(crate::gate::MAIN_TRACK));
                 registry.job_applied(&envelope);
@@ -2131,10 +2256,10 @@ impl<'w> ServicePass<'w> {
                 self.leave(LEFT_LATER, todo - done);
                 return true;
             }
-            let Some(envelope) = registry.later.pop() else {
+            let Some(mut envelope) = registry.later.pop() else {
                 break;
             };
-            self.left[LEFT_LATER].taken += 1;
+            self.forget_mark(LEFT_LATER, &mut envelope);
             match envelope.command.and_then(|id| registry.decl(id)) {
                 Some(decl) => self.prepare(envelope, decl),
                 None => self.lost(envelope),
@@ -2158,6 +2283,7 @@ impl<'w> ServicePass<'w> {
                 return;
             };
             if let Err(mut back) = registry.later.push(envelope) {
+                self.forget_mark(LEFT_LATER, &mut back);
                 back.fail(registry.busy(crate::gate::MAIN_TRACK));
                 self.out(back);
             }
@@ -2193,11 +2319,13 @@ impl<'w> ServicePass<'w> {
             let Some(held) = registry.held_starts.pop() else {
                 break;
             };
-            self.left[LEFT_HELD].taken += 1;
-            self.announce(held);
+            let marked = held.pending.counted;
+            if !self.announce(held) && marked {
+                // Gone from its list for good: one marked element less.
+                self.left[LEFT_HELD].counted = self.left[LEFT_HELD].counted.saturating_sub(1);
+            }
         }
-        // Each start held was tried: those held again are behind, none waits at the head; a
-        // call that stops early keeps what an earlier one of the pass left.
+        // Each start held was tried: those held again are behind, none waits at the head.
         self.left[LEFT_HELD].left = None;
     }
 
@@ -2205,12 +2333,14 @@ impl<'w> ServicePass<'w> {
     /// only come after. It goes straight to the outbound queue, ahead of the waiting table of
     /// node S2, which only changes the order of different invocations, never that of one.
     /// No room, the job stays readied as it is, its `pending` with it.
-    fn announce(&mut self, held: HeldStart) {
+    /// Whether it was held again, its mark kept.
+    fn announce(&mut self, held: HeldStart) -> bool {
         let HeldStart { pending, ready } = held;
         match self.registry.outbound.push(pending) {
             Ok(()) => {
                 self.woke = true;
                 self.launch(ready);
+                false
             }
             Err(pending) => self.hold(HeldStart { pending, ready }),
         }
@@ -2219,13 +2349,18 @@ impl<'w> ServicePass<'w> {
     /// A prepared job waits for room for its `pending`, kept whole. Its list has a place per
     /// job of the table, each held start holding one: never full; were it so, the job is
     /// given back and its end applied, `busy`.
-    fn hold(&mut self, held: HeldStart) {
-        if let Err(held) = self.registry.held_starts.push(held) {
-            let HeldStart { mut pending, ready } = held;
-            let decl = ready.decl();
-            self.registry.unready_prepared(&mut pending, ready);
-            pending.fail(self.registry.busy(crate::gate::MAIN_TRACK));
-            self.not_started(pending, decl);
+    /// Whether it is held.
+    fn hold(&mut self, held: HeldStart) -> bool {
+        match self.registry.held_starts.push(held) {
+            Ok(()) => true,
+            Err(held) => {
+                let HeldStart { mut pending, ready } = held;
+                let decl = ready.decl();
+                self.registry.unready_prepared(&mut pending, ready);
+                pending.fail(self.registry.busy(crate::gate::MAIN_TRACK));
+                self.not_started(pending, decl);
+                false
+            }
         }
     }
 
@@ -2304,6 +2439,8 @@ impl<'w> ServicePass<'w> {
         match outcome {
             // Waits for an end applied that gives back what it waits for: no lot made to run.
             Ok(crate::decl::Prepared::Later) => {
+                // A new wait: not counted yet.
+                envelope.counted = false;
                 if let Err(mut back) = registry.later.push(envelope) {
                     back.fail(registry.busy(crate::gate::MAIN_TRACK));
                     self.out(back);
@@ -2369,8 +2506,10 @@ impl<'w> ServicePass<'w> {
             return;
         }
         // Applied at its preparation, in this pass, whenever its `pending` goes out: its job
-        // carries the mark of the record, its end is not applied again.
+        // carries the mark of the record, its end is not applied again. Held, it waits anew:
+        // not counted yet.
         self.applied(&mut envelope);
+        envelope.counted = false;
         let held = HeldStart {
             pending: envelope,
             ready,
@@ -2743,12 +2882,44 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn element_begun_has_a_place_for_its_answer() -> Result<(), Box<dyn std::error::Error>> {
+    /// A registry whose global queue and outbound queue hold their least places.
+    fn least_registry() -> Result<Registry, crate::error::RegistrationError> {
         let mut values = crate::tests::settings();
         values.inbound_capacity = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
         values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
-        let registry = crate::tests::registry_with(&values, crate::tests::host(true), |_| Ok(()))?;
+        crate::tests::registry_with(&values, crate::tests::host(true), |_| Ok(()))
+    }
+
+    /// Plays `body` on a pass of node S2 of `registry` begun on `waiting`, past no deadline.
+    fn with_pass(
+        registry: &Registry,
+        waiting: &mut VecDeque<Box<Envelope>>,
+        body: impl FnOnce(&mut ServicePass<'_>),
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let limits = PlayLimits::with_rules(crate::tests::STEPS_NONZERO);
+        let mut lent = crate::tests::TestWorld::new(&limits, crate::tests::LEAST_INBOUND_PLACES);
+        let mut steps = crate::history::NoDocuments;
+        let mut ids = IdSource::new(t3dd_base::SessionSeed(1), 0)?;
+        let mut pass = ServicePass::start(
+            registry,
+            GlobalInput {
+                lent: &mut lent,
+                steps: &mut steps,
+                tick: TickIndex(0),
+                waiting,
+                ids: &mut ids,
+                record: None,
+                deadline: Nanos(u64::MAX),
+            },
+            false,
+        );
+        body(&mut pass);
+        Ok(())
+    }
+
+    #[test]
+    fn element_begun_has_a_place_for_its_answer() -> Result<(), Box<dyn std::error::Error>> {
+        let registry = least_registry()?;
         let room = registry.global_queue.capacity();
         // The table at its reserve, one place left out: what a reader leaves when it takes
         // an answer during a pass.
@@ -2758,36 +2929,91 @@ mod tests {
         }
         while registry.outbound.push(crate::tests::filler()).is_ok() {}
         registry.take_outbound().ok_or("a place made")?;
-        let limits = PlayLimits::with_rules(crate::tests::STEPS_NONZERO);
-        let mut lent = crate::tests::TestWorld::new(&limits, crate::tests::LEAST_INBOUND_PLACES);
-        let mut steps = crate::history::NoDocuments;
-        let mut ids = IdSource::new(t3dd_base::SessionSeed(1), 0)?;
-        let mut pass = ServicePass::start(
-            &registry,
-            GlobalInput {
-                lent: &mut lent,
-                steps: &mut steps,
-                tick: TickIndex(0),
-                waiting: &mut waiting,
-                ids: &mut ids,
-                record: None,
-                deadline: Nanos(u64::MAX),
-            },
-            false,
-        );
-        // The look gives the table to the place left out, the outbound queue full again;
-        // another track then tries to take a place out before the answer is deposited.
-        let other = crate::tests::filler();
-        let answer = crate::tests::filler();
-        let counted = allocation_counter::measure(|| {
-            if pass.may_begin() {
-                let _ = registry.outbound.push(other);
-                put_out(&registry, pass.waiting, answer, &mut pass.woke);
-            }
-        })
-        .count_total;
+        let mut counted = 0;
+        let mut after = 0;
+        with_pass(&registry, &mut waiting, |pass| {
+            // The look gives the table to the place left out, the outbound queue full again;
+            // another track then tries to take a place out before the answer is deposited.
+            let other = crate::tests::filler();
+            let answer = crate::tests::filler();
+            counted = allocation_counter::measure(|| {
+                if pass.may_begin() {
+                    let _ = registry.outbound.push(other);
+                    put_out(&registry, pass.waiting, answer, &mut pass.woke);
+                }
+            })
+            .count_total;
+            after = pass.waiting.len();
+        })?;
         assert_eq!(counted, 0, "the table never grows past its reserve");
-        assert!(pass.waiting.len() <= room);
+        assert!(after <= room);
+        Ok(())
+    }
+
+    /// A command waiting for a retry, of no command, numbered `number`.
+    fn waiting_call(number: u32) -> Box<Envelope> {
+        Box::new(Envelope::new(
+            crate::ids::InvocationId {
+                source: SourceId::live(70),
+                seq: number,
+            },
+            crate::tests::MAIN,
+            CallOrigin::Local,
+            crate::ids::Author::FIRST_PERSON,
+        ))
+    }
+
+    #[test]
+    fn retry_that_changes_the_order_counts_each_wait_once() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let registry = least_registry()?;
+        let mut waiting = VecDeque::new();
+        for number in 1..=5 {
+            registry
+                .later
+                .push(waiting_call(number))
+                .map_err(|_| "a place")?;
+        }
+        // A retry the deadline cuts leaves the first three at the head: each counted once.
+        with_pass(&registry, &mut waiting, |pass| {
+            pass.leave(LEFT_LATER, 3);
+            pass.count_left();
+        })?;
+        assert_eq!(
+            registry.counters.deferred_by_budget.load(Ordering::Relaxed),
+            3
+        );
+        // The next retry takes the first (it ends), puts the two others behind the last two
+        // (an end gave something back), takes the fourth, which waits anew behind them, and
+        // the deadline cuts it before the three left at the head.
+        with_pass(&registry, &mut waiting, |pass| {
+            if let Some(mut first) = registry.later.pop() {
+                pass.forget_mark(LEFT_LATER, &mut first);
+            }
+            pass.rotate_later(2);
+            if let Some(mut fourth) = registry.later.pop() {
+                pass.forget_mark(LEFT_LATER, &mut fourth);
+                fourth.counted = false;
+                let _ = registry.later.push(fourth);
+            }
+            pass.leave(LEFT_LATER, 3);
+            pass.count_left();
+        })?;
+        // Only the fifth waits anew: the second and the third were counted already, the
+        // fourth waits behind them for what is given back, not for the budget.
+        assert_eq!(
+            registry.counters.deferred_by_budget.load(Ordering::Relaxed),
+            4
+        );
+        // And a pass that leaves the same ones again counts none.
+        with_pass(&registry, &mut waiting, |pass| {
+            pass.leave(LEFT_LATER, 3);
+            pass.count_left();
+        })?;
+        assert_eq!(
+            registry.counters.deferred_by_budget.load(Ordering::Relaxed),
+            4
+        );
         Ok(())
     }
 }
