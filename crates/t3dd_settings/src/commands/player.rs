@@ -166,7 +166,12 @@ pub(crate) fn user_create(
                         what: ClearWhat::One(SettingTarget::Name(target.into_boxed_str())),
                         source: Source::User,
                     };
-                    let _ = service.apply_call(call, SettingsEntry::Clear(request));
+                    // Its answer keeps no place for a refusal: a note of the lot.
+                    if let ReplyOutcome::Cleared(Ok(cleared)) =
+                        service.apply_call(call, SettingsEntry::Clear(request))
+                    {
+                        service.note_refused(&cleared.refused);
+                    }
                 }
             }
             let registry = service.registry();
@@ -240,6 +245,7 @@ pub(crate) fn save_to_user(
                         if outcome.status == WriteStatus::Done {
                             saved += 1;
                         }
+                        service.note_refused(&outcome.refused);
                     }
                     ReplyOutcome::Written(Err(refusal)) => {
                         return Err(refusal_error(service.registry(), &name, &refusal));
@@ -251,7 +257,11 @@ pub(crate) fn save_to_user(
                         what: ClearWhat::One(SettingTarget::Name(name)),
                         source: Source::Session,
                     };
-                    let _ = service.apply_call(call, SettingsEntry::Clear(request));
+                    if let ReplyOutcome::Cleared(Ok(cleared)) =
+                        service.apply_call(call, SettingsEntry::Clear(request))
+                    {
+                        service.note_refused(&cleared.refused);
+                    }
                 }
             }
             Ok(saved)

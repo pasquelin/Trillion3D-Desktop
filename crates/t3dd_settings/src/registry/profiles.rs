@@ -39,6 +39,14 @@ impl CompiledProfile {
         sorted_get(&self.values, key)
     }
 
+    /// Puts back the value it gave `key`, taken out by a refusal that went back.
+    pub(crate) fn put(&mut self, key: SettingKey, entry: ProfileEntry) {
+        match self.values.binary_search_by_key(&key, |(held, _)| *held) {
+            Ok(at) => self.values[at].1 = entry,
+            Err(at) => self.values.insert(at, (key, entry)),
+        }
+    }
+
     /// Takes out the value it gives `key`, if any.
     pub(crate) fn take(&mut self, key: SettingKey) -> Option<ProfileEntry> {
         self.values
@@ -79,6 +87,18 @@ impl ProfileBook {
     pub(crate) fn free(&self, selector: SettingKey) -> Option<&CompiledProfile> {
         self.profiles
             .binary_search_by(|profile| (profile.selector, profile.id).cmp(&(selector, None)))
+            .ok()
+            .and_then(|at| self.profiles.get(at))
+    }
+
+    /// The profile of `selector` named `name` (`None` for a free one).
+    pub(crate) fn profile(
+        &self,
+        selector: SettingKey,
+        name: Option<NameId>,
+    ) -> Option<&CompiledProfile> {
+        self.profiles
+            .binary_search_by(|profile| (profile.selector, profile.id).cmp(&(selector, name)))
             .ok()
             .and_then(|at| self.profiles.get(at))
     }

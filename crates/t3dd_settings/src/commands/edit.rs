@@ -34,7 +34,7 @@ use t3dd_base::{ErrorCode, NameKey};
 use t3dd_collections::ContentHash;
 use t3dd_command::{
     Applied, CommandError, ControlCtx, EditCtx, FileWrite, InvocationId, JobCtx, JobState, JobStep,
-    Prepared, StoragePath, StorageRoot,
+    Prepared, StoragePath,
 };
 
 use crate::address::UserProfileId;
@@ -352,10 +352,8 @@ pub(crate) fn project_path_refusal(text: &str) -> Option<&'static str> {
     if folders.any(|folder| folder == "." || folder == "..") {
         return Some(PATH_DOTS);
     }
-    // What is left reads as written: the same rule as the path of the engine.
-    StoragePath::new(StorageRoot::Project, text)
-        .is_none()
-        .then_some(PATH_EMPTY_FOLDER)
+    // What is left reads as written: every rule of the path of the engine is said above.
+    None
 }
 
 /// Why a path is refused: its length.
@@ -874,6 +872,13 @@ fn pose(
 ) -> Result<Vec<String>, CommandError> {
     let mut refused: Vec<SettingKey> = Vec::new();
     for prepared in work.prepared.drain(..).flatten() {
+        // The file written: a line of another file the judgment took out is no value of the
+        // call refused (N3).
+        let path = prepared
+            .snapshot
+            .origin
+            .as_ref()
+            .map_or_else(Box::default, |origin| origin.path.clone());
         let ReplyOutcome::Swapped(swapped) =
             service.apply_call(call, SettingsEntry::SwapSource(prepared))
         else {
@@ -900,7 +905,13 @@ fn pose(
                 .errors
                 .iter()
                 .skip(swapped.read_errors)
-                .chain(swapped.refused.iter().map(|(_, error)| error))
+                .chain(
+                    swapped
+                        .refused
+                        .iter()
+                        .filter(|(file, _)| *file == path)
+                        .map(|(_, error)| error),
+                )
                 .filter_map(|error| error.key.filter(|key| work.written.contains(key))),
         );
     }
@@ -922,7 +933,19 @@ fn pose(
             what: ClearWhat::One(SettingTarget::Name(name)),
             source: Source::Session,
         };
-        let _ = service.apply_call(call, SettingsEntry::Clear(request));
+        // What its judgment refuses is the answer of the call, as the refusals of its swaps
+        // (`docs/design/reglages.md`, amendment 19, point 51 (c)).
+        if let ReplyOutcome::Cleared(Ok(cleared)) =
+            service.apply_call(call, SettingsEntry::Clear(request))
+        {
+            let index = service.registry().decl_index();
+            result.refused.extend(
+                cleared
+                    .refused
+                    .iter()
+                    .map(|line| crate::commands::files::refused_line(index, line)),
+            );
+        }
     }
     let refused: Vec<String> = refused
         .iter()

@@ -607,7 +607,9 @@ impl SettingsRegistry {
             held.position = fresh.position;
             held.clamped = fresh.clamped;
             held.derived_clamped = fresh.derived_clamped;
-            self.note_judged(key, ctx);
+            if value_changed || moved {
+                self.note_judged(key, ctx);
+            }
             if value_changed {
                 self.settle_reference(key, ctx);
                 self.mark_dependents(key, ctx);
@@ -703,18 +705,48 @@ impl SettingsRegistry {
             .settings
             .iter()
             .any(|named| !members.iter().any(|&key| self.names_setting(key, named)));
+        if misnamed && !self.judging.misnamed.contains(&set) {
+            self.judging.misnamed.push(set);
+        }
+        // The settings in cause: those named (all, when none is), and, from one to the next,
+        // those the rule of a derived default in cause reads (point 51 (a)). Made on a refusal
+        // alone.
+        let mut cause_keys: Vec<SettingKey> = members
+            .iter()
+            .copied()
+            .filter(|&key| !any_named || self.named_by(key, &error))
+            .collect();
+        let mut at = 0;
+        while let Some(&key) = cause_keys.get(at) {
+            at += 1;
+            let derived = self
+                .resolved_at(key, self.ctx_for(key, ctx))
+                .is_some_and(|held| follows_rule(held.position));
+            let reads = match self.info(key).map(|info| &info.decl.default) {
+                Some(DefaultRule::Derived { reads, .. }) if derived => *reads,
+                _ => &[],
+            };
+            for name in reads {
+                if let Lookup::Found { key: read, .. } = self.decl_index().lookup(name)
+                    && !cause_keys.contains(&read)
+                {
+                    cause_keys.push(read);
+                }
+            }
+        }
         // The selector that arrives, first; then the best line so far: its key, its context,
         // where it stands, and its rank.
         let mut cause: Option<(SettingKey, Ctx, Line)> = None;
         let mut best: Option<(SettingKey, Ctx, Line, LineRank)> = None;
-        for &key in members {
-            if any_named && !self.named_by(key, &error) {
-                continue;
-            }
+        let mut imposed: Option<Ctx> = None;
+        for &key in &cause_keys {
             let at_ctx = self.ctx_for(key, ctx);
             let Some(position) = self.resolved_at(key, at_ctx).map(|held| held.position) else {
                 continue;
             };
+            if matches!(position, Position::Imposed { .. }) {
+                imposed.get_or_insert(at_ctx);
+            }
             if cause.is_none()
                 && let Position::Profile { selector, .. } = position
             {
@@ -740,14 +772,16 @@ impl SettingsRegistry {
                 best = Some((key, at_ctx, line, rank));
             }
         }
-        if misnamed && !self.judging.misnamed.contains(&set) {
-            self.judging.misnamed.push(set);
-        }
         let (key, at_ctx, line, restore) = match (cause, best) {
             (Some((selector, at_ctx, line)), _) => (selector, at_ctx, line, true),
             (None, Some((key, at_ctx, line, rank))) => (key, at_ctx, line, !rank.foreign),
+            // No line can leave, and a value imposed is in cause: the imposition of the set
+            // leaves (point 50).
+            (None, None) if let Some(at_ctx) = imposed => {
+                return self.withdraw_imposition(set, ctx, at_ctx, &error);
+            }
             (None, None) => {
-                if self.judging.arriving.is_none() && !self.judging.declared.contains(&set) {
+                if !self.judging.declared.contains(&set) {
                     self.judging.declared.push(set);
                 }
                 return None;
@@ -760,9 +794,10 @@ impl SettingsRegistry {
             message.push_str("; refused in ");
             message.push_str(&self.context_text(ctx));
         }
-        let (entry, path) = self.take_line(key, at_ctx, line, restore)?;
+        let (entry, path, file) = self.take_line(key, at_ctx, line, restore)?;
+        // A place only for a line of a file, the file it names (point 51 (d)).
         let at = match entry.origin {
-            ValueOrigin::File(at) => at,
+            ValueOrigin::File(at) if !path.is_empty() => at,
             _ => Default::default(),
         };
         self.judging.errors.push((
@@ -774,13 +809,129 @@ impl SettingsRegistry {
                 key: Some(key),
             },
         ));
-        if let EntryValue::Value(value) = entry.value {
+        // In a series of values imposed, the line is kept: it comes back if the imposition
+        // itself leaves (point 50).
+        if self.judging.imposing {
+            self.judging.withdrawn.push(Withdrawn {
+                set,
+                judged: ctx,
+                key,
+                ctx: at_ctx,
+                line,
+                entry,
+                file,
+                said: self.judging.errors.len() - 1,
+            });
+        } else if let EntryValue::Value(value) = entry.value {
             self.release_value(value);
         }
         Some(Removed {
             key,
             ctx: at_ctx,
             everywhere: !line.is_own(),
+        })
+    }
+
+    /// The imposition of `set` in `ctx` leaves, refused by its check when no line can leave
+    /// (`docs/design/reglages.md`, amendment 19, point 50): the values imposed before come
+    /// back, or none; the lines that left for it come back; the refusal is a note of its
+    /// series, with the setting, the value refused and the check. Runs on such a refusal alone.
+    fn withdraw_imposition(
+        &mut self,
+        set: usize,
+        judged: Ctx,
+        ctx: Ctx,
+        error: &CombinationError,
+    ) -> Option<Removed> {
+        let members = self.sets.get(set).map(|state| state.members.clone())?;
+        let type_name = self.sets.get(set).map(|state| state.decl.type_name)?;
+        let mut withdrawn: Option<SettingKey> = None;
+        let mut released = Vec::new();
+        {
+            let context = self.context_mut(ctx)?;
+            for &key in &members {
+                let Ok(at) = context
+                    .imposed
+                    .binary_search_by_key(&key, |(held, _)| *held)
+                else {
+                    continue;
+                };
+                // The former value of this imposition, taken: the next refusal takes none.
+                let former = context.imposed_before.as_mut().and_then(|before| {
+                    before
+                        .binary_search_by_key(&key, |(held, _)| *held)
+                        .ok()
+                        .map(|at| before.remove(at).1)
+                });
+                let refused = match former {
+                    Some(value) => core::mem::replace(&mut context.imposed[at].1, value),
+                    None => context.imposed.remove(at).1,
+                };
+                released.push(refused);
+                withdrawn.get_or_insert(key);
+            }
+        }
+        let said = released
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        for value in released {
+            self.release_value(value);
+        }
+        let key = withdrawn?;
+        for &member in &members {
+            self.mark(member, ctx);
+        }
+        // The lines that left for it come back, and what was said of them goes.
+        let mut at = self.judging.withdrawn.len();
+        while at > 0 {
+            at -= 1;
+            if (
+                self.judging.withdrawn[at].set,
+                self.judging.withdrawn[at].judged,
+            ) != (set, judged)
+            {
+                continue;
+            }
+            let kept = self.judging.withdrawn.remove(at);
+            if kept.said < self.judging.errors.len() {
+                self.judging.errors.remove(kept.said);
+                for later in &mut self.judging.withdrawn {
+                    if later.said > kept.said {
+                        later.said -= 1;
+                    }
+                }
+            }
+            let everywhere = !kept.line.is_own();
+            self.put_line(kept.key, kept.ctx, kept.line, kept.entry, kept.file);
+            if everywhere {
+                self.mark_everywhere(kept.key);
+            } else {
+                self.mark(kept.key, kept.ctx);
+            }
+        }
+        self.judging.errors.push((
+            Box::default(),
+            FileError {
+                code: codes::INVALID_COMBINATION,
+                at: Default::default(),
+                message: format!(
+                    "{}: the value imposed by its authority ({said}) breaks the check of \
+                     {type_name}: {}; the imposition leaves, the values imposed before come back \
+                     in {}",
+                    self.name(key),
+                    error.reason,
+                    self.context_text(ctx)
+                )
+                .into_boxed_str(),
+                key: Some(key),
+            },
+        ));
+        Some(Removed {
+            key,
+            ctx,
+            everywhere: false,
         })
     }
 
@@ -1072,10 +1223,33 @@ impl SettingsRegistry {
         ctx: Ctx,
         line: Line,
         restore: bool,
-    ) -> Option<(SourceEntry, Box<str>)> {
-        let path_of = |origin: Option<&crate::source::FileOrigin>| -> Box<str> {
-            origin.map_or_else(Box::default, |origin| origin.path.clone())
+    ) -> Option<(SourceEntry, Box<str>, usize)> {
+        // The path of the file of a line, only when it comes from a file (point 51 (d)): a line
+        // a command posed has none.
+        let path_of =
+            |entry: &SourceEntry, origin: Option<&crate::source::FileOrigin>| -> Box<str> {
+                match (entry.origin, origin) {
+                    (ValueOrigin::File(_), Some(origin)) => origin.path.clone(),
+                    _ => Box::default(),
+                }
+            };
+        // A line of the session names the file of the import that posed it now, and no other.
+        let imported = line_is_session_common(line)
+            && self.judging.import_origin.is_some()
+            && self.judging.arriving_keys.contains(&key);
+        // The line is found before the former entry is taken back (N4).
+        let found = match line {
+            Line::SessionCommon => self.session.get(key.index())?.is_some(),
+            Line::SessionAimed => sorted_get(&self.context(ctx)?.session, key).is_some(),
+            Line::UserCommon => self.user.get(key.index())?.is_some(),
+            Line::UserOwn | Line::Scene => self.context(ctx)?.own.get(key).is_some(),
+            Line::Platform(at) => self.platforms.get(at)?.snapshot.get(key).is_some(),
+            Line::Project => self.project.get(key).is_some(),
+            Line::Profile(selector, name) => self.book.profile(selector, name)?.get(key).is_some(),
         };
+        if !found {
+            return None;
+        }
         let former = if restore {
             self.take_stashed(key)
         } else {
@@ -1085,35 +1259,39 @@ impl SettingsRegistry {
             Line::SessionCommon => {
                 let slot = self.session.get_mut(key.index())?;
                 let taken = core::mem::replace(slot, former)?;
-                // A line an import read from its file names that file.
-                let path = match taken.origin {
-                    ValueOrigin::File(_) => self.judging.import_path.clone(),
-                    _ => Box::default(),
+                let path = if imported {
+                    path_of(&taken, self.judging.import_origin.as_ref())
+                } else {
+                    Box::default()
                 };
-                Some((taken, path))
+                Some((taken, path, 0))
             }
             Line::SessionAimed => {
                 let taken = sorted_pose(&mut self.context_mut(ctx)?.session, key, former)?;
-                Some((taken, Box::default()))
+                Some((taken, Box::default(), 0))
             }
             Line::UserCommon => {
                 let slot = self.user.get_mut(key.index())?;
                 let taken = core::mem::replace(slot, former)?;
-                Some((taken, path_of(self.user_origin.as_ref())))
+                let path = path_of(&taken, self.user_origin.as_ref());
+                Some((taken, path, 0))
             }
             Line::UserOwn | Line::Scene => {
                 let own = &mut self.context_mut(ctx)?.own;
                 let taken = sorted_pose(&mut own.values, key, former)?;
-                Some((taken, path_of(own.origin.as_ref())))
+                let path = path_of(&taken, own.origin.as_ref());
+                Some((taken, path, 0))
             }
             Line::Platform(at) => {
                 let snapshot = &mut self.platforms.get_mut(at)?.snapshot;
                 let taken = sorted_pose(&mut snapshot.values, key, former)?;
-                Some((taken, path_of(snapshot.origin.as_ref())))
+                let path = path_of(&taken, snapshot.origin.as_ref());
+                Some((taken, path, 0))
             }
             Line::Project => {
                 let taken = sorted_pose(&mut self.project.values, key, former)?;
-                Some((taken, path_of(self.project.origin.as_ref())))
+                let path = path_of(&taken, self.project.origin.as_ref());
+                Some((taken, path, 0))
             }
             // A value of a profile names the file of its profile (point 47 (c)).
             Line::Profile(selector, name) => {
@@ -1126,8 +1304,56 @@ impl SettingsRegistry {
                         origin: taken.origin,
                     },
                     path,
+                    taken.file,
                 ))
             }
+        }
+    }
+
+    /// Puts back the line `line` of `key` in `ctx`, taken out for an imposition that left
+    /// (`docs/design/reglages.md`, amendment 19, point 50); `file` is the file of a value of a
+    /// profile.
+    fn put_line(&mut self, key: SettingKey, ctx: Ctx, line: Line, entry: SourceEntry, file: usize) {
+        let former = match line {
+            Line::SessionCommon => self
+                .session
+                .get_mut(key.index())
+                .and_then(|slot| slot.replace(entry)),
+            Line::SessionAimed => self
+                .context_mut(ctx)
+                .and_then(|context| sorted_pose(&mut context.session, key, Some(entry))),
+            Line::UserCommon => self
+                .user
+                .get_mut(key.index())
+                .and_then(|slot| slot.replace(entry)),
+            Line::UserOwn | Line::Scene => self
+                .context_mut(ctx)
+                .and_then(|context| sorted_pose(&mut context.own.values, key, Some(entry))),
+            Line::Platform(at) => self
+                .platforms
+                .get_mut(at)
+                .and_then(|held| sorted_pose(&mut held.snapshot.values, key, Some(entry))),
+            Line::Project => sorted_pose(&mut self.project.values, key, Some(entry)),
+            Line::Profile(selector, name) => {
+                if let Some(profile) = self.book.profile_mut(selector, name) {
+                    profile.put(
+                        key,
+                        crate::registry::profiles::ProfileEntry {
+                            value: entry.value,
+                            origin: entry.origin,
+                            file,
+                        },
+                    );
+                }
+                None
+            }
+        };
+        if let Some(SourceEntry {
+            value: EntryValue::Value(value),
+            ..
+        }) = former
+        {
+            self.release_value(value);
         }
     }
 
@@ -1671,11 +1897,9 @@ impl SettingsRegistry {
             // write posed (point 47 (b)).
             let left = !self.judging.arriving_keys.contains(&key);
             self.release_stash(out);
-            if !self.judging.errors.is_empty() {
-                refused = core::mem::take(&mut self.judging.errors);
-                if left {
-                    return Err(Refusal::Judged { refused });
-                }
+            refused = self.take_judged_refusals();
+            if left && !refused.is_empty() {
+                return Err(Refusal::Judged { refused });
             }
         }
         let after = self.resolved_at(key, ctx).cloned().unwrap_or_else(|| {
@@ -1690,6 +1914,16 @@ impl SettingsRegistry {
         let mut outcome = self.outcome((key, ctx, set), written, changed, after, source);
         outcome.refused = refused;
         Ok(outcome)
+    }
+
+    /// The refusals of the judgment of a change, for its answer: none taken, nothing allocated,
+    /// the list kept with its capacity.
+    fn take_judged_refusals(&mut self) -> Vec<(Box<str>, FileError)> {
+        if self.judging.errors.is_empty() {
+            Vec::new()
+        } else {
+            core::mem::take(&mut self.judging.errors)
+        }
     }
 
     /// The entries the change kept until its judgment ended: those no refusal gave back leave
@@ -1835,11 +2069,7 @@ impl SettingsRegistry {
         }
         self.drain(Cause::Clear, invocation, subscribed, out);
         // What the judgment refused: the answer of this clear (point 47 (c)).
-        let refused = if self.judging.errors.is_empty() {
-            Vec::new()
-        } else {
-            core::mem::take(&mut self.judging.errors)
-        };
+        let refused = self.take_judged_refusals();
         Ok(ClearOutcome { removed, refused })
     }
 
@@ -1994,12 +2224,11 @@ impl SettingsRegistry {
                 Ctx::Common
             }
             FileLayer::Session => {
-                // Its lines that leave name its file (point 47 (c)).
+                // Its lines that leave name its file (point 47 (c)): its origin moved out while it
+                // is judged, given back to it after, never copied.
                 if self.judging.on {
-                    self.judging.import_path = snapshot
-                        .origin
-                        .as_ref()
-                        .map_or_else(Box::default, |origin| origin.path.clone());
+                    self.judging.import_origin = snapshot.origin.take();
+                    self.judging.import_returned_to = out.released_sources.len();
                 }
                 // Posed, what an import says: each entry whose value changes the session (one
                 // it did not hold, or held with another value), counted in the same pass.
@@ -2092,18 +2321,20 @@ impl SettingsRegistry {
         self.drain(Cause::File, invocation, subscribed, out);
         self.judging.arriving = None;
         self.release_stash(out);
-        self.judging.import_path = Box::default();
+        // The origin of an import goes back to its file, which leaves to be freed off the frame.
+        if let Some(origin) = self.judging.import_origin.take()
+            && let Some(snapshot) = out
+                .released_sources
+                .get_mut(self.judging.import_returned_to)
+        {
+            snapshot.origin = Some(origin);
+        }
         // What the judgment refused: the answer of this swap, each line with its own file,
         // which may be another one (point 47 (c)), in the order of the files.
-        let refused = if self.judging.errors.is_empty() {
-            Vec::new()
-        } else {
-            let mut refused = core::mem::take(&mut self.judging.errors);
-            refused.sort_by(|(a, first), (b, second)| {
-                (a, first.at.line, first.at.column).cmp(&(b, second.at.line, second.at.column))
-            });
-            refused
-        };
+        let mut refused = self.take_judged_refusals();
+        refused.sort_by(|(a, first), (b, second)| {
+            (a, first.at.line, first.at.column).cmp(&(b, second.at.line, second.at.column))
+        });
         SwapOutcome {
             changed: count,
             posed,
@@ -2648,7 +2879,11 @@ impl SettingsRegistry {
     ) {
         // Resolved, then judged: a line a check refuses leaves, and what it reached is
         // resolved again, until every set touched passes (`docs/design/reglages.md`,
-        // amendment 19, point 40).
+        // amendment 19, point 40). In the series of values imposed, the lines that leave are
+        // kept, to come back if the imposition itself leaves (point 50).
+        // A series that resolves values imposed since the last one (a fact that matured before
+        // them) keeps its lines too: the work is one list.
+        self.judging.imposing = cause == Cause::Imposed || self.judging.imposed_kept;
         loop {
             self.drain_work(cause, invocation, subscribed, out);
             match self.judge_step() {
@@ -2657,7 +2892,57 @@ impl SettingsRegistry {
                 None => break,
             }
         }
+        if self.judging.imposing {
+            self.end_impositions();
+        }
+        // A set refused that no line mends (its defaults, a fact its rules read): a note of
+        // the series, never silence (point 51 (a)).
+        for at in 0..self.judging.declared.len() {
+            let Some(decl) = self
+                .judging
+                .declared
+                .get(at)
+                .and_then(|set| self.sets.get(*set))
+                .map(|state| state.decl)
+            else {
+                continue;
+            };
+            out.notes.push(Note {
+                code: codes::INVALID_COMBINATION,
+                key: None,
+                message: format!(
+                    "{}: its check refuses, and no line can leave: its defaults, or a fact its \
+                     rules read, are in cause",
+                    decl.type_name
+                )
+                .into_boxed_str(),
+            });
+        }
         self.judging.declared.clear();
+    }
+
+    /// The end of a series of values imposed: the lines kept for them and the former
+    /// impositions leave to be freed off the frame.
+    fn end_impositions(&mut self) {
+        self.judging.imposing = false;
+        while let Some(kept) = self.judging.withdrawn.pop() {
+            if let EntryValue::Value(value) = kept.entry.value {
+                self.release_value(value);
+            }
+        }
+        // Nothing kept since the last series: no world is read.
+        if !core::mem::take(&mut self.judging.imposed_kept) {
+            return;
+        }
+        let mut leaving = core::mem::take(&mut self.leaving);
+        for context in &mut self.tracks {
+            for (_, value) in context.imposed_before.take().into_iter().flatten() {
+                if !value.is_scalar() {
+                    leaving.push(value);
+                }
+            }
+        }
+        self.leaving = leaving;
     }
 
     /// Resolves again every setting on the work list, in the order of the dependencies, and
@@ -3479,6 +3764,7 @@ impl SettingsRegistry {
             session: Vec::new(),
             own,
             imposed: Vec::new(),
+            imposed_before: None,
             authority: None,
             apply_at: None,
             references,
@@ -3541,6 +3827,9 @@ impl SettingsRegistry {
             });
             self.judging.own_only = true;
             self.note_all_judged(ctx, Some(scope));
+            // The work waiting for the next pass (values imposed on another world) is set aside,
+            // its capacity kept, and given back after (point 51 (b)).
+            core::mem::swap(&mut self.work, &mut self.judging.waiting);
             // The path of a pass (point 47 (d)): the line that leaves is marked in the context,
             // what it reaches is resolved again, and each set a new value reaches is judged
             // again.
@@ -3548,6 +3837,7 @@ impl SettingsRegistry {
                 self.mark(removed.key, removed.ctx);
                 self.resettle();
             }
+            core::mem::swap(&mut self.work, &mut self.judging.waiting);
             self.judging.arriving = None;
             self.judging.own_only = false;
             self.judging.declared.clear();
@@ -3708,6 +3998,17 @@ impl SettingsRegistry {
             .map(|(key, _)| *key)
             .chain(values.iter().map(|(key, _)| key))
             .collect();
+        // What was imposed before this series comes back when a check refuses the imposition
+        // (`docs/design/reglages.md`, amendment 19, point 50): kept, moved, never copied; a
+        // second imposition in the same series keeps the first former one.
+        if context.imposed_before.is_none() {
+            context.imposed_before = Some(former);
+            self.judging.imposed_kept = true;
+        } else {
+            for (_, value) in former {
+                self.release_value(value);
+            }
+        }
         for key in keys {
             self.mark(key, ctx);
         }
@@ -4114,12 +4415,43 @@ pub(crate) struct JudgeScratch {
     arriving_keys: Vec<SettingKey>,
     /// The entries a change replaced, until the judgment ends.
     stash: Vec<(SettingKey, SourceEntry)>,
-    /// The path of the file an import into the session reads, while it is judged.
-    import_path: Box<str>,
+    /// The origin of the file an import into the session reads, moved out of it while it is
+    /// judged, and where it goes back.
+    import_origin: Option<crate::source::FileOrigin>,
+    import_returned_to: usize,
+    /// The work of a pass set aside while a context is born.
+    waiting: std::collections::BinaryHeap<crate::registry::Work>,
+    /// Whether the drain judges a series of values imposed: the lines that leave are kept.
+    imposing: bool,
+    /// Whether a world keeps its former imposition since the last series of values imposed.
+    imposed_kept: bool,
+    /// The lines kept, to come back if the imposition they left for leaves itself.
+    withdrawn: Vec<Withdrawn>,
     /// The sets refused for their defaults alone, which no line mends.
     pub(crate) declared: Vec<usize>,
     /// The sets whose check named a setting they do not hold.
     misnamed: Vec<usize>,
+}
+
+/// A line that left in a series of values imposed, kept to come back (point 50).
+#[derive(Debug)]
+struct Withdrawn {
+    /// The set whose judgment took it out, and the context it was judged in.
+    set: usize,
+    judged: Ctx,
+    key: SettingKey,
+    ctx: Ctx,
+    line: Line,
+    entry: SourceEntry,
+    /// The file of a value of a profile.
+    file: usize,
+    /// Where its refusal lies in the refusals of the series.
+    said: usize,
+}
+
+/// Whether `line` is the common entry of the session.
+fn line_is_session_common(line: Line) -> bool {
+    matches!(line, Line::SessionCommon)
 }
 
 impl JudgeScratch {

@@ -167,6 +167,10 @@ pub(crate) struct Context {
     pub(crate) own: SourceSnapshot,
     /// The values imposed by the world that decides, sorted (a world only).
     pub(crate) imposed: Vec<(SettingKey, SettingValue)>,
+    /// The values imposed before the imposition not yet judged, sorted: what comes back when
+    /// the check of a set refuses it (`docs/design/reglages.md`, amendment 19, point 50). Kept
+    /// from `impose` to the end of the series that applies it.
+    pub(crate) imposed_before: Option<Vec<(SettingKey, SettingValue)>>,
     pub(crate) authority: Option<TrackId>,
     pub(crate) apply_at: Option<TickIndex>,
     /// The running values of the sets with fields of its scope.
@@ -224,7 +228,7 @@ pub(crate) struct WaitingFact {
 }
 
 /// One entry of the work list: the rank of the setting, the setting, its context.
-type Work = Reverse<(u32, u32, Ctx)>;
+pub(crate) type Work = Reverse<(u32, u32, Ctx)>;
 
 /// The registry moves into the settings task, on another thread: checked when compiling.
 const _: fn() = || {

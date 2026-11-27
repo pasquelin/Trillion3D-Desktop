@@ -248,6 +248,20 @@ impl SettingsService {
         self.apply_entry(invocation_word(call), entry, !replayed(call))
     }
 
+    /// The refusals of the judgment of a change whose command keeps no place for them (the
+    /// session given up after a write to a file, a profile created without its starting
+    /// values): notes of the lot, never dropped (`docs/design/reglages.md`, amendment 19,
+    /// point 51 (c)).
+    pub(crate) fn note_refused(&mut self, refused: &[(Box<str>, crate::source::FileError)]) {
+        for (path, error) in refused {
+            self.out.notes.push(crate::registry::types::Note {
+                code: error.code,
+                key: error.key,
+                message: crate::registry::types::line_refusal_text(path, error).into_boxed_str(),
+            });
+        }
+    }
+
     /// Applies `entry`, marking the files of the player it changes when `marks_files`.
     fn apply_entry(
         &mut self,
