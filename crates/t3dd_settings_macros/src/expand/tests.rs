@@ -231,6 +231,16 @@ fn a_constant_is_written_only_where_it_computes() -> Result<(), String> {
             #[setting(default = !false, machine = none, origin = "reasoning: a test",
                       sources = "project", writer = author)]
             flag: bool,
+            /// The whole width of a byte, its least bound at the end of the type.
+            #[reflect(range(-128..=127), unit = "none")]
+            #[setting(default = 0, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            tilt: i8,
+            /// An optional default of an operator.
+            #[reflect(range(-8..=8), unit = "none")]
+            #[setting(default = Some(-4), machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            lean: Option<i16>,
         }
     };
     let code = written(&input)?;
@@ -238,6 +248,9 @@ fn a_constant_is_written_only_where_it_computes() -> Result<(), String> {
         "const COUNT_DEFAULT : u32 = 2 * 2 ;",
         "const FLAG_DEFAULT : bool = ! false ;",
         "const SMALL_DEFAULT : u8 = 4 ;",
+        "const TILT_RANGE : :: core :: ops :: RangeInclusive < i8 > = :: core :: ops :: \
+         RangeInclusive :: new (- 128 , 127) ;",
+        "const LEAN_DEFAULT : Option < i16 > = Some (- 4) ;",
     ] {
         holds(&code, part)?;
     }

@@ -1,5 +1,7 @@
 //! What the commands that run at once read (`docs/design/reglages.md` §9, amendment 16, point
-//! 6): `setting.search`, `setting.get_schema`, `setting.coverage.check`. Nothing live: the
+//! 6): `setting.search` and `setting.get_schema`; and the coverage of the declarations, which
+//! `setting.coverage.check` computes at node S2 from the state of the service (amendment 19,
+//! point 48 (a)). Nothing live in what is frozen: the
 //! catalogue (`SettingsCatalog`) and the search (`SettingsSearch`), both made once at the
 //! freeze, on the thread of the facade, and published with the registry of commands; read
 //! without a lock from any thread.
@@ -34,16 +36,13 @@ struct Entry {
 }
 
 /// The search of the settings and the texts of each setting, made once at the freeze and
-/// published with the registry of commands: what `setting.search`, `setting.describe` and
-/// `setting.coverage.check` read, never a live value.
+/// published with the registry of commands: what `setting.search` and `setting.describe`
+/// read, never a live value.
 pub struct SettingsSearch {
     index: SearchIndex,
     entries: Vec<Entry>,
     /// `setting.search_page_size` at the freeze: the hits of a search that gives no `limit`.
     page_size: u32,
-    /// The coverage of the declarations for a host in development; none for a shipped game,
-    /// which never computes it (`docs/design/reglages.md`, amendment 19, point 41 (b)).
-    coverage: Option<CoverageResult>,
     /// Every key, in the order of the names: what `setting.list`, `setting.get {prefix}` and
     /// `setting.export` walk, never sorted again.
     by_name: Vec<SettingKey>,
@@ -112,7 +111,6 @@ impl SettingsSearch {
             index: SearchIndex::build(&documents, settings),
             entries,
             page_size,
-            coverage: (!crate::commands::answer::shipped(registry)).then(|| coverage(registry)),
             by_name,
         }
     }
@@ -151,14 +149,10 @@ impl SettingsSearch {
             .map_or("", |entry| &entry.description)
     }
 
-    /// The report of the coverage of the declarations (C-9), made at the freeze of a host in
-    /// development: what `setting.coverage.check` gives; none in a shipped game.
-    pub fn coverage(&self) -> Option<&CoverageResult> {
-        self.coverage.as_ref()
-    }
-
-    /// The report of the coverage of the declarations of `registry`, computed now: what the
-    /// test of the coverage reads on each host and each machine.
+    /// The report of the coverage of the declarations of `registry`, computed now, from its
+    /// state (`docs/design/reglages.md`, amendment 19, point 48 (a)): what
+    /// `setting.coverage.check` answers at each call, and what the check of the coverage reads
+    /// on each host and each machine. No host computes it at its start.
     pub fn coverage_of(registry: &SettingsRegistry) -> CoverageResult {
         coverage(registry)
     }
@@ -172,10 +166,10 @@ impl SettingsSearch {
 /// bound, which only the join of `dev.settings_coverage.check` to the listing of the code
 /// verifies (`docs/design/reglages.md`, amendment 19, points 16, 18 and 41 (c)); the checks of
 /// a set that named a setting it does not hold (point 43 (b)). One line per declaration: the
-/// settings per key of one field share theirs, read at the first key. Computed at the freeze
-/// of a host that is no shipped game, never at that of a shipped game (point 41 (b)), and by
-/// `SettingsSearch::coverage_of`, which the test `settings_coverage` calls on a registry per
-/// profile of host and per synthetic machine.
+/// settings per key of one field share theirs, read at the first key. Computed at each call
+/// of `setting.coverage.check`, at node S2, and by `SettingsSearch::coverage_of`, which the
+/// test `settings_coverage` calls on a registry per profile of host and per synthetic machine;
+/// never at the start of a host (point 48 (a)).
 fn coverage(registry: &SettingsRegistry) -> CoverageResult {
     let index = registry.decl_index();
     let mut result = CoverageResult {
@@ -264,11 +258,45 @@ fn named_constants(texts: &SettingTexts) -> impl Iterator<Item = (&'static str, 
 }
 
 /// The constants named in `text`: each path of names joined by `::` whose last segment is in
-/// capitals, with a letter in it.
+/// capitals, with a letter in it, out of a text or a character between quotes
+/// (`String::from("RGB")` names none; `docs/design/reglages.md`, amendment 19, point 48 (e)).
 fn constants_in(text: &'static str) -> impl Iterator<Item = &'static str> {
-    text.split(|letter: char| !(letter.is_ascii_alphanumeric() || letter == '_' || letter == ':'))
+    unquoted(text).into_iter().flat_map(|part| {
+        part.split(|letter: char| {
+            !(letter.is_ascii_alphanumeric() || letter == '_' || letter == ':')
+        })
         .map(|path| path.trim_matches(':'))
         .filter(|path| names_a_constant(path))
+    })
+}
+
+/// The parts of `text` out of quotes: a text between `"`, its escapes read, and a character
+/// between `'`.
+fn unquoted(text: &'static str) -> Vec<&'static str> {
+    let mut parts = Vec::new();
+    let mut from = 0;
+    let mut letters = text.char_indices();
+    while let Some((at, letter)) = letters.next() {
+        if letter != '"' && letter != '\'' {
+            continue;
+        }
+        parts.push(&text[from..at]);
+        // To the closing quote, past an escaped one.
+        let mut escaped = false;
+        from = text.len();
+        for (end, inner) in letters.by_ref() {
+            if escaped {
+                escaped = false;
+            } else if inner == '\\' {
+                escaped = true;
+            } else if inner == letter {
+                from = end + inner.len_utf8();
+                break;
+            }
+        }
+    }
+    parts.push(&text[from..]);
+    parts
 }
 
 /// Whether `text` is the path of a constant: segments of a name joined by `::`, the last in
@@ -582,7 +610,11 @@ mod tests {
 
     #[test]
     fn constants_are_named_alone_or_inside_an_expression() {
-        let cases: [(&'static str, &[&str]); 16] = [
+        let cases: [(&'static str, &[&str]); 19] = [
+            // Between quotes, a text or a character names nothing.
+            (r#"String::from("RGB")"#, &[]),
+            ("pick('A', MOST)", &["MOST"]),
+            (r#"label("A \" B", NAME)"#, &["NAME"]),
             ("PAGE_SIZE_MAX", &["PAGE_SIZE_MAX"]),
             (
                 "t3dd_journal::RING_RECORDS",

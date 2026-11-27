@@ -192,8 +192,9 @@ pub struct FileSettings {
 
     /// The schema an author's file (TOML) names on its first line, and where
     /// `setting.schema.generate` writes it when a call names no path: a path of the project,
-    /// relative, without a control character, since its text is written after `#:schema` at
-    /// the head of every new file of the author.
+    /// relative, without a control character, folders separated by `/` alone, none empty nor
+    /// `.` nor `..`, its greatest length counted in bytes too, since its text is written after
+    /// `#:schema` at the head of every new file of the author.
     #[reflect(length(1..=PATH_CHARS))]
     #[setting(default = String::from(".t3dd/schema/settings.schema.json"), machine = none,
               origin = "reasoning: one schema for every file of the author, kept in the folder \

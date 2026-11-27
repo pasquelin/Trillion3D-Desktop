@@ -325,27 +325,59 @@ pub(crate) fn project_path_fits(text: &str) -> Result<(), CommandError> {
     }
 }
 
-/// Why `text` is no path of the project a setting or a call may name, if it is not: longer
-/// than a path of the engine, empty, absolute, climbing out of the project, or with a control
-/// character. The one check of a path of the project: `setting.schema_path` at its write, the
-/// `path` of `setting.schema.generate` at its call (`docs/design/reglages.md`, amendment 19,
-/// point 41 (a)).
+/// Why `text` is no path of the project a setting or a call may name, if it is not, the rule
+/// it breaks said: longer than a path of the engine, empty, with a control character, with
+/// another separator than `/`, with an empty folder (a `/` at its start or its end, `//`), or
+/// with a folder `.` or `..`. Every text the path of the engine would read otherwise is
+/// refused: what is written is the path, as it is (`docs/design/reglages.md`, amendment 19,
+/// point 48 (c)). The one check of a path of the project: `setting.schema_path` at its write,
+/// the `path` of `setting.schema.generate` at its call (point 41 (a)).
 pub(crate) fn project_path_refusal(text: &str) -> Option<&'static str> {
     if text.len() > PATH_BYTES {
         return Some(PATH_TOO_LONG);
     }
-    if text.starts_with('/') || StoragePath::new(StorageRoot::Project, text).is_none() {
-        return Some(PATH_NOT_OF_THE_PROJECT);
+    if text.is_empty() {
+        return Some(PATH_EMPTY);
     }
-    None
+    if text.chars().any(char::is_control) {
+        return Some(PATH_CONTROL);
+    }
+    if text.contains(['\\', ':']) {
+        return Some(PATH_SEPARATOR);
+    }
+    let mut folders = text.split('/');
+    if folders.clone().any(str::is_empty) {
+        return Some(PATH_EMPTY_FOLDER);
+    }
+    if folders.any(|folder| folder == "." || folder == "..") {
+        return Some(PATH_DOTS);
+    }
+    // What is left reads as written: the same rule as the path of the engine.
+    StoragePath::new(StorageRoot::Project, text)
+        .is_none()
+        .then_some(PATH_EMPTY_FOLDER)
 }
 
 /// Why a path is refused: its length.
 const PATH_TOO_LONG: &str = "a path holds the bytes of a path of the engine at most";
 
-/// Why a path is refused: its form.
-const PATH_NOT_OF_THE_PROJECT: &str = "a path of the project is relative, not empty, never \
-                                       climbs out of the project, and holds no control character";
+/// Why a path is refused: it is empty.
+const PATH_EMPTY: &str = "a path of the project is not empty";
+
+/// Why a path is refused: a control character, a line break among them.
+const PATH_CONTROL: &str = "a path of the project holds no control character";
+
+/// Why a path is refused: another separator.
+const PATH_SEPARATOR: &str =
+    "a path of the project separates its folders by `/` alone, without `\\` or `:`";
+
+/// Why a path is refused: an empty folder.
+const PATH_EMPTY_FOLDER: &str = "a path of the project is relative and has no empty folder: \
+                                 no `/` at its start or at its end, no `//`";
+
+/// Why a path is refused: a folder that is no folder.
+const PATH_DOTS: &str =
+    "a path of the project names no folder `.` or `..`: it never climbs out of the project";
 
 /// A name of a platform or a profile, as a call gives it.
 pub(crate) fn name_key(text: &str) -> Result<NameKey, CommandError> {

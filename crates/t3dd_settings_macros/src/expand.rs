@@ -784,6 +784,13 @@ fn has_operator(expr: &Expr) -> bool {
 
 /// Whether `ty` is a number of the language a setting admits, or a boolean.
 fn number_or_bool(ty: &Type) -> bool {
+    // An optional one too: `Some(-4)` holds in a constant of an `Option<i16>`
+    // (`docs/design/reglages.md`, amendment 19, point 48 (b)).
+    if let Some((ident, Some(inner))) = last_segment(ty)
+        && ident == OPTION
+    {
+        return number_or_bool(inner);
+    }
     number_type(ty).is_some()
         || matches!(bare(ty), Type::Path(path) if path.path.is_ident(BOOL_TYPE))
 }
@@ -848,6 +855,24 @@ fn range_bound(expr: &Expr, ty: &Type, number: &str) -> Option<TokenStream> {
             lit: syn::Lit::Float(_),
             ..
         }) => float.then(|| quote!(#expr)),
+        // A written integer negated holds once negated, at the end of its type too
+        // (`range(-128..=127)` for an `i8`; point 48 (b)): written as it is, never checked
+        // again as the positive integer it negates.
+        Expr::Unary(syn::ExprUnary {
+            op: syn::UnOp::Neg(_),
+            expr: inner,
+            ..
+        }) if !float
+            && matches!(
+                &**inner,
+                Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Int(_),
+                    ..
+                })
+            ) =>
+        {
+            Some(quote!(#expr))
+        }
         Expr::Unary(syn::ExprUnary {
             op: syn::UnOp::Neg(_),
             expr: inner,

@@ -28,9 +28,6 @@ const FILE_FLAG: &str = "--settings-file";
 const LEVELS_FACT: &str = "cpu.levels";
 /// Fixed (format): how deep the value of `cpu.levels` nests: an array of objects.
 const LEVELS_DEPTH: usize = 2;
-/// What one level of `cpu.levels` says, each once: its name, its units available and in all,
-/// its caches of level 1 and 2, the cores that share one cache of level 2.
-const LEVEL_KEYS: &str = "name, available, max, l1d_bytes, l2_bytes and cores_per_l2";
 /// The extension of a file of the author.
 const TOML_EXTENSION: &str = "toml";
 /// The extension of a file of the player.
@@ -355,7 +352,12 @@ fn read_levels(text: &str) -> Result<FactValue, String> {
     match first.kind {
         JsonKind::Null => return Ok(FactValue::Absent),
         JsonKind::Array => {}
-        _ => return Err(format!("an array of levels, each with {LEVEL_KEYS}")),
+        _ => {
+            return Err(format!(
+                "an array of levels, each with {}",
+                level_keys_text()
+            ));
+        }
     }
     let mut levels = Vec::new();
     let mut at = 1;
@@ -370,7 +372,7 @@ fn read_levels(text: &str) -> Result<FactValue, String> {
     Ok(FactValue::Levels(levels.into_boxed_slice()))
 }
 
-/// Fixed (format): the keys of a level of `cpu.levels`, in the order `LEVEL_KEYS` says them.
+/// Fixed (format): the keys of a level of `cpu.levels`, in the order a refusal says them.
 const LEVEL_KEY_NAMES: [&str; 6] = [
     "name",
     "available",
@@ -380,11 +382,18 @@ const LEVEL_KEY_NAMES: [&str; 6] = [
     "cores_per_l2",
 ];
 
+/// The keys of a level, for a refusal: `name, available, …, l2_bytes and cores_per_l2`, made
+/// from their one list on the path of an error alone.
+fn level_keys_text() -> String {
+    let [head @ .., last] = LEVEL_KEY_NAMES;
+    format!("{} and {last}", head.join(", "))
+}
+
 /// The level of the object at `index` of `document`, each key once, none other; the key and
 /// its fault otherwise (`docs/design/reglages.md`, amendment 19, point 42 (b)).
 fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String> {
     if document.tokens.get(index).map(|token| token.kind) != Some(JsonKind::Object) {
-        return Err(format!("a level is an object with {LEVEL_KEYS}"));
+        return Err(format!("a level is an object with {}", level_keys_text()));
     }
     let [
         name_key,
@@ -400,7 +409,7 @@ fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String>
         let (Some(key_token), Some(value)) =
             (document.tokens.get(key), document.tokens.get(key + 1))
         else {
-            return Err(format!("a level is an object with {LEVEL_KEYS}"));
+            return Err(format!("a level is an object with {}", level_keys_text()));
         };
         let written = document.text(key_token);
         let count = || match value.kind {
@@ -444,7 +453,10 @@ fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String>
         } else if written == per_l2_key {
             twice(cores_per_l2.replace(units()?).is_some())?;
         } else {
-            return Err(format!("`{written}`: not a key of a level ({LEVEL_KEYS})"));
+            return Err(format!(
+                "`{written}`: not a key of a level ({})",
+                level_keys_text()
+            ));
         }
     }
     let missing = |key: &str| format!("`{key}`: missing");

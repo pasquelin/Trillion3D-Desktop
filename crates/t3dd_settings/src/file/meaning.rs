@@ -272,8 +272,11 @@ impl<'i> ValueReader<'i> {
         if errors.len() > before {
             // `auto` refused for an optional setting: what it may have meant, the empty value,
             // and how it is written (amendment 19, point 45 (c)).
+            // Not for a text, where `auto` is a text like another (point 48 (d)).
             if syntax.is_auto
-                && kind.is_some_and(|kind| kind.shape == Shape::Optional)
+                && kind.is_some_and(|kind| {
+                    kind.shape == Shape::Optional && kind.scalar != ScalarKind::Text
+                })
                 && let Some(error) = errors.get_mut(before)
             {
                 error.message.push_str(

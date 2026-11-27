@@ -4,9 +4,9 @@
 //!
 //! | Where | Commands |
 //! |-------|----------|
-//! | at once, on the caller's thread | `search`, `get_schema`, `coverage.check` |
+//! | at once, on the caller's thread | `search`, `get_schema` |
 //! | a job the gate starts | `schema.generate` |
-//! | S2, reading | `list`, `describe`, `get` without facts, `source.list`, `pending.list`, `selector.list`, `profile.list`, `profile.describe`, `profile.diff`, `platform.list`, `fact.list`, `file.list`, `get_fingerprint`, `user.list` |
+//! | S2, reading | `list`, `describe`, `get` without facts, `coverage.check`, `source.list`, `pending.list`, `selector.list`, `profile.list`, `profile.describe`, `profile.diff`, `platform.list`, `fact.list`, `file.list`, `get_fingerprint`, `user.list` |
 //! | S2, in the pass | `set`, `clear`, `fact.simulate`, `fact.clear` |
 //! | S2, in the pass, class `persist`, answered by the preparation | `user.set`, `user.clear`, `user.create` |
 //! | S2, a job, S2 | the writes of `project.*`, `platform.*`, `profile.*`, `file.migrate`, `file.reload`, `import {path}` |
@@ -281,26 +281,34 @@ pub mod commands {
     ///
     /// The check C-9 of every setting declared: the origin of its default, bounds and a unit for
     /// a number, a description, a group, a source, the reason of a moment that waits.
-    #[command(name = "setting.coverage.check", effect = observe, phase = immediate,
+    ///
+    /// Computed at each call from the state of the service: the defaults derived on the facts
+    /// of the moment, simulated ones included.
+    #[command(name = "setting.coverage.check", effect = observe, phase = background,
+              scope = global, priority = interactive, prepared_at_boundary = coverage_prepare,
               example(args = "{}"))]
     fn coverage_check(
         _args: &t3dd_command::NoArgs,
-        ctx: &ObserveCtx<'_>,
-    ) -> Result<CoverageResult, CommandError> {
-        // Computed at the freeze of a host in development only (`docs/design/reglages.md`,
-        // amendment 19, point 41 (b)).
-        published_search(ctx.registry())?
-            .coverage()
-            .cloned()
-            .ok_or_else(|| {
-                failure(
-                    t3dd_command::codes::UNSUPPORTED_IN_MODE,
-                    String::from(
-                        "the coverage of the declarations is computed for a host in development, \
-                         never in a shipped game",
-                    ),
-                )
+        _result: &mut CoverageResult,
+        _ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        // Answered at node S2 by its preparation: no job is started.
+        Ok(JobStep::Done)
+    }
+
+    fn coverage_prepare(
+        _args: &t3dd_command::NoArgs,
+        result: &mut CoverageResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<Prepared, CommandError> {
+        // At node S2, from the state of the service (`docs/design/reglages.md`, amendment 19,
+        // point 48 (a)).
+        *result = ctx
+            .with_module_state::<SettingsService, _>(|service| {
+                crate::commands::SettingsSearch::coverage_of(service.registry())
             })
+            .map_err(|_| no_service())?;
+        Ok(Prepared::Answered(Applied::Unchanged))
     }
 
     /// Write the schema of the settings in the project, for the editors of TOML.
