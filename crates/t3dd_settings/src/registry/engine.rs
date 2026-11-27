@@ -487,103 +487,235 @@ impl SettingsRegistry {
         checked
     }
 
-    /// Checks `value` for `key` as posed at `posed` in `ctx`, the registry left as it is: what
-    /// a dry run of a write answers, and what a command checks before it writes a file of the
-    /// author (`docs/design/reglages.md`, amendment 19, point 56 (a), (b)). The checks of a
-    /// direct write (its kind, its width, its caps, the profile a selector names, its bounds, the
-    /// limit of the device), then the check of its set on a copy of its reference holding the
-    /// structure the write would resolve: the resolved values, those that wait for a reload
-    /// included, and the value the resolution tried gives. Refused, by
-    /// `setting.invalid_combination`, when that check refuses and names the setting written, or
-    /// names no setting of the set. A value a stronger source masks, or posed where nothing
-    /// takes it (`posed` is `None`: a platform that does not apply), is not judged.
-    ///
-    /// What it does not play again, and leaves to the judgment of the series: another line that
-    /// would leave in place of the one written, and the derived defaults that read the setting
-    /// written. Its cost is one copy of the set per call, out of the frame.
-    pub(crate) fn check_posed(
+    // ----- the dry run of a write: the verdict of the write, nothing posed ----------------
+    //
+    // A dry run of a write, and a command that writes a file of the author, check the set of a
+    // value on the structure the write would resolve (`docs/design/reglages.md`, amendment 19,
+    // points 56 (a), (b) and 57): the resolved values, those that wait for a reload included,
+    // and, for each setting tried, the value its tried resolution gives. One logic gives the
+    // verdict, `dry_values` then `dry_verdict`, on two supports: the reference itself where the
+    // caller holds the registry to write (`judge_tried`, in the buffer the judgment keeps, with
+    // nothing copied nor allocated for scalars), a copy where it only reads it
+    // (`judge_tried_on_copy`, for `try_write`). What it does not play again, and leaves to the
+    // judgment of the series: another line that would leave in place of the one written, and
+    // the derived defaults that read the setting written.
+
+    /// The values the check of `set` in `ctx` is given for a dry run, each to `pose`: every
+    /// member whose resolved value differs from the running one, and, for each setting of
+    /// `tried` the resolution puts in force at `posed`, the value it gives.
+    fn dry_values(
         &self,
-        key: SettingKey,
-        ctx: Ctx,
-        posed: Option<Position>,
-        value: &mut SettingValue,
-    ) -> Result<(), Refusal> {
-        let plan = self.check_plan(key, value, true)?;
-        let mut copy = self
-            .reference(plan.set, ctx)
-            .ok_or(Refusal::WrongType {
-                expected: plan.kind,
-            })?
-            .clone_set();
-        let mut leaving = Vec::new();
-        // The copy of a context, as the reference reads it: with the common values the pass
-        // listed since the context caught up; nothing when it is up to date.
-        let scope = match ctx {
-            Ctx::Track(_) => Some(Scope::Track),
-            Ctx::Output(_) => Some(Scope::Output),
-            Ctx::User(_) => Some(Scope::User),
-            Ctx::Common => None,
-        };
-        let since = self
-            .context(ctx)
-            .filter(|context| context.references.iter().any(|(held, _)| *held == plan.set))
-            .and_then(|context| self.touched.get(context.caught..))
-            .filter(|since| !since.is_empty());
-        if let (Some(scope), Some(since)) = (scope, since) {
-            let mut copies = [(plan.set, copy)];
-            catch_up(
-                &mut copies,
-                scope,
-                (since, &self.settings, &self.pending, &self.common),
-                &mut leaving,
-            );
-            let [(_, caught)] = copies;
-            copy = caught;
-        }
-        // Its bounds, and its canonical form.
-        check_on_reference(&mut *copy, &plan, value, None).0?;
-        let (Some(posed), Some(check)) = (
-            posed,
-            self.sets.get(plan.set).and_then(|state| state.decl.check),
-        ) else {
-            return Ok(());
-        };
-        let after = self.resolve_tried(
-            key,
-            ctx,
-            (posed, CandidateRef::Value(value, ValueOrigin::Code)),
-            &mut leaving,
-        );
-        if after.position != posed {
-            return Ok(());
-        }
+        (set, ctx): (usize, Ctx),
+        (posed, tried): (Position, &[(SettingKey, Resolved)]),
+        pose: &mut dyn FnMut(SettingKey, &SettingValue),
+    ) {
         let members = self
             .sets
-            .get(plan.set)
+            .get(set)
             .map_or(&[][..], |state| &state.members[..]);
         for &member in members {
-            let held = if member == key {
-                Some(&after.value)
-            } else {
-                let at_ctx = self.ctx_for(member, ctx);
-                self.resolved_at(member, at_ctx)
-                    .map(|resolved| &resolved.value)
-                    .filter(|resolved| self.running_at(member, at_ctx) != Some(*resolved))
+            if let Some((_, after)) = tried.iter().find(|(key, _)| *key == member) {
+                if after.position == posed {
+                    pose(member, &after.value);
+                }
+                continue;
+            }
+            let at_ctx = self.ctx_for(member, ctx);
+            if let Some(resolved) = self.resolved_at(member, at_ctx)
+                && self.running_at(member, at_ctx) != Some(&resolved.value)
+            {
+                pose(member, &resolved.value);
+            }
+        }
+    }
+
+    /// Whether a setting of `tried`, of `set`, is in force at `posed`: none is, and the set is
+    /// not judged (a value a stronger source masks, or the entry it replaces).
+    fn dry_in_force(&self, set: usize, posed: Position, tried: &[(SettingKey, Resolved)]) -> bool {
+        tried.iter().any(|(key, after)| {
+            after.position == posed && self.info(*key).is_some_and(|info| info.set == set)
+        })
+    }
+
+    /// The verdict of a dry run on what the check of `set` said: refused, by
+    /// `setting.invalid_combination`, when the check refuses and names a setting tried in force,
+    /// or names no setting of the set.
+    fn dry_verdict(
+        &self,
+        set: usize,
+        (posed, tried): (Position, &[(SettingKey, Resolved)]),
+        refused: Option<CombinationError>,
+    ) -> Result<(), Refusal> {
+        let Some(error) = refused else {
+            return Ok(());
+        };
+        let members = self
+            .sets
+            .get(set)
+            .map_or(&[][..], |state| &state.members[..]);
+        let names_tried = tried
+            .iter()
+            .any(|(key, after)| after.position == posed && self.named_by(*key, &error));
+        if names_tried || !members.iter().any(|&member| self.named_by(member, &error)) {
+            Err(Refusal::InvalidCombination { error })
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The verdict of a dry run on `set` in `ctx`, in place: the reference of the set holds the
+    /// structure `dry_values` gives for its check, then takes its running values back, in the
+    /// buffer the judgment keeps (`check_resolved`): nothing is copied, and nothing allocated
+    /// for scalars once the buffer has its room. Nothing is judged when no setting of `tried`
+    /// is in force at `posed`.
+    fn judge_tried(
+        &mut self,
+        (set, ctx): (usize, Ctx),
+        (posed, tried): (Position, &[(SettingKey, Resolved)]),
+    ) -> Result<(), Refusal> {
+        let Some(check) = self.sets.get(set).and_then(|state| state.decl.check) else {
+            return Ok(());
+        };
+        if !self.dry_in_force(set, posed, tried) {
+            return Ok(());
+        }
+        let mut held = core::mem::take(&mut self.judging.held);
+        held.clear();
+        self.dry_values((set, ctx), (posed, tried), &mut |key, value| {
+            held.push((key, value.clone()));
+        });
+        // Posed in the reference, the values posed first in the buffer: a value that does not
+        // go in stays after them, never taken back.
+        let mut posed_count = 0;
+        for at in 0..held.len() {
+            let Some((key, value)) = held.get_mut(at) else {
+                continue;
             };
-            if let (Some(held), Some(info)) = (held, self.info(member)) {
-                let written = put_at(&mut *copy, info.field, info.key_slot, held, &mut leaving);
+            let key = *key;
+            let put = self.put_in_reference(set, ctx, key, value);
+            debug_assert!(put, "a resolved value fits its field");
+            if put {
+                held.swap(at, posed_count);
+                posed_count += 1;
+            }
+        }
+        let refused = self
+            .reference(set, ctx)
+            .and_then(|reference| check(reference).err());
+        // The reference takes its running values back, in the reverse order.
+        for at in (0..posed_count).rev() {
+            if let Some((key, value)) = held.get_mut(at) {
+                let key = *key;
+                let back = self.put_in_reference(set, ctx, key, value);
+                debug_assert!(back, "a field held takes a value of its kind back");
+            }
+        }
+        for (_, value) in held.drain(..) {
+            self.release_value(value);
+        }
+        self.judging.held = held;
+        self.dry_verdict(set, (posed, tried), refused)
+    }
+
+    /// The verdict of a dry run on `set`, on `copy`, the copy of its reference that a caller
+    /// that only reads the registry makes (`try_write`): the same values, the same verdict.
+    fn judge_tried_on_copy(
+        &self,
+        (set, ctx): (usize, Ctx),
+        (posed, tried): (Position, &[(SettingKey, Resolved)]),
+        (copy, leaving): (
+            &mut dyn crate::decl::SettingSetValue,
+            &mut Vec<SettingValue>,
+        ),
+    ) -> Result<(), Refusal> {
+        let Some(check) = self.sets.get(set).and_then(|state| state.decl.check) else {
+            return Ok(());
+        };
+        if !self.dry_in_force(set, posed, tried) {
+            return Ok(());
+        }
+        self.dry_values((set, ctx), (posed, tried), &mut |key, value| {
+            if let Some(info) = self.info(key) {
+                let written = put_at(&mut *copy, info.field, info.key_slot, value, leaving);
                 debug_assert!(written.is_ok(), "a resolved value fits its field");
             }
+        });
+        let refused = check(&*copy).err();
+        self.dry_verdict(set, (posed, tried), refused)
+    }
+
+    /// Checks values a command writes to a file of the author, before the file is written,
+    /// each as a dry run checks it, posed at `posed` (`docs/design/reglages.md`, amendment 19,
+    /// points 56 (b), 57 (b), (c)): each its kind, its width, its caps, the profile it names,
+    /// its bounds and the limit of the device, in its canonical form; then each set they touch
+    /// judged once, in place, on the structure they would give together. Without a place (a
+    /// platform that is not the one the program runs on), each value is checked alone, as its
+    /// file reads it: the set is judged where the file is read. The setting refused, and why.
+    #[cfg(feature = "author-files")]
+    pub(crate) fn check_for_file(
+        &mut self,
+        posed: Option<Position>,
+        values: &mut [(SettingKey, SettingValue)],
+    ) -> Result<(), (SettingKey, Refusal)> {
+        for (key, value) in values.iter_mut() {
+            let checked = match posed {
+                Some(_) => self.check_written(*key, Ctx::Common, value),
+                None => self.check_value(*key, Ctx::Common, value, false),
+            };
+            checked.map_err(|refusal| (*key, refusal))?;
         }
-        match check(&*copy) {
-            Err(error)
-                if self.named_by(key, &error)
-                    || !members.iter().any(|&member| self.named_by(member, &error)) =>
-            {
-                Err(Refusal::InvalidCombination { error })
+        let Some(posed) = posed else {
+            return Ok(());
+        };
+        let mut released = core::mem::take(&mut self.leaving);
+        let tried: Vec<(SettingKey, Resolved)> = values
+            .iter()
+            .map(|(key, value)| {
+                let candidate = CandidateRef::Value(value, ValueOrigin::Code);
+                let after =
+                    self.resolve_tried(*key, Ctx::Common, (posed, candidate), &mut released);
+                (*key, after)
+            })
+            .collect();
+        self.leaving = released;
+        // Each set once, at its first setting.
+        for (at, (key, _)) in tried.iter().enumerate() {
+            let set = self.info(*key).map(|info| info.set);
+            let first = tried
+                .iter()
+                .position(|(other, _)| self.info(*other).map(|info| info.set) == set)
+                == Some(at);
+            if let (true, Some(set)) = (first, set) {
+                self.judge_tried((set, Ctx::Common), (posed, &tried))
+                    .map_err(|refusal| (self.refused_by(set, &tried, &refusal, *key), refusal))?;
             }
-            _ => Ok(()),
         }
+        for (_, after) in tried {
+            self.release_value(after.value);
+        }
+        Ok(())
+    }
+
+    /// The setting a refusal of the check of `set` is said of: the first of `tried` the check
+    /// names, else `first`.
+    #[cfg(feature = "author-files")]
+    fn refused_by(
+        &self,
+        set: usize,
+        tried: &[(SettingKey, Resolved)],
+        refusal: &Refusal,
+        first: SettingKey,
+    ) -> SettingKey {
+        let Refusal::InvalidCombination { error } = refusal else {
+            return first;
+        };
+        tried
+            .iter()
+            .map(|(key, _)| *key)
+            .find(|&key| {
+                self.info(key).is_some_and(|info| info.set == set) && self.named_by(key, error)
+            })
+            .unwrap_or(first)
     }
 
     /// Where a value written to the file of `source` stands in the resolution, for
@@ -592,23 +724,30 @@ impl SettingsRegistry {
     /// The files of the author alone are written by such a command.
     #[cfg(feature = "author-files")]
     pub(crate) fn posed_in(&self, source: Source, platform: Option<NameKey>) -> Option<Position> {
-        let rank = match source {
-            Source::Platform => {
-                let platform = platform?;
-                let state = self
-                    .applying
-                    .iter()
-                    .filter_map(|&at| self.platforms.get(at))
-                    .find(|state| state.name == platform)?;
-                state.rank?
-            }
-            _ => 0,
-        };
-        Some(Position::Direct {
-            source,
-            addressed: false,
-            platform: rank,
-            auto: false,
+        let common = Position::direct(source, false);
+        if source != Source::Platform {
+            return Some(common);
+        }
+        let platform = platform?;
+        let state = self
+            .applying
+            .iter()
+            .filter_map(|&at| self.platforms.get(at))
+            .find(|state| state.name == platform)?;
+        let rank = state.rank?;
+        Some(match common {
+            Position::Direct {
+                source,
+                addressed,
+                auto,
+                ..
+            } => Position::Direct {
+                source,
+                addressed,
+                platform: rank,
+                auto,
+            },
+            other => other,
         })
     }
 
@@ -1779,18 +1918,85 @@ impl SettingsRegistry {
     }
 
     /// The verdict of a write and what it would read back, with nothing posed and no number
-    /// taken: what a dry run answers (`docs/design/reglages.md` §3.8, amendment 16, point 7).
-    /// The same admission, the same checks and the same resolution as the write itself; the
-    /// check of its set is that of `check_posed`, on a copy this call makes and frees.
+    /// taken: what a dry run answers (`docs/design/reglages.md` §3.8, amendment 16, point 7;
+    /// amendment 19, points 56 (a) and 57 (a), (d)). The same admission and the same checks
+    /// as the write itself; the check of its set is made on the structure the write would
+    /// resolve (the resolved values, those that wait for a reload included, and the value
+    /// written where the resolution puts it), here on a copy of the set this call makes and
+    /// frees. A value a stronger source masks is not judged: it is done, and masked.
+    ///
+    /// The same verdict as the write: admitted or refused alike, with the same code,
+    /// `setting.invalid_combination`. The form of a refusal differs: the write answers the
+    /// judgment of its series (`Refusal::Judged`, the lines that left), a dry run the error of
+    /// the check (`Refusal::InvalidCombination`), since nothing left. What it does not play
+    /// again, and the judgment of the series alone decides: another line that would leave in
+    /// place of the one written, and the derived defaults that read the setting written.
     pub fn try_write(&self, request: &WriteRequest) -> Result<WriteOutcome, Refusal> {
         let (key, ctx, set) = self.admit_write(&request.target, &request.value, request.source)?;
         let mut value = request.value.clone();
-        if let EntryValue::Value(value) = &mut value {
-            let posed = Position::direct(request.source, ctx != Ctx::Common);
-            self.check_posed(key, ctx, Some(posed), value)?;
-        }
         let mut released = Vec::new();
-        Ok(self.tried((key, ctx, set), request.source, &value, &mut released))
+        let at = tried_position(request.source, ctx, &value);
+        let after = match &mut value {
+            EntryValue::Value(value) => {
+                let plan = self.check_plan(key, value, true)?;
+                let mut copy = self.reference_caught_up(&plan, ctx, &mut released)?;
+                // Its bounds, and its canonical form.
+                check_on_reference(&mut *copy, &plan, value, None).0?;
+                let candidate = CandidateRef::Value(value, ValueOrigin::Code);
+                let tried = [(
+                    key,
+                    self.resolve_tried(key, ctx, (at, candidate), &mut released),
+                )];
+                self.judge_tried_on_copy((set, ctx), (at, &tried), (&mut *copy, &mut released))?;
+                let [(_, after)] = tried;
+                after
+            }
+            EntryValue::Auto => {
+                let candidate = CandidateRef::Auto(ValueOrigin::Code);
+                self.resolve_tried(key, ctx, (at, candidate), &mut released)
+            }
+        };
+        Ok(self.tried((key, ctx, set), request.source, after, &mut released))
+    }
+
+    /// A copy of the reference of the set of `plan` for `ctx`, as the reference reads it: with
+    /// the common values the pass listed since the context caught up. The former values go to
+    /// `leaving`.
+    fn reference_caught_up(
+        &self,
+        plan: &ValuePlan,
+        ctx: Ctx,
+        leaving: &mut Vec<SettingValue>,
+    ) -> Result<Box<dyn crate::decl::SettingSetValue>, Refusal> {
+        let mut copy = self
+            .reference(plan.set, ctx)
+            .ok_or(Refusal::WrongType {
+                expected: plan.kind,
+            })?
+            .clone_set();
+        let scope = match ctx {
+            Ctx::Track(_) => Some(Scope::Track),
+            Ctx::Output(_) => Some(Scope::Output),
+            Ctx::User(_) => Some(Scope::User),
+            Ctx::Common => None,
+        };
+        let since = self
+            .context(ctx)
+            .filter(|context| context.references.iter().any(|(held, _)| *held == plan.set))
+            .and_then(|context| self.touched.get(context.caught..))
+            .filter(|since| !since.is_empty());
+        if let (Some(scope), Some(since)) = (scope, since) {
+            let mut copies = [(plan.set, copy)];
+            catch_up(
+                &mut copies,
+                scope,
+                (since, &self.settings, &self.pending, &self.common),
+                leaving,
+            );
+            let [(_, caught)] = copies;
+            copy = caught;
+        }
+        Ok(copy)
     }
 
     /// The verdict of a clear, with nothing removed: the count of entries it would remove.
@@ -1866,35 +2072,16 @@ impl SettingsRegistry {
         Ok((key, ctx, set))
     }
 
-    /// What a write of `value` (checked already) would read back, nothing posed: resolved once
-    /// with the value at its position, against the value in place.
+    /// What a write would read back, nothing posed: `after`, its tried resolution (made once,
+    /// by the caller, for its check too), against the value in place.
     fn tried(
         &self,
         (key, ctx, set): (SettingKey, Ctx, usize),
         source: Source,
-        value: &EntryValue,
+        after: Resolved,
         released: &mut Vec<SettingValue>,
     ) -> WriteOutcome {
         let written = Position::direct(source, ctx != Ctx::Common);
-        let at = match written {
-            Position::Direct {
-                source,
-                addressed,
-                platform,
-                ..
-            } => Position::Direct {
-                source,
-                addressed,
-                platform,
-                auto: matches!(value, EntryValue::Auto),
-            },
-            other => other,
-        };
-        let tried = match value {
-            EntryValue::Value(value) => CandidateRef::Value(value, ValueOrigin::Code),
-            EntryValue::Auto => CandidateRef::Auto(ValueOrigin::Code),
-        };
-        let after = self.resolve_tried(key, ctx, (at, tried), released);
         let now = self.resolved_at(key, ctx);
         let changed = now.is_none_or(|held| held.value != after.value);
         // What would wait after the write, as `settle_running` decides it: a changed value
@@ -2002,12 +2189,28 @@ impl SettingsRegistry {
     ) -> Result<WriteOutcome, Refusal> {
         let (key, ctx, set) = self.admit_write(target, value, source)?;
         if dry_run {
-            // Tried, never written: the same checks and the same resolution as `try_write`.
-            if let EntryValue::Value(value) = value {
-                let posed = Position::direct(source, ctx != Ctx::Common);
-                self.check_posed(key, ctx, Some(posed), value)?;
-            }
-            return Ok(self.tried((key, ctx, set), source, value, &mut out.released_values));
+            // Tried, never written: the same checks and the same verdict as `try_write`, the
+            // set judged in place (`docs/design/reglages.md`, amendment 19, point 57 (a)): no
+            // copy, nothing freed in the task.
+            let at = tried_position(source, ctx, value);
+            let after = match value {
+                EntryValue::Value(value) => {
+                    self.check_written(key, ctx, value)?;
+                    let candidate = CandidateRef::Value(value, ValueOrigin::Code);
+                    let tried = [(
+                        key,
+                        self.resolve_tried(key, ctx, (at, candidate), &mut out.released_values),
+                    )];
+                    self.judge_tried((set, ctx), (at, &tried))?;
+                    let [(_, after)] = tried;
+                    after
+                }
+                EntryValue::Auto => {
+                    let candidate = CandidateRef::Auto(ValueOrigin::Code);
+                    self.resolve_tried(key, ctx, (at, candidate), &mut out.released_values)
+                }
+            };
+            return Ok(self.tried((key, ctx, set), source, after, &mut out.released_values));
         }
         // The check of the set is the judgment's, after the series (amendment 19, point 55
         // (a)): a write into a set with a check pays one check, on the resolved structure.
@@ -4377,6 +4580,25 @@ fn place_of(position: Position) -> Place {
             Source::Declared => Place::DeclaredProfile,
         },
         Position::Default { .. } => Place::Default,
+    }
+}
+
+/// Where a write of `value` in `source`, in `ctx`, stands in the resolution: its direct place,
+/// `auto` when the value is the rule.
+fn tried_position(source: Source, ctx: Ctx, value: &EntryValue) -> Position {
+    match Position::direct(source, ctx != Ctx::Common) {
+        Position::Direct {
+            source,
+            addressed,
+            platform,
+            ..
+        } => Position::Direct {
+            source,
+            addressed,
+            platform,
+            auto: matches!(value, EntryValue::Auto),
+        },
+        other => other,
     }
 }
 

@@ -79,32 +79,61 @@ pub(crate) fn checked_value(
         name,
         text,
     )?;
-    let value = checked_entry(registry, (key, source), name, value, posed)?;
+    let mut entries = [(key, value)];
+    checked_entries(registry, source, &mut entries, posed)?;
+    let [(_, value)] = entries;
     Ok((key, value))
 }
 
-/// The value `value` of `key` for the file of `source` checked by the registry as `posed`
-/// says; `auto` passes. A value of a file is checked as a dry run checks it: its kind, its
-/// bounds, the limits of the device, and the check of its set on the structure it would give,
-/// so that a value the session masks is not refused.
-fn checked_entry(
+/// The values `entries` for the file of `source` checked by the registry as `posed` says, in
+/// their canonical form; `auto` passes. A value of a file is checked as a dry run checks it
+/// (`docs/design/reglages.md`, amendment 19, points 56 (b) and 57): its kind, its bounds, the
+/// limits of the device, and the check of its set on the structure the values would give
+/// together, each set once, so that a value the session masks is not refused. A value for a
+/// platform that is not the one the program runs on is checked alone, as its file reads it:
+/// its set is judged where the file is read.
+fn checked_entries(
     registry: &mut SettingsRegistry,
-    (key, source): (SettingKey, Source),
-    name: &str,
-    mut value: EntryValue,
+    source: Source,
+    entries: &mut [(SettingKey, EntryValue)],
     posed: Posed,
-) -> Result<EntryValue, CommandError> {
-    if let EntryValue::Value(value) = &mut value {
-        let checked = match posed {
-            Posed::InProfile => registry.check_value(key, Ctx::Common, value, false),
-            Posed::InFile(platform) => {
-                let at = registry.posed_in(source, platform);
-                registry.check_posed(key, Ctx::Common, at, value)
+) -> Result<(), CommandError> {
+    let refused = |registry: &SettingsRegistry, key: SettingKey, refusal: &Refusal| {
+        let name = String::from(registry.name(key));
+        refusal_error(registry, &name, refusal)
+    };
+    let platform = match posed {
+        Posed::InProfile => {
+            for (key, entry) in entries.iter_mut() {
+                if let EntryValue::Value(value) = entry {
+                    registry
+                        .check_value(*key, Ctx::Common, value, false)
+                        .map_err(|refusal| refused(registry, *key, &refusal))?;
+                }
             }
-        };
-        checked.map_err(|refusal| refusal_error(registry, name, &refusal))?;
+            return Ok(());
+        }
+        Posed::InFile(platform) => platform,
+    };
+    let mut values: Vec<(SettingKey, SettingValue)> = entries
+        .iter_mut()
+        .filter_map(|(key, entry)| match entry {
+            EntryValue::Value(value) => Some((*key, core::mem::take(value))),
+            EntryValue::Auto => None,
+        })
+        .collect();
+    let at = registry.posed_in(source, platform);
+    let checked = registry.check_for_file(at, &mut values);
+    // The values, in their canonical form, back to their entries, in their order.
+    let mut values = values.into_iter();
+    for (_, entry) in entries.iter_mut() {
+        if let EntryValue::Value(value) = entry
+            && let Some((_, checked)) = values.next()
+        {
+            *value = checked;
+        }
     }
-    Ok(value)
+    checked.map_err(|(key, refusal)| refused(registry, key, &refusal))
 }
 
 /// The setting `name`, which a file of `source` may write: a common value, the source admits
@@ -1063,7 +1092,7 @@ pub(crate) fn save_to_file(
             .as_deref()
             .and_then(|name| name_key(name).ok()),
     );
-    let mut change = Vec::with_capacity(keys.len());
+    let mut entries = Vec::with_capacity(keys.len());
     let mut moved = Vec::with_capacity(keys.len());
     for key in &keys {
         let registry = service.registry();
@@ -1071,31 +1100,30 @@ pub(crate) fn save_to_file(
             continue;
         };
         let held = entry.value.clone();
-        let name = String::from(registry.name(*key));
         // The checks a value written by a command passes: the source, the build, the author,
         // the kind and the bounds.
-        writable_key(registry, &name, source)?;
+        writable_key(registry, registry.name(*key), source)?;
         // The value written is kept to compare at the pose only when it leaves the session.
-        let value = if args.keep_in_session {
-            checked_entry(service.registry_mut(), (*key, source), &name, held, posed)?
-        } else {
-            let value = checked_entry(
-                service.registry_mut(),
-                (*key, source),
-                &name,
-                held.clone(),
-                posed,
-            )?;
-            moved.push((*key, held));
-            value
-        };
-        change.push(FileEdit::Set {
-            section: section_of(service.registry(), *key),
-            key: *key,
-            value,
-        });
+        if !args.keep_in_session {
+            moved.push((*key, held.clone()));
+        }
+        entries.push((*key, held));
     }
+    // The values written are those the session holds: in force, judged when the session took
+    // them. While the session holds them, the check of their sets before the file finds them
+    // masked and adds nothing; what the session gives up after the save is judged by the
+    // series that removes it (`docs/design/reglages.md`, amendment 19, point 57 (e)). Each set
+    // is judged once, whatever the count of its settings saved (point 57 (b)).
+    checked_entries(service.registry_mut(), source, &mut entries, posed)?;
     let registry = service.registry();
+    let change: Vec<FileEdit> = entries
+        .into_iter()
+        .map(|(key, value)| FileEdit::Set {
+            section: section_of(registry, key),
+            key,
+            value,
+        })
+        .collect();
     let file = match args.to {
         SaveTarget::Platform => {
             let platform = args.platform.as_deref().ok_or_else(|| {
