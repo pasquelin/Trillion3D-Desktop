@@ -139,9 +139,15 @@ impl<V: PairwiseSum> ReduceInOrder<V> {
     }
 }
 
-/// The most nodes the tree of one group waits on: one per level of a rank of chunk, and the
-/// leaf that comes.
+/// Fixed (structure): the most nodes the tree of one group waits on: one per level a node over
+/// ranks of chunk can sit at (a rank is a `u32`: `u32::BITS + 1` levels, from the leaf to the
+/// root), and the leaf that comes.
 const TREE_NODES: usize = u32::BITS as usize + 2;
+
+/// Fixed (structure): the neighbours a node of the tree of the sums adds, the pairs aligned on
+/// their rank that fix the order of the additions, so the result is the same to the bit (§9,
+/// constants kept: changing it would change every reduction, as a format would).
+const PAIR: usize = 2;
 
 /// A node of the tree of one group, waiting for a neighbour on its right: the first rank it
 /// covers, and the sum of its present leaves.
@@ -259,21 +265,21 @@ fn add_present<V: PairwiseSum>(a: Option<V>, b: Option<V>) -> Option<V> {
 pub fn pairwise<V: PairwiseSum>(values: &mut [V]) -> Option<V> {
     let mut len = values.len();
     while len > 1 {
-        let half = len / 2;
+        let half = len / PAIR;
         for at in 0..half {
-            if let (Some(&left), Some(&right)) = (values.get(2 * at), values.get(2 * at + 1))
+            if let (Some(&left), Some(&right)) = (values.get(PAIR * at), values.get(PAIR * at + 1))
                 && let Some(slot) = values.get_mut(at)
             {
                 *slot = left + right;
             }
         }
-        if len % 2 == 1
+        if len % PAIR == 1
             && let Some(&last) = values.get(len - 1)
             && let Some(slot) = values.get_mut(half)
         {
             *slot = last;
         }
-        len = len.div_ceil(2);
+        len = len.div_ceil(PAIR);
     }
     values.first().copied()
 }
@@ -282,21 +288,21 @@ pub fn pairwise<V: PairwiseSum>(values: &mut [V]) -> Option<V> {
 pub fn pairwise_present<V: PairwiseSum>(values: &mut [Option<V>]) -> Option<V> {
     let mut len = values.len();
     while len > 1 {
-        let half = len / 2;
+        let half = len / PAIR;
         for at in 0..half {
-            let left = values.get(2 * at).copied().flatten();
-            let right = values.get(2 * at + 1).copied().flatten();
+            let left = values.get(PAIR * at).copied().flatten();
+            let right = values.get(PAIR * at + 1).copied().flatten();
             if let Some(slot) = values.get_mut(at) {
                 *slot = add_present(left, right);
             }
         }
-        if len % 2 == 1
+        if len % PAIR == 1
             && let Some(&last) = values.get(len - 1)
             && let Some(slot) = values.get_mut(half)
         {
             *slot = last;
         }
-        len = len.div_ceil(2);
+        len = len.div_ceil(PAIR);
     }
     values.first().copied().flatten()
 }

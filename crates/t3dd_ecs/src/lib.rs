@@ -103,6 +103,7 @@ pub use resource::{
     Random, Resource, ResourceDecl, ResourceKey, ResourceRead, ResourceSet, ResourceWrite,
     RollbackCopy,
 };
+pub use settings::{EcsSettings, RuleField, RuleFields, RulesApplied};
 pub use storage::BlockIndex;
 
 pub use query::{Query, SameBits};

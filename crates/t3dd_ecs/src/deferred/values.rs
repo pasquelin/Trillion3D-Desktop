@@ -14,6 +14,7 @@ use crate::entity::EntityHandle;
 use crate::registry::decl::BundleValue;
 use crate::registry::detached::value_from_source;
 use crate::registry::error::EcsError;
+use crate::settings::REFERENCE_DEPTH;
 
 /// The queue of the values of one type, behind `Any`: what the world calls without knowing
 /// the type.
@@ -153,10 +154,6 @@ impl<T: Reflected> ValueQueue for Values<T> {
         held
     }
 }
-
-/// The deepest a description is walked for a reference to an entity: deeper, a type is said
-/// to hold one, and its values are walked (never a wrong answer, only a walk more).
-const REFERENCE_DEPTH: u32 = 16;
 
 /// Whether a value of `desc` may hold a reference to an entity (a field of the kind
 /// `entity_ref`, at any depth): only such values are walked to replace pending entities.
@@ -325,5 +322,17 @@ mod tests {
         for steps in [&[4][..], &[9], &[1], &[2], &[3, 1], &[3, 0, 0], &[], &[5]] {
             assert!(!leads_to_entity(desc, &path(steps)), "{steps:?}");
         }
+    }
+
+    /// The walk stops at the depth the build setting `ecs.deferred.reference_depth` gives:
+    /// a type without any reference, met at that depth, is said to hold one (a walk of its
+    /// values more, never a wrong answer); one level above, it is walked and holds none.
+    #[test]
+    fn the_walk_for_references_stops_at_the_depth_of_the_build() {
+        let plain = <u32 as Reflected>::TYPE_DESC;
+        assert!(!holds_references(plain));
+        assert!(holds_at(plain, REFERENCE_DEPTH));
+        assert!(!holds_at(plain, REFERENCE_DEPTH - 1));
+        assert!(holds_references(<Refs as Reflected>::TYPE_DESC));
     }
 }
