@@ -96,7 +96,8 @@
 //! one that holds no `*`, more than one, or a `*` inside a segment, that does not start with
 //! the domain or does not end with the field once its `*` is taken out; a former name of a
 //! setting per key without one `*` that holds a whole segment, or with a segment `*` on another
-//! setting; `#[reflect(skip)]` or a second default in `#[reflect(default …)]`; two constants of
+//! setting; a replacement of a setting per key with more than one `*`, or a `*` inside a
+//! segment; `#[reflect(skip)]` or a second default in `#[reflect(default …)]`; two constants of
 //! the set of one name (a field `decl`, or a field `flag_default` beside a field `flag` whose
 //! default has its constant); a set without domain, without group, generic or not a structure
 //! with named fields.
