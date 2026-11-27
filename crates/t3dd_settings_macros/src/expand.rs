@@ -584,9 +584,9 @@ fn check_field(
                 former.span(),
                 format!(
                     "the former name `{}` of the setting per key `{name}` does not hold one \
-                     `*` as a whole segment, between two dots or at the end: each key replaces \
-                     its `*`, as in the name, otherwise every key would read the same former \
-                     name",
+                     `*`, a whole segment, wherever it is (first, in the middle or last): each \
+                     key replaces its `*`, as in the name, otherwise every key would read the \
+                     same former name",
                     former.value()
                 ),
             ),
@@ -1850,7 +1850,7 @@ fn compile_checks(
                 field.field_name
             ),
         ));
-        checks.extend(text_checks(field, &domain_text));
+        checks.extend(text_checks(field, (&domain_text, ident)));
     }
     checks
 }
@@ -1858,7 +1858,7 @@ fn compile_checks(
 /// The checks of the names an attribute of a setting writes: its name, its set of keys, what
 /// its rule reads, what it rebuilds, its former names, its replacement, what it selects, what
 /// it reloads.
-fn text_checks(field: &SettingField, domain: &str) -> TokenStream {
+fn text_checks(field: &SettingField, (domain, owner): (&str, &Ident)) -> TokenStream {
     let r = reflect_crate();
     let name = &field.name;
     let attrs = &field.attrs;
@@ -1876,9 +1876,9 @@ fn text_checks(field: &SettingField, domain: &str) -> TokenStream {
                 written.span(),
                 &condition,
                 &format!(
-                    "the name `{name}` of the setting per key `{field}` is outside the grammar \
-                     of names: segments `[a-z][a-z0-9_]*` joined by dots, and one `*`, e.g. \
-                     `{domain}.{KEY_SEGMENT}.{field}`",
+                    "the name `{name}` of the setting per key `{field}` of `{owner}` is outside \
+                     the grammar of names: segments `[a-z][a-z0-9_]*` joined by dots, and one \
+                     `*`, e.g. `{domain}.{KEY_SEGMENT}.{field}`",
                     field = field.field_name
                 ),
             ));

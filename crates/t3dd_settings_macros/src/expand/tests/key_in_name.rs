@@ -167,17 +167,15 @@ fn keyed_name_outside_the_grammar_is_refused_at_compile_time() -> Result<(), Str
         ("frame.Family.*.budget_permille", "Family"),
         ("frame..*.budget_permille", ""),
     ] {
-        let code = written(&keyed(name))?;
+        // The condition and its message, in one assertion.
         holds(
-            &code,
-            &format!(":: t3dd_reflect :: derive_support :: is_name_segment (\"{segment}\")"),
-        )?;
-        holds(
-            &code,
+            &written(&keyed(name))?,
             &format!(
-                "the name `{name}` of the setting per key `budget_permille` is outside the \
-                 grammar of names: segments `[a-z][a-z0-9_]*` joined by dots, and one `*`, e.g. \
-                 `frame.*.budget_permille`"
+                ":: core :: assert ! (:: t3dd_reflect :: derive_support :: is_name_segment \
+                 (\"{segment}\") , \"{{}}\" , \"the name `{name}` of the setting per key \
+                 `budget_permille` of `FrameFamilyBudgets` is outside the grammar of names: \
+                 segments `[a-z][a-z0-9_]*` joined by dots, and one `*`, e.g. \
+                 `frame.*.budget_permille`\") ;"
             ),
         )?;
     }

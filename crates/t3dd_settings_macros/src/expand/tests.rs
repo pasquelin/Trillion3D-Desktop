@@ -1197,7 +1197,7 @@ fn keyed_former_name_ends_with_its_key() -> Result<(), String> {
     holds(
         &refused(&keyed("kit.former_level", "kit.level_max"))?,
         "the former name `kit.former_level` of the setting per key `kit.level.*` does not hold \
-         one `*` as a whole segment",
+         one `*`, a whole segment, wherever it is (first, in the middle or last)",
     )?;
     // With its `.*`, accepted; a replacement need not end with it (a setting per key may be
     // replaced by a single setting), and may (by another setting per key).
