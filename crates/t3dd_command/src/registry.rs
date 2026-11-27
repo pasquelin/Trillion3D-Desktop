@@ -236,8 +236,9 @@ pub struct Registry {
     /// How many commands at the head of `later` the retry the deadline cut has still to
     /// prepare again: the next pass goes on from there, nothing turned.
     pub(crate) retry_left: AtomicUsize,
-    /// A newer prepared command held back at the head of the global queue by a retry the
-    /// deadline cut: taken first at the next pass, after the retry. One place.
+    /// A newer prepared command held back at the head of the global queue, by a cut retry or
+    /// for want of a place for its answer: taken first at the next pass, after the retry. One
+    /// place.
     pub(crate) global_front: BoundedQueue<Box<Envelope>>,
     /// The number of the last pass of node S2, from 1: what orders the record of the global
     /// commands, where passes may share a step.

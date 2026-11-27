@@ -1749,8 +1749,8 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     // The starts held for room, before any newer call.
     pass.restart_held();
     // Each envelope of the queue is taken once per pass, while the budget lasts: the others
-    // stay at its head, in their order; its head first, a newer prepared command a cut retry
-    // held back.
+    // stay at its head, in their order; its head first, a newer prepared command held back by
+    // a cut retry or for want of a place for its answer.
     let mut left = registry.global_front.len() + registry.global_queue.len();
     while left > 0 {
         if !pass.may_begin() {
@@ -2290,8 +2290,9 @@ impl<'w> ServicePass<'w> {
         }
     }
 
-    /// A newer prepared command waits at the head of the global queue for a retry the
-    /// deadline cut: it is the first taken at the next pass, after the retry.
+    /// A newer prepared command waits at the head of the global queue, held back by a cut
+    /// retry or for want of a place for its answer: it is the first taken at the next pass,
+    /// after the retry.
     fn hold_at_head(&mut self, envelope: Box<Envelope>) {
         // One place, for the one held back: filled only when empty, never full.
         if let Err(mut back) = self.registry.global_front.push(envelope) {
@@ -2301,8 +2302,10 @@ impl<'w> ServicePass<'w> {
     }
 
     /// Spawns, in their order, the jobs whose `pending` waited for room in the outbound
-    /// queue, while it has room: a read of the room before each, nothing made again. Past the
-    /// deadline, they wait for the next pass.
+    /// queue, while it has room: a read of the room before each, nothing made again. The
+    /// outbound queue full, or past the deadline, those still held wait for the next pass and
+    /// are counted, each once; a start whose `pending` finds no room after all is held again
+    /// behind the others, still counted. A call that tried each start leaves none at the head.
     fn restart_held(&mut self) {
         let registry = self.registry;
         for _ in 0..registry.held_starts.len() {
