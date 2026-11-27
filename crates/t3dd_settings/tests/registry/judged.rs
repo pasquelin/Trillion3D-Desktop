@@ -1,31 +1,46 @@
-//! A source judged whole by the check of its sets, on the structure it gives
-//! (`docs/design/reglages.md` §3.8, step 7; amendment 19, points 35 and 38): the lines of a
-//! file posed together, in the context of the file, a line the session masks judging nothing,
-//! a profile judged where its selector chooses it, a line a file no longer poses gone.
+//! The judgment of a set with a check, on its resolved structure (`docs/design/reglages.md`
+//! §3.8, step 7; amendment 19, points 35, 38 and 40): the lines of a file judged together in
+//! the context of the file, a line the session masks judging nothing, the line that leaves
+//! chosen among the settings the refusal names, the source that arrives first, then the
+//! strongest, the last written in it; and every change that touches such a set judged: a
+//! source that arrives, changes, loses a line or goes, a platform that starts or stops
+//! applying, a selector that changes its profile, a birth.
 
 use t3dd_base::{HostProfile, ModuleName, TrackId};
-use t3dd_reflect::{FieldDesc, NumericRange, Unit};
+use t3dd_reflect::{FieldDesc, NumericRange, Reflect, Unit};
 use t3dd_settings::{
     Address, CombinationError, DeclIndex, FieldIndex, FileLayer, GroupName, ParsedSettingsFile,
     ProfileDef, ReplyOutcome, Scope, SettingDecl, SettingSetDecl, SettingSetValue, SettingValue,
-    SettingsBuilder, SettingsEntry, SettingsRegistry, Source, SourceSet, SourceSnapshot, TrackName,
+    Settings, SettingsBuilder, SettingsEntry, SettingsRegistry, Source, SourceSet, SourceSnapshot,
     codes, prepare_source,
 };
 
 use crate::sets::{base, key as name_key, name, settings_set};
-use crate::{builder, entry, file, freeze, key, origin, position, prepared, run, set, value};
+use crate::{
+    builder, entry, file, file_at, freeze, in_world, key, noted_refusals, origin, position,
+    prepared, refusals, run, set, swap_errors, swap_held, swap_in, swap_refused, under, value,
+};
 
-/// Two bounds that must stay ordered: the low one under the high one.
-fn ordered(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let low = set.read(FieldIndex(0)).as_float();
-    let high = set.read(FieldIndex(1)).as_float();
-    match (low, high) {
-        (Some(low), Some(high)) if low >= high => Err(CombinationError {
-            settings: &["low", "high"],
-            reason: "the low bound must stay under the high bound",
-        }),
-        _ => Ok(()),
-    }
+/// The two float bounds of a pair, its first two fields, ordered.
+fn ordered(
+    set: &dyn SettingSetValue,
+    names: &'static [&'static str],
+) -> Result<(), CombinationError> {
+    under(
+        set.read(FieldIndex(0)).as_float(),
+        set.read(FieldIndex(1)).as_float(),
+        names,
+    )
+}
+
+/// The check of the pair of the levels of rendering.
+fn pair_ordered(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    ordered(set, &["pair.low", "pair.high"])
+}
+
+/// The check of the pair per world.
+fn lane_ordered(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    ordered(set, &["lane.low", "lane.high"])
 }
 
 /// A pair of bounds in the group of the levels of rendering, or per world.
@@ -66,7 +81,7 @@ pub static PAIR_SET: SettingSetDecl = SettingSetDecl {
     group: GroupName::Named("render_level"),
     settings: &[base("pair.low", &[0]), base("pair.high", &[1])],
     new_default: |_| Box::new(PairSettings::default()),
-    check: Some(ordered),
+    check: Some(pair_ordered),
 };
 
 settings_set!(PairSettings, PAIR_SET, "pair.settings", PAIR_FIELDS, [
@@ -109,7 +124,7 @@ pub static LANE_SET: SettingSetDecl = SettingSetDecl {
         },
     ],
     new_default: |_| Box::new(LaneSettings::default()),
-    check: Some(ordered),
+    check: Some(lane_ordered),
 };
 
 settings_set!(LaneSettings, LANE_SET, "lane.settings", PAIR_FIELDS, [
@@ -133,30 +148,18 @@ fn judged_names() -> DeclIndex {
     judged_builder().decl_index().clone()
 }
 
-/// The errors of the one swap of `replies`: code and line.
-fn swap_errors(replies: &[ReplyOutcome]) -> Vec<(t3dd_base::ErrorCode, u32)> {
-    let [ReplyOutcome::Swapped(swap)] = replies else {
-        panic!("one swap: {replies:?}");
-    };
-    swap.errors
-        .iter()
-        .map(|error| (error.code, error.at.line))
-        .collect()
-}
-
 /// Swaps in a file of the project with `lines`; its errors.
 fn swap_project(
     registry: &mut SettingsRegistry,
     lines: &[(&str, SettingValue)],
 ) -> Vec<(t3dd_base::ErrorCode, u32)> {
-    let index = registry.decl_index().clone();
-    let parsed = file(&index, FileLayer::Project, "settings/project.toml", lines);
-    let (replies, _, _) = run(
-        registry,
-        vec![SettingsEntry::SwapSource(prepared(parsed))],
-        0,
+    let parsed = file(
+        registry.decl_index(),
+        FileLayer::Project,
+        "settings/project.toml",
+        lines,
     );
-    swap_errors(&replies)
+    swap_in(registry, parsed)
 }
 
 /// The throttle, by its two factors.
@@ -235,26 +238,24 @@ fn a_combination_a_removed_line_leaves_false_is_refused() {
     // The former version held the slowdown at 5; the new one poses only a release of 4: the
     // slowdown goes back to its default, under 4, and the release is refused at its line.
     let mut registry = freeze(judged_builder());
-    let index = registry.decl_index().clone();
     // Each version compared to the one before, as the reader of the files prepares it.
     let mut held = SourceSnapshot::default();
-    let mut swap = |registry: &mut SettingsRegistry, lines: &[(&str, SettingValue)]| {
-        let parsed = file(&index, FileLayer::Project, "settings/project.toml", lines);
-        let prepared = prepare_source(&held, parsed);
-        held.clone_from(&prepared.snapshot);
-        let (replies, _, _) = run(
-            registry,
-            vec![SettingsEntry::SwapSource(Box::new(prepared))],
-            0,
-        );
-        swap_errors(&replies)
-    };
     assert_eq!(
-        swap(&mut registry, &[(SLOWDOWN, SettingValue::Float(5.0))]),
+        swap_after(
+            &mut registry,
+            &mut held,
+            PROJECT,
+            &[(SLOWDOWN, SettingValue::Float(5.0))]
+        ),
         []
     );
     assert_eq!(
-        swap(&mut registry, &[(RELEASE, SettingValue::Float(4.0))]),
+        swap_after(
+            &mut registry,
+            &mut held,
+            PROJECT,
+            &[(RELEASE, SettingValue::Float(4.0))]
+        ),
         [(codes::INVALID_COMBINATION, 1)]
     );
     assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(1.25));
@@ -324,15 +325,6 @@ fn a_profile_not_chosen_keeps_its_coherent_values() {
     assert_eq!(value(&registry, "pair.high"), SettingValue::Float(6.0));
 }
 
-/// The value of `name` in the world `world`.
-fn in_world(registry: &SettingsRegistry, name: &str, world: &str) -> SettingValue {
-    let address = Address::Track(TrackName::Named(name_key(world)));
-    registry
-        .effective(key(registry, name), address)
-        .cloned()
-        .unwrap_or_else(|| panic!("{name} has a value in {world}"))
-}
-
 /// A file of the scene of `track` with `lines`.
 fn scene(probe: &DeclIndex, track: TrackId, lines: &[(&str, SettingValue)]) -> ParsedSettingsFile {
     file(probe, FileLayer::Scene(track), "scenes/main.toml", lines)
@@ -353,13 +345,7 @@ fn a_line_of_a_scene_is_judged_in_its_world() {
         0,
     );
     let swap = |registry: &mut SettingsRegistry, lines: &[(&str, SettingValue)]| {
-        let parsed = scene(&probe, main, lines);
-        let (replies, _, _) = run(
-            registry,
-            vec![SettingsEntry::SwapSource(prepared(parsed))],
-            0,
-        );
-        swap_errors(&replies)
+        swap_in(registry, scene(&probe, main, lines))
     };
     assert_eq!(
         swap(&mut registry, &[("lane.low", SettingValue::Float(4.0))]),
@@ -396,4 +382,1146 @@ fn a_line_of_a_scene_is_judged_in_its_world() {
         in_world(&registry, "lane.high", "second"),
         SettingValue::Float(3.0)
     );
+}
+
+// ----- the rule of point 40 ---------------------------------------------------------------
+
+/// Three counts and two constraints: the low under the high, the middle a power of two.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "trio.settings", version = 1, default)]
+#[settings(domain = "trio", group = none, check = trio_valid)]
+pub struct TrioSettings {
+    /// The low bound.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test",
+              sources = "project, platform, user, session", writer = player)]
+    pub low: u32,
+    /// The middle, a power of two.
+    #[reflect(range(1..=64), unit = "none")]
+    #[setting(default = 4, machine = none, origin = "reasoning: a test",
+              sources = "project, platform, user, session", writer = player)]
+    pub mid: u32,
+    /// The high bound.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 8, machine = none, origin = "reasoning: a test",
+              sources = "project, platform, user, session", writer = player)]
+    pub high: u32,
+}
+
+/// The two constraints of the trio, each naming its own settings.
+fn trio_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    let read = |setting: t3dd_settings::SettingRef| set.read(setting.field).as_unsigned();
+    let (low, mid, high) = (
+        read(TrioSettings::LOW),
+        read(TrioSettings::MID),
+        read(TrioSettings::HIGH),
+    );
+    under(low, high, &["trio.low", "trio.high"])?;
+    match mid {
+        Some(mid) if !mid.is_power_of_two() => Err(CombinationError {
+            settings: &["trio.mid"],
+            reason: "the middle must be a power of two",
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// A set whose defaults break its own check: a fault of its declaration.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "flawed.settings", version = 1, default)]
+#[settings(domain = "flawed", group = none, check = flawed_valid)]
+pub struct FlawedSettings {
+    /// The low bound, above the high one by default.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 5, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub low: u32,
+    /// The high bound.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub high: u32,
+    /// A field the check does not name.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 0, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub other: u32,
+}
+
+/// The check of the flawed set.
+fn flawed_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    under(
+        set.read(FlawedSettings::LOW.field).as_unsigned(),
+        set.read(FlawedSettings::HIGH.field).as_unsigned(),
+        &["flawed.low", "flawed.high"],
+    )
+}
+
+/// A pair per user profile.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "seat.settings", version = 1, default)]
+#[settings(domain = "seat", group = none, check = seat_valid)]
+pub struct SeatSettings {
+    /// The low bound.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test", scope = user,
+              sources = "user, session", writer = player)]
+    pub low: u32,
+    /// The high bound.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a test", scope = user,
+              sources = "user, session", writer = player)]
+    pub high: u32,
+}
+
+/// The check of the pair per user profile.
+fn seat_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    under(
+        set.read(SeatSettings::LOW.field).as_unsigned(),
+        set.read(SeatSettings::HIGH.field).as_unsigned(),
+        &["seat.low", "seat.high"],
+    )
+}
+
+/// The kinds of the gates, a setting per key.
+const GATE_KINDS: &str = "gate_kinds";
+
+/// The names of the kinds of the gates.
+const GATE_KEYS: [&str; 2] = ["sun", "spot"];
+
+/// A level per kind of gate, per world, under a cap.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "gate.settings", version = 1, default)]
+#[settings(domain = "gate", group = none, check = gate_valid)]
+pub struct GateSettings {
+    /// A level per kind.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, scene, session", writer = player, keys = "gate_kinds")]
+    pub level: t3dd_settings::KeyedSetting<u32>,
+    /// The cap of every level.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 4, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, scene, session", writer = player)]
+    pub cap: u32,
+}
+
+/// Every level under the cap.
+fn gate_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    let cap = set.read(GateSettings::CAP.field).as_unsigned();
+    let over = (0..GATE_KEYS.len()).any(|slot| {
+        set.read_keyed(GateSettings::LEVEL.field, slot)
+            .as_unsigned()
+            .zip(cap)
+            .is_some_and(|(level, cap)| level > cap)
+    });
+    if over {
+        return Err(CombinationError {
+            settings: &["gate.level.*", "gate.cap"],
+            reason: "every level stays under the cap",
+        });
+    }
+    Ok(())
+}
+
+/// A builder with every test set, the two pairs, the trio, the pair per user and the gates.
+fn rule_builder() -> SettingsBuilder {
+    let mut start = judged_builder();
+    start.declare_keys(GATE_KINDS, &GATE_KEYS.map(name_key));
+    for (module, set) in [
+        ("trio", TrioSettings::DECL),
+        ("seat", SeatSettings::DECL),
+        ("gate", GateSettings::DECL),
+    ] {
+        if let Err(error) = start.add_set(ModuleName(module), set) {
+            panic!("the set of {module} is declared: {error}");
+        }
+    }
+    start
+}
+
+/// The index of the names of `rule_builder`, built once for every test.
+fn rule_names() -> &'static DeclIndex {
+    static NAMES: std::sync::LazyLock<DeclIndex> =
+        std::sync::LazyLock::new(|| rule_builder().decl_index().clone());
+    &NAMES
+}
+
+/// A swap of `layer` at `path` compared to `held`, the version before, which it then holds.
+fn swap_after(
+    registry: &mut SettingsRegistry,
+    held: &mut SourceSnapshot,
+    (layer, path): (FileLayer, &str),
+    lines: &[(&str, SettingValue)],
+) -> Vec<(t3dd_base::ErrorCode, u32)> {
+    let parsed = file(registry.decl_index(), layer, path, lines);
+    swap_errors(&swap_held(registry, held, parsed))
+}
+
+/// The project, compared to the version before.
+const PROJECT: (FileLayer, &str) = (FileLayer::Project, "settings/project.toml");
+
+#[test]
+fn an_unchanged_line_refused_after_another_goes() {
+    // Version 1 holds both lines; version 2 drops the slowdown and keeps the release as it
+    // was: the release, unchanged, is refused and no longer counts.
+    let mut registry = freeze(rule_builder());
+    let mut held = SourceSnapshot::default();
+    let both = [
+        (SLOWDOWN, SettingValue::Float(5.0)),
+        (RELEASE, SettingValue::Float(4.0)),
+    ];
+    assert_eq!(swap_after(&mut registry, &mut held, PROJECT, &both), []);
+    assert_eq!(value(&registry, RELEASE), SettingValue::Float(4.0));
+    assert_eq!(
+        swap_after(
+            &mut registry,
+            &mut held,
+            PROJECT,
+            &[(RELEASE, SettingValue::Float(4.0))]
+        ),
+        [(codes::INVALID_COMBINATION, 1)]
+    );
+    assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
+    assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(1.25));
+    // The same for a scene of a world.
+    let main = TrackId::from_raw(0);
+    registry.track_born(main, Some(name_key("main")), None);
+    let mut scene_held = SourceSnapshot::default();
+    let place = (FileLayer::Scene(main), "scenes/main.toml");
+    let lines = [
+        ("lane.high", SettingValue::Float(5.0)),
+        ("lane.low", SettingValue::Float(4.0)),
+    ];
+    assert_eq!(
+        swap_after(&mut registry, &mut scene_held, place, &lines),
+        []
+    );
+    assert_eq!(
+        swap_after(
+            &mut registry,
+            &mut scene_held,
+            place,
+            &[("lane.low", SettingValue::Float(4.0))]
+        ),
+        [(codes::INVALID_COMBINATION, 1)]
+    );
+    assert_eq!(
+        in_world(&registry, "lane.low", "main"),
+        SettingValue::Float(1.0)
+    );
+}
+
+#[test]
+fn faulty_lines_against_the_order_of_keys() {
+    // The release comes first, the slowdown under it second: the last written leaves, the
+    // slowdown, never the line of the greater key; the same at the freeze and while the
+    // registry runs, for the project and for the file of the player.
+    let lines = [
+        (RELEASE, SettingValue::Float(1.2)),
+        (SLOWDOWN, SettingValue::Float(1.15)),
+    ];
+    for (layer, path) in [PROJECT, (FileLayer::User, "settings.json")] {
+        let mut start = rule_builder();
+        start.add_source_file(file(rule_names(), layer, path, &lines));
+        let Ok((mut registry, report)) = start.freeze() else {
+            panic!("the registry freezes");
+        };
+        assert_eq!(
+            refusals(&report.file_errors),
+            [(String::from(path), codes::INVALID_COMBINATION, 2, 1)]
+        );
+        assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(1.25));
+        assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.2));
+        let mut held = SourceSnapshot::default();
+        assert_eq!(
+            swap_after(&mut registry, &mut held, (layer, path), &lines),
+            [(codes::INVALID_COMBINATION, 2)]
+        );
+        assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(1.25));
+        assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.2));
+    }
+}
+
+#[test]
+fn only_a_named_line_goes() {
+    // (a) The check of the throttle names the release and the slowdown: the workers, written
+    // last, stay.
+    let mut registry = freeze(rule_builder());
+    let mut held = SourceSnapshot::default();
+    let throttle = [
+        (SLOWDOWN, SettingValue::Float(2.0)),
+        (RELEASE, SettingValue::Float(3.0)),
+        ("task.service_workers", SettingValue::Unsigned(4)),
+    ];
+    assert_eq!(
+        swap_after(&mut registry, &mut held, PROJECT, &throttle),
+        [(codes::INVALID_COMBINATION, 2)]
+    );
+    assert_eq!(
+        value(&registry, "task.service_workers"),
+        SettingValue::Unsigned(4)
+    );
+    assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(2.0));
+    assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
+    // (b) Two constraints: the middle, not a power of two, leaves; the high bound written
+    // after it is right, and stays.
+    let trio = [
+        ("trio.low", SettingValue::Unsigned(1)),
+        ("trio.mid", SettingValue::Unsigned(48)),
+        ("trio.high", SettingValue::Unsigned(5)),
+    ];
+    assert_eq!(
+        swap_after(&mut registry, &mut held, PROJECT, &trio),
+        [(codes::INVALID_COMBINATION, 2)]
+    );
+    assert_eq!(value(&registry, "trio.mid"), SettingValue::Unsigned(4));
+    assert_eq!(value(&registry, "trio.high"), SettingValue::Unsigned(5));
+    // (c) The defaults alone break the check: the line of a field it does not name stays,
+    // and the freeze says the fault of the declaration.
+    let mut start = rule_builder();
+    if let Err(error) = start.add_set(ModuleName("flawed"), FlawedSettings::DECL) {
+        panic!("the flawed set is declared: {error}");
+    }
+    let probe = start.decl_index().clone();
+    start.add_source_file(file(
+        &probe,
+        FileLayer::Project,
+        "settings/project.toml",
+        &[("flawed.other", SettingValue::Unsigned(3))],
+    ));
+    let Ok((registry, report)) = start.freeze() else {
+        panic!("the registry freezes");
+    };
+    assert!(report.file_errors.is_empty(), "{:?}", report.file_errors);
+    assert_eq!(value(&registry, "flawed.other"), SettingValue::Unsigned(3));
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.code == codes::INVALID_COMBINATION
+                && note.message.starts_with("flawed.settings")),
+        "{:?}",
+        report.notes
+    );
+}
+
+#[test]
+fn an_incoherent_project_leaves_a_right_player_line() {
+    // The project breaks the trio by itself; the player's middle is right: only the line of
+    // the project leaves.
+    let probe = rule_names();
+    let mut start = rule_builder();
+    start.add_source_file(file(
+        probe,
+        FileLayer::Project,
+        "settings/project.toml",
+        &[
+            ("trio.low", SettingValue::Unsigned(6)),
+            ("trio.high", SettingValue::Unsigned(5)),
+        ],
+    ));
+    start.add_source_file(file(
+        probe,
+        FileLayer::User,
+        "settings.json",
+        &[("trio.mid", SettingValue::Unsigned(16))],
+    ));
+    let Ok((registry, report)) = start.freeze() else {
+        panic!("the registry freezes");
+    };
+    assert_eq!(
+        refusals(&report.file_errors),
+        [(
+            String::from("settings/project.toml"),
+            codes::INVALID_COMBINATION,
+            2,
+            1
+        )]
+    );
+    assert_eq!(value(&registry, "trio.mid"), SettingValue::Unsigned(16));
+    assert_eq!(value(&registry, "trio.low"), SettingValue::Unsigned(6));
+    assert_eq!(value(&registry, "trio.high"), SettingValue::Unsigned(8));
+}
+
+/// A project that orders the platforms `order`.
+fn ordered_project(order: &[&str], lines: &[(&str, SettingValue)]) -> ParsedSettingsFile {
+    let mut project = file(
+        rule_names(),
+        FileLayer::Project,
+        "settings/project.toml",
+        lines,
+    );
+    project.platform_order = Some(order.iter().map(|name| name_key(name)).collect());
+    project
+}
+
+/// A platform `name` with `lines`, under `conditions`.
+fn platform(
+    name: &str,
+    conditions: Vec<t3dd_settings::FileCondition>,
+    lines: &[(&str, SettingValue)],
+) -> ParsedSettingsFile {
+    let mut parsed = file(
+        rule_names(),
+        FileLayer::Platform(name_key(name)),
+        &format!("settings/platforms/{name}.toml"),
+        lines,
+    );
+    parsed.conditions = conditions;
+    parsed
+}
+
+/// A condition on the memory the process may use: at least `least` bytes.
+fn memory_at_least(least: f64) -> Vec<t3dd_settings::FileCondition> {
+    vec![t3dd_settings::FileCondition {
+        fact: Box::from("memory.allowed_bytes"),
+        test: t3dd_settings::ConditionTest::Within {
+            min: Some(least),
+            max: None,
+        },
+        at: position(0),
+    }]
+}
+
+/// The facts of a machine whose process may use `bytes`.
+fn memory(bytes: u64) -> t3dd_settings::FactSet {
+    t3dd_settings::FactSet::new().with(
+        "memory.allowed_bytes",
+        t3dd_settings::FactValue::Unsigned(bytes),
+    )
+}
+
+/// The two lines of the platform `fast` that break the throttle.
+const FAST_LINES: [(&str, SettingValue); 2] = [
+    (SLOWDOWN, SettingValue::Float(2.0)),
+    (RELEASE, SettingValue::Float(3.0)),
+];
+
+/// The bytes of memory from which `fast` applies, and the bytes under it and above it.
+const THRESHOLD: f64 = 1_073_741_824.0;
+const LITTLE: u64 = 1 << 29;
+const PLENTY: u64 = 1 << 31;
+
+/// Swaps in `parsed` compared to `held`, the version the reader of the files holds, its
+/// profiles compiled off the frame as that reader does; the errors of its swap.
+fn swap_compiled(
+    registry: &mut SettingsRegistry,
+    held: &SourceSnapshot,
+    parsed: ParsedSettingsFile,
+) -> Vec<(t3dd_base::ErrorCode, u32)> {
+    let mut fresh = prepare_source(held, parsed);
+    registry
+        .profile_compiler()
+        .compile(&mut fresh, registry.registry_settings());
+    let (replies, _, _) = run(
+        registry,
+        vec![SettingsEntry::SwapSource(Box::new(fresh))],
+        0,
+    );
+    swap_errors(&replies)
+}
+
+#[test]
+fn a_platform_that_starts_or_stops_applying_is_judged() {
+    // (a) A file of a platform new while the registry runs, compiled off the frame.
+    let mut start = rule_builder();
+    start.add_source_file(ordered_project(&["fast"], &[]));
+    let mut registry = freeze(start);
+    assert_eq!(
+        swap_compiled(
+            &mut registry,
+            &SourceSnapshot::default(),
+            platform("fast", Vec::new(), &FAST_LINES)
+        ),
+        [(codes::INVALID_COMBINATION, 2)]
+    );
+    assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
+    // (b) Its conditions become true with a new version of its file, its lines unchanged:
+    // compared to the version held, no line arrives, and the strongest, the last written,
+    // leaves, though it did not change.
+    let mut start = rule_builder();
+    start.add_source_file(ordered_project(&["fast"], &[]));
+    let first = platform("fast", memory_at_least(THRESHOLD), &FAST_LINES);
+    let held = prepare_source(&SourceSnapshot::default(), first.clone()).snapshot;
+    start.add_source_file(first);
+    start.add_facts(memory(LITTLE));
+    let mut registry = freeze(start);
+    assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
+    assert_eq!(
+        swap_compiled(
+            &mut registry,
+            &held,
+            platform("fast", memory_at_least(THRESHOLD / 4.0), &FAST_LINES)
+        ),
+        [(codes::INVALID_COMBINATION, 2)]
+    );
+    assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(2.0));
+    assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
+    // (c) A fact that changes while the registry runs: more memory, which waits its delay.
+    let mut start = rule_builder();
+    start.add_source_file(ordered_project(&["fast"], &[]));
+    start.add_source_file(platform("fast", memory_at_least(THRESHOLD), &FAST_LINES));
+    start.add_facts(memory(LITTLE));
+    let mut registry = freeze(start);
+    run(&mut registry, vec![SettingsEntry::Facts(memory(PLENTY))], 0);
+    let Some(due) = registry.next_fact_due() else {
+        panic!("more memory waits");
+    };
+    let (_, _, out) = run(&mut registry, vec![], due.0);
+    let noted = noted_refusals(&out);
+    assert_eq!(noted.len(), 1, "{noted:?}");
+    assert!(
+        noted[0].starts_with(
+            "settings/platforms/fast.toml (line 2, column 1): task.throttle.release_factor"
+        ),
+        "{noted:?}"
+    );
+    assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(2.0));
+    assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
+    // (d) A platform that stops applying: the release of the project held under its
+    // slowdown leaves with it.
+    let mut start = rule_builder();
+    start.add_source_file(ordered_project(
+        &["fast"],
+        &[(RELEASE, SettingValue::Float(3.0))],
+    ));
+    start.add_source_file(platform(
+        "fast",
+        memory_at_least(THRESHOLD),
+        &[(SLOWDOWN, SettingValue::Float(4.0))],
+    ));
+    start.add_facts(memory(PLENTY));
+    let mut registry = freeze(start);
+    assert_eq!(value(&registry, RELEASE), SettingValue::Float(3.0));
+    let (_, _, out) = run(&mut registry, vec![SettingsEntry::Facts(memory(LITTLE))], 0);
+    let noted = noted_refusals(&out);
+    assert_eq!(noted.len(), 1, "{noted:?}");
+    assert!(
+        noted[0]
+            .starts_with("settings/project.toml (line 1, column 1): task.throttle.release_factor"),
+        "{noted:?}"
+    );
+    assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(1.25));
+    assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
+}
+
+#[test]
+fn platforms_judged_by_their_strength_not_their_names() {
+    // `alpha`, last of the order, is the strongest, though `zeta` comes after it by its name:
+    // its line leaves.
+    let mut start = rule_builder();
+    start.add_source_file(ordered_project(&["zeta", "alpha"], &[]));
+    start.add_source_file(platform(
+        "zeta",
+        Vec::new(),
+        &[(SLOWDOWN, SettingValue::Float(2.0))],
+    ));
+    start.add_source_file(platform(
+        "alpha",
+        Vec::new(),
+        &[(RELEASE, SettingValue::Float(3.0))],
+    ));
+    let Ok((registry, report)) = start.freeze() else {
+        panic!("the registry freezes");
+    };
+    assert_eq!(
+        refusals(&report.file_errors),
+        [(
+            String::from("settings/platforms/alpha.toml"),
+            codes::INVALID_COMBINATION,
+            1,
+            1
+        )]
+    );
+    assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(2.0));
+    assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
+}
+
+#[test]
+fn a_session_import_keeps_the_session_value_of_a_refused_line() {
+    // The session holds a release of 1.2; an import poses 5.0 and a slowdown of 1.15, both
+    // refused: the release of the session stays, and the slowdown keeps its default.
+    let mut registry = freeze(rule_builder());
+    run(
+        &mut registry,
+        vec![set(RELEASE, SettingValue::Float(1.2))],
+        0,
+    );
+    let import = file(
+        registry.decl_index(),
+        FileLayer::Session,
+        "import.toml",
+        &[
+            (RELEASE, SettingValue::Float(5.0)),
+            (SLOWDOWN, SettingValue::Float(1.15)),
+        ],
+    );
+    assert_eq!(
+        swap_in(&mut registry, import),
+        [
+            (codes::INVALID_COMBINATION, 1),
+            (codes::INVALID_COMBINATION, 2)
+        ]
+    );
+    assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.2));
+    assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(1.25));
+}
+
+/// The profiles of the engine of the levels: `high`, chosen by default, and `ultra`.
+fn levels() -> ParsedSettingsFile {
+    let probe = rule_names();
+    let mut parsed =
+        ParsedSettingsFile::new(origin(FileLayer::EngineProfiles, "engine/levels.toml"));
+    parsed.profiles = vec![
+        level_profile(probe, "high", &[("pair.high", SettingValue::Float(1.5))]),
+        level_profile(probe, "ultra", &[("pair.high", SettingValue::Float(6.0))]),
+    ];
+    parsed
+}
+
+#[test]
+fn a_selector_posed_in_the_same_source() {
+    // The project chooses `ultra` and a low bound that only `ultra` admits: judged with the
+    // level it chooses, the low bound stays, at the freeze as when the file is read again.
+    let lines = [
+        ("render.level", SettingValue::Name(name("ultra"))),
+        ("pair.low", SettingValue::Float(4.0)),
+    ];
+    let mut start = rule_builder();
+    start.add_source_file(levels());
+    start.add_source_file(file(
+        rule_names(),
+        FileLayer::Project,
+        "settings/project.toml",
+        &lines,
+    ));
+    let Ok((registry, report)) = start.freeze() else {
+        panic!("the registry freezes");
+    };
+    assert!(report.file_errors.is_empty(), "{:?}", report.file_errors);
+    assert_eq!(value(&registry, "pair.low"), SettingValue::Float(4.0));
+    assert_eq!(value(&registry, "pair.high"), SettingValue::Float(6.0));
+    let mut start = rule_builder();
+    start.add_source_file(levels());
+    let mut registry = freeze(start);
+    assert_eq!(swap_project(&mut registry, &lines), []);
+    assert_eq!(value(&registry, "pair.low"), SettingValue::Float(4.0));
+    assert_eq!(value(&registry, "pair.high"), SettingValue::Float(6.0));
+}
+
+#[test]
+fn a_birth_gives_its_refusal() {
+    // A world born with a scene whose low bound passes the common high bound: the birth
+    // answers the refusal, and the line does not count.
+    let mut registry = freeze(rule_builder());
+    let second = TrackId::from_raw(1);
+    let born = scene(
+        registry.decl_index(),
+        second,
+        &[("lane.low", SettingValue::Float(6.0))],
+    );
+    let copies = registry.track_born(second, Some(name_key("second")), Some(*prepared(born)));
+    assert_eq!(
+        refusals(copies.refused()),
+        [(
+            String::from("scenes/main.toml"),
+            codes::INVALID_COMBINATION,
+            1,
+            1
+        )]
+    );
+    assert_eq!(
+        in_world(&registry, "lane.low", "second"),
+        SettingValue::Float(1.0)
+    );
+    // A user profile born with its file, likewise.
+    let person = t3dd_settings::UserProfileId(name_key("p1"));
+    let own = file(
+        registry.decl_index(),
+        FileLayer::UserProfile(person),
+        "users/p1.json",
+        &[("seat.low", SettingValue::Unsigned(9))],
+    );
+    let copies = registry.user_born(person, Some(*prepared(own)));
+    assert_eq!(
+        refusals(copies.refused()),
+        [(
+            String::from("users/p1.json"),
+            codes::INVALID_COMBINATION,
+            1,
+            1
+        )]
+    );
+    assert_eq!(
+        registry
+            .effective(key(&registry, "seat.low"), Address::User(person))
+            .cloned(),
+        Some(SettingValue::Unsigned(1))
+    );
+    // A birth that refuses nothing has nothing to say.
+    let third = TrackId::from_raw(2);
+    assert!(
+        registry
+            .track_born(third, Some(name_key("third")), None)
+            .refused()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_source_that_goes_or_a_selector_that_changes_is_judged() {
+    // The session holds the slowdown at 4, the project a release of 3 under it; the session
+    // cleared, the release of the project leaves, said in the answer of the clear with its
+    // file and its place (`docs/design/reglages.md`, amendment 19, point 47 (c)).
+    let mut registry = freeze(rule_builder());
+    run(
+        &mut registry,
+        vec![set(SLOWDOWN, SettingValue::Float(4.0))],
+        0,
+    );
+    assert_eq!(
+        swap_project(&mut registry, &[(RELEASE, SettingValue::Float(3.0))]),
+        []
+    );
+    let (replies, _, out) = run(&mut registry, vec![clear_session(SLOWDOWN)], 0);
+    let [ReplyOutcome::Cleared(Ok(cleared))] = &replies[..] else {
+        panic!("the clear answers: {replies:?}");
+    };
+    assert_eq!(
+        refusals(&cleared.refused),
+        [(
+            String::from("settings/project.toml"),
+            codes::INVALID_COMBINATION,
+            1,
+            1
+        )]
+    );
+    assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
+    assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(1.25));
+    assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
+    // The project poses a low bound of 4 under `ultra`; the session then chooses `high`, whose
+    // high bound is 1.5: the choice is the cause and is refused (point 47 (a), (b)); `ultra`
+    // stays, and so do the project's low bound and `ultra`'s high bound.
+    let mut start = rule_builder();
+    start.add_source_file(levels());
+    let mut registry = freeze(start);
+    run(
+        &mut registry,
+        vec![set("render.level", SettingValue::Name(name("ultra")))],
+        0,
+    );
+    let mut held = SourceSnapshot::default();
+    assert_eq!(
+        swap_after(
+            &mut registry,
+            &mut held,
+            PROJECT,
+            &[("pair.low", SettingValue::Float(4.0))]
+        ),
+        []
+    );
+    let (replies, _, out) = run(
+        &mut registry,
+        vec![set("render.level", SettingValue::Name(name("high")))],
+        0,
+    );
+    let [ReplyOutcome::Written(Err(t3dd_settings::Refusal::Judged { refused }))] = &replies[..]
+    else {
+        panic!("the choice is refused: {replies:?}");
+    };
+    let [(path, error)] = &refused[..] else {
+        panic!("one line refused: {refused:?}");
+    };
+    assert_eq!(&**path, "");
+    assert_eq!(
+        &*error.message,
+        "render.level: the profile high it chooses breaks the check of pair.settings: the low \
+         bound must stay under the high bound; in cause: pair.low from project, pair.high from \
+         the profile high"
+    );
+    assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
+    assert_eq!(
+        value(&registry, "render.level"),
+        SettingValue::Name(name("ultra"))
+    );
+    assert_eq!(value(&registry, "pair.low"), SettingValue::Float(4.0));
+    assert_eq!(value(&registry, "pair.high"), SettingValue::Float(6.0));
+    // The values of `high` stayed in the book: the project read again without its low bound,
+    // the choice passes and gives them.
+    assert_eq!(swap_after(&mut registry, &mut held, PROJECT, &[]), []);
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![set("render.level", SettingValue::Name(name("high")))],
+        0,
+    );
+    assert!(
+        matches!(&replies[..], [ReplyOutcome::Written(Ok(_))]),
+        "{replies:?}"
+    );
+    assert_eq!(value(&registry, "pair.high"), SettingValue::Float(1.5));
+}
+
+/// A clear of `name` in the session.
+fn clear_session(name: &str) -> SettingsEntry {
+    SettingsEntry::Clear(t3dd_settings::ClearRequest {
+        what: t3dd_settings::ClearWhat::One(t3dd_settings::SettingTarget::Name(Box::from(name))),
+        source: Source::Session,
+    })
+}
+
+#[test]
+fn a_keyed_line_is_judged_in_its_world_and_not_when_masked() {
+    // A level of a gate past the cap in the scene of a world is refused there; masked by the
+    // session, the same line is not judged.
+    let mut registry = freeze(rule_builder());
+    let probe = rule_names();
+    let main = TrackId::from_raw(0);
+    registry.track_born(main, Some(name_key("main")), None);
+    let line = [("gate.level.sun", SettingValue::Unsigned(9))];
+    assert_eq!(
+        swap_in(&mut registry, scene(probe, main, &line)),
+        [(codes::INVALID_COMBINATION, 1)]
+    );
+    assert_eq!(
+        in_world(&registry, "gate.level.sun", "main"),
+        SettingValue::Unsigned(2)
+    );
+    run(
+        &mut registry,
+        vec![set("gate.level.sun", SettingValue::Unsigned(3))],
+        0,
+    );
+    assert_eq!(swap_in(&mut registry, scene(probe, main, &line)), []);
+    assert_eq!(
+        in_world(&registry, "gate.level.sun", "main"),
+        SettingValue::Unsigned(3)
+    );
+}
+
+// ----- where a refusal is said, and what leaves (`docs/design/reglages.md`, point 47) -------
+
+#[test]
+fn a_selector_a_file_brings_leaves_and_the_former_profile_stays() {
+    // The player holds a low bound of 4; the project chooses `ultra` at the freeze, whose high
+    // bound of 6 holds it; read again, the project chooses `high`: its line of the level leaves,
+    // said in the answer of the swap with its file and its place, and `ultra` stays; the line
+    // of the player, stronger than the profile, stays too (point 47 (a), (c)).
+    let mut start = rule_builder();
+    start.add_source_file(levels());
+    start.add_source_file(file(
+        rule_names(),
+        FileLayer::User,
+        "settings.json",
+        &[("pair.low", SettingValue::Float(4.0))],
+    ));
+    let first = file(
+        rule_names(),
+        FileLayer::Project,
+        "settings/project.toml",
+        &[("render.level", SettingValue::Name(name("ultra")))],
+    );
+    let mut held = prepare_source(&SourceSnapshot::default(), first.clone()).snapshot;
+    start.add_source_file(first);
+    let mut registry = freeze(start);
+    assert_eq!(value(&registry, "pair.high"), SettingValue::Float(6.0));
+    let parsed = file_at(
+        registry.decl_index(),
+        PROJECT,
+        &[("render.level", SettingValue::Name(name("high")), 1, 3)],
+    );
+    assert_eq!(
+        swap_refused(&swap_held(&mut registry, &mut held, parsed)),
+        [(
+            String::from("settings/project.toml"),
+            codes::INVALID_COMBINATION,
+            1,
+            3
+        )]
+    );
+    assert_eq!(
+        value(&registry, "render.level"),
+        SettingValue::Name(name("ultra"))
+    );
+    assert_eq!(value(&registry, "pair.low"), SettingValue::Float(4.0));
+    assert_eq!(value(&registry, "pair.high"), SettingValue::Float(6.0));
+}
+
+#[test]
+fn without_a_selector_that_arrives_the_general_rule_holds() {
+    // The session holds `ultra`, the project a low bound of 4; the session cleared, `high`
+    // comes back by default: no selector arrives, and the line of the project leaves, said in
+    // the answer of the clear (point 47 (a), (c)).
+    let mut start = rule_builder();
+    start.add_source_file(levels());
+    let mut registry = freeze(start);
+    run(
+        &mut registry,
+        vec![set("render.level", SettingValue::Name(name("ultra")))],
+        0,
+    );
+    let mut held = SourceSnapshot::default();
+    let low = [("pair.low", SettingValue::Float(4.0))];
+    assert_eq!(swap_after(&mut registry, &mut held, PROJECT, &low), []);
+    let (replies, _, _) = run(&mut registry, vec![clear_session("render.level")], 0);
+    let [ReplyOutcome::Cleared(Ok(cleared))] = &replies[..] else {
+        panic!("the clear answers: {replies:?}");
+    };
+    assert_eq!(
+        refusals(&cleared.refused),
+        [(
+            String::from("settings/project.toml"),
+            codes::INVALID_COMBINATION,
+            1,
+            1
+        )]
+    );
+    assert_eq!(value(&registry, "pair.low"), SettingValue::Float(1.0));
+    assert_eq!(value(&registry, "pair.high"), SettingValue::Float(1.5));
+    // The same at the freeze, the profile of the default chosen.
+    let mut start = rule_builder();
+    start.add_source_file(levels());
+    start.add_source_file(file(
+        rule_names(),
+        FileLayer::Project,
+        "settings/project.toml",
+        &low,
+    ));
+    let Ok((registry, report)) = start.freeze() else {
+        panic!("the registry freezes");
+    };
+    assert_eq!(
+        refusals(&report.file_errors),
+        [(
+            String::from("settings/project.toml"),
+            codes::INVALID_COMBINATION,
+            1,
+            1
+        )]
+    );
+    assert_eq!(value(&registry, "pair.low"), SettingValue::Float(1.0));
+}
+
+#[test]
+fn a_line_of_another_file_names_its_own_file() {
+    // The player poses a release of 3 at line 12, column 3; the project a slowdown of 4; the
+    // project read again without its slowdown: the line of the player leaves, and the answer
+    // of the swap of the project names the player's file, its line and its column (point 47
+    // (c)).
+    let mut start = rule_builder();
+    start.add_source_file(file_at(
+        rule_names(),
+        (FileLayer::User, "settings.json"),
+        &[(RELEASE, SettingValue::Float(3.0), 12, 3)],
+    ));
+    let first = file(
+        rule_names(),
+        FileLayer::Project,
+        "settings/project.toml",
+        &[(SLOWDOWN, SettingValue::Float(4.0))],
+    );
+    let mut held = prepare_source(&SourceSnapshot::default(), first.clone()).snapshot;
+    start.add_source_file(first);
+    let mut registry = freeze(start);
+    let parsed = file(registry.decl_index(), FileLayer::Project, PROJECT.1, &[]);
+    let replies = swap_held(&mut registry, &mut held, parsed);
+    let [ReplyOutcome::Swapped(swap)] = &replies[..] else {
+        panic!("one swap: {replies:?}");
+    };
+    assert!(swap.errors.is_empty(), "{:?}", swap.errors);
+    assert_eq!(
+        refusals(&swap.refused),
+        [(
+            String::from("settings.json"),
+            codes::INVALID_COMBINATION,
+            12,
+            3
+        )]
+    );
+    assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
+}
+
+#[test]
+fn a_value_of_a_profile_refused_at_the_freeze_names_the_file_of_its_profile() {
+    // The player chooses `ultra`, whose high bound of 6 is under the project's low bound of 7:
+    // the value of the profile, stronger, leaves first, named by the file of its profile and
+    // its place, never by its selector (point 47 (c)); then the line of the project.
+    let mut start = rule_builder();
+    start.add_source_file(levels());
+    start.add_source_file(file(
+        rule_names(),
+        FileLayer::User,
+        "settings.json",
+        &[("render.level", SettingValue::Name(name("ultra")))],
+    ));
+    start.add_source_file(file(
+        rule_names(),
+        FileLayer::Project,
+        "settings/project.toml",
+        &[("pair.low", SettingValue::Float(7.0))],
+    ));
+    let Ok((registry, report)) = start.freeze() else {
+        panic!("the registry freezes");
+    };
+    assert_eq!(
+        refusals(&report.file_errors),
+        [
+            (
+                String::from("engine/levels.toml"),
+                codes::INVALID_COMBINATION,
+                1,
+                1
+            ),
+            (
+                String::from("settings/project.toml"),
+                codes::INVALID_COMBINATION,
+                1,
+                1
+            )
+        ]
+    );
+    assert_eq!(value(&registry, "pair.low"), SettingValue::Float(1.0));
+    assert_eq!(value(&registry, "pair.high"), SettingValue::Float(2.0));
+}
+
+#[test]
+fn a_common_line_refused_in_one_world_says_where() {
+    // The world `main` holds a high bound of 1.2 in the session; the project, read again with a
+    // low bound of 1.5, right in common where the high bound is 2, is wrong in `main`: its line
+    // leaves everywhere, and the refusal names the world (point 47 (f)).
+    let mut registry = freeze(rule_builder());
+    let main = TrackId::from_raw(0);
+    registry.track_born(main, Some(name_key("main")), None);
+    registry.track_born(TrackId::from_raw(1), Some(name_key("second")), None);
+    run(
+        &mut registry,
+        vec![set("lane.high@main", SettingValue::Float(1.2))],
+        0,
+    );
+    let parsed = file(
+        registry.decl_index(),
+        FileLayer::Project,
+        PROJECT.1,
+        &[("lane.low", SettingValue::Float(1.5))],
+    );
+    let replies = swap_held(&mut registry, &mut SourceSnapshot::default(), parsed);
+    let [ReplyOutcome::Swapped(swap)] = &replies[..] else {
+        panic!("one swap: {replies:?}");
+    };
+    let [(path, error)] = &swap.refused[..] else {
+        panic!("one line refused: {:?}", swap.refused);
+    };
+    assert_eq!(&**path, "settings/project.toml");
+    assert!(
+        error.message.ends_with("; refused in the world main"),
+        "{}",
+        error.message
+    );
+    assert_eq!(value(&registry, "lane.low"), SettingValue::Float(1.0));
+    assert_eq!(
+        in_world(&registry, "lane.low", "main"),
+        SettingValue::Float(1.0)
+    );
+    assert_eq!(
+        in_world(&registry, "lane.low", "second"),
+        SettingValue::Float(1.0)
+    );
+}
+
+#[test]
+fn a_refusal_says_the_others_in_cause_and_their_sources() {
+    // The release of the project over the slowdown of the session: the refusal names the line
+    // that leaves, the reason, and each other setting in cause with its source (point 40 (d)).
+    let mut registry = freeze(rule_builder());
+    run(
+        &mut registry,
+        vec![set(SLOWDOWN, SettingValue::Float(2.0))],
+        0,
+    );
+    let release = file(
+        registry.decl_index(),
+        FileLayer::Project,
+        PROJECT.1,
+        &[(RELEASE, SettingValue::Float(3.0))],
+    );
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![SettingsEntry::SwapSource(prepared(release))],
+        0,
+    );
+    let [ReplyOutcome::Swapped(swap)] = &replies[..] else {
+        panic!("one swap: {replies:?}");
+    };
+    let [(_, error)] = &swap.refused[..] else {
+        panic!("one line refused: {:?}", swap.refused);
+    };
+    assert_eq!(
+        &*error.message,
+        "task.throttle.release_factor: the release factor must stay under the slowdown factor; \
+         in cause: task.throttle.slowdown_factor from session"
+    );
+}
+
+#[test]
+fn an_incoherent_project_read_while_running_leaves_a_right_player_line() {
+    // The fourth case of the list of point 40 (h), while the registry runs: the project read
+    // again breaks the trio by itself; the player's middle stays.
+    let mut start = rule_builder();
+    start.add_source_file(file(
+        rule_names(),
+        FileLayer::User,
+        "settings.json",
+        &[("trio.mid", SettingValue::Unsigned(16))],
+    ));
+    let mut registry = freeze(start);
+    let mut held = SourceSnapshot::default();
+    assert_eq!(
+        swap_after(
+            &mut registry,
+            &mut held,
+            PROJECT,
+            &[
+                ("trio.low", SettingValue::Unsigned(6)),
+                ("trio.high", SettingValue::Unsigned(5)),
+            ]
+        ),
+        [(codes::INVALID_COMBINATION, 2)]
+    );
+    assert_eq!(value(&registry, "trio.mid"), SettingValue::Unsigned(16));
+    assert_eq!(value(&registry, "trio.low"), SettingValue::Unsigned(6));
+    assert_eq!(value(&registry, "trio.high"), SettingValue::Unsigned(8));
+}
+
+#[test]
+fn a_file_that_goes_is_judged() {
+    // The player held a slowdown of 4, the project a release of 3 under it; the file of the
+    // player removed, the release of the project leaves (point 40 (b)).
+    let mut start = rule_builder();
+    let player = file(
+        rule_names(),
+        FileLayer::User,
+        "settings.json",
+        &[(SLOWDOWN, SettingValue::Float(4.0))],
+    );
+    let mut held = prepare_source(&SourceSnapshot::default(), player.clone()).snapshot;
+    start.add_source_file(player);
+    start.add_source_file(file(
+        rule_names(),
+        FileLayer::Project,
+        "settings/project.toml",
+        &[(RELEASE, SettingValue::Float(3.0))],
+    ));
+    let mut registry = freeze(start);
+    assert_eq!(value(&registry, RELEASE), SettingValue::Float(3.0));
+    let gone = ParsedSettingsFile::new(origin(FileLayer::User, "settings.json"));
+    assert_eq!(
+        swap_refused(&swap_held(&mut registry, &mut held, gone)),
+        [(
+            String::from("settings/project.toml"),
+            codes::INVALID_COMBINATION,
+            1,
+            1
+        )]
+    );
+    assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
 }

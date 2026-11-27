@@ -174,7 +174,6 @@ impl ReloadTarget {
     /// two latenesses means something.
     pub const fn lateness(self) -> u8 {
         /// The targets, from the soonest to reload: the rank of each is its lateness.
-        #[derive(Clone, Copy)]
         enum Rank {
             Resource,
             Scene,
@@ -308,8 +307,9 @@ impl DefaultRule {
 pub struct SettingDecl {
     /// The full name, `domain.path`: the grammar of the commands, 64 bytes at most.
     pub name: &'static str,
-    /// The ranks of the reflection from the set down to the field (one rank for a field of
-    /// the set, more for a field of a nested structure).
+    /// The ranks of the reflection from the set down to the field: one rank, a field of the
+    /// set (a structure nested in a set is refused, `docs/design/reglages.md`, amendment 19,
+    /// point 45 (a)).
     pub path: &'static [u32],
     /// How the default is made.
     pub default: DefaultRule,
@@ -361,12 +361,14 @@ pub struct BoundTexts {
 /// What the declaration of one setting writes, as text: the expressions of its default and of
 /// its bounds, so that a check reads which constant a declaration names
 /// (`docs/design/reglages.md`, amendment 19, points 15 and 16). The derivation writes them,
-/// in the order of `SettingSetDecl::settings`; a path is written without spaces
-/// (`t3dd_journal::RING_RECORDS`), the other tokens with one between them.
+/// in the order of `SettingSetDecl::settings`, one space between two words (a name or a
+/// literal) and none elsewhere: `t3dd_journal::RING_RECORDS`, `Some(2)`, `1.0/8.0`,
+/// `MOST as u32`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SettingTexts {
     /// The expressions of the default: one for a value, the value of a host of development
-    /// then that of a shipped game for a default by host, none for a derived default.
+    /// then that of a shipped game for a default by host; a derived default gives none, its
+    /// rule being no expression of a value.
     pub default: &'static [&'static str],
     /// The bounds of its `range(…)`, when it has one.
     pub range: Option<BoundTexts>,

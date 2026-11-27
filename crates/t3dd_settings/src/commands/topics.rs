@@ -154,10 +154,10 @@ impl EventTarget {
         }
     }
 
-    /// The word of the target; 0 for a common value.
+    /// The word of the target; that of the common kind, 0, for a common value.
     pub(crate) fn word(target: Option<Self>) -> u64 {
         match target {
-            None => 0,
+            None => TargetKind::Common.word(),
             Some(Self::Track(track)) => TargetKind::Track.word() | u64::from(track.to_raw()),
             Some(Self::Output(head)) => TargetKind::Output.word() | (head & TARGET_BITS),
             Some(Self::User(head)) => TargetKind::User.word() | (head & TARGET_BITS),

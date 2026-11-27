@@ -173,7 +173,9 @@ fn constants_and_texts_of_defaults_and_bounds_are_written() -> Result<(), String
         "default : & [\"String::from(\\\"kit\\\")\"] , range : :: core :: option :: Option :: \
          None , length : :: core :: option :: Option :: Some (:: t3dd_settings :: BoundTexts { \
          least : \"1\" , greatest : \"MOST_BYTES\" })",
-        "const DECL_TEXTS : & 'static [:: t3dd_settings :: SettingTexts]",
+        "const DECL_TEXTS : & 'static [:: t3dd_settings :: SettingTexts] = & \
+         __T3DD_SETTINGS_TEXTS ;",
+        "static __T3DD_SETTINGS_TEXTS : [:: t3dd_settings :: SettingTexts ;",
         "fn texts (& self) -> & 'static [:: t3dd_settings :: SettingTexts] { Self :: DECL_TEXTS }",
         "label : String :: from (\"kit\")",
     ] {
@@ -188,6 +190,168 @@ fn constants_and_texts_of_defaults_and_bounds_are_written() -> Result<(), String
         "RATE_RANGE",
         "RATE_LENGTH",
         "RATE_DEFAULT",
+    ] {
+        if count(&code, absent) != 0 {
+            return Err(format!("`{absent}` is written: {code}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bound_written_with_the_suffix_of_its_type_is_a_number() -> Result<(), String> {
+    // `0u64`, `0.5f64`, `-4i64`: numbers, as the reflection reads them, written in the type
+    // of their field (`docs/design/reglages.md`, amendment 19, point 55 (c)).
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            /// An integer bound with its suffix.
+            #[reflect(range(0u64..=8u64), unit = "none")]
+            #[setting(default = 2, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            count: u32,
+            /// A float bound with its suffix.
+            #[reflect(range(0.5f64..=2.0f64), unit = "ratio")]
+            #[setting(default = 1.0, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            scale: f32,
+            /// A negative bound with its suffix.
+            #[reflect(range(-4i64..=4i64), unit = "none")]
+            #[setting(default = 0, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            lean: i32,
+            /// A length with its suffix.
+            #[reflect(length(0u64..=8u64))]
+            #[setting(default = String::new(), machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            label: String,
+        }
+    };
+    let code = written(&input)?;
+    for part in [
+        "const COUNT_RANGE : :: core :: ops :: RangeInclusive < u32 > = :: core :: ops :: \
+         RangeInclusive :: new (0 , 8) ;",
+        "const SCALE_RANGE : :: core :: ops :: RangeInclusive < f32 > = :: core :: ops :: \
+         RangeInclusive :: new (0.5 , 2.0) ;",
+        "const LEAN_RANGE : :: core :: ops :: RangeInclusive < i32 > = :: core :: ops :: \
+         RangeInclusive :: new (- 4 , 4) ;",
+        "const LABEL_LENGTH : :: core :: ops :: RangeInclusive < u32 > = :: core :: ops :: \
+         RangeInclusive :: new (0 , 8) ;",
+    ] {
+        holds(&code, part)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_bound_without_a_suffix_is_written_as_it_is() -> Result<(), String> {
+    // `_`, a base, a negative bound, a float: copied byte for byte, as before the bounds with
+    // a suffix were read (`docs/design/reglages.md`, amendment 19, point 55 (c)).
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            /// Bytes, with `_`.
+            #[reflect(range(1_024..=1_048_576), unit = "bytes")]
+            #[setting(default = 4_096, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            bytes: u32,
+            /// A mask, in hexadecimal.
+            #[reflect(range(0x0..=0xff), unit = "none")]
+            #[setting(default = 0x0f, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            mask: u8,
+            /// A negative bound with `_`.
+            #[reflect(range(-1_000..=1_000), unit = "none")]
+            #[setting(default = 0, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            lean: i32,
+            /// A float with `_`.
+            #[reflect(range(0.000_5..=1_000.0), unit = "ratio")]
+            #[setting(default = 1.0, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            scale: f64,
+            /// A length with `_`.
+            #[reflect(length(0..=1_000))]
+            #[setting(default = String::new(), machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            label: String,
+        }
+    };
+    let code = written(&input)?;
+    for part in [
+        "RangeInclusive :: new (1_024 , 1_048_576) ;",
+        "RangeInclusive :: new (0x0 , 0xff) ;",
+        "RangeInclusive :: new (- 1_000 , 1_000) ;",
+        "RangeInclusive :: new (0.000_5 , 1_000.0) ;",
+        "const LABEL_LENGTH : :: core :: ops :: RangeInclusive < u32 > = :: core :: ops :: \
+         RangeInclusive :: new (0 , 1_000) ;",
+    ] {
+        holds(&code, part)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_constant_is_written_only_where_it_computes() -> Result<(), String> {
+    // An operator on a vector of the maths is no constant function: no constant of its
+    // default, which the `Default` of the set computes; on a number, one. A written bound the
+    // type does not hold gives no constant of its bounds, so that the reflection says the
+    // refusal.
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            /// A pull, an operator on a vector.
+            #[reflect(range(-20.0..=20.0), unit = "none")]
+            #[setting(default = Vec3::Y * 9.81, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            gravity: Vec3,
+            /// The other way, a sign on a vector.
+            #[reflect(range(-1.0..=1.0), unit = "none")]
+            #[setting(default = -Vec3::Z, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            facing: Vec3,
+            /// A count of an operator, and a negative bound an unsigned type does not hold.
+            #[reflect(range(-1..=8), unit = "none")]
+            #[setting(default = 2 * 2, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            count: u32,
+            /// A flag of an operator, and a bound past the type.
+            #[reflect(range(0..=300), unit = "none")]
+            #[setting(default = 4, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            small: u8,
+            /// A flag of an operator.
+            #[setting(default = !false, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            flag: bool,
+            /// The whole width of a byte, its least bound at the end of the type.
+            #[reflect(range(-128..=127), unit = "none")]
+            #[setting(default = 0, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            tilt: i8,
+            /// An optional default of an operator.
+            #[reflect(range(-8..=8), unit = "none")]
+            #[setting(default = Some(-4), machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            lean: Option<i16>,
+        }
+    };
+    let code = written(&input)?;
+    for part in [
+        "const COUNT_DEFAULT : u32 = 2 * 2 ;",
+        "const FLAG_DEFAULT : bool = ! false ;",
+        "const SMALL_DEFAULT : u8 = 4 ;",
+        "const TILT_RANGE : :: core :: ops :: RangeInclusive < i8 > = :: core :: ops :: \
+         RangeInclusive :: new (- 128 , 127) ;",
+        "const LEAN_DEFAULT : Option < i16 > = Some (- 4) ;",
+    ] {
+        holds(&code, part)?;
+    }
+    for absent in [
+        "GRAVITY_DEFAULT",
+        "FACING_DEFAULT",
+        "COUNT_RANGE",
+        "SMALL_RANGE",
     ] {
         if count(&code, absent) != 0 {
             return Err(format!("`{absent}` is written: {code}"));

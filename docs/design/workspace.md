@@ -2563,9 +2563,23 @@ compilation avec ses listes et refusait trois appels qui ne tournent jamais dans
    (`#[expect(…, reason = "…")]` : ce chemin n'est jamais compilé pour le navigateur), là où il appelle
    ce que les listes refusent. Dans `t3dd_base` : l'horloge monotone et la date, du côté de l'hôte.
    Hors de l'analyse du web, l'attribut n'existe pas ; sur la cible web non plus, et ces appels y restent
-   refusés ; une attente qui ne serait plus remplie (l'appel retiré) arrête l'étape.
+   refusés ; une attente qui ne serait plus remplie (l'appel retiré) arrête l'étape : l'analyse du web
+   refuse aussi les attentes non remplies, que le format de messages qu'elle lit laisserait passer en
+   simple avertissement. Le manuel de l'étape dit comment écrire ce code d'hôte.
 2. **L'étape `web-target` ne tourne que nommée** (§15.9) : une fusion ne la voyait pas. L'agent qui
    conduit le chantier la rejoue sur `develop` après chaque fusion, avec le contrôle complet.
+
+3. **Trouvé par ce lot, pour l'outillage** : sous le format de messages que lit `dev.target.check`, aucun
+   avertissement n'arrête ses deux étapes (la compilation et l'analyse, pour iOS, Android et le web),
+   alors que le contrôle ordinaire les refuse : à fermer par `levee-tooling`.
+
+4. **Relevé par la conformité courte du lot, pour l'outillage** : (a) rien n'oblige encore une attente
+   posée sur les listes du web à porter aussi la condition « pas sur la cible web » : écrite sous la
+   seule condition de l'analyse, elle ferait taire le refus sur le web lui-même, et seule une relecture
+   le verrait. Le contrôle de conformité refuse une telle attente : `levee-tooling`. (b) Le refus d'une
+   attente non remplie vaut pour toute attente d'une crate analysée, pas seulement celles posées sous
+   la condition : le manuel de l'étape le dit. (c) `levee-tooling` possède `xtask/**` : il part de
+   `develop` après la fusion de `base-horloge-hote`.
 
 Lot : `base-horloge-hote` (`crates/t3dd_base/src/time.rs`, `src/wall.rs` ; `xtask/src/features.rs`
 pour la condition que l'analyse pose, avec son test ; le `Cargo.toml` de l'espace de travail pour la
