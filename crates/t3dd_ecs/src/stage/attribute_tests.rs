@@ -339,6 +339,12 @@ fn a_query_of_the_predicted_rows_writes_no_other_by_its_handle() -> Result<(), E
         // Without the filter, every entity is written.
         world.query(&mut plain, version)?.get_mut(entity, |_| ())?;
     }
+    // An entity the query would not hold anyway, without `Predicted`, is not one of its rows:
+    // no word of the filter of the engine.
+    let bare = world.create_now(&mut ReflectedValues(&[]))?;
+    let mut query = world.query(&mut predicted, version)?;
+    assert_eq!(query.get_mut(bare, |_| ()), Err(EcsError::NoComponent));
+    drop(query);
     // A query of a system `predicted` that only reads sees every entity, by its walk and by
     // its handle alike.
     let mut reads = crate::query::QueryState::<&Position>::predicted_only(&types)?;

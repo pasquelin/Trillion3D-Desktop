@@ -340,6 +340,26 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         }
     }
 
+    /// Whether `archetype` lacks the type `key` and would hold the rows of the query but for
+    /// it: the tests of `key` set aside. Read on the way of a refusal only (`Query::get_mut`).
+    pub(crate) fn matches_but(&self, archetype: &Archetype, key: ComponentKey) -> bool {
+        !archetype.has(key)
+            && self
+                .required
+                .iter()
+                .filter(|&&required| required != key)
+                .all(|&required| archetype.has(required))
+            && !self
+                .excluded
+                .iter()
+                .any(|&excluded| archetype.has(excluded))
+            && self.groups.iter().all(|group| {
+                self.tests_of(group)
+                    .iter()
+                    .any(|test| test.key == key || archetype.has(test.key))
+            })
+    }
+
     /// Whether `archetype` holds the rows of the query: every type required, none excluded,
     /// and a type of each group of tests.
     fn matches(&self, archetype: &Archetype) -> bool {

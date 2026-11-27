@@ -372,10 +372,14 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         }
     }
 
-    /// Whether the archetype of `entity`, living, lacks the type `key`.
+    /// Whether the archetype of `entity`, living, holds the rows of the query but for the type
+    /// `key` it lacks: an entity the filter of the engine alone sets aside.
     fn lacks(&self, entity: EntityHandle, key: ComponentKey) -> Result<bool, EcsError> {
         let location = self.cells.entities()?.locate(entity)?;
-        Ok(!self.cells.archetypes()?.get(location.archetype)?.has(key))
+        let archetypes = self.cells.archetypes()?;
+        Ok(self
+            .state
+            .matches_but(archetypes.get(location.archetype)?, key))
     }
 
     /// The groups of the archetypes the query walks that group their rows by a key, each key
