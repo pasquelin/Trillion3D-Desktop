@@ -16,6 +16,9 @@
 //! Run by the step `settings-coverage` of `tools/check.sh` (`dev.settings_coverage.check`),
 //! alone, with `--ignored`: `cargo test -p t3dd_settings --test commands_coverage -- --ignored`.
 
+// The table of the synthetic machines is a check of the author, built with its files.
+#![cfg(feature = "author-files")]
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use t3dd_base::{HostKind, HostProfile};

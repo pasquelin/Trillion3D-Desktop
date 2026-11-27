@@ -4,10 +4,14 @@
 use serde_json::json;
 use t3dd_command::{Status, StoragePath, StorageRoot};
 use t3dd_settings::commands::forms::{
-    CheckResult, DiffResult, ExportResult, GetResult, ImportResult, MachineCheck, SettingState,
+    CheckResult, DiffResult, ExportResult, GetResult, ImportResult,
 };
 use t3dd_settings::commands::forms::{FactList, FactsResult, FileList, FileWritten};
-use t3dd_settings::{FactSet, FactValue, SettingsEntry, synthetic_machines};
+#[cfg(feature = "author-files")]
+use t3dd_settings::commands::forms::{MachineCheck, SettingState};
+#[cfg(feature = "author-files")]
+use t3dd_settings::synthetic_machines;
+use t3dd_settings::{FactSet, FactValue, SettingsEntry};
 
 use crate::host::{Host, NS_PER_MS, Outcome, Start, queued, value};
 
@@ -78,6 +82,7 @@ fn export_import_and_diff_go_round() -> Outcome {
     Ok(())
 }
 
+#[cfg(feature = "author-files")]
 #[test]
 fn machine_check_freezes_each_machine() -> Outcome {
     let mut host = Host::new(Start::default());
@@ -102,13 +107,29 @@ fn machine_check_freezes_each_machine() -> Outcome {
     Ok(())
 }
 
+#[cfg(not(feature = "author-files"))]
+#[test]
+fn machine_check_needs_the_files_of_the_author() {
+    // Without the option of the checks of the author, a shipped game has no table of the
+    // synthetic machines: the command, declared in every build, says so.
+    let mut host = Host::new(Start::default());
+    let check = host.run("setting.machine.check", "{}");
+    assert_eq!(
+        check.error_code(),
+        Some(t3dd_settings::codes::AUTHOR_FILES_ABSENT),
+        "{check:?}"
+    );
+}
+
 /// The common state of `name` among `states`.
+#[cfg(feature = "author-files")]
 fn common<'s>(states: &'s [SettingState], name: &str) -> Option<&'s SettingState> {
     states
         .iter()
         .find(|state| state.name == name && state.target.is_empty())
 }
 
+#[cfg(feature = "author-files")]
 #[test]
 fn get_with_facts_previews_what_machine_check_gives() -> Outcome {
     let mut host = Host::new(Start::default());
@@ -117,7 +138,8 @@ fn get_with_facts_previews_what_machine_check_gives() -> Outcome {
     let before = get.result_as::<GetResult>().ok_or("a state")?.clone();
     assert_eq!(host.spawned("setting.get"), 0);
     // The facts of the largest synthetic machine, given as on the command line; its levels of
-    // cores are not a fact the command line writes, and no setting here reads them.
+    // cores are left out: the text a fact shows is not the form `--fact` reads for them (an
+    // array of objects), and no setting here reads them.
     let machine = synthetic_machines()
         .into_iter()
         .max_by_key(|machine| match machine.facts.get("cpu.allowed_units") {

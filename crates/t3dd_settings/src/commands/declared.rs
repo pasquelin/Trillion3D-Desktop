@@ -230,10 +230,7 @@ fn file_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError
 impl FileSettings {
     /// The limits a reader of a file takes from these settings.
     pub fn file_limits(&self) -> FileLimits {
-        FileLimits {
-            max_depth: usize::try_from(self.file_max_depth).unwrap_or(usize::MAX),
-            max_bytes: usize::try_from(self.file_max_bytes).unwrap_or(usize::MAX),
-        }
+        FileLimits::of(self.file_max_depth, self.file_max_bytes)
     }
 }
 

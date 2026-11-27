@@ -511,7 +511,7 @@ fn read_hex4(bytes: &[u8], at: usize) -> Option<u32> {
         })
 }
 
-/// Fixed (math): the base of the digits of a `\u` escape, hexadecimal.
+/// Fixed (standard): the base of the digits of a `\u` escape, hexadecimal (RFC 8259, §7).
 const HEX_RADIX: u32 = 16;
 /// Fixed (math): the bits one hexadecimal digit carries, the logarithm of its base.
 const HEX_DIGIT_BITS: u32 = HEX_RADIX.trailing_zeros();

@@ -1255,6 +1255,23 @@ pub(crate) fn machine_prepare(
     _result: &mut MachineCheck,
     ctx: &mut ControlCtx<'_>,
 ) -> Result<Prepared, CommandError> {
+    // The table of the machines is a check of the author: a build without its files has none
+    // (`docs/design/reglages.md`, amendment 19, point 42 (a)).
+    #[cfg(not(feature = "author-files"))]
+    {
+        let _ = (args, ctx);
+        Err(crate::commands::answer::author_files_absent())
+    }
+    #[cfg(feature = "author-files")]
+    machine_prepare_with(args, ctx)
+}
+
+/// `machine_prepare`, with the table of the machines.
+#[cfg(feature = "author-files")]
+fn machine_prepare_with(
+    args: &MachineCheckArgs,
+    ctx: &mut ControlCtx<'_>,
+) -> Result<Prepared, CommandError> {
     let mut machines = crate::synthetic::synthetic_machines();
     if !args.machines.is_empty() {
         machines.retain(|machine| args.machines.iter().any(|name| name == machine.name));
