@@ -10,8 +10,11 @@ mod machine;
 #[path = "l6a_world/support.rs"]
 mod support;
 
-#[path = "l6a_world/runner.rs"]
+#[path = "common/runner.rs"]
 mod runner;
+
+#[path = "l6a_world/runner.rs"]
+mod runner_l6a;
 
 #[path = "l6a_world/params.rs"]
 mod params;

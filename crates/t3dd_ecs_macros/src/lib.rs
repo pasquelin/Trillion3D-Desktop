@@ -2,8 +2,8 @@
 //! `#[derive(Resource)]`, `#[derive(Event)]`, `#[derive(SameBits)]`, `#[derive(SystemNeeds)]`,
 //! `component_set!` and `#[system]`.
 //!
-//! Work package P1, lot L6a. Design: `docs/design/ecs.md` (§3.4, §3.6, §3.9, §4; amendments
-//! 20 and 24, §15).
+//! Work package P1, lots L6a and L6b. Design: `docs/design/ecs.md` (§3.4, §3.6, §3.9,
+//! §3.17.1, §3.18 to §3.22, §4; amendments 20 and 24, §15).
 //!
 //! The expansion writes what a person would write by hand against `t3dd_ecs`, which
 //! re-exports these macros: a crate that derives depends on `t3dd_ecs` alone (and on
@@ -17,27 +17,56 @@
 //! # `#[derive(Component)]`
 //!
 //! `#[component(storage = "dense" | "keyed", tracking = "rows" | "chunks", toggle,
-//! role = "authored" | "runtime" | "derived", replicated, no_same_bits)]`, every key
-//! optional. `tracking = "chunks"` is refused on a type `authored` or `replicated`: those are
-//! marked row by row in every build. A type `authored` must be `Clone` (the scene copies its
-//! rows). The derivation implements `SameBits` too, unless `no_same_bits`.
+//! role = "authored" | "runtime" | "derived", replicated, no_same_bits, predicted, cosmetic,
+//! derived, group_key, relation(targets = "one" | "many", on_target_destroyed = "remove" |
+//! "destroy_source" | "keep_dangling", ordered))]`, every key optional; a key without value
+//! (`predicted`) takes none. `tracking = "chunks"` is refused on a type `authored`,
+//! `replicated` or `predicted`: a type `authored` is marked row by row in every build, the
+//! others under their option (`replication`, `rollback`), and the refusal keeps adding that
+//! option from ever breaking a build. A type `authored` must be `Clone` (the scene copies its
+//! rows). A type `predicted` is `Copy` and dense, never a link, and never of the module `ui`.
+//! `derived` is the role `derived`. A type `cosmetic` is of the role `runtime`, never
+//! `predicted` nor `replicated`. `group_key` asks the type to implement `GroupKey`, and is
+//! dense; an `ordered` link, `RelationOrder`; a link says both its rules, and has neither
+//! `storage` nor `tracking`; a switch (`toggle`) is dense. The rules the freeze holds too (a
+//! type dense, `cosmetic` local, a link never predicted) are asserted from the engine's own
+//! rule (`ShapeRule`), on the key in cause: the two never part. The derivation implements
+//! `SameBits` too, unless `no_same_bits`.
+//!
+//! # `#[derive(Resource)]` and `#[derive(Event)]`
+//!
+//! `#[resource(changes_every_step, predicted)]`: a resource `predicted` is `Copy` or
+//! `RollbackCopy`, and never of the module `ui`. `#[event(presentation)]`: an event of
+//! presentation.
 //!
 //! # `#[system]`
 //!
 //! `#[system(module = "physics", name = "physics.integrate", after = "physics.collide",
-//! before = "…", phase = "simulate", exclusive, always)]` on a function: `module` is required;
-//! the stable name is `module.function` when `name` is not given, and must start with the
-//! module and a dot. The function stays as it is; beside it, a `static` of the function's
-//! name in capitals holds its `SystemDecl`. An exclusive system takes `&mut World` alone. A
-//! system is a plain function (no `async`, no `extern`, no qualifier of safety), and returns
-//! `()` or `Result<(), EcsError>`. A `cfg` or a `cfg_attr` on the function is applied by the
-//! compiler before the macro runs: a function taken away never reaches it, nor makes a
-//! `static`.
+//! before = "…", phase = "simulate", exclusive, always, predicted, cosmetic, derived,
+//! family = "physics_solve", touches(A, B), destroys_with(C))]` on a function: `module` is
+//! required; the stable name is `module.function` when `name` is not given, and must start
+//! with the module and a dot. The function stays as it is; beside it, a `static` of the
+//! function's name in capitals holds its `SystemDecl`. An exclusive system takes `&mut World`
+//! alone. A system is a plain function (no `async`, no `extern`, no qualifier of safety), and
+//! returns `()` or `Result<(), EcsError>`. A `cfg` or a `cfg_attr` on the function is applied
+//! by the compiler before the macro runs: a function taken away never reaches it, nor makes a
+//! `static`. A system is never both `cosmetic` and `predicted`, nor `cosmetic` and `derived`;
+//! an exclusive system is neither `cosmetic` nor `derived`, and never in a family. A type of
+//! `touches(…)` or `destroys_with(…)` of a system `cosmetic` is `cosmetic`, of a system
+//! `derived` of the role `derived`: asserted on the type where it is written, by the rule the
+//! building of the system reads too (`SystemClasses::reach_refusal`).
+//! The name of a family is a name key (`base.name_key_invalid`). The body of a system
+//! `predicted` calls no function of the closed list of the maths of the platform (`sin`,
+//! `cos`, `exp`, `ln`, `powf`, `mul_add`…): the message names the one of `t3dd_math` to call.
+//! What the functions it calls do is not read.
 
+#[cfg(test)]
+mod attribute_tests;
 mod component;
 mod decls;
 mod names;
 mod needs;
+mod platform_math;
 mod same_bits;
 mod set;
 mod system;
