@@ -15,13 +15,14 @@ use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed, TickIndex};
 use t3dd_command::{
     AuthorKind, BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin,
-    CallRequest, CallSource, Capabilities, CommandSettingsValues, Effect, Grants, HistoryBounds,
-    HistoryStore, HostFacts, JobPoll, JobTask, MAIN_TRACK, OpenDocuments, PlayLimits, PlayerTable,
-    Registry, RegistryBuilder, ShippedOutput, SpawnRefused, TrackCommands, WorldAccess, WorldRead,
-    command_args, command_result, command_set,
+    CallRequest, CallSource, CallTicket, Capabilities, CommandSettingsValues, Effect, Grants,
+    HistoryBounds, HistoryStore, HostFacts, JobPoll, JobTask, MAIN_TRACK, OpenDocuments,
+    OutboundWaker, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput, SpawnRefused,
+    TrackCommands, WorldAccess, WorldRead, command_args, command_result, command_set,
 };
 use t3dd_mcp::{
-    GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads, StdThreads, serve_lines_on,
+    GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads, SettingsInbox, StdThreads,
+    TextMirror, serve_lines_on,
 };
 use t3dd_reflect::{NumericRange, Reflected};
 
@@ -1158,7 +1159,8 @@ fn served_gate(
     registry: &Arc<Registry>,
     settings: McpSettings,
 ) -> Result<(Serving, GateHost), Box<dyn std::error::Error>> {
-    served_gate_on(registry, settings, &StdThreads)
+    let (serving, gate, _inbox) = served_gate_on(registry, settings, &StdThreads)?;
+    Ok((serving, gate))
 }
 
 /// A plan B over a gate of `registry` whose router starts on `router`.
@@ -1166,7 +1168,7 @@ fn served_gate_on(
     registry: &Arc<Registry>,
     settings: McpSettings,
     router: &dyn ServeThreads,
-) -> Result<(Serving, GateHost), Box<dyn std::error::Error>> {
+) -> Result<(Serving, GateHost, SettingsInbox), Box<dyn std::error::Error>> {
     // The source of an agent with the scopes of the settings, as the host gives it.
     let source = CallSource::new(
         7,
@@ -1177,7 +1179,12 @@ fn served_gate_on(
     );
     let gate = GateHost::new(Arc::clone(registry), source, &settings, router)?;
     let server = McpServer::new(Box::new(gate.clone()), settings);
-    Ok((Serving::open(server, Arc::new(StdThreads), None), gate))
+    let inbox = server.settings_inbox();
+    Ok((
+        Serving::open(server, Arc::new(StdThreads), None),
+        gate,
+        inbox,
+    ))
 }
 
 #[test]
@@ -1254,7 +1261,7 @@ fn a_cancelled_call_gets_nothing_and_its_place_comes_back_with_its_envelope() ->
     let router = HeldRouter {
         go: Mutex::new(Some(held)),
     };
-    let (mut serving, gate) = served_gate_on(&registry, settings, &router)?;
+    let (mut serving, gate, _inbox) = served_gate_on(&registry, settings, &router)?;
     serving.send(&call(1, "relay.value.set", json!({"value": 1})))?;
     // The call deposited and applied: its envelope waits for the router, not started, and the
     // call waits for its envelope.
@@ -1308,5 +1315,296 @@ fn the_end_of_the_input_during_a_call_returns_after_its_answer() -> Outcome {
         answer["result"]["structuredContent"]["result"]["value"], 1,
         "{answer}"
     );
+    Ok(())
+}
+
+/// Threads of a host that start the first thread asked, and refuse every other one.
+struct OneThreadOnly {
+    started: AtomicBool,
+}
+
+impl ServeThreads for OneThreadOnly {
+    fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        if self.started.swap(true, Ordering::AcqRel) {
+            return Err(io::Error::other("no thread more for this host"));
+        }
+        StdThreads.spawn(name, body)
+    }
+}
+
+#[test]
+fn a_thread_that_does_not_start_leaves_no_request_unanswered() -> Outcome {
+    let (server, _callers, _alive) = recorded_server();
+    let threads: Arc<dyn ServeThreads> = Arc::new(OneThreadOnly {
+        started: AtomicBool::new(false),
+    });
+    // The reader starts; the thread the first call needs does not.
+    let mut serving = Serving::open(server, threads, None);
+    serving.send(&call(1, "session.info", json!({})))?;
+    let refused = serving.until_answer(1)?;
+    // The call that needed the thread hears that the server stops, and so does every request
+    // read after: never a silence.
+    serving.send(&request(2, "ping", json!({})))?;
+    let after = serving.until_answer(2)?;
+    for answer in [refused.last(), after.last()] {
+        let answer = answer.ok_or("an answer")?;
+        assert_eq!(answer["error"]["code"], -32603, "{answer}");
+        assert!(
+            answer["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("stops")),
+            "{answer}"
+        );
+    }
+    // At the end of its input, the server returns the error of the thread, none left behind.
+    serving.end();
+    let returned = joined(serving.serving, "the end of the server")?;
+    assert!(returned.is_err(), "{returned:?}");
+    Ok(())
+}
+
+#[test]
+fn gate_host_close_answers_the_calls_waiting_for_a_place() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    let (go, held) = mpsc::channel();
+    let threads = HeldRouter {
+        go: Mutex::new(Some(held)),
+    };
+    let gate = GateHost::new(
+        Arc::clone(&registry),
+        agent_source(7, false),
+        &McpSettings::default(),
+        &threads,
+    )?;
+    // Every place of the table taken by a call that waits for its envelope (the router not
+    // started), and one call more, which waits for a place.
+    let places = u32::try_from(McpSettings::default().call_threads())?;
+    let callers: Vec<_> = (0..=places)
+        .map(|value| {
+            let gate = gate.clone();
+            std::thread::spawn(move || {
+                gate.call(&HostCall::new("relay.value.set", &value_args(value)))
+            })
+        })
+        .collect();
+    boundary.apply(&registry, places)?;
+    let closing = {
+        let gate = gate.clone();
+        std::thread::spawn(move || gate.close())
+    };
+    // Each, waiting for its envelope or for a place, hears `link.interrupted`.
+    for caller in callers {
+        let answer = joined(
+            caller,
+            "the answer of a call waiting for an envelope or a place",
+        )?;
+        assert!(
+            interrupted(&answer)?,
+            "{}",
+            String::from_utf8_lossy(&answer)
+        );
+    }
+    go.send(())?;
+    joined(closing, "the end of the close")?;
+    Ok(())
+}
+
+/// A waker of another endpoint.
+struct OtherEndpoint;
+
+impl OutboundWaker for OtherEndpoint {
+    fn wake(&self) {}
+}
+
+#[test]
+fn gate_host_refused_by_a_registry_that_wakes_another_endpoint_takes_nothing() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    assert!(registry.set_waker(Box::new(OtherEndpoint)));
+    // An envelope for the other endpoint, waiting in the registry.
+    let mut person = CallSource::interface(1);
+    let queued = registry.call(
+        &mut person,
+        CallRequest::json("relay.value.set", &value_args(4)),
+    );
+    assert!(
+        matches!(queued, CallTicket::Queued(_)),
+        "the call is queued for the boundary"
+    );
+    boundary.apply(&registry, 1)?;
+    let refused = GateHost::new(
+        Arc::clone(&registry),
+        agent_source(7, false),
+        &McpSettings::default(),
+        &StdThreads,
+    );
+    assert_eq!(
+        refused.err().map(|error| error.kind()),
+        Some(io::ErrorKind::AlreadyExists)
+    );
+    // Refused before anything started: the envelope is still the other endpoint's.
+    assert!(registry.take_outbound().is_some());
+    Ok(())
+}
+
+/// Threads of a host that start none.
+struct NoThread;
+
+impl ServeThreads for NoThread {
+    fn spawn(&self, _name: &'static str, _body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        Err(io::Error::other("no thread for this host"))
+    }
+}
+
+#[test]
+fn gate_host_whose_router_does_not_start_is_an_error() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let refused = GateHost::new(
+        Arc::clone(&registry),
+        agent_source(7, false),
+        &McpSettings::default(),
+        &NoThread,
+    );
+    assert!(refused.is_err());
+    Ok(())
+}
+
+/// Threads of a host that say when the body of their thread has ended.
+struct EndsTold {
+    ended: Arc<AtomicBool>,
+}
+
+impl ServeThreads for EndsTold {
+    fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        let ended = Arc::clone(&self.ended);
+        StdThreads.spawn(
+            name,
+            Box::new(move || {
+                body();
+                ended.store(true, Ordering::Release);
+            }),
+        )
+    }
+}
+
+#[test]
+fn the_last_handle_dropped_closes_the_gate() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let ended = Arc::new(AtomicBool::new(false));
+    let gate = GateHost::new(
+        Arc::clone(&registry),
+        agent_source(7, false),
+        &McpSettings::default(),
+        &EndsTold {
+            ended: Arc::clone(&ended),
+        },
+    )?;
+    let other = gate.clone();
+    drop(gate);
+    // A handle left: the router serves on.
+    assert!(!ended.load(Ordering::Acquire));
+    drop(other);
+    // The last one gone: the gate closes, and its router ends.
+    until("the end of the router", || ended.load(Ordering::Acquire))?;
+    Ok(())
+}
+
+#[test]
+fn a_cancelled_call_whose_envelope_comes_only_at_the_close_gets_nothing() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    let settings = McpSettings::default()
+        .with_grants(&[Effect::Observe, Effect::Control], false, &[])
+        .with_concurrent_calls(least_concurrent_calls()?)?;
+    let (go, held) = mpsc::channel();
+    let router = HeldRouter {
+        go: Mutex::new(Some(held)),
+    };
+    let (mut serving, gate, _inbox) = served_gate_on(&registry, settings, &router)?;
+    serving.send(&call(1, "relay.value.set", json!({"value": 1})))?;
+    // Deposited and applied: its envelope waits for a router that never hands it.
+    boundary.apply(&registry, 1)?;
+    serving.send(&cancel(1))?;
+    serving.send(&request(2, "ping", json!({})))?;
+    let before = serving.until_answer(2)?;
+    // The close answers the call waiting in its place; the server drops it, its place back.
+    let closing = {
+        let gate = gate.clone();
+        std::thread::spawn(move || gate.close())
+    };
+    // The one place given back: the next call is served (and hears the gate closed).
+    serving.send(&call(3, "relay.value.get", json!({"value": 3})))?;
+    let after = serving.until_answer(3)?;
+    go.send(())?;
+    joined(closing, "the end of the close")?;
+    serving.end();
+    let (_, rest) = serving.returned()?;
+    for line in before.iter().chain(&after).chain(&rest) {
+        assert_ne!(line["id"], 1, "an answer to a cancelled call: {line}");
+    }
+    let third = after.last().ok_or("the answer of the third call")?;
+    assert_eq!(
+        third["result"]["structuredContent"]["error"]["code"], "link.interrupted",
+        "{third}"
+    );
+    Ok(())
+}
+
+#[test]
+fn two_closes_at_once_both_return() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let gate = gate(&registry)?;
+    // A call that waits for its envelope, no boundary to answer it.
+    let waiting = {
+        let gate = gate.clone();
+        std::thread::spawn(move || gate.call(&HostCall::new("relay.value.set", &value_args(1))))
+    };
+    let closes: Vec<_> = (0..2)
+        .map(|_| {
+            let gate = gate.clone();
+            std::thread::spawn(move || gate.close())
+        })
+        .collect();
+    for close in closes {
+        joined(close, "the end of a close")?;
+    }
+    let answer = joined(waiting, "the answer of the waiting call")?;
+    assert!(
+        interrupted(&answer)?,
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_copy_posted_while_a_call_is_in_flight_leaves_that_call_as_it_started() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    let settings =
+        McpSettings::default().with_grants(&[Effect::Observe, Effect::Control], false, &[]);
+    let (go, held) = mpsc::channel();
+    let router = HeldRouter {
+        go: Mutex::new(Some(held)),
+    };
+    let (mut serving, _gate, inbox) = served_gate_on(&registry, settings.clone(), &router)?;
+    serving.send(&call(1, "relay.value.set", json!({"value": 1})))?;
+    // In flight: deposited and applied, its envelope not handed yet.
+    boundary.apply(&registry, 1)?;
+    // A copy posted by the host while the server serves: taken by the next request.
+    inbox.post(&settings.clone().with_text_mirror(TextMirror::Summary));
+    serving.send(&call(2, "relay.value.get", json!({"value": 2})))?;
+    let next = serving.until_answer(2)?;
+    let text = |lines: &[Value]| -> Result<Value, String> {
+        let answer = lines.last().ok_or("an answer")?;
+        Ok(answer["result"]["content"][0]["text"].clone())
+    };
+    assert_eq!(text(&next)?, "relay.value.get done");
+    // The call in flight ends with the settings it started with: its text block is the JSON of
+    // its envelope.
+    go.send(())?;
+    let first = serving.until_answer(1)?;
+    let copied = text(&first)?;
+    let copied: Value = serde_json::from_str(copied.as_str().ok_or("a text block")?)?;
+    assert_eq!(copied["result"]["value"], 1, "{copied}");
+    serving.end();
+    serving.returned()?;
     Ok(())
 }
