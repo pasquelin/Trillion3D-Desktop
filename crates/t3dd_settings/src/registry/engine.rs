@@ -4,6 +4,7 @@
 //! steady state: the work list, the buffers and the outputs keep their capacity.
 
 use core::cmp::Reverse;
+use core::fmt::Write as _;
 
 use t3dd_base::{NameKey, Nanos, TickIndex, TrackId};
 use t3dd_reflect::{Admitted, Reflect, ReflectError, check_bounds, resolve};
@@ -887,11 +888,27 @@ impl SettingsRegistry {
         let mut withdrawn: Option<(SettingKey, Ctx)> = None;
         let mut came_back: Option<(SettingKey, Ctx)> = None;
         let mut released = Vec::new();
-        let mut said: Vec<String> = Vec::new();
+        let mut said = String::new();
         for &key in keys {
             let ctx = self.ctx_for(key, judged);
-            // Its name, for the note: this runs on a refusal alone.
-            let name = String::from(self.name(key));
+            // The key is sought first, without a mutable borrow: one imposed neither now nor
+            // before says nothing and costs nothing.
+            let held = self.context(ctx).is_some_and(|context| {
+                context
+                    .imposed
+                    .binary_search_by_key(&key, |(held, _)| *held)
+                    .is_ok()
+                    || context.imposed_before.as_ref().is_some_and(|before| {
+                        before.binary_search_by_key(&key, |(held, _)| *held).is_ok()
+                    })
+            });
+            if !held {
+                continue;
+            }
+            if !said.is_empty() {
+                said.push_str("; ");
+            }
+            said.push_str(self.name(key));
             let Some(context) = self.context_mut(ctx) else {
                 continue;
             };
@@ -902,37 +919,36 @@ impl SettingsRegistry {
                     .ok()
                     .map(|at| before.remove(at).1)
             });
-            let (refused, text) = match (
+            // Writing in a string does not fail.
+            let refused = match (
                 context
                     .imposed
                     .binary_search_by_key(&key, |(held, _)| *held),
                 former,
             ) {
                 (Ok(at), Some(value)) => {
-                    let text = format!(
-                        "{name} = {}, back to {value} imposed before",
+                    let _ = write!(
+                        said,
+                        " = {}, back to {value} imposed before",
                         context.imposed[at].1
                     );
-                    (
-                        Some(core::mem::replace(&mut context.imposed[at].1, value)),
-                        text,
-                    )
+                    Some(core::mem::replace(&mut context.imposed[at].1, value))
                 }
                 (Ok(at), None) => {
                     let refused = context.imposed.remove(at).1;
-                    let text = format!("{name} = {refused}, none imposed before");
-                    (Some(refused), text)
+                    let _ = write!(said, " = {refused}, none imposed before");
+                    Some(refused)
                 }
                 // A key the former imposition held and the new one no longer does comes back
                 // too (point 53 (b)).
                 (Err(at), Some(value)) => {
-                    let text = format!("{name} released, back to {value} imposed before");
+                    let _ = write!(said, " released, back to {value} imposed before");
                     context.imposed.insert(at, (key, value));
-                    (None, text)
+                    None
                 }
+                // Sought above: it holds one, now or before.
                 (Err(_), None) => continue,
             };
-            said.push(text);
             match refused {
                 Some(refused) => {
                     released.push(refused);
@@ -958,6 +974,16 @@ impl SettingsRegistry {
         // again. This ends: each withdrawal takes at least one value imposed out, or a value
         // imposed before, of which there are a finite number.
         while let Some(kept) = self.judging.withdrawn.pop() {
+            // Only two kinds of refusals come in during a series of values imposed, the lines
+            // that leave and the impositions that leave, and none is taken out but here: the
+            // place kept is still that of its refusal.
+            debug_assert!(
+                self.judging
+                    .errors
+                    .get(kept.said)
+                    .is_some_and(|(_, error)| error.key == Some(kept.key)),
+                "the refusal of a line kept lies at its place"
+            );
             if kept.said < self.judging.errors.len() {
                 self.judging.errors.remove(kept.said);
             }
@@ -979,7 +1005,7 @@ impl SettingsRegistry {
                      they leave: {}",
                     self.context_text(ctx),
                     error.reason,
-                    said.join("; ")
+                    said
                 )
                 .into_boxed_str(),
                 key: Some(key),
@@ -4479,7 +4505,8 @@ pub(crate) struct JudgeScratch {
     imposing: bool,
     /// Whether a world keeps its former imposition since the last series of values imposed.
     imposed_kept: bool,
-    /// The lines kept, to come back if the imposition they left for leaves itself.
+    /// The lines that left in a series of values imposed, all kept to come back when a value
+    /// imposed leaves, whatever set they left for (point 54 (a)); freed at the end of the series.
     withdrawn: Vec<Withdrawn>,
     /// The sets refused in a context that no line mends, in the series.
     declared: Vec<(usize, Ctx)>,

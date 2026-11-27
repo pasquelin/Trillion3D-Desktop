@@ -247,7 +247,7 @@ pub struct BwSettings {
 /// The check of the second set per world, counted: a birth without a line of its own judges
 /// nothing.
 fn bw_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    BW_CHECKS.fetch_add(1, Ordering::Relaxed);
+    BW_CHECKS.with(|count| count.set(count.get() + 1));
     under(
         set.read(BwSettings::BASE.field).as_unsigned(),
         set.read(BwSettings::TOP.field).as_unsigned(),
@@ -255,8 +255,11 @@ fn bw_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     )
 }
 
-/// The calls of `bw_valid`.
-static BW_CHECKS: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    /// The calls of `bw_valid`, counted per thread: another test that judges this set, on its
+    /// own thread, adds nothing.
+    static BW_CHECKS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
 
 #[test]
 fn a_birth_judges_again_what_a_line_that_leaves_makes_false() {
@@ -297,10 +300,10 @@ fn a_birth_judges_again_what_a_line_that_leaves_makes_false() {
     assert_eq!(read("bw.top"), Some(u64::from(BwSettings::TOP_DEFAULT)));
     assert!(under(read("aw.x"), read("aw.y"), &[]).is_ok());
     // A world born without a line of its own judges nothing: its structure is the common one.
-    let before = BW_CHECKS.load(Ordering::Relaxed);
+    let before = BW_CHECKS.with(core::cell::Cell::get);
     let copies = registry.track_born(TrackId::from_raw(1), Some(name_key("plain")), None);
     assert!(copies.refused().is_empty());
-    assert_eq!(BW_CHECKS.load(Ordering::Relaxed), before);
+    assert_eq!(BW_CHECKS.with(core::cell::Cell::get), before);
 }
 
 /// The set a profile holds together: a mode chosen by a selector, and a count under a cap.
@@ -1777,9 +1780,10 @@ fn capped_lines(more: &[(&'static str, &'static SettingSetDecl)]) -> SettingsReg
 
 #[test]
 fn a_line_that_left_for_another_set_comes_back_with_the_imposition() {
-    // The pace imposed breaks the cap of the session: that line leaves, the project holds the
-    // pace. Then the stride it gives breaks `gait`, and the pace imposed leaves: the line of
-    // the session comes back, as if nothing had been imposed (point 54 (a)).
+    // The pace imposed breaks the cap of the session and the stride it gives breaks `gait`.
+    // `gait`, judged first, takes the pace imposed out before any line leaves for `pace`: the
+    // state is that of no imposition (point 54 (a)). The test where a line leaves first and
+    // comes back is `a_line_that_left_before_the_imposition_left_comes_back`.
     let mut registry = capped_three();
     impose_rate(&mut registry, OVER_THE_CAP);
     let (_, _, out) = run(&mut registry, vec![], 0);
