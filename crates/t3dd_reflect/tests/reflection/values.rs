@@ -82,30 +82,59 @@ fn items_of_containers() -> Outcome {
     Ok(())
 }
 
+/// The numbers `0, 1, 2…`, one per item of a list of `N`.
+fn ranks<const N: usize>() -> Result<[f32; N], std::num::TryFromIntError> {
+    let mut ranks = [0.0; N];
+    for (rank, item) in ranks.iter_mut().enumerate() {
+        *item = f32::from(u16::try_from(rank)?);
+    }
+    Ok(ranks)
+}
+
+/// Each item of `value`, built from `ranks`, holds its rank; each one written takes the
+/// negated rank, and nothing is past the last.
+fn items_at_their_ranks(value: &mut dyn Reflect, ranks: &[f32]) -> Outcome {
+    assert_eq!(value.item_count(), ranks.len());
+    for (rank, expected) in ranks.iter().enumerate() {
+        assert_eq!(value.field(rank).and_then(value_as::<f32>), Some(expected));
+        value
+            .field_mut(rank)
+            .ok_or("an item")?
+            .set_from(&-expected)?;
+    }
+    assert!(value.field(ranks.len()).is_none());
+    assert!(value.field_mut(ranks.len()).is_none());
+    Ok(())
+}
+
+/// Vectors and matrices are lists of floats, every item at its rank: matrices by columns,
+/// flat (item 5 of a 3×3 is the third row of the second column).
 #[test]
 fn vectors_and_matrices_are_lists_of_floats() -> Outcome {
-    let mut vector = Vec3::new(1.0, 2.0, 3.0);
-    vector.field_mut(2).ok_or("z")?.set_from(&9.0f32)?;
-    assert_eq!(vector, Vec3::new(1.0, 2.0, 9.0));
-    assert!(vector.field(3).is_none());
-    assert_eq!(Vec4::default().item_count(), 4);
+    let negated = |ranks: &[f32]| ranks.iter().map(|rank| -rank).collect::<Vec<_>>();
+    let three = ranks()?;
+    let mut vector = Vec3::from_array(three);
+    items_at_their_ranks(&mut vector, &three)?;
+    assert_eq!(vector.to_array().to_vec(), negated(&three));
+    let four = ranks()?;
+    let mut vector = Vec4::from_array(four);
+    items_at_their_ranks(&mut vector, &four)?;
+    assert_eq!(vector.to_array().to_vec(), negated(&four));
+    let mut rotation = Quat::from_array(four);
+    items_at_their_ranks(&mut rotation, &four)?;
+    assert_eq!(rotation.to_array().to_vec(), negated(&four));
+    let nine = ranks()?;
+    let mut matrix = Mat3::from_cols_array(nine);
+    items_at_their_ranks(&mut matrix, &nine)?;
+    assert_eq!(matrix.to_cols_array().to_vec(), negated(&nine));
+    let sixteen = ranks()?;
+    let mut matrix = Mat4::from_cols_array(sixteen);
+    items_at_their_ranks(&mut matrix, &sixteen)?;
+    assert_eq!(matrix.to_cols_array().to_vec(), negated(&sixteen));
     assert_eq!(
         Quat::default().field(3).and_then(value_as::<f32>),
         Some(&1.0)
     );
-    // Matrices by columns, flat: item 5 of a 3×3 is the third row of the second column.
-    let matrix = Mat3::from_cols_array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]);
-    for index in 0..9u8 {
-        assert_eq!(
-            matrix.field(usize::from(index)).and_then(value_as::<f32>),
-            Some(&f32::from(index))
-        );
-    }
-    let mut big = Mat4::IDENTITY;
-    big.field_mut(12)
-        .ok_or("translation x")?
-        .set_from(&5.0f32)?;
-    assert_eq!(big.w_axis.x, 5.0);
     assert_eq!(<Mat4>::VALUE_KIND, ValueKind::List { fixed: Some(16) });
     assert_eq!(WorldPosition::VALUE_KIND, ValueKind::WorldPosition);
     Ok(())
