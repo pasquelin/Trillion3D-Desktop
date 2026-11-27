@@ -11,7 +11,7 @@
 //! Two defaults are rules on the machine (DEC-105), written once in `registry::rules` and run
 //! here by the registry on the facts and the settings they declare: the target size of a chunk
 //! and the bound of the structure log. The rule `auto` of the steps the log keeps is applied
-//! by the rules of the world (`EcsRules::from_settings`), on the backlog of its track.
+//! by the rules of the world (`EcsRules::log_window`), on the backlog of its track.
 
 use t3dd_base::{BuildSetting, build_setting};
 use t3dd_reflect::Reflect;
@@ -553,7 +553,7 @@ impl EcsSettings {
         let Some(own) = self.set_mut(decl) else {
             return Ok(false);
         };
-        for (at, _) in decl.settings.iter().enumerate() {
+        for at in 0..decl.settings.len() {
             let field = FieldIndex(u16::try_from(at).map_err(|_| KindMismatch)?);
             own.write(field, &copy.read(field))?;
         }
@@ -594,8 +594,7 @@ mod tests {
     use crate::deferred::SystemId;
     use crate::entity::EntityHandle;
     use crate::entity::world::StorageBinding;
-    use crate::registry::rules::rows_per_chunk_rule;
-    use crate::registry::rules::{RuleField, RulesApplied};
+    use crate::registry::rules::{RuleField, RulesApplied, rows_per_chunk_rule};
     use crate::storage::Tail;
     use crate::{
         Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, GroupKey,

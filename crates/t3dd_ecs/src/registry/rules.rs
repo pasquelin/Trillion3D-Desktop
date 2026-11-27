@@ -175,8 +175,8 @@ impl EcsRules {
         })
     }
 
-    /// The target size of a chunk: the value set, or the rule on `chunk_l1_fraction` and the
-    /// first-level cache read, never under the page read.
+    /// The target size of a chunk: the value set, taken as it is, or the rule on
+    /// `chunk_l1_fraction` and the first-level cache read, which never goes under the page read.
     pub fn chunk_target(&self) -> u32 {
         self.chunk_target_bytes.unwrap_or_else(|| {
             chunk_target_bytes_rule(
@@ -196,7 +196,30 @@ impl EcsRules {
     /// bounds in silence. A target size of a chunk under the page read, within its range, is
     /// taken as it is.
     pub fn check(&self) -> Result<(), EcsError> {
-        if let Some(target) = self.chunk_target_bytes {
+        // Every field named, so that a field added to the rules stops the compilation until it
+        // is judged here: the mode of authority is a choice without a range, the facts are read.
+        let Self {
+            chunk_target_bytes,
+            chunk_l1_fraction,
+            chunk_min_rows,
+            chunk_max_rows,
+            chunk_spare_per_column,
+            chunk_unread_l1d_bytes,
+            entity_max,
+            entity_block_entries,
+            apply_batch_budget_fraction,
+            world_batch_rows_per_step,
+            world_batch_bytes_per_step,
+            log_max_bytes,
+            log_retained_ticks,
+            log_retained_backlog_factor,
+            archetype_warn_tail_fraction,
+            archetype_warn_tail_min_bytes,
+            events_retention_steps,
+            authority_check: _,
+            facts: _,
+        } = *self;
+        if let Some(target) = chunk_target_bytes {
             narrow(
                 EcsChunkSettings::TARGET_BYTES,
                 target,
@@ -205,66 +228,66 @@ impl EcsRules {
         }
         real(
             EcsChunkSettings::L1_FRACTION,
-            self.chunk_l1_fraction,
+            chunk_l1_fraction,
             &EcsChunkSettings::L1_FRACTION_RANGE,
         )?;
         narrow(
             EcsChunkSettings::MIN_ROWS,
-            self.chunk_min_rows,
+            chunk_min_rows,
             &EcsChunkSettings::MIN_ROWS_RANGE,
         )?;
         narrow(
             EcsChunkSettings::MAX_ROWS,
-            self.chunk_max_rows,
+            chunk_max_rows,
             &EcsChunkSettings::MAX_ROWS_RANGE,
         )?;
         // The fewest rows stay at or under the most: refused with the range that leaves them.
         narrow(
             EcsChunkSettings::MIN_ROWS,
-            self.chunk_min_rows,
-            &(*EcsChunkSettings::MIN_ROWS_RANGE.start()..=self.chunk_max_rows),
+            chunk_min_rows,
+            &(*EcsChunkSettings::MIN_ROWS_RANGE.start()..=chunk_max_rows),
         )?;
         narrow(
             EcsChunkSettings::SPARE_PER_COLUMN,
-            self.chunk_spare_per_column,
+            chunk_spare_per_column,
             &EcsChunkSettings::SPARE_PER_COLUMN_RANGE,
         )?;
         narrow(
             EcsChunkSettings::UNREAD_L1D_BYTES,
-            self.chunk_unread_l1d_bytes,
+            chunk_unread_l1d_bytes,
             &EcsChunkSettings::UNREAD_L1D_BYTES_RANGE,
         )?;
         narrow(
             EcsEntitySettings::MAX,
-            self.entity_max,
+            entity_max,
             &EcsEntitySettings::MAX_RANGE,
         )?;
         narrow(
             EcsEntitySettings::BLOCK_ENTRIES,
-            self.entity_block_entries,
+            entity_block_entries,
             &EcsEntitySettings::BLOCK_ENTRIES_RANGE,
         )?;
         real(
             EcsApplySettings::BATCH_BUDGET_FRACTION,
-            self.apply_batch_budget_fraction,
+            apply_batch_budget_fraction,
             &EcsApplySettings::BATCH_BUDGET_FRACTION_RANGE,
         )?;
         narrow(
             EcsApplySettings::WORLD_BATCH_ROWS_PER_STEP,
-            self.world_batch_rows_per_step,
+            world_batch_rows_per_step,
             &EcsApplySettings::WORLD_BATCH_ROWS_PER_STEP_RANGE,
         )?;
         whole(
             EcsApplySettings::WORLD_BATCH_BYTES_PER_STEP,
-            self.world_batch_bytes_per_step,
+            world_batch_bytes_per_step,
             &EcsApplySettings::WORLD_BATCH_BYTES_PER_STEP_RANGE,
         )?;
         whole(
             EcsLogSettings::MAX_BYTES,
-            self.log_max_bytes,
+            log_max_bytes,
             &EcsLogSettings::MAX_BYTES_RANGE,
         )?;
-        if let Some(ticks) = self.log_retained_ticks {
+        if let Some(ticks) = log_retained_ticks {
             narrow(
                 EcsLogSettings::RETAINED_TICKS,
                 ticks,
@@ -273,30 +296,36 @@ impl EcsRules {
         }
         narrow(
             EcsLogSettings::RETAINED_BACKLOG_FACTOR,
-            self.log_retained_backlog_factor,
+            log_retained_backlog_factor,
             &EcsLogSettings::RETAINED_BACKLOG_FACTOR_RANGE,
         )?;
         real(
             EcsArchetypeSettings::WARN_TAIL_FRACTION,
-            self.archetype_warn_tail_fraction,
+            archetype_warn_tail_fraction,
             &EcsArchetypeSettings::WARN_TAIL_FRACTION_RANGE,
         )?;
         whole(
             EcsArchetypeSettings::WARN_TAIL_MIN_BYTES,
-            self.archetype_warn_tail_min_bytes,
+            archetype_warn_tail_min_bytes,
             &EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_RANGE,
         )?;
         narrow(
             EcsEventsSettings::RETENTION_STEPS,
-            self.events_retention_steps,
+            events_retention_steps,
             &EcsEventsSettings::RETENTION_STEPS_RANGE,
         )
     }
 }
 
-/// The name of `setting`, as its declaration gives it.
-fn name_of(setting: SettingRef) -> &'static str {
-    setting.decl().map_or(setting.set.domain, |decl| decl.name)
+/// The refusal of `value` of `setting`, out of the range from `min` to `max`: the setting, as
+/// its declaration names it, the value and the range, formed on the refusal only.
+fn refusal(setting: SettingRef, value: f64, min: f64, max: f64) -> EcsError {
+    EcsError::RulesOutOfRange {
+        setting: setting.decl().map_or(setting.set.domain, |decl| decl.name),
+        value: BoundValue(value),
+        min: BoundValue(min),
+        max: BoundValue(max),
+    }
 }
 
 /// Refuses a whole `value` of `setting` out of `range`, with that range.
@@ -315,12 +344,12 @@ pub(crate) fn out_of_range(
     value: u64,
     range: &RangeInclusive<u64>,
 ) -> EcsError {
-    EcsError::RulesOutOfRange {
-        setting: name_of(setting),
-        value: BoundValue(t3dd_base::noise::real(value)),
-        min: BoundValue(t3dd_base::noise::real(*range.start())),
-        max: BoundValue(t3dd_base::noise::real(*range.end())),
-    }
+    refusal(
+        setting,
+        t3dd_base::noise::real(value),
+        t3dd_base::noise::real(*range.start()),
+        t3dd_base::noise::real(*range.end()),
+    )
 }
 
 /// `whole`, for a setting of 32 bits.
@@ -337,12 +366,7 @@ fn real(setting: SettingRef, value: f64, range: &RangeInclusive<f64>) -> Result<
     if range.contains(&value) {
         Ok(())
     } else {
-        Err(EcsError::RulesOutOfRange {
-            setting: name_of(setting),
-            value: BoundValue(value),
-            min: BoundValue(*range.start()),
-            max: BoundValue(*range.end()),
-        })
+        Err(refusal(setting, value, *range.start(), *range.end()))
     }
 }
 
@@ -677,11 +701,6 @@ impl RulesApplied {
                 | self.at_reload.0
                 | self.at_graph_reload.0,
         )
-    }
-
-    /// What waits among these: for the reload of the world, or for a graph released.
-    pub const fn waiting(&self) -> RuleFields {
-        RuleFields(self.at_reload.0 | self.at_graph_reload.0)
     }
 }
 
