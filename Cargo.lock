@@ -1774,6 +1774,7 @@ dependencies = [
  "t3dd_math",
  "t3dd_profiling",
  "t3dd_reflect",
+ "t3dd_settings",
  "tokio",
 ]
 
@@ -1840,6 +1841,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "t3dd_base",
 ]
 
 [[package]]
@@ -1871,6 +1873,7 @@ dependencies = [
  "t3dd_ecs",
  "t3dd_math",
  "t3dd_reflect",
+ "t3dd_settings",
  "toml_parser",
  "toml_writer",
  "zmij",

@@ -15,15 +15,25 @@ design = "docs/design/commandes.md"
 # A crate of the `t3dd` tool, never in a program a host runs (docs/design/commandes.md §3.2).
 kind = "tool"
 # t3dd_command is public: the scopes of a connection are its `Grants` and `Effect`.
-public-deps = ["t3dd_command"]
+# t3dd_settings is public: `McpSettings` is a set of settings, its declaration a
+# `SettingSetDecl`. t3dd_reflect is public: a set of settings is a reflected value, and a value
+# out of its bounds is refused with the range of its descriptor.
+public-deps = ["t3dd_command", "t3dd_settings", "t3dd_reflect"]
 
 # The MCP surface (docs/design/commandes.md §3.12.2): the tools of the catalogue
 # `t3dd.catalog.v1`, listed by pages serialized once, called through a host the tool reaches
 # (`McpHost`); served by `rmcp`, pinned exactly, behind our trait, or by our minimal server
-# (the plan B), which share the same code.
+# (the plan B), which share the same code. The settings `mcp.*` are declared here, by the
+# derivation of `t3dd_settings`, with the reflection every set derives (docs/design/commandes.md,
+# amendment 32, point 14); without the files of the author, which the host that inscribes the
+# set chooses. A domain of `mcp.domains` is checked as a segment of a name, by the one rule of
+# the foundation.
 [dependencies]
+t3dd_base = { path = "../t3dd_base" }
 t3dd_command = { path = "../t3dd_command" }
 t3dd_profiling = { path = "../t3dd_profiling" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
 rmcp = { workspace = true }
@@ -35,7 +45,6 @@ tokio = { workspace = true }
 # initial call of the mode `search` is checked with the texts a tool's catalogue carries.
 [dev-dependencies]
 jsonschema = { workspace = true }
-t3dd_base = { path = "../t3dd_base" }
 t3dd_math = { path = "../t3dd_math" }
 t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
 

@@ -15,9 +15,14 @@ use crate::format::syntax::value::to_u32;
 /// No index: the end of a list of edges, a node without deepest edge.
 const NONE: u32 = u32::MAX;
 
-/// The marks of the walk.
+/// The mark of a node the walk has not reached.
 const UNSEEN: u8 = 0;
+
+/// The mark of a node on the path of the walk: reached again, it closes a cycle.
 const OPEN: u8 = 1;
+
+/// Fixed (structure): the mark of a node whose links are all walked, the third of the three
+/// marks of a walk in depth.
 const DONE: u8 = 2;
 
 /// A link, from one node to another.

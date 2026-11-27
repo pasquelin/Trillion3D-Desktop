@@ -13,25 +13,73 @@ use t3dd_base::ColorSpace;
 use crate::desc::{FieldDesc, TimecodeFormatSource, TypeKind, ValueKind, VariantDesc};
 use crate::unit::Unit;
 
-/// FNV-1a, 64 bits: the starting value (the offset basis of the published algorithm).
+/// Fixed (standard): FNV-1a, 64 bits: the starting value (the offset basis of the published
+/// algorithm).
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-/// FNV-1a, 64 bits: the multiplier (the prime of the published algorithm).
+/// Fixed (standard): FNV-1a, 64 bits: the multiplier (the prime of the published algorithm).
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-/// Separators between the parts mixed, so that two different shapes never mix the same
-/// bytes.
+// Separators between the parts mixed, so that two different shapes never mix the same
+// bytes: each a mark of the frozen format of the fingerprint.
+
+/// Fixed (format): the mark of the end of a text.
 const END_OF_TEXT: u8 = 0;
+/// Fixed (format): the mark before a field.
 const FIELD_MARK: u8 = 0xf1;
+/// Fixed (format): the mark before a former name.
 const ALIAS_MARK: u8 = 0xf2;
+/// Fixed (format): the mark before a variant.
 const VARIANT_MARK: u8 = 0xf3;
+/// Fixed (format): the mark of a field without unit.
 const NO_UNIT: u8 = 0xf4;
+/// Fixed (format): the mark of a field without color space.
 const NO_COLOR_SPACE: u8 = 0xf5;
+/// Fixed (format): the mark before a color space a project names.
 const NAMED_COLOR_SPACE: u8 = 0xf6;
+/// Fixed (format): the mark before the count of items of an array.
 const FIXED_COUNT_MARK: u8 = 0xf7;
+/// Fixed (format): the mark before the kind of the item of a list or an optional value.
 const ITEM_MARK: u8 = 0xf8;
+/// Fixed (format): the mark of a time code whose format is not said.
 const FORMAT_UNSET: u8 = 0xf9;
+/// Fixed (format): the mark before the fixed format of a time code.
 const FORMAT_FIXED: u8 = 0xfa;
+/// Fixed (format): the mark before the neighbor field that holds the format of a time code.
 const FORMAT_FIELD: u8 = 0xfb;
+
+/// Fixed (format): the stable tag of each kind of a type in the fingerprint, its number
+/// written: a tag never changes, and a retired one is never reused.
+#[repr(u8)]
+enum TypeKindTag {
+    Structure = 1,
+    Enumeration = 2,
+    Tuple = 3,
+    Opaque = 4,
+}
+
+/// Fixed (format): the stable tag of each kind of a value in the fingerprint, its number
+/// written: a tag never changes, and a retired one is never reused.
+#[repr(u8)]
+enum ValueKindTag {
+    Boolean = 1,
+    Int = 2,
+    Float = 3,
+    Text = 4,
+    Name = 5,
+    StableId = 6,
+    EntityHandle = 7,
+    WorldPosition = 8,
+    Composite = 9,
+    List = 10,
+    Optional = 11,
+    Relation = 12,
+    AssetRef = 13,
+    Rate = 14,
+    Timecode = 15,
+    TimecodeFormat = 16,
+    CellKey = 17,
+    TextKey = 18,
+}
 
 /// The running hash: FNV-1a over 64 bits, also the fingerprint of an exported catalog. The
 /// one FNV-1a of the engine: what needs a short, stable fingerprint of a name computed at
@@ -52,6 +100,11 @@ impl Fnv {
 
     const fn byte(self, byte: u8) -> Self {
         Self((self.0 ^ byte as u64).wrapping_mul(FNV_PRIME))
+    }
+
+    /// The hash with the tag of a kind of value mixed in.
+    const fn tag(self, tag: ValueKindTag) -> Self {
+        self.byte(tag as u8)
     }
 
     /// The hash with `bytes` mixed in, one by one.
@@ -77,37 +130,44 @@ impl Fnv {
 /// The stable tag of a shape.
 const fn type_kind_tag(kind: TypeKind) -> u8 {
     match kind {
-        TypeKind::Struct => 1,
-        TypeKind::Enum => 2,
-        TypeKind::Tuple => 3,
-        TypeKind::Opaque => 4,
+        TypeKind::Struct => TypeKindTag::Structure as u8,
+        TypeKind::Enum => TypeKindTag::Enumeration as u8,
+        TypeKind::Tuple => TypeKindTag::Tuple as u8,
+        TypeKind::Opaque => TypeKindTag::Opaque as u8,
     }
 }
 
 /// Mixes the kind of a value: its stable tag and what it carries.
 const fn mix_value_kind(hash: Fnv, kind: ValueKind) -> Fnv {
     match kind {
-        ValueKind::Bool => hash.byte(1),
-        ValueKind::Int { bits, signed } => hash.byte(2).byte(bits).byte(signed as u8),
-        ValueKind::Float { bits } => hash.byte(3).byte(bits),
-        ValueKind::Text => hash.byte(4),
-        ValueKind::Name => hash.byte(5),
-        ValueKind::StableId => hash.byte(6),
-        ValueKind::EntityHandle => hash.byte(7),
-        ValueKind::WorldPosition => hash.byte(8),
-        ValueKind::Composite => hash.byte(9),
+        ValueKind::Bool => hash.tag(ValueKindTag::Boolean),
+        ValueKind::Int { bits, signed } => {
+            hash.tag(ValueKindTag::Int).byte(bits).byte(signed as u8)
+        }
+        ValueKind::Float { bits } => hash.tag(ValueKindTag::Float).byte(bits),
+        ValueKind::Text => hash.tag(ValueKindTag::Text),
+        ValueKind::Name => hash.tag(ValueKindTag::Name),
+        ValueKind::StableId => hash.tag(ValueKindTag::StableId),
+        ValueKind::EntityHandle => hash.tag(ValueKindTag::EntityHandle),
+        ValueKind::WorldPosition => hash.tag(ValueKindTag::WorldPosition),
+        ValueKind::Composite => hash.tag(ValueKindTag::Composite),
         ValueKind::List { fixed } => match fixed {
-            Some(count) => hash.byte(10).byte(FIXED_COUNT_MARK).word(count),
-            None => hash.byte(10),
+            Some(count) => hash
+                .tag(ValueKindTag::List)
+                .byte(FIXED_COUNT_MARK)
+                .word(count),
+            None => hash.tag(ValueKindTag::List),
         },
-        ValueKind::Optional => hash.byte(11),
-        ValueKind::Relation => hash.byte(12),
-        ValueKind::AssetRef => hash.byte(13),
-        ValueKind::Rate => hash.byte(14),
-        ValueKind::Timecode { format } => mix_format_source(hash.byte(15), format),
-        ValueKind::TimecodeFormat => hash.byte(16),
-        ValueKind::CellKey => hash.byte(17),
-        ValueKind::TextKey => hash.byte(18),
+        ValueKind::Optional => hash.tag(ValueKindTag::Optional),
+        ValueKind::Relation => hash.tag(ValueKindTag::Relation),
+        ValueKind::AssetRef => hash.tag(ValueKindTag::AssetRef),
+        ValueKind::Rate => hash.tag(ValueKindTag::Rate),
+        ValueKind::Timecode { format } => {
+            mix_format_source(hash.tag(ValueKindTag::Timecode), format)
+        }
+        ValueKind::TimecodeFormat => hash.tag(ValueKindTag::TimecodeFormat),
+        ValueKind::CellKey => hash.tag(ValueKindTag::CellKey),
+        ValueKind::TextKey => hash.tag(ValueKindTag::TextKey),
     }
 }
 
@@ -197,6 +257,41 @@ pub const fn shape_hash(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tags_of_the_fingerprint_keep_their_numbers() {
+        // A number changed would change, in silence, the fingerprint of every type that holds
+        // its kind, and so the comparison with every document already written.
+        let types = [
+            (TypeKindTag::Structure as u8, 1),
+            (TypeKindTag::Enumeration as u8, 2),
+            (TypeKindTag::Tuple as u8, 3),
+            (TypeKindTag::Opaque as u8, 4),
+        ];
+        let values = [
+            (ValueKindTag::Boolean as u8, 1),
+            (ValueKindTag::Int as u8, 2),
+            (ValueKindTag::Float as u8, 3),
+            (ValueKindTag::Text as u8, 4),
+            (ValueKindTag::Name as u8, 5),
+            (ValueKindTag::StableId as u8, 6),
+            (ValueKindTag::EntityHandle as u8, 7),
+            (ValueKindTag::WorldPosition as u8, 8),
+            (ValueKindTag::Composite as u8, 9),
+            (ValueKindTag::List as u8, 10),
+            (ValueKindTag::Optional as u8, 11),
+            (ValueKindTag::Relation as u8, 12),
+            (ValueKindTag::AssetRef as u8, 13),
+            (ValueKindTag::Rate as u8, 14),
+            (ValueKindTag::Timecode as u8, 15),
+            (ValueKindTag::TimecodeFormat as u8, 16),
+            (ValueKindTag::CellKey as u8, 17),
+            (ValueKindTag::TextKey as u8, 18),
+        ];
+        for (tag, number) in types.into_iter().chain(values) {
+            assert_eq!(tag, number);
+        }
+    }
 
     #[test]
     fn fnv_matches_the_published_vectors() {
