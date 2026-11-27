@@ -59,6 +59,7 @@ static FLOCK_RESOURCES: ResourceSet = ResourceSet {
 | `storage = "dense"` (default) or `"keyed"` | in the chunks of the archetypes, or kept by entity outside them (a type few entities have) |
 | `tracking = "rows"` or `"chunks"` (default) | what a change marks: the row, or the whole chunk |
 | `toggle` | the type is a switch, on or off per entity, filtered by `Enabled<T>` |
+| `switched_off_at_birth` | with `toggle`: the switch of a row is off when the row is born, rather than on (a rare event); refused without `toggle` |
 | `role = "authored"`, `"runtime"` (default) or `"derived"` | an authored type is what a scene saves; it must be `Clone` |
 | `replicated` | the type is sent over the network, with the network options built in |
 | `predicted` | a client keeps its own copy and advances it alone, then corrects it from the server; a world that rewinds puts it back. It must be `Copy` and dense, and is never a link |
@@ -66,6 +67,8 @@ static FLOCK_RESOURCES: ResourceSet = ResourceSet {
 | `cosmetic` | local to each machine, never rewound nor sent (the feet, the face, the cloth of a character): of the role `"runtime"`, never `predicted`, `replicated`, `authored` nor `derived` |
 | `group_key` | the rows of each archetype that has the type are grouped by its value, and a query can walk one group alone (`Query::group`); implement `GroupKey` on the type to say its value |
 | `relation(targets = …, on_target_destroyed = …, ordered)` | the type is a link from one entity to others, kept apart from the archetypes (see [Deferred changes](deferred-changes.md), "Links"): `targets` is `"one"` or `"many"`, `on_target_destroyed` is `"remove"`, `"destroy_source"` or `"keep_dangling"`, both required; `ordered` keeps the sources of a target in the order of a key you give by implementing `RelationOrder` |
+| `replace_recorded` | the value changes only through a change of structure (`insert` of the deferred writer, `World::insert_now`, `World::insert_all_now`): each replacement that changes its bits (`SameBits`) writes the record `Replace`, which an observer of the structure sees; never on a link. Writing it in place (a query that writes it, `get_mut`, `TrackedMut`, the raw slice of a chunk) is refused when your code compiles |
+| `companion = Type` | an entity that receives this type without `Type` receives `Type` too, its `Default`, in the same move. Never on a link nor a `keyed` type; `Type` is a dense component with a `Default`, never a group key, without a companion of its own: refused when your code compiles. A declaration written by hand that keeps the type out of the archetypes is refused when the world is made (`ecs.declaration_refused`) |
 | `no_same_bits` | you write the `SameBits` comparison yourself |
 
 An authored type is marked row by row in every build, a replicated or predicted one under its
@@ -190,6 +193,7 @@ A `#[cfg(…)]` on the function takes its declaration away with it.
 | `cosmetic` | local to each machine: it writes only `cosmetic` types |
 | `derived` | it writes only `derived` types, and gives the same result when it runs twice |
 | `family = "npc_decide"` | a member of a family of systems with a cadence and a budget (see "Families" below); one segment `[a-z][a-z0-9_]*` of a name key, of `NAME_KEY_MAX_BYTES` bytes at most (31), refused otherwise when your code compiles (`base.name_key_invalid`) |
+| `passes = "physics.passes"` | names the key of a setting, an integer with bounds, that gives the count of passes the system is compiled in (`SystemDecl::passes_setting` judges the setting); never on an exclusive system nor a member of a family, and the key is segments `[a-z][a-z0-9_]*` joined by dots: refused when your code compiles (`ecs.passes_refused`) |
 | `touches(A, B)`, `destroys_with(C)` | the types its deferred changes create, add or remove (`touches()`: none), and the types an entity it destroys has (`destroys_with()`: it destroys none); without them it may touch any type and destroy any entity. `touches` decides whether the system runs where the authority is elsewhere (see "Prediction and authority"); `touches` and `destroys_with` decide what a `cosmetic` or `derived` system may record and destroy (see "Classes of state"); a system that says `touches` sends its events by `EventOutbox`, never by its deferred writer. Until the records are checked against them (with the option `rollback`), the world trusts what they say |
 
 A system is never both `cosmetic` and `predicted`, nor `cosmetic` and `derived`, and an
@@ -401,6 +405,7 @@ alone, one after the other, in the order of the graph.
 | `ecs.cosmetic_write_refused` | a `cosmetic` system that writes, touches or destroys with a type that is not `cosmetic`, or writes a `predicted` resource (take `predicted` off the resource, or write it elsewhere), or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `cosmetic` types |
 | `ecs.derived_write_refused` | a `derived` system that writes, touches or destroys with a type that is not `derived`, or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `derived` types |
 | `ecs.ui_type_predicted` | a type of the interface declared `predicted`: refused when your code compiles, and when a declaration written by hand is frozen |
+| `ecs.passes_refused` | a system in `passes` that is exclusive, a member of a family, or whose key is not segments joined by dots: refused when your code compiles, and when a declaration written by hand is built; a setting no setting of the build has, or one that is not an integer with bounds, refused by `SystemDecl::passes_setting` |
 
 ## Trying a system: `TestWorld`
 
