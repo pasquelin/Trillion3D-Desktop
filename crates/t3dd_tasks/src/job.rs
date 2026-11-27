@@ -1174,8 +1174,9 @@ fn job_code(id: JobId) -> u64 {
 
 /// The job of a command `id` was cancelled by its registry (amendment 23 point 3), which told
 /// the runner (`BackgroundRunner::cancelled`): paused for energy, it is queued again, so that
-/// its last step sees the cancel and gives its place back. Off the frame: it walks the places
-/// of the commands, and stops at the one that holds the job.
+/// its last step sees the cancel and gives its place back. One bounded walk of the places of
+/// the commands, stopped at the one that holds the job, possibly on a frame (a system's
+/// `job.cancel`), without a lock.
 fn command_job_cancelled(shared: &Shared, id: JobId) {
     let table = &shared.jobs;
     let code = job_code(id);

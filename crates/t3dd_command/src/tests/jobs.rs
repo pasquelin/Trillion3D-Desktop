@@ -256,6 +256,23 @@ fn cancelled_job_tells_its_runner() -> Outcome {
     ));
     assert!(registry.cancel_job(unknown).is_err());
     assert_eq!(told_of(), [job]);
+    // Nor for a job the registry kept aside: it gave its place back, and goes back to the
+    // runner to end.
+    let paused = start(&registry)?;
+    runner.run_once(&registry);
+    registry.pause_job(paused)?;
+    runner.run_once(&registry);
+    assert_eq!(
+        registry.job_info(paused).map(|info| info.state),
+        Some(JobState::Paused)
+    );
+    assert!(registry.cancel_job(paused)?);
+    assert_eq!(told_of(), [job]);
+    while runner.run_once(&registry) > 0 {}
+    assert_eq!(
+        registry.job_info(paused).map(|info| info.state),
+        Some(JobState::Cancelled)
+    );
     Ok(())
 }
 
