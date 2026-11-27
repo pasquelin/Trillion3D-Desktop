@@ -253,6 +253,354 @@ fn storage_never_blocks_a_frame_thread() -> Outcome {
     Ok(())
 }
 
+/// A storage that keeps the attempts each lock it creates was given.
+struct AttemptsSeen {
+    inner: SharedStorage,
+    attempts: Arc<Mutex<Vec<u32>>>,
+}
+
+impl crate::persist::StorageBackend for AttemptsSeen {
+    fn begin(
+        &self,
+        op: crate::persist::StorageOp<'_>,
+        wake: crate::persist::StorageWake,
+    ) -> crate::persist::StorageStart {
+        self.inner.begin(op, wake)
+    }
+    fn take(&self, ticket: crate::persist::StorageTicket) -> Option<crate::persist::StorageResult> {
+        self.inner.take(ticket)
+    }
+    fn woken(&self, out: &mut dyn FnMut(crate::persist::StorageWake)) {
+        self.inner.woken(out);
+    }
+    fn answers_at_once(&self) -> bool {
+        self.inner.answers_at_once()
+    }
+    fn try_lock(
+        &self,
+        path: &StoragePath,
+    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
+        self.inner.try_lock(path)
+    }
+    fn write_locked(
+        &self,
+        path: &StoragePath,
+        bytes: &[u8],
+        sync: bool,
+    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
+        self.inner.write_locked(path, bytes, sync)
+    }
+    fn create_locked(
+        &self,
+        path: &StoragePath,
+        attempts: u32,
+    ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
+        if let Ok(mut seen) = self.attempts.lock() {
+            seen.push(attempts);
+        }
+        self.inner.create_locked(path, attempts)
+    }
+}
+
+#[test]
+fn capacities_of_zero_never_raised_to_one_place() -> Outcome {
+    use crate::settings::bounds as b;
+    // Past the bounds, a table of no place is refused where it is converted, at the freeze,
+    // with its key and its range, never made of one place.
+    for (zero, said) in [
+        (
+            CommandSettingsValues {
+                outbound_capacity: 0,
+                ..settings()
+            },
+            format!(
+                "`command.outbound_capacity` is 0, out of its range: {} to {}",
+                b::OUTBOUND_CAPACITY_LEAST,
+                b::OUTBOUND_CAPACITY_MOST
+            ),
+        ),
+        (
+            CommandSettingsValues {
+                job_max_running: 0,
+                ..settings()
+            },
+            format!(
+                "`job.max_running` is 0, out of its range: {} to {}",
+                b::JOB_MAX_RUNNING_LEAST,
+                b::JOB_MAX_RUNNING_MOST
+            ),
+        ),
+    ] {
+        let refused = registry_past_bounds(&zero, host(true), |_| Ok(())).err();
+        assert!(
+            refused.is_some_and(|error| error.to_string().contains(&said)),
+            "{said}"
+        );
+    }
+    // A ring of events of no place: the subscription is refused where it converts it.
+    let registry = registry_past_bounds(
+        &CommandSettingsValues {
+            event_ring_capacity: 0,
+            ..settings()
+        },
+        host(true),
+        |_| Ok(()),
+    )?;
+    let topic = registry.topic("job.paused").ok_or("job.paused")?;
+    assert!(
+        registry
+            .subscribe(crate::ids::SourceId::live(1), &[topic])
+            .is_none()
+    );
+    // The command says the true reason: the ring, with its key and its range.
+    let refused = registry
+        .call(
+            &mut interface(),
+            CallRequest::json("event.subscribe", r#"{"topics":["job.paused"]}"#),
+        )
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::UNAVAILABLE),
+        "{refused:?}"
+    );
+    let said = format!(
+        "`event.ring_capacity` is 0, out of its range: {} to {}",
+        b::EVENT_RING_CAPACITY_LEAST,
+        b::EVENT_RING_CAPACITY_MOST
+    );
+    assert!(refused.to_json(&registry).contains(&said), "{said}");
+    Ok(())
+}
+
+#[test]
+fn inbound_queue_of_zero_refused_at_the_freeze_and_at_a_track() -> Outcome {
+    use crate::settings::bounds as b;
+    let said = format!(
+        "`command.inbound_capacity` is 0, out of its range: {} to {}",
+        b::INBOUND_CAPACITY_LEAST,
+        b::INBOUND_CAPACITY_MOST
+    );
+    // At the freeze past the bounds: refused with its key and its range.
+    let refused = registry_past_bounds(
+        &CommandSettingsValues {
+            inbound_capacity: 0,
+            ..settings()
+        },
+        host(true),
+        |_| Ok(()),
+    )
+    .err();
+    assert!(
+        refused.is_some_and(|error| error.to_string().contains(&said)),
+        "{said}"
+    );
+    // At the opening of a track, from a live value of 0: refused the same, nothing opened.
+    let registry = registry()?;
+    registry
+        .live
+        .inbound_capacity
+        .store(0, core::sync::atomic::Ordering::Relaxed);
+    let limits = PlayLimits::with_rules(STEPS_NONZERO);
+    let refused = registry.open_track(MAIN, &limits).err();
+    assert_eq!(
+        refused.as_ref().map(|error| error.code()),
+        Some(codes::INVALID_ARGUMENTS)
+    );
+    assert!(
+        refused.is_some_and(|error| error.to_string().contains(&said)),
+        "{said}"
+    );
+    assert!(registry.track(MAIN).is_none(), "nothing opened");
+    // A track opened, closed, then opened again: the live value is judged at each opening,
+    // the queue its place keeps changes nothing to it.
+    let registry = super::registry()?;
+    registry.open_track(MAIN, &limits)?;
+    registry.close_track(MAIN);
+    registry
+        .live
+        .inbound_capacity
+        .store(0, core::sync::atomic::Ordering::Relaxed);
+    let refused = registry.open_track(MAIN, &limits).err();
+    assert!(
+        refused.is_some_and(|error| error.to_string().contains(&said)),
+        "{said}"
+    );
+    assert!(registry.track(MAIN).is_none(), "nothing opened again");
+    Ok(())
+}
+
+#[test]
+fn values_out_of_their_range_refused_at_the_freeze() -> Outcome {
+    // A value under its lower bound is refused with its range, never raised to it.
+    for (low, said) in [
+        (
+            CommandSettingsValues {
+                confirmation_max_pending: 0,
+                ..settings()
+            },
+            format!(
+                "`confirmation.max_pending` is 0, out of its range: {} to {}",
+                crate::settings::bounds::CONFIRMATION_MAX_PENDING_LEAST,
+                crate::settings::bounds::CONFIRMATION_MAX_PENDING_MOST
+            ),
+        ),
+        (
+            CommandSettingsValues {
+                persist_backups_kept: 0,
+                ..settings()
+            },
+            format!(
+                "`persist.backups_kept` is 0, out of its range: {} to {}",
+                crate::settings::bounds::PERSIST_BACKUPS_KEPT_LEAST,
+                crate::settings::bounds::PERSIST_BACKUPS_KEPT_MOST
+            ),
+        ),
+        (
+            CommandSettingsValues {
+                job_checkpoint_kept: 0,
+                ..settings()
+            },
+            format!(
+                "`job.checkpoint_kept` is 0, out of its range: {} to {}",
+                crate::settings::bounds::JOB_CHECKPOINT_KEPT_LEAST,
+                crate::settings::bounds::JOB_CHECKPOINT_KEPT_MOST
+            ),
+        ),
+    ] {
+        let refused = registry_with(&low, host(true), |_| Ok(())).err();
+        assert_eq!(
+            refused.as_ref().map(|error| error.code()),
+            Some(codes::DECLARATION_INVALID)
+        );
+        assert!(
+            refused.is_some_and(|error| error.to_string().contains(&said)),
+            "{said}"
+        );
+    }
+    // A host of no step is refused, never stepped once a second.
+    let mut still = host(true);
+    still.steps_per_second = 0;
+    let refused = registry_with(&settings(), still, |_| Ok(())).err();
+    assert_eq!(
+        refused.map(|error| error.code()),
+        Some(codes::DECLARATION_INVALID)
+    );
+    Ok(())
+}
+
+#[test]
+fn lock_attempts_reach_the_lock() -> Outcome {
+    for wanted in [9, crate::settings::defaults::PERSIST_LOCK_ATTEMPTS] {
+        let attempts = Arc::new(Mutex::new(Vec::new()));
+        let mut values = settings();
+        values.persist_lock_attempts = wanted;
+        let mut builder = RegistryBuilder::new(DIRECTORY, &values, host(true));
+        builder.with_storage(Box::new(AttemptsSeen {
+            inner: SharedStorage(Arc::new(MemoryStorage::new())),
+            attempts: Arc::clone(&attempts),
+        }));
+        builder.add_set(&crate::commands::CORE_SET)?;
+        let _registry = builder.freeze()?;
+        // The one lock the registry creates, that of its folder of checkpoints at its
+        // freeze, takes the attempts set.
+        let seen = attempts
+            .lock()
+            .map(|seen| seen.clone())
+            .map_err(|_| "a lock")?;
+        assert_eq!(seen, [wanted]);
+    }
+    Ok(())
+}
+
+#[test]
+fn script_validate_reads_its_path_in_a_job() -> Outcome {
+    let storage = Arc::new(MemoryStorage::new());
+    let registry = registry_on(&storage)?;
+    let runner = runner_of(&registry);
+    let path = StoragePath::parse("project:check.t3dds").ok_or("a path")?;
+    storage
+        .write(
+            &path,
+            b"{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n{\"call\":\"demo.set\",\"args\":{\"value\":\"x\"}}\n",
+        )
+        .map_err(|error| error.cause)?;
+    let mut source = interface();
+    // Neither a script nor a path: refused at once.
+    let refused = registry
+        .call(&mut source, CallRequest::json("script.validate", "{}"))
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(refused.error_code(), Some(codes::INVALID_ARGUMENTS));
+    // A path: the file is read in a job, never on the caller's thread.
+    let asked = registry
+        .call(
+            &mut source,
+            CallRequest::json("script.validate", r#"{"path":"project:check.t3dds"}"#),
+        )
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(asked.status, Status::Pending, "{asked:?}");
+    while runner.run_once(&registry) > 0 {}
+    let answers = drain(&registry);
+    let ended = answers
+        .iter()
+        .find(|answer| answer.status != Status::Pending)
+        .ok_or("the end of the job")?;
+    assert_eq!(ended.status, Status::Done, "{ended:?}");
+    let errors = ended
+        .result_as::<crate::commands::ScriptErrors>()
+        .map(|result| result.errors.clone())
+        .ok_or("the errors")?;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("2: "), "{errors:?}");
+    Ok(())
+}
+
+#[test]
+fn script_validate_reads_a_path_only_as_script_run_does() -> Outcome {
+    use crate::decl::Effect;
+    use crate::endpoint::Grants;
+    let storage = Arc::new(MemoryStorage::new());
+    let registry = registry_on(&storage)?;
+    let path = StoragePath::parse("project:check.t3dds").ok_or("a path")?;
+    let script = "{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n";
+    storage
+        .write(&path, script.as_bytes())
+        .map_err(|error| error.cause)?;
+    let mut observer = crate::endpoint::CallSource::new(
+        2,
+        crate::ids::CallOrigin::Link,
+        Grants::NONE.grant(Effect::Observe),
+        (crate::ids::AuthorKind::Agent, 1),
+        false,
+    );
+    // A file of the project: refused to an observer, as `script.run` refuses it.
+    for name in ["script.validate", "script.run"] {
+        let refused = registry
+            .call(
+                &mut observer,
+                CallRequest::json(name, r#"{"path":"project:check.t3dds"}"#),
+            )
+            .ready()
+            .ok_or("now")?;
+        assert_eq!(
+            refused.error_code(),
+            Some(codes::PERMISSION_DENIED),
+            "{name}: {refused:?}"
+        );
+    }
+    // The same script given whole: checked for an observer, as before.
+    let args = r#"{"script":"{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n"}"#;
+    let checked = registry
+        .call(&mut observer, CallRequest::json("script.validate", args))
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(checked.status, Status::Done, "{checked:?}");
+    Ok(())
+}
+
 #[test]
 fn export_script_writes_its_path_through_a_job() -> Outcome {
     let storage = Arc::new(MemoryStorage::new());
@@ -1151,7 +1499,7 @@ fn catalog_cache_by_fingerprint() -> Outcome {
 fn gesture_expires() -> Outcome {
     let mut short = settings();
     short.gesture_max_duration_ms = 1;
-    let registry = registry_with(&short, host(true), |_| Ok(()))?;
+    let registry = registry_past_bounds(&short, host(true), |_| Ok(()))?;
     let closed = topics(&registry, &["gesture.closed"])?;
     registry
         .subscribe(SourceId::live(1), &closed)
@@ -1553,7 +1901,7 @@ fn global_job_end_applied_in_the_service_lot() -> Outcome {
                 tick: TickIndex(0),
                 waiting: &mut waiting,
                 ids: &mut track.commands.ids,
-                record: &mut registry.open_global_record(),
+                record: registry.open_global_record().as_mut(),
                 deadline: t3dd_base::Nanos(u64::MAX),
             },
         );
@@ -1860,7 +2208,7 @@ fn write_resumed_emitted() -> Outcome {
 fn history_max_bytes_bounds_each_history() -> Outcome {
     let mut small = settings();
     small.history_max_bytes = 32;
-    let registry = registry_with(&small, host(true), |_| Ok(()))?;
+    let registry = registry_past_bounds(&small, host(true), |_| Ok(()))?;
     let mut track = Track::open(&registry, MAIN)?;
     open_doc(&mut track, 0)?;
     let mut source = interface();
@@ -1988,6 +2336,59 @@ fn script_read_from_a_path_keeps_the_scopes_of_its_caller() -> Outcome {
     let (done, _) = run_until_answered(&registry, &runner, &mut track, pending.invocation, 16);
     assert_eq!(done.map(|answer| answer.status), Some(Status::Done));
     assert_eq!(track.world.value, 1);
+    Ok(())
+}
+
+#[test]
+fn no_record_of_a_track_at_a_capacity_of_zero() -> Outcome {
+    let mut none = settings();
+    none.session_calls_capacity = crate::settings::bounds::SESSION_CALLS_CAPACITY_LEAST;
+    let registry = registry_with(&none, host(true), |_| Ok(()))?;
+    let mut track = Track::open(&registry, MAIN)?;
+    // No ring: nothing is made for a record that keeps nothing.
+    assert!(track.commands.record.is_none());
+    let mut source = interface();
+    call_on_track(
+        &registry,
+        &mut track,
+        &mut source,
+        CallRequest::json("demo.set", "{\"value\":1}"),
+    )?;
+    track.step(&registry);
+    assert_eq!(track.world.value, 1, "the call applied");
+    assert!(registry.calls(MAIN).is_empty());
+    let listed = registry
+        .call(&mut source, CallRequest::json("session.list_calls", "{}"))
+        .ready()
+        .and_then(|envelope| {
+            envelope
+                .result_as::<crate::commands::CallList>()
+                .map(|list| list.calls.len())
+        })
+        .ok_or("a list")?;
+    assert_eq!(listed, 0);
+    let exported = registry
+        .call(
+            &mut source,
+            CallRequest::json("session.export_script", "{}"),
+        )
+        .ready()
+        .and_then(|envelope| {
+            envelope
+                .result_as::<crate::scripts::ExportResult>()
+                .map(|result| (result.script.clone(), result.lost_calls))
+        })
+        .ok_or("a script")?;
+    let script = crate::record::Script::parse(&exported.0)?;
+    assert!(
+        script
+            .lines
+            .iter()
+            .all(|line| !matches!(line, crate::record::ScriptLine::Call(_))),
+        "{}",
+        exported.0
+    );
+    assert_eq!(exported.1, 0);
     Ok(())
 }
 
@@ -2731,6 +3132,36 @@ static LISTED_PATH_MOVE: CommandDecl = gi_move(desc!(ListedPathArgs));
 static NESTED_PATH_SET: CommandSet = gi_set(&[&NESTED_PATH_MOVE], &[]);
 static VARIANT_PATH_SET: CommandSet = gi_set(&[&VARIANT_PATH_MOVE], &[]);
 static LISTED_PATH_SET: CommandSet = gi_set(&[&LISTED_PATH_MOVE], &[]);
+
+/// Arguments that nest without end: a list of themselves.
+#[crate::command_args]
+#[reflect(name = "gi.deep_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeepArgs {
+    /// The arguments one level down.
+    pub deeper: Vec<DeepArgs>,
+}
+
+static DEEP_MOVE: CommandDecl = gi_move(desc!(DeepArgs));
+static DEEP_SET: CommandSet = gi_set(&[&DEEP_MOVE], &[]);
+
+#[test]
+fn play_input_nested_past_the_depth_of_types_refused() {
+    // Read to the depth of the types without an end in sight: refused, never taken for an
+    // action free of paths.
+    let refused = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&DEEP_SET).map(|_| ())
+    });
+    let error = refused.err();
+    assert_eq!(
+        error.as_ref().map(|error| error.code()),
+        Some(codes::DECLARATION_INVALID)
+    );
+    assert!(
+        error.is_some_and(|error| error.to_string().contains("types deep")),
+        "the depth of the types is said"
+    );
+}
 
 #[test]
 fn play_input_path_refused_below_the_first_level() {

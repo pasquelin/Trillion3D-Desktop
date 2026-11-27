@@ -371,7 +371,7 @@ fn step_revision_is_the_document_revision() -> Outcome {
 fn total_bound_trims_the_histories_of_a_track_to_their_share() -> Outcome {
     let mut values = settings();
     values.history_max_total_bytes = 32;
-    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let registry = registry_past_bounds(&values, host(true), |_| Ok(()))?;
     let trimmed = registry.topic("history.trimmed").ok_or("a topic")?;
     registry
         .subscribe(crate::ids::SourceId::live(1), &[trimmed])

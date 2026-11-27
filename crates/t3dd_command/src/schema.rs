@@ -24,12 +24,18 @@ pub const WIDE_INTEGER_PATTERN: &str = "^-?[0-9]{1,19}$";
 /// The pattern of an unsigned 64-bit integer written as a decimal text: no sign.
 pub const WIDE_UNSIGNED_PATTERN: &str = "^[0-9]{1,20}$";
 
-/// The deepest a schema goes into nested types: a recursive type stops there, its deeper
-/// values described as any JSON value. A bound of structure, not of behaviour.
-const SCHEMA_DEPTH_MAX: usize = 32;
+/// Fixed (format): the depth of the types of the arguments and results of a command, the
+/// deepest the schema and the search for a path go: a recursive type stops there, its deeper
+/// values described by the schema as any JSON value, and a game action whose arguments go
+/// deeper is refused at its registration. A limit of the catalogue it publishes, not a cost.
+pub(crate) const TYPE_DEPTH_MAX: usize = 32;
 
-/// The number of bits of a wide integer.
-const WIDE_BITS: u8 = 64;
+/// Fixed (format): the bits of a wide integer, the rule of the integers of 64 bits of the
+/// schema; the assertion makes the cast exact, at compile time.
+const WIDE_BITS: u8 = {
+    assert!(u64::BITS <= u8::MAX as u32);
+    u64::BITS as u8
+};
 
 /// How a schema is written.
 #[derive(Clone, Copy, Debug)]
@@ -82,7 +88,7 @@ fn write_defaults(
     path: &mut Vec<String>,
     taken: bool,
 ) {
-    if path.len() > SCHEMA_DEPTH_MAX {
+    if path.len() > TYPE_DEPTH_MAX {
         return;
     }
     let (Some(properties), Value::Object(values)) = (
@@ -158,7 +164,7 @@ fn collect_unclassified(
     out: &mut Vec<String>,
     depth: usize,
 ) {
-    if depth > SCHEMA_DEPTH_MAX {
+    if depth > TYPE_DEPTH_MAX {
         return;
     }
     let fields: Vec<&'static FieldDesc> = match desc.kind {
@@ -261,7 +267,7 @@ impl Writer {
         within: Within,
         depth: usize,
     ) -> Value {
-        if depth > SCHEMA_DEPTH_MAX {
+        if depth > TYPE_DEPTH_MAX {
             return json!({});
         }
         let own_kind = field.map_or(desc.value_kind, |field| field.value_kind);

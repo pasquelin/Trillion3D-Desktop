@@ -109,8 +109,9 @@ fn written_in_ignores_a_resource_that_changes_every_step() -> Outcome {
     assert!(!world.written_in(step(20), &only_first));
     // Written outside the nodes, by a command at node 1 (a player who joins): written, even
     // when no node declares the resource (ecs.md amendment 23 point 8).
-    let limits = t3dd_command::PlayLimits::with_rules(120);
-    world.insert_resource(t3dd_command::PlayerTable::new(&limits))?;
+    let limits =
+        t3dd_command::PlayLimits::with_rules(core::num::NonZeroU32::new(120).ok_or("a rate")?);
+    world.insert_resource(t3dd_command::PlayerTable::new(&limits)?)?;
     world.open_step(step(25))?;
     world.enter_node(WorldVersion(25))?;
     t3dd_command::with_resource_mut::<t3dd_command::PlayerTable, _>(&mut world, |table| {
@@ -387,8 +388,9 @@ fn settings_copies_are_applied_at_their_version() -> Outcome {
 #[test]
 fn the_players_are_found_by_their_table() -> Outcome {
     let mut world = world(4096)?;
-    let limits = t3dd_command::PlayLimits::with_rules(120);
-    let mut table = t3dd_command::PlayerTable::new(&limits);
+    let limits =
+        t3dd_command::PlayLimits::with_rules(core::num::NonZeroU32::new(120).ok_or("a rate")?);
+    let mut table = t3dd_command::PlayerTable::new(&limits)?;
     let player = table.add(true).ok_or("a player")?;
     world.insert_resource(table)?;
     // A command reaches the table, a resource by itself, through the world it sees.
@@ -412,14 +414,15 @@ fn the_players_are_found_by_their_table() -> Outcome {
 #[test]
 fn players_copy_allocates_nothing() -> Outcome {
     use t3dd_ecs::RollbackCopy;
-    let limits = t3dd_command::PlayLimits::with_rules(120);
-    let mut source = t3dd_command::PlayerTable::new(&limits);
+    let limits =
+        t3dd_command::PlayLimits::with_rules(core::num::NonZeroU32::new(120).ok_or("a rate")?);
+    let mut source = t3dd_command::PlayerTable::new(&limits)?;
     for _ in 0..8 {
         source.add(true).ok_or("a player")?;
     }
     // Two tables of the same capacity: the copy of the rollback writes one into the other,
     // through the copy the resource declares.
-    let mut copy = t3dd_command::PlayerTable::new(&limits);
+    let mut copy = t3dd_command::PlayerTable::new(&limits)?;
     RollbackCopy::copy_into(&source, &mut copy);
     let allocations =
         allocation_counter::measure(|| RollbackCopy::copy_into(&source, &mut copy)).count_total;

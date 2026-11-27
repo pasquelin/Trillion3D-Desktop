@@ -45,21 +45,164 @@ fn background_job_never_takes_frame_time() -> Outcome {
 fn job_pause_resume_keeps_progress() -> Outcome {
     let registry = registry()?;
     let runner = shared_runner(&registry);
+    let topics = [
+        registry.topic("job.paused").ok_or("job.paused")?,
+        registry.topic("job.resumed").ok_or("job.resumed")?,
+    ];
+    registry
+        .subscribe(crate::ids::SourceId::live(1), &topics)
+        .ok_or("subscribed")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    // The topics of each event read so far, and the job each names.
+    let mut heard = |registry: &Registry| {
+        registry.sort_events(&mut sorter);
+        registry
+            .read_events(&topics, 0, 16)
+            .events
+            .iter()
+            .map(|event| (event.topic, event.payload[0]))
+            .collect::<Vec<_>>()
+    };
     let job = start(&registry)?;
+    let word = crate::events::handle_word(job.raw());
     runner.run_once(&registry);
     assert_eq!(registry.job_info(job).map(|info| info.stage), Some(1));
     registry.pause_job(job)?;
+    assert!(
+        heard(&registry).is_empty(),
+        "paused only once its step answers"
+    );
     runner.run_once(&registry);
     assert_eq!(
         registry.job_info(job).map(|info| info.state),
         Some(JobState::Paused)
     );
+    assert_eq!(heard(&registry), [(topics[0].0, word)]);
     assert_eq!(runner.run_once(&registry), 0);
     registry.resume_job(job)?;
+    assert_eq!(heard(&registry), [(topics[0].0, word), (topics[1].0, word)]);
     while runner.run_once(&registry) > 0 {}
     let info = registry.job_info(job).ok_or("kept")?;
     assert_eq!((info.state, info.stage), (JobState::Finished, 3));
     assert!(!registry.cancel_job(job)?, "an ended job does not stop");
+    // Each was said once.
+    assert_eq!(heard(&registry).len(), topics.len());
+    Ok(())
+}
+
+/// The events of `job.paused` and `job.resumed` of a registry, by topic, as they come.
+struct PauseEvents {
+    topics: [crate::events::TopicId; 2],
+    sorter: crate::events::EventSorter,
+}
+
+impl PauseEvents {
+    fn of(registry: &Registry) -> Result<Self, Box<dyn std::error::Error>> {
+        let topics = [
+            registry.topic("job.paused").ok_or("job.paused")?,
+            registry.topic("job.resumed").ok_or("job.resumed")?,
+        ];
+        registry
+            .subscribe(crate::ids::SourceId::live(1), &topics)
+            .ok_or("subscribed")?;
+        let sorter = registry.event_sorter().ok_or("a sorter")?;
+        Ok(Self { topics, sorter })
+    }
+
+    /// How many of each were said so far: paused, then resumed.
+    fn counts(&mut self, registry: &Registry) -> (usize, usize) {
+        registry.sort_events(&mut self.sorter);
+        let events = registry.read_events(&self.topics, 0, 16).events;
+        let count = |topic: crate::events::TopicId| {
+            events.iter().filter(|event| event.topic == topic.0).count()
+        };
+        (count(self.topics[0]), count(self.topics[1]))
+    }
+}
+
+#[test]
+fn a_late_wake_never_says_a_pause_twice() -> Outcome {
+    let registry = registry()?;
+    let runner = shared_runner(&registry);
+    let mut events = PauseEvents::of(&registry)?;
+    let job = start(&registry)?;
+    runner.run_once(&registry);
+    // Paused, resumed, paused again: the job keeps its task aside, paused.
+    registry.pause_job(job)?;
+    runner.run_once(&registry);
+    registry.resume_job(job)?;
+    registry.pause_job(job)?;
+    runner.run_once(&registry);
+    assert_eq!(events.counts(&registry), (2, 1));
+    // A wake that came late (a sleeper of before the pause, an operation of storage): it
+    // takes the task up, the step sees the pause and keeps it aside again, said once.
+    assert!(registry.wake_job(job));
+    runner.run_once(&registry);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Paused)
+    );
+    assert_eq!(events.counts(&registry), (2, 1));
+    Ok(())
+}
+
+#[test]
+fn a_resume_while_a_late_wake_holds_the_task_is_said() -> Outcome {
+    let registry = registry()?;
+    let runner = shared_runner(&registry);
+    let mut events = PauseEvents::of(&registry)?;
+    let job = start(&registry)?;
+    runner.run_once(&registry);
+    registry.pause_job(job)?;
+    runner.run_once(&registry);
+    assert_eq!(events.counts(&registry), (1, 0));
+    // The wake takes the task up before the resume, which finds nothing aside: the step
+    // that runs it says the job runs again, once, and the job runs to its end.
+    assert!(registry.wake_job(job));
+    registry.resume_job(job)?;
+    while runner.run_once(&registry) > 0 {}
+    assert_eq!(events.counts(&registry), (1, 1));
+    let info = registry.job_info(job).ok_or("kept")?;
+    assert_eq!((info.state, info.stage), (JobState::Finished, 3));
+    Ok(())
+}
+
+#[test]
+fn a_cancel_while_a_pause_is_kept_ends_the_job() -> Outcome {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut one = settings();
+    one.job_max_running = 1;
+    let registry = registry_with(&one, host(true), |_| Ok(()))?;
+    let runner = shared_runner(&registry);
+    let finished = [registry.topic("job.finished").ok_or("job.finished")?];
+    registry
+        .subscribe(crate::ids::SourceId::live(1), &finished)
+        .ok_or("subscribed")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let job = start(&registry)?;
+    runner.run_once(&registry);
+    // The cancel comes once the step tested it, while the step keeps the task aside for its
+    // pause: it finds nothing to take, and answers that the job is cancelled.
+    let answered = std::sync::Arc::new(AtomicBool::new(false));
+    let said = std::sync::Arc::clone(&answered);
+    registry
+        .jobs
+        .before_paused_kept
+        .set(Box::new(move |registry, job| {
+            said.store(registry.cancel_job(job).unwrap_or(false), Ordering::Relaxed);
+        }))
+        .map_err(|_| "a hook")?;
+    registry.pause_job(job)?;
+    while runner.run_once(&registry) > 0 {}
+    assert!(answered.load(Ordering::Relaxed), "the cancel was answered");
+    // The job ended cancelled, said once, and its place is given back to the next.
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Cancelled)
+    );
+    registry.sort_events(&mut sorter);
+    assert_eq!(registry.read_events(&finished, 0, 16).events.len(), 1);
+    let _next = start(&registry)?;
     Ok(())
 }
 
@@ -76,6 +219,26 @@ fn job_resumes_from_checkpoint() -> Outcome {
     assert_eq!(checkpoints.len(), 1);
     assert_eq!(checkpoints[0].stage, 2);
     assert!(!checkpoints[0].stale);
+    // The form written, byte for byte: its folder named by 32 hexadecimal digits, its header
+    // ended by an empty line, what follows it the state. The numbers are the witness of the
+    // form on disk, written by hand so that a change of the constants is seen here.
+    let relative = &checkpoints[0].path.relative;
+    let token = relative.split('/').next().ok_or("a folder")?;
+    assert_eq!(token.len(), 32, "{relative}");
+    assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let written = StorageCalls::immediate(registry.storage())
+        .read(&checkpoints[0].path)
+        .map_err(|error| error.cause)?;
+    let header = format!(
+        "t3dd.job-checkpoint.v1\ncommand\tdemo.run\ncatalog\t{}\nproject\t{:016x}\nstage\t2\nargs\t{{}}\n\n",
+        registry.fingerprint(),
+        host(true).project_fingerprint
+    );
+    assert!(
+        written.starts_with(header.as_bytes()),
+        "{}",
+        String::from_utf8_lossy(&written)
+    );
     let mut source = interface();
     let args = format!("{{\"id\":\"{}\"}}", checkpoints[0].path.relative);
     let resumed = registry
@@ -188,7 +351,7 @@ fn job_wait_answers_pending_then_once() -> Outcome {
         .ready()
         .ok_or("now")?;
     assert_eq!(first.status, Status::Pending, "{first:?}");
-    // The table of waits is bounded by `link.max_waiting_calls`.
+    // The table of waits is bounded by `command.max_waiting_calls`.
     let second = registry
         .call(&mut source, CallRequest::json("job.wait", &wait))
         .ready()
@@ -1013,10 +1176,36 @@ fn cancel_of_a_parked_job_touches_no_storage() -> Outcome {
 }
 
 #[test]
+fn cancelled_job_waiting_on_its_storage_waits_for_its_answer() -> Outcome {
+    let (storage, registry, runner) = life(Answers::AtRelease)?;
+    let job = start(&registry)?;
+    until_written(&registry, &runner, &storage)?;
+    // Parked on its storage, which answers later; cancelled, its last step parks on the
+    // answer it waits for.
+    runner.run_once(&registry);
+    assert!(registry.cancel_job(job)?);
+    runner.run_once(&registry);
+    // Nothing to run before the storage answers: the job is woken by it, never taken up at
+    // each keeping.
+    assert_eq!(runner.run_once(&registry), 0);
+    assert!(
+        !registry
+            .job_info(job)
+            .is_some_and(|info| info.state.is_over())
+    );
+    let _ = settle(&registry, &runner, &storage);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Cancelled)
+    );
+    Ok(())
+}
+
+#[test]
 fn reserved_place_is_hidden_until_its_start() -> Outcome {
     let registry = registry()?;
     let _runner = shared_runner(&registry);
-    let place = registry.reserve_job()?;
+    let place = registry.reserve_job(MAIN)?;
     let id = place.id();
     // Neither listed nor known: a job that never started is not shown.
     assert!(registry.job_info(id).is_none());
@@ -1610,8 +1799,9 @@ impl crate::persist::StorageBackend for VanishingReads {
     fn create_locked(
         &self,
         path: &crate::persist::StoragePath,
+        attempts: u32,
     ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
-        self.0.create_locked(path)
+        self.0.create_locked(path, attempts)
     }
 }
 
@@ -2067,8 +2257,9 @@ impl crate::persist::StorageBackend for Watching {
     fn create_locked(
         &self,
         path: &crate::persist::StoragePath,
+        attempts: u32,
     ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
-        self.inner.create_locked(path)
+        self.inner.create_locked(path, attempts)
     }
 }
 
@@ -2109,8 +2300,9 @@ impl crate::persist::StorageBackend for SharedWatching {
     fn create_locked(
         &self,
         path: &crate::persist::StoragePath,
+        attempts: u32,
     ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
-        self.0.create_locked(path)
+        self.0.create_locked(path, attempts)
     }
 }
 
