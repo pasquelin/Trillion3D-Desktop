@@ -258,6 +258,38 @@ fn keyed_default_out_of_bounds_is_refused_at_freeze() {
             "{message}"
         );
     }
+    // Past its bounds, the refusal says what the setting admits, by the text of the commands;
+    // and so does a value of the command line the freeze refuses.
+    let past = SettingValue::Unsigned(51);
+    let keys = [DeclaredKey::with_default(
+        lane_key("fast"),
+        swift(past.clone()),
+    )];
+    let refused = freeze_lanes(&[&keys], &[&LANE_SET]).err();
+    assert_eq!(
+        refused.map(|error| error.to_string()).as_deref(),
+        Some(
+            "the default the module `swift` gives the key `fast` of `lane.*.weight` is refused: \
+             setting.out_of_range; it admits 1 to 50"
+        )
+    );
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    builder.declare_keys(LANE_KINDS, &lane_keys());
+    let added = builder.add_set(LANE_MODULE, &LANE_SET);
+    assert!(added.is_ok(), "{added:?}");
+    builder.add_command_line(&[t3dd_settings::CommandLineSetting {
+        target: Box::from(SLOW),
+        value: EntryValue::Value(past),
+        argument: 1,
+    }]);
+    assert_eq!(
+        builder
+            .freeze()
+            .err()
+            .map(|error| error.to_string())
+            .as_deref(),
+        Some("argument 1 refused: setting.out_of_range; it admits 1 to 50")
+    );
 }
 
 #[test]

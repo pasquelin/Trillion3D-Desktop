@@ -171,7 +171,7 @@ pub(crate) fn refusal_error(
 
 /// What a field admits, for a person: `1 to 64`, `a length of 1 to 256`, `a text matching …`,
 /// `a value of kind u32`.
-fn admitted_text(admitted: Admitted) -> String {
+pub(crate) fn admitted_text(admitted: Admitted) -> String {
     match admitted {
         Admitted::Range(NumericRange::Signed { min, max }) => format!("{min} to {max}"),
         Admitted::Range(NumericRange::Unsigned { min, max }) => format!("{min} to {max}"),

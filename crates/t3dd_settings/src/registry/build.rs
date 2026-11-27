@@ -250,8 +250,8 @@ impl fmt::Display for SettingsError {
                         ": the module `{}` that declares this setting is not in the project",
                         module.0
                     )?;
-                } else if let Some(code) = refusal.code() {
-                    write!(f, ": {code}")?;
+                } else {
+                    write_refusal(f, refusal)?;
                 }
                 if !suggested.is_empty() {
                     write!(f, " (close names: {})", suggested.join(", "))?;
@@ -280,13 +280,26 @@ impl fmt::Display for SettingsError {
                     module.0,
                     key.as_str()
                 )?;
-                match refusal.code() {
-                    Some(code) => write!(f, ": {code}"),
-                    None => Ok(()),
-                }
+                write_refusal(f, refusal)
             }
             Self::BadKeySet { keys, fault } => write!(f, "the set of keys `{keys}`: {fault}"),
         }
+    }
+}
+
+/// Writes the code of `refusal` and, for a value out of its bounds, what the setting admits,
+/// by the text the commands give it (REG-6).
+fn write_refusal(f: &mut fmt::Formatter<'_>, refusal: &Refusal) -> fmt::Result {
+    if let Some(code) = refusal.code() {
+        write!(f, ": {code}")?;
+    }
+    match refusal {
+        Refusal::OutOfRange { admitted } => write!(
+            f,
+            "; it admits {}",
+            crate::commands::admitted_text(*admitted)
+        ),
+        _ => Ok(()),
     }
 }
 
