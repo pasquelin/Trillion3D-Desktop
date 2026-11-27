@@ -126,8 +126,8 @@ pub struct EcsSpatialSettings {
     pub spare_pages: u32,
 
     /// The fill, as a fraction of the room of a page, under which a page of the table of the
-    /// hierarchy gives its cases to a neighbour that has the room: a trade between memory and
-    /// cases moved, amortised for every value of the bounds. 0 never merges: the memory comes
+    /// hierarchy gives its slots to a neighbour that has the room: a trade between memory and
+    /// slots moved, amortised for every value of the bounds. 0 never merges: the memory comes
     /// back at a trim only.
     #[reflect(range(0.0..=0.45), unit = "ratio")]
     #[setting(default = 0.25, machine = none,
