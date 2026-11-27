@@ -181,6 +181,9 @@ pub(crate) struct ApplyState {
     /// The columns of the archetypes of a move, copied out of the graph.
     from_columns: Vec<ComponentKey>,
     to_columns: Vec<ComponentKey>,
+    /// The types of a creation that ask for a companion, with their declaration, kept by its
+    /// first walk so that the walk of the companions reads none again.
+    asking: Vec<(ComponentKey, &'static ComponentDecl)>,
     /// The companions a creation adds (amendment 27 point 15), with the declaration of the
     /// type that asks.
     companions: Vec<(&'static ComponentDecl, ComponentKey)>,
@@ -242,6 +245,7 @@ impl ApplyState {
             bytes(&self.sources),
             bytes(&self.from_columns),
             bytes(&self.to_columns),
+            bytes(&self.asking),
             bytes(&self.companions),
             bytes(&self.applied),
             // One bit per entry of each set of bits.
@@ -275,6 +279,7 @@ impl ApplyState {
         self.doomed = BitSet::default();
         self.from_columns = Vec::new();
         self.to_columns = Vec::new();
+        self.asking = Vec::new();
         self.companions = Vec::new();
         self.applied = Vec::new();
         held
@@ -1401,13 +1406,15 @@ impl Planner<'_> {
         let mut archetype = EMPTY_ARCHETYPE;
         let mut group = 0;
         let mut identity = None;
-        let mut asks_companion = false;
+        self.st.asking.clear();
         for item in items {
             let decl = cells.types.decl(item.key)?;
             if decl.relation.is_some() {
                 return Ok(false);
             }
-            asks_companion |= decl.companion.is_some();
+            if decl.companion.is_some() {
+                self.st.asking.push((item.key, decl));
+            }
             if Some(item.key) == self.inline.stable {
                 if copy {
                     // One identity cannot be given to many entities.
@@ -1455,18 +1462,18 @@ impl Planner<'_> {
         // same row, by the edge kept (amendment 27 point 15). Nothing walked for a creation
         // without such a type.
         self.st.companions.clear();
-        if asks_companion {
-            let companions = &mut self.st.companions;
+        if !self.st.asking.is_empty() {
+            let ApplyState {
+                asking, companions, ..
+            } = &mut *self.st;
             archetype = step_companions(
                 cells,
                 self.rules,
                 &mut self.change,
                 &mut self.graph,
                 archetype,
-                &mut items
-                    .iter()
-                    .map(|item| cells.types.decl(item.key).map(|decl| (item.key, decl))),
-                &mut |_, companion, decl| {
+                asking.iter().map(|&asked| Ok(asked)),
+                |_, companion, decl| {
                     companions.push((decl, companion));
                     Ok(())
                 },
@@ -2732,6 +2739,7 @@ mod tests {
         state.sources.reserve(N);
         state.from_columns.reserve(N);
         state.to_columns.reserve(N);
+        state.asking.reserve(N);
         state.companions.reserve(N);
         state.applied.reserve(N);
         state.doomed = BitSet::with_capacity(8 * N);
@@ -2747,6 +2755,7 @@ mod tests {
                 + size_of::<(ArchetypeId, usize, bool)>()
                 + 3 * handle
                 + 2 * key
+                + size_of::<(ComponentKey, &ComponentDecl)>()
                 + size_of::<(&ComponentDecl, ComponentKey)>()
                 + size_of::<u32>()
                 + 2);

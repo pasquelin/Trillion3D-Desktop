@@ -2195,30 +2195,26 @@ enum Placed {
     Added { companion: Option<ComponentKey> },
 }
 
-/// The types of a walk that ask for a companion, each with its declaration, as a walk reads
-/// them (`step_companions`).
-pub(crate) type Asking<'a> =
-    dyn Iterator<Item = Result<(ComponentKey, &'static ComponentDecl), EcsError>> + 'a;
-
-/// What hears a companion added (`step_companions`): the change, the key of the companion, and
-/// the declaration of the type that asks for it.
-pub(crate) type CompanionAdded<'a, 's> =
-    dyn FnMut(&mut Change<'s>, ComponentKey, &'static ComponentDecl) -> Result<(), EcsError> + 'a;
-
-/// Steps `archetype` by the companion of each type of `asking` that has one, when the
-/// archetype lacks it (given, or added for another type): the one walk of a creation, of an
-/// insertion of several types, of a creation by the writer, of a batch and of a reserve
-/// (docs/design/ecs.md amendment 27 points 15 and 22 (d)). `added` hears each companion added;
-/// the archetype reached is returned.
-pub(crate) fn step_companions<'s>(
+/// Steps `archetype` by the companion of each type of `asking` (its key and its declaration)
+/// that has one, when the archetype lacks it (given, or added for another type): the one walk
+/// of a creation, of an insertion of several types, of a creation by the writer, of a batch
+/// and of a reserve (docs/design/ecs.md amendment 27 points 15 and 22 (d)). `added` hears each
+/// companion added, with the change, its key and the declaration of the type that asks for
+/// it; the archetype reached is returned. Generic, so that each caller's walk and hearing are
+/// direct calls, inlined.
+pub(crate) fn step_companions<'s, A, F>(
     cells: &WorldCells,
     rules: &EcsRules,
     change: &mut Change<'s>,
     graph: &mut ArchetypeGraph,
     mut archetype: ArchetypeId,
-    asking: &mut Asking<'_>,
-    added: &mut CompanionAdded<'_, 's>,
-) -> Result<ArchetypeId, EcsError> {
+    asking: A,
+    mut added: F,
+) -> Result<ArchetypeId, EcsError>
+where
+    A: IntoIterator<Item = Result<(ComponentKey, &'static ComponentDecl), EcsError>>,
+    F: FnMut(&mut Change<'s>, ComponentKey, &'static ComponentDecl) -> Result<(), EcsError>,
+{
     for asked in asking {
         let (key, decl) = asked?;
         let Some(companion) = cells.companion_of(key, decl) else {
@@ -2626,8 +2622,8 @@ impl StageValues<'_, '_> {
             self.change,
             self.graph,
             self.walked.archetype,
-            &mut self.wanting.iter().map(|&asking| Ok(asking)),
-            &mut |change, companion, decl| {
+            self.wanting.iter().map(|&asking| Ok(asking)),
+            |change, companion, decl| {
                 if change.has_store(companion) {
                     stage_companion(change, companion, decl)?;
                     staged.push(companion);
@@ -2845,8 +2841,8 @@ impl AddValues<'_, '_> {
             self.change,
             self.graph,
             self.to,
-            &mut self.wanting.iter().map(|&asking| Ok(asking)),
-            &mut |change, companion, decl| {
+            self.wanting.iter().map(|&asking| Ok(asking)),
+            |change, companion, decl| {
                 let has_store = change.has_store(companion);
                 if has_store {
                     stage_companion(change, companion, decl)?;
@@ -3059,10 +3055,9 @@ fn reserve_chunks(
             &mut change,
             &mut archetypes,
             archetype,
-            &mut keys
-                .iter()
+            keys.iter()
                 .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
-            &mut |_, _, _| Ok(()),
+            |_, _, _| Ok(()),
         )?;
     }
     let columns = archetypes.get(archetype)?.columns();

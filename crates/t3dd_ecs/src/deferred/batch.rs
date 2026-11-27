@@ -674,11 +674,11 @@ impl World {
                     &mut change,
                     &mut graph,
                     archetype,
-                    &mut section
+                    section
                         .keys
                         .iter()
                         .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
-                    &mut |change, companion, decl| {
+                    |change, companion, decl| {
                         if change.has_store(companion) {
                             companions.push((decl, companion));
                         }
