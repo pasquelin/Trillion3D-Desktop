@@ -15,8 +15,8 @@ use t3dd_settings::{PublishedCopies, SettingsPublisher};
 use t3dd_tasks::{BoundGraph, RunInput};
 
 use super::mail::{
-    RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns, SettingsRoute, exchange_room,
-    reserve_total,
+    RETURNS_PER_MAILBOX_SLOT, RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns,
+    SettingsRoute, exchange_room, reserve_total,
 };
 use super::output::{ImageRequest, OutputId};
 use super::port::LotKind;
@@ -86,7 +86,7 @@ impl TrackLot {
             queue: DatedQueue::new(),
             slot: None,
             mailbox: SettingsMailbox::new(mailbox_slots),
-            returns: SettingsReturns::new(mailbox_slots.saturating_mul(2)),
+            returns: SettingsReturns::new(mailbox_slots.saturating_mul(RETURNS_PER_MAILBOX_SLOT)),
             sleep: SleepRequest::Awake,
             wants_service: false,
             service: ServiceLoad::default(),
@@ -265,7 +265,7 @@ impl ImageInput {
             request: ImageRequest::at(Nanos(0)),
             taken: Vec::with_capacity(slots),
             mailbox: SettingsMailbox::new(mailbox_slots),
-            returns: SettingsReturns::new(mailbox_slots.saturating_mul(2)),
+            returns: SettingsReturns::new(mailbox_slots.saturating_mul(RETURNS_PER_MAILBOX_SLOT)),
             copies,
             gpu_ns: None,
         }

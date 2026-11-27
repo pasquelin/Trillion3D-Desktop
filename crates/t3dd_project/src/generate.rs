@@ -29,6 +29,7 @@ use crate::build_mark::{BuildMarkText, MULTIPLAYER_OPTIONS, MarkValueSource, che
 use crate::catalog::CatalogModule;
 use crate::codes;
 use crate::error::{fail, read_optional_bytes, text, texts};
+use crate::game_manifest::{DescriptionsEntry, descriptions_wanted};
 use crate::graph::{LinkedPackage, PackageIndex, ResolvedGraph};
 use crate::only_in::{DEPENDENCY_PREFIX, DEVELOPMENT_FEATURE, Output, TEST_FEATURE};
 use crate::order::start_order;
@@ -36,8 +37,9 @@ use crate::programs::{MetadataRequest, TargetFacts};
 use crate::project::Project;
 use crate::writer::ProjectWriter;
 
-/// The bytes of each part of a load fingerprint: the form of `LoadFingerprint` of the
-/// contract of the modules (docs/design/core.md §4), three parts of 16 bytes.
+/// Fixed (format): the bytes of each part of a load fingerprint: the form of
+/// `LoadFingerprint` of the contract of the modules (docs/design/core.md §4), three parts of
+/// 16 bytes.
 pub const FINGERPRINT_PART_BYTES: usize = 16;
 
 /// What separates the name of a module's entry from the rank of its group, when its crate
@@ -86,6 +88,23 @@ pub struct GeneratedList {
     pub marks: Vec<BuildMarkText>,
     /// The allocator the target gets.
     pub allocator: AllocatorChoice,
+    /// The entries the feature `t3dd-test` of the game lacks to turn on the explanations of
+    /// the commands of each dependency that offers them, each with the form it must not take
+    /// (docs/design/core.md, amendment 24, points 34 (c) and 38 (b)): a game made before one
+    /// of them offered its option. What `project.module.check` says and what
+    /// `project.module.generate` writes.
+    pub(crate) missing_descriptions: Vec<DescriptionsEntry>,
+}
+
+impl GeneratedList {
+    /// The entries the feature `t3dd-test` of the game lacks to turn on the explanations of
+    /// the commands of each dependency that offers them, in the order of their dependencies.
+    pub fn descriptions_missing(&self) -> Vec<&str> {
+        self.missing_descriptions
+            .iter()
+            .map(|entry| entry.wanted.as_str())
+            .collect()
+    }
 }
 
 /// What `project.module.generate` did.
@@ -95,6 +114,9 @@ pub struct GenerateReport {
     pub path: PathBuf,
     /// Whether it was written: an unchanged list is not.
     pub written: bool,
+    /// Whether the manifest of the game was written first, its feature `t3dd-test` given
+    /// the entries it lacked to turn on the explanations of the commands.
+    pub manifest_written: bool,
     /// The list.
     pub list: GeneratedList,
 }
@@ -489,13 +511,61 @@ impl Project<'_> {
             modules,
             marks: variants.into_iter().map(|variant| variant.mark).collect(),
             allocator,
+            missing_descriptions: self.missing_descriptions(&index),
         })
     }
 
+    /// The entries the feature `t3dd-test` lacks to turn on the explanations of the commands
+    /// of each dependency of the game that offers them, read from Cargo's description of the
+    /// game, which names every dependency of its own code (for a platform, or taken from the
+    /// workspace, too): an entry absent, or written in the form of the other kind of
+    /// dependency.
+    fn missing_descriptions(&self, index: &PackageIndex) -> Vec<DescriptionsEntry> {
+        let written: &[String] = index
+            .declared_features
+            .get(TEST_FEATURE)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        descriptions_wanted(&index.dependencies, self.catalog)
+            .into_iter()
+            .filter(|entry| !written.contains(&entry.wanted) || written.contains(&entry.other))
+            .collect()
+    }
+
     /// `project.module.generate`: computes the list and writes it through `writer` when it
-    /// changed.
+    /// changed. A game whose feature `t3dd-test` lacks the entries that turn on the
+    /// explanations of the commands (made before a dependency offered them) gets them first,
+    /// in its manifest, and the list is computed again for it; when that fails, the manifest
+    /// and the lock file of the workspace are given back their bytes (docs/design/core.md,
+    /// amendment 24, point 38 (a)).
     pub fn generate(&self, writer: &mut dyn ProjectWriter) -> Result<GenerateReport, EngineError> {
         let list = self.generated_list()?;
+        if list.missing_descriptions.is_empty() {
+            return self.write_list(list, false, writer);
+        }
+        let mut manifest = self.manifest()?;
+        let unchanged = manifest.to_text();
+        manifest.write_descriptions(&list.missing_descriptions)?;
+        let text = manifest.to_text();
+        if text == unchanged {
+            return self.write_list(list, false, writer);
+        }
+        let before = self.files_before(manifest.path())?;
+        writer.replace_file(manifest.path(), text.as_bytes())?;
+        let written = self
+            .generated_list()
+            .and_then(|list| self.write_list(list, true, writer));
+        written.map_err(|error| before.give_back(error, writer))
+    }
+
+    /// Writes `list` through `writer` when it changed; `manifest_written` when the manifest of
+    /// the game was written before it.
+    fn write_list(
+        &self,
+        list: GeneratedList,
+        manifest_written: bool,
+        writer: &mut dyn ProjectWriter,
+    ) -> Result<GenerateReport, EngineError> {
         let path = self.engine_modules_path();
         let current = read_optional_bytes(&path)?;
         let written = current.as_deref() != Some(list.text.as_bytes());
@@ -505,6 +575,7 @@ impl Project<'_> {
         Ok(GenerateReport {
             path,
             written,
+            manifest_written,
             list,
         })
     }
@@ -530,7 +601,7 @@ fn mark_of(
             .iter()
             .map(|option| ((*option).to_owned(), graph.socle_option_on(option)))
             .collect(),
-        command_texts: output.has_command_texts(),
+        command_texts: graph.descriptions_on(),
         target: facts.name.clone(),
         os: facts.os.clone(),
         arch: facts.arch.clone(),

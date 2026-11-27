@@ -31,7 +31,7 @@ pub enum ListFilter {
 }
 
 impl ListFilter {
-    /// Every filter.
+    /// Fixed (structure): every filter, each variant of the enumeration once.
     pub const ALL: [ListFilter; 5] = [
         Self::All,
         Self::Taken,

@@ -121,6 +121,14 @@ fn within_as<T: Send + 'static>(alone: bool, body: impl FnOnce() -> T + Send + '
     }
 }
 
+/// A window of `count` wakes for the precision of a wait: never none.
+pub fn wakes(count: usize) -> core::num::NonZeroUsize {
+    match core::num::NonZeroUsize::new(count) {
+        Some(window) => window,
+        None => panic!("a window of no wake"),
+    }
+}
+
 /// A machine of `cores` cores of one level, given rather than read.
 pub fn one_level(cores: u16) -> CpuTopology {
     let description = TopologyDescription::of_levels(
@@ -698,7 +706,7 @@ impl Rig {
 
     /// A scheduler of `config` and a conductor driven as `drive`.
     pub fn with(config: &SchedulerConfig, settings: &FrameSettings, drive: ConductorDrive) -> Self {
-        let window = settings.wait_precision_window;
+        let window = wakes(settings.wait_precision_window);
         Self::with_waiter(config, settings, drive, |scheduler| {
             Box::new(ParkWaiter::new(
                 scheduler.clock(),

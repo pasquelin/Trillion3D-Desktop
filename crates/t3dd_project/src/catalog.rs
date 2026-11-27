@@ -10,6 +10,7 @@ use std::path::Path;
 use t3dd_base::{EngineError, HostKind, MessageTemplate};
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 
+use crate::build_mark::DESCRIPTIONS_OPTION;
 use crate::codes;
 use crate::error::{fail, text};
 use crate::only_in::OnlyIn;
@@ -19,10 +20,10 @@ use crate::writer::ProjectWriter;
 /// The format of the catalogue, written in its `format` key.
 pub const CATALOG_FORMAT: &str = "t3dd.modules.v1";
 
-/// The crates of the engine that a game names besides its modules: the facade that starts
-/// the engine, the contract of the modules and the foundation types that the generated
-/// list writes, and the crate that installs the global allocator. A structural list: it is
-/// what the generated list and the main file of a new project name.
+/// Fixed (structure): the crates of the engine that a game names besides its modules: the
+/// facade that starts the engine, the contract of the modules and the foundation types that
+/// the generated list writes, and the crate that installs the global allocator. It is what
+/// the generated list and the main file of a new project name.
 pub const ENGINE_CRATES: [&str; 4] = ["t3dd_alloc", "t3dd_base", "t3dd_engine", "t3dd_module"];
 
 /// The comment at the head of a written catalogue.
@@ -37,6 +38,9 @@ const ADMIN_SCOPE: &str = "admin";
 /// The keys of the catalogue and of a module's manifest.
 mod key {
     pub const FORMAT: &str = "format";
+    pub const EDITION: &str = "edition";
+    pub const DESCRIPTIONS_OPTION: &str = "descriptions-option";
+    pub const FEATURES: &str = "features";
     pub const ENGINE_CRATE: &str = "engine-crate";
     pub const MODULE: &str = "module";
     pub const NAME: &str = "name";
@@ -66,6 +70,9 @@ pub struct EngineCrate {
     pub name: String,
     /// Its directory, relative to the root of the engine's repository, with `/`.
     pub path: String,
+    /// Whether it offers the option that puts the explanations of the commands in a build
+    /// (`descriptions`), which the feature `t3dd-test` of a game turns on.
+    pub offers_descriptions: bool,
 }
 
 /// One module of the catalogue.
@@ -103,6 +110,9 @@ pub struct CatalogModule {
     pub switch_needs_admin: bool,
     /// Whether its code may be reloaded on a workstation.
     pub reloadable: bool,
+    /// Whether its crate offers the option that puts the explanations of the commands in a
+    /// build (`descriptions`), which the feature `t3dd-test` of a game turns on.
+    pub offers_descriptions: bool,
 }
 
 impl CatalogModule {
@@ -140,6 +150,9 @@ impl CatalogModule {
 /// [`export_catalog`], which check it whole and keep its lists in the order of their names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleCatalog {
+    /// The edition of Rust the engine is written in, which a new game takes: the one of its
+    /// manifest (`[workspace.package] edition`), which the crates a game names inherit.
+    pub(crate) edition: String,
     /// The crates a game names besides its modules, in the order of their names.
     pub(crate) engine_crates: Vec<EngineCrate>,
     /// The modules, in the order of their names.
@@ -173,9 +186,27 @@ impl ModuleCatalog {
     /// A catalogue without anything yet, filled by a reader, then checked by `settle`.
     fn empty() -> Self {
         Self {
+            edition: String::new(),
             engine_crates: Vec::new(),
             modules: Vec::new(),
         }
+    }
+
+    /// The edition of Rust the engine is written in, which a new game takes.
+    pub fn edition(&self) -> &str {
+        &self.edition
+    }
+
+    /// Whether the crate `crate_name` of the engine, a module's or one every game names,
+    /// offers the option that puts the explanations of the commands in a build.
+    pub fn offers_descriptions(&self, crate_name: &str) -> bool {
+        self.engine_crate(crate_name)
+            .map(|known| known.offers_descriptions)
+            .or_else(|| {
+                self.module_of_crate(crate_name)
+                    .map(|module| module.offers_descriptions)
+            })
+            .unwrap_or(false)
     }
 
     /// The modules, in the order of their names.
@@ -238,11 +269,19 @@ impl ModuleCatalog {
             None => return Err(invalid(key::FORMAT, "no format")),
         }
         let mut catalog = ModuleCatalog::empty();
+        catalog.edition = match document.get(key::EDITION) {
+            Some(item) => item
+                .as_str()
+                .ok_or_else(|| invalid(key::EDITION, "not a text"))?
+                .to_owned(),
+            None => String::new(),
+        };
         for table in tables(&document, key::ENGINE_CRATE)? {
             let fields = TomlFields { table };
             catalog.engine_crates.push(EngineCrate {
                 name: fields.required(key::ENGINE_CRATE, key::NAME)?,
                 path: fields.required(key::ENGINE_CRATE, key::PATH)?,
+                offers_descriptions: fields.flag(key::DESCRIPTIONS_OPTION)?.unwrap_or(false),
             });
         }
         for table in tables(&document, key::MODULE)? {
@@ -254,6 +293,7 @@ impl ModuleCatalog {
                 version: fields.required(&place, key::VERSION)?,
                 description: fields.text(key::DESCRIPTION)?.unwrap_or_default(),
                 work_package: fields.text(key::CHANTIER)?.unwrap_or_default(),
+                offers_descriptions: fields.flag(key::DESCRIPTIONS_OPTION)?.unwrap_or(false),
             };
             catalog.modules.push(read_module(&fields, identity)?);
         }
@@ -287,10 +327,30 @@ impl ModuleCatalog {
                 .map(|part| part.as_os_str().to_string_lossy().into_owned())
                 .collect::<Vec<String>>()
                 .join("/");
+            let offers_descriptions = package
+                .get(key::FEATURES)
+                .and_then(|features| features.get(DESCRIPTIONS_OPTION))
+                .is_some();
             if ENGINE_CRATES.contains(&name.as_str()) {
+                // The edition the engine is written in: the one its crates inherit from its
+                // manifest, the same for each crate a game names.
+                let edition = json_text(package, key::EDITION)?;
+                if catalog.edition.is_empty() {
+                    catalog.edition = edition;
+                } else if catalog.edition != edition {
+                    return Err(invalid(
+                        &name,
+                        &format!(
+                            "its edition {edition} is not {}, the one of the other crates a \
+                             game names",
+                            catalog.edition
+                        ),
+                    ));
+                }
                 catalog.engine_crates.push(EngineCrate {
                     name: name.clone(),
                     path: path.clone(),
+                    offers_descriptions,
                 });
             }
             let Some(project) = package
@@ -311,6 +371,7 @@ impl ModuleCatalog {
                 version: json_text(package, key::VERSION)?,
                 description: json_text_or_empty(package, key::DESCRIPTION),
                 work_package: json_text_or_empty(project, key::CHANTIER),
+                offers_descriptions,
             };
             catalog.modules.push(read_module(
                 &JsonFields {
@@ -340,10 +401,15 @@ impl ModuleCatalog {
                 ));
             }
         }
-        for pair in self.modules.windows(2) {
-            if let [left, right] = pair
-                && left.name == right.name
-            {
+        if self.edition.is_empty() {
+            return Err(invalid(
+                key::EDITION,
+                "the edition of Rust the engine is written in is not said",
+            ));
+        }
+        // In the order of their names, two modules of one name are neighbours.
+        for (left, right) in self.modules.iter().zip(self.modules.iter().skip(1)) {
+            if left.name == right.name {
                 return Err(invalid(
                     &format!("module {}", left.name),
                     "two crates carry the same module",
@@ -371,11 +437,15 @@ impl ModuleCatalog {
     pub fn to_text(&self) -> String {
         let mut document = DocumentMut::new();
         document.insert(key::FORMAT, value(CATALOG_FORMAT));
+        document.insert(key::EDITION, value(self.edition.as_str()));
         let mut crates = ArrayOfTables::new();
         for engine_crate in &self.engine_crates {
             let mut table = Table::new();
             table.insert(key::NAME, value(engine_crate.name.as_str()));
             table.insert(key::PATH, value(engine_crate.path.as_str()));
+            if engine_crate.offers_descriptions {
+                table.insert(key::DESCRIPTIONS_OPTION, value(true));
+            }
             crates.push(table);
         }
         document.insert(key::ENGINE_CRATE, Item::ArrayOfTables(crates));
@@ -400,6 +470,9 @@ impl ModuleCatalog {
                 table.insert(key::SWITCH_SCOPE, value(ADMIN_SCOPE));
             }
             table.insert(key::RELOADABLE, value(module.reloadable));
+            if module.offers_descriptions {
+                table.insert(key::DESCRIPTIONS_OPTION, value(true));
+            }
             modules.push(table);
         }
         document.insert(key::MODULE, Item::ArrayOfTables(modules));
@@ -451,6 +524,7 @@ struct Identity {
     version: String,
     description: String,
     work_package: String,
+    offers_descriptions: bool,
 }
 
 /// Whether `name` follows the grammar of a module's name and of a domain of commands,
@@ -577,6 +651,7 @@ fn read_module(fields: &dyn Fields, identity: Identity) -> Result<CatalogModule,
         default_only_in,
         switch_needs_admin,
         reloadable: fields.flag(key::RELOADABLE)?.unwrap_or(false),
+        offers_descriptions: identity.offers_descriptions,
     })
 }
 
@@ -764,13 +839,16 @@ pub(crate) mod tests {
             default_only_in: only_in,
             switch_needs_admin: false,
             reloadable: false,
+            offers_descriptions: false,
         };
         let mut catalog = ModuleCatalog {
+            edition: String::from("2024"),
             engine_crates: ENGINE_CRATES
                 .iter()
                 .map(|name| EngineCrate {
                     name: (*name).to_owned(),
                     path: format!("crates/{name}"),
+                    offers_descriptions: *name == "t3dd_engine",
                 })
                 .collect(),
             modules: vec![
@@ -788,6 +866,7 @@ pub(crate) mod tests {
         {
             link.switch_needs_admin = true;
             link.hosts = HostKind::ALL.to_vec();
+            link.offers_descriptions = true;
         }
         catalog
             .modules
@@ -801,8 +880,20 @@ pub(crate) mod tests {
         let written = catalog.to_text();
         assert!(written.contains("format = \"t3dd.modules.v1\""));
         assert!(written.contains("switch-scope = \"admin\""));
-        assert_eq!(ModuleCatalog::parse(&written)?, catalog);
-        assert_eq!(ModuleCatalog::parse(&written)?.to_text(), written);
+        assert!(written.contains("edition = \"2024\""));
+        assert_eq!(written.matches("descriptions-option = true").count(), 2);
+        let read = ModuleCatalog::parse(&written)?;
+        assert_eq!(read, catalog);
+        assert_eq!(read.to_text(), written);
+        assert!(read.offers_descriptions("t3dd_engine") && read.offers_descriptions("t3dd_link"));
+        assert!(!read.offers_descriptions("t3dd_base") && !read.offers_descriptions("t3dd_sky"));
+        // A catalogue that does not say the edition of the engine cannot make a game.
+        let without = written.replace("edition = \"2024\"\n", "");
+        assert!(
+            ModuleCatalog::parse(&without)
+                .err()
+                .is_some_and(|error| error.to_string().contains("edition"))
+        );
         Ok(())
     }
 
@@ -824,7 +915,7 @@ pub(crate) mod tests {
             .collect();
         let module = |table: &str| {
             format!(
-                "format = \"t3dd.modules.v1\"\n{engine}[[module]]\ncrate = \"t3dd_sky\"\npath = \"crates/t3dd_sky\"\nversion = \"0.0.0\"\n{table}"
+                "format = \"t3dd.modules.v1\"\nedition = \"2024\"\n{engine}[[module]]\ncrate = \"t3dd_sky\"\npath = \"crates/t3dd_sky\"\nversion = \"0.0.0\"\n{table}"
             )
         };
         let reason = |written: &str| {
