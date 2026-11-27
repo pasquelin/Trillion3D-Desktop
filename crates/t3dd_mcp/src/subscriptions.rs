@@ -336,18 +336,22 @@ impl Subscriptions {
             .flat_map(|subscription| &subscription.watches)
     }
 
-    /// The subscriptions of `resources/subscribe`, when one is open.
-    fn subscribed(&self) -> Option<&Subscription> {
+    /// The rank of the subscriptions of `resources/subscribe`, when one is open.
+    fn subscribed_rank(&self) -> Option<usize> {
         self.open
             .iter()
-            .find(|subscription| subscription.stream == Stream::Subscribed)
+            .position(|subscription| subscription.stream == Stream::Subscribed)
     }
 
     /// Whether `uri` is one of the subscriptions of `resources/subscribe`: a second
     /// subscription to it changes nothing.
     pub(crate) fn has_subscribed(&self, uri: &str) -> bool {
-        self.subscribed()
-            .is_some_and(|subscribed| subscribed.watches.iter().any(|watch| watch.uri == uri))
+        self.subscribed_rank().is_some_and(|rank| {
+            self.open[rank]
+                .watches
+                .iter()
+                .any(|watch| watch.uri == uri)
+        })
     }
 
     /// Opens what `opening` asks, by the call `number`, the first read of its topics having
@@ -386,16 +390,7 @@ impl Subscriptions {
                     .iter()
                     .map(|(uri, topic, level)| watch(uri, topic, *level, number))
                     .collect();
-                self.open.push(Subscription {
-                    stream: opening.stream.clone(),
-                    watches,
-                    resources_list_changed: opening.resources_list_changed,
-                    tools_list_changed: opening.tools_list_changed,
-                    tell_resources: false,
-                    tell_tools: false,
-                    opened_by: number,
-                    acknowledged: false,
-                });
+                self.open.push(Subscription::opened(opening, watches, number));
                 Ok(Some(acknowledged(id, opening, &accepted)))
             }
             Stream::Subscribed => {
@@ -405,10 +400,7 @@ impl Subscriptions {
                 if self.has_subscribed(uri) {
                     return Ok(None);
                 }
-                let rank = self
-                    .open
-                    .iter()
-                    .position(|subscription| subscription.stream == Stream::Subscribed);
+                let rank = self.subscribed_rank();
                 let held = rank.map_or(0, |rank| self.open[rank].watches.len());
                 if beyond(held + 1, uris_bound) {
                     return Err(past_bound(McpSettings::SUBSCRIPTION_URIS, uris_bound));
@@ -420,16 +412,7 @@ impl Subscriptions {
                         if beyond(self.open.len() + 1, open_bound) {
                             return Err(past_bound(McpSettings::OPEN_SUBSCRIPTIONS, open_bound));
                         }
-                        self.open.push(Subscription {
-                            stream: Stream::Subscribed,
-                            watches: vec![watch],
-                            resources_list_changed: false,
-                            tools_list_changed: false,
-                            tell_resources: false,
-                            tell_tools: false,
-                            opened_by: number,
-                            acknowledged: false,
-                        });
+                        self.open.push(Subscription::opened(opening, vec![watch], number));
                     }
                 }
                 Ok(None)
@@ -454,11 +437,12 @@ impl Subscriptions {
     /// Ends the stream of the request `id`, the most recent of that identifier, when one is
     /// open: nothing of it is kept, and no answer is written (its client cancelled it).
     pub(crate) fn end(&mut self, id: &Value) -> bool {
-        let stream = Stream::Listen(id.clone());
         match self
             .open
             .iter()
-            .rposition(|subscription| subscription.stream == stream)
+            .rposition(|subscription| {
+                matches!(&subscription.stream, Stream::Listen(open) if open == id)
+            })
         {
             Some(rank) => {
                 self.open.remove(rank);
@@ -470,11 +454,7 @@ impl Subscriptions {
 
     /// Ends the subscription of `resources/subscribe` to `uri`; nothing is kept of the last.
     pub(crate) fn unsubscribe(&mut self, uri: &str) {
-        if let Some(rank) = self
-            .open
-            .iter()
-            .position(|subscription| subscription.stream == Stream::Subscribed)
-        {
+        if let Some(rank) = self.subscribed_rank() {
             let watches = &mut self.open[rank].watches;
             watches.retain(|watch| watch.uri != uri);
             if watches.is_empty() {
@@ -651,6 +631,23 @@ fn watch(uri: &str, topic: &str, level: u64, number: u64) -> Watch {
         told: false,
         opened_by: number,
         answered: false,
+    }
+}
+
+impl Subscription {
+    /// The subscription `opening` asks, of the topics `watches`, opened by the call `number`:
+    /// no change of a list to tell yet, its stream not acknowledged yet.
+    fn opened(opening: &Opening, watches: Vec<Watch>, number: u64) -> Self {
+        Self {
+            stream: opening.stream.clone(),
+            watches,
+            resources_list_changed: opening.resources_list_changed,
+            tools_list_changed: opening.tools_list_changed,
+            tell_resources: false,
+            tell_tools: false,
+            opened_by: number,
+            acknowledged: false,
+        }
     }
 }
 

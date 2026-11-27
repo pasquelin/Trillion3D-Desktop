@@ -200,6 +200,13 @@ impl EventHub {
             level: AtomicU64::new(0),
         }
     }
+
+    /// The reading end of the ring of `topic`, once the sorter made it.
+    fn reader_of(&self, topic: TopicId) -> Option<&RingReader<EventRecord>> {
+        self.topics
+            .get(usize::from(topic.0))
+            .and_then(|state| state.reader.get())
+    }
 }
 
 /// The topic of `name` among `topics`.
@@ -660,12 +667,7 @@ impl Registry {
             .zip(subscription.cursors.iter_mut())
             .enumerate()
         {
-            let Some(reader) = self
-                .events
-                .topics
-                .get(usize::from(topic.0))
-                .and_then(|state| state.reader.get())
-            else {
+            let Some(reader) = self.events.reader_of(*topic) else {
                 continue;
             };
             let mut taken = 0;
@@ -832,12 +834,7 @@ impl Registry {
         let mut last = 0;
         let back = u64::try_from(limit).unwrap_or(u64::MAX);
         for topic in topics {
-            let Some(reader) = self
-                .events
-                .topics
-                .get(usize::from(topic.0))
-                .and_then(|state| state.reader.get())
-            else {
+            let Some(reader) = self.events.reader_of(*topic) else {
                 continue;
             };
             reader.read_after_while(reader.newest().saturating_sub(back), |_, record| {
@@ -879,12 +876,7 @@ impl Registry {
         // Whether a ring held more than `limit` could take: something is left for later.
         let mut left = false;
         for topic in topics {
-            let Some(reader) = self
-                .events
-                .topics
-                .get(usize::from(topic.0))
-                .and_then(|state| state.reader.get())
-            else {
+            let Some(reader) = self.events.reader_of(*topic) else {
                 continue;
             };
             let mut taken = 0;
@@ -932,12 +924,7 @@ impl Registry {
             if let_go <= after {
                 continue;
             }
-            let Some(reader) = self
-                .events
-                .topics
-                .get(usize::from(topic.0))
-                .and_then(|state| state.reader.get())
-            else {
+            let Some(reader) = self.events.reader_of(*topic) else {
                 continue;
             };
             let size = u64::try_from(reader.capacity()).unwrap_or(u64::MAX);
