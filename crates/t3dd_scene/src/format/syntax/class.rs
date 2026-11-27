@@ -6,9 +6,9 @@ use t3dd_base::read_unsigned_decimal;
 
 use crate::format::syntax::scalars::write_i64;
 
-/// The version of each format this engine reads and writes: the first. A version past it is
-/// refused (`scene.format_too_new`); the steps that bring an older one up will live beside
-/// it.
+/// Fixed (format): the version of each format this engine reads and writes: the first. A
+/// version past it is refused (`scene.format_too_new`); the steps that bring an older one up
+/// will live beside it.
 const FIRST_VERSION: u32 = 1;
 
 /// The prefix of every format of the engine.
