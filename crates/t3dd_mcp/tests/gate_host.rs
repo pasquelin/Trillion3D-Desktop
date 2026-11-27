@@ -410,6 +410,38 @@ fn gate_host_answers_each_call_with_its_own_envelope() -> Outcome {
     Ok(())
 }
 
+/// The calls answered at a boundary before the one counted: what a frame of a host that serves
+/// MCP does at rest, its first allocations behind it.
+const WARM_ROUNDS: u32 = 8;
+
+#[test]
+fn router_wake_allocates_nothing() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    let gate = gate(&registry)?;
+    // Steady state: calls answered at a boundary, one after the other, before counting.
+    for value in 0..WARM_ROUNDS {
+        let caller = set_on_a_thread(&gate, value);
+        boundary.apply(&registry, 1)?;
+        joined(caller, "the answer of a call of the warm rounds")?;
+    }
+    // A call queued for the boundary: the boundary that applies it wakes the router, on this
+    // thread, as the boundary of a frame does; that boundary counted, every allocation on it.
+    let caller = set_on_a_thread(&gate, WARM_ROUNDS);
+    let mut woken = None;
+    until("the boundary that applies the call", || {
+        let mut applied = 0;
+        let counted = allocation_counter::measure(|| applied = boundary.step(&registry));
+        if applied > 0 {
+            woken = Some(counted.count_total);
+        }
+        applied > 0
+    })?;
+    let answer = json_of(&joined(caller, "the answer of the call counted")?)?;
+    assert_eq!(answer["result"]["value"], WARM_ROUNDS, "{answer}");
+    assert_eq!(woken, Some(0));
+    Ok(())
+}
+
 #[test]
 fn calls_waiting_for_a_place_each_take_one_given_back() -> Outcome {
     let (registry, mut boundary) = registry()?;
