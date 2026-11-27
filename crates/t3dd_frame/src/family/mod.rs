@@ -40,7 +40,19 @@ use crate::track::FrameError;
 /// Setting bound (frame.family.*.budget_permille): the budget of a family, in thousandths of
 /// the nominal step, one thousandth at least, the whole step at most; the default a module
 /// declares with its family holds in it.
-pub const FAMILY_BUDGET_PERMILLE: RangeInclusive<u32> = 1..=1_000;
+pub const FAMILY_BUDGET_PERMILLE: RangeInclusive<u32> = FAMILY_BUDGET_LEAST..=FAMILY_BUDGET_MOST;
+
+/// Setting bound (frame.family.*.budget_permille): the least budget of a family, one thousandth
+/// of the step.
+pub const FAMILY_BUDGET_LEAST: u32 = 1;
+
+/// Setting bound (frame.family.*.budget_permille): the most budget of a family, the whole step.
+pub const FAMILY_BUDGET_MOST: u32 = 1_000;
+
+/// Setting default (frame.family.*.budget_permille): the budget of a key whose module gave no
+/// default of its own, a tenth of the step; every family of a module declares its own with
+/// the family (`SystemFamily`), which the host gives its key at the freeze.
+pub const FAMILY_BUDGET_DEFAULT_PERMILLE: u32 = 100;
 
 /// The codes of the domain `frame` the families give.
 pub mod codes {

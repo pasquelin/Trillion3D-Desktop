@@ -14,7 +14,7 @@
 //! and the edits of the scene are played in a pause too.
 
 use t3dd_ecs::change::{VersionRange, WorldVersion};
-use t3dd_ecs::{World, WorldId};
+use t3dd_ecs::{ResourceKey, World, WorldId};
 use t3dd_settings::SettingsPublisher;
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
@@ -33,6 +33,9 @@ pub(crate) struct BoundaryNode {
     /// template plays the commands of its tracks.
     pub(crate) commands: Option<BoundaryCommands>,
     pub(crate) actions: ActionSource,
+    /// The key of the clock of the step in the frozen types of the world, found at the
+    /// assembly; none for a world that does not declare it.
+    pub(crate) clock: Option<ResourceKey>,
     /// What node 1 reads of the settings of the families, when the graph holds a system of a
     /// family: node 1 opens their step.
     pub(crate) families: Option<FamilyReads>,
@@ -128,6 +131,9 @@ impl ExclusiveTask for BoundaryNode {
         if lot.plan.ticks == 0 {
             return Ok(ExclusiveOutcome::EndRun);
         }
+        // The version of the world at this boundary, after step 1c: what the families compare
+        // their copies at.
+        let boundary = lot.world.version();
         // Step (f): one version past the boundary, which no step holds, up to the last node.
         let version = ctx.version();
         let step = VersionRange {
@@ -142,19 +148,25 @@ impl ExclusiveTask for BoundaryNode {
             .slot
             .as_ref()
             .is_some_and(|slot| !slot.segment_ends().is_empty());
-        let clock = write_clock(&mut lot.world, &lot.plan, later);
+        let clock = write_clock(&mut lot.world, self.clock, &lot.plan, later);
         if let Some(families) = &self.families {
-            families.open(&mut lot.world, clock, lot.plan.step.duration_ns);
+            families.open(&mut lot.world, clock, lot.plan.step.duration_ns, boundary);
         }
         Ok(ExclusiveOutcome::Continue)
     }
 }
 
-/// Writes the clock of the step, in a world that holds it (`STEP_RESOURCES`): after the clock
-/// of the previous step when `later` says it is one of this lot, from the plan otherwise.
+/// Writes the clock of the step, in a world that holds it (`STEP_RESOURCES`), by its key found
+/// at the assembly: after the clock of the previous step when `later` says it is one of this
+/// lot, from the plan otherwise.
 #[inline]
-fn write_clock(world: &mut World, plan: &LotPlan, later: bool) -> SimClock {
-    let Ok(mut held) = world.resource_mut::<SimClock>() else {
+fn write_clock(
+    world: &mut World,
+    key: Option<ResourceKey>,
+    plan: &LotPlan,
+    later: bool,
+) -> SimClock {
+    let Some(Ok(mut held)) = key.map(|key| world.resource_mut_at::<SimClock>(key)) else {
         return plan.clock(0);
     };
     let previous = *held;

@@ -2,10 +2,14 @@
 //! the step runs where the allocations are counted (`docs/design/frame.md` §6, C-2).
 
 use core::num::{NonZeroU32, NonZeroUsize};
+use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::{NameKey, NanoDuration, Rate, TickIndex, TrackId};
+use t3dd_base::{
+    HostKind, HostProfile, ModuleName, MonotonicClock, NameKey, NanoDuration, Rate, TickIndex,
+    TrackId,
+};
 use t3dd_collections::BoundedQueue;
 use t3dd_command::{CallRequest, CallSource, CallTicket};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
@@ -15,7 +19,8 @@ use t3dd_ecs::{
     WorldId, component_set, system,
 };
 use t3dd_settings::{
-    PublishTarget, SettingValue, SettingsBatch, SettingsRegistry, TrackDelta, VersionOut,
+    DeclaredKey, PublishTarget, SettingValue, SettingsBatch, SettingsBuilder, SettingsPublisher,
+    SettingsRegistry, TrackDelta, VersionOut,
 };
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, NodeRank, PortId,
@@ -42,9 +47,11 @@ use super::{
 };
 use crate::clock::{RateAnchor, SimClock, SimStep};
 use crate::conductor::{LotKind, TrackLot};
-use crate::family::{Families, FamilyCadence, FamilySteps, StepQuota, SystemFamily};
+use crate::family::{
+    Families, FamilyCadence, FamilyPasses, FamilyReads, FamilySteps, StepQuota, SystemFamily,
+};
 use crate::ring::FrameSlot;
-use crate::settings::FrameFamilySettings;
+use crate::settings::{FrameFamilyBudgets, FrameFamilySettings};
 use crate::track::DatedQueue;
 
 /// A value the system of the test reads.
@@ -354,12 +361,20 @@ struct Versions {
 
 impl Versions {
     fn new() -> Outcome<Self> {
-        Ok(Self {
-            registry: facts::registry_of(&[(FRAME_MODULE.0, FrameFamilySettings::DECL)]),
+        Ok(Self::of(facts::registry_of(&[(
+            FRAME_MODULE.0,
+            FrameFamilySettings::DECL,
+        )])))
+    }
+
+    /// The versions of `registry`.
+    fn of(registry: SettingsRegistry) -> Self {
+        Self {
+            registry,
             batch: SettingsBatch::new(),
             out: VersionOut::new(),
             made: 0,
-        })
+        }
     }
 
     /// The copies of the world of `track`.
@@ -374,18 +389,22 @@ impl Versions {
     /// A new value of `frame.family.quota_weight` in the file of the project: the buffer of
     /// `track`.
     fn next(&mut self, track: TrackId) -> Outcome<TrackDelta> {
-        self.made += 1;
-        let weight = if self.made.is_multiple_of(2) {
+        let weight = if (self.made + 1).is_multiple_of(2) {
             0.25
         } else {
             0.5
         };
-        let entry = commands::project_write(
-            self.registry.decl_index(),
+        self.write(
+            track,
             "frame.family.quota_weight",
             SettingValue::Float(weight),
-            self.made,
-        );
+        )
+    }
+
+    /// `value` written to `name` in the file of the project: the buffer of `track`.
+    fn write(&mut self, track: TrackId, name: &str, value: SettingValue) -> Outcome<TrackDelta> {
+        self.made += 1;
+        let entry = commands::project_write(self.registry.decl_index(), name, value, self.made);
         self.batch.push(self.made, entry);
         let mut version = self
             .registry
@@ -748,5 +767,218 @@ fn full_dated_queue_leaves_the_rest_in_the_mailbox() -> Outcome {
     assert_eq!(lot.queue.free(), 0);
     assert_eq!(lot.mailbox.len(), 1);
     assert_eq!(lot.returns.len(), 0);
+    Ok(())
+}
+
+/// The budget the module of the tests gives the key of its family `frame_test_crowd`.
+const CROWD_BUDGET_PERMILLE: u32 = 150;
+
+/// A registry of the settings of the families and of the boundary of the tests, the key of the
+/// crowd given its default by its module, as the host gives it at the freeze.
+fn family_registry() -> Outcome<SettingsRegistry> {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    builder.declare_keys(
+        "frame_families",
+        &[DeclaredKey::with_default(
+            NameKey::new("frame_test_crowd")?,
+            t3dd_settings::key_default!(FRAME_MODULE, CROWD_BUDGET_PERMILLE),
+        )],
+    );
+    let tally_module = ModuleName("tally");
+    for (module, set) in [
+        (FRAME_MODULE, FrameFamilySettings::DECL),
+        (FRAME_MODULE, FrameFamilyBudgets::DECL),
+        (tally_module, tally::TallyBoundarySettings::DECL),
+        (tally_module, tally::TallyPlaySettings::DECL),
+    ] {
+        builder.add_set(module, set)?;
+    }
+    Ok(builder.freeze()?.0)
+}
+
+/// A world of the families `families` and the state of their families bound, with its reads.
+fn family_world(families: &Families) -> Outcome<(World, FamilyReads)> {
+    let mut world = world(0)?;
+    let systems = [&CROWD, &SOLVE].map(|decl| StepSystem {
+        decl,
+        presence: None,
+    });
+    let graph = StepTemplate::ordinary()
+        .with_families(families.clone())
+        .assemble(&StepTarget::of(&world), &systems)?;
+    let key = world
+        .types()
+        .resources()
+        .key_of::<FamilySteps>()
+        .ok_or("the state of the families")?;
+    let steps = FamilySteps::new(families, graph.layout(), MonotonicClock::start(), &world);
+    world.insert_resource(steps)?;
+    Ok((world, FamilyReads::of(families, key)))
+}
+
+/// One step of `world` as node 1 and node 10 play it for the families: the boundary, the step
+/// opened, the families opened, the step closed.
+fn family_step(world: &mut World, reads: &FamilyReads, tick: u64) -> Outcome {
+    let boundary = world.version();
+    let step = VersionRange {
+        start: WorldVersion(boundary.0 + 1),
+        end: WorldVersion(boundary.0 + 2),
+    };
+    world.open_step(step)?;
+    let rate = Rate::whole(120);
+    let step_ns = SimStep::of_rate(rate).duration_ns;
+    let clock = SimClock {
+        tick: TickIndex(tick),
+        start: crate::clock::SimInstant(tick * step_ns),
+        end: crate::clock::SimInstant((tick + 1) * step_ns),
+    };
+    reads.open(world, clock, step_ns, boundary);
+    let _ = world.written_in(step, &NodeSet::for_graph(STEP_GRAPH, 2));
+    Ok(())
+}
+
+/// The budget of the crowd the state of the families of `world` holds.
+fn crowd_budget(world: &World) -> Option<u32> {
+    world
+        .resource::<FamilySteps>()
+        .ok()
+        .and_then(|steps| steps.budget_permille("frame_test_crowd"))
+}
+
+#[test]
+fn family_budget_follows_its_setting() -> Outcome {
+    let families = test_families()?;
+    let (mut world, reads) = family_world(&families)?;
+    let track = TrackId::from_raw(0);
+    // No copy: the default the module declared with its family.
+    family_step(&mut world, &reads, 0)?;
+    assert_eq!(crowd_budget(&world), Some(100));
+    // The copies placed: the default the module gives its key.
+    let mut versions = Versions::of(family_registry()?);
+    versions.born(&mut world, track)?;
+    family_step(&mut world, &reads, 1)?;
+    assert_eq!(crowd_budget(&world), Some(CROWD_BUDGET_PERMILLE));
+    // A value written for its key.
+    let mut delta = versions.write(
+        track,
+        "frame.family.frame_test_crowd.budget_permille",
+        SettingValue::Unsigned(300),
+    )?;
+    world.apply_delta(&mut delta);
+    versions.batch.give_back(delta);
+    family_step(&mut world, &reads, 2)?;
+    assert_eq!(crowd_budget(&world), Some(300));
+    Ok(())
+}
+
+/// The reads of the setting `n` the test of the reads of the families made.
+static PASSES_READS: AtomicU32 = AtomicU32::new(0);
+
+/// The setting `n` of the family of sub-steps of the test of the reads, counted.
+fn counted_passes(_copy: &dyn t3dd_settings::SettingSetValue) -> Option<u32> {
+    PASSES_READS.fetch_add(1, Ordering::Relaxed);
+    Some(1)
+}
+
+#[test]
+fn family_settings_read_again_only_when_copies_change() -> Outcome {
+    let mut families = Families::new();
+    families.declare(SystemFamily {
+        name: NameKey::new("frame_test_crowd")?,
+        cadence: FamilyCadence::OneIn(NonZeroU32::MIN.saturating_add(3)),
+        default_budget_permille: 100,
+        passes: None,
+    })?;
+    families.declare(SystemFamily {
+        name: NameKey::new("frame_test_solve")?,
+        cadence: FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(1)),
+        default_budget_permille: 100,
+        passes: Some(FamilyPasses {
+            set: tally::TallyPlaySettings::DECL,
+            read: counted_passes,
+        }),
+    })?;
+    let (mut world, reads) = family_world(&families)?;
+    let track = TrackId::from_raw(0);
+    let mut versions = Versions::of(family_registry()?);
+    versions.born(&mut world, track)?;
+    // The copies placed after the binding: read once, at the first step.
+    let mut tick = 0;
+    let mut steps = |world: &mut World, count: u64| -> Outcome {
+        for _ in 0..count {
+            family_step(world, &reads, tick)?;
+            tick += 1;
+        }
+        Ok(())
+    };
+    steps(&mut world, 10)?;
+    assert_eq!(PASSES_READS.load(Ordering::Relaxed), 1);
+    // Another set changed: its copy read, never the setting `n`.
+    let mut delta = versions.next(track)?;
+    world.apply_delta(&mut delta);
+    versions.batch.give_back(delta);
+    steps(&mut world, 3)?;
+    assert_eq!(PASSES_READS.load(Ordering::Relaxed), 1);
+    // The set of `n` changed: read again once.
+    let mut delta = versions.write(track, "tally.play.max_per_tick", SettingValue::Unsigned(1))?;
+    world.apply_delta(&mut delta);
+    versions.batch.give_back(delta);
+    steps(&mut world, 3)?;
+    assert_eq!(PASSES_READS.load(Ordering::Relaxed), 2);
+    Ok(())
+}
+
+#[test]
+fn a_change_at_the_same_version_is_seen() -> Outcome {
+    let track = TrackId::from_raw(0);
+    // The families: copies placed at home and a version applied at the boundary of the next
+    // step, both at the version the world holds out of a step.
+    let families = test_families()?;
+    let (mut world, reads) = family_world(&families)?;
+    let mut versions = Versions::of(family_registry()?);
+    versions.born(&mut world, track)?;
+    let mut delta = versions.write(
+        track,
+        "frame.family.frame_test_crowd.budget_permille",
+        SettingValue::Unsigned(250),
+    )?;
+    world.apply_delta(&mut delta);
+    versions.batch.give_back(delta);
+    family_step(&mut world, &reads, 0)?;
+    assert_eq!(crowd_budget(&world), Some(250));
+    // The boundary: its table opened, then the copies placed at home, and a version applied
+    // at its step 1c, after it compared: the next boundary reads it.
+    let registry = tally::tally_commands();
+    let rate = Rate::whole(120);
+    let mut lot = step_lot(self::world(0)?);
+    let (lot_track, reader) = (lot.track(), tally::TALLY_READER);
+    lot.boundary
+        .open(&registry, &reader, lot_track, &mut lot.world, rate)?;
+    versions.born(&mut lot.world, lot_track)?;
+    lot.boundary
+        .follow_settings(&lot.world, &reader, rate, true);
+    let mut delta = versions.write(
+        lot_track,
+        "tally.boundary.budget_permille",
+        SettingValue::Unsigned(77),
+    )?;
+    lot.world.apply_delta(&mut delta);
+    versions.batch.give_back(delta);
+    lot.boundary.note_applied(lot.world.version());
+    let boundary = lot.world.version();
+    let step = VersionRange {
+        start: WorldVersion(boundary.0 + 1),
+        end: WorldVersion(boundary.0 + 2),
+    };
+    lot.world.open_step(step)?;
+    let _ = lot
+        .world
+        .written_in(step, &NodeSet::for_graph(STEP_GRAPH, 2));
+    lot.boundary
+        .follow_settings(&lot.world, &reader, rate, true);
+    assert_eq!(
+        lot.boundary.budget().map(|budget| budget.budget_permille),
+        Some(77)
+    );
     Ok(())
 }

@@ -320,7 +320,11 @@ impl StepTemplate {
                     world: id,
                     commands,
                     actions,
-                    families: has_members(&layout).then(|| FamilyReads::of(&families)),
+                    clock: target.types.resources().key_of::<SimClock>(),
+                    families: has_members(&layout)
+                        .then(|| target.types.resources().key_of::<FamilySteps>())
+                        .flatten()
+                        .map(|key| FamilyReads::of(&families, key)),
                     nodes: count,
                 }),
             );
