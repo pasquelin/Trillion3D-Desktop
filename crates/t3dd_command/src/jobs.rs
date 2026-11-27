@@ -92,6 +92,11 @@ struct JobSlot {
     /// An operation of storage the job waits on has ended: set by the service of storage,
     /// read by the job as it parks.
     storage_woken: AtomicBool,
+    /// The generation of the job listed among the ends waiting for room of its track, 0
+    /// for none: at most one entry per job. Raised by the job as it lists itself, lowered by
+    /// the end of the boundary that takes the entry out; a job of a later generation is never
+    /// read as listed.
+    room_listed: AtomicU32,
     parked: BoundedQueue<JobTask>,
     /// The rank of the code of its failure (`Registry::code_rank`), `u32::MAX` without:
     /// set once by whoever ends the job, a frame included, read without a lock.
@@ -112,9 +117,10 @@ impl JobSlot {
     /// wake raised between the read and the write was forgotten as much by the write
     /// alone); read down, writing nothing is writing down at the read, and a wake raised
     /// after stays up, as it did after the write alone.
+    /// Its write is in the one order of the ends waiting for room (`wake_ends_waiting_room`).
     fn forget_storage_wake(&self) {
         if self.storage_woken.load(Ordering::Relaxed) {
-            self.storage_woken.store(false, Ordering::Release);
+            self.storage_woken.store(false, Ordering::SeqCst);
         }
     }
 
@@ -177,6 +183,7 @@ impl JobTable {
                     command: AtomicU32::new(0),
                     ended: AtomicU64::new(0),
                     storage_woken: AtomicBool::new(false),
+                    room_listed: AtomicU32::new(0),
                     parked: BoundedQueue::new(core::num::NonZeroUsize::MIN),
                     error_rank: AtomicU32::new(u32::MAX),
                     outcome: std::sync::Mutex::new(None),
@@ -1559,8 +1566,14 @@ impl Registry {
                 let Some(inbound) = self.track(read_by) else {
                     return JobPoll::Continue(task);
                 };
-                if inbound.ends_waiting_room.push(job).is_err() {
+                // At most one entry per job: listed already (it took itself up and found the
+                // queue full again), it is not listed twice, and looks at the room all the
+                // same.
+                let generation = job.raw().generation().get();
+                let listed = slot.room_listed.swap(generation, Ordering::SeqCst) == generation;
+                if !listed && inbound.ends_waiting_room.push(job).is_err() {
                     // A place per job: never full.
+                    slot.room_listed.store(0, Ordering::SeqCst);
                     return JobPoll::Continue(task);
                 }
                 // Against the end of the boundary, which reads the queue then looks at this
@@ -2807,6 +2820,14 @@ impl Registry {
     /// the boundary wakes it; a job not kept aside yet finds that wake as it parks (`park`
     /// reads it again). A boundary that took nothing out leaves the queue full and the job
     /// listed: it asks for the next lot itself (`boundary_ended`), whose end finds the job.
+    ///
+    /// At most one entry per job (`JobSlot::room_listed`): a job listed already does not push
+    /// again, and passes the same barrier and the same look at the room. Its entry is then in
+    /// the list, or out of it in the hands of a boundary that lowers the mark, then wakes
+    /// it. The mark, the wake of the storage (`wake_job`) and its forgetting (as the job sleeps)
+    /// are sequentially consistent: if the job reads the mark raised, its forgetting comes
+    /// before the lowering, so before the wake, which it cannot erase; if it reads it lowered,
+    /// it lists itself again, as a job new to the list does, and the reasoning above holds.
     pub(crate) fn wake_ends_waiting_room(&self, inbound: &crate::registry::TrackInbound) {
         if inbound.ends_waiting_room.is_empty() || inbound.inbound.is_full() {
             return;
@@ -2815,6 +2836,17 @@ impl Registry {
             let Some(job) = inbound.ends_waiting_room.pop() else {
                 break;
             };
+            // Out of the list: the job may list itself again; a job of a later generation in
+            // the same place keeps its own mark.
+            if let Some(slot) = self.jobs.slot(job) {
+                let generation = job.raw().generation().get();
+                let _ = slot.room_listed.compare_exchange(
+                    generation,
+                    0,
+                    Ordering::SeqCst,
+                    Ordering::Relaxed,
+                );
+            }
             self.wake_job(job);
         }
     }
@@ -2873,7 +2905,7 @@ impl Registry {
         let Some(slot) = self.jobs.slot(id) else {
             return false;
         };
-        slot.storage_woken.store(true, Ordering::Release);
+        slot.storage_woken.store(true, Ordering::SeqCst);
         // Closes the wake against the keeping of a job that waits (`park`): the flag
         // written, then the task looked for; one of the two sees the other.
         fence(Ordering::SeqCst);

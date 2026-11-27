@@ -2440,6 +2440,48 @@ fn a_script_asleep_costs_the_end_of_a_boundary_nothing() -> Outcome {
 }
 
 #[test]
+fn a_job_asleep_is_listed_once() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let job = registry
+        .call(&mut source, CallRequest::json("gi.track.run", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    // Its end finds the queue of the main track full: listed, asleep.
+    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    while inbound.inbound.push(filler()).is_ok() {}
+    runner.run_once(&registry);
+    assert_eq!(
+        (ends_waiting_room(&registry, MAIN), jobs_held(&runner)),
+        (1, 0)
+    );
+    // Taken up before any boundary (as when it saw room, then lost it), it finds the queue
+    // full again: not listed twice, asleep again, no worker turning for nothing.
+    assert!(registry.wake_job(job));
+    assert_eq!(runner.run_once(&registry), 1);
+    assert_eq!(
+        (ends_waiting_room(&registry, MAIN), jobs_held(&runner)),
+        (1, 0)
+    );
+    // The boundary reads the queue: its end takes the one entry out, and wakes the job.
+    main.step(&registry);
+    assert_eq!(
+        (ends_waiting_room(&registry, MAIN), jobs_held(&runner)),
+        (0, 1)
+    );
+    // Out of the list, it lists itself again when it finds the queue full again.
+    while inbound.inbound.push(filler()).is_ok() {}
+    runner.run_once(&registry);
+    assert_eq!(
+        (ends_waiting_room(&registry, MAIN), jobs_held(&runner)),
+        (1, 0)
+    );
+    Ok(())
+}
+
+#[test]
 fn deposit_without_waker_costs_nothing() -> Outcome {
     let registry = registry()?;
     let _main = Track::open(&registry, MAIN)?;
