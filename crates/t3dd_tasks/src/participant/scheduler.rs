@@ -2275,7 +2275,9 @@ mod tests {
 
     /// Amendment 26 point 17: a worker of service woken, then kept off the cores before its
     /// work, is at rest: the stop does not wait for it and counts it; let go, it leaves
-    /// without running the task that waits for it.
+    /// without running the task that waits for it — it reads the stop at the head of its
+    /// loop. That each return from rest reads the stop again besides is the models' to show
+    /// (`rest.rs`), and the deadline it kept, `a_timer_due_at_the_stop_never_fires_after_it`.
     #[test]
     fn stop_never_waits_for_a_worker_of_service_woken_and_kept_off_the_cores() {
         stopped_while_held_at_rest(|scheduler| {
