@@ -4,7 +4,7 @@
 
 use t3dd_base::{Nanos, TickIndex};
 use t3dd_ecs::query::{QueryState, RowsChanged};
-use t3dd_ecs::{Component, EcsError, Query, ReflectedValues, World, system};
+use t3dd_ecs::{AuthorityCheck, Component, EcsError, Query, ReflectedValues, World, system};
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::step::{
     ActionFeed, ActionSource, SideNodes, StepGraph, StepSystem, StepTarget, StepTemplate,
@@ -467,5 +467,27 @@ fn ended_in_an_open_step_comes_back_out_of_it() {
             Some(TrackState::Paused { .. })
         ));
         assert_eq!(rig.conductor.status().stage_failed[0], 1);
+    });
+}
+
+#[test]
+fn step_graph_built_under_remote_binds_under_remote() {
+    within(|| {
+        // A world whose authority is elsewhere, and a graph with no system: only its points of
+        // application compare the mode they were built for with the world's, at the binding.
+        let mut world = trial_world();
+        assert!(world.set_authority_check(AuthorityCheck::Remote).is_ok());
+        let rig = Rig::new(1, &FrameSettings::default());
+        let graph = assemble(&world, &[], StepVariant::default());
+        let compiled = match graph.compile(&rig.scheduler, None) {
+            Ok(compiled) => compiled,
+            Err(error) => panic!("the step compiles: {error}"),
+        };
+        if let Err(refused) = compiled.bind(&mut world) {
+            panic!(
+                "a graph built for the world's mode binds: {}",
+                refused.error
+            );
+        }
     });
 }

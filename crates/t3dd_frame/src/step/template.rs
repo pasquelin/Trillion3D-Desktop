@@ -492,9 +492,11 @@ fn run_of<K: Ord>(sorted: &[usize], at: K, key: impl Fn(usize) -> K) -> &[usize]
 }
 
 /// Appends the nodes of the point of application `point`: its two exclusive nodes run on the
-/// world of the lot.
+/// world of the lot. They are built for the mode of authority the systems of the graph are
+/// built for (`StepTarget::authority`), which the node of plan compares with the world's at
+/// the binding.
 fn append_point(spec: &mut GraphSpec, target: &StepTarget<'_>, point: ApplyPoint) {
-    let mut nodes = apply_nodes(target.world, target.types, point);
+    let mut nodes = apply_nodes(target.world, target.types, point, target.authority);
     on_world(&mut nodes.plan);
     on_world(&mut nodes.entities);
     nodes.append_to(spec);
