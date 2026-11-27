@@ -1,6 +1,7 @@
-//! The service lot of a track and its graph: what the host hands over between two lots,
-//! the settings fan-out, the birth and removal of a track, the swap of game code between
-//! two steps, and the service budget.
+//! The service lot of a track and its graph: the settings service of the main track taken,
+//! closed and published once per lot, the swap of game code between two steps, the trim and
+//! the end of the lot. The settings fan-out, the birth and removal of a track and the service
+//! budget come with frame-L3b.
 //!
 //! Written by the lot frame-L3 (`docs/design/frame.md` §3.8, amendment 7; `reglages.md`
 //! amendments 16 and 17).
