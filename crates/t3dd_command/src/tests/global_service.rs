@@ -1861,10 +1861,29 @@ static GI_TRACK_RUN: CommandDecl = CommandDecl::new(
 .job(JobPriority::Normal, Resumable::None)
 .applied_at_boundary(gi_run_apply);
 
+/// A job of its track whose end is applied at the boundary of the track in two slices.
+static GI_TRACK_IMPORT: CommandDecl = CommandDecl::new(
+    "gi.track.import",
+    "Import a value on its track, then apply it over two boundaries.",
+    desc!(ValueArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Background {
+        effect: crate::decl::Effect::Edit,
+        run: gi_run_job,
+    },
+)
+.examples(&[Example {
+    args: "{\"value\":1}",
+    result: None,
+}])
+.plan(plan)
+.job(JobPriority::Normal, Resumable::None)
+.applied_at_boundary(gi_import_apply);
+
 /// The jobs whose ends enter a queue: of their track, or the global one.
 static GI_ENDS_SET: CommandSet = CommandSet {
     module: Some(ModuleName("gi")),
-    commands: &[&GI_RUN, &GI_TRACK_RUN],
+    commands: &[&GI_RUN, &GI_TRACK_RUN, &GI_TRACK_IMPORT],
     topics: &[],
 };
 
@@ -2478,6 +2497,56 @@ fn a_job_asleep_is_listed_once() -> Outcome {
         (ends_waiting_room(&registry, MAIN), jobs_held(&runner)),
         (1, 0)
     );
+    Ok(())
+}
+
+#[test]
+fn slices_of_the_step_before_leave_calls_asked_for_again() -> Outcome {
+    let registry = registry_with(&settings_with(least_queues), host(true), |builder| {
+        builder.add_set(&GI_ENDS_SET)
+    })?;
+    let runner = std::sync::Arc::new(RecordingRunner::default());
+    registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
+    let mut main = Track::open(&registry, MAIN)?;
+    main.world.resources.push(Box::new(ToolSlot {
+        tool: None,
+        poses: Vec::new(),
+        prepares: Vec::new(),
+        slices: 0,
+        imported: Vec::new(),
+        slow_until: 0,
+        witnesses: &WITNESSES_UNCOUNTED,
+    }));
+    let wakes = count_service_wakes(&registry);
+    let mut source = interface();
+    let started = registry
+        .call(
+            &mut source,
+            CallRequest::json("gi.track.import", "{\"value\":1}"),
+        )
+        .ready()
+        .ok_or("a job answers pending at once")?;
+    assert_eq!(started.status, Status::Pending);
+    while runner.run_once(&registry) > 0 {}
+    // Step N: the first slice of the end, carried to the next step.
+    main.step(&registry);
+    // Behind it, the queue filled.
+    let places = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    for value in 0..places {
+        queued(registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
+        ))?;
+    }
+    let before = wakes_of(&wakes);
+    // Step N + 1: the slice takes a place of the tables, the read leaves one call in the
+    // queue, the slice ends; nothing carried, no answer waiting: the boundary asks again.
+    main.step(&registry);
+    assert_eq!(registry.track(MAIN).map(|main| main.inbound.len()), Some(1));
+    assert_eq!(wakes_of(&wakes), before + 1);
+    // The next step reads it; nothing left, nothing asked.
+    main.step(&registry);
+    assert_eq!(wakes_of(&wakes), before + 1);
     Ok(())
 }
 

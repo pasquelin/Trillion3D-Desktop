@@ -361,8 +361,11 @@ pub(crate) struct BoundaryLeft {
     pub(crate) answers_wait: bool,
     /// Calls cut by the budget, or ends applied in several slices, go on at the next lot.
     pub(crate) calls_carried: bool,
-    /// The reads given to node 2 held places of its tables when it read its queue.
-    pub(crate) reads_held: bool,
+    /// The read of its queue may have stopped for want of places in its tables, taken by
+    /// something else than calls of the queue: reads given to node 2, or slices carried from
+    /// the step before, which it applied. Neither: its read stopped only on an empty queue,
+    /// and nothing is looked at.
+    pub(crate) read_bounded: bool,
 }
 
 /// Builds a registry: each module present adds its set at its step `declare`, then the
@@ -1496,15 +1499,16 @@ impl Registry {
     /// several slices): the next lot goes on with them, the boundary asks now. Answers
     /// waiting for room in the outbound queue: only a take of an envelope frees it, the
     /// boundary asks for room (`outbound_room_made` wakes), and asks now only if room came
-    /// meanwhile. Calls left in its queue because the reads of node 2 held their places:
-    /// node 2 plays them in this step, the next lot goes on, the boundary asks now. Nothing
+    /// meanwhile. Calls left in its queue because other things held the places of its tables
+    /// (the reads of node 2, which it plays in this step; the slices of the step before, which
+    /// this boundary applied): the next lot goes on with them, the boundary asks now. Nothing
     /// left: no atomic read.
     pub(crate) fn boundary_ended(&self, inbound: &TrackInbound, left: BoundaryLeft) {
         if left.answers_wait && self.want_room_for_tracks() {
             self.wake_service_for(inbound);
         }
         if left.calls_carried
-            || (left.reads_held && !left.answers_wait && !inbound.inbound.is_empty())
+            || (left.read_bounded && !left.answers_wait && !inbound.inbound.is_empty())
         {
             self.wake_service_for(inbound);
         }

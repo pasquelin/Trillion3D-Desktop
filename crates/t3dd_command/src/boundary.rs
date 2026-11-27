@@ -830,7 +830,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         crate::registry::BoundaryLeft {
             answers_wait: !commands.waiting.is_empty(),
             calls_carried: !commands.deferred.is_empty() || !commands.again.is_empty(),
-            reads_held: in_flight > 0,
+            read_bounded: in_flight > 0 || report.applied > 0,
         },
     );
     registry.wake_ends_waiting_room(inbound);
