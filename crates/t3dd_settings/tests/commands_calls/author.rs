@@ -882,3 +882,75 @@ fn a_value_for_another_platform_is_judged_alone() -> Outcome {
     );
     Ok(())
 }
+
+/// A project that gives the base of the step its own value, under the top.
+const RISEN: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"rise.base\" = 4\n";
+
+#[test]
+fn a_project_auto_whose_rule_breaks_its_set_is_refused_before_the_file() -> Outcome {
+    // The project holds a base of 4 and the session a step of 6: `auto` for the base of the
+    // project would give it 12, over the top of 10. Judged by the value its rule gives, it is
+    // refused before the file is written (`docs/design/reglages.md`, amendment 19, point 58
+    // (a)).
+    let mut host = Host::new(Start {
+        project: Some(RISEN),
+        ..Start::default()
+    });
+    let set = host.run("setting.set", r#"{"name":"rise.step","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let refused = host.run(
+        "setting.project.set",
+        r#"{"name":"rise.base","value":"auto"}"#,
+    );
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_COMBINATION),
+        "{refused:?}"
+    );
+    assert_eq!(
+        host.file(&project_path(PROJECT_FILE)).as_deref(),
+        Some(RISEN)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_project_value_wrong_in_a_world_is_refused_before_the_file() -> Outcome {
+    // The main world holds a high bound of 3 of its own; a low bound of 5 for the project is
+    // right in common (under 8) but not in that world. Judged in the common context and in
+    // each world that holds a copy of the pair, it is refused before the file is written
+    // (`docs/design/reglages.md`, amendment 19, point 58 (b)).
+    let mut host = Host::new(Start::default());
+    host.main_world_born();
+    let set = host.run("setting.set", r#"{"name":"ridge.high@0","value":"3"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let refused = host.run("setting.project.set", r#"{"name":"ridge.low","value":"5"}"#);
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_COMBINATION),
+        "{refused:?}"
+    );
+    assert_eq!(host.file(&project_path(PROJECT_FILE)), None);
+    Ok(())
+}
+
+#[test]
+fn a_save_to_a_platform_of_a_wrong_name_says_the_name() -> Outcome {
+    // A platform name that is no name, and a value of the session that no platform file takes:
+    // the name is refused first, before any value is judged (`docs/design/reglages.md`,
+    // amendment 19, point 58 (e)).
+    let mut host = two_platforms();
+    let set = host.run("setting.set", r#"{"name":"calls.title","value":"saved"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let refused = host.run(
+        "setting.save",
+        r#"{"names":["calls.title"],"to":"platform","platform":"Bad Name"}"#,
+    );
+    assert_eq!(
+        refused.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
+        "{refused:?}"
+    );
+    assert!(format!("{refused:?}").contains("Bad Name"), "{refused:?}");
+    Ok(())
+}

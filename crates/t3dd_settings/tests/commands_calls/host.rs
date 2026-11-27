@@ -167,6 +167,92 @@ fn duo_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 /// The module of the bounds that hold together.
 pub const DUO_MODULE: ModuleName = ModuleName("duo");
 
+/// A step, a base its rule derives from it, and a top over the base: an `auto` judged by the
+/// value its rule gives.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "rise.settings", version = 1, default)]
+#[settings(domain = "rise", group = none, check = rise_valid)]
+pub struct RiseSettings {
+    /// The step.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub step: u32,
+    /// Twice the step, by its rule.
+    #[reflect(range(0..=128), unit = "none")]
+    #[setting(default = derived(twice_step, reads = ["rise.step"]),
+              origin = "reasoning: a test", sources = "project, session", writer = player)]
+    pub base: u32,
+    /// The top.
+    #[reflect(range(0..=128), unit = "none")]
+    #[setting(default = 10, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub top: u32,
+}
+
+/// How many steps the base holds.
+const STEPS_IN_BASE: u64 = 2;
+
+/// The base the step gives.
+fn twice_step(view: &FactView<'_>) -> SettingValue {
+    let step = view
+        .setting("rise.step")
+        .and_then(SettingValue::as_unsigned)
+        .unwrap_or_default();
+    SettingValue::Unsigned(STEPS_IN_BASE * step)
+}
+
+/// The base under the top; the step is in cause, since the base follows it.
+fn rise_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    match (
+        set.read(RiseSettings::BASE.field).as_unsigned(),
+        set.read(RiseSettings::TOP.field).as_unsigned(),
+    ) {
+        (Some(base), Some(top)) if base >= top => Err(CombinationError {
+            settings: &["rise.step", "rise.base", "rise.top"],
+            reason: "the base must stay under the top",
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// The module of the step and its base.
+pub const RISE_MODULE: ModuleName = ModuleName("rise");
+
+/// Two bounds per world that hold together.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "ridge.settings", version = 1, default)]
+#[settings(domain = "ridge", group = none, check = ridge_valid)]
+pub struct RidgeSettings {
+    /// The low bound.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, scene, session", writer = player)]
+    pub low: u32,
+    /// The high bound.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 8, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, scene, session", writer = player)]
+    pub high: u32,
+}
+
+/// The low bound under the high one, in each world.
+fn ridge_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    match (
+        set.read(RidgeSettings::LOW.field).as_unsigned(),
+        set.read(RidgeSettings::HIGH.field).as_unsigned(),
+    ) {
+        (Some(low), Some(high)) if low >= high => Err(CombinationError {
+            settings: &["ridge.low", "ridge.high"],
+            reason: "the low bound must stay under the high bound",
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// The module of the bounds per world.
+pub const RIDGE_MODULE: ModuleName = ModuleName("ridge");
+
 /// The module of the settings of the tests.
 pub const CALLS_MODULE: ModuleName = ModuleName("calls");
 
@@ -401,6 +487,8 @@ impl Host {
         builder.add_set(CALLS_MODULE, CallSettings::DECL)?;
         builder.add_set(CALLS_MODULE, TierSettings::DECL)?;
         builder.add_set(DUO_MODULE, DuoSettings::DECL)?;
+        builder.add_set(RISE_MODULE, RiseSettings::DECL)?;
+        builder.add_set(RIDGE_MODULE, RidgeSettings::DECL)?;
         // The files of the author, read as the facade reads them at the start; a build
         // without them has none.
         #[cfg(feature = "author-files")]
