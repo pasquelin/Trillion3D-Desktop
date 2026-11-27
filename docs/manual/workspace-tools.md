@@ -981,8 +981,12 @@ in the position of an expression, but:
   in tests, `all(test, …)`), and the files of a module of tests declared `#[cfg(test)] mod
   name;`, with the folder of its own modules.
 
-A literal in a pattern (`3 =>`, `10..=20`) is not in the position of an expression and is not
-read. The arguments of a macro are read when they read as expressions separated by commas
+A literal in a pattern (`3 =>`, `10..=20`, `Some(5)`) is not in the position of an expression
+and is not read: the patterns of the engine decode a format (the numbers of variants, widths of
+types, months, a control character). The shift of a literal by a literal (`1 << 20`) stays
+admitted as structure: those of the engine build masks of bits. The review keeps watching both
+for what the check lets through there: a capacity or a threshold hidden in a shift or a
+pattern. The arguments of a macro are read when they read as expressions separated by commas
 (`assert!`, `format!`, `vec!`), or as the `[value; count]` of `vec!`; of `matches!`, the value
 and the guard of the pattern (`if …`), the pattern itself not being read. Any other invocation
 (`json!`, `thread_local!`, `quote!`, a macro of a syntax of its own) is read token by token,
