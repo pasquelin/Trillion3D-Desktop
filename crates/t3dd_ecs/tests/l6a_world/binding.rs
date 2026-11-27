@@ -25,9 +25,14 @@ fn shares(world: &World) -> Result<u32, EcsError> {
 
 /// The count of nodes of store of the point of application of `world`.
 fn store_nodes(world: &World) -> usize {
-    apply_nodes(world.id(), world.types(), ApplyPoint::AfterSimulate)
-        .stores
-        .len()
+    apply_nodes(
+        world.id(),
+        world.types(),
+        ApplyPoint::AfterSimulate,
+        world.authority_check(),
+    )
+    .stores
+    .len()
 }
 
 #[test]

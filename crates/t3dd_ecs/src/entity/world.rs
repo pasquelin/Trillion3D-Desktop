@@ -20,9 +20,10 @@ use std::sync::Arc;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_alloc::{CacheAligned, TrimReport, TrimScope, declare_account};
-use t3dd_base::StableId;
+use t3dd_base::{HasErrorCode, StableId};
 use t3dd_collections::{BitSet, ContentHash, ContentHasher};
 use t3dd_reflect::{Reflect, Reflected, value_as};
+use t3dd_tasks::BindError;
 
 use crate::change::log::{LOG_ACCOUNT, StructureLog};
 use crate::change::step::{NodeWrites, RunVersions};
@@ -45,7 +46,7 @@ use crate::identity::WorldSeed;
 use crate::identity::stable_index::StableIndex;
 use crate::registry::archetype::{Archetype, ArchetypeGraph, EMPTY_ARCHETYPE};
 use crate::registry::decl::{BundleValue, Component, ComponentDecl, OnTargetDestroyed, Storage};
-use crate::registry::error::{BorrowNow, EcsError};
+use crate::registry::error::{BorrowNow, EcsError, codes};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::rules::EcsRules;
 use crate::registry::{ArchetypeId, ComponentKey};
@@ -2058,11 +2059,55 @@ pub struct StorageBinding {
     authority: AuthorityCheck,
 }
 
+/// Refuses systems built for the mode of authority `graph` in a world of the mode `world`, at
+/// the preparation and at the binding alike (docs/design/ecs.md amendment 24 point 41 (a)).
+pub(crate) fn same_authority(graph: AuthorityCheck, world: AuthorityCheck) -> Result<(), EcsError> {
+    if graph == world {
+        Ok(())
+    } else {
+        Err(EcsError::AuthorityMismatch { graph, world })
+    }
+}
+
 impl StorageBinding {
     /// The mode of authority of the world of the binding: a node compares it with the mode its
     /// graph was built for (docs/design/ecs.md amendment 24 point 41 (a)).
     pub fn authority(&self) -> AuthorityCheck {
         self.authority
+    }
+
+    /// Refuses this binding for a node built for another world than `world`
+    /// (`ecs.bind_wrong_value`), then for another mode of authority than `authority`, the one
+    /// the node was built for: the two comparisons of each node that runs a system and of the
+    /// node of plan of each point of application, at its binding, never at a step
+    /// (docs/design/ecs.md amendment 24 points 41 (a), 42 (b) and 43).
+    pub(crate) fn refuse_other(
+        &self,
+        world: WorldId,
+        authority: AuthorityCheck,
+    ) -> Result<(), EcsError> {
+        if self.world() != world {
+            return Err(EcsError::BindWrongValue);
+        }
+        same_authority(authority, self.authority)
+    }
+
+    /// The binding of an exclusive node built for the world `world` in the mode `authority`: it
+    /// takes nothing, and refuses a value that is not a binding of the storage, then another
+    /// world or another mode (`refuse_other`). An exclusive system binds so, and the node of
+    /// plan of each point of application, which every graph of a step has: a graph whose every
+    /// system is left out is refused too.
+    pub(crate) fn bind_exclusive(
+        binding: &mut dyn Any,
+        world: WorldId,
+        authority: AuthorityCheck,
+    ) -> Result<(), BindError> {
+        let binding = binding.downcast_mut::<Self>().ok_or(BindError {
+            code: codes::BIND_WRONG_VALUE,
+        })?;
+        binding
+            .refuse_other(world, authority)
+            .map_err(|error| BindError { code: error.code() })
     }
 
     /// The identity of the world of the binding: a node compares it with the identity its

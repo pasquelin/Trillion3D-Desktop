@@ -5,14 +5,17 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use t3dd_reflect::Reflect;
-use t3dd_tasks::NodeRank;
+use t3dd_tasks::{NodeKind, NodeRank};
 
 use crate::change::step::one_version;
 use crate::change::{LogReaderId, NodeSet, VersionRange, WorldVersion};
+use crate::deferred::{ApplyNodes, ApplyPoint, AuthorityCheck, apply_nodes};
 use crate::entity::ReflectedValues;
+use crate::entity::world::WorldId;
 use crate::event::EventInbox;
 use crate::query::{Query, QueryRun, QueryState};
 use crate::registry::decl::{Component, ComponentSet};
+use crate::registry::error::codes;
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::TypeRegistry;
 use crate::registry::rules::{EcsFacts, EcsRules};
@@ -854,5 +857,58 @@ fn the_first_steps_allocate_nothing() -> Result<(), EcsError> {
     world.trim(t3dd_alloc::TrimScope::All, &mut report)?;
     reserve(&mut world)?;
     assert_eq!(steps(&mut world)?, 0);
+    Ok(())
+}
+
+/// The node of plan of a point of application binds `world`'s storage: whether it refuses,
+/// and with what code.
+fn plan_binds(
+    world: &World,
+    built_for: WorldId,
+    authority: AuthorityCheck,
+) -> Result<Result<(), t3dd_base::ErrorCode>, EcsError> {
+    let ApplyNodes { plan, .. } = apply_nodes(
+        built_for,
+        world.types(),
+        ApplyPoint::AfterSimulate,
+        authority,
+    );
+    let NodeKind::Exclusive(mut task) = plan.kind else {
+        return Err(EcsError::WrongType);
+    };
+    let mut binding = world.storage_binding()?;
+    Ok(task.bind(&mut binding).map_err(|refused| refused.code))
+}
+
+/// A graph keeps the mode of authority it was built for and compares it itself where it binds
+/// to the world, at its point of application (docs/design/ecs.md amendment 24 points 42 (b)
+/// and 43): a graph whose every system is left out, without any node of system, is refused by
+/// a world of another mode as a system is, with the same code; and by another world.
+#[test]
+fn a_graph_without_a_system_is_refused_by_a_world_of_another_mode() -> Result<(), EcsError> {
+    let mut world = world(1)?;
+    for (built_for, world_in) in [
+        (AuthorityCheck::Off, AuthorityCheck::Off),
+        (AuthorityCheck::Remote, AuthorityCheck::Off),
+        (AuthorityCheck::Off, AuthorityCheck::Remote),
+        (AuthorityCheck::Remote, AuthorityCheck::Remote),
+    ] {
+        world.set_authority_check(world_in);
+        let expected = if built_for == world_in {
+            Ok(())
+        } else {
+            Err(codes::BIND_WRONG_VALUE)
+        };
+        assert_eq!(
+            plan_binds(&world, world.id(), built_for)?,
+            expected,
+            "{built_for:?} in {world_in:?}"
+        );
+    }
+    let other = self::world(1)?;
+    assert_eq!(
+        plan_binds(&world, other.id(), world.authority_check())?,
+        Err(codes::BIND_WRONG_VALUE)
+    );
     Ok(())
 }

@@ -20,6 +20,7 @@ use t3dd_tasks::{
 };
 
 use crate::change::WorldVersion;
+use crate::deferred::AuthorityCheck;
 use crate::deferred::plan::ApplyReport;
 use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
 use crate::registry::ComponentKey;
@@ -86,14 +87,21 @@ fn store_access(key: ComponentKey) -> AccessKey {
     AccessKey(u32::from(key.raw()))
 }
 
-/// The nodes of the point of application `point` of the world `world`, of the types `types`:
-/// compiled without the world.
-pub fn apply_nodes(world: WorldId, types: &FrozenTypes, point: ApplyPoint) -> ApplyNodes {
+/// The nodes of the point of application `point` of the world `world`, of the types `types`,
+/// in a graph built for the mode of authority `authority`: compiled without the world. The node
+/// of plan compares that mode with the one of the world at the binding, so that a graph built
+/// for another mode is refused even when it runs no system (`ecs.bind_wrong_value`).
+pub fn apply_nodes(
+    world: WorldId,
+    types: &FrozenTypes,
+    point: ApplyPoint,
+    authority: AuthorityCheck,
+) -> ApplyNodes {
     let (plan, store, entities) = point.names();
     let mut plan_node = NodeSpec::new(
         plan,
         MODULE,
-        NodeKind::Exclusive(Box::new(PlanNode { world })),
+        NodeKind::Exclusive(Box::new(PlanNode { world, authority })),
     );
     plan_node.origin = NodeOrigin::Template;
     let stores = store_nodes(types, store, |key| {
@@ -212,6 +220,9 @@ fn enter(world: &mut World, ctx: &TaskContext<'_>) -> Result<(), TaskFault> {
 /// The node of plan.
 struct PlanNode {
     world: WorldId,
+    /// The mode of authority the graph was built for: a binding of a world of another mode is
+    /// refused.
+    authority: AuthorityCheck,
 }
 
 impl ExclusiveTask for PlanNode {
@@ -224,6 +235,11 @@ impl ExclusiveTask for PlanNode {
         enter(world, ctx)?;
         world.plan_application().map_err(fault)?;
         Ok(ExclusiveOutcome::Continue)
+    }
+
+    fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
+        // One comparison of the graph with its binding: the world, then its mode of authority.
+        StorageBinding::bind_exclusive(binding, self.world, self.authority)
     }
 }
 

@@ -255,9 +255,12 @@ runs everywhere. Until the records are checked against `touches` (with the optio
 
 A system is built for the mode of authority of its world, and its graph keeps that mode: a
 world of another mode refuses the graph when it is prepared for it and when the graph is bound
-to it (`ecs.bind_wrong_value`; the refusal of the preparation names both modes), each node
-comparing the mode it was built for, an exclusive one too. After changing the mode, build the
-graph again and prepare the world for it. A `TestWorld` does it for you: when the mode of its
+to it (`ecs.bind_wrong_value`; the refusal of the preparation names both modes). At the
+binding, each node of a system compares the mode it was built for, an exclusive one too, and so
+does the point of application of the graph: `apply_nodes` takes the mode the graph is built
+for, and its node of plan compares it once with the world's when it binds. A graph whose every
+system is left out, without any node of system, is refused all the same. After changing the
+mode, build the graph again and prepare the world for it. A `TestWorld` does it for you: when the mode of its
 world changes, it builds its systems again, each then running as at its first run.
 
 ### Classes of state: `cosmetic` and `derived`
@@ -459,4 +462,6 @@ A tool that builds its own graph follows the same order:
    open (`ecs.binding_open`). The two last slots, `GraphSlot::ALONE` and `GraphSlot::TESTS`, are the
    engine's own.
 3. **Bind** the compiled graph to `world.storage_binding()`: each system takes its share of
-   the world's storage, given back when the graph is released.
+   the world's storage, given back when the graph is released. The nodes of each point of
+   application come from `apply_nodes(world_id, types, point, mode)`, given the mode of
+   authority the systems were built for: a world of another mode refuses the graph there.
