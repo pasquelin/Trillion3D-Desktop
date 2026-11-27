@@ -242,28 +242,74 @@ pub const PLAY_LOG_CAPACITY_LEAST: u32 = 0;
 pub const PLAY_LOG_CAPACITY_MOST: u32 = 1_048_576;
 
 impl PlayLimits {
-    /// The rules of the settings: `max_per_tick` = ⌈max_per_second ÷ steps per second⌉, at
-    /// least 1; the table of dated actions = that × players × steps in the lead. A rate of
-    /// steps is at least one a second (`frame.sim.rate_hz`): its type says it.
+    /// The defaults of the settings `command.play.*` at a whole rate of steps, both rules
+    /// `auto` played (`from_values`). A rate of steps is at least one a second
+    /// (`frame.sim.rate_hz`): its type says it.
     pub fn with_rules(steps_per_second: NonZeroU32) -> Self {
-        let rate = u64::from(steps_per_second.get());
-        let max_per_tick = u32::try_from(
-            u64::from(defaults::PLAY_MAX_PER_SECOND)
-                .div_ceil(rate)
-                .max(1),
+        // A rate above `Rate::WHOLE_MAX` gives the same limits as `Rate::WHOLE_MAX`: one
+        // action per step, and the table of dated actions at its upper bound. Bounded so, and
+        // never zero by its type, the rate is one `Rate::whole` takes.
+        let rate = Rate::whole(steps_per_second.get().min(Rate::WHOLE_MAX));
+        Self::from_values(
+            defaults::PLAY_MAX_PER_SECOND,
+            None,
+            defaults::PLAY_MAX_LEAD_MS,
+            LatePolicy::default(),
+            defaults::PLAY_MAX_PLAYERS,
+            None,
+            defaults::PLAY_SEQ_SOURCES_PER_PLAYER,
+            rate,
         )
-        .unwrap_or(u32::MAX);
-        let lead_steps = (u64::from(defaults::PLAY_MAX_LEAD_MS) * rate).div_ceil(MS_PER_SECOND);
-        let pending =
-            u64::from(max_per_tick) * u64::from(defaults::PLAY_MAX_PLAYERS) * lead_steps.max(1);
+    }
+
+    /// The bounds of node 1 that the values of the settings `command.play.*` give at the
+    /// rate of simulation `rate`, rational (`30000/1001` is counted exactly, never rounded to
+    /// a whole rate). The rules `auto` are written here, and nowhere else: `max_per_tick`
+    /// absent (`auto`) is ⌈`max_per_second` ÷ the rate⌉, at least
+    /// `PLAY_MAX_PER_TICK_LEAST`; `pending_capacity` absent is that many actions per step,
+    /// times `max_players`, times the steps of the lead (⌈`max_lead_ms` × the rate ÷ one
+    /// second⌉, at least one), at most `PLAY_PENDING_CAPACITY_MOST`. A value given is kept
+    /// as it is: out of its range, `out_of_range` says so where the tables are reserved.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per setting of `command.play.*`, then the rate: the values the facade reads from its set, handed as they are, without a type of their own"
+    )]
+    pub fn from_values(
+        max_per_second: u32,
+        max_per_tick: Option<u32>,
+        max_lead_ms: u32,
+        late_policy: LatePolicy,
+        max_players: u32,
+        pending_capacity: Option<u32>,
+        seq_sources_per_player: u32,
+        rate: Rate,
+    ) -> Self {
+        // A rate is never zero (`Rate::new` refuses it): its numerator divides.
+        let (num, den) = (u64::from(rate.num()), u64::from(rate.den()));
+        let max_per_tick = max_per_tick.unwrap_or_else(|| {
+            let per_tick = (u64::from(max_per_second) * den)
+                .div_ceil(num)
+                .max(u64::from(PLAY_MAX_PER_TICK_LEAST));
+            u32::try_from(per_tick).unwrap_or(u32::MAX)
+        });
+        let pending_capacity = pending_capacity.unwrap_or_else(|| {
+            let lead_steps = (u64::from(max_lead_ms) * num)
+                .div_ceil(den * MS_PER_SECOND)
+                .max(1);
+            // A count per step given out of its range still sizes a table that holds one.
+            let pending = u64::from(max_per_tick.max(PLAY_MAX_PER_TICK_LEAST))
+                .saturating_mul(u64::from(max_players))
+                .saturating_mul(lead_steps);
+            u32::try_from(pending.min(u64::from(PLAY_PENDING_CAPACITY_MOST)))
+                .unwrap_or(PLAY_PENDING_CAPACITY_MOST)
+        });
         Self {
             max_per_tick,
-            max_lead_ms: defaults::PLAY_MAX_LEAD_MS,
-            late_policy: LatePolicy::default(),
-            max_players: defaults::PLAY_MAX_PLAYERS,
-            pending_capacity: u32::try_from(pending.min(u64::from(PLAY_PENDING_CAPACITY_MOST)))
-                .unwrap_or(PLAY_PENDING_CAPACITY_MOST),
-            seq_sources_per_player: defaults::PLAY_SEQ_SOURCES_PER_PLAYER,
+            max_lead_ms,
+            late_policy,
+            max_players,
+            pending_capacity,
+            seq_sources_per_player,
         }
     }
 
@@ -807,13 +853,116 @@ mod tests {
         NonZeroU32::new(hz).unwrap_or(NonZeroU32::MIN)
     }
 
+    /// The limits of the defaults, at `rate`, with `max_per_tick` and `pending_capacity`
+    /// given or `auto`.
+    fn defaults_at(
+        rate: Rate,
+        max_per_tick: Option<u32>,
+        pending_capacity: Option<u32>,
+    ) -> PlayLimits {
+        PlayLimits::from_values(
+            defaults::PLAY_MAX_PER_SECOND,
+            max_per_tick,
+            defaults::PLAY_MAX_LEAD_MS,
+            LatePolicy::ApplyNow,
+            defaults::PLAY_MAX_PLAYERS,
+            pending_capacity,
+            defaults::PLAY_SEQ_SOURCES_PER_PLAYER,
+            rate,
+        )
+    }
+
     #[test]
-    fn limits_follow_their_rules() {
+    fn play_limits_from_values_follow_the_rules() {
+        // The defaults give what `with_rules` gave: 600 actions a second, 250 ms of lead, 64
+        // players, 4 sources each; the numbers written by hand.
         let limits = PlayLimits::with_rules(rate(120));
-        assert_eq!(limits.max_per_tick, 5);
-        assert_eq!(limits.pending_capacity, 5 * 64 * 30);
-        assert_eq!(PlayLimits::with_rules(rate(60)).max_per_tick, 10);
+        assert_eq!(
+            limits,
+            PlayLimits {
+                max_per_tick: 5,
+                max_lead_ms: 250,
+                late_policy: LatePolicy::ApplyNow,
+                max_players: 64,
+                pending_capacity: 5 * 64 * 30,
+                seq_sources_per_player: 4,
+            }
+        );
+        assert_eq!(limits, defaults_at(Rate::whole(120), None, None));
         assert_eq!(limits.max_lead_steps(8_333_333), 30);
+        let at_60 = PlayLimits::with_rules(rate(60));
+        assert_eq!(
+            (at_60.max_per_tick, at_60.pending_capacity),
+            (10, 10 * 64 * 15)
+        );
+        // One step a second: a lead under a step still counts one step.
+        let at_1 = PlayLimits::with_rules(rate(1));
+        assert_eq!((at_1.max_per_tick, at_1.pending_capacity), (600, 600 * 64));
+        // A rate past the largest whole rate: one action per step, the table at its bound.
+        let fastest = PlayLimits::with_rules(NonZeroU32::MAX);
+        assert_eq!(
+            (fastest.max_per_tick, fastest.pending_capacity),
+            (1, PLAY_PENDING_CAPACITY_MOST)
+        );
+        // A rate that is not whole is counted exactly: at 30000/1001, ⌈600 × 1001 ÷ 30000⌉ is
+        // 21 actions per step (20 at a rate rounded to 30), and ⌈250 × 30000 ÷ 1001000⌉ is 8
+        // steps of lead.
+        let ntsc = defaults_at(Rate::new_const(30_000, 1001), None, None);
+        assert_eq!(
+            (ntsc.max_per_tick, ntsc.pending_capacity),
+            (21, 21 * 64 * 8)
+        );
+        let film = defaults_at(Rate::new_const(24_000, 1001), None, None);
+        assert_eq!(
+            (film.max_per_tick, film.pending_capacity),
+            (26, 26 * 64 * 6)
+        );
+        // `max_per_tick` given is kept, and sizes the table `auto`.
+        let given = defaults_at(Rate::whole(120), Some(7), None);
+        assert_eq!(
+            (given.max_per_tick, given.pending_capacity),
+            (7, 7 * 64 * 30)
+        );
+        // `pending_capacity` given is kept.
+        assert_eq!(
+            defaults_at(Rate::whole(120), None, Some(100)).pending_capacity,
+            100
+        );
+        // A count per step given out of its range is kept, said by `out_of_range`, and the
+        // table `auto` still holds one action per step.
+        let none_per_tick = defaults_at(Rate::whole(120), Some(0), None);
+        assert_eq!(none_per_tick.pending_capacity, 64 * 30);
+        assert!(
+            none_per_tick
+                .out_of_range()
+                .is_some_and(|text| text.contains("command.play.max_per_tick"))
+        );
+        // `max_per_tick` `auto` is at least one, whatever the actions a second.
+        let quiet =
+            PlayLimits::from_values(0, None, 0, LatePolicy::Drop, 1, None, 1, Rate::whole(120));
+        assert_eq!(
+            quiet,
+            PlayLimits {
+                max_per_tick: 1,
+                max_lead_ms: 0,
+                late_policy: LatePolicy::Drop,
+                max_players: 1,
+                pending_capacity: 1,
+                seq_sources_per_player: 1,
+            }
+        );
+        // The table `auto` stops at its upper bound.
+        let crowded = PlayLimits::from_values(
+            PLAY_MAX_PER_SECOND_MOST,
+            None,
+            PLAY_MAX_LEAD_MS_MOST,
+            LatePolicy::ApplyNow,
+            PLAY_MAX_PLAYERS_MOST,
+            None,
+            PLAY_SEQ_SOURCES_PER_PLAYER_MOST,
+            Rate::whole(Rate::WHOLE_MAX),
+        );
+        assert_eq!(crowded.pending_capacity, PLAY_PENDING_CAPACITY_MOST);
     }
 
     #[test]
