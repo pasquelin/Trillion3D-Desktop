@@ -231,17 +231,27 @@ fn a_simulated_topology_gives_its_levels() -> Outcome {
     let mut host = Host::new(Start::default());
     let simulate = host.run(
         "setting.fact.simulate",
-        r#"{"facts":[{"name":"cpu.levels","value":"[{\"name\": \"big\", \"available\": 2, \"max\": 2, \"l1d_bytes\": 65536, \"l2_bytes\": 4194304, \"cores_per_l2\": 2}]"}]}"#,
+        r#"{"facts":[{"name":"cpu.levels","value":"[{\"name\": \"big\", \"available\": 3, \"max\": 4, \"l1d_bytes\": 65536, \"l2_bytes\": 4194304, \"cores_per_l2\": 2}]"}]}"#,
     );
     assert_eq!(simulate.status, Status::Done, "{simulate:?}");
     let FactValue::Levels(levels) = fact(&mut host, "cpu.levels") else {
         return Err("the levels are simulated".into());
     };
-    let simulated: Vec<(&str, u32, u32)> = levels
+    // Every field read, each of its own value: two fields taken one for the other show.
+    let simulated: Vec<(&str, u32, u32, u64, u64, u32)> = levels
         .iter()
-        .map(|level| (level.name.as_str(), level.max, level.cores_per_l2))
+        .map(|level| {
+            (
+                level.name.as_str(),
+                level.available,
+                level.max,
+                level.l1d_bytes,
+                level.l2_bytes,
+                level.cores_per_l2,
+            )
+        })
         .collect();
-    assert_eq!(simulated, [("big", 2, 2)]);
+    assert_eq!(simulated, [("big", 3, 4, 65_536, 4_194_304, 2)]);
     Ok(())
 }
 

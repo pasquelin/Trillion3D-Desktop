@@ -23,6 +23,14 @@ Writing to a weaker source is never refused because a stronger one is set: the v
 masked, and the answer names what masks it. It takes effect as soon as the stronger value is
 removed.
 
+Some settings only make sense together (a least value below a greatest one, for instance): the
+module checks them as a whole, on the values that run, every time one of them changes. A
+combination they refuse is never applied. A write is refused with
+`setting.invalid_combination`; a line of a file read, of a platform that starts to apply or of
+a profile chosen, is refused with `setting.invalid_combination` too, named by its file, its line
+and its column, and the others are taken: the line refused is the one that just arrived, else
+the one of the strongest source.
+
 Each setting says which sources it accepts. In a shipped game, only the settings declared for
 the player can be changed, and only through the user and session sources.
 
@@ -74,7 +82,11 @@ restored.
 
 - `--set name=value` sets a value in the session; `name@world=value` aims at one world.
 - `--settings-file path.toml` or `path.json` reads a file into the session.
-- `--fact name=value` replaces a fact of the machine, to try another kind of machine.
+- `--fact name=value` replaces a fact of the machine, to try another kind of machine;
+  `name=null` takes it away. The levels of the cores, `cpu.levels`, are written as an array of
+  objects, each with `name`, `available`, `max`, `l1d_bytes`, `l2_bytes` and `cores_per_l2`:
+  `--fact 'cpu.levels=[{"name": "big", "available": 4, "max": 4, "l1d_bytes": 65536,
+  "l2_bytes": 4194304, "cores_per_l2": 4}]'`.
 
 ## User profiles
 

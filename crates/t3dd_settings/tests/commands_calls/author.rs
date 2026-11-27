@@ -5,6 +5,7 @@
 
 use t3dd_command::{Status, StoragePath, StorageRoot};
 use t3dd_settings::codes;
+use t3dd_settings::commands::FileSettings;
 use t3dd_settings::commands::forms::{
     CheckResult, DiffResult, FileWritten, MigrateResult, ProfileRow, SelectorList,
 };
@@ -488,9 +489,9 @@ fn an_empty_parent_takes_the_parent_away() -> Outcome {
 
 #[test]
 fn profile_diff_lists_all_values() -> Outcome {
-    // `low` (a file of profiles of the project) against `ultra` (of the engine): each setting
-    // either sets, with both values, the one only `ultra` sets without a value on the side
-    // of `low`.
+    // `low` (a file of profiles of the project) against `ultra` (of the engine): every
+    // setting either profile sets, with both values; one only `ultra` sets has no value on
+    // the side of `low`.
     let mut host = shaped();
     let diff = host.run(
         "setting.profile.diff",
@@ -516,7 +517,7 @@ fn profile_diff_lists_all_values() -> Outcome {
 }
 
 /// The profiles of the engine of a level over a group: `ultra` chooses the budget `fine`.
-const LEVELS: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tier.ultra]\n\"calls.budget\" = \"fine\"\n\n[profiles.calls_budget.fine]\n\n[profiles.calls_budget.coarse]\n";
+const LEVELS: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tier.ultra]\n\"calls.budget\" = \"fine\"\n\n[profiles.calls_tier.plain]\n\n[profiles.calls_tier.ruled]\n\"calls.turbo\" = \"auto\"\n\n[profiles.calls_budget.fine]\n\n[profiles.calls_budget.coarse]\n";
 
 #[test]
 fn selector_deviations_listed() -> Outcome {
@@ -557,6 +558,31 @@ fn selector_deviations_listed() -> Outcome {
             .ok_or("the tier")?;
         assert_eq!(tier.level_chooses, "", "{tier:?}");
     }
+    // A level whose profile leaves the budget chooses nothing for it: nothing departs, the
+    // budget chosen in the session as it is. A level whose profile gives the free choice
+    // `turbo` as `auto` chooses what its rule gives on this machine, the value it runs.
+    for (tier, selector) in [("plain", "calls.budget"), ("ruled", "calls.turbo")] {
+        let set = host.run(
+            "setting.set",
+            &format!(r#"{{"name":"calls.tier","value":"{tier}"}}"#),
+        );
+        assert_eq!(set.status, Status::Done, "{set:?}");
+        let list = host.run("setting.selector.list", "{}");
+        let list = list.result_as::<SelectorList>().ok_or("the selectors")?;
+        let row = list
+            .selectors
+            .iter()
+            .find(|row| row.name == selector)
+            .ok_or("the selector")?;
+        let chooses = if tier == "plain" {
+            String::new()
+        } else {
+            row.chosen.clone()
+        };
+        assert!(tier == "plain" || !chooses.is_empty(), "{row:?}");
+        assert_eq!(row.level_chooses, chooses, "{tier}: {row:?}");
+        assert!(list.departing_groups.is_empty(), "{tier}: {list:?}");
+    }
     Ok(())
 }
 
@@ -579,6 +605,61 @@ fn a_new_file_names_the_schema_of_its_setting() -> Outcome {
     // The directive names the path of the setting, relative to the file.
     assert!(
         text.starts_with("#:schema ../tools/settings.schema.json\n"),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_schema_path_of_another_form_is_refused() -> Outcome {
+    let mut host = Host::new(Start::default());
+    // Empty: below the length its declaration gives, which the refusal cites as it reads it.
+    let length = FileSettings::SCHEMA_PATH_LENGTH;
+    let set = |host: &mut Host, value: &str| {
+        host.run(
+            "setting.set",
+            &serde_json::json!({"name": "setting.schema_path", "value": value}).to_string(),
+        )
+    };
+    let empty = set(&mut host, "");
+    assert_eq!(empty.error_code(), Some(codes::OUT_OF_RANGE), "{empty:?}");
+    let said = format!("{}..={}", length.start(), length.end());
+    assert!(format!("{empty:?}").contains(&said), "{said}: {empty:?}");
+    // A line break, which would write a second line under `#:schema`; a path that climbs out
+    // of the project; an absolute path: refused by the check of the set.
+    for wrong in ["a\n\"calls.count\" = 99", "../x.json", "/x.json"] {
+        let refused = set(&mut host, wrong);
+        assert_eq!(
+            refused.error_code(),
+            Some(codes::INVALID_COMBINATION),
+            "{wrong:?}: {refused:?}"
+        );
+    }
+    // After the refusals, a new file names the default path, relative to it: one folder up
+    // for the file of the project, two for a file of a platform.
+    let written = host.run(
+        "setting.project.set",
+        r#"{"name":"calls.count","value":"9"}"#,
+    );
+    assert_eq!(written.status, Status::Done, "{written:?}");
+    let text = host
+        .file(&project_path(PROJECT_FILE))
+        .ok_or("the file of the project")?;
+    let default = FileSettings::default().schema_path;
+    assert!(
+        text.starts_with(&format!("#:schema ../{default}\n")),
+        "{text}"
+    );
+    let create = host.run(
+        "setting.platform.create",
+        r#"{"platform":"x","conditions":[{"fact":"os","equals":"linux"}]}"#,
+    );
+    assert_eq!(create.status, Status::Done, "{create:?}");
+    let text = host
+        .file(&project_path("settings/platforms/x.toml"))
+        .ok_or("the file of the platform")?;
+    assert!(
+        text.starts_with(&format!("#:schema ../../{default}\n")),
         "{text}"
     );
     Ok(())

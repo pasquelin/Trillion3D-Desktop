@@ -64,7 +64,7 @@ pub struct CallSettings {
     pub workers: u32,
 
     /// The tier of quality: the profile of the group `calls_tier` chosen.
-    #[setting(default = mid(), machine = none, origin = "reasoning: a test",
+    #[setting(default = interned("mid"), machine = none, origin = "reasoning: a test",
               sources = "project, platform, user, session", writer = player,
               selects = group("calls_tier"))]
     pub tier: NameId,
@@ -76,12 +76,20 @@ pub struct CallSettings {
     pub night: bool,
 }
 
-/// The tier chosen when nothing chooses.
-fn mid() -> NameId {
-    match t3dd_collections::intern("mid") {
+/// The name `name`, interned: the tier and the budget chosen when nothing chooses.
+fn interned(name: &str) -> NameId {
+    match t3dd_collections::intern(name) {
         Ok(id) => id,
-        Err(error) => panic!("the name mid interns: {error:?}"),
+        Err(error) => panic!("the name {name} interns: {error:?}"),
     }
+}
+
+/// Whether a machine runs the profile `turbo`: with two units or more.
+fn turbo_of(view: &FactView<'_>) -> SettingValue {
+    SettingValue::Bool(
+        view.unsigned("cpu.allowed_units")
+            .is_some_and(|units| units >= 2),
+    )
 }
 
 /// What a tier of quality sets: a group of levels.
@@ -102,10 +110,16 @@ pub struct TierSettings {
     pub detail: u32,
 
     /// A budget, chosen in its own group, which each tier chooses in turn.
-    #[setting(default = mid(), machine = none, origin = "reasoning: a test",
+    #[setting(default = interned("mid"), machine = none, origin = "reasoning: a test",
               sources = "project, platform, user, session", writer = player,
               selects = group("calls_budget"))]
     pub budget: NameId,
+
+    /// A free choice by a rule on the machine, which a tier may leave to its rule (`auto`).
+    #[setting(default = derived(turbo_of, reads = ["cpu.allowed_units"]),
+              origin = "fact: cpu.allowed_units", sources = "project, platform, user, session",
+              writer = player, selects = free("turbo"))]
+    pub turbo: bool,
 }
 
 /// Half the units the machine allows, one at least.

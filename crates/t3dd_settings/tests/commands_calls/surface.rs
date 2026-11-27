@@ -526,8 +526,16 @@ fn a_path_too_long_is_refused_as_an_argument() {
 #[test]
 fn a_schema_path_too_long_is_refused() {
     let mut host = Host::new(Start::default());
-    // Within the bound in characters, beyond it in bytes: four bytes a character.
-    let relative = format!("{}.json", "\u{1F600}".repeat(1100));
+    // Within the bound in characters, beyond it in bytes: four bytes a character. The bound
+    // is that of the length of `setting.schema_path`, a path of the engine.
+    let most = usize::try_from(*t3dd_settings::commands::FileSettings::SCHEMA_PATH_LENGTH.end())
+        .unwrap_or(usize::MAX);
+    let wide = '\u{1F600}';
+    let relative = format!(
+        "{}.json",
+        wide.to_string().repeat(most / wide.len_utf8() + 1)
+    );
+    assert!(relative.chars().count() < most && relative.len() > most);
     // Prepared at node S2, where the path is chosen: refused there, before any job starts.
     let generate = host.run(
         "setting.schema.generate",

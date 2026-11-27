@@ -1010,14 +1010,24 @@ fn command_line_beats_reloaded_file() {
         "settings/project.toml",
         &[("shadow.softness", SettingValue::Float(0.25))],
     );
+    // The file is taken whole: no line of it refused.
+    assert_eq!(swap_in(&mut registry, parsed), []);
+    assert_eq!(
+        value(&registry, "shadow.softness"),
+        SettingValue::Float(0.75)
+    );
+    // The session cleared, the value of the file read again shows.
     run(
         &mut registry,
-        vec![SettingsEntry::SwapSource(prepared(parsed))],
+        vec![SettingsEntry::Clear(ClearRequest {
+            what: ClearWhat::One(SettingTarget::Name(Box::from("shadow.softness"))),
+            source: Source::Session,
+        })],
         0,
     );
     assert_eq!(
         value(&registry, "shadow.softness"),
-        SettingValue::Float(0.75)
+        SettingValue::Float(0.25)
     );
 }
 

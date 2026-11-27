@@ -335,11 +335,35 @@ fn declaration_keeps_the_texts_of_its_expressions() {
     let shadow = ShadowSettings::DECL_TEXTS;
     assert_eq!(shadow[2].default, ["250.0", "120.0"]);
     assert!(shadow[0].default.is_empty());
-    // The registry reaches them through the set.
-    assert!(core::ptr::eq(
-        GlowSettings::default().texts(),
-        GlowSettings::DECL_TEXTS
-    ));
+    // The registry reaches them through the set: the texts it reads are those of the constant.
+    assert_eq!(GlowSettings::default().texts(), GlowSettings::DECL_TEXTS);
+}
+
+#[test]
+fn the_coverage_names_a_constant_taken_in_an_expression() {
+    // `MOST_BIAS as i16` names `MOST_BIAS` for its default, and `MOST_LABEL_BYTES` bounds the
+    // label: the coverage lists both, for the join of the check of the values in code.
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    builder.declare_keys("light_kinds", &light_kinds());
+    if let Err(error) = builder.add_set(ModuleName("glow"), GlowSettings::DECL) {
+        panic!("the derived set is taken: {error}");
+    }
+    let registry = match builder.freeze() {
+        Ok((registry, _)) => registry,
+        Err(error) => panic!("the registry freezes: {error}"),
+    };
+    let coverage = t3dd_settings::commands::SettingsSearch::coverage_of(&registry);
+    for named in [
+        "glow.bias.* (default) <- MOST_BIAS",
+        "glow.bias.* (bound) <- MOST_BIAS",
+        "glow.label (bound) <- MOST_LABEL_BYTES",
+    ] {
+        assert!(
+            coverage.named_constants.iter().any(|row| row == named),
+            "{named}: {:?}",
+            coverage.named_constants
+        );
+    }
 }
 
 #[test]

@@ -59,7 +59,8 @@ fn only_changed_fields_flagged() {
         panic!("the world holds the set");
     };
     assert_eq!(changed.iter().collect::<Vec<_>>(), [FieldIndex(2)]);
-    // Cleared at the next step: a write of the same value flags nothing again.
+    // Cleared at the next step: a write of the same value publishes nothing; a write of
+    // another field marks that field alone, never the one marked before.
     copies.clear_changed();
     let (_, version, _) = run(
         &mut registry,
@@ -68,6 +69,28 @@ fn only_changed_fields_flagged() {
     );
     assert!(version.is_none());
     assert!(copies.changed(shadow).is_some_and(FieldBits::is_clear));
+    let (_, version, _) = run(
+        &mut registry,
+        vec![set("shadow.cascades", SettingValue::Unsigned(6))],
+        0,
+    );
+    let Some(mut delta) =
+        version.and_then(|mut version| version.take_delta(PublishTarget::Track(track)))
+    else {
+        panic!("the world has a buffer");
+    };
+    copies.apply_delta(&mut delta);
+    let cascades = registry.decl_index().lookup("shadow.cascades");
+    let t3dd_settings::Lookup::Found { key, .. } = cascades else {
+        panic!("shadow.cascades is declared");
+    };
+    let Some((_, field)) = registry.decl_index().location(key) else {
+        panic!("shadow.cascades has its field");
+    };
+    let Some(changed) = copies.changed(shadow) else {
+        panic!("the world holds the set");
+    };
+    assert_eq!(changed.iter().collect::<Vec<_>>(), [field]);
 }
 
 #[test]

@@ -64,14 +64,23 @@ fn all_done(out: &VersionOut) -> bool {
 
 #[test]
 fn settings_task_allocates_nothing_in_steady_state() {
-    // The project lists a platform; the profiles of the shadow budget give the cascades.
+    // The project lists a platform and poses a slowdown of the throttle, a set with a check,
+    // which the judgment accepts each round (`docs/design/reglages.md`, amendment 19, point
+    // 40 (g)); the profiles of the shadow budget give the cascades.
     let probe = names();
     let project = |span: u64| {
+        let slowdown = 1.5 + f64::from(u32::try_from(span).unwrap_or_default()) / 1_000.0;
         let mut parsed = file(
             &probe,
             FileLayer::Project,
             "settings/project.toml",
-            &[("frame.catchup_span_ms", SettingValue::Unsigned(span))],
+            &[
+                ("frame.catchup_span_ms", SettingValue::Unsigned(span)),
+                (
+                    "task.throttle.slowdown_factor",
+                    SettingValue::Float(slowdown),
+                ),
+            ],
         );
         parsed.platform_order = Some(vec![name_key("big")]);
         parsed
