@@ -1461,18 +1461,25 @@ impl Scheduler {
         let shared = &self.shared;
         if !self.stopped {
             self.stopped = true;
-            begin_waiting(shared);
+            // A thread that may not block waits for nobody: no wait said, no look.
+            let may_block = shared.provider.caller_may_block();
+            if may_block {
+                begin_waiting(shared);
+            }
             write_stop::<Hardware>(&shared.stopping);
             shared.gate_open.store(true, Ordering::Release);
             // The first look, before the wakes below: a worker of service woken first would
             // take its mark off, and be waited for until it leaves.
-            let mut left = vec![false; shared.worker_places];
-            look_at_workers(shared, &mut left);
+            let left = may_block.then(|| {
+                let mut left = vec![false; shared.worker_places];
+                look_at_workers(shared, &mut left);
+                left
+            });
             wake_all(shared);
             for place in 0..shared.worker_places {
                 super::unpark_participant(shared, place);
             }
-            if shared.provider.caller_may_block() {
+            if let Some(mut left) = left {
                 // Each wake looks again: a worker of service at work is waited for until its
                 // task ends — it then poses its mark and wakes this thread — not until it leaves.
                 park_until(|| look_at_workers(shared, &mut left));
