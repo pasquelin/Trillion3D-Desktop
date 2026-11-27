@@ -33,8 +33,10 @@ pub const PROJECT_FILE: &str = "settings/project.toml";
 /// The module that declares the settings of the tooling, by its domain.
 const MODULE: ModuleName = ModuleName("dev");
 
-/// Fixed (standard): the most bytes of a path a setting of the tool takes, the longest path a
-/// POSIX system accepts (`PATH_MAX`).
+/// Fixed (standard): the most bytes of a path a setting of the tool takes, the `PATH_MAX` of
+/// Linux. POSIX itself only promises 256; macOS takes 1 024 and Windows 260, or 32 767 with its
+/// long paths: a path within this limit fits Linux, and a longer one is refused by its length
+/// before a system refuses it.
 pub const PATH_MOST_BYTES: u32 = 4096;
 
 /// Fixed (format): the greatest whole number a JSON number holds exactly, 2^53 - 1: the bound
@@ -173,9 +175,86 @@ fn bench_load_limit_rule(view: &FactView<'_>) -> SettingValue {
     SettingValue::Unsigned(bench_runner::load_limit_rule(&cores))
 }
 
-/// The whole number the machine side of the benches writes as the default of `setting`.
-fn machine_default(setting: &bench_runner::SettingName) -> u32 {
-    setting.default.parse().unwrap_or_default()
+/// The whole number the machine side of the benches writes as the default of `setting`, read at
+/// compile time: a default that is no whole number stops the compilation, never a 0 in silence.
+const fn machine_number(setting: &bench_runner::SettingName) -> u32 {
+    match u32::from_str_radix(setting.default, 10) {
+        Ok(value) => value,
+        Err(_) => panic!("a default of the machine side of the benches is no whole number"),
+    }
+}
+
+/// The default of `dev.bench.wait_limit_seconds`, that of the machine side.
+const WAIT_LIMIT_DEFAULT: u32 = machine_number(&bench_runner::WAIT_LIMIT);
+
+/// The default of `dev.bench.poll_seconds`, that of the machine side.
+const POLL_DEFAULT: u32 = machine_number(&bench_runner::POLL);
+
+/// The default of `dev.bench.cooldown_seconds`, that of the machine side.
+const COOLDOWN_DEFAULT: u32 = machine_number(&bench_runner::COOLDOWN);
+
+/// The default of `dev.bench.listed_processes`, that of the machine side.
+const LISTED_DEFAULT: u32 = machine_number(&bench_runner::LISTED);
+
+/// The default of `dev.bench.thermal_pressure_limit`, that of the machine side.
+const THERMAL_LIMIT_DEFAULT: u32 = machine_number(&bench_runner::THERMAL_LIMIT);
+
+/// The default of `dev.conformity.threads`, the constant of the conformity check, in 32 bits:
+/// its width checked at compile time, so that the conversion never cuts it.
+const CONFORMITY_THREADS_DEFAULT: u32 = {
+    assert!(
+        conformity_check::DEFAULT_THREADS <= u32::MAX as usize,
+        "the default threads of the conformity check hold in 32 bits"
+    );
+    conformity_check::DEFAULT_THREADS as u32
+};
+
+/// The value of the setting `setting` of the machine side as its variable holds it, from the
+/// settings `bench` resolved in `resolved`: the load limit as the rule `auto` when the rule
+/// gives it. A setting the tool does not hold is an error said, never another one's value.
+pub fn machine_value(
+    resolved: &Resolved,
+    bench: &BenchSettings,
+    setting: &bench_runner::SettingName,
+) -> crate::error::Result<String> {
+    let list = |names: &SettingList<String>| texts(names).join(bench_runner::LIST_SEPARATOR);
+    let value = if *setting == bench_runner::LOAD_LIMIT {
+        if resolved.is_rule(BenchSettings::LOAD_LIMIT_PERCENT) {
+            bench_runner::DERIVED.to_owned()
+        } else {
+            bench.load_limit_percent.to_string()
+        }
+    } else if *setting == bench_runner::WAIT_LIMIT {
+        bench.wait_limit_seconds.to_string()
+    } else if *setting == bench_runner::POLL {
+        bench.poll_seconds.to_string()
+    } else if *setting == bench_runner::COOLDOWN {
+        bench.cooldown_seconds.to_string()
+    } else if *setting == bench_runner::ALLOW_COMPILERS {
+        if bench.allow_compilers {
+            bench_runner::ALLOWED
+        } else {
+            bench_runner::NOT_ALLOWED
+        }
+        .to_owned()
+    } else if *setting == bench_runner::COMPILERS {
+        list(&bench.compilers)
+    } else if *setting == bench_runner::TOOLS {
+        list(&bench.tools)
+    } else if *setting == bench_runner::LISTED {
+        bench.listed_processes.to_string()
+    } else if *setting == bench_runner::THERMAL_LIMIT {
+        bench.thermal_pressure_limit.to_string()
+    } else {
+        return Err(crate::error::Error::Failed {
+            message: format!(
+                "the machine side of the benches reads `{}`, which no setting dev.bench.* of the \
+                 tool holds",
+                setting.variable
+            ),
+        });
+    };
+    Ok(value)
 }
 
 /// The names the machine side of the benches writes as the default of `setting`.
@@ -210,14 +289,14 @@ pub struct BenchSettings {
 
     /// The longest wait for a quiet machine.
     #[reflect(range(0..=u32::MAX), unit = "s")]
-    #[setting(default = machine_default(&bench_runner::WAIT_LIMIT), machine = none,
+    #[setting(default = WAIT_LIMIT_DEFAULT, machine = none,
               origin = "reasoning: a night of measures is not held up by one program that never stops (bench/shared/README.md)",
               sources = "project, session", writer = author)]
     pub wait_limit_seconds: u32,
 
     /// The pause between two looks at the load while waiting.
     #[reflect(range(1..=u32::MAX), unit = "s")]
-    #[setting(default = machine_default(&bench_runner::POLL), machine = none,
+    #[setting(default = POLL_DEFAULT, machine = none,
               origin = "reasoning: the pause of the former command of the bench (bench/shared/README.md)",
               sources = "project, session", writer = author)]
     pub poll_seconds: u32,
@@ -225,7 +304,7 @@ pub struct BenchSettings {
     /// The pause for the chip to cool after the builds of a bench, before the wait; read by
     /// the benches of `bench-runner`, not by a series, which builds nothing before its wait.
     #[reflect(range(0..=u32::MAX), unit = "s")]
-    #[setting(default = machine_default(&bench_runner::COOLDOWN), machine = none,
+    #[setting(default = COOLDOWN_DEFAULT, machine = none,
               origin = "reasoning: the pause of the benches of bench-runner (bench/shared/README.md, « Réglages »)",
               sources = "project, session", writer = author)]
     pub cooldown_seconds: u32,
@@ -256,7 +335,7 @@ pub struct BenchSettings {
 
     /// The busiest programs written in the conditions of a result.
     #[reflect(range(1..=64), unit = "count(programs)")]
-    #[setting(default = machine_default(&bench_runner::LISTED), machine = none,
+    #[setting(default = LISTED_DEFAULT, machine = none,
               origin = "reasoning: enough to name what kept the machine busy (bench/shared/README.md)",
               sources = "project, session", writer = author)]
     pub listed_processes: u32,
@@ -264,7 +343,7 @@ pub struct BenchSettings {
     /// The highest thermal pressure of a machine at rest, on the scale of macOS, 0 to 4: by
     /// default 0, nominal.
     #[reflect(range(0..=4), unit = "none")]
-    #[setting(default = machine_default(&bench_runner::THERMAL_LIMIT), machine = none,
+    #[setting(default = THERMAL_LIMIT_DEFAULT, machine = none,
               origin = "standard: the levels of the thermal pressure of macOS, com.apple.system.thermalpressurelevel",
               sources = "project, session", writer = author)]
     pub thermal_pressure_limit: u32,
@@ -278,7 +357,7 @@ pub struct ConformitySettings {
     /// How many threads read the files: one per core the machine has when 0; 1 while a bench
     /// holds the machine. Never more threads than batches of files.
     #[reflect(range(0..=u32::MAX), unit = "count(threads)")]
-    #[setting(default = conformity_check::DEFAULT_THREADS as u32, machine = none,
+    #[setting(default = CONFORMITY_THREADS_DEFAULT, machine = none,
               origin = "reasoning: 0 is the rule, one thread per core read on the machine (docs/design/workspace.md, amendment 15, point 11)",
               sources = "project, session", writer = author)]
     pub threads: u32,
@@ -557,21 +636,23 @@ mod tests {
         assert_eq!(super::texts(&hardcoded.paths), ["crates/*/src"]);
         let check: CheckSettings = resolved.set();
         assert_eq!(check.shell, crate::commands::check::SHELL_AUTO);
-        // The machine side takes the defaults of `bench_runner`, written once there.
+        // The machine side takes the defaults of `bench_runner`, written once there: each of
+        // its settings, a setting added later with them; one the tool does not hold is refused.
         let bench: BenchSettings = resolved.set();
-        assert_eq!(
-            bench.wait_limit_seconds.to_string(),
-            bench_runner::WAIT_LIMIT.default
-        );
-        assert_eq!(bench.poll_seconds.to_string(), bench_runner::POLL.default);
-        assert_eq!(
-            bench.listed_processes.to_string(),
-            bench_runner::LISTED.default
-        );
-        assert_eq!(
-            super::texts(&bench.compilers).join(bench_runner::LIST_SEPARATOR),
-            bench_runner::COMPILERS.default
-        );
+        for setting in &bench_runner::SETTINGS {
+            assert_eq!(
+                super::machine_value(&resolved, &bench, setting)?,
+                setting.default,
+                "{}",
+                setting.variable
+            );
+        }
+        let unknown = bench_runner::SettingName {
+            variable: "T3DD_BENCH_UNKNOWN",
+            key: "unknown",
+            default: "1",
+        };
+        assert!(super::machine_value(&resolved, &bench, &unknown).is_err());
         assert!(resolved.is_rule(BenchSettings::LOAD_LIMIT_PERCENT));
         assert!(resolved.is_default(CheckSettings::SHELL));
         // The values the code wrote as constants before they were settings: the same, read from

@@ -458,7 +458,7 @@ impl SeriesArgs {
             results_dir,
             default_results: build_time.results_dir.clone(),
             trial: self.trial,
-            machine: machine(resolved),
+            machine: machine(resolved)?,
         })
     }
 }
@@ -467,43 +467,13 @@ impl SeriesArgs {
 /// variable of each: every one the series reads, as the settings `resolved` for the call give
 /// it; the load limit as the rule `auto` when the rule gives it, so that the machine side
 /// derives it on the machine that runs the series and writes how it read the levels.
-pub fn machine(resolved: &Resolved) -> Vec<(&'static str, String)> {
+pub fn machine(resolved: &Resolved) -> Result<Vec<(&'static str, String)>> {
     let bench: BenchSettings = resolved.set();
-    let list = |names: &SettingList<String>| {
-        crate::settings::texts(names).join(bench_runner::LIST_SEPARATOR)
-    };
-    let value = |setting: &bench_runner::SettingName| -> String {
-        if *setting == bench_runner::LOAD_LIMIT {
-            if resolved.is_rule(BenchSettings::LOAD_LIMIT_PERCENT) {
-                bench_runner::DERIVED.to_owned()
-            } else {
-                bench.load_limit_percent.to_string()
-            }
-        } else if *setting == bench_runner::WAIT_LIMIT {
-            bench.wait_limit_seconds.to_string()
-        } else if *setting == bench_runner::POLL {
-            bench.poll_seconds.to_string()
-        } else if *setting == bench_runner::COOLDOWN {
-            bench.cooldown_seconds.to_string()
-        } else if *setting == bench_runner::ALLOW_COMPILERS {
-            if bench.allow_compilers {
-                bench_runner::ALLOWED
-            } else {
-                bench_runner::NOT_ALLOWED
-            }
-            .to_owned()
-        } else if *setting == bench_runner::COMPILERS {
-            list(&bench.compilers)
-        } else if *setting == bench_runner::TOOLS {
-            list(&bench.tools)
-        } else if *setting == bench_runner::LISTED {
-            bench.listed_processes.to_string()
-        } else {
-            bench.thermal_pressure_limit.to_string()
-        }
-    };
     series_machine_settings()
-        .map(|setting| (setting.variable, value(setting)))
+        .map(|setting| {
+            crate::settings::machine_value(resolved, &bench, setting)
+                .map(|value| (setting.variable, value))
+        })
         .collect()
 }
 
