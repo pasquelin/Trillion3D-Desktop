@@ -411,10 +411,10 @@ fn a_limit_stops_the_read_where_it_says() {
 /// The file of the journal is one for the process: the tests that ask for it take turns.
 static FILE_TURN: Mutex<()> = Mutex::new(());
 
-/// Fixed (structure): the longest a test waits for a record to reach the history before it
-/// fails, a minute: far past what a drain takes on a machine loaded many times over. It
-/// only ends a test that would otherwise wait forever; a test that passes waits for the
-/// record, never for this delay.
+/// The longest a test waits for a record to reach the history before it fails, a minute:
+/// far past what a drain takes on a machine loaded many times over. It only ends a test
+/// that would otherwise wait forever; a test that passes waits for the record, never for
+/// this delay.
 const RECORD_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Runs one drain of this thread's own, after any other at work: it starts after every call

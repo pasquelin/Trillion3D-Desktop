@@ -473,6 +473,35 @@ mod tests {
         };
     }
 
+    /// The variable of the build may give the upper bound of `profiling.zone_text_max_bytes`,
+    /// the most the client of the profiler takes; the value after it is refused, outside the
+    /// bounds, which stops the compilation of a build given it.
+    #[cfg(feature = "instrumentation")]
+    #[test]
+    fn the_zone_text_length_admits_its_upper_bound_and_refuses_the_next() {
+        let setting = super::ZONE_TEXT_MAX_BYTES_SETTING;
+        let read = |given: u64| {
+            let text = given.to_string();
+            t3dd_base::BuildSetting::declare(
+                setting.key(),
+                setting.variable(),
+                Some(&text),
+                setting.default(),
+                setting.bounds(),
+            )
+            .map(|declared| declared.value())
+            .map_err(|refusal| refusal.fault())
+        };
+        let most = super::ZONE_TEXT_MAX_BYTES_MOST;
+        // The first value refused is the first length the client refuses.
+        assert_eq!(most + 1, u64::from(u16::MAX));
+        assert_eq!(read(most), Ok(most));
+        assert_eq!(
+            read(most + 1),
+            Err(t3dd_base::BuildSettingFault::Outside(most + 1))
+        );
+    }
+
     /// The length of the text of a zone is the build setting `profiling.zone_text_max_bytes`:
     /// the value its variable gives the build, else its default.
     #[cfg(feature = "instrumentation")]
