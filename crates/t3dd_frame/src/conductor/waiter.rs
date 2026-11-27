@@ -1,6 +1,7 @@
 //! How the conductor sleeps and how it is woken (`docs/design/frame.md` §3.5, §3.16 point 7):
 //! the handle that wakes it, the waiters, and the precision of their wakes.
 
+use core::num::NonZeroUsize;
 use std::sync::Arc;
 use std::task::{Wake, Waker};
 use std::thread::Thread;
@@ -214,11 +215,10 @@ pub(crate) struct LatenessWindow {
 }
 
 impl LatenessWindow {
-    /// A window of `window` wakes, at least one: `frame.wait.precision_window`.
-    pub(crate) fn new(window: usize) -> Self {
-        let window = window.max(1);
+    /// A window of `window` wakes, never none, by its type: `frame.wait.precision_window`.
+    pub(crate) fn new(window: NonZeroUsize) -> Self {
         Self {
-            values: vec![0; window],
+            values: vec![0; window.get()],
             next: 0,
             filled: 0,
             counts: [0; CLASSES],
@@ -305,8 +305,14 @@ pub struct ParkWaiter {
 impl ParkWaiter {
     /// A waiter for the calling thread, which must be the conductor's: `clock` is the
     /// engine's, `spin_margin` the value of `frame.wait.spin_margin_us`, `window` the wakes
-    /// its precision is measured over.
-    pub fn new(clock: MonotonicClock, spin_margin: NanoDuration, window: usize) -> Self {
+    /// its precision is measured over, never none, by its type:
+    ///
+    /// ```compile_fail,E0308
+    /// let clock = t3dd_base::MonotonicClock::start();
+    /// let waiter =
+    ///     t3dd_frame::conductor::ParkWaiter::new(clock, t3dd_base::NanoDuration(0), 0);
+    /// ```
+    pub fn new(clock: MonotonicClock, spin_margin: NanoDuration, window: NonZeroUsize) -> Self {
         Self {
             clock,
             handle: WakeHandle::of_current_thread(),
@@ -386,7 +392,10 @@ mod tests {
 
     #[test]
     fn window_forgets_its_oldest() {
-        let mut window = LatenessWindow::new(100);
+        let Some(wakes) = NonZeroUsize::new(100) else {
+            panic!("a window of wakes");
+        };
+        let mut window = LatenessWindow::new(wakes);
         for _ in 0..100 {
             window.record(1_000_000);
         }

@@ -15,6 +15,9 @@ use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec};
 /// The lots of lag a track tolerates: the declared default of `frame.sim.backlog_lots`.
 const BACKLOG_LOTS: u32 = FrameSimSettings::BACKLOG_LOTS_DEFAULT;
 
+/// The divisor of a variable step the tests take.
+const MIN_STEP_FRACTION: core::num::NonZeroU32 = core::num::NonZeroU32::new(64).unwrap();
+
 /// Nanoseconds in a millisecond.
 const NS_PER_MS: u64 = 1_000_000;
 
@@ -33,7 +36,7 @@ fn lot_cycle_allocates_nothing() {
         speed: SimSpeed::NORMAL,
         limits: CatchupLimits::derived(ticks_per_job_for_span(rate, 67), BACKLOG_LOTS),
         variable: VariableBounds {
-            min_step_fraction: 64,
+            min_step_fraction: MIN_STEP_FRACTION,
             max_step_ticks: 8,
         },
         lockstep_substeps: 2,

@@ -4,6 +4,7 @@
 //! when a conductor is made, so that a conductor made without a registry refuses a value out
 //! of its range and never brings it back in silence.
 
+use core::num::NonZeroU32;
 use core::ops::RangeInclusive;
 
 use t3dd_base::{
@@ -38,12 +39,33 @@ pub const MAIN_OUTPUT: NameKey = match NameKey::new("main") {
     Err(_) => panic!("`main` is a name key"),
 };
 
-/// The speed of the declared default of `frame.time_scale`; a default outside the speeds a
-/// `SimSpeed` holds stops the compilation.
-const DEFAULT_TIME_SCALE: SimSpeed = match SimSpeed::new(FrameTimeSettings::TIME_SCALE_DEFAULT) {
-    Some(speed) => speed,
-    None => panic!("the default of frame.time_scale is a speed"),
-};
+/// The speed of `scale`, a declared value of `frame.time_scale`, at compile time: a value
+/// outside the speeds a `SimSpeed` holds stops the compilation.
+const fn declared_speed(scale: f64) -> SimSpeed {
+    match SimSpeed::new(scale) {
+        Some(speed) => speed,
+        None => panic!("a declared value of frame.time_scale is a speed"),
+    }
+}
+
+/// The speed of the declared default of `frame.time_scale`.
+const DEFAULT_TIME_SCALE: SimSpeed = declared_speed(FrameTimeSettings::TIME_SCALE_DEFAULT);
+
+/// The speeds of the declared bounds of `frame.time_scale`, converted as a value is: a speed
+/// is compared to them, so that a bound is never refused for the rounding of its conversion
+/// (amendment 11 point 51 (g)).
+const TIME_SCALE_SPEEDS: (SimSpeed, SimSpeed) = (
+    declared_speed(*FrameTimeSettings::TIME_SCALE_RANGE.start()),
+    declared_speed(*FrameTimeSettings::TIME_SCALE_RANGE.end()),
+);
+
+/// The declared default of `frame.sim.variable.min_step_fraction`, a divisor: a default of
+/// zero stops the compilation.
+const DEFAULT_MIN_STEP_FRACTION: NonZeroU32 =
+    match NonZeroU32::new(FrameVariableStepSettings::MIN_STEP_FRACTION_DEFAULT) {
+        Some(fraction) => fraction,
+        None => panic!("the default of frame.sim.variable.min_step_fraction is not zero"),
+    };
 
 /// The values the conductor reads, each that of a setting of §9.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -69,8 +91,8 @@ pub struct FrameSettings {
     pub backlog_lots: u32,
     /// `frame.pipeline.max_pending_ticks`; `None`: `auto`.
     pub max_pending_ticks: Option<u32>,
-    /// `frame.sim.variable.min_step_fraction`.
-    pub min_step_fraction: u32,
+    /// `frame.sim.variable.min_step_fraction`, a divisor: never zero.
+    pub min_step_fraction: NonZeroU32,
     /// `frame.sim.variable.max_step_ticks`; `None`: `auto`.
     pub max_step_ticks: Option<u32>,
     /// `frame.lockstep.substeps`; `None`: `auto`.
@@ -95,7 +117,11 @@ pub struct FrameSettings {
 impl Default for FrameSettings {
     /// The declared defaults of every setting the conductor reads.
     fn default() -> Self {
-        Self::convert(&FrameConductorSettings::default(), DEFAULT_TIME_SCALE)
+        Self::convert(
+            &FrameConductorSettings::default(),
+            DEFAULT_TIME_SCALE,
+            DEFAULT_MIN_STEP_FRACTION,
+        )
     }
 }
 
@@ -212,19 +238,35 @@ impl FrameSettings {
     /// `setting.out_of_range`, naming the setting and its bounds: a value its registry would
     /// have refused.
     pub fn read(sets: &FrameConductorSettings) -> Result<Self, FrameError> {
+        // The values converted are checked as written, before their conversion (amendment 11
+        // point 51 (g)): every value within the bounds converts.
         let scale = sets.time.time_scale;
-        let range = FrameTimeSettings::TIME_SCALE_RANGE;
-        // Every speed within the bounds is one a `SimSpeed` holds.
+        let scales = FrameTimeSettings::TIME_SCALE_RANGE;
+        within(FrameTimeSettings::TIME_SCALE, scale, &scales)?;
         let speed = SimSpeed::new(scale)
-            .filter(|_| range.contains(&scale))
-            .ok_or_else(|| out_of_range(FrameTimeSettings::TIME_SCALE, scale, &range))?;
-        let read = Self::convert(sets, speed);
+            .ok_or_else(|| out_of_range(FrameTimeSettings::TIME_SCALE, scale, &scales))?;
+        let fraction = sets.variable.min_step_fraction;
+        let fractions = FrameVariableStepSettings::MIN_STEP_FRACTION_RANGE;
+        within(
+            FrameVariableStepSettings::MIN_STEP_FRACTION,
+            fraction,
+            &fractions,
+        )?;
+        let fraction = NonZeroU32::new(fraction).ok_or_else(|| {
+            out_of_range(
+                FrameVariableStepSettings::MIN_STEP_FRACTION,
+                fraction,
+                &fractions,
+            )
+        })?;
+        let read = Self::convert(sets, speed, fraction);
         read.check()?;
         Ok(read)
     }
 
-    /// The values of `sets`, the time scale at `speed`.
-    fn convert(sets: &FrameConductorSettings, speed: SimSpeed) -> Self {
+    /// The values of `sets`, the time scale at `speed` and the divisor of a variable step
+    /// `fraction`, converted already.
+    fn convert(sets: &FrameConductorSettings, speed: SimSpeed, fraction: NonZeroU32) -> Self {
         let phase_master = sets
             .output
             .phase_master
@@ -241,7 +283,7 @@ impl FrameSettings {
             max_backlog_ticks: sets.sim.max_backlog_ticks,
             backlog_lots: sets.sim.backlog_lots,
             max_pending_ticks: sets.pipeline.max_pending_ticks,
-            min_step_fraction: sets.variable.min_step_fraction,
+            min_step_fraction: fraction,
             max_step_ticks: sets.variable.max_step_ticks,
             lockstep_substeps: sets.lockstep.substeps,
             settings_mailbox_slots: count(sets.mailbox.mailbox_slots),
@@ -275,11 +317,16 @@ impl FrameSettings {
             self.pipeline_slots,
             &FramePipelineSettings::SLOTS_RANGE,
         )?;
-        within(
-            FrameTimeSettings::TIME_SCALE,
-            self.time_scale.as_f64(),
-            &FrameTimeSettings::TIME_SCALE_RANGE,
-        )?;
+        // A speed against the speeds of the bounds: exact, as a value of `SimSpeed` is.
+        let (slowest, fastest) = TIME_SCALE_SPEEDS;
+        let scale = self.time_scale.as_f64();
+        if !(slowest.as_f64()..=fastest.as_f64()).contains(&scale) {
+            return Err(out_of_range(
+                FrameTimeSettings::TIME_SCALE,
+                scale,
+                &FrameTimeSettings::TIME_SCALE_RANGE,
+            ));
+        }
         within(
             FrameSimSettings::CATCHUP_SPAN_MS,
             self.catchup_span_ms,
@@ -307,7 +354,7 @@ impl FrameSettings {
         )?;
         within(
             FrameVariableStepSettings::MIN_STEP_FRACTION,
-            self.min_step_fraction,
+            self.min_step_fraction.get(),
             &FrameVariableStepSettings::MIN_STEP_FRACTION_RANGE,
         )?;
         optional_within(
@@ -497,5 +544,46 @@ mod tests {
         };
         assert_eq!(settings.helper_slice().0, u64::from(most + 1) * NS_PER_MS);
         assert!(settings.check().is_err());
+    }
+
+    /// The highest bound of `range`, or its lowest.
+    fn bound_of<T: Copy>(range: &RangeInclusive<T>, highest: bool) -> T {
+        if highest {
+            *range.end()
+        } else {
+            *range.start()
+        }
+    }
+
+    /// Each setting converted for the conductor is read at both of its bounds: a bound is
+    /// checked as written, before its conversion, and the lowest time scale used to be refused
+    /// once rounded to a speed (amendment 11 point 51 (g)).
+    #[test]
+    fn converted_settings_hold_at_both_bounds() {
+        let read = |sets: &FrameConductorSettings, what: &str| {
+            if let Err(error) = FrameSettings::read(sets) {
+                panic!("{what}: {error}");
+            }
+        };
+        for highest in [false, true] {
+            let mut sets = FrameConductorSettings::default();
+            sets.time.time_scale = bound_of(&FrameTimeSettings::TIME_SCALE_RANGE, highest);
+            read(&sets, "frame.time_scale");
+            let mut sets = FrameConductorSettings::default();
+            sets.variable.min_step_fraction =
+                bound_of(&FrameVariableStepSettings::MIN_STEP_FRACTION_RANGE, highest);
+            read(&sets, "frame.sim.variable.min_step_fraction");
+            let mut sets = FrameConductorSettings::default();
+            sets.wait.precision_window =
+                bound_of(&FrameWaitSettings::PRECISION_WINDOW_RANGE, highest);
+            read(&sets, "frame.wait.precision_window");
+            let mut sets = FrameConductorSettings::default();
+            sets.tracks.initial = bound_of(&FrameTracksSettings::INITIAL_RANGE, highest);
+            sets.tracks.limit = bound_of(&FrameTracksSettings::LIMIT_RANGE, highest);
+            sets.pipeline.slots = bound_of(&FramePipelineSettings::SLOTS_RANGE, highest);
+            sets.mailbox.mailbox_slots =
+                bound_of(&FrameMailboxSettings::MAILBOX_SLOTS_RANGE, highest);
+            read(&sets, "the counts");
+        }
     }
 }

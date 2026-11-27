@@ -510,10 +510,9 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
 /// every step is stopped, so that every slot waits for it and the main track cannot play its
 /// turn. Lots of service fill the master's mailbox, of the fewest places its setting admits;
 /// the next, behind steps that found no slot, puts the next version on the route, where it
-/// waits for the
-/// master's image: the service is held back, the main track with it. Only the image of the turn
-/// empties the master's mailbox: it leaves, and the versions on the route reach it; once the
-/// second stage goes on, the steps and the last version too.
+/// waits for the master's image: the service is held back, the main track with it. Only the
+/// image of the turn empties the master's mailbox: it leaves, and the versions on the route
+/// reach it; once the second stage goes on, the steps and the last version too.
 #[test]
 fn a_main_track_held_for_its_service_never_holds_the_image_back() {
     within(|| {

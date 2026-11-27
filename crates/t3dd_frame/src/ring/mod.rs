@@ -31,6 +31,7 @@ use std::collections::VecDeque;
 
 use t3dd_base::{EngineError, TickIndex, TrackId, message};
 
+use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
 
 /// Fixed (structure): the fewest slots of a ring, one in a lot of steps, one published for
@@ -50,9 +51,9 @@ pub struct FrameSlot {
 }
 
 impl FrameSlot {
-    /// A slot of `track` whose segment index holds `capacity` steps, reserved now.
+    /// A slot of `track` whose segment index holds `capacity` steps, reserved now; nothing is
+    /// raised: its ring checks the capacity it gives.
     pub fn new(track: TrackId, capacity: usize) -> Self {
-        let capacity = capacity.max(1);
         Self {
             track,
             first: TickIndex(0),
@@ -191,8 +192,9 @@ impl FrameRing {
     ///
     /// # Errors
     ///
-    /// `setting.out_of_range`: fewer slots than `MIN_RING_SLOTS`, the least a ring works with;
-    /// the message cites it. Nothing is raised in silence.
+    /// `setting.out_of_range`: fewer slots than `MIN_RING_SLOTS`, the least a ring works with,
+    /// or slots of fewer steps than the lower bound of `frame.pipeline.max_pending_ticks`; the
+    /// message cites the bounds. Nothing is raised in silence.
     pub fn new(
         track: TrackId,
         slots: usize,
@@ -201,6 +203,10 @@ impl FrameRing {
     ) -> Result<Self, FrameError> {
         if slots < usize::from(MIN_RING_SLOTS) {
             return Err(too_few_slots(slots));
+        }
+        let steps = FramePipelineSettings::MAX_PENDING_TICKS_RANGE;
+        if u64::try_from(capacity).unwrap_or(u64::MAX) < u64::from(*steps.start()) {
+            return Err(too_few_steps(capacity));
         }
         Ok(Self {
             track,
@@ -556,6 +562,18 @@ fn too_few_slots(slots: usize) -> FrameError {
     )
 }
 
+/// The refusal of slots of `capacity` steps, fewer than `frame.pipeline.max_pending_ticks`
+/// admits.
+fn too_few_steps(capacity: usize) -> FrameError {
+    let steps = FramePipelineSettings::MAX_PENDING_TICKS_RANGE;
+    EngineError::new(
+        t3dd_settings::codes::OUT_OF_RANGE,
+        message!("a slot of frame holds {capacity} steps, outside the bounds of frame.pipeline.max_pending_ticks, {least} to {most}",
+                 capacity = capacity, least = *steps.start(), most = *steps.end();
+                 hint = "raise frame.pipeline.max_pending_ticks"; hint_command = "setting.set"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -586,6 +604,26 @@ mod tests {
                 .contains(&format!("at least {fewest} slots"))
         );
         assert_eq!(ring_of(fewest, ONE).slots(), fewest);
+    }
+
+    /// Slots of fewer steps than `frame.pipeline.max_pending_ticks` admits are refused, the
+    /// bounds cited; a slot used to be raised to one step in silence.
+    #[test]
+    fn a_ring_of_slots_too_small_is_refused() {
+        let steps = FramePipelineSettings::MAX_PENDING_TICKS_RANGE;
+        let fewest = usize::try_from(*steps.start()).unwrap_or(usize::MAX);
+        let fewest_slots = usize::from(MIN_RING_SLOTS);
+        let Err(error) = FrameRing::new(TRACK, fewest_slots, fewest - 1, ONE) else {
+            panic!("slots under the fewest steps are refused");
+        };
+        assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
+        let text = error.to_string();
+        assert!(
+            text.contains(&format!("{} to {}", steps.start(), steps.end())),
+            "{text}"
+        );
+        assert!(FrameRing::new(TRACK, fewest_slots, fewest, ONE).is_ok());
+        assert_eq!(FrameSlot::new(TRACK, 0).capacity(), 0);
     }
 
     /// One stage, the phase master.

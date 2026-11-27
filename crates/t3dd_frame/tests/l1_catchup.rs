@@ -15,6 +15,9 @@ use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec, TrackState};
 /// The lots of lag a track tolerates: the declared default of `frame.sim.backlog_lots`.
 const BACKLOG_LOTS: u32 = FrameSimSettings::BACKLOG_LOTS_DEFAULT;
 
+/// The divisor of a variable step the tests take.
+const MIN_STEP_FRACTION: core::num::NonZeroU32 = core::num::NonZeroU32::new(64).unwrap();
+
 /// The default of `frame.sim.catchup_span_ms` (§9).
 const CATCHUP_SPAN_MS: u32 = 67;
 
@@ -28,7 +31,7 @@ fn settings(rate: Rate, speed: SimSpeed) -> ClockSettings {
         speed,
         limits: CatchupLimits::derived(ticks_per_job_for_span(rate, CATCHUP_SPAN_MS), BACKLOG_LOTS),
         variable: VariableBounds {
-            min_step_fraction: 64,
+            min_step_fraction: MIN_STEP_FRACTION,
             max_step_ticks: 8,
         },
         lockstep_substeps: 1,

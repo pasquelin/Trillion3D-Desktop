@@ -7,7 +7,7 @@ use t3dd_frame::conductor::{ConductorDrive, FrameConductor, FrameSettings, ParkW
 use t3dd_frame::settings::{FrameMailboxSettings, FrameWaitSettings};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
-use crate::l2_common::{config, one_level, within};
+use crate::l2_common::{config, one_level, wakes, within};
 
 /// What making a conductor of `settings` gives: its error, if it is refused.
 fn made(settings: &FrameSettings) -> Option<t3dd_frame::track::FrameError> {
@@ -23,7 +23,7 @@ fn made(settings: &FrameSettings) -> Option<t3dd_frame::track::FrameError> {
     let waiter = Box::new(ParkWaiter::new(
         scheduler.clock(),
         NanoDuration(0),
-        settings.wait_precision_window,
+        wakes(settings.wait_precision_window),
     ));
     FrameConductor::new(
         settings,

@@ -16,6 +16,9 @@ use t3dd_frame::track::{
 /// The lots of lag a track tolerates: the declared default of `frame.sim.backlog_lots`.
 const BACKLOG_LOTS: u32 = FrameSimSettings::BACKLOG_LOTS_DEFAULT;
 
+/// The divisor of a variable step the tests take.
+const MIN_STEP_FRACTION: core::num::NonZeroU32 = core::num::NonZeroU32::new(64).unwrap();
+
 /// `frame.tracks.initial` and `frame.tracks.limit` at their defaults (§9).
 const TRACKS_INITIAL: usize = 4;
 const TRACKS_LIMIT: usize = 256;
@@ -38,7 +41,7 @@ fn track(name: &str, now: Nanos) -> SimTrack {
         speed: SimSpeed::NORMAL,
         limits: CatchupLimits::derived(ticks_per_job_for_span(rate, 67), BACKLOG_LOTS),
         variable: VariableBounds {
-            min_step_fraction: 64,
+            min_step_fraction: MIN_STEP_FRACTION,
             max_step_ticks: 8,
         },
         lockstep_substeps: 1,

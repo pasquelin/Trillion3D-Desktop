@@ -42,12 +42,19 @@ pub enum StepMode {
     Variable,
 }
 
-/// The bounds of a variable step, in nominal steps.
+/// The bounds of a variable step, in nominal steps. Its divisor is never zero, by its type:
+///
+/// ```compile_fail,E0308
+/// let bounds = t3dd_frame::clock::VariableBounds {
+///     min_step_fraction: 0,
+///     max_step_ticks: 8,
+/// };
+/// ```
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct VariableBounds {
     /// A step lasts at least the nominal step divided by this:
     /// `frame.sim.variable.min_step_fraction`.
-    pub min_step_fraction: u32,
+    pub min_step_fraction: NonZeroU32,
     /// A step lasts at most this many nominal steps: `frame.sim.variable.max_step_ticks`.
     pub max_step_ticks: u32,
 }
@@ -409,7 +416,8 @@ impl TrackClock {
     /// at the track's speed in real time, the nominal step otherwise; within the bounds.
     fn variable_duration(&self, now: Nanos) -> u64 {
         let nominal = self.step.duration_ns;
-        let shortest = (nominal / u64::from(self.variable.min_step_fraction.max(1))).max(1);
+        // At least a nanosecond: a step of no duration is not a step.
+        let shortest = (nominal / u64::from(self.variable.min_step_fraction.get())).max(1);
         let longest = nominal
             .saturating_mul(u64::from(self.variable.max_step_ticks))
             .max(shortest);
@@ -573,6 +581,9 @@ mod tests {
     use super::super::catchup::ticks_per_job_for_span;
     use super::*;
 
+    /// The divisor of a variable step the tests take.
+    const FRACTION: NonZeroU32 = NonZeroU32::new(64).unwrap();
+
     fn settings(mode: ClockMode, rate: Rate) -> ClockSettings {
         ClockSettings {
             mode,
@@ -582,7 +593,7 @@ mod tests {
                 crate::settings::FrameSimSettings::BACKLOG_LOTS_DEFAULT,
             ),
             variable: VariableBounds {
-                min_step_fraction: 64,
+                min_step_fraction: FRACTION,
                 max_step_ticks: 8,
             },
             lockstep_substeps: 5,

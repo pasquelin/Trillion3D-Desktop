@@ -12,11 +12,12 @@
 //! No `unsafe`, no spin: one wake of a thread more per deadline. Written and tested on every
 //! system; the default under Windows and Xbox until the boundary crate of P2 exists.
 
+use core::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
-use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
+use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos, message};
 use t3dd_tasks::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, Scheduler,
 };
@@ -186,12 +187,13 @@ impl HelperSleepWaiter {
     ///
     /// # Errors
     ///
-    /// The scheduler refused a thread (`task.too_many_threads`, `task.thread_spawn_failed`).
+    /// No helper (`setting.out_of_range`): a wait without a helper would never wake. The
+    /// scheduler refused a thread (`task.too_many_threads`, `task.thread_spawn_failed`).
     pub fn new(
         scheduler: &Scheduler,
         helpers: u32,
         slice: NanoDuration,
-        window: usize,
+        window: NonZeroUsize,
     ) -> Result<Self, FrameError> {
         Self::with_sleep(scheduler, helpers, HelperSleep::PLATFORM, slice, window)
     }
@@ -201,15 +203,21 @@ impl HelperSleepWaiter {
     ///
     /// # Errors
     ///
-    /// The scheduler refused a thread (`task.too_many_threads`, `task.thread_spawn_failed`).
+    /// No helper (`setting.out_of_range`), nothing raised; the scheduler refused a thread
+    /// (`task.too_many_threads`, `task.thread_spawn_failed`).
     pub fn with_sleep(
         scheduler: &Scheduler,
         helpers: u32,
         sleep: HelperSleep,
         slice: NanoDuration,
-        window: usize,
+        window: NonZeroUsize,
     ) -> Result<Self, FrameError> {
-        let count = usize::try_from(helpers.max(1)).unwrap_or(1);
+        if helpers == 0 {
+            return Err(no_helper());
+        }
+        // A count of 32 bits fits the index of every target the engine runs on (32 bits or
+        // more).
+        let count = usize::try_from(helpers).unwrap_or(usize::MAX);
         let woken = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(Shared {
             conductor: std::thread::current(),
@@ -304,6 +312,15 @@ impl HelperSleepWaiter {
         }
         false
     }
+}
+
+/// The refusal of a wait with helpers and no helper, which would never wake.
+fn no_helper() -> FrameError {
+    EngineError::new(
+        t3dd_settings::codes::OUT_OF_RANGE,
+        message!("a wait with helpers needs at least one helper: none asked";
+                 hint = "raise frame.wait.helper_threads"; hint_command = "setting.set"),
+    )
 }
 
 /// Asks the helpers to stop, and wakes them so that they see it.

@@ -7,7 +7,7 @@
 //! The instants of the engine (`Nanos`) have their own origin: each wait converts its
 //! deadline once, by one reading of each clock, to the clock of the system.
 
-use core::num::NonZeroU32;
+use core::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -57,7 +57,7 @@ pub struct FutexDeadlineWaiter {
 impl FutexDeadlineWaiter {
     /// A waiter: `clock` is the engine's, `window` the wakes its precision is measured over.
     /// Its handle wakes whichever thread waits on it: the conductor's.
-    pub fn new(clock: MonotonicClock, window: usize) -> Self {
+    pub fn new(clock: MonotonicClock, window: NonZeroUsize) -> Self {
         let word = Arc::new(FutexWord::default());
         Self {
             clock,
@@ -137,7 +137,10 @@ mod tests {
     #[test]
     fn futex_wake_before_wait_returns_at_once() {
         let clock = MonotonicClock::start();
-        let mut waiter = FutexDeadlineWaiter::new(clock, 16);
+        let Some(wakes) = NonZeroUsize::new(16) else {
+            panic!("a window of wakes");
+        };
+        let mut waiter = FutexDeadlineWaiter::new(clock, wakes);
         let handle = waiter.wake_handle();
         // A far deadline, not none: a wait that missed the wake fails at it, never hangs.
         let far = Nanos(clock.now().0 + 10_000_000_000);

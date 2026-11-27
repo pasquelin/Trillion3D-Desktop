@@ -44,7 +44,13 @@ pub struct ServiceDue(pub Option<Nanos>);
 
 /// The mailbox of a track or an output stage: a ring of `frame.settings.mailbox_slots`
 /// buffers, each with the first step not planned when its version was born. It leaves with
-/// each lot of its owner; node 1 of a step lot (the root node of an image) empties it.
+/// each lot of its owner; node 1 of a step lot (the root node of an image) empties it. Only
+/// the conductor makes one, of the places it checked: a mailbox of no place, always full,
+/// would hold the service back for ever.
+///
+/// ```compile_fail,E0624
+/// let mailbox = t3dd_frame::conductor::SettingsMailbox::new(0);
+/// ```
 #[derive(Debug)]
 pub struct SettingsMailbox {
     slots: VecDeque<(TrackDelta, TickIndex)>,
@@ -54,7 +60,7 @@ pub struct SettingsMailbox {
 impl SettingsMailbox {
     /// A mailbox of `capacity` places, reserved now: `frame.settings.mailbox_slots`, which
     /// arrives checked against its bounds (`FrameSettings::check`); nothing is raised here.
-    pub fn new(capacity: usize) -> Self {
+    pub(crate) fn new(capacity: usize) -> Self {
         Self {
             slots: VecDeque::with_capacity(capacity),
             capacity,
