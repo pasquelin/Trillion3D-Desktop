@@ -243,12 +243,24 @@ impl Host {
 }
 
 impl Drop for Host {
+    /// The input closed, the program is waited for until its output ends, within `STUCK`: a
+    /// stop that blocks is seen by every test. Past the bound, it is killed, never left.
     fn drop(&mut self) {
         drop(self.input.take());
-        if matches!(self.child.try_wait(), Ok(None)) {
+        let ended = loop {
+            match self.lines_in.recv_timeout(STUCK) {
+                Ok(_) => {}
+                Err(RecvTimeoutError::Disconnected) => break true,
+                Err(RecvTimeoutError::Timeout) => break false,
+            }
+        };
+        if !ended {
             let _killed = self.child.kill();
         }
         let _waited = self.child.wait();
+        if !ended && !std::thread::panicking() {
+            panic!("the program does not stop when its input ends");
+        }
     }
 }
 
