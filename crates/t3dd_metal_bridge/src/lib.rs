@@ -204,7 +204,8 @@ pub use residency::{ServiceError, ServicePoint};
     target_os = "visionos"
 ))]
 pub use surface::{
-    BridgeSurface, FinalCopy, HdrMetadata, LayerDesc, LayerExtent, MainThreadMarker,
+    APPLE_LINK_LATENCY_FRAMES, BridgeSurface, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink,
+    FinalCopy, FrameRateRange, HdrMetadata, LayerDesc, LayerExtent, LinkUpdate, MainThreadMarker,
     SurfaceCounters, SurfaceImage, create_surface, main_thread,
 };
 #[cfg(any(
@@ -311,6 +312,9 @@ pub enum BridgeError {
     /// An image of another surface, or of a chain recreated since it was taken
     /// (`gpu.surface.image_stale`, P87).
     SurfaceImageStale,
+    /// A presentation at a time, or after a minimum duration, asked of a surface that has a live
+    /// display link (`gpu.surface.target_time_with_link`, P158).
+    TargetTimeWithLink,
 }
 
 impl BridgeError {
@@ -349,6 +353,7 @@ impl BridgeError {
             Self::LinkEnded => "gpu.surface.link_ended",
             Self::LinkOutOfBounds => "gpu.surface.link_out_of_bounds",
             Self::SurfaceImageStale => "gpu.surface.image_stale",
+            Self::TargetTimeWithLink => "gpu.surface.target_time_with_link",
         }
     }
 }

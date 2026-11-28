@@ -1,26 +1,31 @@
-//! The surface of a window: the presentation layer of Metal and its image to present
-//! (`docs/design/gpu.md` §3.20, demands 1 and 5; F21 of the audit: P83, P84, P86, P87, P111,
-//! P112, P150, P154, P158, P169, P170, P177, P181).
+//! The surface of a window: the presentation layer of Metal, its image to present, and its
+//! display link (`docs/design/gpu.md` §3.20, demands 1, 2 and 5; F21 of the audit: P83, P84, P86,
+//! P87, P111, P112, P150, P154 to P158, P169, P170, P177, P181, P185 to P189).
 //!
 //! **What the main thread holds.** A view of AppKit or of UIKit is an object of the main thread.
 //! It lives in **the table of the main thread** of this crate (a `thread_local!`, touched only
 //! once `MainThreadMarker` exists, so only the main thread's is ever read): one entry per surface
-//! of a window holds its child view (AppKit) or the layer it added under the view's (UIKit). The
-//! surface holds only the rank of its entry, a flag "finished" it shares with the entry, and the
-//! layer. No borrow of the table nests in another, and no message that may call back into this
-//! crate is sent while it is borrowed.
+//! of a window holds its child view (AppKit) or the layer it added under the view's (UIKit), its
+//! display link and the link's delegate, and the generation of its link. The surface holds only
+//! the rank of its entry, a flag "finished" it shares with the entry, the layer and the receiving
+//! side of the link's sink. No borrow of the table nests in another: the delegate never touches
+//! it, and no message that may call back into this crate is sent while it is borrowed.
 //!
 //! **The layer** (`CAMetalLayer`) is declared `Sendable` by Apple: the surface keeps it, and
 //! takes its images (`nextDrawable`) on the thread that holds the surface, which may move (the
-//! mark P177). Its attachment and its size are set on the main thread, with the marker of
+//! mark P177). Its attachment, its size and its link are set on the main thread, with the marker of
 //! `objc2` (P154): those functions take a [`MainThreadMarker`], which exists only on the main
 //! thread, and [`main_thread`] refuses by its name elsewhere (`gpu.not_main_thread`).
 //!
-//! **The end.** A surface is destroyed on the main thread: its child view leaves its parent (or
-//! its layer its parent layer), and its entry is given back. A surface dropped elsewhere (a fault
-//! of the caller) can send no message: it raises its flag, and the next call of the boundary on
-//! the main thread ([`create_surface`], `resize_layer`) ends the entries whose flag is up. Until
-//! then the last image stays visible in the view (that a layer keeps its last content is not
+//! **The end.** A surface is destroyed on the main thread: its link is invalidated before its
+//! delegate goes (P156), its child view leaves its parent (or its layer its parent layer), its
+//! entry is given back and the generation of its link moves on, so that every
+//! [`DisplayLinkControl`] of it is refused (`gpu.surface.link_ended`) with no message. A surface
+//! dropped elsewhere (a fault of the caller) can send no message: it raises its flag, the delegate
+//! delivers nothing more, and the next call of the boundary on the main thread (a setting of a
+//! link, `display_link`, [`create_surface`], `resize_layer`) ends the entries whose flag is up.
+//! Until then a running link still wakes the main thread at each refresh, delivering nothing, and
+//! the last image stays visible in the view (that a layer keeps its last content is not
 //! verified).
 
 use core::cell::RefCell;
@@ -29,13 +34,17 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::thread::Thread;
 
-use objc2::msg_send;
 use objc2::rc::{Allocated, Retained};
-use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
-use objc2_foundation::{NSRect, NSSize};
+use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
+use objc2_foundation::{NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize};
 use objc2_metal::{MTL4CommandQueue, MTLDrawable, MTLTexture};
-use objc2_quartz_core::{CAEDRMetadata, CAMetalDrawable, CAMetalLayer};
+use objc2_quartz_core::{
+    CAEDRMetadata, CAFrameRateRange, CAMetalDisplayLink, CAMetalDisplayLinkDelegate,
+    CAMetalDisplayLinkUpdate, CAMetalDrawable, CAMetalLayer,
+};
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 
 pub use objc2::MainThreadMarker;
@@ -44,6 +53,12 @@ use crate::BridgeError;
 use crate::device::{BridgeDevice, DeviceId};
 use crate::memory::TextureFormat;
 use crate::queue::{NativeQueue, QueueObject};
+
+/// Fixed (standard): the latencies a display link admits, in images (`docs/design/gpu.md` §9,
+/// `APPLE_LINK_LATENCY_FRAMES`; fiche `preferredFrameLatency` of `CAMetalDisplayLink`: "the only
+/// acceptable values are 1.0 and 2.0", read on 2026-11-28). No message gives it: each setting is
+/// compared with it (P155).
+pub const APPLE_LINK_LATENCY_FRAMES: [u8; 2] = [1, 2];
 
 /// Fixed (standard): the formats of this crate a presentation layer takes, among those the fiche
 /// `pixelFormat` of `CAMetalLayer` lists (8-bit BGRA, normalized, and 16-bit float RGBA). Which
@@ -115,11 +130,53 @@ pub struct LayerExtent {
     pub height: u32,
 }
 
+/// The range of rates a display link is asked for, in images per second (§4, P155).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameRateRange {
+    /// The lowest.
+    pub minimum_hz: f32,
+    /// The highest.
+    pub maximum_hz: f32,
+    /// The rate preferred inside the range, if any.
+    pub preferred_hz: Option<f32>,
+}
+
+/// What a display link is made with (§4, P155).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DisplayLinkDesc {
+    /// The images in flight: 1 or 2 ([`APPLE_LINK_LATENCY_FRAMES`]).
+    pub latency_frames: u8,
+    /// The range of its rates.
+    pub rate: FrameRateRange,
+}
+
+/// What the caller gives a display link (§4, amendment 4, line 1): the thread the delegate wakes
+/// after every update, deposited or refused. No code of the caller runs on the main thread.
+#[derive(Debug, Clone)]
+pub struct DisplayLinkSink {
+    /// The thread to wake (`unpark`): the thread of presentation.
+    pub wake: Thread,
+}
+
+/// The newest update of a display link (§4, amendment 4, line 1): its two times, in the clock of
+/// Core Animation, in seconds (their base is not written in the fiche: brought to the monotonic
+/// clock of the engine by `metal-L1`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LinkUpdate {
+    /// When the rendering of the image must be done (`targetTimestamp`).
+    pub render_deadline: f64,
+    /// When the system expects the image to show (`targetPresentationTimestamp`).
+    pub target_display: f64,
+}
+
 /// The counts of a surface (§3.20, "les comptes").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SurfaceCounters {
     /// Acquisitions that found no image.
     pub missed: u64,
+    /// Images of the link let go without presentation: the sink's place taken, or a newer update
+    /// taken by `link_update` (P157).
+    pub link_refused: u64,
 }
 
 /// The metadata of extended range given to a layer (F21 `set_hdr_metadata`, P112; the
@@ -157,16 +214,121 @@ pub(crate) struct LayerImage(pub(crate) Retained<ProtocolObject<dyn CAMetalDrawa
 
 // SAFETY: P177 — not verified: Apple writes no rule for a drawable used on another thread than
 // the one that took it (its fiche says nothing of threads). One owner at a time: taken by the
-// `acquire`, it moves through the surface image and the batch that presents it, each a move; nothing shares it by reference, so
-// no `Sync`.
+// delegate of the link on the main thread or by `acquire`, it moves through the sink, the surface,
+// the surface image and the batch that presents it, each a move; nothing shares it by reference,
+// so no `Sync`.
 unsafe impl Send for LayerImage {}
 
-/// What a surface shares with its entry of the table.
+/// What a surface shares with its entry of the table and its delegate.
 #[derive(Debug, Default)]
 struct SurfaceShared {
-    /// Raised by the death of the surface (`Release`): the next call of the boundary on the main
-    /// thread ends the entry (`Acquire`).
+    /// Raised by the death of the surface (`Release`): the delegate delivers nothing more, and
+    /// the next call of the boundary on the main thread ends the entry (`Acquire`).
     finished: AtomicBool,
+    /// Images of the link let go without presentation.
+    refused: AtomicU64,
+}
+
+/// An image the link gives, and its two times in the clock of Core Animation, in seconds.
+#[derive(Debug)]
+struct LinkImage {
+    image: LayerImage,
+    update: LinkUpdate,
+}
+
+/// What the delegate of a link holds: `Sync` values alone (P189).
+struct LinkIvars {
+    shared: Arc<SurfaceShared>,
+    sink: SyncSender<LinkImage>,
+    /// The thread of presentation, woken after every update (amendment 4, line 1).
+    wake: Thread,
+}
+
+define_class!(
+    // SAFETY: P186 — the superclass is `NSObject`, on every system of Apple, which asks nothing
+    // of a subclass; no method of it is overridden, and the class has no `Drop`. Its one
+    // constructor (`LinkDelegate::made`) sets the ivars, then calls `init` of `NSObject` once, on
+    // the main thread (`MainThreadOnly`: the allocation takes the marker). Its name is the default
+    // of the macro (module, type and version of the crate), unique in the process.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = LinkIvars]
+    struct LinkDelegate;
+
+    // SAFETY: P187 — `NSObjectProtocol` is realized by `NSObject`; nothing of it is overridden.
+    unsafe impl NSObjectProtocol for LinkDelegate {}
+
+    // SAFETY: P187 — the protocol has one method, required (fiche `CAMetalDisplayLink`, read on
+    // 2026-11-28), realized below; it asks nothing more.
+    unsafe impl CAMetalDisplayLinkDelegate for LinkDelegate {
+        // SAFETY: P188 — the signature is the one of the method of the trait
+        // `CAMetalDisplayLinkDelegate` of `objc2-quartz-core` 0.3.2, made from the headers of
+        // Apple (`- (void) metalDisplayLink:(CAMetalDisplayLink *) link needsUpdate:
+        // (CAMetalDisplayLinkUpdate *) update;`): two objects, nothing given back. That `objc2`
+        // compares it itself is not verified. P189 — the body touches only `Sync` ivars and the
+        // update received, which it does not keep: safe on any thread; the thread Apple calls it
+        // on is not written (not verified).
+        #[unsafe(method(metalDisplayLink:needsUpdate:))]
+        fn link_needs_update(&self, _link: &CAMetalDisplayLink, update: &CAMetalDisplayLinkUpdate) {
+            self.deliver(update);
+        }
+    }
+);
+
+impl LinkDelegate {
+    /// The delegate of one link, which writes in `sink` and wakes `wake`. On the main thread, off
+    /// the image.
+    fn made(main: MainThreadMarker, ivars: LinkIvars) -> Retained<Self> {
+        let this = Self::alloc(main).set_ivars(ivars);
+        // SAFETY: P186 — `init` of `NSObject`, called once on an object just allocated, its ivars
+        // set before, as the fiche of `define_class!` asks when the superclass's `init` is used.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    /// One update of the link (§3.20, "le délégué"): in a pool of its own (P181), the flag
+    /// "finished" read (raised: nothing more); the image and its two times given to the sink, or
+    /// the image counted and let go if its place is taken; then the thread of presentation woken,
+    /// in both cases (amendment 4, line 1). No allocation (the place of the channel is reserved at
+    /// its making), no lock (the channel takes one only while a thread waits on it, which none
+    /// ever does here; `unpark` is an atomic swap, and a signal of a semaphore when the thread
+    /// sleeps: read in the source of the standard library, not a contract), no wait (`try_send`),
+    /// no touch of the table, no code of the caller.
+    fn deliver(&self, update: &CAMetalDisplayLinkUpdate) {
+        crate::autorelease::per_call(|| {
+            let ivars = self.ivars();
+            // `Acquire`: pairs with the `Release` of the death of the surface.
+            if ivars.shared.finished.load(Ordering::Acquire) {
+                return;
+            }
+            let image = LinkImage {
+                image: LayerImage(update.drawable()),
+                update: LinkUpdate {
+                    render_deadline: update.targetTimestamp(),
+                    target_display: update.targetPresentationTimestamp(),
+                },
+            };
+            if ivars.sink.try_send(image).is_err() {
+                ivars.shared.refused.fetch_add(1, Ordering::Relaxed);
+            }
+            // After the deposit: what `try_send` wrote is seen after the `park` this ends.
+            ivars.wake.unpark();
+        });
+    }
+}
+
+/// A display link and its delegate, which the link does not retain (P156).
+struct Link {
+    native: Retained<CAMetalDisplayLink>,
+    delegate: Retained<LinkDelegate>,
+}
+
+impl Link {
+    /// Ends the link: invalidated (it leaves every run loop, for every mode), then its delegate
+    /// is let go (P156: the link holds it weakly and never past this).
+    fn end(self) {
+        self.native.invalidate();
+        drop(self.delegate);
+    }
 }
 
 /// What a view of the system holds of a surface.
@@ -230,6 +392,9 @@ impl Host {
 
 /// An entry of the table of the main thread.
 struct Entry {
+    /// The generation of the entry's link: a link takes it at its making; the end of that link,
+    /// and the end of the entry, move it on, so that no control of an ended link ever matches.
+    generation: u64,
     held: Option<Held>,
 }
 
@@ -237,11 +402,15 @@ struct Entry {
 struct Held {
     host: Host,
     shared: Arc<SurfaceShared>,
+    link: Option<Link>,
 }
 
 impl Held {
     /// Ends what the entry held, on the main thread, out of every borrow of the table.
     fn end(self) {
+        if let Some(link) = self.link {
+            link.end();
+        }
         self.host.remove();
     }
 }
@@ -264,14 +433,18 @@ impl MainTable {
         }
         let rank = u32::try_from(self.entries.len()).map_err(|_| BridgeError::TableFull)?;
         self.free.reserve(self.entries.len() + 1);
-        self.entries.push(Entry { held: Some(held) });
+        self.entries.push(Entry {
+            generation: 0,
+            held: Some(held),
+        });
         Ok(rank)
     }
 
-    /// Takes what the entry `rank` holds: the entry is free.
+    /// Takes what the entry `rank` holds: the entry is free, its generation moved on.
     fn take(&mut self, rank: u32) -> Option<Held> {
         let entry = self.entries.get_mut(rank as usize)?;
         let held = entry.held.take()?;
+        entry.generation += 1;
         self.free.push(rank);
         Some(held)
     }
@@ -286,6 +459,17 @@ impl MainTable {
                 .is_some_and(|held| held.shared.finished.load(Ordering::Acquire))
         })?;
         self.take(u32::try_from(rank).ok()?)
+    }
+
+    /// The live link of a control, or `gpu.surface.link_ended`.
+    fn link(&self, control: &DisplayLinkControl) -> Result<&CAMetalDisplayLink, BridgeError> {
+        self.entries
+            .get(control.rank as usize)
+            .filter(|entry| entry.generation == control.generation)
+            .and_then(|entry| entry.held.as_ref())
+            .and_then(|held| held.link.as_ref())
+            .map(|link| &*link.native)
+            .ok_or(BridgeError::LinkEnded)
     }
 }
 
@@ -406,7 +590,7 @@ fn attach_uikit(view: &AnyObject, layer: &CAMetalLayer) -> Result<Host, BridgeEr
     Ok(Host::Sublayer(Retained::from(layer)))
 }
 
-/// A surface of a window (F21): the layer of Metal attached to a view, and its images.
+/// A surface of a window (F21): the layer of Metal attached to a view, its images, its link.
 /// `Send`, not `Sync`: it moves between the main thread and the thread of presentation, and its
 /// methods take `&mut self`.
 ///
@@ -439,6 +623,11 @@ pub struct BridgeSurface {
     /// Where an image acquired and not presented comes back to, held (P150), with its generation.
     home: SyncSender<HeldImage>,
     held: Receiver<HeldImage>,
+    /// The receiving side of the sink of its link, if it has one: a live link, as long as the
+    /// surface lives (a second link ends the first one only).
+    sink: Option<Receiver<LinkImage>>,
+    /// The image of the newest update taken by `link_update`, held for `acquire`.
+    link_image: Option<LayerImage>,
     /// The Metal 4 queues the residency set of the layer's images is set on (P180).
     queues: Box<[Retained<ProtocolObject<dyn MTL4CommandQueue>>]>,
     missed: u64,
@@ -482,6 +671,7 @@ pub fn create_surface(
             table.insert(Held {
                 host,
                 shared: Arc::clone(&shared),
+                link: None,
             })
         });
         let entry = match placed {
@@ -510,6 +700,8 @@ pub fn create_surface(
             largest_side,
             home,
             held,
+            sink: None,
+            link_image: None,
             queues,
             missed: 0,
         })
@@ -579,6 +771,7 @@ impl BridgeSurface {
     pub fn counters(&self) -> SurfaceCounters {
         SurfaceCounters {
             missed: self.missed,
+            link_refused: self.shared.refused.load(Ordering::Relaxed),
         }
     }
 
@@ -596,7 +789,7 @@ impl BridgeSurface {
 
     /// Takes the size the layer has now, after `resize_layer` on the main thread (F21
     /// `recreate`; P89): the generation moves on, the images held of the chain before are let go,
-    /// and those still out are refused at their presentation. Never waits.
+    /// and those still out are refused at their presentation. Never waits; the link, posed on the layer, is not touched.
     pub fn recreate(&mut self) {
         let size = self.layer.0.drawableSize();
         // The size was set by `resize_layer`, checked against the largest side, in whole pixels.
@@ -609,12 +802,14 @@ impl BridgeSurface {
 
     fn next_generation(&mut self) {
         self.generation += 1;
+        self.link_image = None;
         while self.held.try_recv().is_ok() {}
     }
 
     /// Sets the size of the layer's images to `extent`, and the frame of its child view (AppKit)
     /// or its own frame and scale (UIKit) to the bounds of the view, on the main thread (F21
-    /// `resize_layer`; P154). Then `recreate`, on the thread of the surface.
+    /// `resize_layer`; P154). The link is not touched. Then `recreate`, on the thread of the
+    /// surface.
     pub fn resize_layer(
         &mut self,
         extent: LayerExtent,
@@ -636,12 +831,90 @@ impl BridgeSurface {
         Ok(())
     }
 
-    /// Takes an image to present (F21 `acquire`; P86, P150, P181): an image held by the surface
-    /// first (acquired and not presented, of this chain); else `nextDrawable` of the layer, which
-    /// waits at most a second when every image is taken, then gives none (fiche read, P177): no
-    /// other bound can be given to it. `None` is counted. In a pool of its own.
+    /// Whether the surface has a live link: then no presentation at a time (P158).
+    pub(crate) fn linked(&self) -> bool {
+        self.sink.is_some()
+    }
+
+    /// Makes the display link of the layer, on the main thread (F21 `display_link`; P154 to
+    /// P156): its description within the bounds of P155 (`gpu.surface.link_out_of_bounds`); the
+    /// link made on this surface's layer, its delegate made once with it, its latency and range
+    /// set, posed on the run loop of the main thread in the common modes; the sink a channel of
+    /// one place, whose sending side the delegate holds with the thread of `sink` to wake, and
+    /// whose receiving side the surface holds. A second call ends the first link: the controls of
+    /// the first are refused after. Off the image: it allocates.
+    pub fn display_link(
+        &mut self,
+        desc: &DisplayLinkDesc,
+        sink: DisplayLinkSink,
+        main: MainThreadMarker,
+    ) -> Result<DisplayLinkControl, BridgeError> {
+        sweep(main);
+        let latency = link_latency(desc.latency_frames)?;
+        let range = link_range(&desc.rate)?;
+        let (sending, receiving) = sync_channel(1);
+        let delegate = LinkDelegate::made(
+            main,
+            LinkIvars {
+                shared: Arc::clone(&self.shared),
+                sink: sending,
+                wake: sink.wake,
+            },
+        );
+        let native =
+            CAMetalDisplayLink::initWithMetalLayer(CAMetalDisplayLink::alloc(), &self.layer.0);
+        native.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        native.setPreferredFrameLatency(latency);
+        native.setPreferredFrameRateRange(range);
+        // SAFETY: P155 — the common modes of the run loops, a constant of Foundation, read once.
+        let modes = unsafe { NSRunLoopCommonModes };
+        // SAFETY: P155 — the link is posed on the run loop of the main thread, from the main
+        // thread (the marker, P154): the one thread a run loop may be touched from without other
+        // care; the mode is the common modes.
+        unsafe { native.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), modes) };
+        let rank = self.entry;
+        let link = Link { native, delegate };
+        let placed = with_table(main, |table| {
+            let entry = table.entries.get_mut(rank as usize)?;
+            let held = entry.held.as_mut()?;
+            let before = held.link.replace(link);
+            if before.is_some() {
+                entry.generation += 1;
+            }
+            Some((entry.generation, before))
+        });
+        let (generation, before) = placed.ok_or(BridgeError::LinkEnded)?;
+        if let Some(before) = before {
+            before.end();
+        }
+        self.sink = Some(receiving);
+        self.link_image = None;
+        Ok(DisplayLinkControl { rank, generation })
+    }
+
+    /// The newest update of the link, on the thread of presentation (F21 `link_update`; amendment
+    /// 4, line 1): taken from the sink, never waiting; its image is held by the surface for
+    /// `acquire`, and replaces one held before, let go without presentation and counted (P157).
+    /// `None` without a link, or with no update since the last.
     ///
-    /// Cost: one receive on the channel of the held images, then one message. No allocation.
+    /// Cost: one receive on the sink. No allocation.
+    pub fn link_update(&mut self) -> Option<LinkUpdate> {
+        let newest = self.sink.as_ref()?.try_recv().ok()?;
+        if self.link_image.replace(newest.image).is_some() {
+            self.shared.refused.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(newest.update)
+    }
+
+    /// Takes an image to present (F21 `acquire`; P86, P150, P157, P181): an image held by the
+    /// surface first (acquired and not presented, of this chain); with a link, the image of the
+    /// newest update `link_update` took, else the one waiting in the sink, never waiting; without
+    /// a link, `nextDrawable` of the layer, which waits at most a second when every image is
+    /// taken, then gives none (fiche read, P177): no other bound can be given to it. `None` is
+    /// counted. In a pool of its own.
+    ///
+    /// Cost: one receive on the channel of the held images; under the link, one more receive at
+    /// most; without, one message. No allocation.
     pub fn acquire(&mut self) -> Option<SurfaceImage> {
         crate::autorelease::per_call(|| {
             while let Ok(held) = self.held.try_recv() {
@@ -649,8 +922,15 @@ impl BridgeSurface {
                     return Some(self.image(held.image));
                 }
             }
-            match self.layer.0.nextDrawable() {
-                Some(drawable) => Some(self.image(LayerImage(drawable))),
+            let taken = match &self.sink {
+                Some(sink) => self
+                    .link_image
+                    .take()
+                    .or_else(|| sink.try_recv().ok().map(|newest| newest.image)),
+                None => self.layer.0.nextDrawable().map(LayerImage),
+            };
+            match taken {
+                Some(image) => Some(self.image(image)),
                 None => {
                     self.missed += 1;
                     None
@@ -711,12 +991,13 @@ impl BridgeSurface {
 }
 
 impl Drop for BridgeSurface {
-    /// Destroys the surface. On the main thread: its child view or its layer taken out of the
-    /// view, its entry given back. Elsewhere (a fault of the caller): the flag "finished"
+    /// Destroys the surface. On the main thread: its link invalidated, then its delegate let go,
+    /// its child view or its layer taken out of the view, its entry given back and the
+    /// generation of its link moved on. Elsewhere (a fault of the caller): the flag "finished"
     /// raised, and nothing else; the next call of the boundary on the main thread ends the entry.
     /// The residency set of its images leaves the queues it was set on.
     fn drop(&mut self) {
-        // `Release`: what the surface did happens before what the sweep does next.
+        // `Release`: what the surface did happens before what the delegate and the sweep do next.
         self.shared.finished.store(true, Ordering::Release);
         if !self.queues.is_empty() {
             let images = self.layer.0.residencySet();
@@ -776,5 +1057,102 @@ impl Drop for SurfaceImage {
                 generation: self.generation,
             });
         }
+    }
+}
+
+/// The bounds of P155 on a latency: 1 or 2 images, as a value of the link.
+fn link_latency(frames: u8) -> Result<f32, BridgeError> {
+    if APPLE_LINK_LATENCY_FRAMES.contains(&frames) {
+        Ok(f32::from(frames))
+    } else {
+        Err(BridgeError::LinkOutOfBounds)
+    }
+}
+
+/// The bounds of P155 on a range of rates, which no fiche writes (the cautious way, not
+/// verified): every value finite and positive, the minimum at most the maximum, the preferred
+/// rate inside. No preferred rate is given to the link as zero, the value of none (the initializer
+/// of `CAFrameRateRange` takes it as optional; not verified).
+fn link_range(range: &FrameRateRange) -> Result<CAFrameRateRange, BridgeError> {
+    let fine = |rate: f32| rate.is_finite() && rate > 0.0;
+    let inside = range
+        .preferred_hz
+        .is_none_or(|rate| fine(rate) && range.minimum_hz <= rate && rate <= range.maximum_hz);
+    let bounded = fine(range.minimum_hz) && fine(range.maximum_hz);
+    if bounded && range.minimum_hz <= range.maximum_hz && inside {
+        Ok(CAFrameRateRange {
+            minimum: range.minimum_hz,
+            maximum: range.maximum_hz,
+            preferred: range.preferred_hz.unwrap_or_default(),
+        })
+    } else {
+        Err(BridgeError::LinkOutOfBounds)
+    }
+}
+
+/// The settings of a display link, without the surface (F21; §3.20 demand 2, "régler le lien
+/// sans prêter la surface"; P185): the rank of the entry of its link in the table of the main
+/// thread and the generation of the link, two integers, `Send` and `Sync` by its fields, no mark.
+///
+/// `display_link_control_is_send_and_sync`:
+///
+/// ```
+/// fn shared<T: Send + Sync>() {}
+/// shared::<t3dd_metal_bridge::DisplayLinkControl>();
+/// ```
+///
+/// `display_link_control_needs_the_main_thread`: a setting without the marker of the main thread
+/// does not compile.
+///
+/// ```compile_fail
+/// fn paused(control: &t3dd_metal_bridge::DisplayLinkControl) {
+///     let _ = control.set_paused(true);
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DisplayLinkControl {
+    rank: u32,
+    generation: u64,
+}
+
+impl DisplayLinkControl {
+    /// Pauses the link, or lets it run again, on the main thread. Refused once its link is
+    /// ended, with no message (`gpu.surface.link_ended`).
+    ///
+    /// Cost: the sweep (one atomic read per surface of a window), one borrow of the table, one
+    /// comparison of generation, one message to the link. No allocation.
+    pub fn set_paused(&self, paused: bool, main: MainThreadMarker) -> Result<(), BridgeError> {
+        sweep(main);
+        with_table(main, |table| {
+            table.link(self).map(|link| link.setPaused(paused))
+        })
+    }
+
+    /// Sets the images in flight of the link, 1 or 2 (P155, `gpu.surface.link_out_of_bounds`),
+    /// on the main thread, as [`Self::set_paused`].
+    pub fn set_latency(&self, frames: u8, main: MainThreadMarker) -> Result<(), BridgeError> {
+        sweep(main);
+        with_table(main, |table| {
+            let link = table.link(self)?;
+            let latency = link_latency(frames)?;
+            link.setPreferredFrameLatency(latency);
+            Ok(())
+        })
+    }
+
+    /// Sets the range of rates of the link (P155, `gpu.surface.link_out_of_bounds`), on the main
+    /// thread, as [`Self::set_paused`].
+    pub fn set_rate_range(
+        &self,
+        range: FrameRateRange,
+        main: MainThreadMarker,
+    ) -> Result<(), BridgeError> {
+        sweep(main);
+        with_table(main, |table| {
+            let link = table.link(self)?;
+            let range = link_range(&range)?;
+            link.setPreferredFrameRateRange(range);
+            Ok(())
+        })
     }
 }

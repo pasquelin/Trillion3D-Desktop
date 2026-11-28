@@ -1260,7 +1260,9 @@ impl NativeBatch {
     /// `compose` needs the pass of a shader, of `metal-pont-L2`: `gpu.path_blocked`), the output a
     /// live texture of this device with the use of copy source, the format of the layer
     /// (`gpu.usage_mismatch`) and the size of the image (`gpu.out_of_bounds`); one image per batch
-    /// (`gpu.invalid_description`). The image is presented by the submission of the batch, after its
+    /// (`gpu.invalid_description`); no time `at` while the surface has a live display link
+    /// (`gpu.surface.target_time_with_link`: Apple asserts on a presentation at a time with the
+    /// link). The image is presented by the submission of the batch, after its
     /// commands: Metal 4, the queue waits for the drawable before the command buffer, signals it
     /// after, then the drawable is presented; Metal 3, the command buffer presents it. `at`, a
     /// time of the clock of Core Animation in seconds, is when it is to show (P158: that a time
@@ -1287,6 +1289,10 @@ impl NativeBatch {
             }
             if !surface.owns(&image) {
                 return Err(BridgeError::SurfaceImageStale);
+            }
+            // Never at a time while a link serves the surface, whatever the image (P158).
+            if at.is_some() && surface.linked() {
+                return Err(BridgeError::TargetTimeWithLink);
             }
             let desc = surface.desc();
             if desc.final_copy != FinalCopy::Copy {
