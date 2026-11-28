@@ -259,6 +259,17 @@ impl Rest {
         self.armed || self.quiet
     }
 
+    /// The rest of a conductor that armed the wake and set `RESTING`, made without writing
+    /// either, the process's: what a test leaves to the conductor to give back.
+    #[cfg(test)]
+    pub(crate) fn resting() -> Self {
+        Self {
+            armed: true,
+            quiet: true,
+            ..Self::default()
+        }
+    }
+
     /// A track of the loop is awake again: the loop no longer rests, and a chain of drains
     /// stops at its next end.
     #[inline]

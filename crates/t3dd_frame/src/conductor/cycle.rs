@@ -3068,10 +3068,9 @@ mod tests {
             .clock
             .set_mode(ClockMode::Lockstep, conductor.last_now);
         conductor.tracks.add(track)?;
-        // At rest first: no lot in flight, no track counted awake yet.
-        let _ = conductor
-            .rest
-            .before_wait(0, &conductor.tracks, &mut conductor.attached);
+        // At rest first, its rest set by hand: the flag of the rest, the process's, that other
+        // tests of the program read, is not written.
+        conductor.rest = Rest::resting();
         assert!(conductor.rest.rests());
         let mut services = NoServices;
         assert!(conductor.run(&scheduler, &mut services).is_err());
