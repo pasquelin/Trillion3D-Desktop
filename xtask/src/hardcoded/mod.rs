@@ -364,15 +364,20 @@ fn declarer(file: &Path) -> Option<PathBuf> {
         if found.is_some() {
             return found;
         }
-        let top = module_folder
-            .file_name()
-            .is_none_or(|name| name == SOURCE_FOLDER)
-            || module_folder.join(PACKAGE_MANIFEST).is_file();
-        if top {
+        if module_folder.file_name().is_none() || modules_top(module_folder) {
             return None;
         }
         module_folder = module_folder.parent()?;
     }
+}
+
+/// Whether `folder` is the last a walk up the modules looks in: the `src` of a package, or a
+/// folder that holds a manifest.
+fn modules_top(folder: &Path) -> bool {
+    folder
+        .file_name()
+        .is_some_and(|name| name == SOURCE_FOLDER)
+        || folder.join(PACKAGE_MANIFEST).is_file()
 }
 
 /// The files, not among `files`, that declare the modules of `files`: the root of a library or
@@ -397,11 +402,7 @@ fn declaring_files(files: &[PathBuf]) -> Vec<PathBuf> {
             for name in MODULE_FOLDER_FILES {
                 keep(current.join(name));
             }
-            if current
-                .file_name()
-                .is_some_and(|name| name == SOURCE_FOLDER)
-                || current.join(PACKAGE_MANIFEST).is_file()
-            {
+            if modules_top(current) {
                 break;
             }
             keep(current.with_extension(RUST_EXTENSION));
