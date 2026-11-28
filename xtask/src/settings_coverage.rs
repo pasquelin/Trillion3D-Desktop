@@ -80,18 +80,6 @@ const SHOW_OUTPUT: &str = "--show-output";
 /// Fixed (format): the number of the point of the test, in the payload of the event
 /// `dev.settings_coverage.step_done`, as the manual writes it.
 pub const TEST_POINT: u64 = 1;
-
-/// Fixed (format): a point that failed, in the payload of the event, as the manual writes it.
-pub const FAILED: u64 = 0;
-/// Fixed (format): a point that passed, in the payload of the event.
-pub const PASSED: u64 = 1;
-/// Fixed (format): a point not run, and why the result says, in the payload of the event.
-pub const NOT_RUN: u64 = 2;
-
-/// The outcome of a point that ran, as the payload of the event writes it.
-pub fn outcome(passed: bool) -> u64 {
-    if passed { PASSED } else { FAILED }
-}
 /// Fixed (format): the number of the point of the game, in the payload of the event.
 pub const GAME_POINT: u64 = 2;
 /// Fixed (format): the number of the point of the constants of settings, in the payload of the
@@ -99,6 +87,18 @@ pub const GAME_POINT: u64 = 2;
 pub const CONSTANTS_POINT: u64 = 3;
 /// Fixed (format): the number of the point of the report, in the payload of the event.
 pub const REPORT_POINT: u64 = 4;
+
+/// Fixed (format): a point that failed, in the payload of the event, as the manual writes it.
+const FAILED: u64 = 0;
+/// Fixed (format): a point that passed, in the payload of the event.
+const PASSED: u64 = 1;
+/// Fixed (format): a point not run, and why the result says, in the payload of the event.
+const NOT_RUN: u64 = 2;
+
+/// The outcome of a point that ran, as the payload of the event writes it.
+pub fn outcome(passed: bool) -> u64 {
+    if passed { PASSED } else { FAILED }
+}
 
 /// What the game point found.
 #[derive(Clone, Debug, PartialEq, Eq)]

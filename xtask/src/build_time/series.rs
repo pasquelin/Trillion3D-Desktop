@@ -362,7 +362,7 @@ fn refuse_bench_variables(is_set: &dyn Fn(&str) -> bool) -> Result<()> {
 
 /// The folder the folder of the files of `series` is relative to: the folder of the call
 /// `start` for one the call gave, the root `root` for one of the project or the default.
-pub fn results_base<'a>(series: &SeriesOptions, start: &'a Path, root: &'a Path) -> &'a Path {
+fn results_base<'a>(series: &SeriesOptions, start: &'a Path, root: &'a Path) -> &'a Path {
     if series.results_dir_given {
         start
     } else {
@@ -372,7 +372,7 @@ pub fn results_base<'a>(series: &SeriesOptions, start: &'a Path, root: &'a Path)
 
 /// The folder of the files of `series` as the replay gives it again, seen from the root `root`,
 /// `<date>` kept: for a folder the call gave; none for one the replay reads from its setting.
-pub fn results_template(series: &SeriesOptions, start: &Path, root: &Path) -> Option<String> {
+fn results_template(series: &SeriesOptions, start: &Path, root: &Path) -> Option<String> {
     series.results_dir_given.then(|| {
         let folder = start.join(&series.results_dir);
         folder

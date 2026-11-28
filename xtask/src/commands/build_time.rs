@@ -437,7 +437,7 @@ impl SeriesArgs {
         // A folder the call gives is the call's, as a path given always was; that of the project
         // or the default is the root's, as the setting says.
         if !resolved.is_default(BuildTimeSettings::RESULTS_DIR) {
-            path_of(
+            refuse_empty_or_home(
                 crate::build_time::series::RESULTS_DIR_ARGUMENT,
                 &build_time.results_dir,
             )?;
