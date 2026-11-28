@@ -1015,9 +1015,9 @@ fn a_refusal_by_hand_says_the_text_of_the_derivation() -> Result<(), EcsError> {
 fn a_rekey_to_the_same_freeze_keeps_what_each_graph_writes() -> Result<(), EcsError> {
     let mut world = world(4)?;
     let types = world.types().clone();
-    let made = ADVANCE.build_for(&SystemSetup::new(world.id(), &types, NodeRank(1)))?;
+    let made = ADVANCE.build_for(&SystemSetup::new(world.id(), &types, NodeRank(0)))?;
     let mut systems = GraphSystems::new(world.id(), &types);
-    systems.add(NodeRank(1), &ADVANCE, &made)?;
+    systems.add(NodeRank(0), &ADVANCE, &made)?;
     world.prepare_systems(GraphSlot(0), &systems)?;
     // The freeze the world has: nothing touched, the graph prepared before kept.
     assert_eq!(
@@ -1032,17 +1032,12 @@ fn a_rekey_to_the_same_freeze_keeps_what_each_graph_writes() -> Result<(), EcsEr
     drop(binding);
     // A step of the graph prepared before, not prepared again: what its node writes is seen
     // by the write summary of the step.
-    let start = world.version().0.saturating_add(1);
-    let step = VersionRange {
-        start: WorldVersion(start),
-        end: WorldVersion(start.saturating_add(2)),
-    };
-    world.open_step(step)?;
-    let blocks = task.plan_at(WorldVersion(start + 1)).blocks;
+    let (step, version) = open(&mut world)?;
+    let blocks = task.plan_at(version).blocks;
     assert!(blocks > 0);
     task.run_blocks(0, 0..blocks)?;
-    let mut ran = NodeSet::for_graph(GraphSlot(0), 2);
-    ran.insert(NodeRank(1));
+    let mut ran = NodeSet::with_capacity(1);
+    ran.insert(NodeRank(0));
     assert!(world.written_in(step, &ran));
     Ok(())
 }

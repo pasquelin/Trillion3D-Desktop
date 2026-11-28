@@ -13,8 +13,8 @@ use crate::support::{
     Anchor, Band, Bundle, Chirp, Extra, FIRST, FIRST_CLAIMED, FIRST_RESOURCES, FIRST_UNHEATED,
     Gauge, Heat, IN_ORDER, Keeper, LISTENER, Lamp, Leads, MARK_AT_START, Mark, Modules, Outcome,
     Ping, Pong, RENAMED, REVERSED, SECOND, SECOND_RESOURCES, Score, Speed, Spot, THIRD,
-    THIRD_RESOURCES, Tide, Weight, key, log_after, member, next_boundary, peopled, peopled_of,
-    rows_of, sight, step_after, types, world, world_of,
+    THIRD_RESOURCES, Tide, Weight, edges_followed, key, log_after, member, next_boundary, peopled,
+    peopled_of, rows_of, sight, step_after, types, world, world_of,
 };
 
 /// The address of the first row of the chunk of `entity` in the column of `T`: the same
@@ -407,11 +407,11 @@ fn rekey_keeps_the_edges_of_the_archetypes() -> Outcome {
     // edge kept, to the archetype it led to, at the new keys; no archetype made, and nothing
     // allocated that the same moves without new keys do not allocate (a move without its edge
     // looks its archetype up by a list of its types).
-    let rekeyed = crate::support::edges_followed(|world| {
+    let rekeyed = edges_followed(|world| {
         world.rekey(&types(&REVERSED)?)?;
         Ok(())
     })?;
-    assert_eq!(rekeyed, crate::support::edges_followed(|_| Ok(()))?);
+    assert_eq!(rekeyed, edges_followed(|_| Ok(()))?);
     assert!(rekeyed.same);
     Ok(())
 }

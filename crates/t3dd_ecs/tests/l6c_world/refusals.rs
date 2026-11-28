@@ -11,7 +11,7 @@ use t3dd_ecs::query::QueryState;
 use t3dd_ecs::stage::{RekeyRefusal, RekeyReport};
 use t3dd_ecs::{
     BatchOrigin, ComponentKey, CreationBatch, EcsError, GraphSlot, GraphSystems, Query,
-    StorageBinding, StructureKind, SystemSetup, World, codes, system,
+    StorageBinding, StructureKind, SystemSetup, TestWorld, World, codes, system,
 };
 use t3dd_tasks::{NodeKind, NodeRank, NodeSpec};
 
@@ -22,8 +22,8 @@ use crate::support::{
     FIRST_RESOURCES_WIDE_PING, FIRST_RETRACKED, FIRST_SINGLE, FIRST_UNHEATED, FIRST_UNLINKED,
     FIRST_UNRECORDED, FIRST_WIDE, IN_ORDER, Keeper, LISTENER, Mark, Modules, Outcome, Pong,
     REVERSED, SECOND, SECOND_DARK, SECOND_RESOURCES, SECOND_RESOURCES_SILENT, SECOND_UNGROUPED,
-    Seen, Sight, Speed, Spot, key, log_after, member, next_boundary, peopled, rows_of, sight,
-    step_after, types, world,
+    Seen, Sight, Speed, Spot, edges_followed, key, log_after, member, next_boundary, peopled,
+    rows_of, sight, step_after, types, world,
 };
 
 /// Moves every speed on: a parallel system of the trial.
@@ -641,14 +641,19 @@ fn a_rekey_to_the_same_freeze_changes_nothing() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn a_test_world_runs_its_systems_after_rekey() -> Outcome {
+/// A test world of the types in order, its chunks of a page of the machine.
+fn test_world() -> Result<TestWorld, EcsError> {
     let page = crate::machine::rules().facts.page_bytes;
-    let mut world = t3dd_ecs::TestWorld::new(
+    TestWorld::new(
         IN_ORDER.components,
         IN_ORDER.resources,
         &crate::machine::rules_with_chunk(page, 1),
-    )?;
+    )
+}
+
+#[test]
+fn a_test_world_runs_its_systems_after_rekey() -> Outcome {
+    let mut world = test_world()?;
     let one = world.create_now(&mut member(0))?;
     let speed_of = |world: &World| -> Result<Option<Speed>, EcsError> {
         let value = world.read_reflected(one, key::<Speed>(world)?)?;
@@ -691,12 +696,7 @@ fn watch(_speeds: Query<'_, &Speed>) {
 
 #[test]
 fn a_test_world_keeps_its_systems_for_the_same_freeze_or_a_step() -> Outcome {
-    let page = crate::machine::rules().facts.page_bytes;
-    let mut world = t3dd_ecs::TestWorld::new(
-        IN_ORDER.components,
-        IN_ORDER.resources,
-        &crate::machine::rules_with_chunk(page, 1),
-    )?;
+    let mut world = test_world()?;
     world.create_now(&mut member(0))?;
     // Run once, then again with nothing changed: the second run reads nothing.
     world.run(&WATCH)?;
@@ -741,7 +741,7 @@ fn refused_rekeys_keep_the_edges_of_the_archetypes() -> Outcome {
             resources: IN_ORDER.resources,
         },
     ];
-    let refused = crate::support::edges_followed(|world| {
+    let refused = edges_followed(|world| {
         for modules in &refusing {
             if world.rekey(&types(modules)?).is_ok() {
                 return Err("a rekey refused".into());
@@ -749,6 +749,6 @@ fn refused_rekeys_keep_the_edges_of_the_archetypes() -> Outcome {
         }
         Ok(())
     })?;
-    assert_eq!(refused, crate::support::edges_followed(|_| Ok(()))?);
+    assert_eq!(refused, edges_followed(|_| Ok(()))?);
     Ok(())
 }

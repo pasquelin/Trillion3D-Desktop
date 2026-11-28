@@ -570,23 +570,21 @@ impl World {
     /// rows fixed, its archetype and the order of its rows, and, for a batch that references
     /// its own rows, a handle reserved for each row.
     fn prepare_batch(&mut self, batch: &mut CreationBatch) -> Result<(), EcsError> {
-        // A batch done or cancelled has nothing left to apply: an empty progress, new keys or
-        // not.
-        if batch.prepared && batch.groups_left() == 0 && batch.links.is_empty() {
-            return Ok(());
-        }
-        // At each application with work left: a batch split over several steps whose world
-        // took new keys between two of them refuses its rest (`ecs.types_changed`); what it
-        // created stays.
-        if batch.types.stamp() != self.cells.types.stamp() {
-            return Err(if batch.prepared {
-                EcsError::TypesChanged
-            } else {
-                EcsError::WrongType
-            });
-        }
+        let same_types = batch.types.stamp() == self.cells.types.stamp();
         if batch.prepared {
-            return Ok(());
+            // A batch done or cancelled has nothing left to apply: an empty progress, new keys
+            // or not. With work left, a batch split over several steps whose world took new
+            // keys between two of them refuses its rest (`ecs.types_changed`); what it created
+            // stays.
+            let done = batch.groups_left() == 0 && batch.links.is_empty();
+            return if done || same_types {
+                Ok(())
+            } else {
+                Err(EcsError::TypesChanged)
+            };
+        }
+        if !same_types {
+            return Err(EcsError::WrongType);
         }
         // Every check first, before anything changes.
         for section in &mut batch.sections {
