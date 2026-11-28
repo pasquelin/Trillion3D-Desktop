@@ -161,6 +161,11 @@ impl KeyMap {
         &self.components_from
     }
 
+    /// The old key of each type of event, by new key: `None` for a type new.
+    pub(crate) fn events_from(&self) -> &[Option<EventKey>] {
+        &self.events_from
+    }
+
     /// What was kept, added and forgotten: the components, the resources and the events
     /// together.
     pub(crate) fn counts(&self) -> (u32, u32, u32) {

@@ -3145,9 +3145,10 @@ impl Rekeyed {
         let mut pairs = Vec::with_capacity(types.len());
         for (key, from) in types.keys().zip(map.components_from()) {
             let decl = types.decl(key)?;
+            // A type kept takes its own store: none is made for it.
             let new = from.is_none();
-            keyed.push(keyed_cell(decl, page_bytes, account).filter(|_| new));
-            pairs.push(pair_cell(decl, page_bytes, account).filter(|_| new));
+            keyed.push(new.then(|| keyed_cell(decl, page_bytes, account)).flatten());
+            pairs.push(new.then(|| pair_cell(decl, page_bytes, account)).flatten());
         }
         Ok(Self {
             types: types.clone(),

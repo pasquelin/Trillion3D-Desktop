@@ -268,6 +268,63 @@ pub(crate) trait EventRing: Any + Send + Sync {
     fn trim(&mut self) -> u64;
 }
 
+/// The place of a ring in a table made beside the world for its types given new keys, which
+/// the ring of a type kept takes (`EventCells::rekeyed`): it holds nothing and allocates
+/// nothing, and is dropped by the exchange before anything reads it.
+struct KeptPlace;
+
+impl EventRing for KeptPlace {
+    fn take_from(&mut self, _lane: &mut dyn EventValues, _index: u32) -> Result<(), EcsError> {
+        Err(EcsError::UnknownType)
+    }
+
+    fn add_reflected(&mut self, _value: &dyn Reflect) -> Result<u64, EcsError> {
+        Err(EcsError::UnknownType)
+    }
+
+    fn next_step(&mut self) {}
+
+    fn add_reader(
+        &mut self,
+        _name: &'static str,
+        _owner: ReaderOwner,
+    ) -> Result<(u32, u32), EcsError> {
+        Err(EcsError::UnknownType)
+    }
+
+    fn owned_reader(&self, _name: &'static str, _owner: ReaderOwner) -> Option<(u32, u32)> {
+        None
+    }
+
+    fn retire_graph_readers(&mut self, _graph: u8, _keep: &dyn Fn(u32, &'static str) -> bool) {}
+
+    fn reader_lives(&self, _rank: u32, _generation: u32) -> bool {
+        false
+    }
+
+    fn give_back(&self, _rank: u32, _generation: u32, _cursor: u64) {}
+
+    fn read(&self, cursor: u64, _f: &mut dyn FnMut(u64, &dyn Reflect)) -> (u64, u64) {
+        (cursor, 0)
+    }
+
+    fn readers(&self, _f: &mut dyn FnMut(&'static str, u64)) {}
+
+    fn lengths(&self, _f: &mut dyn FnMut(usize)) {}
+
+    fn lost(&self) -> u64 {
+        0
+    }
+
+    fn held(&self) -> u64 {
+        0
+    }
+
+    fn trim(&mut self) -> u64 {
+        0
+    }
+}
+
 /// Who owns a reader of events.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ReaderOwner {
@@ -671,9 +728,10 @@ impl EventCells {
             .fold(0, u64::saturating_add)
     }
 
-    /// The rings of the types of events of `new`, each of `steps` queues, made beside the world
-    /// for its types given new keys by `map` (`World::rekey`): its first phase, which changes
-    /// nothing. Refused (`TypeGone`) when a ring of a type of `old` that `new` forgets still
+    /// The rings of the types of events of `new` the world does not have, each of `steps`
+    /// queues, made beside the world for its types given new keys by `map` (`World::rekey`):
+    /// its first phase, which changes nothing; a type kept has an empty place, which its own
+    /// ring takes. Refused (`TypeGone`) when a ring of a type of `old` that `new` forgets still
     /// holds an event.
     pub(crate) fn rekeyed(
         &self,
@@ -699,7 +757,19 @@ impl EventCells {
                 });
             }
         }
-        Ok(RekeyedEvents(Self::new(new, steps).rings))
+        let rings = new
+            .table
+            .decls()
+            .zip(map.events_from())
+            .map(|(decl, from)| {
+                let ring: Box<dyn EventRing> = match from {
+                    Some(_) => Box::new(KeptPlace),
+                    None => (decl.ops.ring)(steps),
+                };
+                AtomicRefCell::new(ring)
+            })
+            .collect();
+        Ok(RekeyedEvents(rings))
     }
 
     /// Takes the rings `rekeyed` made, each ring of a type kept, its events and its readers,
