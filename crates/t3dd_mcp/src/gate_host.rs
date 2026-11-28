@@ -16,14 +16,14 @@
 //!
 //! A call its client cancels gets nothing written: its place is given back when its envelope
 //! comes, at the next boundary of the host, or at the close, and the envelope is dropped by the
-//! server (amendment 33 point 11 (c)). A wait (`job.wait`, `event.read` with a duration) is
-//! held until its answer of end (amendment 33 point 11 (d)): the gate answers it `pending` now,
-//! marked `answer_follows`, and a wait of the source gives that answer later; the call waits for it in its place, as a
-//! call queued for a boundary does, never holding the source. At each wake, and at the nearest
-//! deadline of the waits of the source (read without the lock of the source), the router
-//! serves those waits (amendment 33 point 12 (c)): a wait whose job ended, whose events came,
-//! or whose time is past gives its place back, and its answer goes to its call. Between two,
-//! the router sleeps: no round at rest, none before a deadline.
+//! server. A wait (`job.wait`, `event.read` with a duration) is held until its answer of end:
+//! the gate answers it `pending` now, marked `answer_follows`, and a wait of the source gives
+//! that answer later; the call waits for it in its place, as a call queued for a boundary does,
+//! never holding the source. At each wake, and at the nearest deadline of the waits of the
+//! source (read without the lock of the source), the router serves those waits: a wait whose
+//! job ended, whose events came, or whose time is past gives its place back, and its answer goes
+//! to its call. Between two, the router sleeps: no round at rest, none before a deadline, and a
+//! wait wakes it only when it brings that deadline earlier.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -212,10 +212,10 @@ impl Answers {
     /// The end of the deposit of the call in place `rank`, under the lock of the table: what the
     /// gate answered becomes where the call stands. A call answered `pending` now whose answer
     /// announces a second one (`answered_later`, the mark `answer_follows`) waits for that answer
-    /// in its place, as a call queued for a boundary does. An envelope the router held meanwhile is this
-    /// call's, or no call's (every other call took its place before its deposit ended): taken,
-    /// or left with the registry and counted; the router, which stopped for it, is woken to go
-    /// on.
+    /// in its place, as a call queued for a boundary does. An envelope the router held meanwhile
+    /// is this call's, or no call's (every other call took its place before its deposit ended):
+    /// taken, or left with the registry and counted; the router, which stopped for it, is woken
+    /// to go on.
     fn deposited(
         &self,
         table: &mut Table,
@@ -297,9 +297,9 @@ impl Answers {
     /// the endpoint, until none is left or one is held; then the waits of the source, those the
     /// ends of jobs just taken meet among them, and the calls of the source a person approved:
     /// only when the source has a wait (`nearest`) or the registry an approved call to take,
-    /// both read without a lock, so that a round with nothing to serve never looks at the source
-    /// (amendment 33 point 14 (b)). Whether it went to its end: a round cut short (an envelope
-    /// held for a deposit, the source held by a call) is owed a wake by the call that cut it.
+    /// both read without a lock, so that a round with nothing to serve never looks at the source.
+    /// Whether it went to its end: a round cut short (an envelope held for a deposit, the source
+    /// held by a call) is owed a wake by the call that cut it.
     fn round(
         &self,
         commands: &Registry,
