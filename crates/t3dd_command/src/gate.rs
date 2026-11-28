@@ -1193,12 +1193,16 @@ impl Registry {
         };
         // The caller of a job the handler starts, read back when the call goes on as a job.
         let mut spawned = None;
-        // Whether the handler left a wait that answers this call later (`job.wait`, `event.read`
-        // with a duration): its `pending` then announces a second answer.
-        let follows = |site: &CallSite<'_>| {
-            site.source
-                .as_deref()
-                .is_some_and(|source| source.answers_later(site.invocation))
+        // Whether the handler answered `pending` and left a wait that answers this call later
+        // (`job.wait`, `event.read` with a duration): its `pending` then announces a second
+        // answer. The waits of the source are read for a `pending` only: any other answer pays
+        // one comparison.
+        let follows = |outcome: &Result<Applied, CommandError>, site: &CallSite<'_>| {
+            matches!(outcome, Ok(Applied::Pending))
+                && site
+                    .source
+                    .as_deref()
+                    .is_some_and(|source| source.answers_later(site.invocation))
         };
         let mut answer_follows = false;
         let outcome = match decl.entry {
@@ -1206,14 +1210,14 @@ impl Registry {
                 let mut ctx = ObserveCtx { site, world: None };
                 let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
                 spawned = ctx.site.spawned.take();
-                answer_follows = follows(&ctx.site);
+                answer_follows = follows(&outcome, &ctx.site);
                 outcome
             }
             Entry::Control(handler) => {
                 let mut ctx = ControlCtx { site, world: None };
                 let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
                 spawned = ctx.site.spawned.take();
-                answer_follows = follows(&ctx.site);
+                answer_follows = follows(&outcome, &ctx.site);
                 outcome
             }
             _ => Err(built(
@@ -1235,7 +1239,7 @@ impl Registry {
         self.free_reserved(spawned);
         envelope.result = Some(result);
         finish(envelope, outcome);
-        envelope.answer_follows = answer_follows && envelope.status == Status::Pending;
+        envelope.answer_follows = answer_follows;
     }
 }
 
