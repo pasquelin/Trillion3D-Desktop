@@ -28,6 +28,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
+use std::sync::mpsc::SyncSender;
 use std::time::Instant;
 
 use objc2::rc::Retained;
@@ -40,7 +41,7 @@ use crate::epoch::Epochs;
 use crate::event::{QueueEvents, WatchHold, Watcher};
 use crate::memory::{
     self, BindTable, BufferDesc, HeapCreator, HeapDesc, MemoryLimits, NativeObject, NewHeap,
-    TextureDesc, ViewDesc,
+    ReturnedHeap, TextureDesc, ViewDesc,
 };
 use crate::queue::{ApiPath, NativeQueue, QueueObject, QueueTimelines, TimelineValues};
 use crate::readback::{READBACK_SLOT_ALIGNMENT, ReadOutcome, ReadSlot, ReadbackSlots, SlotMemory};
@@ -366,6 +367,9 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
     );
     let watcher = Watcher::new(id, &events);
     let watch = watcher.hold();
+    // The way back of the heaps their placers let go (P182): a place for every heap the device
+    // may have, reserved here.
+    let (heap_home, heaps_back) = std::sync::mpsc::sync_channel(options.max_heaps);
     Ok(OpenedDevice {
         device: BridgeDevice {
             id,
@@ -382,8 +386,9 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
             counts,
             close_wait: options.close_wait,
             watch,
+            heap_home,
         },
-        service: ServicePoint::new(id, residency),
+        service: ServicePoint::new(id, residency, heaps_back, options.max_heaps),
         watcher,
     })
 }
@@ -407,6 +412,8 @@ pub struct BridgeDevice {
     close_wait: Duration,
     /// What it holds of its watcher, for its destruction.
     watch: WatchHold,
+    /// The way back to the service point of the heaps their placers let go (P182).
+    heap_home: SyncSender<ReturnedHeap>,
 }
 
 /// A kind of object counted against its limit.
@@ -650,6 +657,7 @@ impl BridgeDevice {
                 heap,
                 anchor,
                 desc: *desc,
+                home: self.heap_home.clone(),
             })
         })
     }
@@ -1707,6 +1715,76 @@ mod tests {
                 Err((refusal, _)) => panic!("{refusal:?}"),
             }
         }
+    }
+
+    /// `heap_creator_dropped_in_flight_keeps_its_heap` (P182): a batch that reads a buffer placed
+    /// in a heap is held on the GPU, and the heap's placer is let go: the heap comes back to the
+    /// service point and is not given back while the buffer lives and the GPU holds the batch,
+    /// whatever the service points; once the GPU is let go and the buffer given back, the next
+    /// service point takes the heap out of the residency set, commits it, then gives it back.
+    #[test]
+    fn heap_creator_dropped_in_flight_keeps_its_heap() {
+        let Some(mut opened) = metal3() else {
+            return;
+        };
+        let heap = opened
+            .device
+            .create_heap(&HeapDesc {
+                bytes: 1 << 20,
+                kind: MemoryKind::Device,
+            })
+            .must();
+        let mut creator = opened.service.make_resident(&opened.device, heap).must();
+        let device = &opened.device;
+        let placed = device
+            .place_buffer(
+                &mut creator,
+                &BufferDesc {
+                    bytes: 256,
+                    kind: MemoryKind::Device,
+                    usage: BufferUsage::COPY_SOURCE,
+                    upload_ring: false,
+                },
+                0,
+            )
+            .must();
+        let into = buffer(device, MemoryKind::Device, BufferUsage::COPY_DESTINATION);
+        opened.service.service(&opened.device).must();
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut pool = device.create_pool(queue).must();
+        let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let held = batch.hold_on_gpu(device);
+        batch
+            .copy_buffer(
+                device,
+                &BufferCopy {
+                    source: placed,
+                    source_offset: 0,
+                    destination: into,
+                    destination_offset: 0,
+                    bytes: 256,
+                },
+            )
+            .must();
+        let sent = send(device, batch, &[]);
+        let watched = creator.watch_heap();
+        drop(creator);
+        device.retire(placed).must();
+        settle(&mut opened);
+        assert!(opened.service.release(&opened.device, placed).is_err());
+        assert_eq!(opened.service.returning_heaps(), 1);
+        assert!(watched.load().is_some());
+        held.setSignaledValue(1);
+        wait_done(&opened, queue, sent.value);
+        settle(&mut opened);
+        opened.service.release(&opened.device, placed).must();
+        assert_eq!(opened.service.returning_heaps(), 1);
+        settle(&mut opened);
+        assert_eq!(opened.service.returning_heaps(), 0);
+        pool.recycle(sent.spent).must();
+        drop(pool);
+        assert_gone(&watched, ApiPath::Metal3);
     }
 
     /// A pool opens one batch at a time, and the next only once its last is done on the GPU; a

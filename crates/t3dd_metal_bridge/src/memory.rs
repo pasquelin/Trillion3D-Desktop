@@ -18,6 +18,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::mpsc::{SyncSender, TrySendError};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -571,18 +572,56 @@ pub struct NewHeap {
     pub(crate) heap: OwnedHeap,
     pub(crate) anchor: NativeSlot,
     pub(crate) desc: HeapDesc,
+    pub(crate) home: SyncSender<ReturnedHeap>,
+}
+
+/// A heap its placer let go, on its way back to the service point (P182).
+#[derive(Debug)]
+pub(crate) struct ReturnedHeap {
+    pub(crate) heap: OwnedHeap,
+    pub(crate) anchor: NativeSlot,
 }
 
 /// The one placer of a heap: it creates the resources placed in it, one at a time (`&mut`), and
 /// goes back to the service point for its release. Not `Sync`.
+///
+/// Let go (P182), it never gives its heap back, since the GPU may still read a resource placed in
+/// it, and no page read says that such a resource holds its heap: a count of the heap goes back to
+/// the service point, which retires its anchor and gives it back in two steps, once nothing
+/// placed in it lives and its epoch is reached, after it left the residency set (P82).
 #[derive(Debug)]
 pub struct HeapCreator {
     pub(crate) heap: OwnedHeap,
     pub(crate) anchor: NativeSlot,
     pub(crate) desc: HeapDesc,
+    pub(crate) home: SyncSender<ReturnedHeap>,
+}
+
+impl Drop for HeapCreator {
+    /// Sends a count of the heap back to the service point, without waiting nor allocating: the
+    /// way back holds a place for every heap the device may have. With no service point left to
+    /// take it, the heap is kept until the end of the process (P4).
+    fn drop(&mut self) {
+        let returned = ReturnedHeap {
+            heap: OwnedHeap(Retained::clone(&self.heap.0)),
+            anchor: self.anchor,
+        };
+        if let Err(TrySendError::Full(refused) | TrySendError::Disconnected(refused)) =
+            self.home.try_send(returned)
+        {
+            keep_forever(&refused.heap.0);
+        }
+    }
 }
 
 impl HeapCreator {
+    /// A weak reference to the heap, for the tests that watch its life.
+    #[cfg(test)]
+    pub(crate) fn watch_heap(&self) -> objc2::rc::Weak<objc2::runtime::AnyObject> {
+        let heap: &objc2::runtime::AnyObject = (*self.heap.0).as_ref();
+        objc2::rc::Weak::new(heap)
+    }
+
     /// The size of the heap, in bytes.
     pub fn bytes(&self) -> u64 {
         self.desc.bytes

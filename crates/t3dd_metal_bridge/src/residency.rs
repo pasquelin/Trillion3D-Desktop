@@ -11,15 +11,17 @@
 //! change since the last one; a release after that commit gives the object back (P82). The set
 //! never names an allocation given back, committed or not.
 
+use std::sync::mpsc::Receiver;
+
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLAllocation, MTLDevice, MTLResidencySet, MTLResidencySetDescriptor};
 
-use crate::BridgeError;
 use crate::device::{BridgeDevice, DeviceId, ObjectKind};
 use crate::epoch::{ServiceBusy, ServiceReport};
-use crate::memory::{self, HeapCreator, NativeObject, NewHeap};
+use crate::memory::{self, HeapCreator, NativeObject, NewHeap, ReturnedHeap};
 use crate::table::{NativeSlot, NotYet, ReleaseRefusal, ReleaseStep};
+use crate::{BridgeError, keep_forever};
 
 /// The residency set of a device (P175).
 #[derive(Debug)]
@@ -54,15 +56,75 @@ pub struct ServicePoint {
     commits: u64,
     /// Whether an allocation left the set since its last commit.
     removed: bool,
+    /// The heaps their placers let go, as they come back (P182).
+    heaps_back: Receiver<ReturnedHeap>,
+    /// The heaps back, until they are given back; room for every heap of the device, reserved at
+    /// the opening.
+    returning: Vec<Returning>,
+}
+
+/// A heap back at the service point (P182), and whether it left the residency set: given back
+/// once the commit that leaves it out is made.
+#[derive(Debug)]
+struct Returning {
+    heap: ReturnedHeap,
+    left_the_set: bool,
 }
 
 impl ServicePoint {
-    pub(crate) fn new(device: DeviceId, residency: ResidencyKeeper) -> Self {
+    pub(crate) fn new(
+        device: DeviceId,
+        residency: ResidencyKeeper,
+        heaps_back: Receiver<ReturnedHeap>,
+        heaps: usize,
+    ) -> Self {
         Self {
             device,
             residency,
             commits: 0,
             removed: false,
+            heaps_back,
+            returning: Vec::with_capacity(heaps),
+        }
+    }
+
+    /// The heaps let go by their placers and not given back yet, for the tests.
+    #[cfg(test)]
+    pub(crate) fn returning_heaps(&self) -> usize {
+        self.returning.len()
+    }
+
+    /// Takes the heaps their placers let go since the last call (P182): the anchor of each is
+    /// retired, unless its release already went through (`release_heap`), whose heap needed no
+    /// more than its last count. No allocation: room for every heap is reserved.
+    fn take_returned_heaps(&mut self, device: &BridgeDevice) {
+        let table = device.table();
+        while let Ok(heap) = self.heaps_back.try_recv() {
+            match table.retire(heap.anchor) {
+                Ok(()) | Err(BridgeError::AlreadyRetiring) => self.returning.push(Returning {
+                    heap,
+                    left_the_set: false,
+                }),
+                Err(_) => drop(heap),
+            }
+        }
+    }
+
+    /// The first step of the release of the heaps back (P182, P82): a heap whose anchor may go
+    /// (nothing placed in it lives, its epoch is reached) leaves the residency set; it is given
+    /// back after the commit that leaves it out.
+    fn release_returned_heaps(&mut self, device: &BridgeDevice) {
+        let table = device.table();
+        let set = &self.residency.0;
+        for returning in self.returning.iter_mut().filter(|heap| !heap.left_the_set) {
+            let released = table.release(returning.heap.anchor, &|_| true, &mut |_, anchor| {
+                drop(anchor);
+            });
+            if released.is_ok() {
+                set.removeAllocation(ProtocolObject::from_ref(&*returning.heap.heap.0));
+                returning.left_the_set = true;
+                self.removed = true;
+            }
         }
     }
 
@@ -97,6 +159,7 @@ impl ServicePoint {
             .service(device)
             .map_err(|ServiceBusy| ServiceError::Busy)?;
         device.readback_slots().reclaim(device);
+        self.take_returned_heaps(device);
         let table = device.table();
         let set = &self.residency.0;
         let published = table.take_published();
@@ -114,11 +177,20 @@ impl ServicePoint {
                 }
             });
         }
+        self.release_returned_heaps(device);
         if added || self.removed {
-            set.commit();
+            self.residency.0.commit();
             self.commits += 1;
             self.removed = false;
         }
+        // The heaps out of the committed set are given back (P82).
+        let counts = device.object_counts();
+        self.returning.retain(|heap| {
+            if heap.left_the_set {
+                counts.give(ObjectKind::Heap);
+            }
+            !heap.left_the_set
+        });
         if added {
             // Only once the set is committed may a batch name what was added.
             table.walk(published, &mut |rank| table.mark_ready(rank));
@@ -221,6 +293,7 @@ impl ServicePoint {
             heap: heap.heap,
             anchor: heap.anchor,
             desc: heap.desc,
+            home: heap.home,
         })
     }
 
@@ -252,6 +325,16 @@ impl ServicePoint {
                 Ok(())
             }
             Err(refusal) => Err((refusal, heap)),
+        }
+    }
+}
+
+impl Drop for ServicePoint {
+    /// The heaps back and not given back yet may still be read by the GPU: they are kept until
+    /// the end of the process (P4, P182).
+    fn drop(&mut self) {
+        for returning in &self.returning {
+            keep_forever(&returning.heap.heap.0);
         }
     }
 }
