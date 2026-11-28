@@ -35,6 +35,7 @@ use std::path::Path;
 
 use repository::Repository;
 pub use repository::root_of;
+pub use rust_source::WEB_LIST_LINTS;
 
 /// Fixed (format): a section of the check, each written with its number, from 1, as the
 /// arguments, the answers and the manual name it (`--section 7`).

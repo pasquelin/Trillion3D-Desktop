@@ -119,6 +119,53 @@ fn f() {}
 #[cfg_attr(test, expect(unused))]
 fn f() {}
 
+### case a-web-expectation-under-the-analysis-alone | tool: 7 | change: an expectation of a lint of the lists of the web carries a condition false on the web target (docs/design/workspace.md, amendment 17, point 4)
+=== tools/a.rs
+#[cfg_attr(t3dd_web_analysis, expect(clippy::disallowed_methods, reason = "host side"))]
+fn f() {}
+
+### case a-web-expectation-without-a-condition | tool: 7 | change: an expectation of a lint of the lists of the web carries a condition false on the web target (docs/design/workspace.md, amendment 17, point 4)
+=== tools/a.rs
+#[expect(clippy::disallowed_types, reason = "host side")]
+fn f() {}
+
+### case a-web-expectation-under-a-condition-true-on-the-web | tool: 7 | change: an expectation of a lint of the lists of the web carries a condition false on the web target (docs/design/workspace.md, amendment 17, point 4)
+=== tools/a.rs
+#[cfg_attr(
+    all(t3dd_web_analysis, not(target_os = "linux")),
+    expect(clippy::disallowed_methods, reason = "host side")
+)]
+fn f() {}
+
+### case a-web-expectation-off-the-web-target | tool: -
+=== tools/a.rs
+#[cfg_attr(
+    all(
+        t3dd_web_analysis,
+        not(all(target_arch = "wasm32", target_os = "unknown"))
+    ),
+    expect(clippy::disallowed_methods, reason = "host side")
+)]
+fn f() {}
+
+### case a-web-expectation-off-the-web-target-by-a-condition-above | tool: -
+=== tools/a.rs
+#[cfg_attr(
+    t3dd_web_analysis,
+    cfg_attr(not(target_arch = "wasm32"), expect(clippy::disallowed_types, reason = "host side"))
+)]
+fn f() {}
+
+### case a-web-expectation-on-a-family-the-web-is-not-of | tool: -
+=== tools/a.rs
+#[cfg_attr(all(t3dd_web_analysis, unix), expect(clippy::disallowed_methods, reason = "host side"))]
+fn f() {}
+
+### case an-expectation-of-another-lint-under-the-analysis-alone | tool: -
+=== tools/a.rs
+#[cfg_attr(t3dd_web_analysis, expect(dead_code, reason = "probe"))]
+fn f() {}
+
 ### case calls-named-like-the-attribute | tool: -
 === tools/a.rs
 fn f() {
