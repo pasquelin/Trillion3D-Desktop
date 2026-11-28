@@ -63,7 +63,9 @@ la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplac
 - Jamais plus de huit sous-agents en même temps (DEC-238, qui remplace les cinq de DEC-106) :
   tu comptes ceux qui tournent avant d'en lancer ou d'en réveiller un ; au-delà de huit, le
   suivant attend. Une neuvième place existe pour les seuls specs et designs de P2 pendant
-  la fin de P1 (DEC-240) : un agent à la fois, qui ne compile rien, jamais pour P1.
+  la fin de P1 (DEC-240) : un agent à la fois, qui ne compile rien, jamais pour P1. Deux
+  places de plus existent pour le code des seules crates-frontière de `gpu.md` (DEC-242) :
+  un auteur, ou une relecture ; jamais pour P1.
 - Tu conduis le chantier en autonomie (DEC-079) : tu committes sur `develop` ce qui s'y écrit
   (règles, plan, état, designs, rapports), tu fusionnes un lot dans `develop` dès qu'il a
   passé sa relecture complète, la conformité et les contrôles, puis tu lances le lot

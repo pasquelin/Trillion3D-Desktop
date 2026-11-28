@@ -1382,35 +1382,14 @@ fn read_form_files(
 /// What every registry of a check is declared with, the same for each machine: made once per
 /// job.
 struct FreezeForm {
-    /// The sets of keys, from the names of the settings per key.
-    key_sets: Vec<(&'static str, Vec<NameKey>)>,
     /// The sets declared, each once, with their module.
     sets: Vec<(t3dd_base::ModuleName, &'static crate::decl::SettingSetDecl)>,
 }
 
 impl FreezeForm {
-    /// The form of the declarations of `index`.
+    /// The form of the declarations of `index`; its sets of keys, with the defaults of their
+    /// keys, are read in the index itself.
     fn of(index: &DeclIndex) -> Self {
-        let mut key_sets: Vec<(&'static str, Vec<NameKey>)> = Vec::new();
-        for key in (0..index.len()).filter_map(crate::registry::key_at) {
-            let (Some(decl), Some(_)) = (index.decl(key), index.key_slot(key)) else {
-                continue;
-            };
-            let (Some(set_name), Some(stem)) = (decl.keys, decl.name.strip_suffix('*')) else {
-                continue;
-            };
-            let Some(own) = index
-                .name(key)
-                .strip_prefix(stem)
-                .and_then(|name| NameKey::new(name).ok())
-            else {
-                continue;
-            };
-            match key_sets.iter_mut().find(|(held, _)| *held == set_name) {
-                Some((_, keys)) => keys.push(own),
-                None => key_sets.push((set_name, vec![own])),
-            }
-        }
         // The sets added, by the address of their static declaration: the set of the registry
         // is added by the builder itself.
         let own_set = core::ptr::from_ref(crate::registry::own_set()).addr();
@@ -1430,7 +1409,7 @@ impl FreezeForm {
             }
             sets.push((module, set));
         }
-        Self { key_sets, sets }
+        Self { sets }
     }
 }
 
@@ -1451,7 +1430,7 @@ fn freeze_for(
         .host()
         .map_or(t3dd_base::HostKind::Game, |host| host.host);
     let mut builder = crate::registry::SettingsBuilder::new(NO_DIRECTORY, host, work.profile);
-    for (name, keys) in &form.key_sets {
+    for (name, keys) in index.key_sets() {
         builder.declare_keys(name, keys);
     }
     for (name, reads) in &work.derived {

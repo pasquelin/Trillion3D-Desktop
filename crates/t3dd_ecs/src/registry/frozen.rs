@@ -106,12 +106,22 @@ impl Default for TypeRegistry {
     }
 }
 
+/// The types of the modules of the socle, which every registry declares first, in this order:
+/// every world holds them, as every reader of them expects (docs/design/ecs.md §3.2,
+/// amendment 27 point 6). The identity, in this build.
+const SOCLE_TYPES: [&ComponentSet; 1] = [&IDENTITY_TYPES];
+
+/// The resources and the events of the modules of the socle, declared first, in the order of
+/// `SOCLE_TYPES` (amendment 27 point 6). The foundation's, in this build.
+const SOCLE_RESOURCES: [&ResourceSet; 1] = [&FOUNDATION_RESOURCES];
+
 impl TypeRegistry {
-    /// A registry that holds the types of the socle (`identity`), declared first.
+    /// A registry that holds the types and the resources of the socle (`SOCLE_TYPES`,
+    /// `SOCLE_RESOURCES`), declared first.
     pub fn new() -> Self {
         Self {
-            sets: vec![&IDENTITY_TYPES],
-            resource_sets: vec![&FOUNDATION_RESOURCES],
+            sets: SOCLE_TYPES.to_vec(),
+            resource_sets: SOCLE_RESOURCES.to_vec(),
         }
     }
 
@@ -218,15 +228,28 @@ impl TypeRegistry {
                 .map_or("", |entry| entry.decl.desc.stable_name)
         });
         let names = names_and_aliases(&entries)?;
-        let by_type = entries
+        // One declaration per type, found with its key by one search (amendment 27 point
+        // 22 (f)): two declarations under one stable name are refused above; a second under
+        // another name is refused here.
+        let mut by_type: FastMap<TypeId, (ComponentKey, &'static ComponentDecl)> =
+            FastMap::default();
+        for (key, entry) in entries
             .iter()
             .enumerate()
-            .filter_map(|(at, entry)| {
-                u16::try_from(at)
-                    .ok()
-                    .map(|raw| ((entry.decl.ops().type_id)(), ComponentKey(raw)))
-            })
-            .collect();
+            .filter_map(|(at, entry)| Some((ComponentKey(u16::try_from(at).ok()?), entry)))
+        {
+            if let Some((first, _)) =
+                by_type.insert((entry.decl.ops().type_id)(), (key, entry.decl))
+            {
+                let first = entries.get(first.index()).ok_or(EcsError::UnknownType)?;
+                return Err(EcsError::TypeUnderTwoNames {
+                    first: first.decl.desc.stable_name,
+                    first_module: first.module,
+                    second: entry.decl.desc.stable_name,
+                    second_module: entry.module,
+                });
+            }
+        }
         let (resources, events) = self.freeze_resources()?;
         Ok(FrozenTypes {
             entries,
@@ -378,7 +401,8 @@ pub struct FrozenTypes {
     by_name: Vec<ComponentKey>,
     /// Every stable name and former name to its key: one read for `type_by_name`.
     names: FastMap<&'static str, ComponentKey>,
-    by_type: FastMap<TypeId, ComponentKey>,
+    /// Every type to its key and the registry's declaration of it: both in one search.
+    by_type: FastMap<TypeId, (ComponentKey, &'static ComponentDecl)>,
     modules: Vec<&'static str>,
     /// The resources, by key.
     resources: FrozenResources,
@@ -421,11 +445,20 @@ impl FrozenTypes {
 
     /// The key of `T` in this build.
     pub fn key_of<T: Component>(&self) -> Option<ComponentKey> {
-        self.by_type.get(&TypeId::of::<T>()).copied()
+        self.by_type.get(&TypeId::of::<T>()).map(|&(key, _)| key)
     }
 
     /// The key of the type that `decl` declares, in this build.
     pub fn key_of_decl(&self, decl: &ComponentDecl) -> Option<ComponentKey> {
+        self.found_by_decl(decl).map(|(key, _)| key)
+    }
+
+    /// The key of the type that `decl` declares and the registry's declaration of it, found
+    /// by one search: what a creation reads, whatever declaration its bundle names.
+    pub(crate) fn found_by_decl(
+        &self,
+        decl: &ComponentDecl,
+    ) -> Option<(ComponentKey, &'static ComponentDecl)> {
         self.by_type.get(&(decl.ops().type_id)()).copied()
     }
 

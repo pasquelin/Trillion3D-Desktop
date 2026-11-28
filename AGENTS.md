@@ -136,7 +136,10 @@ tools/check.sh --cargo-deny-install  # la commande qui installe la version épin
 Chaque livraison de code — un lot, un banc, un outil — passe par une **relecture
 complète** avant d'être rendue au mainteneur (DEC-078). Des agents qui n'en ont rien écrit
 la nettoient, y cherchent les bugs et les ressources jamais rendues ; les défauts réels
-sont corrigés, puis les corrections sont relues à leur tour. Elle précède la relecture de
+sont corrigés, puis les corrections sont relues à leur tour ; après trois tours, seul un
+défaut qui donne un résultat faux, un plantage ou un coût pendant le jeu relance un tour
+complet, et l'agent qui conduit relit lui-même la correction d'un défaut faible (DEC-243).
+Elle précède la relecture de
 conformité et ne la remplace pas. C'est l'agent qui a lancé l'auteur du code qui la
 lance, jamais l'auteur.
 
@@ -203,7 +206,8 @@ commit ; un chiffre d'une plateforme ne vaut pas pour une autre.
 
 - Coder avant validation du design (hors P0, DEC-013), ou enchaîner deux chantiers. Seule
   exception, décidée par le mainteneur : les designs de P2 s'écrivent pendant la fin de P1
-  (DEC-240) ; son code attend la validation de chaque design.
+  (DEC-240) ; son code attend la validation de chaque design et la porte de P1, sauf celui
+  des crates-frontière de `gpu.md`, qui part dès ce design validé (DEC-242).
 - Remplir un bloc « Validation ».
 - Dévier d'un design validé sans amendement.
 - Faire pareil qu'Unreal, ou donner à quoi que ce soit un nom d'Unreal ; reprendre par

@@ -17,6 +17,9 @@ pub(crate) use declared::{
     CallList, EventPage, GestureList, HistoryPage, JobList, ListResult, PlayerList, ScriptErrors,
 };
 pub use declared::{JobReport, NoArgs, NoResult};
+/// The commands that change the players of a world, and their arguments, as the boundary
+/// reads them.
+pub(crate) use declared::{PLAYER_ADD, PLAYER_REMOVE, PlayArgs as PlayerArgs};
 
 #[crate::command_set]
 mod declared {
@@ -430,8 +433,18 @@ mod declared {
     pub struct StatusResult {
         /// How many times the catalogue was built: once.
         pub catalog_builds: u64,
-        /// Calls left for a later boundary by the budget.
+        /// Waits of calls left for a later boundary or pass by the budget. The boundary of a
+        /// track counts a call once, however many boundaries it waits, its end applied in
+        /// slices included. Node S2 counts each wait once, at the end of the first pass that
+        /// leaves it, under the reason of that pass; a call that waits again (prepared again,
+        /// an end applied in one more slice) counts once more. A global call left by the
+        /// boundary of its track, then by node S2, counts once for each.
         pub deferred_by_budget: u64,
+        /// Waits of global calls left for a later pass for want of a place for their answers:
+        /// each wait counted once, at the end of the first pass that leaves it, under the
+        /// reason of that pass. A start still held at the end of a pass waits for a place,
+        /// counted here unless node S2 left it by the budget.
+        pub deferred_by_room: u64,
         /// Commands that passed the budget alone.
         pub slow_commands: u64,
         /// Calls refused with `busy`.
@@ -454,6 +467,7 @@ mod declared {
         let now = registry.clock.now().0;
         page.catalog_builds = registry.catalog_builds();
         page.deferred_by_budget = registry.counters.deferred_by_budget.load(Ordering::Relaxed);
+        page.deferred_by_room = registry.counters.deferred_by_room.load(Ordering::Relaxed);
         page.slow_commands = registry.counters.slow_commands.load(Ordering::Relaxed);
         page.busy_refusals = registry.counters.busy_refusals.load(Ordering::Relaxed);
         page.outbound = u64::try_from(registry.outbound.len()).unwrap_or(u64::MAX);
@@ -2264,6 +2278,10 @@ mod declared {
     }
 
     /// Add a local player to the world of a track: the next number, never reused.
+    ///
+    /// A change of players passes alone, at the boundary of its track: it cannot be a step of
+    /// `command.run_batch`. In a group of tracks, the answer is `pending`: the change waits for
+    /// the step the group dates it at.
     #[command(
         name = "play.player.add",
         effect = control,
@@ -2293,6 +2311,10 @@ mod declared {
     }
 
     /// Remove a player; its actions still dated are refused.
+    ///
+    /// A change of players passes alone, at the boundary of its track: it cannot be a step of
+    /// `command.run_batch`. In a group of tracks, the answer is `pending`: the change waits for
+    /// the step the group dates it at.
     #[command(name = "play.player.remove", effect = control, example(args = "{\"player\":1}"))]
     fn play_player_remove(
         args: &PlayArgs,
@@ -2519,6 +2541,10 @@ mod declared {
     }
 
     /// Apply several calls at one boundary, in order, all or nothing when atomic; one result.
+    ///
+    /// A change of players (`play.player.add`, `play.player.remove`) cannot be one of its
+    /// steps: it passes alone, at the boundary of its track, and in a group of tracks its answer
+    /// is `pending`.
     #[command(
         name = "command.run_batch",
         effect = edit,
@@ -2586,6 +2612,13 @@ mod declared {
     /// history, which node 1 holds. Taken from their declarations, written once.
     pub(crate) const NODE1_READS: [&str; 2] =
         [HistoryListCommand::REF.name, HistoryGetCommand::REF.name];
+
+    /// The declaration of `play.player.add`: found at the freeze by its address.
+    pub(crate) const PLAYER_ADD: &CommandDecl =
+        <PlayPlayerAddCommand as crate::decl::TypedCommand>::DECL;
+    /// The declaration of `play.player.remove`: found at the freeze by its address.
+    pub(crate) const PLAYER_REMOVE: &CommandDecl =
+        <PlayPlayerRemoveCommand as crate::decl::TypedCommand>::DECL;
 
     /// Whether the command of `decl` is played at once, on the caller's thread.
     const fn played_at_once(decl: &CommandDecl) -> bool {

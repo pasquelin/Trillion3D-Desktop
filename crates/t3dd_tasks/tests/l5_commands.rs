@@ -7,13 +7,13 @@ mod l5_calls;
 mod l5_common;
 mod l5_graphs;
 mod l5_topics;
+mod poll;
 mod probe_nudge;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
-use std::time::Instant;
 
 use t3dd_base::{HostKind, ModuleName, NanoDuration, Nanos};
 use t3dd_collections::ContentHash;
@@ -24,10 +24,10 @@ use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec,
     ExclusiveOutcome, ExclusiveTask, GraphList, GraphReport, GraphSlot, GraphSpec, LaneList,
     LaneSpec, MOST_BLOCKS, MOST_ROWS, NodeKind, NodeSpec, PlanInput, ProbeValue, RunInput,
-    RunOutcome, RunWait, Scheduler, SchedulerConfig, StatusReport, TaskContext, TaskEvents,
-    TaskFault, TaskKind, TaskPayload, TaskSettingSets, ThreadList, ThrottleEvents, ThrottleReading,
-    TimerList, TimerSpec, TopologyReport, VersionBase, WorkPlan, WorkerList, WorkerRuleEntry,
-    graph_codes, task_codes,
+    RunOutcome, RunWait, Scheduler, StatusReport, TaskContext, TaskEvents, TaskFault, TaskKind,
+    TaskPayload, TaskSettingSets, ThreadList, ThrottleEvents, ThrottleReading, TimerList,
+    TimerSpec, TopologyReport, VersionBase, WorkPlan, WorkerList, WorkerRuleEntry, graph_codes,
+    task_codes,
 };
 use t3dd_topology::{
     AbsentFact, EnergyState, LevelDescription, ProbeBlocked, ThermalLevel, ThreadClass,
@@ -46,16 +46,9 @@ fn call_admin(registry: &Registry, request: CallRequest<'_>) -> Box<t3dd_command
     call_from(&mut source(true), registry, request)
 }
 
-/// Waits until `done`, a millisecond between two tries, at most `LIMIT`: whether it came.
-fn until(mut done: impl FnMut() -> bool) -> bool {
-    let started = Instant::now();
-    while !done() {
-        if started.elapsed() > LIMIT {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    true
+/// Waits until `done`, at most `LIMIT` (`poll`): whether it came.
+fn until(done: impl FnMut() -> bool) -> bool {
+    poll::until_within(LIMIT, done)
 }
 
 fn nothing(_ctx: &TaskContext<'_>, _payload: TaskPayload) {}
@@ -202,14 +195,7 @@ fn absent_facts_are_reported() {
             fact: TopologyFact::LowPowerMode,
             reason: "the system does not say its energy mode",
         });
-        // On two levels the rule gives the service the lowest class of the system (`idle`
-        // under macOS), which a loaded machine keeps off the cores for tens of seconds, and
-        // the stop waits for every worker: the class of a machine at rest, which this test of
-        // the report does not judge.
-        let mut config = SchedulerConfig {
-            service_class: Some(ThreadClass::Standard),
-            ..quiet()
-        };
+        let mut config = quiet();
         // A rule other than the declared one: the report gives the rule in force.
         config.worker_rules.frame_min_share =
             *t3dd_tasks::TaskRuleSettings::FRAME_MIN_SHARE_RANGE.end();

@@ -2585,6 +2585,47 @@ Lot : `base-horloge-hote` (`crates/t3dd_base/src/time.rs`, `src/wall.rs` ; `xtas
 pour la condition que l'analyse pose, avec son test ; le `Cargo.toml` de l'espace de travail pour la
 déclarer) ; il passe quand `tools/check.sh web-target` et `tools/check.sh` passent.
 
+### Amendement 18 (2026-11-28, validé par DEC-233)
+
+Demandé par `gpu.md` amendement 2 (ligne 23, §13.6 ; DEC-246 (f) et (g)) : les crates-frontière de la
+carte graphique prouvent « zéro allocation sur le chemin d'une image » par des essais qui comptent les
+allocations, et ces essais ne peuvent pas tourner avec les assertions de mise au point : la
+bibliothèque qui parle à la carte y vérifie chaque message, et cette vérification alloue.
+
+1. **Une étape de plus dans `tools/check.sh` : `bridge-alloc`**, par défaut. Elle lance les essais
+   d'allocation des crates-frontière sous un profil à elle, `bridge-alloc`, déclaré dans le
+   `Cargo.toml` de l'espace de travail : le profil des essais, sans les assertions de mise au point.
+   Les essais ordinaires (`test`, `test-all-features`) gardent ces assertions : chaque message envoyé
+   à la carte y reste vérifié. La table des étapes du §15.8 gagne la ligne : `bridge-alloc`, défaut,
+   « les essais d'allocation des crates-frontière, profil `bridge-alloc` », job « lints, tests,
+   documentation (trois systèmes) ».
+2. **Sans carte, l'étape ne prouve rien et le dit** : ses essais qui demandent un appareil disent
+   « skipped » et l'étape passe. C'est le cas des machines hébergées de la CI. **La preuve est tenue
+   par le contrôle complet d'avant fusion, sur une machine qui a une carte**, et le rapport de chaque
+   lot d'une crate-frontière dit sur quelle machine elle a été tenue. Une étape qui passerait sans
+   avoir rien lancé sur une machine qui a une carte est un défaut : l'étape dit combien d'essais ont
+   tourné et combien ont été sautés.
+3. **Qui écrit quoi.** L'étape de `tools/check.sh` et le profil du `Cargo.toml` racine : la seconde
+   partie de `metal-pont-L1` (P2), en dernier, dans un commit à part, après la fusion de `core-LT5`
+   qui tient ce script. La ligne de `.github/workflows/ci.yml` et la ligne de `--help` vérifiée par
+   les essais de l'outil : `levee-tooling`, qui possède ces deux fichiers après `core-LT5` ; si
+   `metal-pont-L1` fusionne après `levee-tooling`, il écrit aussi la ligne de la CI, dans le même
+   commit que l'étape.
+4. Aucun coût pour qui ne touche pas une crate-frontière : l'étape ne construit que ces crates, et
+   seulement leurs essais d'allocation.
+
+### Amendement 19 (2026-11-28, validé par DEC-233)
+
+Ce que la conformité finale de `core-LT5` fait dire à ce design. Lot : `core-LT5`.
+
+1. **Le nombre de fils du contrôle des valeurs en dur est un réglage** : `dev.hardcoded.threads` (entier ; défaut 0 : un fil de lecture par cœur lu ; ≥ 0 ; jamais plus de fils que de lots de fichiers ; sources : défaut, projet, session ; prise d'effet : prochain appel), déclaré comme `dev.conformity.threads`. `dev.hardcoded.check` le reçoit par son argument `threads` (défaut : ce réglage), et la jointure des constantes de `dev.settings_coverage.check`, qui lit par le même lecteur, le suit. Le manuel dit de le mettre à 1 pendant qu'un banc tient la machine. Le §15.4 (« sur les cœurs de la machine ») se lit ainsi.
+2. **L'étape `settings-coverage` redevient un seul appel, sans logique.** `dev.settings_coverage.check` reçoit un argument `write_report` (booléen ; défaut : le réglage `dev.settings_coverage.write_report`, défaut `true` ; sources : défaut, projet, session ; prise d'effet : prochain appel). À `false`, la commande n'écrit aucun fichier : son résultat porte tout ce que le rapport daté porte, sans chemin de rapport. L'étape de `tools/check.sh`, donc la CI, l'appelle avec `write_report` à `false` : plus de dossier temporaire ni de piège de signal dans le script, rien sur le disque (DEC-131), et une interruption arrête le script comme pour toute autre étape. Le rapport daté s'écrit quand la commande est appelée pour un rapport de chantier. Effacer le dossier depuis Rust n'est pas retenu : un processus interrompu par un signal ne lance pas ses destructeurs, et y poser un gestionnaire demande un `unsafe` ou une dépendance de plus ; ne rien écrire coûte moins qu'écrire puis effacer.
+3. **Ce que le contrôle des valeurs en dur fait, consigné.** (a) La raison de refus `constant-without-phrase` (une constante d'un seul littéral qui ne dit pas ce qu'elle est) s'ajoute aux raisons du §15.4. (b) Le lecteur saute tous les attributs, pas seulement ceux de déclaration : un nombre dans un attribut dit un format, une sélection de compilation ou une déclaration, jamais une valeur de comportement lue pendant l'exécution (`reglages.md` §3.15 se lit ainsi). (c) Un flottant dont la valeur est celle d'un entier de la liste admise est admis comme cet entier. (d) L'en-tête de `crates/t3dd_settings/tests/commands_coverage.rs` et la raison de son `#[ignore]` sont écrits par `core-LT5` (l'amendement 16 point 3 (d), qui les donnait à `levee-settings`, se lit ainsi). (e) La couverture lance son test avec les options de l'étape `test-all-features` : elle ne recompile rien de plus.
+4. **Le manuel est comparé à ce qu'il décrit.** En plus de la table des réglages, un test compare la table des commandes de `docs/manual/workspace-tools.md` au catalogue de l'outil, et un test compare sa table des étapes à celles que `tools/check.sh` liste : une commande ou une étape ajoutée, retirée ou renommée sans le manuel fait tomber le test. Un texte du manuel nomme un réglage sans recopier sa valeur hors de la table que le test vérifie (`reglages.md` amendement 19 point 59 (d)).
+5. **Une borne d'un réglage des bancs s'écrit une fois**, dans `bench/shared`, et l'outil la lit : celle de `dev.bench.thermal_pressure_limit` comme celles déjà publiées (`listed_processes`, `poll_seconds`, la limite de charge) ; chacune porte sa phrase `Setting bound (dev.bench.<clé>):`. La description de ce réglage dit son sens sur chaque système que `bench/shared` lit, pas sur un seul (DEC-148).
+
+
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

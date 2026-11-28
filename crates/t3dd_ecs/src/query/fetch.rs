@@ -7,7 +7,6 @@ use core::ops::Range;
 use atomic_refcell::AtomicRef;
 use t3dd_reflect::Reflected;
 
-use crate::change::marks::ChunkMarks;
 use crate::entity::keyed::KeyedColumn;
 use crate::entity::world::WorldCells;
 use crate::registry::error::{BorrowNow, EcsError};
@@ -176,8 +175,8 @@ impl<'s, T: Reflected> ExclusiveChunk<'s, T> {
         }
     }
 
-    /// The rows and the marks, to write both.
-    pub(crate) fn parts_mut(&mut self) -> (&mut [T], &mut ChunkMarks) {
+    /// The rows, and the marks and the switches beside them, to write both.
+    pub(crate) fn parts_mut(&mut self) -> (&mut [T], &mut ChunkMeta) {
         self.chunk.parts_mut()
     }
 

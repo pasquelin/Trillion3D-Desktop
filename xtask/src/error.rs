@@ -169,8 +169,10 @@ pub enum Error {
     KitCompilerMissing {
         /// The target.
         target: String,
-        /// The variables that name its C compiler and its archiver.
-        variables: [String; 2],
+        /// The variable that names its C compiler.
+        compiler: String,
+        /// The variable that names its archiver.
+        archiver: String,
     },
     /// No bash to run `tools/check.sh` on the `PATH`, but, when `launcher_seen`, the launcher
     /// of the Linux subsystem of Windows, which is never taken for one.
@@ -485,7 +487,8 @@ impl fmt::Display for Error {
             ),
             Self::KitCompilerMissing {
                 target,
-                variables: [compiler, archiver],
+                compiler,
+                archiver,
             } => write!(
                 formatter,
                 "the C compiler or the archiver of the target `{target}` is not named \

@@ -527,7 +527,12 @@ fn gate_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 /// A builder with every test set, the two pairs, the trio, the pair per user and the gates.
 fn rule_builder() -> SettingsBuilder {
     let mut start = judged_builder();
-    start.declare_keys(GATE_KINDS, &GATE_KEYS.map(name_key));
+    start.declare_keys(
+        GATE_KINDS,
+        &GATE_KEYS
+            .map(name_key)
+            .map(t3dd_settings::DeclaredKey::from),
+    );
     for (module, set) in [
         ("trio", TrioSettings::DECL),
         ("seat", SeatSettings::DECL),

@@ -2,15 +2,17 @@
 //! declared by the derivation is taken, frozen, read, written and published like a set
 //! written by hand; its default is the one written in its attribute.
 
+mod derive_common;
+
+use derive_common::{registry_with_file, value};
 use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName, NameKey, Rate, TrackId};
-use t3dd_collections::ContentHash;
 use t3dd_math::Vec3;
 use t3dd_reflect::{Reflect, Reflected};
 use t3dd_settings::{
-    Address, BoundTexts, DefaultContext, DefaultRule, EntryValue, FactSet, FactValue, FactView,
-    FieldIndex, FileLayer, FileOrigin, FilePosition, GroupName, KeyedSetting, Lookup, MachineRule,
-    OnlyIn, ParsedSettingsFile, Scope, SettingChoice, SettingList, SettingSetValue, SettingType,
-    SettingValue, Settings, SettingsBuilder, SettingsRegistry, Source, Writer,
+    BoundTexts, DeclaredKey, DefaultContext, DefaultRule, FactSet, FactValue, FactView, FieldIndex,
+    GroupName, KeyedSetting, Lookup, MachineRule, OnlyIn, Scope, SettingChoice, SettingList,
+    SettingSetValue, SettingType, SettingValue, Settings, SettingsBuilder, SettingsRegistry,
+    Source, Writer,
 };
 
 /// What a shadow looks like at its edge.
@@ -129,7 +131,10 @@ fn registry_of(
     facts: FactSet,
 ) -> SettingsRegistry {
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, profile);
-    builder.declare_keys("light_kinds", &light_kinds());
+    builder.declare_keys(
+        "light_kinds",
+        &light_kinds().map(t3dd_settings::DeclaredKey::from),
+    );
     if let Err(error) = builder.add_set(ModuleName(module), set) {
         panic!("the derived set is taken: {error}");
     }
@@ -137,46 +142,6 @@ fn registry_of(
     match builder.freeze() {
         Ok((registry, _)) => registry,
         Err(error) => panic!("the registry freezes: {error}"),
-    }
-}
-
-/// A registry of a development host with the shadow settings and a project file that sets
-/// `values`, each by the name written.
-fn registry_with_file(values: &[(&str, SettingValue)]) -> SettingsRegistry {
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.declare_keys("light_kinds", &light_kinds());
-    if let Err(error) = builder.add_set(ModuleName("shadow"), ShadowSettings::DECL) {
-        panic!("the derived set is taken: {error}");
-    }
-    let path = "settings/project.toml";
-    let mut parsed = ParsedSettingsFile::new(FileOrigin {
-        layer: FileLayer::Project,
-        path: Box::from(path),
-        content: ContentHash::of(path.as_bytes()),
-    });
-    for (line, (name, value)) in (1..).zip(values) {
-        parsed.push_value(
-            builder.decl_index(),
-            name,
-            EntryValue::Value(value.clone()),
-            FilePosition { line, column: 1 },
-        );
-    }
-    builder.add_source_file(parsed);
-    match builder.freeze() {
-        Ok((registry, _)) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
-}
-
-/// The effective common value of `name`.
-fn value(registry: &SettingsRegistry, name: &str) -> SettingValue {
-    let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
-        panic!("{name} is declared");
-    };
-    match registry.effective(key, Address::Common) {
-        Some(value) => value.clone(),
-        None => panic!("{name} has a value"),
     }
 }
 
@@ -569,7 +534,11 @@ fn derived_set_is_published_per_world() {
 fn keyed_former_name_reaches_its_key() {
     // A file still written with the former name of a setting per key: each key reads its
     // own former name (`shadow.former_bias.<key>`), through the freeze.
-    let registry = registry_with_file(&[("shadow.former_bias.spot", SettingValue::Unsigned(9))]);
+    let registry = registry_with_file(
+        ("shadow", ShadowSettings::DECL),
+        &[("light_kinds", &light_kinds().map(DeclaredKey::from))],
+        &[("shadow.former_bias.spot", SettingValue::Unsigned(9))],
+    );
     assert_eq!(
         value(&registry, "shadow.bias.spot"),
         SettingValue::Unsigned(9)
@@ -604,7 +573,10 @@ fn set_of_one_setting_per_key_derives() {
         Err(error) => panic!("{text} is a key: {error:?}"),
     });
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.declare_keys("journal_channels", &channels);
+    builder.declare_keys(
+        "journal_channels",
+        &channels.map(t3dd_settings::DeclaredKey::from),
+    );
     if let Err(error) = builder.add_set(ModuleName("journal"), JournalSettings::DECL) {
         panic!("the derived set is taken: {error}");
     }

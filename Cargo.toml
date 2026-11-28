@@ -182,11 +182,9 @@ ryu = "1.0.23"
 memchr = "2.8.3"
 # Platform and GPU (P2)
 winit = "0.30"
-gilrs = "0.11"
 objc2-metal = "0.3"
 ash = "0.38"
 windows = "0.62"
-shader-slang = "0.1"
 # Rendering (P3)
 meshopt = "0.7"
 # Assets (P4)

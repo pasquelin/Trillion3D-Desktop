@@ -1,16 +1,16 @@
 //! The settings of the tests: one value per world and one per output stage, declared by hand
 //! as their derivation would write them, and a registry that makes their versions.
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, TrackId};
+use t3dd_base::{NameKey, TrackId};
 use t3dd_reflect::{
     FieldDesc, NumericRange, Reflect, ReflectError, Reflected, TypeDesc, Unit, ValueKind,
     ValueVisitor, boxed_default, copy_value, visit_composite,
 };
 use t3dd_settings::{
-    DefaultOrigin, DefaultRule, EntryValue, FieldIndex, GroupName, KindMismatch, MachineRule,
-    OnlyIn, PublishedCopies, Scope, SettingDecl, SettingSetDecl, SettingSetValue, SettingTarget,
-    SettingType, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry,
-    SettingsVersion, Source, SourceSet, TakesEffect, VersionOut, WriteRequest, Writer,
+    DefaultOrigin, DefaultRule, FieldIndex, GroupName, KindMismatch, MachineRule, OnlyIn,
+    PublishedCopies, Scope, SettingDecl, SettingSetDecl, SettingSetValue, SettingType,
+    SettingValue, SettingsBatch, SettingsEntry, SettingsRegistry, SettingsVersion, Source,
+    SourceSet, TakesEffect, VersionOut, Writer,
 };
 
 /// Declares a set of one `u32` setting `$name` of scope `$scope`, its type `$ty`.
@@ -164,22 +164,31 @@ pub struct TrialSettings {
 impl TrialSettings {
     /// A registry with the two sets of the tests.
     pub fn new() -> Self {
-        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-        for set in [&TRIAL_TRACK_SET, &TRIAL_OUTPUT_SET] {
-            if let Err(error) = builder.add_set(ModuleName("trial"), set) {
-                panic!("a set of the tests is declared: {error}");
-            }
-        }
-        let registry = match builder.freeze() {
-            Ok((registry, _)) => registry,
-            Err(error) => panic!("the registry freezes: {error}"),
-        };
+        Self::of(&[("trial", &TRIAL_TRACK_SET), ("trial", &TRIAL_OUTPUT_SET)])
+    }
+
+    /// A registry of `sets`, each with the module that declares it.
+    pub fn of(sets: &[(&'static str, &'static SettingSetDecl)]) -> Self {
         Self {
-            registry,
+            registry: super::facts::registry_of(sets),
             batch: SettingsBatch::new(),
             out: VersionOut::new(),
             invocation: 0,
         }
+    }
+
+    /// Applies the entry `make` gives, from the index of the declarations and the number of the
+    /// entry: the version it makes, or what the registry answered.
+    pub fn apply_with(
+        &mut self,
+        make: impl FnOnce(&t3dd_settings::DeclIndex, u64) -> SettingsEntry,
+    ) -> Result<SettingsVersion, String> {
+        self.invocation += 1;
+        let entry = make(self.registry.decl_index(), self.invocation);
+        self.batch.push(self.invocation, entry);
+        self.registry
+            .apply_batch(&mut self.batch, &mut self.out)
+            .ok_or_else(|| format!("{:?}", self.out.replies))
     }
 
     /// The world of `track` is born, named `name`.
@@ -194,17 +203,8 @@ impl TrialSettings {
 
     /// Writes `value` to the setting `name` (with its address), in the session: the version.
     pub fn write(&mut self, name: &str, value: u64) -> Option<SettingsVersion> {
-        self.invocation += 1;
-        self.batch.push(
-            self.invocation,
-            SettingsEntry::Write(WriteRequest {
-                target: SettingTarget::Name(Box::from(name)),
-                value: EntryValue::Value(SettingValue::Unsigned(value)),
-                source: Source::Session,
-                dry_run: false,
-            }),
-        );
-        self.registry.apply_batch(&mut self.batch, &mut self.out)
+        self.apply_with(|_, _| super::facts::session_write(name, SettingValue::Unsigned(value)))
+            .ok()
     }
 
     /// A buffer applied comes back.

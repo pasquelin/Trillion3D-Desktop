@@ -31,12 +31,13 @@ const PASSED_MARK: &str = ": passed";
 /// What ends the line of a step that failed.
 const FAILED_MARK: &str = ": FAILED";
 
-/// The exit status of the script for a command line it does not understand (an unknown step).
-const SCRIPT_USAGE_STATUS: i32 = 2;
+/// Fixed (format): the exit status of the script for a command line it does not understand (an
+/// unknown step), its own, written by its line `usage_status=`.
+const SCRIPT_USAGE_STATUS: u8 = 2;
 
 /// The value of the setting `dev.check.shell` that asks the tool to find the shell itself: the
-/// first [`SHELL_PROGRAM`] of the `PATH`. Its default, until the settings registry reaches the
-/// tooling (docs/design/workspace.md, amendment 14, point 10).
+/// first [`SHELL_PROGRAM`] of the `PATH`. Its default (docs/design/workspace.md, amendment 14,
+/// point 10), which the declaration of the setting names (`crate::settings::CheckSettings`).
 pub const SHELL_AUTO: &str = "auto";
 
 /// The program that runs the script, on every system: the script is bash, and a system that
@@ -48,7 +49,7 @@ const SHELL_PROGRAM: &str = "bash";
 /// it runs the script in another system, never the bash of Git. The system folder, the view of
 /// it a program of 32 bits has, and the folder of the aliases of applications. Compared without
 /// case, as the name of the launcher is, without its extension.
-const SUBSYSTEM_LAUNCHER_FOLDERS: [&str; 3] = ["system32", "sysnative", "windowsapps"];
+const SUBSYSTEM_LAUNCHER_FOLDERS: &[&str] = &["system32", "sysnative", "windowsapps"];
 
 /// What starts the line of the script that lists its default steps, between quotes.
 const DEFAULT_STEPS_LINE: &str = "default_steps=\"";
@@ -59,35 +60,56 @@ const SCRIPT_OPTION_MARK: char = '-';
 /// The word of the script that writes its help in the place of a step.
 const SCRIPT_HELP_WORD: &str = "help";
 
-/// The lines of a step kept for its entry, unless the argument `tail_lines` says otherwise.
-pub const DEFAULT_TAIL_LINES: u32 = 20;
-
 /// What `cargo test` writes when exactly one test passed: the proof that the test asked for
 /// ran.
 const ONE_PASSED: &str = "test result: ok. 1 passed";
 
+/// What `cargo test` writes before it runs exactly one test: the test was built and found.
+const ONE_RUNNING: &str = "running 1 test";
+
+/// The option of Cargo that selects one package.
+const PACKAGE_OPTION: &str = "--package";
+
+/// What one run of an ignored test gave.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IgnoredTestRun {
+    /// Whether the test was built, found and run.
+    pub ran: bool,
+    /// Whether it ran and passed.
+    pub passed: bool,
+    /// The lines Cargo and the test wrote, when they were asked to be kept.
+    pub lines: Vec<String>,
+}
+
 /// The arguments of `dev.check.run`.
 #[command_args]
 #[reflect(name = "dev.check_run_args", default)]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CheckRunArgs {
     /// The steps, in their order; the default steps of `tools/check.sh` when empty.
     pub steps: Vec<String>,
-    /// The last lines of each step kept in its entry.
-    pub tail_lines: u32,
+    /// The last lines of each step kept in its entry (the setting `dev.check.tail_lines`): the
+    /// value of the project, or the default of the setting, when absent.
+    #[reflect(unit = "count(lines)")]
+    pub tail_lines: Option<u32>,
     /// The bash that runs the script (the setting `dev.check.shell`): `auto`, the first `bash`
     /// of the `PATH`, found by the tool and run by its whole path; a name without a folder,
-    /// looked for the same way; or the path of a program.
-    pub shell: String,
+    /// looked for the same way; or the path of a program. The value of the project, or the
+    /// default of the setting, when absent.
+    pub shell: Option<String>,
 }
 
-impl Default for CheckRunArgs {
-    fn default() -> Self {
-        Self {
-            steps: Vec::new(),
-            tail_lines: DEFAULT_TAIL_LINES,
-            shell: SHELL_AUTO.to_owned(),
-        }
+impl CheckRunArgs {
+    /// The settings of the run these arguments and the project of the repository at `root`
+    /// give: the bash, and the lines kept of each step.
+    fn settings(
+        &self,
+        root: &Path,
+    ) -> std::result::Result<crate::settings::CheckSettings, CommandError> {
+        let mut session = crate::settings::Session::new();
+        session.give(crate::settings::CheckSettings::SHELL, self.shell.clone());
+        session.give(crate::settings::CheckSettings::TAIL_LINES, self.tail_lines);
+        Ok(crate::settings::resolve(root, &session)?.set())
     }
 }
 
@@ -204,12 +226,12 @@ pub fn read_steps(
 
 /// A duration in whole milliseconds.
 fn milliseconds(duration: Duration) -> u32 {
-    u32::try_from(duration.as_millis()).unwrap_or(u32::MAX)
+    super::saturated(duration.as_millis())
 }
 
 /// Runs `command` with its two streams into one, read line by line by `read`; gives what
 /// `read` answered and the status of the command.
-fn run_merged<T>(
+pub fn run_merged<T>(
     command: &mut Command,
     read: impl FnOnce(BufReader<io::PipeReader>) -> Result<T>,
 ) -> Result<(T, std::process::ExitStatus)> {
@@ -273,9 +295,12 @@ pub fn planned_steps(
 
 /// The default steps the text of the script lists, on its line [`DEFAULT_STEPS_LINE`].
 fn default_steps(script: &str) -> Option<Vec<String>> {
-    let listed = script
-        .lines()
-        .find_map(|line| line.strip_prefix(DEFAULT_STEPS_LINE))?;
+    listed_steps(script, DEFAULT_STEPS_LINE)
+}
+
+/// The steps the text of the script lists between quotes, on its line that starts with `start`.
+fn listed_steps(script: &str, start: &str) -> Option<Vec<String>> {
+    let listed = script.lines().find_map(|line| line.strip_prefix(start))?;
     let (listed, _) = listed.split_once('"')?;
     let steps: Vec<String> = listed.split_whitespace().map(str::to_owned).collect();
     (!steps.is_empty()).then_some(steps)
@@ -402,7 +427,7 @@ pub fn run_steps(
         Error::Spawn { program, source } => Error::ShellNotStarted { program, source },
         other => other,
     })?;
-    if status.code() == Some(SCRIPT_USAGE_STATUS) {
+    if status.code() == Some(i32::from(SCRIPT_USAGE_STATUS)) {
         return Err(Error::Usage(format!(
             "`{CHECK_SCRIPT}` does not understand the steps {}: `{CHECK_SCRIPT} --help` lists them",
             steps.join(", ")
@@ -427,24 +452,61 @@ pub fn run_steps(
 pub fn run_ignored_test(
     root: &Path,
     arguments: &IgnoredTestArgs,
+    test_arguments: &[&str],
+    keep: bool,
     echo: &mut dyn Write,
-) -> Result<bool> {
+) -> Result<IgnoredTestRun> {
+    let selection: Vec<String> = [PACKAGE_OPTION, &arguments.package]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(arguments.cargo_args.iter().cloned())
+        .collect();
+    run_ignored(
+        root,
+        &selection,
+        &arguments.test,
+        test_arguments,
+        keep,
+        echo,
+    )
+}
+
+/// Runs the ignored test `test` alone, among the packages and targets the arguments of Cargo
+/// `cargo_args` select, the arguments of the test `test_arguments` after it, what it writes
+/// echoed on `echo`, and kept when `keep`: whether it ran and passed. A test that does not
+/// exist, or was renamed, did not run.
+pub fn run_ignored(
+    root: &Path,
+    cargo_args: &[String],
+    test: &str,
+    test_arguments: &[&str],
+    keep: bool,
+    echo: &mut dyn Write,
+) -> Result<IgnoredTestRun> {
     let mut command = process::cargo();
     command
         .current_dir(root)
-        .args(["test", "--package", &arguments.package, "--locked"])
-        .args(&arguments.cargo_args)
-        .args(["--", "--ignored", "--exact", &arguments.test]);
-    let (ran, status) = run_merged(&mut command, |lines| {
-        let mut ran = false;
+        .args(["test", "--locked"])
+        .args(cargo_args)
+        .args(["--", "--ignored", "--exact", test])
+        .args(test_arguments);
+    let (run, status) = run_merged(&mut command, |lines| {
+        let mut run = IgnoredTestRun::default();
         for line in lines.lines() {
             let line = line.map_err(Error::io("read", "the lines of the test"))?;
-            ran |= line.starts_with(ONE_PASSED);
+            run.ran |= line.starts_with(ONE_RUNNING);
+            run.passed |= line.starts_with(ONE_PASSED);
             let _echoed = writeln!(echo, "{line}").is_ok();
+            if keep {
+                run.lines.push(line);
+            }
         }
-        Ok(ran)
+        Ok(run)
     })?;
-    Ok(ran && status.success())
+    Ok(IgnoredTestRun {
+        passed: run.passed && status.success(),
+        ..run
+    })
 }
 
 /// The commands of the checks.
@@ -461,6 +523,7 @@ pub mod commands {
     use crate::commands::events::{self, topics};
     use crate::commands::{command_error, start_root};
     use crate::error::Error;
+    use crate::settings::PROJECT_FILE_INVALID;
 
     t3dd_base::error_code!(
         /// A step of the checks failed: the result says which.
@@ -482,7 +545,7 @@ pub mod commands {
     /// the Linux subsystem of Windows is skipped on the `PATH` and refused when named. No bash
     /// found is a refusal (`shell_missing`), never a step that failed.
     #[command(name = "dev.check.run", effect = control, phase = immediate, scope = global,
-              idempotent, errors(STEP_FAILED),
+              idempotent, errors(STEP_FAILED, PROJECT_FILE_INVALID),
               example(args = r#"{"steps": ["fmt", "crate-graph"]}"#))]
     pub fn run(
         args: &CheckRunArgs,
@@ -493,11 +556,12 @@ pub mod commands {
         let registry = ctx.registry();
         let root = start_root()?;
         let steps = planned_steps(&root, &args.steps)?;
-        let shell = script_shell(&args.shell, std::env::var_os("PATH").as_deref())
+        let settings = args.settings(&root)?;
+        let shell = script_shell(&settings.shell, std::env::var_os("PATH").as_deref())
             .map_err(|error| command_error(&error, STEP_FAILED))?;
         let total = events::word(steps.len());
         let mut rank = 0;
-        let tail = usize::try_from(args.tail_lines).unwrap_or(usize::MAX);
+        let tail = usize::try_from(settings.tail_lines).unwrap_or(usize::MAX);
         let run = run_steps(
             &root,
             &shell,
@@ -540,8 +604,10 @@ pub mod commands {
     pub fn run_plan(args: &CheckRunArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         // The steps as the call reads them: the script read for its defaults, a word that is
         // not a step refused, an unreadable script `internal`.
-        let steps = planned_steps(&start_root()?, &args.steps)?;
-        shell_setting(&args.shell).map_err(|error| command_error(&error, STEP_FAILED))?;
+        let root = start_root()?;
+        let steps = planned_steps(&root, &args.steps)?;
+        shell_setting(&args.settings(&root)?.shell)
+            .map_err(|error| command_error(&error, STEP_FAILED))?;
         Ok(Plan {
             summary: format!("runs the steps {} of tools/check.sh", steps.join(", ")),
             ..Plan::default()
@@ -564,8 +630,9 @@ pub mod commands {
     ) -> HandlerResult {
         refuse_unnamed(args)?;
         let root = start_root()?;
-        result.passed = run_ignored_test(&root, args, &mut io::stderr())
-            .map_err(|error| command_error(&error, NOT_RUN))?;
+        result.passed = run_ignored_test(&root, args, &[], false, &mut io::stderr())
+            .map_err(|error| command_error(&error, NOT_RUN))?
+            .passed;
         if result.passed {
             Ok(t3dd_command::Applied::Done)
         } else {
@@ -608,6 +675,58 @@ pub mod commands {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What opens the line of the script that writes its status for a command line it does not
+    /// understand.
+    const SCRIPT_USAGE_LINE: &str = "usage_status=";
+
+    /// The status the tool reads for a command line the script does not understand is the one
+    /// the script writes.
+    /// What starts the line of the script that lists the steps run only when named.
+    const ON_DEMAND_STEPS_LINE: &str = "on_demand_steps=\"";
+
+    /// The two tables of the steps of the manual are the two lists of the script, in their
+    /// order: a step added, removed or renamed on one side alone fails.
+    #[test]
+    fn the_manual_lists_the_steps_of_the_script() -> Result<()> {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(CHECK_SCRIPT);
+        let text = std::fs::read_to_string(&script).map_err(Error::io("read", &script))?;
+        for (start, heading) in [
+            (DEFAULT_STEPS_LINE, "| Step | What it checks | Command |"),
+            (
+                ON_DEMAND_STEPS_LINE,
+                "| Step | What it checks | Why it is left out |",
+            ),
+        ] {
+            let written: Vec<String> = crate::test_support::manual_table(heading)?
+                .iter()
+                .filter_map(|row| row.first())
+                .map(|step| step.trim_matches('`').to_owned())
+                .collect();
+            assert_eq!(
+                Some(written),
+                super::listed_steps(&text, start),
+                "{heading}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_usage_status_is_the_one_the_script_writes() -> Result<()> {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(CHECK_SCRIPT);
+        let text = std::fs::read_to_string(&script).map_err(Error::io("read", &script))?;
+        let written = text
+            .lines()
+            .find_map(|line| line.strip_prefix(SCRIPT_USAGE_LINE))
+            .and_then(|status| status.trim().parse::<u8>().ok());
+        assert_eq!(written, Some(SCRIPT_USAGE_STATUS));
+        Ok(())
+    }
 
     /// The lines of the script give one entry per step that ended, its tail kept.
     #[test]

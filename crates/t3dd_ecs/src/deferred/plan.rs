@@ -31,15 +31,18 @@ use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, StructureKind, StructureRecord};
 use crate::entity::pairs::Linked;
 use crate::entity::table::{EntityTable, Location};
-use crate::entity::world::{World, WorldCells, link_records, step_archetype};
+use crate::entity::world::{
+    World, WorldCells, changes_bits, link_records, relocate_moved, replaces_held, step_archetype,
+    step_companions,
+};
 use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, Predicted, StableIdentity};
 use crate::registry::archetype::{ArchetypeGraph, EMPTY_ARCHETYPE};
-use crate::registry::decl::{BundleValue, OnTargetDestroyed, Storage};
+use crate::registry::decl::{BundleValue, ComponentDecl, OnTargetDestroyed, Storage};
 use crate::registry::error::EcsError;
 use crate::registry::rules::EcsRules;
 use crate::registry::{ArchetypeId, ComponentKey};
-use crate::storage::{Change, ReplaySource, SinkParts, StoreOp, ValueAt};
+use crate::storage::{Change, RefTally, ReplaySource, SinkParts, StoreOp, ValueAt};
 
 /// Fixed (math): the bits of a byte, by which the room of a set of bits is counted in bytes.
 const BYTE_BITS: usize = u8::BITS as usize;
@@ -98,6 +101,52 @@ impl ApplyReport {
     }
 }
 
+/// The entities that changed place in the application being made, for the observers of the
+/// structure that ask for them (docs/design/ecs.md amendment 27 point 12): moved to another
+/// archetype or group, or into the row of an entity that left. Written only once an observer
+/// asked: a world where none asks writes no entry, and pays one test of a flag per move.
+#[derive(Default)]
+pub(crate) struct MovedEntities {
+    asked: bool,
+    entities: Vec<EntityHandle>,
+}
+
+impl MovedEntities {
+    /// An observer asks for the list: from now on each move writes its entity.
+    pub(crate) fn ask(&mut self) {
+        self.asked = true;
+    }
+
+    /// `entity` changed place, written when an observer asks.
+    pub(crate) fn note(&mut self, entity: EntityHandle) {
+        if self.asked {
+            self.entities.push(entity);
+        }
+    }
+
+    /// Whether no entity is written.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entities.is_empty()
+    }
+
+    /// The entities written, taken out with their room, for the observers to read.
+    pub(crate) fn take(&mut self) -> Vec<EntityHandle> {
+        core::mem::take(&mut self.entities)
+    }
+
+    /// The list `entities` given back, emptied, its room kept.
+    pub(crate) fn give_back(&mut self, mut entities: Vec<EntityHandle>) {
+        entities.clear();
+        self.entities = entities;
+    }
+
+    /// The room of the list: what a test reads to know that no entry was ever written.
+    #[cfg(test)]
+    pub(crate) fn room(&self) -> usize {
+        self.entities.capacity()
+    }
+}
+
 /// The counters of the deferred changes a world keeps for `world.status`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct ApplyCounters {
@@ -117,6 +166,9 @@ pub(crate) struct ApplyState {
     touched_set: BitSet,
     /// The records of the application, for the log and the observers.
     pub(crate) records: Vec<StructureRecord>,
+    /// The entities that changed place, for the observers that ask (amendment 27 point 12):
+    /// filled by the plan and by the changes made at once.
+    pub(crate) moved: MovedEntities,
     /// The entities an operation in bulk aims at, taken before any of them changes.
     list: Vec<EntityHandle>,
     /// The archetypes of the list, with the end of their entities in it.
@@ -129,6 +181,12 @@ pub(crate) struct ApplyState {
     /// The columns of the archetypes of a move, copied out of the graph.
     from_columns: Vec<ComponentKey>,
     to_columns: Vec<ComponentKey>,
+    /// The types of a creation that ask for a companion, with their declaration, kept by its
+    /// first walk so that the walk of the companions reads none again.
+    asking: Vec<(ComponentKey, &'static ComponentDecl)>,
+    /// The companions a creation adds (amendment 27 point 15), with the declaration of the
+    /// type that asks.
+    companions: Vec<(&'static ComponentDecl, ComponentKey)>,
     /// The writers the plan applied: their queues are emptied by the node "entities and log".
     pub(crate) applied: Vec<u32>,
     /// Whether a plan waits for its node "entities and log".
@@ -155,6 +213,7 @@ impl ApplyState {
         self.touched_set.clear();
         self.doomed.clear();
         self.records.clear();
+        self.moved.entities.clear();
         self.applied.clear();
         self.planned = false;
         self.report = ApplyReport::default();
@@ -178,6 +237,7 @@ impl ApplyState {
         let lists = [
             bytes(&self.touched),
             bytes(&self.records),
+            bytes(&self.moved.entities),
             bytes(&self.list),
             bytes(&self.spans),
             bytes(&self.cascade),
@@ -185,6 +245,8 @@ impl ApplyState {
             bytes(&self.sources),
             bytes(&self.from_columns),
             bytes(&self.to_columns),
+            bytes(&self.asking),
+            bytes(&self.companions),
             bytes(&self.applied),
             // One bit per entry of each set of bits.
             self.doomed.capacity() / BYTE_BITS,
@@ -208,6 +270,7 @@ impl ApplyState {
         self.touched = Vec::new();
         self.touched_set = BitSet::default();
         self.records = Vec::new();
+        self.moved.entities = Vec::new();
         self.list = Vec::new();
         self.spans = Vec::new();
         self.cascade = Vec::new();
@@ -216,24 +279,70 @@ impl ApplyState {
         self.doomed = BitSet::default();
         self.from_columns = Vec::new();
         self.to_columns = Vec::new();
+        self.asking = Vec::new();
+        self.companions = Vec::new();
         self.applied = Vec::new();
         held
     }
 }
 
-/// The keys the plan reads and so replays at once: the stable identities, and, in a world in
-/// `remote`, the authority and the switch of the predicted entities.
+/// What a move of the plan pushes in its new row: the value recorded of a type (copied when
+/// asked), in place of the one the row had, and the starting value of the companion added
+/// with it.
+#[derive(Clone, Copy, Default)]
+struct Staged {
+    value: Option<(ComponentKey, ValueAt, bool)>,
+    /// Whether the row holds the type of `value` and it has a switch: its row moves with its
+    /// switch and its mark, then takes the value, rather than being dropped and pushed again
+    /// as at a birth (docs/design/ecs.md amendment 27 point 22 (g)). A caller gives `held &&
+    /// decl.toggle`; a change of group gives `decl.toggle` alone, the two being equal there:
+    /// only a type the row holds changes its group. A type added gives `false`.
+    keeps_switch: bool,
+    companion: Option<(ComponentKey, ValueAt)>,
+}
+
+/// Queues, in the lane of `cx`, the starting value of the companion `companion` of the type
+/// `asking` declares, for its store to push: the queue made at its first use in the lane, its
+/// room kept from one application to the next. Returns where the value is.
+fn queue_companion(
+    cx: &LaneCx<'_>,
+    cells: &WorldCells,
+    asking: &ComponentDecl,
+    companion: ComponentKey,
+) -> Result<ValueAt, EcsError> {
+    let value = asking.ops().companion_value.ok_or(EcsError::WrongType)?;
+    let made = cells.types.decl(companion)?.ops().queue;
+    let cell = cx
+        .lane
+        .values
+        .get(companion.index())
+        .ok_or(EcsError::UnknownType)?;
+    let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+    let queue = queue.get_or_insert_with(made);
+    let index = value(&mut |given| queue.push_source(given))?;
+    Ok(ValueAt {
+        writer: cx.writer,
+        lane: cx.lane_rank,
+        index,
+    })
+}
+
+/// The keys the plan reads and so replays at once: the stable identities, the types
+/// `replace_recorded` (a value given is compared with the value held, amendment 27 point 11),
+/// and, in a world in `remote`, the authority and the switch of the predicted entities.
 #[derive(Clone, Copy)]
-struct Inline {
+struct Inline<'a> {
     stable: Option<ComponentKey>,
     authority: Option<ComponentKey>,
     predicted: Option<ComponentKey>,
+    /// Every key above, by key: one read per step (amendment 27 point 22 (g)).
+    replayed: &'a BitSet,
 }
 
-impl Inline {
+impl Inline<'_> {
     /// Whether the steps of `key` are replayed at once.
     fn has(self, key: ComponentKey) -> bool {
-        Some(key) == self.stable || Some(key) == self.authority || Some(key) == self.predicted
+        self.replayed.contains(key.index())
     }
 }
 
@@ -246,6 +355,13 @@ struct LaneCx<'l> {
     items: &'l [Item],
     paths: &'l [FieldPath],
     pending: &'l [EntityHandle],
+}
+
+/// Where the plan reads the value an entity holds of a type: its row, or its keyed store.
+#[derive(Clone, Copy)]
+enum HeldAt {
+    Row(Location),
+    Keyed(EntityHandle),
 }
 
 /// The entity `handle` stands for: a pending entity of the lane takes its handle.
@@ -336,7 +452,7 @@ struct Planner<'a> {
     st: &'a mut ApplyState,
     hooks: &'a mut Hooks,
     node: u32,
-    inline: Inline,
+    inline: Inline<'a>,
     /// Whether a check of the records is plugged: read once.
     check: bool,
     /// The system of the first writer a plan stopped on its way did not reach: its node and
@@ -386,6 +502,11 @@ impl World {
             stable: cells.stable_key,
             authority: remote.then(|| cells.types.key_of::<Authority>()).flatten(),
             predicted: remote.then(|| cells.types.key_of::<Predicted>()).flatten(),
+            replayed: if remote {
+                &cells.replayed_remote
+            } else {
+                &cells.replayed
+            },
         };
         let check = hooks.record_check.is_some();
         let mut planner = Planner {
@@ -489,6 +610,9 @@ impl World {
         self.apply.report.records = u32::try_from(records.len()).unwrap_or(u32::MAX);
         if !records.is_empty() {
             self.notify(&records, AppliedFrom::StepPoint);
+        } else {
+            // A change of group alone writes no record: its moves are said all the same.
+            self.notify_moves();
         }
         records.clear();
         self.apply.records = records;
@@ -950,8 +1074,14 @@ impl Planner<'_> {
     }
 
     /// Adds `op` to the steps of the store of `key`: replayed at once for a store the plan
-    /// reads.
-    fn op(&mut self, cx: &LaneCx<'_>, key: ComponentKey, op: StoreOp) -> Result<(), EcsError> {
+    /// reads, which then says what it did of the references it was to set (nothing for a step
+    /// left to the node of the store, which counts them itself).
+    fn op(
+        &mut self,
+        cx: &LaneCx<'_>,
+        key: ComponentKey,
+        op: StoreOp,
+    ) -> Result<RefTally, EcsError> {
         if self.inline.has(key) {
             let mut source = LaneSource {
                 lane: cx.lane,
@@ -969,7 +1099,7 @@ impl Planner<'_> {
         if self.st.touched_set.insert(key.index()) {
             self.st.touched.push(key);
         }
-        Ok(())
+        Ok(RefTally::default())
     }
 
     /// The value at `index` of the queue of `key` in the lane, read through `f`.
@@ -979,12 +1109,7 @@ impl Planner<'_> {
         index: u32,
         f: impl FnOnce(&dyn ValueQueue, u32) -> Option<R>,
     ) -> Result<Option<R>, EcsError> {
-        let cell = cx
-            .lane
-            .values
-            .get(key.index())
-            .ok_or(EcsError::UnknownType)?;
-        let queue = cell.try_borrow().map_err(|_| EcsError::Busy)?;
+        let queue = Self::queue_of(cx, key)?;
         Ok(queue.as_deref().and_then(|queue| f(queue, index)))
     }
 
@@ -1006,6 +1131,56 @@ impl Planner<'_> {
             queue.get(index).and_then(group_of)
         })?
         .ok_or(EcsError::WrongType)
+    }
+
+    /// Whether the value at `index` of the type `key`, of a type `replace_recorded`, changes the
+    /// bits of the value its entity holds where `held` says: its row, in its store replayed at
+    /// once, or its keyed store, which the plan keeps (an entity without a value there adds
+    /// the type). A value given that cannot be read counts as changed.
+    fn replaces_bits(
+        &mut self,
+        cx: &LaneCx<'_>,
+        held: HeldAt,
+        key: ComponentKey,
+        index: u32,
+    ) -> Result<bool, EcsError> {
+        let decl = self.cells.types.decl(key)?;
+        let queue = Self::queue_of(cx, key)?;
+        let Some(given) = queue.as_deref().and_then(|queue| queue.value(index)) else {
+            return Ok(true);
+        };
+        let given = BundleValue::Reflected(given);
+        match held {
+            HeldAt::Row(location) => {
+                let mut changes = true;
+                self.change
+                    .read(key, location.archetype, location.row, &mut |held| {
+                        changes = changes_bits(decl, held, &given);
+                    })?;
+                Ok(changes)
+            }
+            HeldAt::Keyed(entity) => {
+                let store = self
+                    .cells
+                    .keyed(key)?
+                    .try_borrow()
+                    .map_err(|_| EcsError::Busy)?;
+                Ok(replaces_held(decl, || store.value(entity), &given))
+            }
+        }
+    }
+
+    /// The queue of the values of `key` in the lane of `cx`, borrowed to read.
+    fn queue_of<'l>(
+        cx: &LaneCx<'l>,
+        key: ComponentKey,
+    ) -> Result<AtomicRef<'l, Option<Box<dyn ValueQueue>>>, EcsError> {
+        cx.lane
+            .values
+            .get(key.index())
+            .ok_or(EcsError::UnknownType)?
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)
     }
 
     /// The stable identity the value at `index` of `StableIdentity` holds.
@@ -1238,10 +1413,14 @@ impl Planner<'_> {
         let mut archetype = EMPTY_ARCHETYPE;
         let mut group = 0;
         let mut identity = None;
+        self.st.asking.clear();
         for item in items {
             let decl = cells.types.decl(item.key)?;
             if decl.relation.is_some() {
                 return Ok(false);
+            }
+            if decl.companion.is_some() {
+                self.st.asking.push((item.key, decl));
             }
             if Some(item.key) == self.inline.stable {
                 if copy {
@@ -1286,6 +1465,27 @@ impl Planner<'_> {
                 }
             }
         }
+        // The companion of each type given that has one, when the creation gives none: in the
+        // same row, by the edge kept (amendment 27 point 15). Nothing walked for a creation
+        // without such a type.
+        self.st.companions.clear();
+        if !self.st.asking.is_empty() {
+            let ApplyState {
+                asking, companions, ..
+            } = &mut *self.st;
+            archetype = step_companions(
+                cells,
+                self.rules,
+                &mut self.change,
+                &mut self.graph,
+                archetype,
+                asking.iter().map(|&asked| Ok(asked)),
+                |_, companion, decl| {
+                    companions.push((decl, companion));
+                    Ok(())
+                },
+            )?;
+        }
         let (row, slot) = self.change.place_row(archetype, group, handle)?;
         self.copy_columns(archetype, true)?;
         if let Some(slot) = slot {
@@ -1325,6 +1525,23 @@ impl Planner<'_> {
                 Storage::Keyed => {
                     self.keyed_insert(cx, handle, item.key, item.index, copy)?;
                 }
+            }
+        }
+        for at in 0..self.st.companions.len() {
+            let Some(&(asking, companion)) = self.st.companions.get(at) else {
+                break;
+            };
+            if cells.stores.has_store(companion) {
+                let value = queue_companion(cx, cells, asking, companion)?;
+                self.op(
+                    cx,
+                    companion,
+                    StoreOp::Push {
+                        archetype,
+                        row,
+                        value,
+                    },
+                )?;
             }
         }
         self.entities
@@ -1435,8 +1652,12 @@ impl Planner<'_> {
                 self.refused();
                 return Ok(());
             }
+            let replaces = decl.replace_recorded
+                && self.replaces_bits(cx, HeldAt::Keyed(target), key, index)?;
             if self.keyed_insert(cx, target, key, index, copy)? {
                 self.record(target, Some(key), StructureKind::Add);
+            } else if replaces {
+                self.record(target, Some(key), StructureKind::Replace);
             }
             return Ok(());
         }
@@ -1481,6 +1702,11 @@ impl Planner<'_> {
                 }
                 self.index.insert(id, target)?;
             }
+            // A type that records its replacements: its store is replayed at once, so the row
+            // holds the value the records before gave; one test of the flag for any other.
+            if decl.replace_recorded && self.replaces_bits(cx, HeldAt::Row(location), key, index)? {
+                self.record(target, Some(key), StructureKind::Replace);
+            }
             if decl.group_key {
                 let group = self.group_value(cx, key, index)?;
                 let current = self.change.group_at(location.archetype, location.row)?;
@@ -1491,7 +1717,11 @@ impl Planner<'_> {
                         location,
                         location.archetype,
                         group,
-                        Some((key, value, copy)),
+                        Staged {
+                            value: Some((key, value, copy)),
+                            keeps_switch: decl.toggle,
+                            companion: None,
+                        },
                     )?;
                     return Ok(());
                 }
@@ -1513,7 +1743,7 @@ impl Planner<'_> {
             self.change.touch(&[key]);
             return Ok(());
         }
-        let to = step_archetype(
+        let mut to = step_archetype(
             cells,
             self.rules,
             &mut self.change,
@@ -1522,6 +1752,27 @@ impl Planner<'_> {
             key,
             true,
         )?;
+        // The companion, when the entity has none: in the same move, by the edge kept
+        // (amendment 27 point 15). One test of a field for a type without one.
+        let companion = match cells.companion_of(key, decl) {
+            Some(companion) if !self.graph.get(to)?.has(companion) => Some(companion),
+            _ => None,
+        };
+        let mut companion_value = None;
+        if let Some(companion) = companion {
+            to = step_archetype(
+                cells,
+                self.rules,
+                &mut self.change,
+                &mut self.graph,
+                to,
+                companion,
+                true,
+            )?;
+            if cells.stores.has_store(companion) {
+                companion_value = Some((companion, queue_companion(cx, cells, decl, companion)?));
+            }
+        }
         let group = if self.graph.get(to)?.group_key() == Some(key) {
             self.group_value(cx, key, index)?
         } else if self.graph.get(to)?.group_key().is_some() {
@@ -1529,12 +1780,19 @@ impl Planner<'_> {
         } else {
             0
         };
-        let staged = has_store.then_some((key, value, copy));
+        let staged = Staged {
+            value: has_store.then_some((key, value, copy)),
+            keeps_switch: false,
+            companion: companion_value,
+        };
         self.move_row(cx, target, location, to, group, staged)?;
         if let Some(id) = identity {
             self.index.insert(id, target)?;
         }
         self.record(target, Some(key), StructureKind::Add);
+        if let Some(companion) = companion {
+            self.record(target, Some(companion), StructureKind::Add);
+        }
         Ok(())
     }
 
@@ -1586,15 +1844,15 @@ impl Planner<'_> {
         } else {
             0
         };
-        self.move_row(cx, entity, location, to, group, None)?;
+        self.move_row(cx, entity, location, to, group, Staged::default())?;
         self.record(entity, Some(key), StructureKind::Remove);
         Ok(())
     }
 
     /// Moves `entity` from `location` to a row of the group `group` of `to` (the same
-    /// archetype when only its group changes); `staged` is the type whose value recorded is
-    /// pushed there in place of the one the row had. The entity that takes its old row is
-    /// placed again.
+    /// archetype when only its group changes); `staged` says the type whose value recorded is
+    /// pushed there in place of the one the row had, and the companion added with it. The
+    /// entity that takes its old row is placed again.
     fn move_row(
         &mut self,
         cx: &LaneCx<'_>,
@@ -1602,8 +1860,13 @@ impl Planner<'_> {
         location: Location,
         to: ArchetypeId,
         group: u128,
-        staged: Option<(ComponentKey, ValueAt, bool)>,
+        staged: Staged,
     ) -> Result<(), EcsError> {
+        let Staged {
+            value: staged,
+            keeps_switch,
+            companion,
+        } = staged;
         let from = location.archetype;
         self.copy_columns(from, false)?;
         self.copy_columns(to, true)?;
@@ -1622,7 +1885,7 @@ impl Planner<'_> {
             }
         }
         let last = self.change.last_of(from, location.row)?;
-        let staged_key = staged.map(|(key, _, _)| key);
+        let staged_key = staged.filter(|_| !keeps_switch).map(|(key, _, _)| key);
         for at in 0..self.st.from_columns.len() {
             let key = self.st.from_columns[at];
             let kept = staged_key != Some(key) && self.graph.get(to)?.has(key);
@@ -1639,37 +1902,53 @@ impl Planner<'_> {
             )?;
         }
         if let Some((key, value, copy)) = staged {
-            let op = if copy {
-                StoreOp::PushCopy {
+            let op = match (keeps_switch, copy) {
+                (false, false) => StoreOp::Push {
                     archetype: to,
                     row,
                     value,
-                }
-            } else {
+                },
+                (false, true) => StoreOp::PushCopy {
+                    archetype: to,
+                    row,
+                    value,
+                },
+                (true, false) => StoreOp::Assign {
+                    archetype: to,
+                    row,
+                    value,
+                },
+                (true, true) => StoreOp::AssignCopy {
+                    archetype: to,
+                    row,
+                    value,
+                },
+            };
+            self.op(cx, key, op)?;
+        }
+        if let Some((key, value)) = companion {
+            self.op(
+                cx,
+                key,
                 StoreOp::Push {
                     archetype: to,
                     row,
                     value,
-                }
-            };
-            self.op(cx, key, op)?;
+                },
+            )?;
         }
         let moved = self.change.free_row(from, location.row, last)?;
         self.moved_one();
         self.change.touch(self.graph.get(from)?.by_name());
         self.change.touch(self.graph.get(to)?.by_name());
-        self.entities
-            .relocate(entity, Location { archetype: to, row })?;
-        if let Some(moved) = moved {
-            self.entities.relocate(
-                moved.entity,
-                Location {
-                    archetype: from,
-                    row: moved.to,
-                },
-            )?;
-        }
-        Ok(())
+        relocate_moved(
+            &mut self.entities,
+            entity,
+            Location { archetype: to, row },
+            from,
+            moved,
+            &mut self.st.moved,
+        )
     }
 
     /// Writes `handle` in the field at the path `path` of the component `key` of `entity`.
@@ -1714,14 +1993,21 @@ impl Planner<'_> {
                     .keyed(key)?
                     .try_borrow_mut()
                     .map_err(|_| EcsError::Busy)?;
-                let written = store
+                // The write gives the reference it replaced, in one walk of the path: a type
+                // that records its replacements records one only when it changes (amendment 27
+                // points 11 (b) and 22 (g)).
+                let held = store
                     .value_mut(entity)
-                    .is_some_and(|value| crate::storage::set_entity(value, &field, handle));
+                    .and_then(|value| crate::storage::set_entity(value, &field, handle));
                 drop(store);
-                if written {
-                    self.change.touch(&[key]);
-                } else {
-                    self.refused();
+                match held {
+                    Some(held) => {
+                        self.change.touch(&[key]);
+                        if decl.replace_recorded && held != handle {
+                            self.record(entity, Some(key), StructureKind::Replace);
+                        }
+                    }
+                    None => self.refused(),
                 }
             }
             Storage::Dense => {
@@ -1737,8 +2023,11 @@ impl Planner<'_> {
                     index: path,
                 };
                 // The version of the type rises when the replay writes it, never for a field
-                // the value has not.
-                self.op(
+                // the value has not. A type that changes only through an application has its
+                // store replayed at once, which says, in the one walk of the path that writes,
+                // whether the reference changed: a replacement is recorded only then
+                // (amendment 27 points 11 (b), 22 (c) and 22 (g)).
+                let refs = self.op(
                     cx,
                     key,
                     StoreOp::SetRef {
@@ -1748,6 +2037,12 @@ impl Planner<'_> {
                         handle,
                     },
                 )?;
+                // A reference left by a store replayed at once is refused here, as the node
+                // of a store counts the ones it leaves.
+                self.refused_n(refs.skipped);
+                if decl.replace_recorded && refs.changed > 0 {
+                    self.record(entity, Some(key), StructureKind::Replace);
+                }
             }
         }
         Ok(())
@@ -2034,6 +2329,7 @@ impl Planner<'_> {
                         row: moved.to,
                     },
                 )?;
+                self.st.moved.note(moved.entity);
             }
         }
         self.change.touch(self.graph.get(archetype)?.by_name());
@@ -2204,7 +2500,9 @@ impl Planner<'_> {
         self.matching(filter)?;
         let cells = self.cells;
         let decl = cells.types.decl(key)?;
-        let marker = decl.in_archetype() && !cells.stores.has_store(key);
+        // A marker whose companion the entities may lack moves them one by one, with it.
+        let marker =
+            decl.in_archetype() && !cells.stores.has_store(key) && decl.companion.is_none();
         let fast = marker && matches!(self.rules.authority_check, AuthorityCheck::Off);
         let list = core::mem::take(&mut self.st.list);
         let spans = core::mem::take(&mut self.st.spans);
@@ -2300,10 +2598,12 @@ impl Planner<'_> {
             )?;
         }
         let entities_table = &mut self.entities;
+        let moved_list = &mut self.st.moved;
         let mut result = Ok(());
         self.change.rows_in_order(to, &mut |entity, row| {
             if result.is_ok() {
                 result = entities_table.relocate(entity, Location { archetype: to, row });
+                moved_list.note(entity);
             }
         })?;
         result?;
@@ -2441,6 +2741,7 @@ mod tests {
         state.ops.push(Vec::with_capacity(N));
         state.touched.reserve(N);
         state.records.reserve(N);
+        state.moved.entities.reserve(N);
         state.list.reserve(N);
         state.spans.reserve(N);
         state.cascade.reserve(N);
@@ -2448,6 +2749,8 @@ mod tests {
         state.sources.reserve(N);
         state.from_columns.reserve(N);
         state.to_columns.reserve(N);
+        state.asking.reserve(N);
+        state.companions.reserve(N);
         state.applied.reserve(N);
         state.doomed = BitSet::with_capacity(8 * N);
         state.touched_set = BitSet::with_capacity(8 * N);
@@ -2458,10 +2761,12 @@ mod tests {
             * (size_of::<StoreOp>()
                 + key
                 + size_of::<StructureRecord>()
-                + handle
+                + 2 * handle
                 + size_of::<(ArchetypeId, usize, bool)>()
                 + 3 * handle
                 + 2 * key
+                + size_of::<(ComponentKey, &ComponentDecl)>()
+                + size_of::<(&ComponentDecl, ComponentKey)>()
                 + size_of::<u32>()
                 + 2);
         let held = state.held();

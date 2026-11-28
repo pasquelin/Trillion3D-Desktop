@@ -48,8 +48,10 @@ pub(crate) fn clock() -> &'static MonotonicClock {
     CLOCK.get_or_init(MonotonicClock::start)
 }
 
-/// The marks of an entry: records to drain; the thread ended.
+/// Fixed (structure): the mark of an entry whose ring holds records to drain, the lowest bit
+/// of its marks.
 const PENDING: u8 = 1;
+/// The mark of an entry whose thread ended, the bit above `PENDING`.
 const ENDED: u8 = 1 << 1;
 
 /// Fixed (structure): the state of an entry of the list of rings that no thread holds.
@@ -155,8 +157,8 @@ pub(crate) static RINGS: boxcar::Vec<CacheAligned<RingEntry>> = boxcar::Vec::new
 /// The bytes of the rings that exist, against `journal.rings_max_bytes`.
 static RINGS_BYTES: AtomicU64 = AtomicU64::new(0);
 
-/// The number that names no thread: the gap of the records written where no ring could hold
-/// them carries it. The threads are numbered from the next one.
+/// Fixed (structure): the number that names no thread: the gap of the records written where
+/// no ring could hold them carries it. The threads are numbered from the next one.
 pub const NO_THREAD: u32 = 0;
 
 /// The number of the next thread registered.

@@ -436,9 +436,10 @@ fn plan_of_word(word: u64) -> (WorkPlan, u32) {
     )
 }
 
-/// What an exclusive node gave (`ExclusiveOutcome`), kept in its state.
+/// Fixed (structure): what an exclusive node gave (`ExclusiveOutcome`), kept in its state:
+/// `Continue`, the first of the four.
 pub(crate) const OUTCOME_CONTINUE: u8 = 0;
-/// `RepeatStep`.
+/// Fixed (structure): `RepeatStep`.
 pub(crate) const OUTCOME_REPEAT: u8 = 1;
 /// Fixed (structure): `Finish`.
 pub(crate) const OUTCOME_FINISH: u8 = 2;
