@@ -3907,16 +3907,25 @@ struct Dropped {
 #[cfg(feature = "rmcp")]
 #[derive(Default)]
 struct Hold {
-    /// Held, and came.
-    state: Mutex<(bool, bool)>,
+    state: Mutex<Listing>,
     changed: Condvar,
+}
+
+/// The listings of the topics of [`Dropped`].
+#[cfg(feature = "rmcp")]
+#[derive(Default)]
+struct Listing {
+    /// The next listings are held, until the test lets them go.
+    held: bool,
+    /// A listing came.
+    came: bool,
 }
 
 #[cfg(feature = "rmcp")]
 impl Hold {
     /// Holds the next listings, or lets them go.
     fn set(&self, held: bool) {
-        lock(&self.state).0 = held;
+        lock(&self.state).held = held;
         self.changed.notify_all();
     }
 
@@ -3925,10 +3934,10 @@ impl Hold {
         let state = lock(&self.state);
         let (state, _timeout) = self
             .changed
-            .wait_timeout_while(state, FACT_WAIT, |state| !state.1)
+            .wait_timeout_while(state, FACT_WAIT, |state| !state.came)
             .unwrap_or_else(PoisonError::into_inner);
         state
-            .1
+            .came
             .then_some(())
             .ok_or_else(|| "no listing of the topics".to_owned())
     }
@@ -3947,13 +3956,13 @@ impl McpHost for Dropped {
     fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
         if call.name == "event.list_topics" {
             let mut state = lock(&self.hold.state);
-            state.1 = true;
+            state.came = true;
             self.hold.changed.notify_all();
             // Held while the test says so, at most `FACT_WAIT`.
             let _released = self
                 .hold
                 .changed
-                .wait_timeout_while(state, FACT_WAIT, |state| state.0);
+                .wait_timeout_while(state, FACT_WAIT, |state| state.held);
         }
         self.host.call(call)
     }
