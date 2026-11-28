@@ -84,7 +84,7 @@ fn line_of(element: &impl Spanned) -> u32 {
 
 /// The line, from 1, a token starts on.
 fn line_at(span: proc_macro2::Span) -> u32 {
-    u32::try_from(span.start().line).unwrap_or(u32::MAX)
+    crate::commands::saturated(span.start().line)
 }
 
 /// The line of the signature of `item`: that of its keyword (`fn`, `struct`, `impl`…), past its

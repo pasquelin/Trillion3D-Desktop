@@ -501,7 +501,7 @@ impl Session {
             self.values.push(CommandLineSetting {
                 target: Box::from(decl.name),
                 value,
-                argument: u32::try_from(self.values.len()).unwrap_or(u32::MAX),
+                argument: crate::commands::saturated(self.values.len()),
             });
         }
     }

@@ -70,7 +70,7 @@ pub fn report_of(names: &[String], refused: &[String]) -> BareGraphReport {
         .collect();
     BareGraphReport {
         passed: found.is_empty(),
-        packages: u32::try_from(names.len()).unwrap_or(u32::MAX),
+        packages: super::saturated(names.len()),
         found,
     }
 }

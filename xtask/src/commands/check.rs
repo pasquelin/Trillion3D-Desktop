@@ -226,7 +226,7 @@ pub fn read_steps(
 
 /// A duration in whole milliseconds.
 fn milliseconds(duration: Duration) -> u32 {
-    u32::try_from(duration.as_millis()).unwrap_or(u32::MAX)
+    super::saturated(duration.as_millis())
 }
 
 /// Runs `command` with its two streams into one, read line by line by `read`; gives what

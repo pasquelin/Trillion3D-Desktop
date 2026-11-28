@@ -101,7 +101,7 @@ impl TargetCheckReport {
     fn of(report: TargetReport) -> Self {
         let call = |call: RefusedCall| RefusedCallEntry {
             file: call.file,
-            line: u32::try_from(call.line).unwrap_or(u32::MAX),
+            line: super::saturated(call.line),
             lint: call.lint,
         };
         Self {

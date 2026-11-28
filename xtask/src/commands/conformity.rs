@@ -89,8 +89,8 @@ impl ConformityReport {
                 .iter()
                 .map(|section| section.name().to_owned())
                 .collect(),
-            files: u32::try_from(report.files).unwrap_or(u32::MAX),
-            threads: u32::try_from(report.threads).unwrap_or(u32::MAX),
+            files: super::saturated(report.files),
+            threads: super::saturated(report.threads),
             errors: report.errors().map(entry).collect(),
             warnings: report.warnings().map(entry).collect(),
         }

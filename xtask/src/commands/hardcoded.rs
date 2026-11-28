@@ -157,19 +157,13 @@ pub struct HardcodedReport {
     pub build_settings: Vec<BuildSettingEntry>,
 }
 
-/// A count, a line or a column of the check as a result carries it: the greatest one a `u32`
-/// holds when it holds no more.
-fn count(value: usize) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
-}
-
 impl HardcodedReport {
     /// The result of `report`.
     fn of(report: Report) -> Self {
         Self {
             passed: report.findings.is_empty(),
-            files: count(report.files),
-            test_files: count(report.test_files),
+            files: crate::commands::saturated(report.files),
+            test_files: crate::commands::saturated(report.test_files),
             setting_constants: report
                 .setting_constants
                 .iter()
@@ -180,7 +174,7 @@ impl HardcodedReport {
                 .iter()
                 .map(|listed| BuildSettingEntry {
                     file: listed.file.clone(),
-                    line: count(listed.setting.line),
+                    line: crate::commands::saturated(listed.setting.line),
                     key: listed.setting.key.clone(),
                     variable: listed.setting.variable.clone(),
                 })
@@ -190,8 +184,8 @@ impl HardcodedReport {
                 .into_iter()
                 .map(|finding| LiteralEntry {
                     file: finding.file,
-                    line: count(finding.refused.line),
-                    column: count(finding.refused.column),
+                    line: crate::commands::saturated(finding.refused.line),
+                    column: crate::commands::saturated(finding.refused.column),
                     literal: finding.refused.literal,
                     reason: finding.refused.reason.to_owned(),
                 })
@@ -205,7 +199,7 @@ impl SettingConstantEntry {
     fn of(listed: &crate::hardcoded::ListedConstant) -> Self {
         Self {
             file: listed.file.clone(),
-            line: count(listed.constant.line),
+            line: crate::commands::saturated(listed.constant.line),
             kind: listed.constant.kind.word().to_owned(),
             key: listed.constant.key.clone(),
             path: listed.path.clone(),
