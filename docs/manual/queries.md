@@ -97,7 +97,10 @@ changed when the type is marked by chunk.
 
 A row created, or a component given to an entity, counts as changed at the version it was
 made. A row moved by a change of structure keeps its mark. A switch flipped marks its row;
-setting a switch to the state it has marks nothing.
+setting a switch to the state it has marks nothing. Through a row (`TrackedMut`),
+`set_toggle(on)` sets the switch of a type declared `toggle` and says whether it changed, and
+`toggle()` reads it; `set_toggle` on a type without a switch is refused when your code
+compiles.
 
 ## Versions, steps and the boundary
 
@@ -137,6 +140,20 @@ whole when the next step opens. Out of a step, a change of more records than the
 holds (a destruction that undoes a great many links) keeps only its newest ones. A reader
 older than what is kept is told the versions it lost: a gap, counted in `world.status` as
 `log_gaps`, never a silence.
+
+`world.insert_all_now(entity, values)` gives an entity several components in one move: the
+types it lacks are added (with the companion of each, when neither the entity nor `values` has
+it), those it has are replaced, and a group key given another value changes its group. The
+types the entity holds keep their switch, and those it is not given keep their marks. A link,
+the stable identity (given by `insert_now`) or a type given twice is refused, and nothing
+changes.
+
+An observer of the structure (`StructureObserver`, registered by `world.add_structure_observer`)
+whose `asks_moves` says yes is given, after each application, the entities that changed place
+(`moved`): moved to another archetype or another group, or into the row an entity left. The
+list is not made unique: an entity may come more than once, and one destroyed later in the
+same application comes too. Read the place each holds now, and skip one that is not live. A
+world where no observer asks writes nothing in it.
 
 Before a large batch of creations, a loader calls `world.reserve_rows(…)`: it makes room for
 the rows and for their records in the log, so the batch allocates nothing. For other changes

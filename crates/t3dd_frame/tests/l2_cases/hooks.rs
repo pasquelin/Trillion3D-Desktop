@@ -2,7 +2,7 @@
 //! lot, hooks that cost nothing when none is placed, and the hook of end of a run, called on
 //! the worker before the lot is deposited.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use t3dd_base::{FrameIndex, Nanos, Rate, TrackId};
@@ -14,7 +14,7 @@ use t3dd_tasks::{ExclusiveOutcome, GraphSlot, GraphSpec, RunInput, RunOutcome, T
 
 use crate::l2_common::{
     ImageProbe, Lift, Probe, Rig, STEP_120, ServiceScript, TestStage, graph_of, idle_service,
-    image_graph, locked, lot, main_service, spec, within,
+    image_graph, locked, lot, main_service, spec, wait_for, within,
 };
 
 /// A hook that answers « not yet » `refusals` times, then plays one step at a time.
@@ -155,8 +155,8 @@ static HOOK_CALLS: AtomicU64 = AtomicU64::new(0);
 static CONDUCTOR_THREAD: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
 static HOOK_ON_CONDUCTOR: AtomicU64 = AtomicU64::new(0);
 
-/// The hook of end of the lots of steps of the test: it counts, checks its thread, and marks
-/// the lot it closes, so that the conductor finds the mark when the lot comes back.
+/// The hook of end of the test, placed on the lots of service: it counts, checks its thread,
+/// and marks the lot it closes, so that the conductor finds the mark when the lot comes back.
 fn mark_failed_lot(input: &mut dyn RunInput, outcome: &RunOutcome) {
     HOOK_CALLS.fetch_add(1, Ordering::AcqRel);
     if *locked(&CONDUCTOR_THREAD) == Some(std::thread::current().id()) {
@@ -181,62 +181,115 @@ fn failing(rig: &Rig) -> t3dd_tasks::BoundGraph {
     })
 }
 
+/// Set when the failing lot of steps of the test opened its step.
+static STEP_OPENED: AtomicBool = AtomicBool::new(false);
+
 #[test]
 fn run_end_hook_called_on_worker_before_deposit() {
     within(|| {
         *locked(&CONDUCTOR_THREAD) = Some(std::thread::current().id());
         let mut rig = Rig::new(2, &FrameSettings::default());
-        assert!(
-            rig.conductor
-                .set_run_end_hook(LotKind::Step, mark_failed_lot)
-        );
+        // The conductor placed the hook of the lots of steps when it was made: one hook a
+        // kind, a second is refused.
         assert!(
             !rig.conductor
                 .set_run_end_hook(LotKind::Step, mark_failed_lot),
-            "one hook a kind"
+            "one hook a kind: the conductor's is there"
+        );
+        // A hook of the test on another kind: the port calls every kind the same way.
+        assert!(
+            rig.conductor
+                .set_run_end_hook(LotKind::Service, mark_failed_lot)
         );
         let probe = Arc::new(Probe::default());
-        let service = idle_service(&rig.scheduler);
+        // A lot of service that fails once, then ends.
+        let failed_once = Arc::new(AtomicBool::new(false));
+        let once = Arc::clone(&failed_once);
+        let service = graph_of(&rig.scheduler, "test.failing_service", move |_, input| {
+            let _ = lot(input);
+            if once.swap(true, Ordering::AcqRel) {
+                Ok(ExclusiveOutcome::Finish)
+            } else {
+                Err(TaskFault {
+                    code: codes::UNKNOWN_TRACK,
+                })
+            }
+        });
         let track = rig.add_track("l2.end_hook", Rate::whole(120), false, &probe, service);
         let Some(slot) = rig.conductor.track_slots(track).map(|slots| slots.step) else {
             panic!("the slots");
         };
-        // A lot that ends `Done` does not call the hook.
+        // Lots that end `Done` call no hook.
         let start = rig.conductor.time();
         rig.settle(start);
         assert_eq!(HOOK_CALLS.load(Ordering::Acquire), 0);
-        // A lot that fails calls it, on the worker, before it is deposited: the conductor
-        // takes back the lot with the hook's mark.
-        let failing = failing(&rig);
-        if let Err(refused) = rig.scheduler.install_graph(slot, failing) {
-            panic!("{}", refused.error);
-        }
-        rig.settle(Nanos(start.0 + STEP_120));
+        // A lot of service that fails calls the hook of its kind on the worker, before it is
+        // deposited: its mark comes back with the lot, and the track asks for its lot of
+        // service again, which only the mark asks for here.
+        rig.ask_service(track);
+        rig.settle(start);
+        wait_for("the failed lot of service is asked again", || {
+            rig.settle(start);
+            rig.conductor
+                .track_lots(track)
+                .is_some_and(|(lots, _)| lots[1] == 2)
+        });
+        assert!(failed_once.load(Ordering::Acquire));
         assert_eq!(HOOK_CALLS.load(Ordering::Acquire), 1);
         assert_eq!(
             HOOK_ON_CONDUCTOR.load(Ordering::Acquire),
             0,
             "never on the conductor"
         );
-        // The mark came back with the lot: the track asked for its lot of service, which only
-        // the hook's mark asks for here.
+        // A lot of steps that fails inside a step: the conductor's own hook leaves the step on
+        // the worker, so the world comes back out of it.
+        let failing = graph_of(&rig.scheduler, "test.failing_in_a_step", |_, input| {
+            let world = &mut lot(input).world;
+            let start = world.version().0 + 1;
+            let step = t3dd_ecs::change::VersionRange {
+                start: t3dd_ecs::change::WorldVersion(start),
+                end: t3dd_ecs::change::WorldVersion(start + 1),
+            };
+            if world.open_step(step).is_err() {
+                return Ok(ExclusiveOutcome::Finish);
+            }
+            STEP_OPENED.store(true, Ordering::Release);
+            Err(TaskFault {
+                code: codes::UNKNOWN_TRACK,
+            })
+        });
+        if let Err(refused) = rig.scheduler.install_graph(slot, failing) {
+            panic!("{}", refused.error);
+        }
+        // The failed lot of service paused the track: it runs again.
+        let later = Nanos(start.0 + STEP_120);
+        if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
+            track.resume(later);
+        }
+        rig.settle(later);
+        let lot = rig.home_lot(track);
         assert!(
-            rig.conductor
-                .track_lots(track)
-                .is_some_and(|(lots, _)| lots[1] == 1)
+            STEP_OPENED.load(Ordering::Acquire),
+            "the failing lot opened its step"
         );
+        assert!(lot.world.step().is_none(), "the step left on the worker");
+        assert!(lot.world.storage_binding().is_ok());
         // The track that failed pauses: frame.stage_failed.
         assert!(matches!(
             rig.conductor.tracks().get(track).map(|track| track.state),
             Some(TrackState::Paused { .. })
         ));
+        // One lot of steps failed, and one lot of service; the hook of the test saw only its
+        // own kind.
         assert_eq!(rig.conductor.status().stage_failed[0], 1);
+        assert_eq!(rig.conductor.status().stage_failed[1], 1);
+        assert_eq!(HOOK_CALLS.load(Ordering::Acquire), 1);
         assert_eq!(rig.conductor.port_lost(), 0);
     });
 }
 
 #[test]
-fn run_end_hook_empty_costs_nothing() {
+fn conductor_end_hook_costs_nothing() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let probe = Arc::new(Probe::default());
@@ -252,8 +305,8 @@ fn run_end_hook_empty_costs_nothing() {
         let start = rig.conductor.time();
         rig.settle(start);
         assert_eq!(rig.conductor.status().stage_failed[0], 1);
-        // Without a hook, a failed lot comes back as it left; resumed, it fails again, and
-        // the passage allocates nothing.
+        // With the conductor's hook alone, which finds no step open here, a failed lot comes
+        // back unmarked; resumed, it fails again, and the passage allocates nothing.
         assert!(
             rig.conductor
                 .track_lots(track)

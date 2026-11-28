@@ -28,8 +28,9 @@ instrumentation-on-demand = ["instrumentation", "tracy-client/ondemand"]
 sink-platform = []
 
 [dependencies]
-# Only built with `instrumentation`: the one reading of a numeric build setting
-# (`build_setting!`), for `profiling.zone_text_max_bytes`, which only cuts a text there.
+# Only built with `instrumentation`: the reading of the numeric build settings
+# (`build_setting!`) `profiling.zone_text_max_bytes` and `profiling.zone_call_stack_depth`,
+# which act there only (the text of a zone is cut, its call stack taken).
 t3dd_base = { path = "../t3dd_base", optional = true }
 # Only built with `instrumentation`. Options kept to the minimum:
 #   - `enable` compiles the Tracy client in;

@@ -20,3 +20,4 @@ pub use conductor::{
     FrameOutputSettings, FramePacingSettings, FramePipelineSettings, FrameSimSettings,
     FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
 };
+pub use service::{FrameFamilySettings, FrameReloadSettings};

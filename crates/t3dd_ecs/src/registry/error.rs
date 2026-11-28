@@ -71,7 +71,8 @@ pub mod codes {
         pub BUSY = "ecs.busy"
     );
     t3dd_base::error_code!(
-        /// Two modules declare a type of the same stable name.
+        /// A type is declared twice: one stable name by two modules, or one type under two
+        /// stable names.
         pub DUPLICATE_TYPE = "ecs.duplicate_type"
     );
     t3dd_base::error_code!(
@@ -98,6 +99,11 @@ pub mod codes {
     t3dd_base::error_code!(
         /// A row that a column or an archetype does not have.
         pub NO_SUCH_ROW = "ecs.no_such_row"
+    );
+    t3dd_base::error_code!(
+        /// A parent refused to an entity: not live, the entity itself, one of its descendants,
+        /// or a tree too deep (`ParentRefusal`); nothing changed.
+        pub PARENT_REFUSED = "ecs.parent_refused"
     );
     t3dd_base::error_code!(
         /// The same type of component given twice for one entity.
@@ -156,6 +162,7 @@ pub mod codes {
         &NOT_TOGGLE,
         &NOT_RELATION,
         &NO_SUCH_ROW,
+        &PARENT_REFUSED,
         &DUPLICATE_COMPONENT,
         &UNKNOWN_ARCHETYPE,
         &NO_MEMORY_ACCOUNT,
@@ -175,6 +182,7 @@ pub mod codes {
         &DERIVED_WRITE_REFUSED,
         &UI_TYPE_PREDICTED,
         &RULES_OUT_OF_RANGE,
+        &PASSES_REFUSED,
         &ARCHETYPE_TAIL_FRAGMENTED,
     ];
 
@@ -256,6 +264,13 @@ pub mod codes {
         pub RULES_OUT_OF_RANGE = "ecs.rules_out_of_range"
     );
     t3dd_base::error_code!(
+        /// A system compiled in passes (`#[system(passes = "…")]`) that cannot be: exclusive,
+        /// a member of a family, a key of setting that breaks the grammar, refused when it is
+        /// built; or a setting the index does not hold, or that is not an integer with bounds,
+        /// refused when its graph is compiled (docs/design/ecs.md amendment 27 point 22 (b)).
+        pub PASSES_REFUSED = "ecs.passes_refused"
+    );
+    t3dd_base::error_code!(
         /// A warning, never a refusal: the rows left empty in the last chunks of the
         /// archetypes passed `ecs.archetype.warn_tail_fraction` of the chunks that hold rows and
         /// reached `ecs.archetype.warn_tail_min_bytes`, said once each time they pass upward, in
@@ -286,6 +301,31 @@ impl CellKeyPart {
             Self::X => "x",
             Self::Y => "y",
             Self::Z => "z",
+        }
+    }
+}
+
+/// Why a parent is refused to an entity (`World::set_parent_now`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ParentRefusal {
+    /// The parent is not a live entity.
+    NotLive,
+    /// The parent is the entity itself.
+    Itself,
+    /// The parent is one of the descendants of the entity: a cycle.
+    Descendant,
+    /// The tree would be deeper than a depth can say.
+    TooDeep,
+}
+
+impl ParentRefusal {
+    /// The reason, in messages.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotLive => "the parent is not live",
+            Self::Itself => "the parent is the entity itself",
+            Self::Descendant => "the parent is one of the descendants of the entity",
+            Self::TooDeep => "the tree would be deeper than a depth can say",
         }
     }
 }
@@ -354,6 +394,18 @@ pub enum EcsError {
         /// The module that declared it again.
         second: &'static str,
     },
+    /// `ecs.duplicate_type`: one type declared under two stable names, each with the module
+    /// that declares it.
+    TypeUnderTwoNames {
+        /// The stable name of the first declaration.
+        first: &'static str,
+        /// The module of the first declaration.
+        first_module: &'static str,
+        /// The stable name of the second declaration.
+        second: &'static str,
+        /// The module of the second declaration.
+        second_module: &'static str,
+    },
     /// `ecs.declaration_refused`: the type and why.
     DeclarationRefused {
         /// The stable name of the type.
@@ -383,6 +435,8 @@ pub enum EcsError {
     NotRelation,
     /// `ecs.no_such_row`.
     NoSuchRow,
+    /// `ecs.parent_refused`: the parent refused, and why.
+    ParentRefused(ParentRefusal),
     /// `ecs.duplicate_component`.
     DuplicateComponent,
     /// `ecs.unknown_archetype`.
@@ -533,6 +587,15 @@ pub enum EcsError {
     /// `ecs.binding_open`: the mode of authority set at once while a graph is bound to the
     /// world; given to `World::apply_rules`, it waits instead.
     AuthorityWhileBound,
+    /// `ecs.passes_refused`: the system declared in passes that cannot be, and why.
+    PassesRefused {
+        /// The stable name of the system.
+        system: &'static str,
+        /// The key of the setting of its passes.
+        setting: &'static str,
+        /// What the declaration breaks, and what to write instead.
+        reason: &'static str,
+    },
 }
 
 impl From<ReflectError> for EcsError {
@@ -576,13 +639,14 @@ impl HasErrorCode for EcsError {
             Self::NotCopyable => codes::NOT_COPYABLE,
             Self::Full => codes::FULL,
             Self::Busy => codes::BUSY,
-            Self::DuplicateType { .. } => codes::DUPLICATE_TYPE,
+            Self::DuplicateType { .. } | Self::TypeUnderTwoNames { .. } => codes::DUPLICATE_TYPE,
             Self::DeclarationRefused { .. } => codes::DECLARATION_REFUSED,
             Self::TooManyTypes { .. } => codes::TOO_MANY_TYPES,
             Self::CellKeyOutOfRange { .. } => codes::CELL_KEY_OUT_OF_RANGE,
             Self::NotToggle => codes::NOT_TOGGLE,
             Self::NotRelation => codes::NOT_RELATION,
             Self::NoSuchRow => codes::NO_SUCH_ROW,
+            Self::ParentRefused(_) => codes::PARENT_REFUSED,
             Self::DuplicateComponent => codes::DUPLICATE_COMPONENT,
             Self::UnknownArchetype => codes::UNKNOWN_ARCHETYPE,
             Self::NoMemoryAccount => codes::NO_MEMORY_ACCOUNT,
@@ -613,6 +677,7 @@ impl HasErrorCode for EcsError {
                 codes::RULES_OUT_OF_RANGE
             }
             Self::AuthorityWhileBound => codes::BINDING_OPEN,
+            Self::PassesRefused { .. } => codes::PASSES_REFUSED,
         }
     }
 }
@@ -657,6 +722,15 @@ impl fmt::Display for EcsError {
                 f,
                 "the type `{name}` is declared by the module `{first}` and again by `{second}`"
             ),
+            Self::TypeUnderTwoNames {
+                first,
+                first_module,
+                second,
+                second_module,
+            } => write!(
+                f,
+                "the type of `{second}`, declared by the module `{second_module}`, is already declared as `{first}` by the module `{first_module}`: one type, one declaration; keep one of the two"
+            ),
             Self::DeclarationRefused { ty, reason } => {
                 write!(f, "the declaration of `{ty}` is refused: {reason}")
             }
@@ -677,6 +751,9 @@ impl fmt::Display for EcsError {
             Self::NotToggle => f.write_str("the type is not declared `toggle`"),
             Self::NotRelation => f.write_str("the type is not a link between entities"),
             Self::NoSuchRow => f.write_str("the column or the archetype has no such row"),
+            Self::ParentRefused(refusal) => {
+                write!(f, "the parent is refused, nothing changed: {}", refusal.as_str())
+            }
             Self::DuplicateComponent => {
                 f.write_str("the same type of component is given twice for one entity")
             }
@@ -788,6 +865,14 @@ impl fmt::Display for EcsError {
             Self::AuthorityWhileBound => f.write_str(
                 "the mode of authority does not change while a graph is bound to the world: release the graph, set the mode, then prepare the world for a graph built again",
             ),
+            Self::PassesRefused {
+                system,
+                setting,
+                reason,
+            } => write!(
+                f,
+                "the system `{system}` cannot be compiled in the passes of `{setting}`: {reason}"
+            ),
         }
     }
 }
@@ -845,6 +930,7 @@ mod tests {
             EcsError::NotToggle,
             EcsError::NotRelation,
             EcsError::NoSuchRow,
+            EcsError::ParentRefused(ParentRefusal::Descendant),
             EcsError::DuplicateComponent,
             EcsError::UnknownArchetype,
             EcsError::NoMemoryAccount,
@@ -887,6 +973,11 @@ mod tests {
                 min: BoundValue(1.0),
                 max: BoundValue(64.0),
             },
+            EcsError::PassesRefused {
+                system: "a.b",
+                setting: "a.passes",
+                reason: "a reason",
+            },
         ];
         // The codes of the errors, then those the world only says.
         assert_eq!(all.len() + codes::WARNED.len(), codes::ALL.len());
@@ -919,6 +1010,16 @@ mod tests {
                 },
                 codes::COSMETIC_READ_BY_PREDICTED,
                 "emit or write it from a system that is not `cosmetic`",
+            ),
+            (
+                EcsError::TypeUnderTwoNames {
+                    first: "a.b",
+                    first_module: "a",
+                    second: "c.d",
+                    second_module: "c",
+                },
+                codes::DUPLICATE_TYPE,
+                "already declared as `a.b` by the module `a`",
             ),
         ] {
             assert_eq!(error.code(), code);

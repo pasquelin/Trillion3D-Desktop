@@ -177,7 +177,10 @@ fn registry_knowing(
     probe: bool,
 ) -> SettingsRegistry {
     let mut builder = SettingsBuilder::new(directory, HostKind::Game, profile);
-    builder.declare_keys("probe_kinds", &probe_kinds());
+    builder.declare_keys(
+        "probe_kinds",
+        &probe_kinds().map(t3dd_settings::DeclaredKey::from),
+    );
     if let Err(error) = declare_sets(&mut builder) {
         panic!("the sets of the files are taken: {error}");
     }

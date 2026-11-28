@@ -3,9 +3,12 @@
 //! columns, as its fields hold it): a document writes `[12.5, 0.0, -3.25]`. A world
 //! position is read and written whole, as three `f64`.
 
-use t3dd_math::{Mat3, Mat4, Quat, Vec3, Vec4, WorldPosition};
+use t3dd_math::{
+    AXES, MAT3_TERMS, MAT4_TERMS, Mat3, Mat4, QUAT_PARTS, Quat, VEC4_AXES, Vec3, Vec4,
+    WorldPosition,
+};
 
-use super::{BITS_32, reflect_scalar, resize_fixed};
+use super::{BITS_32, array_count, reflect_scalar, resize_fixed};
 use crate::desc::{FieldDesc, TypeDesc, ValueKind};
 use crate::error::ReflectError;
 use crate::reflect::{Reflect, Reflected, boxed_default, value_as};
@@ -22,13 +25,69 @@ reflect_scalar!(
     |value, visitor| visitor.world_position(value.to_array())
 );
 
-/// Reflects a type of the maths as a fixed list of `f32`: each item named by its rank, so
-/// that an access reaches one field, never a table of all of them.
+/// A rank among the items of a list, as a constant a pattern may name: `item_at!` writes one
+/// arm per item, `ItemRank::<{ rank }>::INDEX`, where a literal rank would be written by
+/// hand.
+struct ItemRank<const RANK: usize>;
+
+impl<const RANK: usize> ItemRank<RANK> {
+    /// The rank, as the index of an item.
+    const INDEX: usize = RANK;
+}
+
+/// The item at `index` among the items given, each at its place: one `match` on `index`,
+/// one arm per item, its rank counted from the first, so the compiler makes of it what it
+/// makes of a `match` whose ranks are written by hand.
+macro_rules! item_at {
+    ($index:ident; $($item:expr),+) => {
+        item_at!(@arms $index, 0, []; $($item),+)
+    };
+    (@arms $index:ident, $rank:expr, [$($arms:tt)*];) => {
+        match $index {
+            $($arms)*
+            _ => None,
+        }
+    };
+    (@arms $index:ident, $rank:expr, [$($arms:tt)*]; $first:expr $(, $rest:expr)*) => {
+        item_at!(
+            @arms $index,
+            $rank + 1,
+            [$($arms)* ItemRank::<{ $rank }>::INDEX => Some($first),];
+            $($rest),*
+        )
+    };
+}
+
+/// Reflects a type of the maths as a fixed list of `f32` of `$count` items, the count the
+/// maths publish: each item named by its rank, its place among the fields given, so that an
+/// access reaches one field, never a table of all of them. The crate does not build unless
+/// as many fields are given as the maths count, none twice; their order is not checked when
+/// it compiles: the test of the reflection of the maths reaches every item at its rank.
 macro_rules! reflect_float_list {
-    ($ty:ty, $name:literal, $count:literal, [$($rank:literal => $($place:ident).+),+]) => {
+    ($ty:ty, $name:literal, $count:expr, [$($($place:ident).+),+]) => {
+        const _: () = {
+            let fields = [$(stringify!($($place).+)),+];
+            assert!(
+                fields.len() == $count,
+                concat!("the fields given for ", $name, " are as many as its items"),
+            );
+            let mut first = 0;
+            while first < fields.len() {
+                let mut other = first + 1;
+                while other < fields.len() {
+                    assert!(
+                        !t3dd_base::same_text(fields[first].as_bytes(), fields[other].as_bytes()),
+                        concat!("a field given for ", $name, " is given twice"),
+                    );
+                    other += 1;
+                }
+                first += 1;
+            }
+        };
+
         impl Reflected for $ty {
             const VALUE_KIND: ValueKind = ValueKind::List {
-                fixed: Some($count),
+                fixed: Some(array_count($count)),
             };
             const ITEM_KIND: ValueKind = ValueKind::Float { bits: BITS_32 };
             const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
@@ -53,17 +112,11 @@ macro_rules! reflect_float_list {
             }
 
             fn field(&self, index: usize) -> Option<&dyn Reflect> {
-                match index {
-                    $($rank => Some(&self.$($place).+),)+
-                    _ => None,
-                }
+                item_at!(index; $(&self.$($place).+),+)
             }
 
             fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
-                match index {
-                    $($rank => Some(&mut self.$($place).+),)+
-                    _ => None,
-                }
+                item_at!(index; $(&mut self.$($place).+),+)
             }
 
             fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
@@ -88,27 +141,23 @@ macro_rules! reflect_float_list {
     };
 }
 
-reflect_float_list!(Vec3, "math.vec3", 3, [0 => x, 1 => y, 2 => z]);
-reflect_float_list!(Vec4, "math.vec4", 4, [0 => x, 1 => y, 2 => z, 3 => w]);
-reflect_float_list!(Quat, "math.quat", 4, [0 => x, 1 => y, 2 => z, 3 => w]);
+reflect_float_list!(Vec3, "math.vec3", AXES, [x, y, z]);
+reflect_float_list!(Vec4, "math.vec4", VEC4_AXES, [x, y, z, w]);
+reflect_float_list!(Quat, "math.quat", QUAT_PARTS, [x, y, z, w]);
 reflect_float_list!(
     Mat3,
     "math.mat3",
-    9,
+    MAT3_TERMS,
     [
-        0 => x_axis.x, 1 => x_axis.y, 2 => x_axis.z,
-        3 => y_axis.x, 4 => y_axis.y, 5 => y_axis.z,
-        6 => z_axis.x, 7 => z_axis.y, 8 => z_axis.z
+        x_axis.x, x_axis.y, x_axis.z, y_axis.x, y_axis.y, y_axis.z, z_axis.x, z_axis.y, z_axis.z
     ]
 );
 reflect_float_list!(
     Mat4,
     "math.mat4",
-    16,
+    MAT4_TERMS,
     [
-        0 => x_axis.x, 1 => x_axis.y, 2 => x_axis.z, 3 => x_axis.w,
-        4 => y_axis.x, 5 => y_axis.y, 6 => y_axis.z, 7 => y_axis.w,
-        8 => z_axis.x, 9 => z_axis.y, 10 => z_axis.z, 11 => z_axis.w,
-        12 => w_axis.x, 13 => w_axis.y, 14 => w_axis.z, 15 => w_axis.w
+        x_axis.x, x_axis.y, x_axis.z, x_axis.w, y_axis.x, y_axis.y, y_axis.z, y_axis.w, z_axis.x,
+        z_axis.y, z_axis.z, z_axis.w, w_axis.x, w_axis.y, w_axis.z, w_axis.w
     ]
 );

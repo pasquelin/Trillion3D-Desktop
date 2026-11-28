@@ -12,7 +12,7 @@ use t3dd_frame::conductor::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackGra
 
 use crate::l2_common::{
     ImageProbe, Lift, Probe, Rig, STEP_120, ServiceScript, TestStage, config, idle_service,
-    image_graph, locked, main_service, spec, step_graph, wait_for, within,
+    image_graph, locked, main_graph, main_service, spec, step_graph, wait_for, within,
 };
 
 /// The tracks added past the room of the start: name, and the address of its setting.
@@ -136,7 +136,7 @@ fn failed_add_track_gives_back_its_slots() {
         let _first = rig.add_track("l2.first", Rate::whole(120), false, &probe, service);
         let graphs = TrackGraphs {
             step: step_graph(&rig.scheduler, &probe),
-            service: idle_service(&rig.scheduler),
+            service: main_graph(idle_service(&rig.scheduler)),
             more: Vec::new(),
         };
         let spec = spec("l2.refused", Rate::whole(120), StepMode::Fixed, false);

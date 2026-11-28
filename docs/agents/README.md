@@ -72,6 +72,11 @@ conformité les relit.
   bugs, la mémoire et les ressources jamais rendues. Les défauts réels sont corrigés à
   leur cause, puis les corrections sont relues à leur tour, jusqu'à un tour sans défaut
   réel. Un cas qui n'existe que sur le papier est noté, pas corrigé.
+  **Après trois tours, la relecture s'allège (DEC-243)** : les trois premiers tours restent
+  complets ; ensuite, seul un défaut qui donne un résultat faux, un plantage ou un coût
+  pendant le jeu relance un tour complet par un agent neuf. Un défaut faible (un coût hors
+  du jeu, un message incomplet, un compteur, un doublon, un texte) est quand même corrigé
+  par l'auteur, et l'agent qui conduit le chantier relit lui-même cette correction.
 - **Les performances d'abord** (DEC-080). Un défaut de performance — travail inutile,
   allocation ou copie évitable sur un chemin chaud, contention, mauvaise disposition des
   données — est un défaut réel : il se corrige, il ne se note pas. Une optimisation
@@ -129,7 +134,8 @@ conformité les relit.
   DEC-106) : l'agent qui conduit le chantier compte ceux qui tournent avant d'en lancer ou
   d'en réveiller un ; au-delà de huit, le suivant attend. Un sous-agent qui en lance lui-même compte pour autant.
   Une neuvième place existe pour les seuls specs et designs de P2 pendant la fin de P1 (DEC-240) : un agent
-  à la fois, qui ne compile rien, jamais pour P1.
+  à la fois, qui ne compile rien, jamais pour P1. Deux places de plus existent pour le code des seules
+  crates-frontière de `gpu.md` (DEC-242) : un auteur, ou une relecture ; jamais pour P1.
 - **`docs/plan/ETAT.md` est modifié par un seul agent à la fois**, à la fin de son étape,
   et jamais dans un arbre de lot : l'implémenteur rend sa mise à jour dans son message.
 - Un agent qui a besoin d'un changement dans le lot d'un autre le demande ; il ne le fait

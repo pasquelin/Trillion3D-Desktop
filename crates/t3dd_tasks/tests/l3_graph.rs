@@ -7,6 +7,7 @@
 
 mod image_period;
 mod l3_common;
+mod poll;
 
 use core::any::Any;
 use core::ops::Range;
@@ -101,16 +102,9 @@ fn launch_after(
     }
 }
 
-/// Waits, sleeping, until `sign` holds or `LIMIT` passed: whether it held.
-fn until(mut sign: impl FnMut() -> bool) -> bool {
-    let started = Instant::now();
-    while !sign() {
-        if started.elapsed() > LIMIT {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    true
+/// Waits until `sign` holds, at most `LIMIT` (`poll`): whether it held.
+fn until(sign: impl FnMut() -> bool) -> bool {
+    poll::until_within(LIMIT, sign)
 }
 
 /// Waits, sleeping, until `flag` is set or `LIMIT` passed: whether it was set.
@@ -2434,8 +2428,8 @@ static HOLD: TaskKind = TaskKind {
 fn tail_config() -> t3dd_tasks::SchedulerConfig {
     let mut config = config(1);
     config.service_helps_frame = t3dd_tasks::Choice::On;
-    // The service of the standard class: the stop waits for every worker, which the lowest
-    // class may keep off the cores of a loaded machine.
+    // The service of the standard class: these tests watch the slow helper run, which the
+    // lowest class may keep off the cores of a loaded machine.
     config.service_class = Some(t3dd_topology::ThreadClass::Standard);
     config.graph.min_blocks_per_batch = 1;
     config

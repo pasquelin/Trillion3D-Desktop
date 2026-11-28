@@ -30,6 +30,10 @@ pub enum StructureKind {
     Unrelate,
     /// The target of the link of the record just before.
     LinkTarget,
+    /// The value of a type declared `replace_recorded` was replaced by one of other bits: the
+    /// record names the entity and the type (docs/design/ecs.md amendment 27 point 11). A
+    /// replacement that keeps the bits writes none.
+    Replace,
 }
 
 /// One change of structure, 16 bytes: the entity, the type added or removed (none for a
@@ -73,8 +77,8 @@ impl StructureRecord {
         self.entity
     }
 
-    /// The type added or removed, or the type of the link; `None` for a creation or a
-    /// destruction.
+    /// The type added, removed or replaced, or the type of the link; `None` for a creation or
+    /// a destruction.
     pub const fn key(&self) -> Option<ComponentKey> {
         if self.key == NO_KEY {
             None
@@ -140,4 +144,22 @@ pub enum AppliedFrom {
 pub trait StructureObserver: Send + Sync {
     /// The changes of one application.
     fn applied(&mut self, world: &mut World, records: &[StructureRecord], from: &AppliedFrom);
+
+    /// Whether the observer asks for the entities that changed place in each application
+    /// (docs/design/ecs.md amendment 27 point 12): read once, when it is registered. No by
+    /// default: a world where no observer asks writes no entry, whatever moves.
+    fn asks_moves(&self) -> bool {
+        false
+    }
+
+    /// The entities that changed place in the application just observed, to an observer that
+    /// asks (`asks_moves`), after every observer received its records: moved to another
+    /// archetype or another group, or into the row an entity left; the moves the observers
+    /// made while they were called included. The list is not made unique: an entity may come
+    /// more than once, and one destroyed later in the same application comes too (it is no
+    /// longer live); the reader reads the place each holds now in the world and skips one that
+    /// is not live (docs/design/ecs.md amendment 27 point 22 (g)). Called after a change that
+    /// moved entities without a record too (a change of group alone), never with an empty
+    /// list.
+    fn moved(&mut self, _world: &World, _entities: &[EntityHandle]) {}
 }

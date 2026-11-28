@@ -33,7 +33,6 @@ use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_alloc::{CacheAligned, MemoryAccount};
 use t3dd_reflect::{Reflect, Reflected};
 
-use crate::change::marks::ChunkMarks;
 use crate::entity::EntityHandle;
 use crate::registry::archetype::ArchetypeGraph;
 use crate::registry::decl::{BundleValue, Tracking};
@@ -45,7 +44,9 @@ use layout::{ArchetypeLayout, SlotTaken};
 
 pub(crate) use column::ChunkMeta;
 pub(crate) use layout::Tail;
-pub(crate) use replay::{ReplaySource, SinkParts, SinkSlot, StoreOp, ValueAt, set_entity};
+pub(crate) use replay::{
+    RefTally, ReplaySource, SinkParts, SinkSlot, StoreOp, ValueAt, set_entity,
+};
 
 /// A row of an archetype: the slot of its chunk and its offset in the chunk, packed in 32
 /// bits by the shift of the archetype.
@@ -126,14 +127,25 @@ pub struct BlockIndex(pub u32);
 /// The columns of one type, as the registry makes them: opaque outside the storage.
 pub(crate) struct ColumnBox(Box<dyn ErasedColumns>);
 
-/// The columns of `T`, empty, with a switch per row when `switched`, marked row by row when
-/// `by_row`, their chunks counted in `account`: what the declaration of a dense type makes.
+/// The switches of the rows of a type: none, or one per row, on or off at its birth.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Switches {
+    /// No switch.
+    Without,
+    /// A switch per row, on when the row is born.
+    BornOn,
+    /// A switch per row, off when the row is born (docs/design/ecs.md amendment 27 point 7).
+    BornOff,
+}
+
+/// The columns of `T`, empty, with the switches `switches`, marked row by row when `by_row`,
+/// their chunks counted in `account`: what the declaration of a dense type makes.
 pub(crate) fn column_for<T: Reflected>(
-    switched: bool,
+    switches: Switches,
     by_row: bool,
     account: MemoryAccount,
 ) -> ColumnBox {
-    ColumnBox(Box::new(DenseStore::<T>::new(switched, by_row, account)))
+    ColumnBox(Box::new(DenseStore::<T>::new(switches, by_row, account)))
 }
 
 /// The cell of the store of columns of one type, if it has one, and the version of the type
@@ -166,11 +178,20 @@ pub(crate) struct Stores {
     /// archetypes, alone on their cache line: written once by each change of structure (one
     /// writer) when it ends, read once when a step closes.
     tails: CacheAligned<TailSums>,
+    /// The chunks the layouts of every archetype made, ever: one addition per chunk made, where
+    /// a slot is born (`ArchetypeLayout::new_slot`), read in one load by the keeper of the
+    /// hierarchy, which makes the room of the plan of the propagation again only when it moved
+    /// (docs/design/ecs.md amendment 29 point 8, amendment 31 point 7).
+    chunks_made: AtomicU64,
     /// The writes of the versions of the types, counted for the tests only: one per node and
     /// per type, the version read before it is written (docs/design/ecs.md amendment 24
     /// point 1).
     #[cfg(test)]
     pub(crate) type_version_writes: AtomicU64,
+    /// The passes of a change over the stores of a list of columns to take them (`hold`),
+    /// counted for the tests only (docs/design/ecs.md amendment 27 point 22 (e)).
+    #[cfg(test)]
+    pub(crate) column_holds: AtomicU64,
 }
 
 /// A slot or an offset of a row as an index.
@@ -192,7 +213,7 @@ impl Stores {
             let decl = types.decl(key)?;
             let cell = if decl.has_column() {
                 let by_row = matches!(types.tracking(key)?, Tracking::Rows);
-                let ColumnBox(columns) = (decl.ops().column)(decl.toggle, by_row, account);
+                let ColumnBox(columns) = (decl.ops().column)(decl.switches(), by_row, account);
                 Some(AtomicRefCell::new(columns))
             } else {
                 None
@@ -209,8 +230,11 @@ impl Stores {
             room: AtomicRefCell::new(Vec::new()),
             account,
             tails: CacheAligned(TailSums::default()),
+            chunks_made: AtomicU64::new(0),
             #[cfg(test)]
             type_version_writes: AtomicU64::new(0),
+            #[cfg(test)]
+            column_holds: AtomicU64::new(0),
         })
     }
 
@@ -323,6 +347,12 @@ impl Stores {
             .get(archetype.index())
             .map(ArchetypeLayout::tail)
             .ok_or(EcsError::UnknownArchetype)
+    }
+
+    /// The chunks the layouts of every archetype made, ever. It grows only inside a change of
+    /// structure and is read out of one: the weakest order suffices.
+    pub(crate) fn chunks_made(&self) -> u64 {
+        self.chunks_made.load(Ordering::Relaxed)
     }
 
     /// The count of chunks of `archetype`, used or kept in reserve.
@@ -629,6 +659,8 @@ impl Change<'_> {
     /// Takes and keeps, in exclusive mode, the store of each of `keys` that has one: what the
     /// change touches, named before it changes anything. `Busy` when one is borrowed.
     pub(crate) fn hold(&mut self, keys: &[ComponentKey]) -> Result<(), EcsError> {
+        #[cfg(test)]
+        self.stores.column_holds.fetch_add(1, Ordering::Relaxed);
         for &key in keys {
             if self.stores.has_store(key) {
                 held_store(&mut self.held, self.stores, key)?;
@@ -723,6 +755,19 @@ impl Change<'_> {
         entity: EntityHandle,
     ) -> Result<Row, EcsError> {
         self.hold(columns)?;
+        self.allocate_held_row(archetype, columns, group, entity)
+    }
+
+    /// `allocate_row`, every column of `columns` held already by the change (an entity that
+    /// changes group in its archetype): they are not taken again (docs/design/ecs.md
+    /// amendment 27 point 22 (e)).
+    pub(crate) fn allocate_held_row(
+        &mut self,
+        archetype: ArchetypeId,
+        columns: &[ComponentKey],
+        group: u128,
+        entity: EntityHandle,
+    ) -> Result<Row, EcsError> {
         let Self {
             stores,
             layouts,
@@ -733,7 +778,7 @@ impl Change<'_> {
         let layout = layouts
             .get_mut(archetype.index())
             .ok_or(EcsError::UnknownArchetype)?;
-        let (row, taken) = layout.allocate(group, entity)?;
+        let (row, taken) = layout.allocate(group, entity, &stores.chunks_made)?;
         tails.took(layout, matches!(taken, SlotTaken::Chunk(_)));
         if let SlotTaken::Chunk(slot) = taken {
             for &key in columns {
@@ -773,13 +818,15 @@ impl Change<'_> {
     /// after; the others drop theirs. The last row of the group of `row` takes its place in
     /// `from`, returned when a row moved. `from` and `to` may be the same archetype (a row
     /// that changes group).
-    pub(crate) fn move_row(
+    ///
+    /// Every column of `from` is held already by the change (its caller took them to decide
+    /// the move): they are not taken again (docs/design/ecs.md amendment 27 point 22 (e)).
+    pub(crate) fn move_held_row(
         &mut self,
         from: RowAt<'_>,
         to: RowAt<'_>,
         replaced: Option<ComponentKey>,
     ) -> Result<Option<RowMove>, EcsError> {
-        self.hold(from.columns)?;
         let Self {
             stores,
             layouts,
@@ -804,7 +851,9 @@ impl Change<'_> {
     /// Removes the row `row` of `archetype`, dropping its values; the last row of its group
     /// takes its place, returned when a row moved.
     /// With `target`, the value of each type it has a column for moves there instead of being
-    /// dropped (an entity moved out of the world, `World::extract`).
+    /// dropped (an entity moved out of the world, `World::extract`). The caller holds `columns`
+    /// already, taken once for its whole change (docs/design/ecs.md amendment 27 point 22 (g)):
+    /// they are not taken again here.
     pub(crate) fn swap_remove(
         &mut self,
         archetype: ArchetypeId,
@@ -812,7 +861,6 @@ impl Change<'_> {
         row: Row,
         mut target: Option<&mut dyn RowTarget>,
     ) -> Result<Option<RowMove>, EcsError> {
-        self.hold(columns)?;
         let Self {
             stores,
             layouts,
@@ -869,8 +917,9 @@ impl Change<'_> {
         group: u128,
         entity: EntityHandle,
     ) -> Result<(Row, Option<u32>), EcsError> {
+        let stores = self.stores;
         let (layout, tails) = self.layout_mut(archetype)?;
-        let (row, taken) = layout.allocate(group, entity)?;
+        let (row, taken) = layout.allocate(group, entity, &stores.chunks_made)?;
         tails.took(layout, matches!(taken, SlotTaken::Chunk(_)));
         Ok(match taken {
             SlotTaken::Chunk(slot) => (row, Some(slot)),
@@ -1015,7 +1064,7 @@ impl Change<'_> {
             .get_mut(archetype.index())
             .ok_or(EcsError::UnknownArchetype)?;
         let chunk_rows = 1_u32 << layout.shift();
-        let slots = layout.reserve_chunks(rows.div_ceil(chunk_rows), group)?;
+        let slots = layout.reserve_chunks(rows.div_ceil(chunk_rows), group, &stores.chunks_made)?;
         for &key in columns {
             held_store(held, stores, key)?.reserve_free(archetype, slots);
         }
@@ -1351,8 +1400,8 @@ impl<T> ChunkExclusive<'_, T> {
         self.chunk.meta()
     }
 
-    /// The rows and the marks, to write both.
-    pub(crate) fn parts_mut(&mut self) -> (&mut [T], &mut ChunkMarks) {
+    /// The rows, and the marks and the switches beside them, to write both.
+    pub(crate) fn parts_mut(&mut self) -> (&mut [T], &mut ChunkMeta) {
         self.chunk.parts_mut()
     }
 

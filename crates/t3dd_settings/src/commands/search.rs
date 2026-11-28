@@ -180,6 +180,15 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
     // A copy of each set, its defaults put in one by one for the reflection to check.
     let mut copies: Vec<Option<Box<dyn SettingSetValue>>> = Vec::new();
     for key in (0..index.len()).filter_map(crate::registry::key_at) {
+        // A key whose module gives its default names the constant of that default, under the
+        // full name of the key (`docs/design/reglages.md`, amendment 20).
+        if let Some(default) = index.key_default(key) {
+            for constant in constants_in(default.text) {
+                result
+                    .named_constants
+                    .push(named_line(index.name(key), DEFAULT_KIND, constant));
+            }
+        }
         // The settings per key of one field share one declaration, read at the first key: one
         // pass over the settings, each read once, linear in their count.
         if index.key_slot(key).is_some_and(|slot| slot != 0) {
@@ -214,7 +223,7 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
             for (kind, constant) in named_constants(texts) {
                 result
                     .named_constants
-                    .push(format!("{} ({kind}) <- {constant}", decl.name));
+                    .push(named_line(decl.name, kind, constant));
             }
         }
     }
@@ -231,6 +240,12 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
 /// What a set lacks whose check names a setting it does not hold (`docs/design/reglages.md`,
 /// amendment 19, point 43 (b)).
 const MISNAMED_CHECK: &str = "a check that names the settings of its set by their full names";
+
+/// The line of `named_constants` that says `constant` gives the `kind` of `name`:
+/// `<name> (<kind>) <- <path>`.
+fn named_line(name: &str, kind: &str, constant: &str) -> String {
+    format!("{name} ({kind}) <- {constant}")
+}
 
 /// What a constant of a default is called in `named_constants`, as the listing of the code
 /// calls it (`Setting default (<key>):`).
@@ -334,17 +349,13 @@ fn default_lacks(
     let Some(info) = registry.info(key) else {
         return lacks;
     };
-    let derived;
-    let value = if info.decl.default.is_derived() {
+    let derived = info.decl.default.is_derived().then(|| {
         let (value, brought_within) = registry.derive(key, Ctx::Common, released);
         if brought_within {
             lacks.push(DERIVED_WITHIN);
         }
-        derived = value;
-        &derived
-    } else {
-        &info.declared
-    };
+        value
+    });
     if copies.len() <= info.set {
         copies.resize_with(info.set + 1, || None);
     }
@@ -358,6 +369,22 @@ fn default_lacks(
     };
     let Some(copy) = copy else {
         return lacks;
+    };
+    // A key whose module gives its default holds that default, checked at the freeze; the
+    // declaration's, for every key of a setting per key, is read at the rank past every key.
+    let past_keys = info
+        .decl
+        .keys
+        .and_then(|keys| registry.decl_index().keys_of(keys))
+        .map(<[_]>::len);
+    let of_declaration;
+    let value = match (&derived, past_keys) {
+        (Some(value), _) => value,
+        (None, Some(rank)) => {
+            of_declaration = copy.read_keyed(info.field, rank);
+            &of_declaration
+        }
+        (None, None) => &info.declared,
     };
     let checked = write_at(&mut **copy, info.field, info.key_slot, value)
         .map_err(|_| ReflectError::TypeMismatch)
@@ -563,7 +590,7 @@ mod tests {
             Ok(key) => key,
             Err(error) => panic!("{text} is a key: {error:?}"),
         });
-        builder.declare_keys("trial_kinds", &kinds);
+        builder.declare_keys("trial_kinds", &kinds.map(crate::DeclaredKey::from));
         assert!(
             builder
                 .add_set(t3dd_base::ModuleName("keyed"), KeyedTrialSettings::DECL)

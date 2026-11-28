@@ -316,6 +316,18 @@ fn check_step(
     let decl = registry
         .decl(id)
         .ok_or_else(|| registry.unknown(&step.name))?;
+    // A change of players passes alone, at the boundary, where its hook routes it: in a
+    // batch it would escape the hook, and a group of worlds would part. Said first,
+    // atomic or not.
+    if Some(id) == registry.player_add || Some(id) == registry.player_remove {
+        return Err(built(
+            codes::INVALID_ARGUMENTS,
+            format!(
+                "{} cannot be a step of a batch: a change of players passes alone, at the boundary",
+                decl.name
+            ),
+        ));
+    }
     // Atomic, a batch holds only what it undoes: reads and edits. A command leaving the
     // machine is never a step: `run_step` does not play it.
     let allowed = match decl.entry {

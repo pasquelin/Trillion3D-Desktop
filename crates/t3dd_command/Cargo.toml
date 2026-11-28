@@ -42,6 +42,8 @@ t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }
 t3dd_command_macros = { path = "../t3dd_command_macros" }
 t3dd_reflect = { path = "../t3dd_reflect", features = ["serde"] }
+# The axes of the maths: the length of the list of a world position in a published schema.
+t3dd_math = { path = "../t3dd_math" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
@@ -50,8 +52,6 @@ serde_json = { workspace = true }
 [dev-dependencies]
 allocation-counter = { workspace = true }
 jsonschema = { workspace = true }
-# A position in the world, for the test that its bounds reach the published schema.
-t3dd_math = { path = "../t3dd_math" }
 
 [lints]
 workspace = true

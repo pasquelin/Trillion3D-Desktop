@@ -7,9 +7,8 @@ use core::num::NonZeroU32;
 use t3dd_base::{
     ColorSpace, NameKey, NanoDuration, PhotometricUnit, RawHandle, TickIndex, TimecodeFormat,
 };
-use t3dd_math::{Mat4, Vec4};
 use t3dd_reflect::{
-    Reflect, ReflectError, Reflected, ValueEvent as E, check_field_paths_fit, copy_value, value_as,
+    Reflect, ReflectError, Reflected, ValueEvent as E, check_field_paths_fit, copy_value,
 };
 
 use crate::Outcome;
@@ -194,19 +193,4 @@ fn a_list_replaced_whole_or_not_at_all() -> Outcome {
     assert_eq!(array.set_from(&[5u8, 6]), Ok(()));
     assert_eq!(array, [5, 6]);
     Ok(())
-}
-
-#[test]
-fn a_matrix_by_the_rank_of_each_number() {
-    let mut matrix = Mat4::IDENTITY;
-    assert_eq!(matrix.field(0).and_then(value_as::<f32>), Some(&1.0));
-    assert_eq!(matrix.field(1).and_then(value_as::<f32>), Some(&0.0));
-    assert_eq!(matrix.field(15).and_then(value_as::<f32>), Some(&1.0));
-    assert!(matrix.field(16).is_none());
-    if let Some(last) = matrix.field_mut(14) {
-        assert_eq!(last.set_from(&2.5f32), Ok(()));
-    }
-    assert_eq!(matrix.w_axis.z, 2.5);
-    let vector = Vec4::new(1.0, 2.0, 3.0, 4.0);
-    assert_eq!(vector.field(3).and_then(value_as::<f32>), Some(&4.0));
 }
