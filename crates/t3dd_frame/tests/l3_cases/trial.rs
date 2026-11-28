@@ -21,6 +21,7 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
     DeclIndex, PublishTarget, PublishedCopies, SettingSetDecl, SettingValue, SettingsEntry,
+    SettingsVersion,
 };
 use t3dd_tasks::BoundGraph;
 
@@ -285,15 +286,24 @@ impl TestSettings {
         });
     }
 
+    /// Applies the entry `make` gives, the index and the count of entries made given: its
+    /// version, or the answers when it made none.
+    pub fn apply_with(
+        &mut self,
+        make: impl FnOnce(&DeclIndex, u64) -> SettingsEntry,
+    ) -> Result<SettingsVersion, String> {
+        self.0.apply_with(make)
+    }
+
     /// Applies `entry`, and puts the buffer of `track` in its mailbox, dated at its next step.
-    fn publish(
+    pub fn publish(
         &mut self,
         rig: &mut Rig,
         track: TrackId,
         name: &str,
         make: impl FnOnce(&DeclIndex, u64) -> SettingsEntry,
     ) {
-        let mut version = match self.0.apply_with(make) {
+        let mut version = match self.apply_with(make) {
             Ok(version) => version,
             Err(replies) => panic!("a version for {name}: {replies}"),
         };

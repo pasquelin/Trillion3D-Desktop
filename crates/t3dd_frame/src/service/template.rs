@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use t3dd_base::{HasErrorCode, MonotonicClock};
 use t3dd_command::Registry;
-use t3dd_tasks::{ExclusiveTask, GraphSpec, NodeKind, NodeOrigin, NodeSpec, Scheduler};
+use t3dd_tasks::{
+    CompiledGraph, ExclusiveTask, GraphSpec, NodeKind, NodeOrigin, NodeSpec, Scheduler,
+};
 
 use super::ServiceGraph;
 use super::nodes::{ServiceEnd, ServiceTrim, SettingsIntake, SettingsPublication};
@@ -73,6 +75,7 @@ impl ServiceTemplate {
                 PUBLICATION_NODE,
                 Box::new(SettingsPublication {
                     commands: main.commands,
+                    clock: main.clock,
                 }),
             );
             push_after(
@@ -86,20 +89,71 @@ impl ServiceTemplate {
         spec
     }
 
-    /// The graph compiled and bound, off the frame.
+    /// The graph compiled, off the frame, by a work of the background: bound in the lot of
+    /// service of its track (node S6, or S2 for a track being born).
+    ///
+    /// # Errors
+    ///
+    /// The scheduler refused the graph.
+    pub fn compile(self, scheduler: &Scheduler) -> Result<CompiledService, FrameError> {
+        let main = self.main.is_some();
+        let graph = scheduler
+            .compile_graph(self.assemble())
+            .map_err(|error| errors::of_code(error.code(), "the scheduler"))?;
+        Ok(CompiledService { graph, main })
+    }
+
+    /// The graph compiled and bound, off the frame: what a host gives a track it adds.
     ///
     /// # Errors
     ///
     /// The scheduler refused the graph, or a node its binding.
     pub fn bound(self, scheduler: &Scheduler) -> Result<ServiceGraph, FrameError> {
-        let main = self.main.is_some();
-        let compiled = scheduler
-            .compile_graph(self.assemble())
-            .map_err(|error| errors::of_code(error.code(), "the scheduler"))?;
-        let graph = compiled
-            .bind(&mut ())
-            .map_err(|refused| errors::of_code(refused.error.code, refused.node))?;
-        Ok(ServiceGraph { graph, main })
+        self.compile(scheduler)?
+            .bind()
+            .map_err(|refused| refused.error)
+    }
+}
+
+/// A graph of service compiled and not bound yet, and whether it is the main one.
+pub struct CompiledService {
+    graph: CompiledGraph,
+    main: bool,
+}
+
+/// A binding of a graph of service refused: why, and the compiled graph, to try again at the
+/// next service.
+pub struct ServiceBindRefused {
+    /// Why.
+    pub error: FrameError,
+    /// The graph, unchanged.
+    pub service: CompiledService,
+}
+
+impl CompiledService {
+    /// Whether it holds the nodes of the main track (S1, S2, the hook).
+    pub fn is_main(&self) -> bool {
+        self.main
+    }
+
+    /// Binds the graph: none of its nodes takes a share of the storage, so it binds without the
+    /// world. Out of a step.
+    ///
+    /// # Errors
+    ///
+    /// A node refused its binding: the graph comes back with the error.
+    pub fn bind(self) -> Result<ServiceGraph, Box<ServiceBindRefused>> {
+        let main = self.main;
+        match self.graph.bind(&mut ()) {
+            Ok(graph) => Ok(ServiceGraph { graph, main }),
+            Err(refused) => Err(Box::new(ServiceBindRefused {
+                error: errors::of_code(refused.error.code, refused.node),
+                service: Self {
+                    graph: refused.graph,
+                    main,
+                },
+            })),
+        }
     }
 }
 

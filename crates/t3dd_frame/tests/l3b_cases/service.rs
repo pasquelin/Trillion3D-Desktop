@@ -8,14 +8,16 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::{Nanos, TickIndex, TrackId};
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{ServiceTemplate, SettingsFanout};
+use t3dd_frame::settings::FrameServiceSettings;
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{SettingValue, SettingsVersion};
+use t3dd_settings::{SettingSetDecl, SettingValue, SettingsVersion};
 
-use super::commands::{test_commands, test_settings_service};
+use super::commands::{project_write, test_commands, test_settings_service};
 use super::trial::{SECOND, add_served_track, core, install_copies, main_settings, service_graph};
 use crate::l2_common::facts::{registry_of, session_write};
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{Rig, STEP_120, locked, within};
+use t3dd_frame::conductor::LotKind;
 
 /// What the fan-out of the tests was told: the track, the version, the step.
 static TOLD: Mutex<Vec<(TrackId, u64, TickIndex)>> = Mutex::new(Vec::new());
@@ -35,6 +37,15 @@ fn two_tracks(
     prepare: impl FnOnce(&mut SettingsService),
     fanout: Option<Box<dyn SettingsFanout>>,
 ) -> (Rig, TrackId, TrackId) {
+    two_tracks_of(&[("trial", &TRIAL_TRACK_SET)], prepare, fanout)
+}
+
+/// `two_tracks`, the settings service of the sets `sets`.
+fn two_tracks_of(
+    sets: &[(&'static str, &'static SettingSetDecl)],
+    prepare: impl FnOnce(&mut SettingsService),
+    fanout: Option<Box<dyn SettingsFanout>>,
+) -> (Rig, TrackId, TrackId) {
     let mut rig = Rig::new(2, &FrameSettings::default());
     let registry = Arc::new(test_commands());
     let main_service = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
@@ -42,10 +53,7 @@ fn two_tracks(
     let (main, _) = add_served_track(&mut rig, "l3b.main", &[core(&SECOND)], false, service);
     let service = service_graph(&rig, ServiceTemplate::track());
     let (other, _) = add_served_track(&mut rig, "l3b.other", &[core(&SECOND)], false, service);
-    let mut settings = Box::new(test_settings_service(registry_of(&[(
-        "trial",
-        &TRIAL_TRACK_SET,
-    )])));
+    let mut settings = Box::new(test_settings_service(registry_of(sets)));
     for (track, name) in [(main, "main"), (other, "other")] {
         let copies = settings
             .registry_mut()
@@ -124,5 +132,91 @@ fn user_save_never_spins_the_service() {
             .main_service_load()
             .and_then(|load| load.due.0);
         assert!(next.is_none_or(|next| next > at), "{next:?}");
+    });
+}
+
+/// Plays `rounds` rounds from step `from` of `start`: at each, both tracks ask for their lot
+/// of service, then the steps due play.
+fn served_rounds(rig: &mut Rig, tracks: [TrackId; 2], start: Nanos, from: u64, rounds: u64) {
+    for step in from..from + rounds {
+        for track in tracks {
+            rig.ask_service(track);
+        }
+        rig.settle(Nanos(start.0 + step * STEP_120));
+    }
+}
+
+#[test]
+fn service_lot_without_graphs_allocates_nothing() {
+    within(|| {
+        let (mut rig, main, other) = two_tracks(|_| {}, None);
+        let start = rig.conductor.time();
+        served_rounds(&mut rig, [main, other], start, 0, 8);
+        let lots = |rig: &Rig| {
+            [main, other].map(|track| {
+                rig.conductor
+                    .track_lots(track)
+                    .map_or(0, |(lots, _)| lots[LotKind::Service.rank()])
+            })
+        };
+        let before = lots(&rig);
+        // Lots of service with no graph, no birth, nothing of the facade: the conductor
+        // launches and takes them back without one allocation.
+        let counted = allocation_counter::measure(|| {
+            served_rounds(&mut rig, [main, other], start, 8, 64);
+        });
+        assert_eq!(counted.count_total, 0);
+        let after = lots(&rig);
+        assert!(
+            after
+                .iter()
+                .zip(before)
+                .all(|(after, before)| *after > before)
+        );
+    });
+}
+
+#[test]
+fn service_respects_budget() {
+    within(|| {
+        let sets: [(&'static str, &'static SettingSetDecl); 2] = [
+            ("trial", &TRIAL_TRACK_SET),
+            ("frame", FrameServiceSettings::DECL),
+        ];
+        let (mut rig, main, _) = two_tracks_of(
+            &sets,
+            |service| {
+                // Written in the file of the project, its only source.
+                let index = service.registry().decl_index();
+                let entry = project_write(
+                    index,
+                    "frame.service.budget_fraction",
+                    SettingValue::Unsigned(8),
+                    1,
+                );
+                assert!(service.push(entry).is_ok());
+            },
+            None,
+        );
+        let budget = |rig: &mut Rig| {
+            rig.conductor
+                .main_service_load()
+                .map(|load| load.budget.duration.0)
+        };
+        let start = rig.conductor.time();
+        // The first lot reads the declared default: a quarter of the nominal step; it makes the
+        // version, which the main track applies at its next step.
+        rig.ask_service(main);
+        rig.settle(start);
+        assert_eq!(budget(&mut rig), Some(STEP_120 / 4));
+        for step in 1..4 {
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        // The next lot reads the value of the track: an eighth.
+        rig.ask_service(main);
+        rig.settle(Nanos(start.0 + 4 * STEP_120));
+        assert_eq!(budget(&mut rig), Some(STEP_120 / 8));
+        let load = rig.conductor.main_service_load();
+        assert!(load.is_some_and(|load| load.s2_ns > 0 || load.overran == 0));
     });
 }

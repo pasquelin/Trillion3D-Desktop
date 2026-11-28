@@ -115,6 +115,8 @@ impl SimTrack {
 #[derive(Debug)]
 pub struct TrackTable {
     tracks: Vec<Option<SimTrack>>,
+    /// The places reserved for tracks being born: free, but given to no other track.
+    reserved: Vec<TrackId>,
     live: usize,
     limit: usize,
     groups: Vec<Option<TrackGroup>>,
@@ -131,6 +133,7 @@ impl TrackTable {
         );
         Self {
             tracks: Vec::with_capacity(initial),
+            reserved: Vec::new(),
             live: 0,
             limit,
             groups: Vec::new(),
@@ -141,10 +144,36 @@ impl TrackTable {
     /// Adds `track`, in the first free place; when there is none and the table is full, the
     /// table doubles first. Refused at the limit (`frame.track_limit`).
     pub fn add(&mut self, track: SimTrack) -> Result<TrackId, FrameError> {
+        let id = self.free_place()?;
+        if let Some(slot) = self.tracks.get_mut(usize::from(id.to_raw())) {
+            *slot = Some(track);
+        }
+        self.live += 1;
+        Ok(id)
+    }
+
+    /// Reserves the first free place for a track being born (amendment 12 point 63): counted
+    /// against the limit, given to no other track until it is filled (`fill`) or released
+    /// (`release`). When there is none and the table is full, the table doubles first. Refused
+    /// at the limit (`frame.track_limit`).
+    pub fn reserve(&mut self) -> Result<TrackId, FrameError> {
+        let id = self.free_place()?;
+        self.reserved.push(id);
+        self.live += 1;
+        Ok(id)
+    }
+
+    /// The first place neither held nor reserved; when there is none and the table is full,
+    /// the table doubles first. Refused at the limit (`frame.track_limit`).
+    fn free_place(&mut self) -> Result<TrackId, FrameError> {
         if self.live >= self.limit {
             return Err(errors::track_limit(self.limit));
         }
-        let place = match self.tracks.iter().position(Option::is_none) {
+        let reserved = &self.reserved;
+        let free = self.tracks.iter().enumerate().position(|(place, track)| {
+            track.is_none() && !reserved.iter().any(|id| usize::from(id.to_raw()) == place)
+        });
+        let place = match free {
             Some(place) => place,
             None => {
                 if self.tracks.len() == self.tracks.capacity() {
@@ -158,11 +187,30 @@ impl TrackTable {
         let Ok(raw) = u16::try_from(place) else {
             return Err(errors::track_limit(self.limit));
         };
-        if let Some(slot) = self.tracks.get_mut(place) {
-            *slot = Some(track);
-        }
-        self.live += 1;
         Ok(TrackId::from_raw(raw))
+    }
+
+    /// Gives the place `id`, reserved, its track. `frame.unknown_track` for a place not
+    /// reserved.
+    pub fn fill(&mut self, id: TrackId, track: SimTrack) -> Result<(), FrameError> {
+        let Some(at) = self.reserved.iter().position(|reserved| *reserved == id) else {
+            return Err(errors::unknown_track(id));
+        };
+        let Some(slot) = self.tracks.get_mut(usize::from(id.to_raw())) else {
+            return Err(errors::unknown_track(id));
+        };
+        *slot = Some(track);
+        let _ = self.reserved.swap_remove(at);
+        Ok(())
+    }
+
+    /// Gives back the place `id`, reserved for a track that was not born: free again. A place
+    /// not reserved is left as it is.
+    pub fn release(&mut self, id: TrackId) {
+        if let Some(at) = self.reserved.iter().position(|reserved| *reserved == id) {
+            let _ = self.reserved.swap_remove(at);
+            self.live -= 1;
+        }
     }
 
     /// Removes the track `id`; its group, if any, is dissolved, and the other tracks of

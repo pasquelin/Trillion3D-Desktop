@@ -9,7 +9,8 @@
 //! are played after the commands of the systems, in one order of ranks, in a lot without a step
 //! too, and the reads of the step ranged for node 2; the version of
 //! settings due at this step is applied to the world (step 1c) and its buffer goes to the list
-//! of returns. Then, unless the lot has no step left — a pause, or a lot that only applies
+//! of returns, and the settings of the clock of the track are read again when that version
+//! moved one of their sets. Then, unless the lot has no step left — a pause, or a lot that only applies
 //! settings — it opens the step one version past the boundary (step (f)) and writes the clock of
 //! the step. A lot with no step ends here, the world out of a step: the calls of the surfaces
 //! and the edits of the scene are played in a pause too.
@@ -108,6 +109,7 @@ impl ExclusiveTask for BoundaryNode {
         // changes copies at the version the boundary compared them at: the next boundary
         // compares them again.
         let mut applied = false;
+        let mut clock_moved = false;
         while lot.queue.next_at().is_some_and(|at| at <= tick) {
             if lot.returns.free() == 0 {
                 return Err(TaskFault {
@@ -120,6 +122,8 @@ impl ExclusiveTask for BoundaryNode {
             match entry.item {
                 DatedItem::Settings(mut delta) => {
                     lot.world.apply_delta(&mut delta);
+                    // The copies mark what this version changed: a set of the clock moved?
+                    clock_moved = clock_moved || super::clock::clock_moved(&lot.world);
                     // A free place was read just above: the push holds.
                     let _ = lot.returns.push(delta);
                     applied = true;
@@ -128,6 +132,12 @@ impl ExclusiveTask for BoundaryNode {
         }
         if applied && opens_step {
             lot.boundary.note_applied(lot.world.version());
+        }
+        // The nine settings of the clock, read again only when a version moved one of their
+        // sets, in a lot without a step too: the conductor takes them when the lot is back
+        // (amendment 12 point 64).
+        if clock_moved {
+            lot.boundary.read_clock(&lot.world);
         }
         // The pause is decided before the step opens: no step is left to play, the world
         // stays out of a step and the run ends.

@@ -6,13 +6,14 @@
 
 use core::any::Any;
 
-use t3dd_base::{FrameIndex, Nanos, TickIndex, TrackId};
+use t3dd_base::{FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_collections::SequencedRing;
 use t3dd_command::{CallRecordEntry, CallSource, GlobalCommands};
-use t3dd_ecs::World;
+use t3dd_ecs::spatial::PropagationCosts;
+use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{PublishedCopies, SettingsPublisher};
-use t3dd_tasks::RunInput;
+use t3dd_settings::{PublishedCopies, SettingsEntry, SettingsPublisher};
+use t3dd_tasks::{BoundGraph, RunInput};
 
 use super::mail::{
     RETURNS_PER_MAILBOX_SLOT, RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns,
@@ -21,9 +22,9 @@ use super::mail::{
 use super::output::{ImageRequest, OutputId};
 use super::port::LotKind;
 use super::service::ServiceBundle;
-use crate::clock::{LotPlan, RateAnchor, SimStep};
-use crate::ring::FrameSlot;
-use crate::service::{ServiceHook, SettingsFanout};
+use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimStep};
+use crate::ring::{FrameRing, FrameSlot, RingOrder};
+use crate::service::{BornTrack, ServiceHook, SettingsFanout};
 use crate::step::TrackBoundary;
 use crate::track::DatedQueue;
 
@@ -73,11 +74,13 @@ pub struct TrackLot {
 }
 
 impl TrackLot {
-    /// The input of the lots of `track`, with its `world`, a mailbox of `mailbox_slots`
-    /// places and a list of returns of twice as many, reserved now.
+    /// The input of the lots of `track`, with its `world` and the state of its boundary
+    /// `boundary`, a mailbox of `mailbox_slots` places and a list of returns of twice as many,
+    /// reserved now.
     pub(crate) fn new(
         track: TrackId,
         world: World,
+        boundary: TrackBoundary,
         anchor: RateAnchor,
         step: SimStep,
         mailbox_slots: usize,
@@ -95,7 +98,7 @@ impl TrackLot {
             sleep: SleepRequest::Awake,
             wants_service: false,
             service: ServiceLoad::default(),
-            boundary: TrackBoundary::new(),
+            boundary,
         }
     }
 
@@ -152,11 +155,52 @@ impl RunInput for TrackLot {
 pub struct ServiceLoad {
     /// What the facade lends the lot for its track (`ServiceSource::take`).
     pub bundle: Option<ServiceBundle>,
+    /// The graph of steps the lot bound (node S6): installed by the conductor on return,
+    /// before the next lot of the track (amendment 12 point 63).
+    pub next_step_graph: Option<BoundGraph>,
     /// The graph of service the lot bound (node S6): installed by the conductor on return,
     /// before the next lot of the track.
     pub next_service_graph: Option<crate::service::ServiceGraph>,
+    /// The tracks node S2 made, which the conductor adds at their place, paused.
+    pub born: Vec<BornTrack>,
+    /// The reload of the clock of the track the conductor keeps waiting (amendment 12 point
+    /// 64): node S6 gives its world the facts of its step and reserves its ring.
+    pub clock_reload: Option<ClockReload>,
+    /// The ring node S6 reserved for the reload: put in place once the slots of the ring
+    /// before are home.
+    pub new_ring: Option<FrameRing>,
+    /// The mode of authority the world waits for, as node S6 read it (amendment 12 point 69).
+    pub authority_waiting: Option<AuthorityCheck>,
+    /// The costs of the propagation measured on this machine (amendment 12 point 71): given to
+    /// each track born in the lot, and to the world of the track when `costs_due` says so.
+    pub costs: Option<PropagationCosts>,
+    /// Whether node S6 gives `costs` to the world of the track: the measure changed since its
+    /// world last took one.
+    pub costs_due: bool,
     /// The state of the main track's settings service; only in the main track's service lot.
     pub main: Option<Box<MainServiceLoad>>,
+}
+
+/// What the clock of a track changes at its service point (amendment 12 point 64): the bounds
+/// of catching up and the steps per image read from its settings, the nominal step its world
+/// counts in, whether the steps the track tolerates late changed (the facts of the world are
+/// given again) and, when the steps pending changed, the shape of the ring that holds them.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ClockReload {
+    /// The new bounds of catching up.
+    pub limits: CatchupLimits,
+    /// The new steps per image in lockstep.
+    pub substeps: u32,
+    /// The nominal step of the track.
+    pub step: NanoDuration,
+    /// Whether `max_backlog_ticks` changed: node S6 gives the world the facts of its step.
+    pub facts: bool,
+    /// The slots of the ring to reserve for the new `max_pending_ticks`, and their order;
+    /// none when it did not change.
+    pub ring: Option<(usize, RingOrder)>,
+    /// Whether node S6 took it: the world gave its facts and the ring was reserved. A reload
+    /// refused stays waiting, and goes again with the next lot of service of the track.
+    pub done: bool,
 }
 
 /// The state of the service of the main track, kept by the conductor between two of its
@@ -194,6 +238,36 @@ pub struct MainServiceLoad {
     pub swaps_failed: u64,
     /// The swaps whose pause or photo passed its cap (read by `frame.status`, frame-L6).
     pub swaps_overran: u64,
+    /// The entries of the settings service that come from no command, as the facade gives
+    /// them (`ServiceSource::settings_entries`): node S1 pushes them; one the full queue
+    /// refuses waits for the next lot.
+    pub entries: Vec<SettingsEntry>,
+    /// When the lot began, as node S1 read it, and its budget: the nominal step of the main
+    /// track divided by `frame.service.budget_fraction` (amendment 13 point 93 (c)).
+    pub budget: LotBudget,
+    /// Whether node S1 pushed entries of the facade: a series of the settings service opens.
+    pub series: bool,
+    /// What the lot took up to the end of node S2, in nanoseconds, at its last lot (read by
+    /// `frame.status`, frame-L6).
+    pub s2_ns: u64,
+    /// The lots whose node S2 ended past the budget of the lot (read by `frame.status`).
+    pub overran: u64,
+}
+
+/// The budget of a lot of service: when it began and how long it may last.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct LotBudget {
+    /// The instant the lot began.
+    pub started: Nanos,
+    /// How long it may last.
+    pub duration: NanoDuration,
+}
+
+impl LotBudget {
+    /// The instant its budget ends.
+    pub fn end(&self) -> Nanos {
+        Nanos(self.started.0.saturating_add(self.duration.0))
+    }
 }
 
 impl MainServiceLoad {
@@ -213,6 +287,11 @@ impl MainServiceLoad {
             swaps: 0,
             swaps_failed: 0,
             swaps_overran: 0,
+            entries: Vec::new(),
+            budget: LotBudget::default(),
+            series: false,
+            s2_ns: 0,
+            overran: 0,
         }
     }
 

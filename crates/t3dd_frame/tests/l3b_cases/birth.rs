@@ -1,0 +1,322 @@
+//! The typed part of the bundle of a lot of service (`docs/design/frame.md` amendment 12 point
+//! 63): a track born at node S2 of the main track's lot, with its world, its copies, its table
+//! of commands and player 0, its two graphs bound there and installed by the conductor on the
+//! return of the lot, before its step 0, at the place reserved when the lot left; a refusal
+//! given back with the bundle, its place free again; the graphs a facade compiled for a track
+//! that plays, bound by S6 and installed between two of its lots.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use t3dd_base::{Nanos, PlayerId, Rate, TrackId};
+use t3dd_command::{PlayerTable, Registry};
+use t3dd_ecs::{EcsRules, WorldId};
+use t3dd_frame::clock::StepMode;
+use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, ServiceSource};
+use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate, TrackBirth};
+use t3dd_frame::step::{StepTarget, StepTemplate};
+use t3dd_settings::{SettingSetDecl, SettingValue};
+
+use super::commands::test_settings_service;
+use super::tally::{
+    TALLY_READER, TallyBoundarySettings, TallyPlaySettings, tally_commands, tally_registry,
+};
+use super::trial::{
+    SECOND, add_served_track, add_track, core, install_copies, main_settings, ran, service_graph,
+};
+use crate::l2_common::facts::{TEST_L1D_BYTES, registry_of, session_write, test_facts_with_l1d};
+use crate::l2_common::settings::key;
+use crate::l2_common::{INNER_LIMIT, Rig, STEP_120, spec, within};
+
+/// The sets of the settings the tracks of these tests read.
+const SETS: [(&str, &SettingSetDecl); 2] = [
+    ("tally", TallyBoundarySettings::DECL),
+    ("tally", TallyPlaySettings::DECL),
+];
+
+/// A facade that hands its births to the next lot of service of the main track, and its
+/// graphs to the next lot of their track; it keeps what comes back.
+struct Facade {
+    main: TrackId,
+    births: Vec<TrackBirth>,
+    graphs: Option<(TrackId, CompiledTrackGraphs)>,
+    back: Vec<ServiceBundle>,
+}
+
+impl ServiceSource for Facade {
+    fn pending(&self, track: TrackId) -> ServiceDemand {
+        let graphs = self.graphs.as_ref().is_some_and(|(of, _)| *of == track);
+        if graphs || (track == self.main && !self.births.is_empty()) {
+            ServiceDemand::GRAPHS
+        } else {
+            ServiceDemand::NONE
+        }
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        let mut bundle = ServiceBundle::new(track, demand);
+        if track == self.main {
+            bundle.births = core::mem::take(&mut self.births);
+        }
+        if self.graphs.as_ref().is_some_and(|(of, _)| *of == track) {
+            bundle.graphs = self.graphs.take().map(|(_, graphs)| Box::new(graphs));
+        }
+        bundle
+    }
+
+    fn give_back(&mut self, bundle: ServiceBundle) {
+        self.back.push(bundle);
+    }
+}
+
+/// Cycles at `now` with `facade` until no lot is in flight.
+fn settle_with(rig: &mut Rig, facade: &mut Facade, now: Nanos) {
+    let started = Instant::now();
+    loop {
+        if let Err(error) = rig.conductor.cycle(&rig.scheduler, facade, now) {
+            panic!("a cycle failed: {error}");
+        }
+        if rig.conductor.in_flight() == 0 {
+            return;
+        }
+        std::thread::yield_now();
+        assert!(started.elapsed() < INNER_LIMIT, "the lots never came back");
+    }
+}
+
+/// A conductor whose main track carries a settings service of the sets of these tests, with
+/// the registry of the commands of the tally; and the facade of the tests.
+fn main_rig() -> (Rig, Facade, Arc<Registry>) {
+    let mut rig = Rig::new(2, &FrameSettings::default());
+    let registry = Arc::new(tally_commands());
+    let template = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
+    let service = service_graph(&rig, template);
+    let (main, _) = add_served_track(&mut rig, "l3b.birth_main", &[], false, service);
+    let mut settings = Box::new(test_settings_service(registry_of(&SETS)));
+    // A value every track reads, which a track born later takes in its copies.
+    assert!(
+        settings
+            .push(session_write(
+                "tally.play.max_per_tick",
+                SettingValue::Unsigned(9)
+            ))
+            .is_ok()
+    );
+    let copies = settings
+        .registry_mut()
+        .track_born(main, Some(key("main")), None);
+    install_copies(&mut rig, main, copies);
+    rig.conductor
+        .set_settings_service(main_settings(&registry, settings));
+    let mut facade = Facade {
+        main,
+        births: Vec::new(),
+        graphs: None,
+        back: Vec::new(),
+    };
+    // A first lot of service applies the value written.
+    rig.ask_service(main);
+    let start = rig.conductor.time();
+    settle_with(&mut rig, &mut facade, start);
+    (rig, facade, registry)
+}
+
+/// The types of the worlds of the tally, frozen.
+fn tally_types() -> t3dd_ecs::FrozenTypes {
+    match tally_registry().freeze() {
+        Ok(types) => types,
+        Err(error) => panic!("the types of the tally freeze: {error}"),
+    }
+}
+
+/// A track to be born whose graph of steps plays the commands of `registry`, its two graphs
+/// compiled for `compiled_for`, or for the identity reserved when it is `None`.
+fn birth(rig: &Rig, registry: &Arc<Registry>, compiled_for: Option<WorldId>) -> TrackBirth {
+    let types = tally_types();
+    let rules = EcsRules::with_rules(test_facts_with_l1d(TEST_L1D_BYTES));
+    let reserved = WorldId::reserve();
+    let target = StepTarget {
+        world: compiled_for.unwrap_or_else(|| reserved.id()),
+        types: &types,
+        authority: rules.authority_check,
+        settings: None,
+    };
+    let step = StepTemplate::ordinary()
+        .with_commands(Arc::clone(registry), TALLY_READER)
+        .assemble(&target, &[])
+        .and_then(|graph| graph.compile(&rig.scheduler, None));
+    let service = ServiceTemplate::track().compile(&rig.scheduler);
+    let (Ok(step), Ok(service)) = (step, service) else {
+        panic!("the graphs of the track to be born compile");
+    };
+    let graphs = CompiledTrackGraphs {
+        step: Some(step),
+        service: Some(service),
+        authority: None,
+    };
+    let spec = spec("l3b.born", Rate::whole(120), StepMode::Fixed, false);
+    let mut birth = TrackBirth::new(reserved, types, rules, spec, graphs);
+    birth.name = Some(key("born"));
+    birth
+}
+
+/// A conductor where one track was born, at home, before its step 0: the rig, the facade and
+/// the track born.
+fn born() -> (Rig, Facade, TrackId) {
+    let (mut rig, mut facade, registry) = main_rig();
+    let start = rig.conductor.time();
+    facade.births.push(birth(&rig, &registry, None));
+    settle_with(&mut rig, &mut facade, start);
+    let place = facade
+        .back
+        .iter()
+        .flat_map(|bundle| &bundle.births)
+        .find_map(|birth| {
+            assert!(birth.refused.is_none(), "{:?}", birth.refused);
+            birth.place
+        });
+    let Some(place) = place else {
+        panic!("the birth came back with its place");
+    };
+    (rig, facade, place)
+}
+
+#[test]
+fn born_track_has_its_graphs_before_step_0() {
+    within(|| {
+        let (mut rig, mut facade, track) = born();
+        assert_eq!(rig.conductor.tracks().len(), 2);
+        assert!(rig.conductor.track_slots(track).is_some());
+        assert_eq!(rig.conductor.track_steps(track), Some(0));
+        assert_eq!(rig.conductor.status().births, 1);
+        // Born paused: it waits for its first step until it is resumed, then plays on the
+        // graphs installed when it was added.
+        let start = rig.conductor.time();
+        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
+            assert!(matches!(
+                sim.state,
+                t3dd_frame::track::TrackState::Paused { .. }
+            ));
+            sim.resume(start);
+        }
+        for step in 0..3 {
+            settle_with(&mut rig, &mut facade, Nanos(start.0 + step * STEP_120));
+        }
+        assert!(rig.conductor.track_steps(track) > Some(0));
+    });
+}
+
+#[test]
+fn born_track_settings_inserted_before_step_0() {
+    within(|| {
+        let (mut rig, _, track) = born();
+        let lot = rig.home_lot(track);
+        // The value every track reads, in the copies of the world born, before any step.
+        let mut read = None;
+        let _ = lot
+            .world
+            .with_settings(TallyPlaySettings::DECL, &mut |copy, _| {
+                read = Some(copy.read(TallyPlaySettings::MAX_PER_TICK.field));
+            });
+        assert_eq!(read, Some(SettingValue::Unsigned(9)));
+        // The bounds the boundary read come from those copies.
+        assert_eq!(
+            lot.boundary.play_limits().map(|limits| limits.max_per_tick),
+            Some(9)
+        );
+    });
+}
+
+#[test]
+fn born_track_opens_its_commands_before_step_0() {
+    within(|| {
+        let (mut rig, _, track) = born();
+        let lot = rig.home_lot(track);
+        assert!(lot.boundary.is_open());
+        assert_eq!(lot.plan.first.0, 0);
+    });
+}
+
+#[test]
+fn player_zero_born_with_a_played_world() {
+    within(|| {
+        let (mut rig, _, track) = born();
+        let lot = rig.home_lot(track);
+        let Ok(players) = lot.world.resource::<PlayerTable>() else {
+            panic!("the world born has its players");
+        };
+        let ids: Vec<PlayerId> = players.rows().iter().map(|row| row.id).collect();
+        assert_eq!(ids, vec![PlayerId::FIRST_LOCAL]);
+    });
+}
+
+#[test]
+fn birth_refusals_go_back_with_the_bundle() {
+    within(|| {
+        let (mut rig, mut facade, registry) = main_rig();
+        let start = rig.conductor.time();
+        // Graphs compiled for another world: their binding is refused at S2.
+        let other = WorldId::reserve();
+        facade.births.push(birth(&rig, &registry, Some(other.id())));
+        settle_with(&mut rig, &mut facade, start);
+        let births: Vec<&TrackBirth> = facade
+            .back
+            .iter()
+            .flat_map(|bundle| &bundle.births)
+            .collect();
+        assert_eq!(births.len(), 1);
+        assert!(births.iter().all(|birth| birth.refused.is_some()));
+        // The graphs come back with it, and the place is free again.
+        assert!(births.iter().all(|birth| birth.graphs.step.is_some()));
+        assert_eq!(rig.conductor.tracks().len(), 1);
+        assert_eq!(rig.conductor.status().births_refused, 1);
+        let (track, _) = add_track(&mut rig, "l3b.after_refusal", &[], true);
+        assert_eq!(track.to_raw(), 1, "the place reserved is free again");
+    });
+}
+
+#[test]
+fn service_graph_installed_between_lots() {
+    within(|| {
+        let (mut rig, mut facade, _) = main_rig();
+        let service = service_graph(&rig, ServiceTemplate::track());
+        let (track, world) = add_served_track(&mut rig, "l3b.graphs", &[], false, service);
+        let slots = rig.conductor.track_slots(track).cloned();
+        let start = rig.conductor.time();
+        settle_with(&mut rig, &mut facade, start);
+        assert!(ran(world, "trial.second").is_empty());
+        // The facade compiled new graphs for the world of the track, off the frame: its next
+        // lot of service binds them at S6, the conductor installs them on its return.
+        let graphs = {
+            let lot = rig.home_lot(track);
+            let step = StepTemplate::ordinary()
+                .assemble(&StepTarget::of(&lot.world), &[core(&SECOND)])
+                .and_then(|graph| graph.compile(&rig.scheduler, None));
+            let service = ServiceTemplate::track().compile(&rig.scheduler);
+            let (Ok(step), Ok(service)) = (step, service) else {
+                panic!("the graphs compile");
+            };
+            CompiledTrackGraphs {
+                step: Some(step),
+                service: Some(service),
+                authority: None,
+            }
+        };
+        facade.graphs = Some((track, graphs));
+        for step in 1..4 {
+            settle_with(&mut rig, &mut facade, Nanos(start.0 + step * STEP_120));
+        }
+        // Installed in the slots of the track, between two of its lots: the steps after play
+        // the system the new graph holds.
+        assert_eq!(rig.conductor.track_slots(track).cloned(), slots);
+        assert!(!ran(world, "trial.second").is_empty());
+        assert_eq!(rig.conductor.status().service_graphs_refused, 0);
+        assert!(
+            facade
+                .back
+                .iter()
+                .filter_map(|bundle| bundle.graphs.as_deref())
+                .all(CompiledTrackGraphs::is_empty)
+        );
+    });
+}

@@ -39,6 +39,7 @@ fn counted_service(
     let mut lot = TrackLot::new(
         TrackId::from_raw(0),
         world,
+        crate::step::TrackBoundary::new(crate::conductor::FrameSettings::default().track_clock()),
         RateAnchor::at_birth(rate),
         SimStep::of_rate(rate),
         8,

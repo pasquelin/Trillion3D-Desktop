@@ -13,16 +13,14 @@ use t3dd_command::{
     CallOrigin, CallRecordEntry, CallRequest, CallSource, CallTicket, Envelope, InvocationId,
     Registry, Status,
 };
-use t3dd_ecs::{Component, EcsRules, ReflectedValues, TypeRegistry, World};
+use t3dd_ecs::{Component, EcsRules, ReflectedValues, World};
 use t3dd_frame::conductor::FrameSettings;
-use t3dd_frame::step::{
-    BoundarySettingsReader, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate, codes,
-};
+use t3dd_frame::step::{BoundarySettingsReader, StepSystem, StepTarget, StepTemplate, codes};
 use t3dd_settings::{SettingSetDecl, SettingValue};
 
 use super::tally::{
-    Row, SEND, SEND_BY_BLOCKS, SEND_TOO, TALLY_READER, TALLY_RESOURCES, TALLY_TYPES, Tally,
-    TallyBoundarySettings, TallyPlaySettings, Total, read_boundary, tally_commands,
+    Row, SEND, SEND_BY_BLOCKS, SEND_TOO, TALLY_READER, Tally, TallyBoundarySettings,
+    TallyPlaySettings, Total, read_boundary, tally_commands, tally_registry,
 };
 use super::trial::{TestSettings, add_track_in, core, idle};
 use crate::l2_common::facts::test_facts_with_l1d;
@@ -40,12 +38,8 @@ const SMALL_L1D_BYTES: u32 = 4 * 1024;
 
 /// A world of the tally with `rows` rows, made for a small cache of first level.
 fn tally_world_of(rows: u32) -> World {
-    let mut types = TypeRegistry::new();
-    types.declare(&TALLY_TYPES);
-    types.declare_resources(&STEP_RESOURCES);
-    types.declare_resources(&TALLY_RESOURCES);
     let mut world = world_of(
-        &types,
+        &tally_registry(),
         &EcsRules::with_rules(test_facts_with_l1d(SMALL_L1D_BYTES)),
     );
     if let Err(error) = world.insert_resource(Tally::default()) {

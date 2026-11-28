@@ -28,7 +28,7 @@ mod port;
 mod service;
 mod waiter;
 
-pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT};
+pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackClockSettings};
 pub(crate) use config::{count_out_of_range, room_within_limit, wide};
 pub use cycle::{
     ConductorStatus, ConductorStop, CycleReport, FrameConductor, ImageOutcome, LockstepPhase,
@@ -39,7 +39,9 @@ pub use futex::FutexDeadlineWaiter;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use helper::{HelperSleep, HelperSleepWaiter};
 pub use hook::{LotChoice, TrackHook};
-pub use lot::{ImageInput, MainServiceLoad, ServiceLoad, SleepRequest, TrackLot};
+pub use lot::{
+    ClockReload, ImageInput, LotBudget, MainServiceLoad, ServiceLoad, SleepRequest, TrackLot,
+};
 pub use mail::{RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns, SettingsRoute};
 pub use output::{FrameLoad, ImageReport, ImageRequest, LoadLimit, OutputId, OutputStage};
 pub use port::{FrameCompletionPort, LotKind, LotKinds, RunEndHook};

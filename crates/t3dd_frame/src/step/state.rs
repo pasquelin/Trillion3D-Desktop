@@ -16,8 +16,9 @@ use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::{EcsError, World};
 use t3dd_settings::SettingSetDecl;
 
+use super::clock::read_clock;
 use super::errors;
-use crate::conductor::FrameConductor;
+use crate::conductor::{FrameConductor, TrackClockSettings};
 use crate::track::FrameError;
 
 /// How node 1 reads the budget of the boundary and the bounds of the game actions in the copies
@@ -69,6 +70,13 @@ impl BoundaryCommands {
 pub struct TrackBoundary {
     /// The table of the commands of the track, once opened, with what node 1 read.
     open: Option<OpenBoundary>,
+    /// The settings of the clock of the track, as node 1 last read them in its copies
+    /// (amendment 12 point 64).
+    clock: TrackClockSettings,
+    /// Whether node 1 read them again since the conductor last took them.
+    clock_read: bool,
+    /// The times node 1 read them: what a test and `frame.status` count.
+    clock_reads: u64,
     /// The history of the documents of the track: `NoDocuments` until a module of documents
     /// gives its own; a box of a type of no size, made without allocation.
     pub steps: Box<dyn StepSink>,
@@ -117,13 +125,42 @@ impl TrackBoundary {
 }
 
 impl TrackBoundary {
-    /// A boundary not opened: no table, no history, no hook. No allocation.
-    pub(crate) fn new() -> Self {
+    /// A boundary not opened: no table, no history, no hook; the settings of the clock of the
+    /// track `clock`. No allocation.
+    pub(crate) fn new(clock: TrackClockSettings) -> Self {
         Self {
             open: None,
+            clock,
+            clock_read: false,
+            clock_reads: 0,
             steps: Box::new(NoDocuments),
             hook: None,
         }
+    }
+
+    /// Node 1, once step 1c applied a version that changed a set of the clock: the nine
+    /// settings read again in the copies of `world`, kept for the conductor, which takes them
+    /// when the lot comes back.
+    pub(super) fn read_clock(&mut self, world: &World) {
+        self.clock = read_clock(world, self.clock);
+        self.clock_read = true;
+        self.clock_reads = self.clock_reads.saturating_add(1);
+    }
+
+    /// The settings of the clock node 1 read since they were last taken; `None` when it read
+    /// none: one test of a flag on the return of a lot.
+    pub(crate) fn take_clock(&mut self) -> Option<TrackClockSettings> {
+        core::mem::take(&mut self.clock_read).then_some(self.clock)
+    }
+
+    /// The settings of the clock of the track, as node 1 last read them.
+    pub fn clock_settings(&self) -> TrackClockSettings {
+        self.clock
+    }
+
+    /// The times node 1 read the settings of the clock in the copies of the world.
+    pub fn clock_reads(&self) -> u64 {
+        self.clock_reads
     }
 
     /// Opens the table of the commands of `track`, whose world is `world`, at `rate`, in the
@@ -270,7 +307,9 @@ impl TrackBoundary {
         tick: TickIndex,
         track: TrackId,
     ) -> Option<BoundaryReport> {
-        let Self { open, steps, hook } = self;
+        let Self {
+            open, steps, hook, ..
+        } = self;
         let open = open.as_mut()?;
         Some(apply_surface_writes(
             registry,
@@ -288,12 +327,6 @@ impl TrackBoundary {
                 },
             },
         ))
-    }
-}
-
-impl Default for TrackBoundary {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

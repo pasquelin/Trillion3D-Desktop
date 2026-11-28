@@ -38,6 +38,7 @@
 //!   a family of sub-steps or of a system in passes) is made there too.
 
 mod boundary;
+mod clock;
 mod close;
 mod on_world;
 mod phase;
@@ -49,6 +50,7 @@ mod template;
 pub(crate) mod tests;
 mod variant;
 
+pub(crate) use clock::read_clock;
 pub(crate) use close::place_step_hooks;
 pub use on_world::OnWorld;
 pub(crate) use on_world::lot_of;

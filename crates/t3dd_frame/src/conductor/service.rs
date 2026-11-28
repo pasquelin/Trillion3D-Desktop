@@ -5,6 +5,10 @@
 use core::any::Any;
 
 use t3dd_base::TrackId;
+use t3dd_ecs::AuthorityCheck;
+use t3dd_settings::SettingsEntry;
+
+use crate::service::{CompiledTrackGraphs, TrackBirth};
 
 /// What waits for the service point of a track: a set of reasons, read by the conductor at
 /// each cycle where the track is home.
@@ -47,18 +51,37 @@ impl ServiceDemand {
     }
 }
 
-/// What the facade lends a service lot: its track, why it runs, and the facade's own load
-/// (the running modules to serve, the facts and entries of the settings service, the graphs
-/// to bind, the identities reserved for the tracks being born), which only the nodes of the
-/// service lot read. Given back on the lot's return.
+/// What the facade lends a service lot: its track, why it runs, the graphs compiled for the
+/// track and the tracks to be born (the typed part, amendment 12 point 63), and the facade's
+/// own load (the running modules to serve), which only the nodes of the service lot read.
+/// Given back on the lot's return, the refusals of the births and the graphs a binding refused
+/// in it.
 pub struct ServiceBundle {
     /// The track served.
     pub track: TrackId,
     /// Why the lot runs.
     pub demand: ServiceDemand,
+    /// The graph of steps and the graph of service compiled for the track served: node S6
+    /// binds them, the conductor installs them on the return of the lot.
+    pub graphs: Option<Box<CompiledTrackGraphs>>,
+    /// The tracks to be born at node S2, in this order: only in the lot of the main track.
+    pub births: Vec<TrackBirth>,
     /// The facade's load: its modules live in a crate above this one, so the lot carries
     /// them without naming their type.
     pub load: Option<Box<dyn Any + Send>>,
+}
+
+impl ServiceBundle {
+    /// A bundle of `track` for `demand`, with no graph, no birth and no load of the facade.
+    pub fn new(track: TrackId, demand: ServiceDemand) -> Self {
+        Self {
+            track,
+            demand,
+            graphs: None,
+            births: Vec::new(),
+            load: None,
+        }
+    }
 }
 
 impl core::fmt::Debug for ServiceBundle {
@@ -66,6 +89,8 @@ impl core::fmt::Debug for ServiceBundle {
         f.debug_struct("ServiceBundle")
             .field("track", &self.track)
             .field("demand", &self.demand)
+            .field("graphs", &self.graphs.is_some())
+            .field("births", &self.births.len())
             .field("load", &self.load.is_some())
             .finish()
     }
@@ -79,6 +104,21 @@ pub trait ServiceSource {
     fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle;
     /// What the lot lent comes back.
     fn give_back(&mut self, bundle: ServiceBundle);
+
+    /// The entries of the settings service that come from no command — new facts — for the lot
+    /// of service of `track`, the main one, appended to `entries`: node S1 pushes them, and an
+    /// entry the full queue of the service refuses waits there for the next lot. None by
+    /// default.
+    fn settings_entries(&mut self, track: TrackId, entries: &mut Vec<SettingsEntry>) {
+        let _ = (track, entries);
+    }
+
+    /// The world of `track` waits for the mode of authority `mode` (amendment 12 point 69):
+    /// the graphs compiled for it are asked, which a later bundle of the track brings
+    /// (`ServiceBundle::graphs`, `CompiledTrackGraphs::authority`). Nothing by default.
+    fn authority_waits(&mut self, track: TrackId, mode: AuthorityCheck) {
+        let _ = (track, mode);
+    }
 }
 
 /// A facade with nothing to serve: a host without modules, the tests.
@@ -91,11 +131,7 @@ impl ServiceSource for NoServices {
     }
 
     fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
-        ServiceBundle {
-            track,
-            demand,
-            load: None,
-        }
+        ServiceBundle::new(track, demand)
     }
 
     fn give_back(&mut self, _bundle: ServiceBundle) {}

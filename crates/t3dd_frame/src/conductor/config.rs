@@ -478,6 +478,77 @@ impl FrameSettings {
         t3dd_base::NanoDuration(u64::from(self.wait_helper_slice_ms) * NS_PER_MS)
     }
 
+    /// The settings of the clock every track reads when its own copies say nothing: the nine
+    /// values of `frame.*` of scope `track` the conductor holds (amendment 12 point 64).
+    pub fn track_clock(&self) -> TrackClockSettings {
+        TrackClockSettings {
+            time_scale: self.time_scale,
+            catchup_span_ms: self.catchup_span_ms,
+            max_ticks_per_job: self.max_ticks_per_job,
+            max_backlog_ticks: self.max_backlog_ticks,
+            backlog_lots: self.backlog_lots,
+            max_pending_ticks: self.max_pending_ticks,
+            min_step_fraction: self.min_step_fraction,
+            max_step_ticks: self.max_step_ticks,
+            lockstep_substeps: self.lockstep_substeps,
+        }
+    }
+
+    /// The bounds of catching up of a track at `rate`: the values set, or their `auto`
+    /// rules (§3.6, §9).
+    pub fn catchup_limits(&self, rate: Rate) -> CatchupLimits {
+        self.track_clock().catchup_limits(rate)
+    }
+
+    /// In lockstep, `max_pending_ticks` of a track at `rate` raised to its steps per image:
+    /// the value asked and the value taken, when it is raised; what the journal says when the
+    /// track is added (`frame.md` amendment 8, point 9).
+    pub fn lockstep_raise(&self, rate: Rate, output: Option<Rate>) -> Option<(u32, u32)> {
+        self.track_clock()
+            .lockstep_raise(self.clock_mode, rate, output)
+    }
+
+    /// The steps per image in lockstep: the value set, or its `auto` rule from `output`;
+    /// without a master stage, one step per image.
+    pub(crate) fn substeps(&self, rate: Rate, output: Option<Rate>) -> u32 {
+        self.track_clock().substeps(rate, output)
+    }
+
+    /// What the clock of a track at `rate` reads, with `output`, the rate of the phase
+    /// master, for the `auto` rule of the steps per image in lockstep, from the values every
+    /// track reads when its copies say nothing (`TrackClockSettings::clock_settings`).
+    pub fn clock_settings(&self, rate: Rate, output: Option<Rate>) -> ClockSettings {
+        self.track_clock()
+            .clock_settings(self.clock_mode, rate, output)
+    }
+}
+
+/// The nine settings of the clock of one track, of scope `track` (amendment 12 point 64): read
+/// in the copies of its world when a version changes one of their five sets, the values every
+/// track reads (`FrameSettings::track_clock`) where its world holds no copy.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct TrackClockSettings {
+    /// `frame.time_scale`.
+    pub time_scale: SimSpeed,
+    /// `frame.sim.catchup_span_ms`.
+    pub catchup_span_ms: u32,
+    /// `frame.sim.max_ticks_per_job`; `None`: `auto`.
+    pub max_ticks_per_job: Option<u32>,
+    /// `frame.sim.max_backlog_ticks`; `None`: `auto`.
+    pub max_backlog_ticks: Option<u32>,
+    /// `frame.sim.backlog_lots`.
+    pub backlog_lots: u32,
+    /// `frame.pipeline.max_pending_ticks`; `None`: `auto`.
+    pub max_pending_ticks: Option<u32>,
+    /// `frame.sim.variable.min_step_fraction`, a divisor: never zero.
+    pub min_step_fraction: NonZeroU32,
+    /// `frame.sim.variable.max_step_ticks`; `None`: `auto`.
+    pub max_step_ticks: Option<u32>,
+    /// `frame.lockstep.substeps`; `None`: `auto`.
+    pub lockstep_substeps: Option<u32>,
+}
+
+impl TrackClockSettings {
     /// The bounds of catching up of a track at `rate`: the values set, or their `auto`
     /// rules (§3.6, §9).
     pub fn catchup_limits(&self, rate: Rate) -> CatchupLimits {
@@ -495,11 +566,16 @@ impl FrameSettings {
         limits
     }
 
-    /// In lockstep, `max_pending_ticks` of a track at `rate` raised to its steps per image:
-    /// the value asked and the value taken, when it is raised; what the journal says when the
-    /// track is added (`frame.md` amendment 8, point 9).
-    pub fn lockstep_raise(&self, rate: Rate, output: Option<Rate>) -> Option<(u32, u32)> {
-        self.raise(
+    /// In lockstep (`mode`), `max_pending_ticks` of a track at `rate` raised to its steps per
+    /// image: the value asked and the value taken, when it is raised.
+    pub fn lockstep_raise(
+        &self,
+        mode: ClockMode,
+        rate: Rate,
+        output: Option<Rate>,
+    ) -> Option<(u32, u32)> {
+        raise(
+            mode,
             self.catchup_limits(rate).max_pending_ticks,
             self.substeps(rate, output),
         )
@@ -512,23 +588,23 @@ impl FrameSettings {
             .unwrap_or_else(|| output.map_or(1, |output| lockstep_substeps(rate, output)))
     }
 
-    /// In lockstep, `asked` raised to `substeps` when it is lower.
-    fn raise(&self, asked: u32, substeps: u32) -> Option<(u32, u32)> {
-        (self.clock_mode == ClockMode::Lockstep && asked < substeps).then_some((asked, substeps))
-    }
-
-    /// What the clock of a track at `rate` reads, with `output`, the rate of the phase
-    /// master, for the `auto` rule of the steps per image in lockstep.
-    /// In lockstep, the steps of an image are published together: `max_pending_ticks` is
-    /// raised to the steps per image when it is lower (`frame.md` amendment 4, point 6).
-    pub fn clock_settings(&self, rate: Rate, output: Option<Rate>) -> ClockSettings {
+    /// What the clock of a track at `rate` in the mode `mode` reads, with `output`, the rate of
+    /// the phase master, for the `auto` rule of the steps per image in lockstep. In lockstep,
+    /// the steps of an image are published together: `max_pending_ticks` is raised to the steps
+    /// per image when it is lower (`frame.md` amendment 4, point 6).
+    pub fn clock_settings(
+        &self,
+        mode: ClockMode,
+        rate: Rate,
+        output: Option<Rate>,
+    ) -> ClockSettings {
         let mut limits = self.catchup_limits(rate);
         let substeps = self.substeps(rate, output);
-        if let Some((_, raised)) = self.raise(limits.max_pending_ticks, substeps) {
+        if let Some((_, raised)) = raise(mode, limits.max_pending_ticks, substeps) {
             limits.max_pending_ticks = raised;
         }
         ClockSettings {
-            mode: self.clock_mode,
+            mode,
             speed: self.time_scale,
             limits,
             variable: VariableBounds {
@@ -538,6 +614,11 @@ impl FrameSettings {
             lockstep_substeps: substeps,
         }
     }
+}
+
+/// In lockstep (`mode`), `asked` raised to `substeps` when it is lower.
+fn raise(mode: ClockMode, asked: u32, substeps: u32) -> Option<(u32, u32)> {
+    (mode == ClockMode::Lockstep && asked < substeps).then_some((asked, substeps))
 }
 
 #[cfg(test)]

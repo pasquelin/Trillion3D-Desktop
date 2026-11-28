@@ -14,13 +14,13 @@ use t3dd_command::{
 };
 use t3dd_ecs::{
     Component, ComponentSet, DeferredWriter, EcsError, Query, Resource, ResourceDecl, ResourceSet,
-    World, component_set, system,
+    TypeRegistry, World, component_set, system,
 };
 use t3dd_reflect::{Reflect, TypeDesc, ValueKind};
 use t3dd_settings::{SettingValue, Settings};
 
 use super::commands::commands_of;
-use super::{BoundarySettingsReader, SimStep};
+use super::{BoundarySettingsReader, STEP_RESOURCES, SimStep};
 
 /// The digits a call appends, in the order they came: the order of a few calls is read in it;
 /// a long run of calls wraps around.
@@ -244,6 +244,15 @@ pub fn read_boundary(world: &World, rate: Rate) -> (BoundaryBudget, PlayLimits) 
         ..PlayLimits::with_rules(steps_per_second)
     };
     (budget, play_limits)
+}
+
+/// The types of the worlds of the tally: its rows, the resources of the step and its tally.
+pub fn tally_registry() -> TypeRegistry {
+    let mut types = TypeRegistry::new();
+    types.declare(&TALLY_TYPES);
+    types.declare_resources(&STEP_RESOURCES);
+    types.declare_resources(&TALLY_RESOURCES);
+    types
 }
 
 /// The reader of the settings of the boundary of the tests.

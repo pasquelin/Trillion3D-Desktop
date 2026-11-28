@@ -176,6 +176,7 @@ fn step_lot(world: World) -> TrackLot {
     let mut lot = TrackLot::new(
         track,
         world,
+        crate::step::TrackBoundary::new(crate::conductor::FrameSettings::default().track_clock()),
         RateAnchor::at_birth(rate),
         SimStep::of_rate(rate),
         8,
@@ -340,13 +341,19 @@ fn test_families() -> Outcome<Families> {
     families.declare(SystemFamily {
         name: NameKey::new("frame_test_crowd")?,
         cadence: FamilyCadence::OneIn(NonZeroU32::MIN.saturating_add(3)),
-        default_budget_permille: 100,
+        default_budget: t3dd_settings::key_default!(
+            t3dd_base::ModuleName("frame_test"),
+            crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
+        ),
         passes: None,
     })?;
     families.declare(SystemFamily {
         name: NameKey::new("frame_test_solve")?,
         cadence: FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(1)),
-        default_budget_permille: 100,
+        default_budget: t3dd_settings::key_default!(
+            t3dd_base::ModuleName("frame_test"),
+            crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
+        ),
         passes: None,
     })?;
     Ok(families)
@@ -470,11 +477,7 @@ const TALLY_ROWS: u32 = 1_000;
 /// A world of the tally of the tests of the boundary, with its rows, which declares the
 /// resources of the step.
 fn tally_world() -> Outcome<World> {
-    let mut types = TypeRegistry::new();
-    types.declare(&tally::TALLY_TYPES);
-    types.declare_resources(&STEP_RESOURCES);
-    types.declare_resources(&tally::TALLY_RESOURCES);
-    let types = types.freeze()?;
+    let types = tally::tally_registry().freeze()?;
     let mut world = World::new(&types, &facts::test_rules())?;
     world.insert_resource(tally::Tally::default())?;
     for value in 0..TALLY_ROWS {
@@ -897,13 +900,19 @@ fn family_settings_read_again_only_when_copies_change() -> Outcome {
     families.declare(SystemFamily {
         name: NameKey::new("frame_test_crowd")?,
         cadence: FamilyCadence::OneIn(NonZeroU32::MIN.saturating_add(3)),
-        default_budget_permille: 100,
+        default_budget: t3dd_settings::key_default!(
+            t3dd_base::ModuleName("frame_test"),
+            crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
+        ),
         passes: None,
     })?;
     families.declare(SystemFamily {
         name: NameKey::new("frame_test_solve")?,
         cadence: FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(1)),
-        default_budget_permille: 100,
+        default_budget: t3dd_settings::key_default!(
+            t3dd_base::ModuleName("frame_test"),
+            crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
+        ),
         passes: Some(FamilyPasses {
             set: tally::TallyPlaySettings::DECL,
             read: counted_passes,

@@ -33,11 +33,7 @@ impl ServiceSource for TrimOnce {
         if demand.contains(ServiceDemand::TRIM) {
             self.track = None;
         }
-        ServiceBundle {
-            track,
-            demand,
-            load: None,
-        }
+        ServiceBundle::new(track, demand)
     }
 
     fn give_back(&mut self, _bundle: ServiceBundle) {}

@@ -25,14 +25,17 @@
 //! - **Nothing is published in the lot**: the conductor delivers the route into the mailboxes
 //!   of the tracks and stages when the lot comes back.
 
+mod birth;
 mod nodes;
 mod swap;
 mod template;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use birth::errors::not_prepared as birth_not_prepared;
+pub use birth::{BornTrack, CompiledTrackGraphs, TrackBirth};
 pub use swap::{CodeSwap, ServiceContext, ServiceHook, SwapReport};
-pub use template::ServiceTemplate;
+pub use template::{CompiledService, ServiceBindRefused, ServiceTemplate};
 
 /// The codes of the domain `frame` about the graphs of service: the conductor gives them.
 pub mod codes {
