@@ -2461,15 +2461,18 @@ struct Published {
     watched: Mutex<Vec<(Instant, Vec<String>)>>,
     /// One more read that watches came.
     watched_more: Condvar,
-    /// The reads that watch one topic apart (a number to read after, no wait, as the server
-    /// reads each topic once a read of them all was refused): their topics.
+    /// The reads after a number without a wait: those the server makes of each topic apart,
+    /// once a read of them all was refused (and a client's read of a page after a number):
+    /// their topics.
     apart: Mutex<Vec<String>>,
     /// The calls of `event.list_topics`.
     topics_listed: AtomicUsize,
     /// Done once the first read of a kind is answered, before its answer goes back.
     after_first: Mutex<Option<(Answered, common::Work)>>,
-    /// Why that work failed, when it did.
-    failed: Mutex<Option<String>>,
+    /// What that work gave, once it ran.
+    ran: Mutex<Option<Result<(), String>>>,
+    /// That work ran.
+    ran_now: Condvar,
 }
 
 /// The read after whose first answer the host of the tests does what the test asked.
@@ -2477,7 +2480,7 @@ struct Published {
 enum Answered {
     /// A read of the level of topics (`newest`): the first read of a subscription.
     Level,
-    /// A read that watches all its topics at once.
+    /// A read that watches all its topics at once, and brings events.
     Watch,
 }
 
@@ -2638,7 +2641,23 @@ impl EventHost {
 
     /// Why the work done after a first answer failed, when it did.
     fn after_first_failed(&self) -> Option<String> {
-        lock(&self.published.failed).clone()
+        lock(&self.published.ran).clone().and_then(Result::err)
+    }
+
+    /// A step that waits until the work done after a first answer ran: a fact, waited for at
+    /// most `FACT_WAIT`.
+    fn step_after_first(&self) -> Step {
+        let host = self.clone();
+        Step::Do(Box::new(move || {
+            let ran = lock(&host.published.ran);
+            let (ran, _timeout) = host
+                .published
+                .ran_now
+                .wait_timeout_while(ran, FACT_WAIT, |ran| ran.is_none())
+                .unwrap_or_else(PoisonError::into_inner);
+            ran.clone()
+                .unwrap_or_else(|| Err("the work after a first answer".to_owned()))
+        }))
     }
 
     /// The reads that watched `topic` apart so far.
@@ -2739,18 +2758,29 @@ impl McpHost for EventHost {
                 .extend(topics.filter_map(|topic| topic.as_str().map(str::to_owned)));
         }
         let answer = self.answer(call, args, kind);
+        let brought = || {
+            serde_json::from_slice::<Value>(&answer).is_ok_and(|page| {
+                page["result"]["events"]
+                    .as_array()
+                    .is_some_and(|events| !events.is_empty())
+            })
+        };
         let work = {
             let mut after_first = lock(&self.published.after_first);
             match after_first.take() {
-                Some((first, work)) if Some(first) == kind => Some(work),
+                Some((Answered::Level, work)) if kind == Some(Answered::Level) => Some(work),
+                Some((Answered::Watch, work)) if kind == Some(Answered::Watch) && brought() => {
+                    Some(work)
+                }
                 waiting => {
                     *after_first = waiting;
                     None
                 }
             }
         };
-        if let Some(Err(failed)) = work.map(|work| work()) {
-            *lock(&self.published.failed) = Some(failed);
+        if let Some(work) = work {
+            *lock(&self.published.ran) = Some(work());
+            self.published.ran_now.notify_all();
         }
         answer
     }
@@ -3612,28 +3642,35 @@ fn a_hot_reload_during_a_read_that_watches_loses_nothing() -> Outcome {
     let settings = watching_settings()?;
     for served in BOTH {
         let (server, host) = EventHost::over(&[], &settings)?;
-        // The first read that watches is answered under the registry before, the reload done
-        // before its answer is taken.
+        // The first read that watches and brings events, from the start of the numbering, is
+        // answered under the registry before, the reload done before its answer is taken: its
+        // last number, of the numbering before, is past the first of the new one.
         let reloading = host.clone();
         host.after_first(Answered::Watch, move || reloading.reload(&[]));
+        let old = 5;
         let lines = steps(
             served,
             server,
             vec![
-                host.step_publish(FINISHED, 5),
-                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
+                Step::Post(listen(json!(1), &[uri(FINISHED), uri(PROGRESS)], json!({}))),
                 Step::Await(1),
-                // That read taken, the next one made.
-                host.step_reads_after(FINISHED, 1),
-                // The first event of the new numbering is told.
+                host.step_publish(PROGRESS, old),
+                host.step_after_first(),
+                // The first event of the new numbering is told. The plan B learns the new
+                // generation before it takes the read, and tells nothing of it; `rmcp` takes it
+                // first, as the last of the numbering before (a true event), then starts again.
                 host.step_publish(FINISHED, 1),
-                Step::Await(1),
+                Step::Await(match served {
+                    Served::PlanB => 1,
+                    #[cfg(feature = "rmcp")]
+                    Served::Rmcp => 2,
+                }),
             ],
         )?;
         assert_eq!(host.after_first_failed(), None, "{served:?}");
         assert_eq!(
-            lines[5][0]["params"]["uri"],
-            uri(FINISHED),
+            lines[5].last().map(|line| &line["params"]["uri"]),
+            Some(&json!(uri(FINISHED))),
             "{served:?}: {lines:?}"
         );
     }
