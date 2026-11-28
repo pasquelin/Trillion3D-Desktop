@@ -1,5 +1,6 @@
 //! Nodes S1 and S2 of the main track's lots of service (`docs/design/frame.md` §3.8,
-//! amendment 13 points 82, 86 and 88 (b)): the saves due started at S1, the fan-out told at S2
+//! amendment 13 points 82, 86 and 88 (b)): the saves due started at S1, the lot of a deadline of
+//! the settings service launched at that deadline, the fan-out told at S2
 //! of each buffer of a track with the step it applies at, the notes of a series written once,
 //! the settings given while the main service state is out placed when it comes back.
 
@@ -13,7 +14,7 @@ use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate, SettingsFanout};
 use t3dd_frame::settings::FrameServiceSettings;
 use t3dd_reflect::Reflect;
-use t3dd_settings::commands::SettingsService;
+use t3dd_settings::commands::{FileSettings, SETTING_MODULE, SettingsService};
 use t3dd_settings::{
     CombinationError, FactSet, FactValue, FactView, SettingSetDecl, SettingSetValue, SettingValue,
     Settings, SettingsEntry, SettingsVersion,
@@ -27,7 +28,7 @@ use super::trial::{
 use crate::l2_common::facts::{registry_of, session_write};
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{
-    Rig, STEP_120, ServiceScript, locked, main_graph, main_service, wait_for, within,
+    INNER_LIMIT, Rig, STEP_120, ServiceScript, locked, main_graph, main_service, wait_for, within,
 };
 use t3dd_frame::conductor::LotKind;
 
@@ -171,6 +172,113 @@ fn user_save_never_spins_the_service() {
             .main_service_load()
             .and_then(|load| load.due.0);
         assert!(next.is_none_or(|next| next > at), "{next:?}");
+    });
+}
+
+/// The settings service of the main track of `rig`, at home.
+fn home_service(rig: &mut Rig) -> &mut SettingsService {
+    match rig
+        .conductor
+        .main_service_load()
+        .and_then(|load| load.settings.as_deref_mut())
+    {
+        Some(service) => service,
+        None => panic!("the settings service is home"),
+    }
+}
+
+/// One lot of service of `main`, on the clock of the engine, taken back.
+fn serve_now(rig: &mut Rig, main: TrackId) {
+    rig.ask_service(main);
+    let now = rig.scheduler.clock().now();
+    rig.settle(now);
+}
+
+/// Cycles `rig` on the clock of the engine until the lot of service of the deadline `due` of
+/// the settings service leaves, then takes it back: it never leaves before `due`, it leaves at
+/// the first cycle past `due` that finds the main track `main` at home, and each cycle before
+/// it sleeps to `due` at the latest.
+fn opens_on_time(rig: &mut Rig, main: TrackId, due: Nanos) {
+    let started = std::time::Instant::now();
+    loop {
+        let home = !rig.conductor.in_flight_of(main);
+        let lots = rig.conductor.status().service_due_lots;
+        let now = rig.scheduler.clock().now();
+        let report = rig.cycle(now);
+        if rig.conductor.status().service_due_lots > lots {
+            assert!(now >= due, "the lot of service left before its deadline");
+            rig.settle(now);
+            return;
+        }
+        assert!(
+            !(home && now >= due),
+            "the lot of service did not leave at its deadline"
+        );
+        assert!(report.deadline.is_some_and(|deadline| deadline <= due));
+        assert!(started.elapsed() < INNER_LIMIT, "the deadline never came");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn setting_due_opens_the_pass_on_time() {
+    within(|| {
+        // The settings of the waits of the service, short: what follows waits on the clock. The
+        // registry declares its own (`setting.fact_settle_ms`); those of the files are added.
+        let sets: [(&'static str, &'static SettingSetDecl); 2] = [
+            ("trial", &TRIAL_TRACK_SET),
+            (SETTING_MODULE.0, FileSettings::DECL),
+        ];
+        let (mut rig, main, other) = two_tracks_of(
+            &sets,
+            |service| {
+                for name in ["setting.fact_settle_ms", "setting.user_save_delay_ms"] {
+                    let entry = session_write(name, SettingValue::Unsigned(1));
+                    assert!(service.push(entry).is_ok());
+                }
+                let cores = FactSet::new().with("cpu.available_total", FactValue::Unsigned(4));
+                assert!(service.push(SettingsEntry::Facts(cores)).is_ok());
+            },
+            None,
+        );
+        // Paused, the tracks play no step: the main track is home at every cycle.
+        for track in [main, other] {
+            if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
+                let _ = sim.pause();
+            }
+        }
+        serve_now(&mut rig, main);
+        // A fact that gives cores back settles: its lot of service leaves when it is posed.
+        let more = FactSet::new().with("cpu.available_total", FactValue::Unsigned(8));
+        assert!(
+            home_service(&mut rig)
+                .push(SettingsEntry::Facts(more))
+                .is_ok()
+        );
+        serve_now(&mut rig, main);
+        let posed = home_service(&mut rig).registry().next_fact_due();
+        let due = rig
+            .conductor
+            .main_service_load()
+            .and_then(|load| load.due.0);
+        assert!(posed.is_some());
+        assert_eq!(due, posed);
+        opens_on_time(&mut rig, main, due.unwrap_or(Nanos(u64::MAX)));
+        assert_eq!(home_service(&mut rig).registry().next_fact_due(), None);
+        // A file of the player changes: its lot of service leaves when it is due.
+        home_service(&mut rig).mark_user_changed(None);
+        serve_now(&mut rig, main);
+        let saved = home_service(&mut rig)
+            .user_saves()
+            .first()
+            .map(|save| save.due);
+        let due = rig
+            .conductor
+            .main_service_load()
+            .and_then(|load| load.due.0);
+        assert!(saved.is_some());
+        assert_eq!(due, saved);
+        opens_on_time(&mut rig, main, due.unwrap_or(Nanos(u64::MAX)));
     });
 }
 
