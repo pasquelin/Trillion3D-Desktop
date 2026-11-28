@@ -1272,7 +1272,7 @@ impl NativeBatch {
 
     /// Makes the batch present `image` of `surface`, with the output image `output` copied into
     /// it (F21 `present`, the path `copy`; P84, P87, P153, P158): the image of this surface and of
-    /// its chain now (`gpu.surface.image_stale`); its texture of the size and the format of the
+    /// its chain now (`gpu.stale_handle`); its texture of the size and the format of the
     /// chain, else the image is let go, never held (`gpu.surface.image_stale`: made before a change
     /// of the layer, delivered after it); the surface on the path `copy` (the path `compose` needs
     /// the pass of a shader: `gpu.path_blocked`); the output a live texture of this device with the
@@ -1308,8 +1308,9 @@ impl NativeBatch {
             if surface.device() != device.id() {
                 return Err(BridgeError::WrongDevice);
             }
+            // An image of another surface, or of a generation of the chain passed (P87).
             if !surface.owns(&image) {
-                return Err(BridgeError::SurfaceImageStale);
+                return Err(BridgeError::StaleHandle);
             }
             let desc = surface.desc();
             if desc.final_copy != FinalCopy::Copy {

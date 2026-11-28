@@ -313,8 +313,10 @@ pub enum BridgeError {
     /// A latency of the display link other than 1 or 2 images, or a range of rates refused
     /// (`gpu.surface.link_out_of_bounds`, P155).
     LinkOutOfBounds,
-    /// An image of another surface, or of a chain recreated since it was taken
-    /// (`gpu.surface.image_stale`, P87).
+    /// An image of a surface whose size or format no longer matches its layer, made before a
+    /// change of the layer and delivered after it, or an image without a texture: let go, never
+    /// held (`gpu.surface.image_stale`, P84, P150). An image of another surface, or of a chain
+    /// recreated since it was taken, is a stale handle (`gpu.stale_handle`, P87).
     SurfaceImageStale,
     /// A presentation at a time, or after a minimum duration, asked of a surface that has a live
     /// display link (`gpu.surface.target_time_with_link`, P158).

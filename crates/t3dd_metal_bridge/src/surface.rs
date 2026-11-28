@@ -895,8 +895,18 @@ impl BridgeSurface {
     /// set, posed on the run loop of the main thread in the common modes; the sink a channel of
     /// one place, whose sending side the delegate holds with the thread of `sink` to wake, and
     /// whose receiving side the surface holds. A second call ends the first link: the controls of
-    /// the first are refused after. Off the image: it allocates.
+    /// the first are refused after. In a pool of its own (P181). Off the image: it allocates.
     pub fn display_link(
+        &mut self,
+        desc: &DisplayLinkDesc,
+        sink: DisplayLinkSink,
+        main: MainThreadMarker,
+    ) -> Result<DisplayLinkControl, BridgeError> {
+        crate::autorelease::per_call(|| self.make_link(desc, sink, main))
+    }
+
+    /// The body of [`Self::display_link`], inside its pool.
+    fn make_link(
         &mut self,
         desc: &DisplayLinkDesc,
         sink: DisplayLinkSink,
@@ -1077,6 +1087,14 @@ impl Drop for BridgeSurface {
     /// view, its last image shown and the paused link stay alive. The residency set of its images
     /// leaves the queues it was set on.
     fn drop(&mut self) {
+        // The residency set of the layer is given to be released later: a pool of its own (P181).
+        crate::autorelease::per_call(|| self.end());
+    }
+}
+
+impl BridgeSurface {
+    /// The body of the destruction, inside its pool.
+    fn end(&mut self) {
         // `Release`: what the surface did happens before what the delegate and the sweep do next.
         self.shared.finished.store(true, Ordering::Release);
         if !self.queues.is_empty() {

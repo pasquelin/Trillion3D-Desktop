@@ -935,8 +935,8 @@ mod apple {
         let surface = some(made.surface.as_ref(), "the surface")?;
         let stale = presenter.present(device, surface, again, None)?;
         check(
-            stale == Err(BridgeError::SurfaceImageStale),
-            "an image of the chain before a recreation is refused",
+            stale == Err(BridgeError::StaleHandle),
+            "an image of the chain before a recreation is refused as a stale handle",
         )?;
         let image = some(
             made.surface.as_mut().and_then(BridgeSurface::acquire),
