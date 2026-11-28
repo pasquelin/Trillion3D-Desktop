@@ -114,7 +114,7 @@ a person, never from the engine itself.
 
 | Settings | In this host |
 |----------|--------------|
-| `memory.*`, `journal.*`, `name.*`, `id.*`, the settings of the commands, `setting.*` | at the lot of the loop that applies the write (see « Known limits » for when it comes) |
+| `memory.*`, `journal.*`, `name.*`, `id.*`, the settings of the commands, `setting.*` | at the lot of the loop that applies the write: the call wakes the loop, which runs that lot at once |
 | `engine.service_only.lot_budget_us`, `command.boundary_budget_permille`, `command.busy_retry_permille`, `command.play.*` | at the same lot: the budget of a lot, of the boundary and the bounds of the main track of this host |
 | `memory.pressure.*` | at the same lot; turning the reading on (`memory.pressure.poll_interval_ms` from 0) reads the pressure at once |
 | `task.*` that take effect at once | at the same lot, by the scheduler |
@@ -131,9 +131,16 @@ calls waiting for a place).
 
 ## What it costs
 
-- **At rest**, the program sleeps: its service loop runs when the registry wakes it, when the
-  journal receives a record, or at its next due (a delayed save of the player's file, the
-  reading of the memory pressure, whose interval grows while nothing happens).
+- **At rest**, the program sleeps: no timer runs to see a call. Its service loop runs when a
+  call arrives (the registry wakes it the moment the call is queued), when a job ends or room is
+  made for an answer, when the journal receives a record, when a task of the service gives back
+  what it read, or at its next due: a delayed save of the player's file, and the reading of the
+  memory pressure, whose interval grows while nothing happens (none with
+  `memory.pressure.poll_interval_ms = 0`).
+- **A call that goes through the queue of the commands** (most `setting.*` commands) is answered
+  at the lot the call wakes, within a lot of the loop.
+- **The workers of the service** of this host take the class `economy` where the machine has
+  slower cores: a host that draws no image has no image to keep fast.
 - **A lot where nothing changes** allocates nothing and recomputes nothing. On macOS, the
   reading of the memory pressure of the system, at its due, allocates in the allocator.
 - **A lot that changes a setting** puts in force only the parts of the engine the changed sets
@@ -145,14 +152,9 @@ calls waiting for a place).
 
 - A `job.wait`, or any call that asks to wait, answers `pending` at once for now; follow the job
   with `job.status`.
-- A call that goes through the queue of the commands (most `setting.*` commands) is answered at
-  the next lot of the loop. The registry does not wake the loop yet when such a call arrives:
-  that lot comes at the loop's next due, the next reading of the memory pressure
-  (`memory.pressure.poll_interval_ms`, longer at rest up to `memory.pressure.idle_poll_max_ms`).
-  With the reading of the pressure off (`memory.pressure.poll_interval_ms = 0`), such a call is
-  answered only when something else wakes the loop.
-- The drain of the journal runs on a worker of the service of the scheduler: where that worker
-  is of a low class, a record can reach the file of the journal seconds after it is written,
-  and the stop of the program waits for a drain on its way.
+- The drain of the journal runs on a worker of the service of the scheduler: on a machine
+  busy with other work, a record reaches the file of the journal when that worker gets a core.
+  The stop of the program waits only for the workers that are at work, such as a drain on its
+  way; the workers at rest leave on their own.
 - The class of the device is not read yet: every host takes `desktop`, and says so in the
   journal at its start.

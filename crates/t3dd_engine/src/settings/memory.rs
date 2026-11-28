@@ -589,7 +589,7 @@ pub struct MemoryPoolSettings {
     pub default_overflow: OverflowChoice,
 
     /// How a pool lays its slots out; `flat` asks `default_overflow = refuse`. One value for
-    /// every pool for now: the pools come with the modules, and `core-L7b` gives this setting
+    /// every pool for now: the pools come with the modules, which give this setting
     /// its key, one value per pool.
     #[setting(default = LayoutChoice::of(alloc::DEFAULT_POOL_LAYOUT), machine = none,
               origin = "measure: bench/resultats/P1/prep-memoire.json (Q-C2: blocks grow without a peak)",
@@ -623,7 +623,7 @@ pub struct MemoryPoolSettings {
     pub min_slots_per_block: u32,
 
     /// The most bytes of a pool: the memory budget. One value for every pool for now: the pools
-    /// come with the modules, and `core-L7b` gives this setting its key, one value per pool.
+    /// come with the modules, which give this setting its key, one value per pool.
     #[reflect(range(POOL_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(pool_max_bytes, reads = ["memory.budget_bytes"]),
               origin = "reasoning: no cap in the code; past it the process would be past what it may use",
@@ -912,7 +912,7 @@ pub struct MemoryBlockSettings {
 pub struct MemoryBudgetSettings {
     /// The cap of the memory budget on this class of device; empty: no cap. One value, derived
     /// from the class read, for now: a default per class needs a default per key, and
-    /// `core-L7b` gives this setting its key, one value per class of device.
+    /// the modules give this setting its key, one value per class of device.
     #[reflect(range(BUDGET_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(class_cap, reads = ["device.class"]),
               origin = "fact: device.class: a phone or a browser stops the largest process first",

@@ -1,4 +1,4 @@
-//! The facade of lot `core-L7a` (docs/design/core.md amendment 25): the start of a host
+//! The facade (docs/design/core.md amendment 25): the start of a host
 //! without a track, the sets it inscribes, the files and the command line, the values of the
 //! foundation put in force, the scheduler, the service loop and the stop. Each test starts a
 //! host on a project of its own, in a folder of the temporary folder of the system, its folders
