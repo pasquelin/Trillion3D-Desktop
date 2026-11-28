@@ -621,30 +621,87 @@ fn gate_host_closes_while_a_call_is_in_the_gate() -> Outcome {
 }
 
 #[test]
-fn a_wait_through_the_gate_answers_pending_at_once() -> Outcome {
+fn gate_host_wait_answers_when_the_job_ends() -> Outcome {
     let (registry, boundary) = registry()?;
     let gate = gate(&registry)?;
-    let launched = json_of(&gate.call(&HostCall::new("relay.value.run", &value_args(8))))?;
-    assert_eq!(launched["status"], "pending", "{launched}");
-    let job = launched["job"].as_str().ok_or("a job")?.to_owned();
-    // A wait asked of the gate, the job not stepped: `pending` at once, the call not held
-    // (amendment 33 point 11 (d)).
-    let wait = json!({"id": job, "wait_ms": 60_000}).to_string();
-    let waited = json_of(&gate.call(&HostCall::new("job.wait", &wait)))?;
-    assert_eq!(waited["status"], "pending", "{waited}");
-    assert_eq!(gate.unclaimed_envelopes(), 0);
-    // The job ends: the end of the job, and the answer of end of the wait the router serves,
-    // find no call waiting; they stay with the registry, counted.
+    let job = launched(&gate)?;
+    // A wait asked of the gate, the job not stepped: the call is held, never answered `pending`
+    // (amendment 33 point 11 (d)); it woke the router, which found nothing to answer yet and
+    // fell asleep again until the deadline: the fact the test waits for.
+    let asleep = asleep_at_rest(&gate)?;
+    let waiting = wait_on_a_thread(&gate, &job, LONG_WAIT_MS);
+    until("the router asleep again, the wait held", || {
+        gate.router_sleeps() > asleep
+    })?;
+    assert!(!waiting.is_finished(), "a wait held until its job ends");
+    // The job ends: the router takes its end (which no call waits for, counted) and, in the same
+    // round, serves the wait its result meets; the call held gets the report of the job ended.
     boundary.run_jobs(&registry);
-    until(
-        "the end of the job and the answer of the wait, counted",
-        || gate.unclaimed_envelopes() >= 2,
-    )?;
-    assert_eq!(gate.unclaimed_envelopes(), 2);
-    // The agent reads the result by `job.status`.
-    let id = json!({"id": job}).to_string();
-    let status = json_of(&gate.call(&HostCall::new("job.status", &id)))?;
-    assert_eq!(status["status"], "done", "{status}");
+    let answer = json_of(&joined(waiting, "the answer of the wait")?)?;
+    assert_eq!(answer["status"], "done", "{answer}");
+    assert_eq!(answer["result"]["id"], job, "{answer}");
+    assert_eq!(answer["result"]["state"], "finished", "{answer}");
+    assert_eq!(gate.unclaimed_envelopes(), 1);
+    Ok(())
+}
+
+/// A wait whose deadline a test meets: its length decides nothing (the answer is the fact the
+/// test waits for), it only leaves the router a round before the deadline on a machine at rest.
+const SHORT_WAIT_MS: u64 = 100;
+
+#[test]
+fn gate_host_router_sleeps_until_the_nearest_deadline() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let gate = gate(&registry)?;
+    // A job never stepped: nothing but its deadline answers a wait on it.
+    let job = launched(&gate)?;
+    let asleep = asleep_at_rest(&gate)?;
+    let rounds = gate.router_rounds();
+    let answer = json_of(&joined(
+        wait_on_a_thread(&gate, &job, SHORT_WAIT_MS),
+        "the answer of the wait at its deadline",
+    )?)?;
+    // At its deadline, the report of the job still running.
+    assert_eq!(answer["status"], "done", "{answer}");
+    assert_eq!(answer["result"]["state"], "running", "{answer}");
+    // The router woke for the wait its call brought, slept until the deadline, and woke at it,
+    // by nothing else: one round each (the first answers it already, on a machine slow enough
+    // to let the deadline pass before it), then asleep without a wait, a sleep after each round;
+    // no round more for the time it slept. The router asleep after its last round is the fact.
+    until("the router asleep after its last round", || {
+        gate.router_sleeps() - asleep == gate.router_rounds() - rounds
+    })?;
+    let woken = gate.router_rounds() - rounds;
+    assert!((1..=2).contains(&woken), "{woken} rounds for one wait");
+    assert_eq!(gate.unclaimed_envelopes(), 0);
+    Ok(())
+}
+
+#[test]
+fn gate_host_close_answers_a_held_wait() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let gate = gate(&registry)?;
+    let job = launched(&gate)?;
+    let asleep = asleep_at_rest(&gate)?;
+    let waiting = wait_on_a_thread(&gate, &job, LONG_WAIT_MS);
+    until("the router asleep again, the wait held", || {
+        gate.router_sleeps() > asleep
+    })?;
+    // The host stops serving its registry: the call held hears `link.interrupted`, with its
+    // invocation, never a silence.
+    gate.close();
+    let answer = joined(waiting, "the answer of the wait held at the close")?;
+    assert!(
+        interrupted(&answer)?,
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+    let answer = json_of(&answer)?;
+    assert_ne!(
+        answer["invocation"]["id"],
+        t3dd_command::InvocationId::NONE.to_string(),
+        "{answer}"
+    );
     Ok(())
 }
 
@@ -702,111 +759,117 @@ fn launched(gate: &GateHost) -> Result<String, Box<dyn std::error::Error>> {
         .to_owned())
 }
 
-/// What a `job.wait` of `job`, `wait_ms` long, through `gate` answers.
-fn waited(gate: &GateHost, job: &str, wait_ms: u64) -> Result<Value, serde_json::Error> {
-    let args = json!({"id": job, "wait_ms": wait_ms}).to_string();
-    json_of(&gate.call(&HostCall::new("job.wait", &args)))
+/// The arguments of a `job.wait` of `job`, `wait_ms` long.
+fn wait_args(job: &str, wait_ms: u64) -> String {
+    json!({"id": job, "wait_ms": wait_ms}).to_string()
 }
 
-/// Wakes the router (a call answered at a boundary wakes it) until `fact` holds; fails,
-/// saying `what` was waited for, past [`FACT_WAIT`].
-fn wake_until(
-    gate: &GateHost,
-    registry: &Registry,
-    boundary: &mut Boundary,
-    what: &str,
-    mut fact: impl FnMut() -> bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let deadline = Instant::now() + FACT_WAIT;
-    while !fact() {
-        if Instant::now() > deadline {
-            return Err(format!("{what}: not seen within {FACT_WAIT:?}").into());
-        }
-        let waiting = set_on_a_thread(gate, 2);
-        boundary.apply(registry, 1)?;
-        joined(waiting, "the answer of the call that wakes the router")?;
-    }
-    Ok(())
+/// What a `job.wait` of `job`, `wait_ms` long, through `gate` answers.
+fn waited(gate: &GateHost, job: &str, wait_ms: u64) -> Result<Value, serde_json::Error> {
+    json_of(&gate.call(&HostCall::new("job.wait", &wait_args(job, wait_ms))))
+}
+
+/// A `job.wait` of `job`, `wait_ms` long, through `gate`, on a thread of its own: what the gate
+/// answers it, once the thread ends.
+fn wait_on_a_thread(gate: &GateHost, job: &str, wait_ms: u64) -> std::thread::JoinHandle<Vec<u8>> {
+    let (gate, args) = (gate.clone(), wait_args(job, wait_ms));
+    std::thread::spawn(move || gate.call(&HostCall::new("job.wait", &args)))
+}
+
+/// The sleeps of the router of `gate` once it fell asleep at rest, after its first round.
+fn asleep_at_rest(gate: &GateHost) -> Result<u64, String> {
+    until("the router asleep after its first round", || {
+        gate.router_sleeps() > 0
+    })?;
+    Ok(gate.router_sleeps())
 }
 
 /// A wait no test outlives.
 const LONG_WAIT_MS: u64 = 600_000;
 
 #[test]
-fn the_router_serves_the_waits_of_its_source() -> Outcome {
+fn held_waits_keep_their_bound_and_give_their_places_back() -> Outcome {
     // One wait at most for the source: the least `command.max_waiting_calls` admits.
     let mut settings = command_settings();
     settings.max_waiting_calls = t3dd_command::settings::bounds::MAX_WAITING_CALLS_LEAST;
-    let (registry, mut boundary) = registry_with(&settings)?;
+    let (registry, boundary) = registry_with(&settings)?;
     let gate = gate(&registry)?;
     let busy = t3dd_command::codes::BUSY.as_str();
-    // The one place taken; the next wait refused.
+    // The one place taken by a wait held; the next wait refused at once, never held.
     let first = launched(&gate)?;
-    assert_eq!(waited(&gate, &first, LONG_WAIT_MS)?["status"], "pending");
+    let asleep = asleep_at_rest(&gate)?;
+    let held = wait_on_a_thread(&gate, &first, LONG_WAIT_MS);
+    until("the router asleep again, the first wait held", || {
+        gate.router_sleeps() > asleep
+    })?;
     let second = launched(&gate)?;
     assert_eq!(waited(&gate, &second, LONG_WAIT_MS)?["error"]["code"], busy);
-    // The jobs end: the router, woken, serves the wait met; its answer of end is counted with
-    // the ends of the two jobs, and its place given back.
+    // The jobs end: the wait held answers, and gives its place back.
     boundary.run_jobs(&registry);
-    until(
-        "the ends of the two jobs and the answer of the wait met, counted",
-        || gate.unclaimed_envelopes() >= 3,
-    )?;
-    // A wait whose time is past is served at a wake after it (a call answered at a boundary
-    // wakes the router), its answer of end counted, whatever wakes came between: nothing is
-    // asked of them (a long wait, above, is what keeps its place).
+    let answer = json_of(&joined(held, "the answer of the first wait")?)?;
+    assert_eq!(answer["result"]["state"], "finished", "{answer}");
+    // A wait whose time passes answers at its deadline, held until then, and gives its place
+    // back too: the next wait is held, not refused.
     let third = launched(&gate)?;
-    assert_eq!(waited(&gate, &third, 1)?["status"], "pending");
+    let answer = json_of(&joined(
+        wait_on_a_thread(&gate, &third, SHORT_WAIT_MS),
+        "the answer of the third wait, at its deadline",
+    )?)?;
+    assert_eq!(answer["result"]["state"], "running", "{answer}");
     let fourth = launched(&gate)?;
-    let counted = gate.unclaimed_envelopes();
-    wake_until(
-        &gate,
-        &registry,
-        &mut boundary,
-        "the answer of the wait past its time",
-        || gate.unclaimed_envelopes() > counted,
-    )?;
-    // Its place given back: the next wait is taken.
-    assert_eq!(waited(&gate, &fourth, LONG_WAIT_MS)?["status"], "pending");
+    let held = wait_on_a_thread(&gate, &fourth, LONG_WAIT_MS);
+    boundary.run_jobs(&registry);
+    let answer = json_of(&joined(held, "the answer of the fourth wait")?)?;
+    assert_eq!(answer["status"], "done", "{answer}");
+    assert_eq!(answer["result"]["id"], fourth, "{answer}");
     Ok(())
 }
 
-/// The rounds of [`every_answer_of_a_wait_is_counted_while_calls_cross_the_router`]: each one
-/// a chance for a call to start its way through the gate while the router hands the answers of
-/// the waits.
+/// The rounds of [`every_held_wait_is_answered_while_calls_cross_the_router`]: each one a chance
+/// for a call to hold the source while the router serves the waits at their deadline.
 const CROSSINGS: usize = 100;
 
+/// A wait whose time passes almost at once: its deadline falls while the calls cross.
+const CROSSING_WAIT_MS: u64 = 1;
+
 #[test]
-fn every_answer_of_a_wait_is_counted_while_calls_cross_the_router() -> Outcome {
-    let (registry, mut boundary) = registry()?;
+fn every_held_wait_is_answered_while_calls_cross_the_router() -> Outcome {
+    let (registry, _boundary) = registry()?;
     let gate = gate(&registry)?;
     // Calls through the gate, one after the other, as long as the test runs: each takes the
-    // source, and may come while the router hands the answers of the waits.
+    // source, and may hold it when a deadline brings the router to serve the waits; the router
+    // then sleeps until that call gives the source back and wakes it.
     let mut crossing = Crossing::start(&gate);
     let mut rounds = Ok(());
     for round in 0..CROSSINGS {
-        // Two waits whose time passes at once: answered by one service of the waits, two
-        // answers that no call waits for, each counted.
-        let counted = gate.unclaimed_envelopes();
-        for _ in 0..2 {
-            let job = launched(&gate)?;
-            assert_eq!(waited(&gate, &job, 1)?["status"], "pending");
+        // Two waits held, whose time passes at once: each gets its own answer, at its deadline.
+        let waits = (0..2)
+            .map(|_| {
+                launched(&gate).map(|job| (wait_on_a_thread(&gate, &job, CROSSING_WAIT_MS), job))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        for (waiting, job) in waits {
+            rounds = joined(waiting, "the answer of a wait held")
+                .map_err(|error| format!("round {round}: {error}"))
+                .and_then(|answer| json_of(&answer).map_err(|error| error.to_string()))
+                .and_then(|answer| {
+                    (answer["status"] == "done" && answer["result"]["id"] == job.as_str())
+                        .then_some(())
+                        .ok_or_else(|| format!("round {round}: {answer}"))
+                });
+            if rounds.is_err() {
+                break;
+            }
         }
-        rounds = wake_until(
-            &gate,
-            &registry,
-            &mut boundary,
-            "two answers counted",
-            || gate.unclaimed_envelopes() >= counted + 2,
-        )
-        .map_err(|error| format!("round {round}: {error}"));
         if rounds.is_err() {
             break;
         }
-        assert_eq!(gate.unclaimed_envelopes(), counted + 2, "round {round}");
     }
     crossing.stop()?;
-    Ok(rounds?)
+    rounds?;
+    // Every answer of a wait went to its call: none was left to no one.
+    assert_eq!(gate.unclaimed_envelopes(), 0);
+    Ok(())
 }
 
 /// Calls through a gate, one after the other, until stopped, or dropped (a test that failed on

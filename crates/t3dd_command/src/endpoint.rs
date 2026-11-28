@@ -200,6 +200,8 @@ pub struct CallSource {
     pub(crate) request_keys_kept: usize,
     pub(crate) subscriptions: Vec<crate::events::SubscriptionId>,
     pub(crate) waits: Vec<crate::jobs::Waiting>,
+    /// The nearest deadline of `waits`, for an endpoint that asked for it.
+    pub(crate) nearest: Option<crate::jobs::NearestWait>,
 }
 
 impl CallSource {
@@ -236,6 +238,7 @@ impl CallSource {
             request_keys_kept: 0,
             subscriptions: Vec::new(),
             waits: Vec::new(),
+            nearest: None,
         }
     }
 
@@ -335,6 +338,24 @@ impl CallSource {
             .iter()
             .find(|(known, _)| known == key)
             .map(|(_, envelope)| Box::new(envelope.duplicate()))
+    }
+
+    /// What an endpoint reads of the waits of this source without the lock that holds it: the
+    /// nearest deadline, kept from the first ask on (a source nobody asks it of pays nothing),
+    /// shared with every ask after.
+    pub fn nearest_wait(&mut self) -> crate::jobs::NearestWait {
+        self.nearest
+            .get_or_insert_with(|| crate::jobs::NearestWait::of(&self.waits))
+            .clone()
+    }
+
+    /// Whether a wait of this source answers the call `invocation` later: the call answered
+    /// `pending` now, and its answer of end comes from a service of the waits
+    /// (`Registry::service_waits`).
+    pub fn answers_later(&self, invocation: InvocationId) -> bool {
+        self.waits
+            .iter()
+            .any(|waiting| waiting.invocation == invocation)
     }
 
     /// The arguments of a call of this source, when still in its journal.

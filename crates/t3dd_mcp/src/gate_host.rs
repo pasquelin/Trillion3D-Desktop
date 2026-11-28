@@ -16,14 +16,14 @@
 //!
 //! A call its client cancels gets nothing written: its place is given back when its envelope
 //! comes, at the next boundary of the host, or at the close, and the envelope is dropped by the
-//! server (amendment 33 point 11 (c)). A wait (`job.wait`, `event.read` with a duration)
-//! answers `pending` at once: the gate does not hold the call until its answer of end. At each
-//! wake the router serves the waits of the source (amendment 33 point 12 (c)): a wait whose
-//! job ended or whose events came, or whose time is past, gives its place back, and its answer
-//! of end, which no call waits for, stays with the registry and is counted; the agent reads the
-//! result by `job.status`, or calls again. Until the lot `commandes-L4e` (the call held until
-//! its answer, the router asleep until the nearest time), a wait whose time is not past keeps
-//! its place, and one whose time passed is served at the next wake.
+//! server (amendment 33 point 11 (c)). A wait (`job.wait`, `event.read` with a duration) is
+//! held until its answer of end (amendment 33 point 11 (d)): the gate answers it `pending` now
+//! and a wait of the source gives that answer later; the call waits for it in its place, as a
+//! call queued for a boundary does, never holding the source. At each wake, and at the nearest
+//! deadline of the waits of the source (read without the lock of the source), the router
+//! serves those waits (amendment 33 point 12 (c)): a wait whose job ended, whose events came,
+//! or whose time is past gives its place back, and its answer goes to its call. Between two,
+//! the router sleeps: no round at rest, none before a deadline.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -31,7 +31,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockE
 use std::thread::Thread;
 
 use t3dd_command::{
-    CallRequest, CallSource, CallTicket, Envelope, InvocationId, OutboundWaker, Registry,
+    CallRequest, CallSource, CallTicket, Envelope, InvocationId, NearestWait, OutboundWaker,
+    Registry, Status,
 };
 
 use crate::host::{HostCall, McpHost};
@@ -209,23 +210,32 @@ impl Answers {
     }
 
     /// The end of the deposit of the call in place `rank`, under the lock of the table: what the
-    /// gate answered becomes where the call stands. An envelope the router held meanwhile is
-    /// this call's, or no call's (every other call took its place before its deposit ended):
-    /// taken, or left with the registry and counted; the router, which stopped for it, is woken
-    /// to go on.
-    fn deposited(&self, table: &mut Table, rank: usize, ticket: CallTicket) -> Deposited {
+    /// gate answered becomes where the call stands. A call answered `pending` now whose answer
+    /// of end a wait of the source gives (`answered_later`) waits for that answer in its place,
+    /// as a call queued for a boundary does. An envelope the router held meanwhile is this
+    /// call's, or no call's (every other call took its place before its deposit ended): taken,
+    /// or left with the registry and counted; the router, which stopped for it, is woken to go
+    /// on.
+    fn deposited(
+        &self,
+        table: &mut Table,
+        rank: usize,
+        ticket: CallTicket,
+        answered_later: bool,
+    ) -> Deposited {
         self.depositing.store(false, Ordering::SeqCst);
         let held = table.held.take();
         let resume = held.is_some();
         let (deposited, unclaimed) = match ticket {
+            // Its answer of end comes from a service of the waits, never through the outbound
+            // queue: no envelope held is its own, and its answer now is dropped for it.
+            CallTicket::Ready(envelope) if answered_later => {
+                (wait_in(table, rank, envelope.invocation), held)
+            }
             CallTicket::Ready(envelope) => (Deposited::Now(envelope), held),
             CallTicket::Queued(invocation) => match held {
                 Some(held) if held.invocation == invocation => (Deposited::Now(held), None),
-                other if table.closed => (Deposited::Interrupted(Some(invocation)), other),
-                other => {
-                    table.slots[rank] = Slot::Waiting(invocation);
-                    (Deposited::Wait(invocation), other)
-                }
+                other => (wait_in(table, rank, invocation), other),
             },
         };
         if !matches!(deposited, Deposited::Wait(_)) {
@@ -284,32 +294,36 @@ impl Answers {
     }
 
     /// One round of the router: the envelope it held, then every envelope the registry has for
-    /// the endpoint, until none is left or one is held; then the waits of the source.
-    fn round(&self, commands: &Registry, source: &Mutex<CallSource>) {
+    /// the endpoint, until none is left or one is held; then the waits of the source, those the
+    /// ends of jobs just taken meet among them. Whether it went to its end: a round cut short
+    /// (an envelope held for a deposit, the source held by a call) is owed a wake by the call
+    /// that cut it.
+    fn round(&self, commands: &Registry, source: &Mutex<CallSource>) -> bool {
         {
             let mut table = self.table();
             if let Some(held) = table.held.take()
                 && !self.route(&mut table, held)
             {
-                return;
+                return false;
             }
         }
         while let Some(envelope) = commands.take_outbound() {
             if !self.route(&mut self.table(), envelope) {
-                return;
+                return false;
             }
         }
-        self.serve_waits(commands, source);
+        self.serve_waits(commands, source)
     }
 
     /// The waits of the source (amendment 33 point 12 (c)): those whose job ended, whose events
     /// came, or whose time is past, answered by the registry and their places given back; their
     /// answers go to the calls that wait for them, or are counted. The source is taken only if no
     /// call holds it: a call on its way through the gate holds it, and wakes the router once it
-    /// gave it back. Never a wait of the router.
-    fn serve_waits(&self, commands: &Registry, source: &Mutex<CallSource>) {
+    /// gave it back. Never a wait of the router. Whether they were served (`false`: the source
+    /// was held, and the call that holds it owes the wake).
+    fn serve_waits(&self, commands: &Registry, source: &Mutex<CallSource>) -> bool {
         let Some(mut source) = first_look(source).or_else(|| self.second_look(source)) else {
-            return;
+            return false;
         };
         let answered = commands.service_waits(&mut source);
         // Handed while the router holds the source: no call starts its way through the gate
@@ -324,6 +338,7 @@ impl Answers {
             }
         }
         drop(source);
+        true
     }
 
     /// The router found the source held: under the lock of the table, it says so (`waits_due`),
@@ -389,29 +404,46 @@ impl Answers {
         );
     }
 
-    /// The router, on its thread: a round at each wake, asleep between two, until the gate
-    /// closes.
-    fn run_router(&self, commands: &Registry, source: &Mutex<CallSource>) {
+    /// The router, on its thread: a round at each wake and at the nearest deadline of the waits
+    /// of the source (`nearest`), asleep between two, until the gate closes.
+    fn run_router(&self, commands: &Registry, source: &Mutex<CallSource>, nearest: &NearestWait) {
         let _published = self.router.thread.set(std::thread::current());
         loop {
             self.router.woken.store(false, Ordering::SeqCst);
-            self.round(commands, source);
+            let whole = self.round(commands, source);
             self.router.rounds.fetch_add(1, Ordering::Release);
             if self.router.closing.load(Ordering::SeqCst) {
                 return;
             }
-            // A wake between the round and here is not lost: the flag says it, and an unpark
-            // before the park makes the park return at once.
-            if !self.router.woken.load(Ordering::SeqCst)
-                && !self.router.closing.load(Ordering::SeqCst)
-            {
-                // Asleep, no wake waiting: counted once, whatever returns the park before a wake.
+            // A round cut short is owed a wake: the waits need the source the call holds, so no
+            // deadline brings a round before that call's wake does.
+            self.sleep(commands, whole.then_some(nearest));
+        }
+    }
+
+    /// Asleep until a wake, the close, or the nearest deadline of the waits `nearest` reads
+    /// (none when the source has no wait, or when no deadline is asked): no round at rest, and
+    /// none before a deadline. A wake between the round and the park is not lost: the flag says
+    /// it, and an unpark before the park makes the park return at once. A wait registered after
+    /// the deadline was read wakes the router (`GateHost::call`), which reads it again. Asleep,
+    /// it is counted once, whatever returns the park early; a deadline already passed brings the
+    /// next round without a sleep.
+    fn sleep(&self, commands: &Registry, nearest: Option<&NearestWait>) {
+        let mut asleep = false;
+        while !self.router.woken.load(Ordering::SeqCst)
+            && !self.router.closing.load(Ordering::SeqCst)
+        {
+            let left = nearest.and_then(|nearest| nearest.time_left(commands));
+            if left.is_some_and(|left| left.is_zero()) {
+                return;
+            }
+            if !asleep {
                 self.router.sleeps.fetch_add(1, Ordering::Release);
-                while !self.router.woken.load(Ordering::SeqCst)
-                    && !self.router.closing.load(Ordering::SeqCst)
-                {
-                    std::thread::park();
-                }
+                asleep = true;
+            }
+            match left {
+                Some(left) => std::thread::park_timeout(left),
+                None => std::thread::park(),
             }
         }
     }
@@ -459,6 +491,16 @@ fn take_place(table: &mut Table) -> Option<PlaceAsked> {
         .position(|slot| matches!(slot, Slot::Free))?;
     table.slots[rank] = Slot::Reserved;
     Some(PlaceAsked::Taken(rank))
+}
+
+/// The call in place `rank` of `table` waits there for the answer of `invocation`; once the gate
+/// closed, it hears `link.interrupted` at once.
+fn wait_in(table: &mut Table, rank: usize, invocation: InvocationId) -> Deposited {
+    if table.closed {
+        return Deposited::Interrupted(Some(invocation));
+    }
+    table.slots[rank] = Slot::Waiting(invocation);
+    Deposited::Wait(invocation)
 }
 
 /// The source, when no call holds it; a poisoned lock is taken as it is.
@@ -560,6 +602,7 @@ impl GateHost {
         threads: &dyn ServeThreads,
     ) -> io::Result<Self> {
         source.set_grants(source.grants().without_approve());
+        let nearest = source.nearest_wait();
         let answers = Arc::new(Answers::new(settings.call_threads()));
         let source = Arc::new(Mutex::new(source));
         let (routed, registry, served) = (
@@ -576,7 +619,7 @@ impl GateHost {
                 // Bound after `ended`: on an unwind too, they go before it.
                 let (registry, served) = (registry, served);
                 if ended.0.released() {
-                    ended.0.run_router(&registry, &served);
+                    ended.0.run_router(&registry, &served, &nearest);
                 }
                 // The registry and the source go before the router says it ended.
                 drop(served);
@@ -618,9 +661,10 @@ impl GateHost {
 
     /// The rounds the router ended: the first, then one for the wakes that came since the
     /// last round began (by the registry, by the end of a deposit that held an envelope, by a
-    /// call that gave back the source the router found held, by the close): wakes that come
-    /// during a round make one round more between them; none at rest. A round is counted once
-    /// it is over.
+    /// call that gave back the source the router found held, by a call held for a wait, by the
+    /// close), and one at each nearest deadline of the waits of the source reached asleep: wakes
+    /// that come during a round make one round more between them; none at rest. A round is
+    /// counted once it is over.
     pub fn router_rounds(&self) -> u64 {
         self.gate.answers.router.rounds.load(Ordering::Acquire)
     }
@@ -631,10 +675,11 @@ impl GateHost {
         self.gate.answers.table().waiting_for_place
     }
 
-    /// The times the router fell asleep: once each time a round ends with no wake waiting, but
-    /// the last round, that of the close, after which it ends without sleeping (wakes that
-    /// came during a round give one more round first, and one sleep after it); written by the
-    /// router alone, never by a call (amendment 33 point 13 (e)).
+    /// The times the router fell asleep: once each time a round ends with no wake waiting and
+    /// no deadline of the waits of the source passed, but the last round, that of the close,
+    /// after which it ends without sleeping (wakes that came during a round give one more round
+    /// first, and one sleep after it); written by the router alone, never by a call (amendment
+    /// 33 point 13 (e)).
     pub fn router_sleeps(&self) -> u64 {
         self.gate.answers.router.sleeps.load(Ordering::Acquire)
     }
@@ -689,14 +734,22 @@ impl McpHost for GateHost {
             .gate
             .commands
             .call(&mut source, CallRequest::json(call.name, call.args));
+        // Read of an answer `pending` now only: a call answered for good pays one comparison.
+        let answered_later = matches!(&ticket, CallTicket::Ready(envelope)
+            if envelope.status == Status::Pending && source.answers_later(envelope.invocation));
         let mut table = answers.table();
         deposit.over = true;
         // From here the place is the table's: given back by the end of the call, below.
         taken.rank = None;
-        let deposited = answers.deposited(&mut table, rank, ticket);
+        let deposited = answers.deposited(&mut table, rank, ticket, answered_later);
         // The source is free for the next call before this one waits.
         drop(source);
         answers.source_given_back(&mut table);
+        // A wait registered: the router reads the nearest deadline again, which it may have read
+        // before this wait came, and serves the waits, the source free now.
+        if answered_later && matches!(deposited, Deposited::Wait(_)) {
+            answers.wake_router();
+        }
         match deposited {
             Deposited::Now(envelope) => {
                 drop(table);

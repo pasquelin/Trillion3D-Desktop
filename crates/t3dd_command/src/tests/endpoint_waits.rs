@@ -1,9 +1,122 @@
 //! What an endpoint makes and reads beside the gate: the envelope of a call it will not
 //! answer, and the waits of a source, read without its lock.
 
+use core::time::Duration;
+
 use super::*;
 use crate::envelope::Status;
+use crate::gate::{CallRequest, CallTicket};
 use crate::ids::InvocationId;
+
+/// A wait no test outlives: bounded by `event.read_wait_max_ms`, at its default.
+const LONG_WAIT_MS: u32 = crate::settings::defaults::EVENT_READ_WAIT_MAX_MS;
+
+/// A wait whose deadline a test meets: its length decides nothing, the deadline passed is the
+/// fact the test waits for.
+const SHORT_WAIT_MS: u32 = 1;
+
+/// How long a test looks for a fact before it fails: wide, it never decides a success.
+const FACT_WAIT: Duration = Duration::from_secs(30);
+
+/// A read of the events of `job.finished` after the first, waiting `wait_ms` for one: what the
+/// gate answers now, the call that waits.
+fn read_waiting(
+    registry: &Registry,
+    source: &mut CallSource,
+    wait_ms: u32,
+) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+    let args = format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{wait_ms}}}");
+    match registry.call(source, CallRequest::json("event.read", &args)) {
+        CallTicket::Ready(envelope) => Ok(envelope),
+        CallTicket::Queued(_) => Err("a read of events answers at once".into()),
+    }
+}
+
+#[test]
+fn the_nearest_deadline_of_the_waits_reads_without_the_source() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(4);
+    // A topic something reads, so that it keeps what it is told.
+    let subscribed = registry
+        .call(
+            &mut source,
+            CallRequest::json("event.subscribe", r#"{"topics":["job.finished"]}"#),
+        )
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(subscribed.status, Status::Done, "{subscribed:?}");
+    let nearest = source.nearest_wait();
+    // No wait: nothing to wait for, no clock read.
+    assert_eq!(nearest.time_left(&registry), None);
+    // A long wait, then a short one: the short one's deadline is the nearest, wherever it
+    // stands in the list.
+    let long = read_waiting(&registry, &mut source, LONG_WAIT_MS)?;
+    assert_eq!(long.status, Status::Pending, "{long:?}");
+    let left = nearest.time_left(&registry).ok_or("a deadline")?;
+    assert!(
+        left > Duration::from_millis(u64::from(SHORT_WAIT_MS)),
+        "{left:?}"
+    );
+    let short = read_waiting(&registry, &mut source, SHORT_WAIT_MS)?;
+    assert_eq!(short.status, Status::Pending, "{short:?}");
+    // Each answered `pending` now, its answer of end to come from the service of the waits;
+    // a call that waits for nothing is not.
+    assert!(source.answers_later(long.invocation) && source.answers_later(short.invocation));
+    let at_once = registry
+        .call(&mut source, CallRequest::json("command.status", "{}"))
+        .ready()
+        .ok_or("at once")?;
+    assert!(!source.answers_later(at_once.invocation));
+    // The short deadline passes: the time left is zero, the fact this waits for.
+    let looked_until = std::time::Instant::now() + FACT_WAIT;
+    while nearest.time_left(&registry) != Some(Duration::ZERO) {
+        assert!(
+            std::time::Instant::now() < looked_until,
+            "the deadline passed"
+        );
+        std::thread::yield_now();
+    }
+    // Served: the short wait answers, and the long one is the nearest again.
+    let answered = registry.service_waits(&mut source);
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0].invocation, short.invocation);
+    assert!(!source.answers_later(short.invocation));
+    let left = nearest.time_left(&registry).ok_or("the long deadline")?;
+    assert!(
+        left > Duration::from_millis(u64::from(SHORT_WAIT_MS)),
+        "{left:?}"
+    );
+    // An ask made after the waits reads them too, and shares the word with the first.
+    let second = source.nearest_wait();
+    assert!(second.time_left(&registry).is_some());
+    // An event comes: the long wait answers, and no wait is left, for either ask.
+    let finished = registry.topic("job.finished").ok_or("the topic")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+    registry.sort_events(&mut sorter);
+    let answered = registry.service_waits(&mut source);
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0].invocation, long.invocation);
+    assert_eq!(nearest.time_left(&registry), None);
+    assert_eq!(second.time_left(&registry), None);
+    Ok(())
+}
+
+#[test]
+fn a_source_asked_late_reads_the_waits_it_holds() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(5);
+    let waiting = read_waiting(&registry, &mut source, LONG_WAIT_MS)?;
+    assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
+    // Nobody asked before the wait: the word is made from the waits there.
+    let nearest = source.nearest_wait();
+    let left = nearest.time_left(&registry).ok_or("a deadline")?;
+    assert!(
+        left <= Duration::from_millis(u64::from(LONG_WAIT_MS)),
+        "{left:?}"
+    );
+    Ok(())
+}
 
 #[test]
 fn a_link_interrupted_envelope_reads_by_the_schema_of_the_envelopes() -> Outcome {

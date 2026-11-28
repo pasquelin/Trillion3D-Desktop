@@ -609,6 +609,55 @@ pub enum WaitOn {
     Prepared(PreparedWait),
 }
 
+/// Fixed (structure): the word of a source that has no wait, above every deadline.
+const NO_WAIT: u64 = u64::MAX;
+
+/// The nearest deadline of the waits of a source, read by its endpoint without the lock that
+/// holds the source (`CallSource::nearest_wait`): one atomic word, shared by the source and
+/// whoever asked for it. Written with the source held: lowered when a wait is registered, set
+/// again by each service of its waits. Never later than the nearest deadline; earlier only
+/// after a wait left without a service (a call refused at the gate, the end of the source),
+/// which the next service corrects: read early, it costs one round of the endpoint, never a
+/// wait answered late.
+#[derive(Clone, Debug)]
+pub struct NearestWait(std::sync::Arc<AtomicU64>);
+
+impl NearestWait {
+    /// The word of `waits`, made now.
+    pub(crate) fn of(waits: &[Waiting]) -> Self {
+        Self(std::sync::Arc::new(AtomicU64::new(nearest_of(waits))))
+    }
+
+    /// The nearest deadline is that of `waits`: a service of the waits.
+    fn set(&self, waits: &[Waiting]) {
+        self.0.store(nearest_of(waits), Ordering::Release);
+    }
+
+    /// A wait of `deadline_ns` was registered.
+    fn lower(&self, deadline_ns: u64) {
+        self.0.fetch_min(deadline_ns, Ordering::Release);
+    }
+
+    /// The time from now until the nearest deadline of the waits of its source, on the clock of
+    /// `registry`, zero once it passed; `None` when the source has no wait. One atomic read,
+    /// and a read of the clock only when a wait is there.
+    pub fn time_left(&self, registry: &Registry) -> Option<core::time::Duration> {
+        let deadline = self.0.load(Ordering::Acquire);
+        (deadline != NO_WAIT).then(|| {
+            core::time::Duration::from_nanos(deadline.saturating_sub(registry.clock.now().0))
+        })
+    }
+}
+
+/// The nearest deadline of `waits`, [`NO_WAIT`] when there is none.
+fn nearest_of(waits: &[Waiting]) -> u64 {
+    waits
+        .iter()
+        .map(|waiting| waiting.deadline_ns)
+        .min()
+        .unwrap_or(NO_WAIT)
+}
+
 /// What node S2 and the caller waiting for a prepared command tell each other, without a
 /// lock: one word, so that the deadline, the start of the job and the end of the call are
 /// each decided once, in one order. The start and the deadline change it by compare-and-swap;
@@ -3021,6 +3070,9 @@ impl Registry {
                 }
             }
         });
+        if let Some(nearest) = &source.nearest {
+            nearest.set(&source.waits);
+        }
         answered
     }
 
@@ -3042,6 +3094,9 @@ impl Registry {
             deadline_ns,
             on,
         });
+        if let Some(nearest) = &source.nearest {
+            nearest.lower(deadline_ns);
+        }
         true
     }
 
