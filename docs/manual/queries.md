@@ -38,6 +38,8 @@ What a query names:
 | `&T` | read `T` |
 | `&mut T` | write `T` |
 | `Option<&T>` | read `T` where the entity has it, `None` elsewhere |
+| `Switch<T>` | read the switch of `T`, a type declared `toggle`, and its marks; off where the entity lacks `T` ([Reading switches with the row](#reading-switches-with-the-row)) |
+| `SwitchMut<T>` | read and set the switch of `T`; a write of `T` |
 | a tuple of these, up to eight | all of them |
 
 Its filter, the second type, keeps fewer rows:
