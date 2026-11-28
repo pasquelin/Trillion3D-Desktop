@@ -2424,23 +2424,35 @@ fn uri(topic: &str) -> String {
 
 /// What a host of the tests of the events shares with the test: the one sorter of its
 /// registry, the publications, which wake a read that waits, the reads that watch, the
-/// listings of the topics, and what the test does at the first read of the level of topics.
+/// listings of the topics, and what the test does once a read is answered.
 #[derive(Default)]
 struct Published {
     sorter: Mutex<Option<t3dd_command::EventSorter>>,
     count: Mutex<u64>,
     woken: Condvar,
-    /// The reads that watch (those that say how long they may wait, a client's read never
-    /// does): when each came, and its topics.
+    /// The reads that watch all their topics at once (those that say how long they may wait,
+    /// a client's read never does): when each came, and its topics.
     watched: Mutex<Vec<(Instant, Vec<String>)>>,
     /// One more read that watches came.
     watched_more: Condvar,
+    /// The reads that watch one topic apart (a number to read after, no wait, as the server
+    /// reads each topic once a read of them all was refused): their topics.
+    apart: Mutex<Vec<String>>,
     /// The calls of `event.list_topics`.
     topics_listed: AtomicUsize,
-    /// Done at the first read of the level of topics (`newest`), before it is answered.
-    at_first_level: Mutex<Option<common::Work>>,
+    /// Done once the first read of a kind is answered, before its answer goes back.
+    after_first: Mutex<Option<(Answered, common::Work)>>,
     /// Why that work failed, when it did.
     failed: Mutex<Option<String>>,
+}
+
+/// The read after whose first answer the host of the tests does what the test asked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Answered {
+    /// A read of the level of topics (`newest`): the first read of a subscription.
+    Level,
+    /// A read that watches all its topics at once.
+    Watch,
 }
 
 /// How a host of the tests answers a read of events that asks to wait.
@@ -2587,58 +2599,37 @@ impl EventHost {
         self.published.topics_listed.load(Ordering::Acquire)
     }
 
-    /// Does `work` at the first read of the level of topics, before it is answered; its failure
-    /// is kept ([`EventHost::first_level_failed`]).
-    fn at_first_level(&self, work: impl FnOnce() -> Result<(), String> + Send + 'static) {
-        *lock(&self.published.at_first_level) = Some(Box::new(work));
+    /// Does `work` once the first read of the kind `answered` is answered, before its answer
+    /// goes back: the answer is of the registry before; its failure is kept
+    /// ([`EventHost::after_first_failed`]).
+    fn after_first(
+        &self,
+        answered: Answered,
+        work: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) {
+        *lock(&self.published.after_first) = Some((answered, Box::new(work)));
     }
 
-    /// Why the work done at the first read of the level failed, when it did.
-    fn first_level_failed(&self) -> Option<String> {
+    /// Why the work done after a first answer failed, when it did.
+    fn after_first_failed(&self) -> Option<String> {
         lock(&self.published.failed).clone()
     }
-}
 
-/// Of the reads that watched, `watched`, how many read `topic` (every one with `None`).
-fn reads_of(watched: &[(Instant, Vec<String>)], topic: Option<&str>) -> usize {
-    watched
-        .iter()
-        .filter(|(_, topics)| topic.is_none_or(|topic| topics.iter().any(|read| read == topic)))
-        .count()
-}
-
-/// `mutex`, a poisoned lock taken as it is.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-impl McpHost for EventHost {
-    fn generation(&self) -> u64 {
-        self.inner.generation()
+    /// The reads that watched `topic` apart so far.
+    fn apart_reads_of(&self, topic: &str) -> usize {
+        lock(&self.published.apart)
+            .iter()
+            .filter(|read| *read == topic)
+            .count()
     }
 
-    fn catalog(&self) -> Vec<u8> {
-        self.inner.catalog()
-    }
-
-    fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
-        if call.name == "event.list_topics" {
-            self.published.topics_listed.fetch_add(1, Ordering::AcqRel);
-        }
-        let mut args: Value = serde_json::from_str(call.args).unwrap_or_default();
-        if call.name == "event.read" && args["newest"] == true {
-            let work = lock(&self.published.at_first_level).take();
-            if let Some(Err(failed)) = work.map(|work| work()) {
-                *lock(&self.published.failed) = Some(failed);
-            }
-        }
-        // A read that watches says how long it may wait, even 0; a read of a client never does.
-        let Some(wait) = args["wait_ms"]
-            .as_u64()
-            .filter(|_| call.name == "event.read")
-        else {
+    /// The answer of `call` ([`McpHost::call`]), of what it is: a read of the level, a read
+    /// that watches, or another call.
+    fn answer(&self, call: &HostCall<'_>, mut args: Value, kind: Option<Answered>) -> Vec<u8> {
+        let Some(Answered::Watch) = kind else {
             return self.inner.call(call);
         };
+        let wait = args["wait_ms"].as_u64().unwrap_or_default();
         {
             let topics = args["topics"]
                 .as_array()
@@ -2679,6 +2670,63 @@ impl McpHost for EventHost {
                 .woken
                 .wait_timeout_while(count, left, |count| *count == seen);
         }
+    }
+}
+
+/// Of the reads that watched, `watched`, how many read `topic` (every one with `None`).
+fn reads_of(watched: &[(Instant, Vec<String>)], topic: Option<&str>) -> usize {
+    watched
+        .iter()
+        .filter(|(_, topics)| topic.is_none_or(|topic| topics.iter().any(|read| read == topic)))
+        .count()
+}
+
+/// `mutex`, a poisoned lock taken as it is.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl McpHost for EventHost {
+    fn generation(&self) -> u64 {
+        self.inner.generation()
+    }
+
+    fn catalog(&self) -> Vec<u8> {
+        self.inner.catalog()
+    }
+
+    fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
+        if call.name == "event.list_topics" {
+            self.published.topics_listed.fetch_add(1, Ordering::AcqRel);
+        }
+        let args: Value = serde_json::from_str(call.args).unwrap_or_default();
+        // A read that watches says how long it may wait, even 0; a read of a client never does,
+        // nor one the server makes of each topic apart.
+        let kind = match (call.name, args.get("wait_ms")) {
+            ("event.read", _) if args["newest"] == true => Some(Answered::Level),
+            ("event.read", Some(_)) => Some(Answered::Watch),
+            _ => None,
+        };
+        if call.name == "event.read" && kind.is_none() {
+            let topics = args["topics"].as_array().into_iter().flatten();
+            lock(&self.published.apart)
+                .extend(topics.filter_map(|topic| topic.as_str().map(str::to_owned)));
+        }
+        let answer = self.answer(call, args, kind);
+        let work = {
+            let mut after_first = lock(&self.published.after_first);
+            match after_first.take() {
+                Some((first, work)) if Some(first) == kind => Some(work),
+                waiting => {
+                    *after_first = waiting;
+                    None
+                }
+            }
+        };
+        if let Some(Err(failed)) = work.map(|work| work()) {
+            *lock(&self.published.failed) = Some(failed);
+        }
+        answer
     }
 }
 
@@ -3349,7 +3397,7 @@ fn the_acknowledgement_is_first_on_both_servers() -> Outcome {
         let (server, host) = EventHost::over(&[], &settings)?;
         // The catalogue frozen again while the stream reads the level of its topics.
         let reloading = host.clone();
-        host.at_first_level(move || reloading.reload(&["garden"]));
+        host.after_first(Answered::Level, move || reloading.reload(&["garden"]));
         let asked = json!({"resourcesListChanged": true, "toolsListChanged": true});
         let lines = steps(
             served,
@@ -3360,7 +3408,7 @@ fn the_acknowledgement_is_first_on_both_servers() -> Outcome {
                 Step::Await(3),
             ],
         )?;
-        assert_eq!(host.first_level_failed(), None, "{served:?}");
+        assert_eq!(host.after_first_failed(), None, "{served:?}");
         let stream: Vec<&str> = lines
             .iter()
             .flatten()
@@ -3529,10 +3577,46 @@ fn watches_go_on_after_a_hot_reload() -> Outcome {
 }
 
 #[test]
+fn a_hot_reload_during_a_read_that_watches_loses_nothing() -> Outcome {
+    let settings = watching_settings()?;
+    for served in BOTH {
+        let (server, host) = EventHost::over(&[], &settings)?;
+        // The first read that watches is answered under the registry before, the reload done
+        // before its answer is taken.
+        let reloading = host.clone();
+        host.after_first(Answered::Watch, move || reloading.reload(&[]));
+        let lines = steps(
+            served,
+            server,
+            vec![
+                host.step_publish(FINISHED, 5),
+                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
+                Step::Await(1),
+                // That read taken, the next one made.
+                host.step_reads_after(FINISHED, 1),
+                // The first event of the new numbering is told.
+                host.step_publish(FINISHED, 1),
+                Step::Await(1),
+            ],
+        )?;
+        assert_eq!(host.after_first_failed(), None, "{served:?}");
+        assert_eq!(
+            lines[5][0]["params"]["uri"],
+            uri(FINISHED),
+            "{served:?}: {lines:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_vanished_topic_silences_only_itself() -> Outcome {
     let settings = watching_settings()?;
     for served in BOTH {
         let (server, host) = EventHost::over(&["weather"], &settings)?;
+        let seen = Arc::new(Mutex::new((0, 0)));
+        let (counting, kept) = (host.clone(), Arc::clone(&seen));
+        let (checking, known) = (host.clone(), Arc::clone(&seen));
         let lines = steps(
             served,
             server,
@@ -3543,6 +3627,28 @@ fn a_vanished_topic_silences_only_itself() -> Outcome {
                 host.step_reload(&[]),
                 host.step_publish(FINISHED, 1),
                 Step::Await(1),
+                // The topic gone is no longer read, once found apart.
+                Step::Do(Box::new(move || {
+                    *lock(&kept) = (
+                        counting.reads_of(Some(CLOUDS)),
+                        counting.apart_reads_of(CLOUDS),
+                    );
+                    Ok(())
+                })),
+                Step::Send(read_resource(2, &uri(FINISHED), true)),
+                host.step_reads_after(FINISHED, 2),
+                Step::Do(Box::new(move || {
+                    let now = (
+                        checking.reads_of(Some(CLOUDS)),
+                        checking.apart_reads_of(CLOUDS),
+                    );
+                    let then = *lock(&known);
+                    if now == then && now.1 == 1 {
+                        Ok(())
+                    } else {
+                        Err(format!("the topic gone read again: {then:?}, then {now:?}"))
+                    }
+                })),
             ],
         )?;
         assert_eq!(
