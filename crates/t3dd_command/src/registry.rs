@@ -169,9 +169,11 @@ pub(crate) struct TrackInbound {
     pub(crate) retry_after_ms: AtomicU64,
     /// A wake of the service is asked for what entered a queue the boundary of the track
     /// reads (its inbound queue; for the main track, the global queue too, read by node S2
-    /// after it) since that boundary last began to read: raised by the one deposit that
-    /// wakes, lowered just before the read (`calls_about_to_be_read`). One wake at most
-    /// between two reads, whatever the number of deposits.
+    /// after it), or for what the lot of the track left, since that boundary last began to
+    /// read: raised by the one that wakes (a deposit, an end of a job, or what a boundary,
+    /// node 2 or a pass of node S2 leaves), lowered just before the read
+    /// (`calls_about_to_be_read`). One wake at most between two reads, whatever the number
+    /// of those.
     pub(crate) wake_asked: AtomicBool,
     /// The jobs whose end found the queue of the track full, asleep until its boundary has
     /// read the queue and made room: filled by their workers, emptied by the end of that
@@ -1461,8 +1463,9 @@ impl Registry {
         !self.outbound.is_full() && self.tracks_want_room.swap(false, Ordering::Relaxed)
     }
 
-    /// Wakes the service for a call that entered the queue of `inbound`, once between two
-    /// reads of it. Without a waker set, one read. With one: a barrier, then one read of the
+    /// Wakes the service for what the lot of the track of `inbound` reads or goes on with (a
+    /// call or an end of a job that entered its queue, what its boundary, its node 2 or, for
+    /// the main track, a pass of node S2 left), once between two reads of its queue. Without a waker set, one read. With one: a barrier, then one read of the
     /// mark when a wake is asked already; otherwise one exchange that raises it, and the one
     /// that raised it calls the waker. Lock-free, allocates nothing.
     ///
