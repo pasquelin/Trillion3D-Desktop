@@ -5,14 +5,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_ecs::change::LogReaderId;
 use t3dd_ecs::deferred::{AuthorityCheck, SystemId};
+use t3dd_ecs::stage::RekeyRefusal;
 use t3dd_ecs::{Component, EcsError, EntityHandle, StructureKind, World};
 use t3dd_tasks::NodeRank;
 
-use t3dd_ecs::stage::RekeyRefusal;
-
 use crate::support::{
     Anchor, Band, Bundle, Extra, FIRST, FIRST_CLAIMED, FIRST_RESOURCES, Heat, IN_ORDER, Keeper,
-    Lamp, Leads, MARK_AT_START, Mark, Modules, Outcome, RENAMED, REVERSED, SECOND,
+    LISTENER, Lamp, Leads, MARK_AT_START, Mark, Modules, Outcome, Pong, RENAMED, REVERSED, SECOND,
     SECOND_RESOURCES, Speed, Spot, THIRD, Weight, key, log_after, member, next_boundary, peopled,
     peopled_of, rows_of, sight, types, world,
 };
@@ -397,5 +396,44 @@ fn rekey_keeps_the_edges_of_the_archetypes() -> Outcome {
     assert_eq!(give_each(&mut world, two)?, before);
     assert_eq!(world.status()?.archetypes, archetypes);
     assert_eq!(world.place(two)?.archetype, world.place(one)?.archetype);
+    Ok(())
+}
+
+/// The values of the pongs `reader` has not read yet, read.
+fn unread_pongs(world: &World, reader: t3dd_ecs::EventReaderId) -> Result<Vec<u32>, EcsError> {
+    let mut values = Vec::new();
+    world
+        .event_inbox::<Pong>(reader)?
+        .for_each(|pong| values.push(pong.value));
+    Ok(values)
+}
+
+#[test]
+fn a_hand_held_reader_is_found_again_after_rekey() -> Outcome {
+    let mut world = world()?;
+    let pong = world.types().events().key_of::<Pong>().ok_or("pong")?;
+    let reader = world.add_event_reader::<Pong>(LISTENER)?;
+    assert_eq!(world.event_reader::<Pong>(LISTENER), Some(reader));
+    // Two pongs read, a third left for later.
+    world.add_event(pong, &Pong { value: 1 })?;
+    world.add_event(pong, &Pong { value: 2 })?;
+    assert_eq!(unread_pongs(&world, reader)?, [1, 2]);
+    world.add_event(pong, &Pong { value: 3 })?;
+    world.rekey(&types(&REVERSED)?)?;
+    // The former identifier is refused, never read as the reader of another type; the reader
+    // is found again by its name, its cursor where it was.
+    assert!(unread_pongs(&world, reader).is_err());
+    let found = world.event_reader::<Pong>(LISTENER).ok_or("found again")?;
+    assert_ne!(found, reader);
+    assert_eq!(unread_pongs(&world, found)?, [3]);
+    // A name no reader has, or a step open: none.
+    assert_eq!(world.event_reader::<Pong>("test.reload.nobody"), None);
+    let step = t3dd_ecs::change::VersionRange {
+        start: t3dd_ecs::change::WorldVersion(world.version().0 + 1),
+        end: t3dd_ecs::change::WorldVersion(world.version().0 + 2),
+    };
+    world.open_step(step)?;
+    assert_eq!(world.event_reader::<Pong>(LISTENER), None);
+    world.abandon_step();
     Ok(())
 }

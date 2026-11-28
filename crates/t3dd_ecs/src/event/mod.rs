@@ -897,6 +897,28 @@ impl World {
         })
     }
 
+    /// The reader of the events of `E` named `name` that `add_event_reader` added, if the world
+    /// has one: what finds it again once the types of the world are given new keys
+    /// (`World::rekey`), which keeps it, its cursor and its losses, but refuses its former
+    /// identifier. Out of a step: `None` while one is open. Linear in the readers of `E`.
+    pub fn event_reader<E: Event>(&self, name: &'static str) -> Option<EventReaderId> {
+        if self.step.is_some() {
+            return None;
+        }
+        let event = self.cells.types.events().key_of::<E>()?;
+        let (rank, generation) = self
+            .cells
+            .events
+            .ring(event)
+            .ok()?
+            .owned_reader(name, ReaderOwner::Direct)?;
+        Some(EventReaderId {
+            event,
+            rank,
+            generation,
+        })
+    }
+
     /// The inbox of `reader`, for the events of `E`.
     pub fn event_inbox<E: Event>(
         &self,
