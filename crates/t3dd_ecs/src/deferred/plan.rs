@@ -41,7 +41,7 @@ use crate::registry::archetype::{ArchetypeGraph, EMPTY_ARCHETYPE};
 use crate::registry::decl::{BundleValue, ComponentDecl, OnTargetDestroyed, Storage};
 use crate::registry::error::EcsError;
 use crate::registry::rules::EcsRules;
-use crate::registry::{ArchetypeId, ComponentKey};
+use crate::registry::{ArchetypeId, ComponentKey, KeyMap};
 use crate::storage::{Change, RefTally, ReplaySource, SinkParts, StoreOp, ValueAt};
 
 /// Fixed (math): the bits of a byte, by which the room of a set of bits is counted in bytes.
@@ -204,6 +204,18 @@ pub(crate) struct ApplyState {
 }
 
 impl ApplyState {
+    /// Follows the new keys of `map`, in the second phase of `World::rekey`: the steps of each
+    /// store, empty out of an application, take the place of their type at its new key in
+    /// `room`, made by the first phase with an empty place per new key, and the set of the
+    /// stores touched takes `touched`, of room for every new key. The first application after
+    /// it finds for each store the room it had, and allocates nothing more than before. Only
+    /// exchanges: nothing that can fail, nothing allocated.
+    pub(crate) fn rekey(&mut self, map: &KeyMap, mut room: Vec<Vec<StoreOp>>, touched: BitSet) {
+        map.move_components(&mut room, &mut self.ops);
+        self.ops = room;
+        self.touched_set = touched;
+    }
+
     /// Drops what waits: a step left after a fault.
     pub(crate) fn clear(&mut self) {
         for ops in &mut self.ops {

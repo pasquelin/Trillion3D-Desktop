@@ -58,7 +58,7 @@ use crate::resource::{
 };
 use crate::storage::{
     BlockIndex, Change, ChunkExclusive, LayoutsGuard, RekeyedStores, RowAt, RowMove, RowTarget,
-    StoreGuard, Stores, TakeOutAll,
+    StoreGuard, StoreOp, Stores, TakeOutAll,
 };
 
 /// The memory account of the data of the components: the chunks of the columns and the pages
@@ -3099,6 +3099,10 @@ struct Rekeyed {
     staged: Vec<ComponentKey>,
     wanting: Vec<(ComponentKey, &'static ComponentDecl)>,
     inserting: Vec<Inserting>,
+    /// The places of the steps of each store a plan of application fills, one empty per new
+    /// key, and its set of the stores touched: what the steps it keeps move into.
+    apply_ops: Vec<Vec<StoreOp>>,
+    apply_touched: BitSet,
 }
 
 impl Rekeyed {
@@ -3159,6 +3163,8 @@ impl Rekeyed {
             staged: Vec::with_capacity(types.len()),
             wanting: Vec::with_capacity(types.len()),
             inserting: Vec::with_capacity(types.len()),
+            apply_ops: types.keys().map(|_| Vec::new()).collect(),
+            apply_touched: BitSet::with_capacity(types.len()),
         })
     }
 }
@@ -3225,6 +3231,8 @@ impl World {
             staged,
             wanting,
             inserting,
+            apply_ops,
+            apply_touched,
         } = made;
         let archetype_count = u32::try_from(archetypes.len()).unwrap_or(u32::MAX);
         cells.stores.take_rekeyed(stores, &map);
@@ -3249,6 +3257,7 @@ impl World {
         self.staged = staged;
         self.wanting = wanting;
         self.inserting = inserting;
+        self.apply.rekey(&map, apply_ops, apply_touched);
         for registered in &mut self.observers {
             registered.observer.rekeyed(&map);
         }

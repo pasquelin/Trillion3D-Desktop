@@ -258,3 +258,45 @@ fn a_writer_kept_records_at_the_new_keys() -> Outcome {
     );
     Ok(())
 }
+
+/// Sets a speed on each of `held` through `writer`, then applies: one round of the trial.
+fn write_speeds(
+    world: &mut World,
+    writer: t3dd_ecs::deferred::WriterId,
+    held: &[EntityHandle],
+) -> Result<(), EcsError> {
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        for &entity in held {
+            deferred.insert(entity, Speed { x: 2.0 });
+        }
+    })
+}
+
+#[test]
+fn first_apply_after_rekey_allocates_nothing() -> Outcome {
+    // The speeds of many entities, and no other type: each store keeps room for its own steps,
+    // and the type that takes the old key of the speed had none.
+    let population = 256_u32;
+    let rounds = 4;
+    let mut world = world()?;
+    let held = (0..population)
+        .map(|rank| world.create_now(&mut member(rank)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let writer = world.add_writer(SystemId(NodeRank(1)))?;
+    for _ in 0..rounds {
+        write_speeds(&mut world, writer, &held)?;
+        world.write_queued_now()?;
+    }
+    let speed_before = key::<Speed>(&world)?;
+    world.rekey(&types(&REVERSED)?)?;
+    assert_ne!(key::<Speed>(&world)?, speed_before);
+    // The first application at the new keys, its changes recorded before: what a step plays.
+    write_speeds(&mut world, writer, &held)?;
+    let mut applied = Ok(t3dd_ecs::ApplyReport::default());
+    let allocations =
+        allocation_counter::measure(|| applied = world.write_queued_now()).count_total;
+    assert_eq!(applied?.refused, 0);
+    assert_eq!(allocations, 0);
+    Ok(())
+}
