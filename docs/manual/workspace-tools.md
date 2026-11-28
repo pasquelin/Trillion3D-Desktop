@@ -995,6 +995,10 @@ pattern. The arguments of a macro are read when they read as expressions separat
 and the guard of the pattern (`if …`), the pattern itself not being read. Any other invocation
 (`json!`, `thread_local!`, `quote!`, a macro of a syntax of its own) is read token by token,
 and every number in it is refused unless the list admits it: an invocation is never skipped.
+Token by token, a minus is the sign of the number after it unless it follows an operand (a
+name, a number, a bracket that closes, or `?`): `return -1`, `in -1..n` and `{ "least": -1 }`
+hold the value `-1`, while `a - 1` and `n? - 1` subtract. A keyword after which an expression
+starts (`return`, `break`, `in`, `match`, `if`, `while`, `else`, `yield`, `move`) is no operand.
 The body of each
 rule of a `macro_rules!` is read: its fragments named as identifiers and its repetitions
 unrolled once, as statements, or as an expression; a body that reads as neither is read token

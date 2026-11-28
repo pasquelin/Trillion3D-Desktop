@@ -107,6 +107,12 @@ const SETTING_BOUND_OPENING: &str = "Setting bound (";
 /// The macros whose first argument alone is an expression: the second is a pattern.
 const PATTERN_MACROS: &[&str] = &["matches", "assert_matches"];
 
+/// The keywords after which an expression starts, read token by token: none of them is an
+/// operand, so that a minus after one is the sign of what follows (`return -1`, `in -1..n`).
+const EXPRESSION_KEYWORDS: &[&str] = &[
+    "return", "break", "in", "match", "if", "while", "else", "yield", "move",
+];
+
 /// The macro that defines macros, whose bodies are read.
 const MACRO_RULES: &str = "macro_rules";
 
@@ -757,7 +763,8 @@ impl Reader<'_> {
     /// is never read as « nothing found ».
     fn tokens(&mut self, tokens: TokenStream) {
         // A minus alone just before a literal, and after no operand, is its sign: `-1` is
-        // compared as `-1`; in `a - 1`, the minus subtracts.
+        // compared as `-1`; in `a - 1` and `n? - 1`, the minus subtracts. A name is an operand,
+        // a keyword after which an expression starts is not.
         let mut minus: Option<LineColumn> = None;
         let mut after_operand = false;
         for token in tokens {
@@ -780,13 +787,16 @@ impl Reader<'_> {
                     }
                     after_operand = true;
                 }
-                TokenTree::Ident(_) => after_operand = true,
+                TokenTree::Ident(name) => {
+                    after_operand = !EXPRESSION_KEYWORDS.iter().any(|keyword| name == keyword);
+                }
                 TokenTree::Punct(punct) => {
                     if punct.as_char() == '-' && punct.spacing() == Spacing::Alone && !after_operand
                     {
                         minus = Some(punct.span().start());
                     }
-                    after_operand = false;
+                    // `?` closes the operand it follows.
+                    after_operand = punct.as_char() == '?';
                 }
             }
         }

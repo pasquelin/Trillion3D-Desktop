@@ -170,3 +170,11 @@ const PRIVATE_MOST: u64 = u64::MAX; // refused: setting-constant-not-public
 fn signed() -> serde_json::Value {
     serde_json::json!({ "least": -1 }) // refused: literal-in-expression
 }
+
+/// Token by token, a keyword after which an expression starts is no operand: the minus after
+/// it is the sign of the literal.
+macro_rules! given_back {
+    ($($name:ident)+) => {
+        $( return -1 ; )+ => => // refused: literal-in-expression
+    };
+}
