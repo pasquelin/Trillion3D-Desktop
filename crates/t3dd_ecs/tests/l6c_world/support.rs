@@ -260,6 +260,31 @@ pub static FIRST_RESOURCES_WIDE: ResourceSet = ResourceSet {
     events: &[Ping::DECL],
 };
 
+/// A tide: a resource of the module `third`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "third.tide")]
+pub struct Tide(pub u32);
+
+impl Resource for Tide {
+    const DECL: &'static ResourceDecl = &ResourceDecl::of::<Tide>();
+}
+
+/// A chirp: an event of the module `third`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "third.chirp")]
+pub struct Chirp(pub u32);
+
+impl Event for Chirp {
+    const DECL: &'static EventDecl = &EventDecl::of::<Chirp>();
+}
+
+/// The resources and the events of the module `third`.
+pub static THIRD_RESOURCES: ResourceSet = ResourceSet {
+    module: "third",
+    resources: &[Tide::DECL],
+    events: &[Chirp::DECL],
+};
+
 /// The module `first` without its resource.
 pub static FIRST_EVENTS_ONLY: ResourceSet = ResourceSet {
     module: "first",
