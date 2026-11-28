@@ -762,13 +762,47 @@ fn boundary_reader_reads_the_declared_sets() {
         budget,
         t3dd_command::BoundaryBudget::with_defaults(t3dd_base::NS_PER_SECOND / 120)
     );
-    let mut given = CommandPlaySettings {
+    // Every value of the set reaches the rules of the commands, at a rate that is not whole.
+    let given = CommandPlaySettings {
+        max_per_second: 31,
         max_per_tick: Some(9),
-        ..CommandPlaySettings::default()
+        max_lead_ms: 250,
+        late_policy: t3dd_engine::settings::command::LateChoice::Drop,
+        max_players: 3,
+        pending_capacity: Some(100),
+        seq_sources_per_player: 2,
     };
-    given.pending_capacity = Some(100);
-    let (_, play) = (BOUNDARY_READER.read)(&CommandSettings::default(), &given, rate);
-    assert_eq!((play.max_per_tick, play.pending_capacity), (9, 100));
+    let ntsc = match t3dd_base::Rate::new(30_000, 1001) {
+        Ok(rate) => rate,
+        Err(error) => panic!("a rate of the test: {error:?}"),
+    };
+    let (_, play) = (BOUNDARY_READER.read)(&CommandSettings::default(), &given, ntsc);
+    let values = t3dd_command::PlayValues {
+        max_per_second: 31,
+        max_per_tick: Some(9),
+        max_lead_ms: 250,
+        late_policy: t3dd_command::LatePolicy::Drop,
+        max_players: 3,
+        pending_capacity: Some(100),
+        seq_sources_per_player: 2,
+    };
+    assert_eq!(play, t3dd_command::PlayLimits::from_values(values, ntsc));
+    // Left empty, the rules of the commands give the two counts.
+    let auto = CommandPlaySettings {
+        max_per_tick: None,
+        pending_capacity: None,
+        ..given
+    };
+    let (_, play) = (BOUNDARY_READER.read)(&CommandSettings::default(), &auto, ntsc);
+    let expected = t3dd_command::PlayLimits::from_values(
+        t3dd_command::PlayValues {
+            max_per_tick: None,
+            pending_capacity: None,
+            ..values
+        },
+        ntsc,
+    );
+    assert_eq!(play, expected);
     assert!(core::ptr::eq(BOUNDARY_READER.budget, CommandSettings::DECL));
     assert!(core::ptr::eq(
         BOUNDARY_READER.play,
