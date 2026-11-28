@@ -1,7 +1,7 @@
 //! Nodes S1 and S2 of the main track's lots of service (`docs/design/frame.md` §3.8,
 //! amendment 13 points 82, 86 and 88 (b)): the saves due started at S1, the fan-out told at S2
-//! of each buffer of a track with the step it applies at, the settings given while the main
-//! service state is out placed when it comes back.
+//! of each buffer of a track with the step it applies at, the notes of a series written once,
+//! the settings given while the main service state is out placed when it comes back.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -12,10 +12,15 @@ use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate, SettingsFanout};
 use t3dd_frame::settings::FrameServiceSettings;
+use t3dd_reflect::Reflect;
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{SettingSetDecl, SettingValue, SettingsVersion};
+use t3dd_settings::{
+    CombinationError, FactSet, FactValue, FactView, SettingSetDecl, SettingSetValue, SettingValue,
+    Settings, SettingsEntry, SettingsVersion,
+};
 
 use super::commands::{project_write, test_commands, test_settings_service};
+use super::journal::lines_with;
 use super::trial::{
     SECOND, add_served_track, add_track, core, install_copies, main_settings, service_graph,
 };
@@ -389,5 +394,76 @@ fn propagation_costs_reach_each_world_once() {
         );
         // One lot of service for each world to take it, then none.
         assert_eq!(service_lots(&rig), before.map(|lots| lots + 1));
+    });
+}
+
+/// The memory under which the base of `trial.noted` passes its top.
+const NOTED_LOW_MEMORY: u64 = 1 << 20;
+
+/// A base a fact of the memory gives, and a top: under its top while the memory is unknown or
+/// plenty, over it with little.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "trial.noted_settings", version = 1, default)]
+#[settings(domain = "trial.noted", group = none, check = noted_valid)]
+pub struct NotedSettings {
+    /// A rule on the memory.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = derived(base_of_memory, reads = ["memory.allowed_bytes"]),
+              origin = "fact: memory.allowed_bytes", sources = "project, session",
+              writer = author)]
+    pub base: u32,
+    /// The top.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 8, machine = none, origin = "reasoning: a value of the tests",
+              sources = "project, session", writer = author)]
+    pub top: u32,
+}
+
+/// The base of `trial.noted`: past its top under `NOTED_LOW_MEMORY`, none otherwise.
+fn base_of_memory(view: &FactView<'_>) -> SettingValue {
+    let top = u64::from(NotedSettings::TOP_DEFAULT);
+    SettingValue::Unsigned(match view.unsigned("memory.allowed_bytes") {
+        Some(bytes) if bytes < NOTED_LOW_MEMORY => top + 1,
+        _ => 0,
+    })
+}
+
+/// The check of `trial.noted`: the base under the top.
+fn noted_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    let base = set.read(NotedSettings::BASE.field).as_unsigned();
+    let top = set.read(NotedSettings::TOP.field).as_unsigned();
+    match (base, top) {
+        (Some(base), Some(top)) if base >= top => Err(CombinationError {
+            settings: &["trial.noted.base"],
+            reason: "the base must stay under the top",
+        }),
+        _ => Ok(()),
+    }
+}
+
+#[test]
+fn a_note_is_written_once_per_series() {
+    within(|| {
+        let noted = "trial.noted_settings";
+        let said = lines_with("setting", noted);
+        // Less memory: the base its rule gives passes the top, and no line can leave; no answer
+        // takes the refusal, so the series that takes the fact leaves a note.
+        let sets: [(&'static str, &'static SettingSetDecl); 2] =
+            [("trial", &TRIAL_TRACK_SET), ("trial", NotedSettings::DECL)];
+        let (mut rig, main, other) = two_tracks_of(
+            &sets,
+            |service| {
+                let little = FactSet::new().with(
+                    "memory.allowed_bytes",
+                    FactValue::Unsigned(NOTED_LOW_MEMORY / 2),
+                );
+                assert!(service.push(SettingsEntry::Facts(little)).is_ok());
+            },
+            None,
+        );
+        let start = rig.conductor.time();
+        // The lot that closes the series writes its note; the lots after it write none.
+        served_rounds(&mut rig, [main, other], start, 0, 8);
+        assert_eq!(lines_with("setting", noted), said + 1);
     });
 }
