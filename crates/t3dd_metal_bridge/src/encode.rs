@@ -70,10 +70,10 @@ const CLEARED_ATTACHMENT: usize = 0;
 // P40: the index of the attachment is inside the color targets of a pass.
 const _: () = assert!(CLEARED_ATTACHMENT < APPLE_COLOR_TARGETS_PER_PASS);
 
-/// Fixed (structure): the slice of a 2D texture of this lot, which has one.
+/// Fixed (structure): the slice of a 2D texture, which has one.
 const ONLY_SLICE: usize = 0;
 
-/// Fixed (structure): the level of a 2D texture of this lot, which has one.
+/// Fixed (structure): the level of the 2D textures of the crate, which have one.
 const ONLY_LEVEL: usize = 0;
 
 /// Fixed (structure): the depth of a 2D texture, in texels.
@@ -877,8 +877,9 @@ impl BatchNative {
     ) -> Result<(), BridgeError> {
         match self.copy_encoder()? {
             CopyEncoder::Metal4(encoder) => {
-                // SAFETY: P84 — the layer is set with `framebufferOnly` false (the path `copy`),
-                // the source has its format, one sample and its size (checked by `present`); P87
+                // SAFETY: P84 — the layer is set with `framebufferOnly` false (the path `copy`);
+                // the drawable has the size and the format of the chain, read on its texture, and
+                // the source has them too, one sample (both checked by `present`); P87
                 // — the drawable is of this surface and of its chain now (checked); P68 — the
                 // source is a live slot of this device read in the open guard, the drawable held by
                 // the batch until the GPU reached its value. P139 — the order with the other
@@ -1256,13 +1257,16 @@ impl NativeBatch {
 
     /// Makes the batch present `image` of `surface`, with the output image `output` copied into
     /// it (F21 `present`, the path `copy`; P84, P87, P153, P158): the image of this surface and of
-    /// its chain now (`gpu.surface.image_stale`), the surface on the path `copy` (the path
-    /// `compose` needs the pass of a shader, of `metal-pont-L2`: `gpu.path_blocked`), the output a
-    /// live texture of this device with the use of copy source, the format of the layer
-    /// (`gpu.usage_mismatch`) and the size of the image (`gpu.out_of_bounds`); one image per batch
-    /// (`gpu.invalid_description`); no time `at` while the surface has a live display link
-    /// (`gpu.surface.target_time_with_link`: Apple asserts on a presentation at a time with the
-    /// link). The image is presented by the submission of the batch, after its
+    /// its chain now (`gpu.surface.image_stale`); its texture of the size and the format of the
+    /// chain, else the image is let go, never held (`gpu.surface.image_stale`: made before a change
+    /// of the layer, delivered after it); the surface on the path `copy` (the path `compose` needs
+    /// the pass of a shader: `gpu.path_blocked`); the output a live texture of this device with the
+    /// use of copy source, the format of the layer (`gpu.usage_mismatch`) and the size of the image
+    /// (`gpu.out_of_bounds`); one image per batch (`gpu.invalid_description`). A time `at` is
+    /// refused while the surface has a display link (`gpu.surface.target_time_with_link`: Apple
+    /// asserts on a presentation at a time with the link); accepted, no link is accepted until the
+    /// image is given to the API or its batch thrown away, so that no order of calls in safe code
+    /// presents at a time with a link. The image is presented by the submission of the batch, after its
     /// commands: Metal 4, the queue waits for the drawable before the command buffer, signals it
     /// after, then the drawable is presented; Metal 3, the command buffer presents it. `at`, a
     /// time of the clock of Core Animation in seconds, is when it is to show (P158: that a time
@@ -1271,15 +1275,15 @@ impl NativeBatch {
     /// Refused, nothing native is done and the image goes back to its surface, held (P150). A
     /// batch thrown away gives it back too; once submitted, it is the API's (P153).
     ///
-    /// Cost: one read of the table; three messages (the texture of the drawable and its two
-    /// sides); the copy (one message, and one more if no pass of copy is open); at the
+    /// Cost: one read of the table; four messages (the texture of the drawable, its two sides and
+    /// its format); with a time, two atomic operations; the copy (one message, and one more if no pass of copy is open); at the
     /// submission, one message under Metal 3, three under Metal 4. No allocation.
     pub fn present(
         &mut self,
         device: &BridgeDevice,
         surface: &BridgeSurface,
         output: NativeSlot,
-        image: SurfaceImage,
+        mut image: SurfaceImage,
         at: Option<f64>,
     ) -> Result<(), BridgeError> {
         crate::autorelease::per_call(|| {
@@ -1290,10 +1294,6 @@ impl NativeBatch {
             if !surface.owns(&image) {
                 return Err(BridgeError::SurfaceImageStale);
             }
-            // Never at a time while a link serves the surface, whatever the image (P158).
-            if at.is_some() && surface.linked() {
-                return Err(BridgeError::TargetTimeWithLink);
-            }
             let desc = surface.desc();
             if desc.final_copy != FinalCopy::Copy {
                 return Err(BridgeError::PathBlocked);
@@ -1301,19 +1301,27 @@ impl NativeBatch {
             if self.parts.presenting.is_some() {
                 return Err(BridgeError::InvalidDescription);
             }
+            let extent = surface.extent();
+            // P84 held by the code: an image of the layer whose size or format is not the chain's
+            // (made before a change of the layer, delivered after it) is let go, never held.
             let drawn = image.texture().ok_or(BridgeError::SurfaceImageStale)?;
+            let matches = drawn.width() == extent.width as usize
+                && drawn.height() == extent.height as usize
+                && drawn.pixelFormat() == desc.format.native();
+            if !matches {
+                image.retire();
+                return Err(BridgeError::SurfaceImageStale);
+            }
             let read = device.table().read(&self.guard, output)?;
             let source = as_texture(&read)?;
             if !source.usage.contains(TextureUsage::COPY_SOURCE) || source.format != desc.format {
                 return Err(BridgeError::UsageMismatch);
             }
-            let extent = surface.extent();
-            if source.width != extent.width
-                || source.height != extent.height
-                || drawn.width() != source.width as usize
-                || drawn.height() != source.height as usize
-            {
+            if source.width != extent.width || source.height != extent.height {
                 return Err(BridgeError::OutOfBounds);
+            }
+            if at.is_some() {
+                image.aim_at_a_time()?;
             }
             self.parts
                 .native

@@ -124,7 +124,7 @@ mod surface;
 ))]
 mod table;
 
-// The surface of the crate, F1 to F32 of the audit for this lot, and the types they take and
+// The surface of the crate, the functions of F1 to F32 of the audit written so far, and the types they take and
 // give; nothing else is public.
 #[cfg(any(
     target_os = "macos",

@@ -60,9 +60,9 @@ use crate::queue::{NativeQueue, QueueObject};
 /// compared with it (P155).
 pub const APPLE_LINK_LATENCY_FRAMES: [u8; 2] = [1, 2];
 
-/// Fixed (standard): the formats of this crate a presentation layer takes, among those the fiche
-/// `pixelFormat` of `CAMetalLayer` lists (8-bit BGRA, normalized, and 16-bit float RGBA). Which
-/// values the layer admits is not verified (P111, lot `metal-L1`): any other is refused.
+/// Fixed (standard): the formats of this crate a presentation layer takes: 8-bit BGRA,
+/// normalized, and 16-bit float RGBA, the two of the crate's formats the fiche `pixelFormat` of
+/// `CAMetalLayer` names (P111); any other is refused.
 const LAYER_FORMATS: [TextureFormat; 2] = [TextureFormat::Bgra8Unorm, TextureFormat::Rgba16Float];
 
 /// Fixed (standard): `NSViewWidthSizable | NSViewHeightSizable` of `NSAutoresizingMaskOptions`
@@ -76,6 +76,10 @@ const RESIZE_WITH_PARENT: usize = 2 | 16;
 #[cfg(target_os = "macos")]
 const BELOW_EVERY_SUBVIEW: isize = -1;
 
+/// Fixed (structure): the places of the sink of a display link: one, the image of the newest
+/// update (§3.20 demand 2, "le puits").
+const SINK_PLACES: usize = 1;
+
 /// The class of the views of the system: `NSView` (AppKit), `UIView` (UIKit).
 #[cfg(target_os = "macos")]
 const VIEW_CLASS: &CStr = c"NSView";
@@ -87,11 +91,31 @@ const VIEW_CLASS: &CStr = c"UIView";
 /// `objc2` gives it only on the main thread. The calls of the presentation layer take it.
 ///
 /// `apple_layer_calls_need_the_main_thread` (with the test binary of the surface, which shows
-/// the refusal on a thread of its own): a call of the layer without the marker does not compile.
+/// the refusal on a thread of its own): a call of the layer takes the marker, which compiles on
+/// the thread that has it,
+///
+/// ```
+/// fn resized(
+///     surface: &mut t3dd_metal_bridge::BridgeSurface,
+///     extent: t3dd_metal_bridge::LayerExtent,
+///     main: t3dd_metal_bridge::MainThreadMarker,
+/// ) {
+///     let _ = surface.resize_layer(extent, main);
+/// }
+/// ```
+///
+/// and the marker cannot be sent to another thread, so this does not compile (the surface is
+/// `Send`; the marker is not):
 ///
 /// ```compile_fail
-/// fn resized(surface: &mut t3dd_metal_bridge::BridgeSurface, extent: t3dd_metal_bridge::LayerExtent) {
-///     let _ = surface.resize_layer(extent);
+/// fn resized_elsewhere(
+///     mut surface: t3dd_metal_bridge::BridgeSurface,
+///     extent: t3dd_metal_bridge::LayerExtent,
+///     main: t3dd_metal_bridge::MainThreadMarker,
+/// ) {
+///     std::thread::spawn(move || {
+///         let _ = surface.resize_layer(extent, main);
+///     });
 /// }
 /// ```
 pub fn main_thread() -> Result<MainThreadMarker, BridgeError> {
@@ -103,7 +127,7 @@ pub fn main_thread() -> Result<MainThreadMarker, BridgeError> {
 pub enum FinalCopy {
     /// A render pass whose target is the layer's image: the layer stays a render target only
     /// (`framebufferOnly`, its fastest setting). Its pass needs a shader, which comes with
-    /// `metal-pont-L2`: [`crate::NativeBatch::present`] refuses it until then (`gpu.path_blocked`).
+    /// writing of pipelines: [`crate::NativeBatch::present`] refuses it until then (`gpu.path_blocked`).
     Compose,
     /// A copy of the output image into the layer's image: the layer is set with `framebufferOnly`
     /// false, as the copy requires (P84).
@@ -160,7 +184,7 @@ pub struct DisplayLinkSink {
 
 /// The newest update of a display link (§4, amendment 4, line 1): its two times, in the clock of
 /// Core Animation, in seconds (their base is not written in the fiche: brought to the monotonic
-/// clock of the engine by `metal-L1`).
+/// clock of the engine by the backend).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LinkUpdate {
     /// When the rendering of the image must be done (`targetTimestamp`).
@@ -177,6 +201,8 @@ pub struct SurfaceCounters {
     /// Images of the link let go without presentation: the sink's place taken, or a newer update
     /// taken by `link_update` (P157).
     pub link_refused: u64,
+    /// Calls of the delegate of the link off the main thread (P189).
+    pub delegate_off_main: u64,
 }
 
 /// The metadata of extended range given to a layer (F21 `set_hdr_metadata`, P112; the
@@ -227,6 +253,16 @@ struct SurfaceShared {
     finished: AtomicBool,
     /// Images of the link let go without presentation.
     refused: AtomicU64,
+    /// Raised by `display_link`, never lowered while the surface lives (P158).
+    linked: AtomicBool,
+    /// The presentations aimed at a time accepted and not yet given to the API (P158): from
+    /// `present` to the death of their image, after the native call or with its batch thrown
+    /// away. With `linked`, a pair read in sequential consistency on both sides: a link and a
+    /// presentation at a time are never both accepted.
+    timed: AtomicU64,
+    /// Calls of the delegate off the main thread: zero if the system calls it on the thread its
+    /// link is posed on (P189, checked by the tests of allocation).
+    delegate_off_main: AtomicU64,
 }
 
 /// An image the link gives, and its two times in the clock of Core Animation, in seconds.
@@ -296,6 +332,12 @@ impl LinkDelegate {
     fn deliver(&self, update: &CAMetalDisplayLinkUpdate) {
         crate::autorelease::per_call(|| {
             let ivars = self.ivars();
+            if MainThreadMarker::new().is_none() {
+                ivars
+                    .shared
+                    .delegate_off_main
+                    .fetch_add(1, Ordering::Relaxed);
+            }
             // `Acquire`: pairs with the `Release` of the death of the surface.
             if ivars.shared.finished.load(Ordering::Acquire) {
                 return;
@@ -424,14 +466,16 @@ struct MainTable {
 impl MainTable {
     /// An entry for `held`: a free one, or one more (off the image, it may allocate). The list
     /// of the free ranks keeps room for every entry, so that giving one back never allocates.
-    fn insert(&mut self, held: Held) -> Result<u32, BridgeError> {
+    fn insert(&mut self, held: Held) -> Result<u32, (BridgeError, Held)> {
         if let Some(rank) = self.free.pop()
             && let Some(entry) = self.entries.get_mut(rank as usize)
         {
             entry.held = Some(held);
             return Ok(rank);
         }
-        let rank = u32::try_from(self.entries.len()).map_err(|_| BridgeError::TableFull)?;
+        let Ok(rank) = u32::try_from(self.entries.len()) else {
+            return Err((BridgeError::TableFull, held));
+        };
         self.free.reserve(self.entries.len() + 1);
         self.entries.push(Entry {
             generation: 0,
@@ -676,7 +720,10 @@ pub fn create_surface(
         });
         let entry = match placed {
             Ok(entry) => entry,
-            Err(refused) => return Err(refused),
+            Err((refused, held)) => {
+                held.end();
+                return Err(refused);
+            }
         };
         // Under Metal 4, the images of the layer are resident through its own residency set,
         // which every queue that may present takes (P180).
@@ -746,6 +793,15 @@ fn apply_desc(layer: &CAMetalLayer, desc: &LayerDesc) {
     layer.setWantsExtendedDynamicRangeContent(desc.extended_range);
 }
 
+/// A side of the images of a layer in whole pixels, bounded by the largest side of the device: the
+/// size `resize_layer` posed is one of them, checked; any other value is brought inside.
+fn whole_pixels(side: f64, largest: u32) -> u32 {
+    let bounded = side.clamp(0.0, f64::from(largest));
+    // The size posed is whole and inside `0..=largest`: the cast drops no whole part; it gives
+    // zero for a NaN.
+    bounded as u32
+}
+
 /// The size of the images of a layer, in the type of the layer.
 fn size_of(extent: LayerExtent) -> NSSize {
     NSSize::new(f64::from(extent.width), f64::from(extent.height))
@@ -772,12 +828,13 @@ impl BridgeSurface {
         SurfaceCounters {
             missed: self.missed,
             link_refused: self.shared.refused.load(Ordering::Relaxed),
+            delegate_off_main: self.shared.delegate_off_main.load(Ordering::Relaxed),
         }
     }
 
     /// Sets the layer to `desc` (F21 `configure`; P84, P111), from the thread that holds the
     /// surface: the images taken before belong to the chain before, and are refused at their
-    /// presentation (the generation moves on). The color space is not set by this lot: it needs
+    /// presentation (the generation moves on). The color space is not set: it needs
     /// `CGColorSpace`, of a crate the design does not take.
     pub fn configure(&mut self, desc: &LayerDesc) -> Result<(), BridgeError> {
         check_desc(desc)?;
@@ -792,18 +849,22 @@ impl BridgeSurface {
     /// and those still out are refused at their presentation. Never waits; the link, posed on the layer, is not touched.
     pub fn recreate(&mut self) {
         let size = self.layer.0.drawableSize();
-        // The size was set by `resize_layer`, checked against the largest side, in whole pixels.
         self.extent = LayerExtent {
-            width: size.width as u32,
-            height: size.height as u32,
+            width: whole_pixels(size.width, self.largest_side),
+            height: whole_pixels(size.height, self.largest_side),
         };
         self.next_generation();
     }
 
+    /// A new chain: the images held, the image of the newest update, and those waiting in the
+    /// sink, all of the chain before, are let go.
     fn next_generation(&mut self) {
         self.generation += 1;
         self.link_image = None;
         while self.held.try_recv().is_ok() {}
+        if let Some(sink) = &self.sink {
+            while sink.try_recv().is_ok() {}
+        }
     }
 
     /// Sets the size of the layer's images to `extent`, and the frame of its child view (AppKit)
@@ -831,11 +892,6 @@ impl BridgeSurface {
         Ok(())
     }
 
-    /// Whether the surface has a live link: then no presentation at a time (P158).
-    pub(crate) fn linked(&self) -> bool {
-        self.sink.is_some()
-    }
-
     /// Makes the display link of the layer, on the main thread (F21 `display_link`; P154 to
     /// P156): its description within the bounds of P155 (`gpu.surface.link_out_of_bounds`); the
     /// link made on this surface's layer, its delegate made once with it, its latency and range
@@ -852,7 +908,17 @@ impl BridgeSurface {
         sweep(main);
         let latency = link_latency(desc.latency_frames)?;
         let range = link_range(&desc.rate)?;
-        let (sending, receiving) = sync_channel(1);
+        // Never a link while a presentation at a time is accepted and not given to the API, and
+        // never such a presentation once a link is (P158): each side raises its own word, then
+        // reads the other's, all in sequential consistency, so at least one sees the other.
+        self.shared.linked.store(true, Ordering::SeqCst);
+        if self.shared.timed.load(Ordering::SeqCst) > 0 {
+            if self.sink.is_none() {
+                self.shared.linked.store(false, Ordering::SeqCst);
+            }
+            return Err(BridgeError::TargetTimeWithLink);
+        }
+        let (sending, receiving) = sync_channel(SINK_PLACES);
         let delegate = LinkDelegate::made(
             main,
             LinkIvars {
@@ -875,18 +941,29 @@ impl BridgeSurface {
         let rank = self.entry;
         let link = Link { native, delegate };
         let placed = with_table(main, |table| {
-            let entry = table.entries.get_mut(rank as usize)?;
-            let held = entry.held.as_mut()?;
+            let Some(entry) = table.entries.get_mut(rank as usize) else {
+                return Err(link);
+            };
+            let Some(held) = entry.held.as_mut() else {
+                return Err(link);
+            };
             let before = held.link.replace(link);
             if before.is_some() {
                 entry.generation += 1;
             }
-            Some((entry.generation, before))
+            Ok((entry.generation, before))
         });
-        let (generation, before) = placed.ok_or(BridgeError::LinkEnded)?;
+        let (generation, before) = match placed {
+            Ok(placed) => placed,
+            Err(unplaced) => {
+                unplaced.end();
+                return Err(BridgeError::LinkEnded);
+            }
+        };
         if let Some(before) = before {
             before.end();
         }
+
         self.sink = Some(receiving);
         self.link_image = None;
         Ok(DisplayLinkControl { rank, generation })
@@ -981,6 +1058,8 @@ impl BridgeSurface {
             generation: self.generation,
             image: Some(image),
             home: self.home.clone(),
+            shared: Arc::clone(&self.shared),
+            timed: false,
         }
     }
 
@@ -1005,8 +1084,10 @@ impl Drop for BridgeSurface {
                 queue.removeResidencySet(&images);
             }
         }
-        if let Some(main) = MainThreadMarker::new()
-            && let Some(held) = with_table(main, |table| table.take(self.entry))
+        // The table of the main thread may be gone already when the surface dies at the end of
+        // that thread: then there is nothing left to end.
+        if MainThreadMarker::new().is_some()
+            && let Ok(Some(held)) = MAIN_TABLE.try_with(|table| table.borrow_mut().take(self.entry))
         {
             held.end();
         }
@@ -1022,6 +1103,10 @@ pub struct SurfaceImage {
     generation: u64,
     image: Option<LayerImage>,
     home: SyncSender<HeldImage>,
+    /// What its surface shares: its link, and the presentations at a time (P158).
+    shared: Arc<SurfaceShared>,
+    /// Whether it is accepted for a presentation at a time.
+    timed: bool,
 }
 
 impl SurfaceImage {
@@ -1041,6 +1126,28 @@ impl SurfaceImage {
         self.drawable().map(|drawable| drawable.texture())
     }
 
+    /// Marks the image as presented at a time (P158): refused if its surface has a link, or gets
+    /// one meanwhile (`gpu.surface.target_time_with_link`); else no link is accepted until the image
+    /// dies. Two operations in sequential consistency, and one more if refused.
+    pub(crate) fn aim_at_a_time(&mut self) -> Result<(), BridgeError> {
+        if self.timed {
+            return Ok(());
+        }
+        self.shared.timed.fetch_add(1, Ordering::SeqCst);
+        if self.shared.linked.load(Ordering::SeqCst) {
+            self.shared.timed.fetch_sub(1, Ordering::SeqCst);
+            return Err(BridgeError::TargetTimeWithLink);
+        }
+        self.timed = true;
+        Ok(())
+    }
+
+    /// Lets the image go without presentation and without holding it: of a chain it no longer
+    /// matches (P84).
+    pub(crate) fn retire(mut self) {
+        drop(self.image.take());
+    }
+
     /// Takes the drawable out for its presentation: once taken, nothing gives it back to the
     /// surface (P153).
     pub(crate) fn take_presented(&mut self) -> Option<LayerImage> {
@@ -1050,6 +1157,10 @@ impl SurfaceImage {
 
 impl Drop for SurfaceImage {
     fn drop(&mut self) {
+        if self.timed {
+            // After the native call, or with its batch thrown away: a link may come again.
+            self.shared.timed.fetch_sub(1, Ordering::SeqCst);
+        }
         if let Some(image) = self.image.take() {
             // The surface gone, or its held images at their count: the image is let go.
             let _ = self.home.try_send(HeldImage {
@@ -1101,12 +1212,28 @@ fn link_range(range: &FrameRateRange) -> Result<CAFrameRateRange, BridgeError> {
 /// shared::<t3dd_metal_bridge::DisplayLinkControl>();
 /// ```
 ///
-/// `display_link_control_needs_the_main_thread`: a setting without the marker of the main thread
-/// does not compile.
+/// `display_link_control_needs_the_main_thread`: a setting takes the marker of the main thread,
+///
+/// ```
+/// fn paused(
+///     control: t3dd_metal_bridge::DisplayLinkControl,
+///     main: t3dd_metal_bridge::MainThreadMarker,
+/// ) {
+///     let _ = control.set_paused(true, main);
+/// }
+/// ```
+///
+/// which cannot go to another thread with the control, so this does not compile (the control is
+/// `Send`; the marker is not):
 ///
 /// ```compile_fail
-/// fn paused(control: &t3dd_metal_bridge::DisplayLinkControl) {
-///     let _ = control.set_paused(true);
+/// fn paused_elsewhere(
+///     control: t3dd_metal_bridge::DisplayLinkControl,
+///     main: t3dd_metal_bridge::MainThreadMarker,
+/// ) {
+///     std::thread::spawn(move || {
+///         let _ = control.set_paused(true, main);
+///     });
 /// }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
