@@ -834,9 +834,17 @@ impl Subscription {
 }
 
 /// The notification that the list of resources changed.
-const RESOURCES_LIST_CHANGED: &str = "notifications/resources/list_changed";
+pub(crate) const RESOURCES_LIST_CHANGED: &str = "notifications/resources/list_changed";
 /// The notification that the list of tools changed.
-const TOOLS_LIST_CHANGED: &str = "notifications/tools/list_changed";
+pub(crate) const TOOLS_LIST_CHANGED: &str = "notifications/tools/list_changed";
+
+/// The notification `method` that a list changed, on the connection (`2025-11-25`): made at a
+/// change of a list alone, never at a request.
+pub(crate) fn list_changed_line(method: &str) -> Vec<u8> {
+    json!({"jsonrpc": "2.0", "method": method})
+        .to_string()
+        .into_bytes()
+}
 
 /// The `_meta` of a message of the stream `id`.
 fn stream_meta(id: &Value) -> Value {

@@ -15,12 +15,14 @@ use crate::host::McpHost;
 use crate::pages::Page;
 use crate::places::{Place, Places};
 use crate::server::{
-    Changed, Completion, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_REQUEST, LIST_CHANGED,
-    METHOD_NOT_FOUND, McpServer, Opened, Outcome, PARSE_ERROR, PreparedCall, RESOURCES_CHANGED,
-    RpcError, answer, answer_error, cancel_job, list_head, list_tail, progress_notification,
-    request_revision, served, watch, zero_waits,
+    Changed, Completion, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND,
+    McpServer, Opened, Outcome, PARSE_ERROR, PreparedCall, RpcError, answer, answer_error,
+    cancel_job, list_head, list_tail, progress_notification, request_revision, served, watch,
+    zero_waits,
 };
-use crate::subscriptions::{WatchPace, WatchRead};
+use crate::subscriptions::{
+    RESOURCES_LIST_CHANGED, TOOLS_LIST_CHANGED, WatchPace, WatchRead, list_changed_line,
+};
 
 /// One message the server writes: bytes already made, or the answer of a list whose page is
 /// written as it was serialized.
@@ -165,10 +167,10 @@ pub(crate) fn changed_lines(changed: Changed, latest: bool, lines: &mut Vec<Line
         return;
     }
     if changed.tools {
-        lines.push(Line::Bytes(LIST_CHANGED.to_vec()));
+        lines.push(Line::Bytes(list_changed_line(TOOLS_LIST_CHANGED)));
     }
     if changed.resources {
-        lines.push(Line::Bytes(RESOURCES_CHANGED.to_vec()));
+        lines.push(Line::Bytes(list_changed_line(RESOURCES_LIST_CHANGED)));
     }
 }
 

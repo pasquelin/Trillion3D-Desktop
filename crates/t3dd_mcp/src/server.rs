@@ -1614,13 +1614,6 @@ pub(crate) const fn list_tail(latest: bool) -> &'static [u8] {
     if latest { b"}" } else { b"}}" }
 }
 
-/// The bytes of the notification that the list of resources changed, on the connection.
-pub(crate) const RESOURCES_CHANGED: &[u8] =
-    b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/resources/list_changed\"}";
-/// The bytes of the notification that the list of tools changed, on the connection.
-pub(crate) const LIST_CHANGED: &[u8] =
-    b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}";
-
 /// The bytes of the notification of progress of `answer`, when it has one to tell.
 pub(crate) fn progress_notification(answer: &ToolAnswer) -> Option<Vec<u8>> {
     let (token, done, total) = answer.progress.as_ref()?;
