@@ -7,9 +7,10 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use t3dd_base::{Nanos, TickIndex, TrackId};
+use t3dd_command::Registry;
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_frame::conductor::FrameSettings;
-use t3dd_frame::service::{ServiceTemplate, SettingsFanout};
+use t3dd_frame::service::{ServiceGraph, ServiceTemplate, SettingsFanout};
 use t3dd_frame::settings::FrameServiceSettings;
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{SettingSetDecl, SettingValue, SettingsVersion};
@@ -52,25 +53,52 @@ pub(crate) fn two_tracks_of(
     prepare: impl FnOnce(&mut SettingsService),
     fanout: Option<Box<dyn SettingsFanout>>,
 ) -> (Rig, TrackId, TrackId) {
+    two_tracks_with(sets, prepare, fanout, |rig| {
+        service_graph(rig, ServiceTemplate::track())
+    })
+}
+
+/// `two_tracks_of`, the graph of service of the second track the one `other` makes.
+pub(crate) fn two_tracks_with(
+    sets: &[(&'static str, &'static SettingSetDecl)],
+    prepare: impl FnOnce(&mut SettingsService),
+    fanout: Option<Box<dyn SettingsFanout>>,
+    other: impl FnOnce(&Rig) -> ServiceGraph,
+) -> (Rig, TrackId, TrackId) {
     let mut rig = Rig::new(2, &FrameSettings::default());
     let registry = Arc::new(test_commands());
     let main_service = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
     let service = service_graph(&rig, main_service);
     let (main, _) = add_served_track(&mut rig, "l3b.main", &[core(&SECOND)], false, service);
-    let service = service_graph(&rig, ServiceTemplate::track());
+    let service = other(&rig);
     let (other, _) = add_served_track(&mut rig, "l3b.other", &[core(&SECOND)], false, service);
+    let tracks = [(main, "main"), (other, "other")];
+    serve_settings(&mut rig, &registry, &tracks, sets, prepare, fanout);
+    (rig, main, other)
+}
+
+/// Gives the main track of `rig` a settings service of the sets `sets` and the commands of
+/// `registry`, in which each of `tracks` is born under its name, its copies installed; the
+/// service, made by `prepare`, given to the conductor with `fanout`.
+pub(crate) fn serve_settings(
+    rig: &mut Rig,
+    registry: &Registry,
+    tracks: &[(TrackId, &str)],
+    sets: &[(&'static str, &'static SettingSetDecl)],
+    prepare: impl FnOnce(&mut SettingsService),
+    fanout: Option<Box<dyn SettingsFanout>>,
+) {
     let mut settings = Box::new(test_settings_service(registry_of(sets)));
-    for (track, name) in [(main, "main"), (other, "other")] {
+    for &(track, name) in tracks {
         let copies = settings
             .registry_mut()
             .track_born(track, Some(key(name)), None);
-        install_copies(&mut rig, track, copies);
+        install_copies(rig, track, copies);
     }
     prepare(&mut settings);
-    let mut given = main_settings(&registry, settings);
+    let mut given = main_settings(registry, settings);
     given.fanout = fanout;
     rig.conductor.set_settings_service(given);
-    (rig, main, other)
 }
 
 #[test]

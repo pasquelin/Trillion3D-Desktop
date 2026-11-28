@@ -6,23 +6,31 @@
 //! S2 of the main track reads the values that wait, the conductor has the next lot of service
 //! of the track reload with them — node S6 reserves the ring that the steps pending need, put
 //! in place once the slots of the ring before are home — then says the target reloaded, and
-//! the value becomes the running one.
+//! the value becomes the running one. A reload the world refuses at node S6 leaves the world,
+//! the clock and the ring as they were, and goes again with the next lot of service.
 
-use t3dd_base::{Nanos, Rate, TrackId};
+use core::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use t3dd_base::{HasErrorCode, Nanos, Rate, TrackId};
+use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_frame::conductor::{FrameSettings, LotKind, TrackClockSettings};
-use t3dd_frame::service::ServiceTemplate;
+use t3dd_frame::ring::FrameRing;
+use t3dd_frame::service::{ServiceGraph, ServiceTemplate};
 use t3dd_frame::settings::{
     FrameLockstepSettings, FramePipelineSettings, FrameSimSettings, FrameTimeSettings,
     FrameVariableStepSettings,
 };
 use t3dd_settings::{Address, SettingSetDecl, SettingValue, TrackName};
+use t3dd_tasks::{ExclusiveOutcome, NodeKind, NodeSpec, RunInput, TaskContext, TaskFault};
 
 use super::commands::project_write;
-use super::service::two_tracks_of;
+use super::journal::lines_with;
+use super::service::{two_tracks_of, two_tracks_with};
 use super::trial::{TestSettings, add_served_track, service_graph};
 use crate::l2_common::facts::session_write;
 use crate::l2_common::settings::TRIAL_TRACK_SET;
-use crate::l2_common::{Rig, STEP_120, within};
+use crate::l2_common::{Excl, MODULE, Rig, STEP_120, lot, within};
 
 /// The five sets of the clock of a track, and one set beside them.
 const SETS: [(&str, &SettingSetDecl); 6] = [
@@ -348,5 +356,101 @@ fn a_reload_is_running_once_the_ring_is_in_place() {
                 "the value never ran"
             );
         }
+    });
+}
+
+/// The graph of service of a track, the frame's, after a node that, while `open` holds, opens
+/// a step on the world of the lot, and otherwise leaves the step it opened: node S6 then finds
+/// the world inside a step, and the world refuses the facts of the step.
+fn service_opening_a_step(rig: &Rig, open: &Arc<AtomicBool>) -> ServiceGraph {
+    let open = Arc::clone(open);
+    let mut spec = ServiceTemplate::track().assemble();
+    let run = move |ctx: &TaskContext<'_>, input: &mut dyn RunInput| {
+        let world = &mut lot(input).world;
+        if !open.load(Ordering::Acquire) {
+            world.abandon_step();
+        } else if world.step().is_none() {
+            // As node 1 opens a step: one version past the boundary.
+            let version = ctx.version();
+            let step = VersionRange {
+                start: WorldVersion(version.saturating_add(1)),
+                end: WorldVersion(version.saturating_add(2)),
+            };
+            world
+                .open_step(step)
+                .map_err(|error| TaskFault { code: error.code() })?;
+        }
+        Ok(ExclusiveOutcome::Continue)
+    };
+    let node = NodeSpec::new(
+        "test.open_step",
+        MODULE,
+        NodeKind::Exclusive(Box::new(Excl(Box::new(run)))),
+    );
+    spec.nodes.insert(0, node);
+    let compiled = match rig.scheduler.compile_graph(spec) {
+        Ok(compiled) => compiled,
+        Err(error) => panic!("the graph of service compiles: {error}"),
+    };
+    match compiled.bind(&mut ()) {
+        Ok(graph) => ServiceGraph { graph, main: false },
+        Err(refused) => panic!("the graph of service is bound: {}", refused.node),
+    }
+}
+
+#[test]
+fn a_refused_reload_waits_for_the_next_lot_of_service() {
+    within(|| {
+        let name = "frame.sim.max_backlog_ticks";
+        let wanted = 30;
+        let open = Arc::new(AtomicBool::new(false));
+        let (mut rig, main, track) = two_tracks_with(
+            &SETS,
+            |service| {
+                let index = service.registry().decl_index();
+                let entry = project_write(index, name, SettingValue::Unsigned(wanted), 1);
+                assert!(service.push(entry).is_ok());
+            },
+            None,
+            |rig| service_opening_a_step(rig, &open),
+        );
+        let wanted = u32::try_from(wanted).unwrap_or(u32::MAX);
+        // Paused: no lot of steps meets the step its lot of service leaves open.
+        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
+            let _ = sim.pause();
+        }
+        let limits = |rig: &Rig| {
+            rig.conductor
+                .tracks()
+                .get(track)
+                .map(|sim| sim.clock.limits())
+        };
+        let backlog = |rig: &mut Rig| rig.home_lot(track).world.rules().facts.max_backlog_ticks;
+        let slots = |rig: &Rig| rig.conductor.ring(track).map(FrameRing::slots);
+        let (limits_before, backlog_before, slots_before) =
+            (limits(&rig), backlog(&mut rig), slots(&rig));
+        assert!(limits_before.is_some_and(|limits| limits.max_backlog_ticks != wanted));
+        let refusal = "its world refused the facts of its step";
+        let said = lines_with("frame", refusal);
+        // The lot of service of the main track reads the steps tolerated late that wait for
+        // the reload; the lot of service of the track that takes it finds its world inside a
+        // step at node S6.
+        open.store(true, Ordering::Release);
+        rig.ask_service(main);
+        let at = rig.conductor.time();
+        rig.settle(at);
+        // Refused: the world, the clock and the ring as they were; counted and said.
+        assert_eq!(rig.conductor.status().clock_reloads_refused, 1);
+        assert_eq!(limits(&rig), limits_before);
+        assert_eq!(backlog(&mut rig), backlog_before);
+        assert_eq!(slots(&rig), slots_before);
+        assert_eq!(lines_with("frame", refusal), said + 1);
+        // The next lot of service takes it.
+        open.store(false, Ordering::Release);
+        rig.ask_service(track);
+        rig.settle(at);
+        assert!(limits(&rig).is_some_and(|limits| limits.max_backlog_ticks == wanted));
+        assert_eq!(backlog(&mut rig), wanted);
+        assert_eq!(rig.conductor.status().clock_reloads_refused, 1);
     });
 }
