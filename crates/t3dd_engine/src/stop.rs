@@ -66,15 +66,7 @@ pub fn stop(
     report.workers_left = Arc::try_unwrap(scheduler)
         .ok()
         .map(|scheduler| scheduler.stop().workers_left);
-    report.registry_ended_here = match Arc::try_unwrap(commands) {
-        Ok(registry) => {
-            drop(registry);
-            true
-        }
-        Err(shared) => {
-            drop(shared);
-            false
-        }
-    };
+    // The registry, or this hold of it, is let go here, on the thread of the facade.
+    report.registry_ended_here = Arc::try_unwrap(commands).is_ok();
     report
 }

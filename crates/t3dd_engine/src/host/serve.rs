@@ -3,12 +3,10 @@
 //! until the server ends; then the stop, in its order.
 
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock, PoisonError};
 
-use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec};
-
-use super::ServedBy;
+use super::{ServedBy, service_thread};
 use crate::boot::RunningHost;
 use crate::service_only::LoopWaker;
 use crate::stop::{StopReport, stop};
@@ -21,9 +19,7 @@ pub type Serve = Box<dyn FnOnce(ServedBy) -> std::io::Result<()> + Send>;
 
 /// The end of the server, as the facade waits for it.
 struct ServerEnd {
-    /// Whether it ended.
-    ended: AtomicBool,
-    /// What it returned.
+    /// What it returned, once it ended.
     outcome: OnceLock<std::io::Result<()>>,
     /// What wakes the loop.
     waker: Arc<LoopWaker>,
@@ -33,7 +29,6 @@ impl ServerEnd {
     /// Says the server ended with `outcome`, and wakes the loop.
     fn end(&self, outcome: std::io::Result<()>) {
         let _first = self.outcome.set(outcome);
-        self.ended.store(true, Ordering::Release);
         self.waker.wake();
     }
 }
@@ -44,7 +39,7 @@ struct EndsOnDrop(Arc<ServerEnd>);
 
 impl Drop for EndsOnDrop {
     fn drop(&mut self) {
-        if !self.0.ended.load(Ordering::Acquire) {
+        if self.0.outcome.get().is_none() {
             self.0
                 .end(Err(std::io::Error::other("the server of the host unwound")));
         }
@@ -81,21 +76,13 @@ impl RunningHost {
             threads: Arc::clone(&threads),
         };
         let end = Arc::new(ServerEnd {
-            ended: AtomicBool::new(false),
             outcome: OnceLock::new(),
             waker: Arc::clone(service_loop.waker()),
         });
         let ending = EndsOnDrop(Arc::clone(&end));
-        let spec = DedicatedSpec {
-            name: SERVER_THREAD,
-            role: DedicatedRole::Service,
-            class: None,
-            stack_bytes: None,
-            occupancy: CoreOccupancy::Sleeping,
-        };
         state.serving.store(true, Ordering::Release);
         let started = service_loop.scheduler.spawn_dedicated(
-            spec,
+            service_thread(SERVER_THREAD),
             Box::new(move |_context| {
                 let ending = ending;
                 let outcome = serve(served);
@@ -109,7 +96,7 @@ impl RunningHost {
                 .push(thread),
             Err(refused) => end.end(Err(std::io::Error::other(refused.to_string()))),
         }
-        service_loop.run_until(&|_| end.ended.load(Ordering::Acquire));
+        service_loop.run_until(&|_| end.outcome.get().is_some());
         state.serving.store(false, Ordering::Release);
         let report = stop(service_loop, &threads);
         let code = match end.outcome.get() {

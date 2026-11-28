@@ -480,11 +480,10 @@ const HOST_KIND: &str = "host.kind";
 /// Whether the host the facts describe plays images: every kind but `tool` and `server`; a
 /// fact absent reads as a host that plays images.
 fn plays_images(view: &FactView<'_>) -> bool {
-    !view.text(HOST_KIND).is_some_and(|kind| {
-        [HostKind::Tool, HostKind::Server]
-            .into_iter()
-            .any(|without| without.as_str() == kind)
-    })
+    !matches!(
+        view.text(HOST_KIND).map(HostKind::parse),
+        Some(Ok(HostKind::Tool | HostKind::Server))
+    )
 }
 
 /// `task.service_class`, on the facts.

@@ -45,7 +45,7 @@ use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 pub use world::ServiceOnlyWorld;
 
 use crate::boot::facts::{ALLOWED, energy_facts, topology_facts};
-use crate::host::HostState;
+use crate::host::{HostState, rank_of};
 use crate::settings::apply::{ChangedParts, SocleInForce, Targets};
 use crate::settings::boundary::BOUNDARY_READER;
 use crate::settings::command::{CommandPlaySettings, CommandSettings};
@@ -272,11 +272,6 @@ const NO_CALL: u32 = 0;
 /// Fixed (structure): the reads of a boundary are played from the first.
 const FIRST_READ: u32 = 0;
 
-/// A duration of microseconds as nanoseconds.
-fn micros(us: u64) -> NanoDuration {
-    NanoDuration(us.saturating_mul(NS_PER_US))
-}
-
 impl ServiceOnlyLoop {
     /// The budget of a lot, `engine.service_only.lot_budget_us`.
     pub fn lot_budget(&self) -> NanoDuration {
@@ -353,10 +348,7 @@ impl ServiceOnlyLoop {
         let mut parts = ChangedParts::default();
         for (set, _fields, values) in registry.changed_sets() {
             parts.mark(set);
-            if let Some(rank) = self
-                .host_sets
-                .iter()
-                .position(|held| core::ptr::eq(*held, set))
+            if let Some(rank) = rank_of(self.host_sets, set)
                 && let Some(follower) = self.state.followers.get(rank).and_then(|slot| slot.get())
             {
                 follower(values);
@@ -399,7 +391,7 @@ impl ServiceOnlyLoop {
     fn follow_loop_settings(&mut self) {
         let registry = self.lent.service.registry();
         let own = resolved::<ServiceOnlySettings>(registry, ServiceOnlySettings::DECL);
-        self.lot_budget = micros(own.lot_budget_us);
+        self.lot_budget = Self::lot_budget_us(own.lot_budget_us);
         if let (Some(budget), Some(play)) = (
             registry.current(CommandSettings::DECL, None),
             registry.current(CommandPlaySettings::DECL, None),
@@ -660,7 +652,7 @@ impl ServiceOnlyLoop {
 
     /// The duration of a lot of `us` microseconds.
     pub fn lot_budget_us(us: u64) -> NanoDuration {
-        micros(us)
+        NanoDuration(us.saturating_mul(NS_PER_US))
     }
 
     /// The lots the loop ran so far.

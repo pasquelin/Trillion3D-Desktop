@@ -13,9 +13,8 @@ use t3dd_tasks::{
 };
 use t3dd_topology::{CpuTopology, EnergyState, ThermalLevel, read_topology};
 
-use crate::boot::facts::{energy_of, power_of};
-
 use crate::boot::error::{self, EngineError};
+use crate::boot::facts::{energy_of, power_of};
 use crate::settings::command::CommandCoreSettings;
 use crate::settings::memory::MemorySets;
 use crate::settings::{authored, task_sets};
@@ -99,17 +98,15 @@ const THROTTLED: &str = "cpu.throttled";
 const LEVEL_RATIO: &str = "cpu.level_ratio";
 
 impl SchedulerFacts {
-    /// The facts of `reading` that changed since the last call, into `out`; whether one did.
-    /// Nothing allocates when nothing changed.
-    pub fn changed(&mut self, reading: &ThrottleReading, out: &mut Option<FactSet>) -> bool {
-        let mut any = false;
+    /// The facts of `reading` that changed since the last call, into `out`. Nothing allocates
+    /// when nothing changed.
+    pub fn changed(&mut self, reading: &ThrottleReading, out: &mut Option<FactSet>) {
         if reading.throttled != self.throttled {
             self.throttled = reading.throttled;
             out.get_or_insert_with(FactSet::new).set(
                 THROTTLED,
                 reading.throttled.map_or(FactValue::Absent, FactValue::Bool),
             );
-            any = true;
         }
         if reading.level_ratio != self.level_ratio {
             self.level_ratio = reading.level_ratio;
@@ -119,9 +116,7 @@ impl SchedulerFacts {
                     .level_ratio
                     .map_or(FactValue::Absent, FactValue::Float),
             );
-            any = true;
         }
-        any
     }
 }
 
@@ -150,15 +145,14 @@ impl EnergyFollower {
         }
     }
 
-    /// Passes the state the facts give when it changed; whether it did.
-    pub fn follow(&mut self, scheduler: &Scheduler, facts: &FactSet) -> bool {
+    /// Passes the state the facts give when it changed.
+    pub fn follow(&mut self, scheduler: &Scheduler, facts: &FactSet) {
         let (low_power, thermal) = power_of(facts);
         if (low_power, thermal) == (self.low_power, self.thermal) {
-            return false;
+            return;
         }
         scheduler.set_energy_state(&energy_of(facts, &self.read));
         self.low_power = low_power;
         self.thermal = thermal;
-        true
     }
 }
