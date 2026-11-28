@@ -16,6 +16,7 @@ use t3dd_tasks::{
     TaskTraits, ThreadKind,
 };
 
+use crate::l2_common::journal::{journal_holds, journal_holds_after};
 use crate::l2_common::settings::key;
 use crate::l2_common::{
     ImageProbe, Lift, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, graph_of,
@@ -328,48 +329,6 @@ fn close_takes_back_its_lots_and_unregisters_its_port() {
     });
 }
 
-/// The search of a text among the messages of the journal.
-struct TextSearch<'a> {
-    text: &'a str,
-    found: bool,
-}
-
-impl t3dd_journal::JournalSink for TextSearch<'_> {
-    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-        let mut message = String::new();
-        if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
-            self.found = true;
-        }
-    }
-
-    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
-}
-
-/// Whether the channel `frame` of the journal holds `text`, once the records written so far
-/// are drained into its history.
-fn in_journal(text: &str) -> bool {
-    in_journal_after(0, text)
-}
-
-/// Whether the channel `frame` of the journal holds `text` in a record after `after`.
-fn in_journal_after(after: u64, text: &str) -> bool {
-    let filter = t3dd_journal::JournalFilter {
-        channel: Some("frame"),
-        ..t3dd_journal::JournalFilter::ALL
-    };
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(10) {
-        let _ = t3dd_journal::drain();
-        let mut search = TextSearch { text, found: false };
-        let _ = t3dd_journal::read_after(after, &filter, &mut search);
-        if search.found {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    false
-}
-
 #[test]
 fn lockstep_raise_of_pending_ticks_is_journaled() {
     within(|| {
@@ -389,7 +348,7 @@ fn lockstep_raise_of_pending_ticks_is_journaled() {
             .get(track)
             .map(|track| track.clock.limits().max_pending_ticks);
         assert_eq!(limits, Some(6), "raised to the steps of one image");
-        assert!(in_journal("max_pending_ticks raised from 3 to 6"));
+        assert!(journal_holds("max_pending_ticks raised from 3 to 6"));
         // Without lockstep, nothing is raised.
         let plain = FrameSettings {
             max_pending_ticks: Some(3),
@@ -661,7 +620,7 @@ fn conductor_dropped_without_close_says_so() {
         }
         let mark = journal_mark();
         drop(rig);
-        assert!(in_journal_after(
+        assert!(journal_holds_after(
             mark,
             "a frame conductor was dropped without close: its port of end and the slots of the graphs of its 7 tracks stay taken"
         ));

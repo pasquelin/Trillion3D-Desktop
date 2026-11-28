@@ -4,6 +4,7 @@
 //! settings of the tests. The one test program of the lot uses all of it.
 
 pub mod facts;
+pub mod journal;
 pub mod scenarios;
 pub mod settings;
 
