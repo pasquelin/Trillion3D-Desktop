@@ -16,8 +16,9 @@ use serde_json::{Value, json};
 /// One core, in percent of a core: the unit of a load as `ps` gives it.
 pub const ONE_CORE_PERCENT: u64 = 100;
 
-/// The least limit given, in percent of one core: a limit of none would never let a run start.
-/// The build-time tool reads it as the least of the same setting.
+/// Setting bound (dev.bench.load_limit_percent): the least limit given, in percent of one core:
+/// a limit of none would never let a run start. The build-time tool reads it as the least of
+/// the same setting.
 pub const LEAST_LOAD_LIMIT_PERCENT: u64 = 1;
 
 /// The word that asks for the rule, in place of a number, in the setting of the limit.

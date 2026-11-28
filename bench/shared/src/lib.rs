@@ -274,12 +274,19 @@ const TRIAL_OUTPUT: &str = "trial.json";
 const FAILED_OUTPUT: &str = "failed.json";
 /// Where a result that could not be written is kept, in the raw folder of its run.
 const UNWRITTEN_OUTPUT: &str = "unwritten.json";
-/// The shortest pause between two looks at the load, [`POLL`]: a pause of none would spin.
-/// The build-time tool reads it as the least of the same setting.
+/// Setting bound (dev.bench.poll_seconds): the shortest pause between two looks at the load,
+/// [`POLL`]: a pause of none would spin. The build-time tool reads it as the least of the same
+/// setting.
 pub const LEAST_POLL_SECONDS: u64 = 1;
-/// The fewest busiest programs written in the conditions, [`LISTED`]: none, a result that
-/// lists no program. The build-time tool reads it as the least of the same setting.
+/// Setting bound (dev.bench.listed_processes): the fewest busiest programs written in the
+/// conditions, [`LISTED`]: none, a result that lists no program. The build-time tool reads it
+/// as the least of the same setting.
 pub const LEAST_LISTED_PROCESSES: u64 = 0;
+/// Setting bound (dev.bench.thermal_pressure_limit): the highest limit of the thermal pressure,
+/// [`THERMAL_LIMIT`]: the highest level a system the benches read gives, 4 on macOS (critical;
+/// Linux and Android give 1 at most), so that a higher limit would admit nothing more. The
+/// build-time tool reads it as the most of the same setting.
+pub const MOST_THERMAL_PRESSURE_LIMIT: u64 = 4;
 
 /// A setting of the machine side: the variable a bench sets it by, its key among the settings
 /// of the build-time tool (`dev.bench.<key>`), the same setting, and its default, written once
@@ -436,6 +443,17 @@ fn whole_setting_in(lookup: Lookup, name: &str, default: u64, least: u64) -> Res
     Ok(value)
 }
 
+/// The value `value` of the machine setting `setting`, at most `most`.
+fn at_most(setting: SettingName, value: u64, most: u64) -> Result<u64, Stop> {
+    if value > most {
+        return Err(Stop::Usage(format!(
+            "{} must be at most {most}, not {value}",
+            setting.variable
+        )));
+    }
+    Ok(value)
+}
+
 /// The whole number `text` of the setting `name`.
 fn whole(name: &str, text: &str) -> Result<u64, Stop> {
     text.parse()
@@ -517,7 +535,11 @@ impl MachineSettings {
             tools: list_setting(lookup, TOOLS)?,
             listed: usize::try_from(whole_of(LISTED, LEAST_LISTED_PROCESSES)?)
                 .map_err(|_| Stop::Usage(format!("{} is too large", LISTED.variable)))?,
-            thermal_limit: whole_of(THERMAL_LIMIT, 0)?,
+            thermal_limit: at_most(
+                THERMAL_LIMIT,
+                whole_of(THERMAL_LIMIT, 0)?,
+                MOST_THERMAL_PRESSURE_LIMIT,
+            )?,
         })
     }
 

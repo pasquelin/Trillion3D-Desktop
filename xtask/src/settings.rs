@@ -250,24 +250,27 @@ const LISTED_DEFAULT: u32 = machine_number(&bench_runner::LISTED);
 /// The default of `dev.bench.thermal_pressure_limit`, that of the machine side.
 const THERMAL_LIMIT_DEFAULT: u32 = machine_number(&bench_runner::THERMAL_LIMIT);
 
-/// The least `least` of a setting of the machine side of the benches, in 32 bits: its width
+/// The bound `bound` of a setting of the machine side of the benches, in 32 bits: its width
 /// checked at compile time, so that the conversion never cuts it.
-const fn machine_least(least: u64) -> u32 {
+const fn machine_bound(bound: u64) -> u32 {
     assert!(
-        least <= u32::MAX as u64,
-        "a least of the machine side of the benches holds in 32 bits"
+        bound <= u32::MAX as u64,
+        "a bound of the machine side of the benches holds in 32 bits"
     );
-    least as u32
+    bound as u32
 }
 
 /// The least of `dev.bench.load_limit_percent` given as a number, that of the machine side.
-const LOAD_LIMIT_LEAST: u32 = machine_least(bench_runner::LEAST_LOAD_LIMIT_PERCENT);
+const LOAD_LIMIT_LEAST: u32 = machine_bound(bench_runner::LEAST_LOAD_LIMIT_PERCENT);
 
 /// The least of `dev.bench.poll_seconds`, that of the machine side.
-const POLL_LEAST: u32 = machine_least(bench_runner::LEAST_POLL_SECONDS);
+const POLL_LEAST: u32 = machine_bound(bench_runner::LEAST_POLL_SECONDS);
+
+/// The most of `dev.bench.thermal_pressure_limit`, that of the machine side.
+const THERMAL_LIMIT_MOST: u32 = machine_bound(bench_runner::MOST_THERMAL_PRESSURE_LIMIT);
 
 /// The least of `dev.bench.listed_processes`, that of the machine side.
-const LISTED_LEAST: u32 = machine_least(bench_runner::LEAST_LISTED_PROCESSES);
+const LISTED_LEAST: u32 = machine_bound(bench_runner::LEAST_LISTED_PROCESSES);
 
 /// The default of `dev.conformity.threads`, the constant of the conformity check, in 32 bits:
 /// its width checked at compile time, so that the conversion never cuts it.
@@ -410,11 +413,14 @@ pub struct BenchSettings {
               sources = "project, session", writer = author)]
     pub listed_processes: u32,
 
-    /// The highest thermal pressure of a machine at rest, on the scale of macOS, 0 to 4: by
-    /// default 0, nominal.
-    #[reflect(range(0..=4), unit = "none")]
+    /// The highest thermal pressure of a machine at rest, before and after a run: 0, nominal,
+    /// by default. On macOS, the level the system publishes, 0 to 4; on Linux and Android, 1
+    /// when a thermal zone with a cooling device bound to one of its passive trip points
+    /// reaches the lowest of them, 0 otherwise; on Windows and every other system, the
+    /// pressure is not read and holds no run back.
+    #[reflect(range(0..=THERMAL_LIMIT_MOST), unit = "none")]
     #[setting(default = THERMAL_LIMIT_DEFAULT, machine = none,
-              origin = "standard: the levels of the thermal pressure of macOS, com.apple.system.thermalpressurelevel",
+              origin = "standard: the levels of the thermal pressure the systems give, com.apple.system.thermalpressurelevel on macOS, the passive trip points of the thermal zones on Linux and Android (bench/shared/src/thermal.rs)",
               sources = "project, session", writer = author)]
     pub thermal_pressure_limit: u32,
 }
@@ -966,34 +972,48 @@ mod tests {
         Ok(())
     }
 
-    /// The bounds of a count of the machine side the tool takes are those the benches take:
-    /// the least, read there, accepted on both sides, the value below it refused on both, and
-    /// the greatest value of the tool accepted by the benches too.
+    /// The bounds of a count of the machine side the tool takes are those the benches take,
+    /// read there: each bound accepted on both sides, the value past it refused on both, up to
+    /// the greatest value of the tool.
     #[test]
     fn the_bounds_of_the_counts_of_the_machine_side_are_those_of_the_benches()
     -> crate::error::Result<()> {
         let root = bare()?;
-        for (setting, key, least) in [
+        let greatest = u64::from(u32::MAX);
+        for (setting, key, least, most) in [
             (
                 bench_runner::LOAD_LIMIT,
                 BenchSettings::LOAD_LIMIT_PERCENT,
                 bench_runner::LEAST_LOAD_LIMIT_PERCENT,
+                greatest,
             ),
             (
                 bench_runner::POLL,
                 BenchSettings::POLL_SECONDS,
                 bench_runner::LEAST_POLL_SECONDS,
+                greatest,
             ),
             (
                 bench_runner::LISTED,
                 BenchSettings::LISTED_PROCESSES,
                 bench_runner::LEAST_LISTED_PROCESSES,
+                greatest,
+            ),
+            (
+                bench_runner::THERMAL_LIMIT,
+                BenchSettings::THERMAL_PRESSURE_LIMIT,
+                0,
+                bench_runner::MOST_THERMAL_PRESSURE_LIMIT,
             ),
         ] {
-            let most = u64::from(u32::MAX);
-            for value in [Some(least), least.checked_sub(1), Some(most)]
-                .into_iter()
-                .flatten()
+            for value in [
+                Some(least),
+                least.checked_sub(1),
+                Some(most),
+                most.checked_add(1).filter(|above| *above <= greatest),
+            ]
+            .into_iter()
+            .flatten()
             {
                 let text = value.to_string();
                 let lookup = |name: &str| Ok((name == setting.variable).then(|| text.clone()));
@@ -1004,7 +1024,7 @@ mod tests {
                 assert_eq!(tool_takes, bench_takes, "{} = {value}", setting.variable);
                 assert_eq!(
                     bench_takes,
-                    value >= least,
+                    (least..=most).contains(&value),
                     "{} = {value}",
                     setting.variable
                 );
