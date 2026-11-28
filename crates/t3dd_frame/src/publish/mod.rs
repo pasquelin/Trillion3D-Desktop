@@ -19,6 +19,7 @@
 mod channel;
 mod lanes;
 mod record;
+mod sets;
 mod settings_copy;
 
 pub use channel::{ChannelDecls, ChannelsFull, PublishChannel, SlotChannels};
@@ -26,4 +27,5 @@ pub use lanes::{Lanes, PublicationFull, PublishedStep, SlotPublication};
 pub use record::{
     TRANSFORM_RECORD_ALIGN, TRANSFORM_RECORD_BYTES, TransformRecord, flags, split_position,
 };
+pub use sets::{CpuInterpolated, DISPLAY_SET_TYPES, LatePresented};
 pub use settings_copy::{SettingsExtraction, SlotSettings};

@@ -13,8 +13,12 @@ mod l2_common;
 use t3dd_alloc::{FrameBuffer, declare_account};
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_ecs::{Component, ReflectedValues, TypeRegistry};
 use t3dd_frame::clock::{SimClock, SimInstant};
-use t3dd_frame::publish::{SettingsExtraction, SlotSettings, TransformRecord, flags};
+use t3dd_frame::publish::{
+    CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, SettingsExtraction, SlotSettings,
+    TransformRecord, flags,
+};
 use t3dd_frame::ring::FrameSlot;
 use t3dd_frame::settings::FrameCadenceSettings;
 use t3dd_math::{Quat, Vec3, WorldPosition};
@@ -154,4 +158,27 @@ fn render_settings_are_copied_only_when_their_version_advanced() {
     first.restart();
     assert_eq!(extraction.extract(&world, &mut first), 0);
     assert!(!first.any_advanced());
+}
+
+#[test]
+fn display_sets_are_switches_of_the_world() {
+    let mut types = TypeRegistry::new();
+    types.declare(&DISPLAY_SET_TYPES);
+    let mut world = l2_common::world_of(&types, &l2_common::facts::test_rules());
+    let mut both = ReflectedValues(&[
+        (CpuInterpolated::DECL, &CpuInterpolated),
+        (LatePresented::DECL, &LatePresented),
+    ]);
+    let Ok(entity) = world.create_now(&mut both) else {
+        panic!("an entity in both sets");
+    };
+    let Some(cpu) = world.types().key_of::<CpuInterpolated>() else {
+        panic!("the switch is a type of the world");
+    };
+    // On at its birth; flipped without moving the entity, and a flip that changes nothing
+    // says so.
+    assert_eq!(world.is_enabled(entity, cpu), Ok(true));
+    assert_eq!(world.set_enabled_now(entity, cpu, false), Ok(true));
+    assert_eq!(world.set_enabled_now(entity, cpu, false), Ok(false));
+    assert_eq!(world.is_enabled(entity, cpu), Ok(false));
 }
