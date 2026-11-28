@@ -303,6 +303,9 @@ pub struct FrameConductor {
     /// The hook of the service lot placed while the main service state was out in a lot:
     /// placed in it when it comes back (frame-L3, amendment 12 point 65).
     kept_service_hook: Option<Option<ServiceHook>>,
+    /// The settings of the main track given while the main service state was out in a lot:
+    /// placed in it when it comes back (amendment 13 point 88 (b)).
+    pub(crate) kept_settings: Option<crate::service::MainSettings>,
     service_due: Option<Nanos>,
     stages: Vec<StageEntry>,
     master: Option<(OutputId, bool)>,
@@ -349,15 +352,20 @@ fn entry_in(entries: &mut [Option<TrackEntry>], track: TrackId) -> Option<&mut T
     entries.get_mut(usize::from(track.to_raw()))?.as_mut()
 }
 
-/// The main service state `load` comes home, from a lot back or refused: a hook placed while
-/// it was out (`kept`) is placed in it. A borrow of these two fields alone, beside the entries.
+/// The main service state `load` comes home, from a lot back or refused: a hook and settings
+/// placed while it was out (`kept`, `settings`) are placed in it. A borrow of these fields
+/// alone, beside the entries.
 fn home_main_load(
     home: &mut Option<Box<MainServiceLoad>>,
     kept: &mut Option<Option<ServiceHook>>,
+    settings: &mut Option<crate::service::MainSettings>,
     mut load: Box<MainServiceLoad>,
 ) {
     if let Some(hook) = kept.take() {
         load.hook = hook;
+    }
+    if let Some(settings) = settings.take() {
+        settings.place(&mut load);
     }
     *home = Some(load);
 }
@@ -519,6 +527,7 @@ impl FrameConductor {
             main_track: None,
             main_load: Some(Box::new(MainServiceLoad::new(owners))),
             kept_service_hook: None,
+            kept_settings: None,
             service_due: None,
             stages: Vec::new(),
             master: None,
@@ -1855,7 +1864,12 @@ impl FrameConductor {
             // Tracks or stages added while it was in flight: the lists reserved then, in
             // exchange for its own (amendment 9, point 30).
             load.exchange_room(&mut self.spare_owner_lists);
-            home_main_load(&mut self.main_load, &mut self.kept_service_hook, load);
+            home_main_load(
+                &mut self.main_load,
+                &mut self.kept_service_hook,
+                &mut self.kept_settings,
+                load,
+            );
         }
     }
 
@@ -2259,7 +2273,12 @@ impl FrameConductor {
                         services.give_back(bundle);
                     }
                     if let Some(load) = lot.service.main.take() {
-                        home_main_load(&mut self.main_load, &mut self.kept_service_hook, load);
+                        home_main_load(
+                            &mut self.main_load,
+                            &mut self.kept_service_hook,
+                            &mut self.kept_settings,
+                            load,
+                        );
                     }
                 }
                 entry.carrier = Some(input);

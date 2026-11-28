@@ -8,7 +8,7 @@ use core::any::Any;
 
 use t3dd_base::{FrameIndex, Nanos, TickIndex, TrackId};
 use t3dd_collections::SequencedRing;
-use t3dd_command::CallRecordEntry;
+use t3dd_command::{CallRecordEntry, CallSource, GlobalCommands};
 use t3dd_ecs::World;
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishedCopies, SettingsPublisher};
@@ -23,7 +23,7 @@ use super::port::LotKind;
 use super::service::ServiceBundle;
 use crate::clock::{LotPlan, RateAnchor, SimStep};
 use crate::ring::FrameSlot;
-use crate::service::ServiceHook;
+use crate::service::{ServiceHook, SettingsFanout};
 use crate::step::TrackBoundary;
 use crate::track::DatedQueue;
 
@@ -169,6 +169,12 @@ pub struct MainServiceLoad {
     pub settings: Option<Box<SettingsService>>,
     /// The ring of the global commands of the record of calls (frame-L3).
     pub global_record: Option<SequencedRing<CallRecordEntry>>,
+    /// What node S2 holds of its own from one pass to the next (`Registry::open_global`).
+    pub global: Option<GlobalCommands>,
+    /// The source the settings service calls `setting.user.save` by, at node S1.
+    pub saves: Option<CallSource>,
+    /// The hook told of each buffer node S2 deposits for a track; none for a host alone.
+    pub fanout: Option<Box<dyn SettingsFanout>>,
     /// The route of the buffers of the version the lot publishes.
     pub route: SettingsRoute,
     /// The lists of returns of the tracks and stages at home, exchanged for empty ones at
@@ -196,6 +202,9 @@ impl MainServiceLoad {
         Self {
             settings: None,
             global_record: None,
+            global: None,
+            saves: None,
+            fanout: None,
             route: SettingsRoute::new(owners),
             returned: Vec::with_capacity(owners),
             first_unplanned: Vec::with_capacity(owners),

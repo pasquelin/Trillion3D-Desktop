@@ -17,7 +17,7 @@ use t3dd_settings::{FieldIndex, SettingValue, SettingsEntry};
 use t3dd_tasks::ExclusiveOutcome;
 
 use super::commands::{test_commands, test_settings_service};
-use super::trial::{SECOND, add_served_track, core, install_copies, service_graph};
+use super::trial::{SECOND, add_served_track, core, install_copies, main_settings, service_graph};
 use crate::l2_common::facts::{registry_of, session_write};
 use crate::l2_common::settings::{TRIAL_OUTPUT_SET, TRIAL_TRACK_SET, key};
 use crate::l2_common::{
@@ -121,11 +121,8 @@ fn two_tracks_of(
             panic!("the service takes the entry");
         }
     }
-    // The registry of the tests keeps a record of the calls: its ring opens.
-    let Some(record) = registry.open_global_record() else {
-        panic!("the ring of the record of the global commands opens");
-    };
-    assert!(rig.conductor.set_settings_service(settings, record));
+    rig.conductor
+        .set_settings_service(main_settings(&registry, settings));
     (rig, main, other)
 }
 

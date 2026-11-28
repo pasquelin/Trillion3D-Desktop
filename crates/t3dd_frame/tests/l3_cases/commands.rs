@@ -54,10 +54,13 @@ pub fn commands_of(directory: &'static [KnownModule], sets: &[&'static CommandSe
     }
 }
 
+/// The number of the source of calls of the interface the service of the tests saves by.
+pub const SAVES_SOURCE: u32 = 9;
+
 /// The settings service of `registry`, its saves on a source of calls of the interface.
 pub fn test_settings_service(registry: SettingsRegistry) -> SettingsService {
     let compiler = registry.profile_compiler();
-    SettingsService::new(registry, compiler, CallSource::interface(9).id())
+    SettingsService::new(registry, compiler, CallSource::interface(SAVES_SOURCE).id())
 }
 
 /// The entry that swaps in a file of the project holding `value` for `name`, the `made`-th

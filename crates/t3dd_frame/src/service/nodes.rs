@@ -1,12 +1,14 @@
 //! The nodes of the graph of service (`docs/design/frame.md` §3.8, amendment 7), each
 //! exclusive: it receives the lot of its track, in `&mut`, while no other node runs.
 
+use core::any::{Any, TypeId};
 use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::HasErrorCode;
-use t3dd_base::{MonotonicClock, TickIndex};
-use t3dd_command::Registry;
+use t3dd_base::{MonotonicClock, Nanos, TickIndex, TrackId};
+use t3dd_command::{Registry, WorldAccess, WorldRead};
+use t3dd_ecs::World;
 use t3dd_settings::PublishTarget;
 use t3dd_settings::commands::SettingsService;
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
@@ -16,11 +18,10 @@ use crate::step::lot_of;
 
 /// Node S1, the intake of the settings service: the lot begins, the buffers the tracks and the
 /// stages applied go back to the service (the main track's own list, those the conductor
-/// exchanged at launch, and those the route kept for a target gone), then the entries waiting
-/// are applied. The saves due (`start_due_saves`) are frame-L3b's: until then a write of the
-/// source `user` would leave the deadline of the service in the past, and the conductor would
-/// launch a lot of service of the main track at each cycle; no track of the engine receives
-/// one outside the tests (amendment 13 point 86).
+/// exchanged at launch, and those the route kept for a target gone), the entries waiting are
+/// applied, then the saves of the files of the player that are due start, by the source of
+/// the saves (`start_due_saves`, amendment 13 point 86): a save started is no longer due, so
+/// a write of the source `user` never launches a lot of service at each cycle.
 pub(crate) struct SettingsIntake {
     pub(crate) commands: Arc<Registry>,
     pub(crate) clock: MonotonicClock,
@@ -41,6 +42,7 @@ impl ExclusiveTask for SettingsIntake {
             settings,
             route,
             returned,
+            saves,
             ..
         } = load;
         let Some(service) = settings.as_deref_mut() else {
@@ -48,7 +50,8 @@ impl ExclusiveTask for SettingsIntake {
         };
         // The instant the lot began, read only for the settings service: a lot without it reads
         // no clock.
-        service.begin_lot(self.clock.now(), &self.commands);
+        let now = self.clock.now();
+        service.begin_lot(now, &self.commands);
         while let Some(delta) = returns.pop() {
             service.give_back(delta);
         }
@@ -61,16 +64,22 @@ impl ExclusiveTask for SettingsIntake {
             service.give_back(left.delta);
         }
         service.apply_waiting();
+        if let Some(source) = saves.as_mut() {
+            service.start_due_saves(&self.commands, source, now);
+        }
         Ok(ExclusiveOutcome::Continue)
     }
 }
 
-/// Node S2, the publication of the settings: the pass of the lot closes, which gives one
-/// version at most; each of its buffers goes on the route, a track's dated at the first step
-/// the track had not planned when the lot left (step 0 for a track the conductor does not
-/// know yet: born in this lot); a profile's goes back to the service at once, no owner holding
-/// copies per profile in P1; then the shell of the version goes back. The global writes
-/// (`apply_global_writes`), before the pass closes, are frame-L3b's (amendment 13 point 86).
+/// Node S2, the global commands and the publication of the settings: the global commands the
+/// boundary of the main track accepted run first (`apply_global_writes`, amendment 13 point
+/// 86), on what the lot lends (the settings service, the world of the main track), each
+/// written to the global ring; then the pass of the lot closes, which gives one version at
+/// most; the fan-out is told of each buffer of a track (`SettingsFanout`, point 82), which goes
+/// on the route dated at the first step the track had not planned when the lot left (step 0
+/// for a track the conductor does not know yet: born in this lot); a profile's goes back to
+/// the service at once, no owner holding copies per profile in P1; then the shell of the
+/// version goes back.
 pub(crate) struct SettingsPublication {
     pub(crate) commands: Arc<Registry>,
 }
@@ -82,11 +91,21 @@ impl ExclusiveTask for SettingsPublication {
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let lot = lot_of(input)?;
-        let Some(load) = lot.service.main.as_deref_mut() else {
+        let track = lot.track();
+        let crate::conductor::TrackLot {
+            service: served,
+            world,
+            boundary,
+            ..
+        } = lot;
+        let Some(load) = served.main.as_deref_mut() else {
             return Ok(ExclusiveOutcome::Continue);
         };
         let MainServiceLoad {
             settings,
+            global_record,
+            global,
+            fanout,
             route,
             first_unplanned,
             ..
@@ -94,16 +113,42 @@ impl ExclusiveTask for SettingsPublication {
         let Some(service) = settings.as_deref_mut() else {
             return Ok(ExclusiveOutcome::Continue);
         };
+        let planned = |track: TrackId| {
+            first_unplanned
+                .get(usize::from(track.to_raw()))
+                .copied()
+                .unwrap_or(TickIndex(0))
+        };
+        if let Some(global) = global.as_mut() {
+            // The last step the main track played before this lot: the boundary of that step
+            // accepted the newest of these commands.
+            let tick = TickIndex(planned(track).0.saturating_sub(1));
+            let mut lent = ServiceLent { service, world };
+            let _ = t3dd_command::apply_global_writes(
+                &self.commands,
+                global.input(
+                    &mut lent,
+                    &mut *boundary.steps,
+                    tick,
+                    global_record.as_mut(),
+                    NO_DEADLINE,
+                ),
+            );
+        }
         let Some(mut version) = service.close_pass(&self.commands) else {
             return Ok(ExclusiveOutcome::Continue);
         };
+        if let Some(fanout) = fanout.as_deref_mut() {
+            for delta in version.deltas() {
+                if let PublishTarget::Track(track) = delta.target() {
+                    fanout.deposited(track, &version, planned(track));
+                }
+            }
+        }
         for delta in version.drain() {
             let target = delta.target();
             let at = match target {
-                PublishTarget::Track(track) => first_unplanned
-                    .get(usize::from(track.to_raw()))
-                    .copied()
-                    .unwrap_or(TickIndex(0)),
+                PublishTarget::Track(track) => planned(track),
                 // A stage applies its buffers at the start of its next image.
                 PublishTarget::Output(_) => TickIndex(0),
                 PublishTarget::User(_) => {
@@ -117,6 +162,45 @@ impl ExclusiveTask for SettingsPublication {
         }
         service.give_back_version(version);
         Ok(ExclusiveOutcome::Continue)
+    }
+}
+
+/// Fixed (sentinel): no deadline for the global commands of S2: every element of the pass may
+/// begin, the clock of the registry the deadline is read on being its own.
+const NO_DEADLINE: Nanos = Nanos(u64::MAX);
+
+/// What node S2 lends the global commands, as resources: the settings service, then the world
+/// of the main track for every other type. Borrowed from the lot for the pass only.
+struct ServiceLent<'a> {
+    service: &'a mut SettingsService,
+    world: &'a mut World,
+}
+
+impl WorldRead for ServiceLent<'_> {
+    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
+        if id == TypeId::of::<SettingsService>() {
+            f(&*self.service);
+            return true;
+        }
+        self.world.with_resource(id, f)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        WorldRead::as_any(&*self.world)
+    }
+}
+
+impl WorldAccess for ServiceLent<'_> {
+    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
+        if id == TypeId::of::<SettingsService>() {
+            f(&mut *self.service);
+            return true;
+        }
+        self.world.with_resource_mut(id, f)
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        WorldAccess::as_any_mut(&mut *self.world)
     }
 }
 

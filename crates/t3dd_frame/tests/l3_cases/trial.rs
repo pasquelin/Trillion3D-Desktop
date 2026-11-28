@@ -5,24 +5,26 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use t3dd_base::{Rate, TickIndex, TrackId};
+use t3dd_command::{CallSource, Registry};
 use t3dd_ecs::{
     Component, ComponentSet, EcsError, EcsRules, TypeRegistry, World, WorldId, component_set,
     system,
 };
 use t3dd_frame::clock::{SimClock, StepMode};
 use t3dd_frame::conductor::TrackGraphs;
-use t3dd_frame::service::ServiceGraph;
 use t3dd_frame::service::ServiceTemplate;
+use t3dd_frame::service::{MainSettings, ServiceGraph};
 use t3dd_frame::step::{
     STEP_RESOURCES, StepGraph, StepSystem, StepTarget, StepTemplate, StepVariant,
 };
 use t3dd_reflect::Reflect;
+use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
     DeclIndex, PublishTarget, PublishedCopies, SettingSetDecl, SettingValue, SettingsEntry,
 };
 use t3dd_tasks::BoundGraph;
 
-use super::commands::project_write;
+use super::commands::{SAVES_SOURCE, project_write};
 use crate::l2_common::facts::{TEST_L1D_BYTES, session_write, test_facts_with_l1d};
 use crate::l2_common::settings::TrialSettings;
 use crate::l2_common::{Rig, idle_service, locked, main_graph, spec, world_of};
@@ -311,4 +313,21 @@ impl TestSettings {
 /// The idle graph of service of the tests, standing for a main one.
 pub fn idle(rig: &Rig) -> ServiceGraph {
     main_graph(idle_service(&rig.scheduler))
+}
+
+/// What the main track's lots of service carry, for `service` and the commands of `commands`:
+/// its global ring and what node S2 holds opened, its saves on the source it was made with.
+pub fn main_settings(commands: &Registry, service: Box<SettingsService>) -> MainSettings {
+    let (Some(global_record), Some(global)) =
+        (commands.open_global_record(), commands.open_global())
+    else {
+        panic!("the global ring and the state of node S2 open");
+    };
+    MainSettings {
+        service,
+        global_record,
+        global,
+        saves: CallSource::interface(SAVES_SOURCE),
+        fanout: None,
+    }
 }

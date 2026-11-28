@@ -21,4 +21,5 @@ mod trial;
 
 mod boundary;
 mod passes;
+mod service;
 mod tally;
