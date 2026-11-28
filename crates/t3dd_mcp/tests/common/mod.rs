@@ -368,7 +368,7 @@ pub fn plan_b_exchange(
 
 /// The bytes a pipe of the tests holds.
 #[cfg(feature = "rmcp")]
-const PIPE: usize = 1 << 20;
+pub const PIPE: usize = 1 << 20;
 
 /// A client of the server on `rmcp`, over two pipes of the tests.
 #[cfg(feature = "rmcp")]
@@ -480,7 +480,7 @@ impl RmcpClient {
 /// commandes.md §10, amendment 30, point 10): `current_thread`, with the threads of blocking
 /// the settings of the server give (`blocking`, [`McpSettings::blocking_threads`]).
 #[cfg(feature = "rmcp")]
-fn on_rmcp<T>(
+pub fn on_rmcp<T>(
     blocking: usize,
     client: impl Future<Output = Result<T, Box<dyn std::error::Error>>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
@@ -535,7 +535,7 @@ pub fn answer_to<'a>(
 }
 
 /// The request `tools/list` of the revision `2026-07-28` for the page at `cursor`.
-fn list_page(id: u64, cursor: Option<&str>) -> Value {
+pub fn list_page(id: u64, cursor: Option<&str>) -> Value {
     let mut params = json!({"_meta": meta_latest()});
     if let Some(cursor) = cursor {
         params["cursor"] = Value::from(cursor);

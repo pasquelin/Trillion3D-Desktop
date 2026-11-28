@@ -10,7 +10,7 @@
 
 mod common;
 
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 #[cfg(feature = "rmcp")]
 use std::thread::ThreadId;
@@ -19,9 +19,11 @@ use std::time::{Duration, Instant};
 use common::{
     FACT_WAIT, MODULES, Outcome, PLANT_NAME, RegistryHost, Served, Step, answer_of, answer_to,
     approve_every_waiting, bytes_then_closed, cancel, catalogue_of, done, every_tool, input_of,
-    least_unsigned, lines_of, meta_latest, plan_b_exchange, registry, request, session,
+    least_unsigned, lines_of, list_page, meta_latest, plan_b_exchange, registry, request, session,
     session_unwaited, steps, unsigned_bounds, written_bytes, written_then_closed,
 };
+#[cfg(feature = "rmcp")]
+use common::{PIPE, line_of, on_rmcp};
 use serde_json::{Value, json};
 use t3dd_command::{envelope_schema, grammar::domain_of};
 use t3dd_mcp::{
@@ -279,15 +281,17 @@ fn destroy_from_mcp_needs_confirmation() -> Outcome {
     Ok(())
 }
 
+/// Freezes a new catalogue in `host`: the foundation and `present`.
+fn reload_registry(host: &RegistryHost, present: &[&str]) -> Result<(), String> {
+    let mut held = host.held();
+    held.registry = registry(present, Some(&held.registry)).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 /// The work of a step that freezes a new catalogue in `host`: the foundation and `present`.
 fn reload(host: &RegistryHost, present: &'static [&'static str]) -> Step {
     let host = host.clone();
-    Step::Do(Box::new(move || {
-        let mut held = host.held();
-        held.registry =
-            registry(present, Some(&held.registry)).map_err(|error| error.to_string())?;
-        Ok(())
-    }))
+    Step::Do(Box::new(move || reload_registry(&host, present)))
 }
 
 #[test]
@@ -2418,9 +2422,6 @@ fn uri(topic: &str) -> String {
     format!("t3dd://events/{topic}")
 }
 
-/// Something the host of the tests does in the middle of a call; its failure is kept.
-type HostWork = Box<dyn FnOnce() -> Result<(), String> + Send>;
-
 /// What a host of the tests of the events shares with the test: the one sorter of its
 /// registry, the publications, which wake a read that waits, the reads that watch, the
 /// listings of the topics, and what the test does at the first read of the level of topics.
@@ -2437,7 +2438,7 @@ struct Published {
     /// The calls of `event.list_topics`.
     topics_listed: AtomicUsize,
     /// Done at the first read of the level of topics (`newest`), before it is answered.
-    at_first_level: Mutex<Option<HostWork>>,
+    at_first_level: Mutex<Option<common::Work>>,
     /// Why that work failed, when it did.
     failed: Mutex<Option<String>>,
 }
@@ -2509,11 +2510,7 @@ impl EventHost {
     /// Reloads the registry as a hot reload does, with the foundation and `present`: a new
     /// generation, its events numbered from the start; its topics kept as before.
     fn reload(&self, present: &[&str]) -> Result<(), String> {
-        {
-            let mut held = self.inner.held();
-            held.registry =
-                registry(present, Some(&held.registry)).map_err(|error| error.to_string())?;
-        }
+        reload_registry(&self.inner, present)?;
         self.keep_topics()
     }
 
@@ -2587,9 +2584,7 @@ impl EventHost {
 
     /// How many times the topics were listed (`event.list_topics`).
     fn topics_listed(&self) -> usize {
-        self.published
-            .topics_listed
-            .load(std::sync::atomic::Ordering::Acquire)
+        self.published.topics_listed.load(Ordering::Acquire)
     }
 
     /// Does `work` at the first read of the level of topics, before it is answered; its failure
@@ -2628,9 +2623,7 @@ impl McpHost for EventHost {
 
     fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
         if call.name == "event.list_topics" {
-            self.published
-                .topics_listed
-                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            self.published.topics_listed.fetch_add(1, Ordering::AcqRel);
         }
         let mut args: Value = serde_json::from_str(call.args).unwrap_or_default();
         if call.name == "event.read" && args["newest"] == true {
@@ -3745,7 +3738,7 @@ impl tokio::io::AsyncWrite for Breaking {
         bytes: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
         let this = self.get_mut();
-        if this.broken.load(std::sync::atomic::Ordering::Acquire) {
+        if this.broken.load(Ordering::Acquire) {
             return std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
         }
         std::pin::Pin::new(&mut this.inner).poll_write(context, bytes)
@@ -3766,10 +3759,6 @@ impl tokio::io::AsyncWrite for Breaking {
     }
 }
 
-/// The bytes a pipe of a test of the server on `rmcp` holds.
-#[cfg(feature = "rmcp")]
-const PIPE_BYTES: usize = 1 << 20;
-
 #[cfg(feature = "rmcp")]
 #[test]
 fn the_watch_ends_with_its_connection() -> Outcome {
@@ -3778,49 +3767,44 @@ fn the_watch_ends_with_its_connection() -> Outcome {
     let (_unused, host) = EventHost::over(&[], &settings)?;
     let (gone, dropped) = std::sync::mpsc::channel();
     let server = McpServer::new(Box::new(Dropped(host, gone)), settings.clone());
-    tokio::runtime::Builder::new_current_thread()
-        .max_blocking_threads(settings.blocking_threads())
-        .enable_all()
-        .build()?
-        .block_on(async move {
-            let (mut to_server, server_in) = tokio::io::duplex(PIPE_BYTES);
-            let (server_out, from_server) = tokio::io::duplex(PIPE_BYTES);
-            let broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let output = Breaking {
-                inner: server_out,
-                broken: Arc::clone(&broken),
-            };
-            let mut serving = tokio::spawn(t3dd_mcp::serve_rmcp(
-                server,
-                Box::new(server_in),
-                Box::new(output),
-            ));
-            let mut from_server = tokio::io::BufReader::new(from_server).lines();
-            let line = |value: &Value| format!("{value}\n").into_bytes();
-            to_server
-                .write_all(&line(&listen(json!(1), &[uri(FINISHED)], json!({}))))
-                .await?;
-            // Its acknowledgment: the stream is open, and watched.
-            tokio::time::timeout(FACT_WAIT, from_server.next_line())
-                .await??
-                .ok_or("the acknowledgment")?;
-            // The output fails: the service of the connection ends on an error.
-            broken.store(true, std::sync::atomic::Ordering::Release);
-            let list = line(&request(2, "tools/list", json!({})));
-            let served = tokio::time::timeout(FACT_WAIT, async {
-                loop {
-                    if serving.is_finished() || to_server.write_all(&list).await.is_err() {
-                        return (&mut serving).await;
-                    }
-                    tokio::task::yield_now().await;
+    on_rmcp(settings.blocking_threads(), async move {
+        let (mut to_server, server_in) = tokio::io::duplex(PIPE);
+        let (server_out, from_server) = tokio::io::duplex(PIPE);
+        let broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let output = Breaking {
+            inner: server_out,
+            broken: Arc::clone(&broken),
+        };
+        let mut serving = tokio::spawn(t3dd_mcp::serve_rmcp(
+            server,
+            Box::new(server_in),
+            Box::new(output),
+        ));
+        let mut from_server = tokio::io::BufReader::new(from_server).lines();
+        to_server
+            .write_all(&line_of(&listen(json!(1), &[uri(FINISHED)], json!({}))))
+            .await?;
+        // Its acknowledgment: the stream is open, and watched.
+        tokio::time::timeout(FACT_WAIT, from_server.next_line())
+            .await??
+            .ok_or("the acknowledgment")?;
+        // The output fails: the service of the connection ends on an error.
+        broken.store(true, Ordering::Release);
+        let list = line_of(&request(2, "tools/list", json!({})));
+        let served = tokio::time::timeout(FACT_WAIT, async {
+            loop {
+                if serving.is_finished() || to_server.write_all(&list).await.is_err() {
+                    return (&mut serving).await;
                 }
-            })
-            .await??;
-            assert!(served.is_err(), "{served:?}");
-            // The task that watched held the server, and its host: both gone.
-            tokio::task::spawn_blocking(move || dropped.recv_timeout(FACT_WAIT)).await??;
-            Ok(())
+                tokio::task::yield_now().await;
+            }
         })
+        .await??;
+        assert!(served.is_err(), "{served:?}");
+        // The task that watched held the server, and its host: both gone.
+        tokio::task::spawn_blocking(move || dropped.recv_timeout(FACT_WAIT)).await??;
+        Ok(())
+    })
 }
 
 // The settings of the list taken while a session stays open (amendment 33 point 12 (b)).
@@ -3968,21 +3952,16 @@ fn mcp_list_page_size_taken_while_the_session_stays_open() -> Outcome {
 fn a_new_list_is_told_on_the_stream_that_asked_it() -> Outcome {
     let least = least_u32(McpSettings::LIST_PAGE_SIZE)?;
     let older = all_by(least)?;
-    let list = |id: u64, cursor: &Value| {
-        let mut params = json!({"_meta": meta_latest()});
-        if !cursor.is_null() {
-            params["cursor"] = cursor.clone();
-        }
-        request(id, "tools/list", params)
-    };
     for served in BOTH {
         // The cursor of the first page of the first list.
         let first = steps(
             served,
             mcp_over(&["garden", "weather"], older.clone())?.0,
-            vec![Step::Send(list(1, &Value::Null))],
+            vec![Step::Send(list_page(1, None))],
         )?;
-        let cursor = answer_of(&first[0])?["result"]["nextCursor"].clone();
+        let cursor = answer_of(&first[0])?["result"]["nextCursor"]
+            .as_str()
+            .map(str::to_owned);
         let (server, _host) = mcp_over(&["garden", "weather"], older.clone())?;
         let inbox = server.settings_inbox();
         let newer = older.clone().with_list_page_size(least + 1)?;
@@ -3992,14 +3971,14 @@ fn a_new_list_is_told_on_the_stream_that_asked_it() -> Outcome {
             vec![
                 Step::Post(listen(json!(9), &[], json!({"toolsListChanged": true}))),
                 Step::Await(1),
-                Step::Send(list(1, &Value::Null)),
+                Step::Send(list_page(1, None)),
                 Step::Do(Box::new(move || {
                     inbox.post(&newer);
                     Ok(())
                 })),
-                Step::Send(list(2, &Value::Null)),
+                Step::Send(list_page(2, None)),
                 // A cursor of the list before is refused at `2026-07-28` too.
-                Step::Send(list(3, &cursor)),
+                Step::Send(list_page(3, cursor.as_deref())),
             ],
         )?;
         let refused = answer_of(&lines[5])?;
