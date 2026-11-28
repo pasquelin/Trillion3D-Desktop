@@ -1,6 +1,7 @@
 //! New keys refused, and what was built for the old keys refused after them: a refusal leaves
 //! the world as it was, whatever the check that refuses.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_base::ErrorCode;
@@ -664,7 +665,10 @@ fn a_test_world_runs_its_systems_after_rekey() -> Outcome {
         components: &[&FIRST_WIDE, &SECOND],
         resources: IN_ORDER.resources,
     };
-    assert!(world.rekey(&types(&wide)?).is_err());
+    assert_eq!(
+        world.rekey(&types(&wide)?).err(),
+        Some(refused("first.speed", RekeyRefusal::LayoutChanged))
+    );
     world.run(&NUDGE)?;
     speed.x += 1.0;
     assert_eq!(speed_of(&world)?, Some(speed));
@@ -672,5 +676,49 @@ fn a_test_world_runs_its_systems_after_rekey() -> Outcome {
     world.run(&NUDGE)?;
     speed.x += 1.0;
     assert_eq!(speed_of(&world)?, Some(speed));
+    Ok(())
+}
+
+/// The runs of `watch`: what a test reads to know whether the system ran again as at its first
+/// run, or was left alone for nothing changed.
+static WATCHED: AtomicU32 = AtomicU32::new(0);
+
+/// Reads the speeds, only when one changed: a system of the trial a test world keeps.
+#[system(module = "first")]
+fn watch(_speeds: Query<'_, &Speed>) {
+    WATCHED.fetch_add(1, Ordering::Relaxed);
+}
+
+#[test]
+fn a_test_world_keeps_its_systems_for_the_same_freeze_or_a_step() -> Outcome {
+    let page = crate::machine::rules().facts.page_bytes;
+    let mut world = t3dd_ecs::TestWorld::new(
+        IN_ORDER.components,
+        IN_ORDER.resources,
+        &crate::machine::rules_with_chunk(page, 1),
+    )?;
+    world.create_now(&mut member(0))?;
+    // Run once, then again with nothing changed: the second run reads nothing.
+    world.run(&WATCH)?;
+    let first = WATCHED.load(Ordering::Relaxed);
+    assert!(first > 0);
+    world.run(&WATCH)?;
+    assert_eq!(WATCHED.load(Ordering::Relaxed), first);
+    // The freeze the world has: an empty report, and the system kept does not run again as at
+    // its first run.
+    let same = world.types().clone();
+    assert_eq!(world.rekey(&same)?, RekeyReport::default());
+    world.run(&WATCH)?;
+    assert_eq!(WATCHED.load(Ordering::Relaxed), first);
+    // A step open: refused before the system is let go.
+    let step = step_after(&world);
+    world.open_step(step)?;
+    assert_eq!(
+        world.rekey(&types(&REVERSED)?).err(),
+        Some(EcsError::StepOpen)
+    );
+    world.abandon_step();
+    world.run(&WATCH)?;
+    assert_eq!(WATCHED.load(Ordering::Relaxed), first);
     Ok(())
 }

@@ -293,7 +293,22 @@ impl TestWorld {
     /// game is reloaded (`World::rekey`): the nodes of the systems kept, which hold shares of
     /// the storage, are let go first, then every system kept is built again for the types the
     /// world then has, so that it still runs; then the refusal, if any, is said.
+    ///
+    /// The freeze the world has already gives an empty report and touches nothing, the systems
+    /// kept as they are. A step open is refused (`ecs.step_open`) before any node is let go.
+    /// A refusal of the new keys (`ecs.rekey_refused`, or `ecs.binding_open` while a binding
+    /// lives) leaves the world as it was, but its systems are built again all the same: each
+    /// then runs as at its first run, its own state started again, as after
+    /// `set_authority_check`. New keys taken, a building of a system that fails gives its own
+    /// error (a type the new freeze does not have, `ecs.unknown_type`, or a rule of the classes),
+    /// never one of those of a refusal: the world then holds the new types.
     pub fn rekey(&mut self, types: &FrozenTypes) -> Result<RekeyReport, EcsError> {
+        if types.stamp() == self.world.types().stamp() {
+            return Ok(RekeyReport::default());
+        }
+        if self.world.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
         for kept in &mut self.kept {
             kept.node = None;
         }

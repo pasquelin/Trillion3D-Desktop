@@ -576,7 +576,12 @@ Do it in the service batch, out of a step, once every graph of the world is let 
    batch done or cancelled gives an empty progress, new keys or not.
 
 A `TestWorld` takes new keys by its own `rekey`, which lets go of the nodes of the systems it
-keeps, gives the world the keys, then builds those systems again: they run on as before.
+keeps, gives the world the keys, then builds those systems again: they run on as before. The
+freeze the world has already changes nothing, and a step open is refused before anything is
+let go. New keys refused leave the world as it was, but its systems are built again all the
+same, each running next as at its first run. New keys taken and a system that cannot be built
+for them (a type the new code no longer declares) give the error of that building, never
+`ecs.rekey_refused`: the world then has the new types.
 
 An observer of the structure that keeps a key of a type from one call to the next reads its
 new key in the `KeyMap` it is given (`StructureObserver::rekeyed`); one that reads its keys in
