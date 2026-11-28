@@ -119,6 +119,11 @@ impl SocleInForce {
         }
     }
 
+    /// Whether the host asked the journal for a file (`journal.file`), which its stop closes.
+    pub fn holds_journal_file(&self) -> bool {
+        !self.journal_file.is_empty()
+    }
+
     /// The plain values of the memory, on the facts in force.
     pub fn memory_values(&self, registry: &SettingsRegistry) -> MemorySettingsValues {
         memory_sets(registry).values(&self.memory_facts)

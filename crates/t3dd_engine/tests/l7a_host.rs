@@ -1010,6 +1010,21 @@ fn a_counted_server_leaves_nothing_at_the_stop() {
 }
 
 #[test]
+fn the_file_of_the_journal_is_closed_at_the_stop() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let file = project.root.join("journal.log");
+    let journal = format!("journal.file={}", text(&file));
+    let host = project.launch(&["--set", &journal], &[]);
+    let (_code, _report) = host.serve_and_report(Box::new(|_served| Ok(())));
+    // Written after the stop: the file is closed, nothing reaches it.
+    t3dd_journal::journal!(warn, "engine", "a record written after the stop");
+    let _drained = t3dd_journal::drain();
+    let written = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(!written.contains("after the stop"), "{written}");
+}
+
+#[test]
 fn pending_user_files_written_at_stop() {
     let _alone = alone();
     let project = Project::new(None);

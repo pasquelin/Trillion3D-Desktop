@@ -1,7 +1,7 @@
 //! The stop of a host without a track (docs/design/core.md amendment 25 points 10 and 19 (b)):
 //! the server ended, its calls answered and its threads asked to stop, then the files of the
-//! player that wait written, `Scheduler::stop`, and the registry of commands let go on the
-//! thread of the facade.
+//! player that wait written, `Scheduler::stop`, the registry of commands let go on the thread
+//! of the facade, and the file of the journal the host opened closed.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -97,6 +97,7 @@ pub fn stop(
         commands,
         scheduler,
         lent,
+        socle,
         ..
     } = service_loop;
     // The settings service goes first: it holds the registry of settings, nothing of the
@@ -111,6 +112,12 @@ pub fn stop(
         .iter()
         .filter(|thread| !thread.is_finished())
         .count();
+    if socle.holds_journal_file() {
+        // After the last record of the stop, drained into it: nothing the host opened stays
+        // open after it (docs/design/core.md amendment 25 point 21 (b)).
+        t3dd_journal::set_journal_file(None);
+        let _drained = t3dd_journal::drain();
+    }
     report
 }
 
