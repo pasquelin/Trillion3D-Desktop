@@ -3398,36 +3398,41 @@ impl StorageBinding {
     }
 
     /// Refuses this binding for a node built for another world than `world`
-    /// (`ecs.bind_wrong_value`), then for another mode of authority than `authority`, the one
-    /// the node was built for: the two comparisons of each node that runs a system and of the
-    /// node of plan of each point of application, at its binding, never at a step
-    /// (docs/design/ecs.md amendment 24 points 41 (a), 42 (b) and 43).
+    /// (`ecs.bind_wrong_value`), then for another mode of authority than `authority`, then for
+    /// the types of another freeze than `stamp` (`ecs.types_changed`), those the node was built
+    /// for: the comparisons of each node that runs a system and of the node of plan of each
+    /// point of application, at its binding, never at a step (docs/design/ecs.md amendment 24
+    /// points 5, 41 (a), 42 (b) and 43).
     pub(crate) fn refuse_other(
         &self,
         world: WorldId,
         authority: AuthorityCheck,
+        stamp: u64,
     ) -> Result<(), EcsError> {
         if self.world() != world {
             return Err(EcsError::BindWrongValue);
         }
-        same_authority(authority, self.authority)
+        same_authority(authority, self.authority)?;
+        self.refuse_other_types(stamp)
     }
 
-    /// The binding of an exclusive node built for the world `world` in the mode `authority`: it
-    /// takes nothing, and refuses a value that is not a binding of the storage, then another
-    /// world or another mode (`refuse_other`). An exclusive system binds so, and the node of
-    /// plan of each point of application, which every graph of a step has: a graph whose every
-    /// system is left out is refused too.
+    /// The binding of an exclusive node built for the world `world` in the mode `authority`,
+    /// for the types of the freeze `stamp`: it takes nothing, and refuses a value that is not a
+    /// binding of the storage, then another world, another mode or other types
+    /// (`refuse_other`). An exclusive system binds so, and the node of plan of each point of
+    /// application, which every graph of a step has: a graph whose every system is left out is
+    /// refused too.
     pub(crate) fn bind_exclusive(
         binding: &mut dyn Any,
         world: WorldId,
         authority: AuthorityCheck,
+        stamp: u64,
     ) -> Result<&mut Self, BindError> {
         let binding = binding.downcast_mut::<Self>().ok_or(BindError {
             code: codes::BIND_WRONG_VALUE,
         })?;
         binding
-            .refuse_other(world, authority)
+            .refuse_other(world, authority, stamp)
             .map_err(|error| BindError { code: error.code() })?;
         Ok(binding)
     }

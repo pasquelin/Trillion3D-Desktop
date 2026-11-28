@@ -457,8 +457,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
     fn bind_to(&mut self, binding: &mut StorageBinding) -> Result<(), EcsError> {
         // The mode of the world may have changed since the graph was prepared, and its types
         // taken new keys.
-        binding.refuse_other(self.world, self.authority)?;
-        binding.refuse_other_types(self.stamp)?;
+        binding.refuse_other(self.world, self.authority, self.stamp)?;
         let share = binding.share();
         // Told when a step is abandoned; registered before any field changes.
         share.cells.run_versions.register(&self.rewind)?;
@@ -813,10 +812,7 @@ impl ExclusiveTask for ExclusiveSystem {
         // Another world, then another mode, then other types, as the other nodes refuse them:
         // an exclusive system of the authority built for a world that was its own would run on
         // a client.
-        let binding = StorageBinding::bind_exclusive(binding, self.world, self.authority)?;
-        binding
-            .refuse_other_types(self.stamp)
-            .map_err(|error| BindError { code: error.code() })
+        StorageBinding::bind_exclusive(binding, self.world, self.authority, self.stamp).map(drop)
     }
 }
 

@@ -267,10 +267,8 @@ impl ExclusiveTask for PlanNode {
     fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
         // The comparisons of the graph with its binding, before the share is taken: the world,
         // its mode of authority, then its types.
-        let binding = StorageBinding::bind_exclusive(binding, self.world, self.authority)?;
-        binding
-            .refuse_other_types(self.stamp)
-            .map_err(|error| BindError { code: error.code() })?;
+        let binding =
+            StorageBinding::bind_exclusive(binding, self.world, self.authority, self.stamp)?;
         self.share = Some(binding.share());
         Ok(())
     }

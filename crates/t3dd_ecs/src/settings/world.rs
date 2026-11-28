@@ -1705,14 +1705,18 @@ mod tests {
                 .contains(RuleField::AuthorityCheck)
         );
         let mut binding = world.storage_binding()?;
-        let refused =
-            StorageBinding::bind_exclusive(&mut binding, world.id(), AuthorityCheck::Remote)
-                .err()
-                .map(|error| error.code);
+        let refused = StorageBinding::bind_exclusive(
+            &mut binding,
+            world.id(),
+            AuthorityCheck::Remote,
+            world.types().stamp(),
+        )
+        .err()
+        .map(|error| error.code);
         assert_eq!(refused, Some(crate::codes::BIND_WRONG_VALUE));
         // The comparison says both modes.
         assert_eq!(
-            binding.refuse_other(world.id(), AuthorityCheck::Remote),
+            binding.refuse_other(world.id(), AuthorityCheck::Remote, world.types().stamp()),
             Err(EcsError::AuthorityMismatch {
                 graph: AuthorityCheck::Remote,
                 world: AuthorityCheck::Off,
@@ -1723,8 +1727,13 @@ mod tests {
         assert!(world.status()?.rules_waiting.is_empty());
         let mut binding = world.storage_binding()?;
         assert!(
-            StorageBinding::bind_exclusive(&mut binding, world.id(), AuthorityCheck::Remote)
-                .is_ok()
+            StorageBinding::bind_exclusive(
+                &mut binding,
+                world.id(),
+                AuthorityCheck::Remote,
+                world.types().stamp(),
+            )
+            .is_ok()
         );
         Ok(())
     }
