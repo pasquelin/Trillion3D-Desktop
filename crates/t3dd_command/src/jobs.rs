@@ -151,6 +151,8 @@ const RESERVED: u8 = 8;
 /// The table of jobs: fixed places, a state word each.
 pub(crate) struct JobTable {
     slots: Box<[JobSlot]>,
+    /// The places it was made with, one per slot.
+    places: core::num::NonZeroUsize,
     ends: AtomicU64,
     /// The jobs running or paused: at most `job.max_running`.
     running: AtomicU32,
@@ -167,7 +169,7 @@ pub(crate) type StepHook = Box<dyn Fn(&Registry, JobId) + Send + Sync>;
 impl JobTable {
     /// Its places: one per job running or kept, what a list of one entry per job holds.
     pub(crate) fn places(&self) -> core::num::NonZeroUsize {
-        core::num::NonZeroUsize::new(self.slots.len()).unwrap_or(core::num::NonZeroUsize::MIN)
+        self.places
     }
 
     pub(crate) fn new(places: core::num::NonZeroUsize) -> Self {
@@ -189,6 +191,7 @@ impl JobTable {
                     outcome: std::sync::Mutex::new(None),
                 })
                 .collect(),
+            places,
             ends: AtomicU64::new(0),
             running: AtomicU32::new(0),
             #[cfg(test)]
