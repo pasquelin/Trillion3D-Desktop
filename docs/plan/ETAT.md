@@ -233,7 +233,7 @@ Légende : `—` pas commencé · `B` brouillon · `S` soumis · `V` validé · 
 |:---:|----------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | P0 | Squelette | B (1) | — | 1, SOUMIS (`workspace.md`, dont l'amendement 1 attend le mainteneur) | sans objet (DEC-013) | les 4 lots fusionnés dans `develop` | C-1 publié (`bench/resultats/P0/`) | déposé (`RAPPORT-P0.md`) | accord du mainteneur le 2026-11-17 (DEC-091) |
 | P1 | Cœur | B (11 en entrée, dont 8 relues et corrigées pour P1 : étape 1 faite) | 2 | S (7/7 soumis le 2026-11-17, relus deux fois par la conformité et corrigés, amendés trois fois depuis ; `scene.md` repasse devant le mainteneur, DEC-219) | aucun validé | — | 13 bancs préparatoires mesurés | — | — |
-| P2 | Couche GPU et présentation | B (4) ; relecture avant design lancée le 2026-11-27 | — | 1/4 (`gpu.md` validé le 2026-11-27, DEC-241 ; `presentation.md` écrit, à relire) ; **ouverts pendant la fin de P1 sur décision du mainteneur (DEC-240, neuvième place)** : `gpu.md` d'abord, puis `presentation.md`, `render-graph.md`, `shaders-et-pipelines.md` | — | — (aucun code avant la validation de chaque design ; avant ou après la porte de P1 : à demander au mainteneur à la première porte STOP-design) | — | — | — |
+| P2 | Couche GPU et présentation | B (4) ; relecture avant design lancée le 2026-11-27 | — | 1/4 (`gpu.md` validé le 2026-11-27, DEC-241 ; `presentation.md` **soumis le 2026-11-28**, cinq relectures de conformité, huit questions pour le mainteneur à son §13.4) ; **ouverts pendant la fin de P1 sur décision du mainteneur (DEC-240, neuvième place)** : `gpu.md` d'abord, puis `presentation.md`, `render-graph.md`, `shaders-et-pipelines.md` | — | — (aucun code avant la validation de chaque design ; avant ou après la porte de P1 : à demander au mainteneur à la première porte STOP-design) | — | — | — |
 | P3 | Renderer et niveaux de rendu | B (3) | 3 | — (0/4) | — | — | — | — | — |
 | P3b | Premier éditeur | B (2), lecture à compléter | 2 | — (0/2) | — | — | — | — | — |
 | P3c | Image complète | — (1 à écrire, plus l'étude `etude-rendu.md`) | 2 | — (0/4) | — | — | — | — | — |
@@ -449,6 +449,8 @@ Le 2026-11-19, le mainteneur a pris quatre décisions (DEC-219 à DEC-222). Ce q
 bloque pas les bancs préparatoires ; ce qui bloque un design ou un lot est dit avec lui.
 Toute question nouvelle lui est posée par un questionnaire (DEC-088).
 
+- **Valider `docs/design/presentation.md`** (la fenêtre, les entrées et la présentation des images ; soumis le 2026-11-28) : ses huit
+  questions (§13.4) lui sont posées par questionnaire ; aucun code de ses crates avant `Statut : VALIDÉ` et la porte de P1 (DEC-240).
 - Remplir le bloc « Validation » de `docs/rapports/RAPPORT-P0.md` : son accord est donné
   et consigné (DEC-091), mais un agent n'écrit pas dans ce bloc.
 - Les 27 choix faits en son absence : relus le 2026-11-17, 25 gardés, deux changés (règle
