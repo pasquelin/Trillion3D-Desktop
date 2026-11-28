@@ -47,6 +47,11 @@ pub const MAX_WARNINGS_SETTING: BuildSetting = build_setting!(
 /// allocates nothing. A warning past it is dropped and counted (`warnings_dropped`).
 pub const WARNINGS_MAX: usize = MAX_WARNINGS_SETTING.value_usize();
 
+/// Fixed (format): the code of a call whose link to the host broke (docs/design/commandes.md
+/// §3.5.3), owned by the module `link`, not by this crate (`codes::ALL` holds its own): written
+/// here, where the envelope of that refusal is made, the module living above this crate.
+const LINK_INTERRUPTED: ErrorCode = ErrorCode::declare("link.interrupted");
+
 /// What became of a call.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Status {
@@ -324,6 +329,31 @@ impl Envelope {
             args_ref: ArgsRef::default(),
             prepared: None,
         }
+    }
+
+    /// The envelope of a call of `invocation` its endpoint will not answer, its link to the
+    /// host gone (docs/design/commandes.md §3.9.3): `failed`, `link.interrupted`, worth
+    /// retrying with the same key of request; of no call ([`InvocationId::NONE`]) when the call
+    /// had no number yet. Made by an endpoint, off every frame; it never enters the registry,
+    /// so its origin and its author, which only the registry reads, are those of a call of the
+    /// link by the first person.
+    pub fn link_interrupted(invocation: InvocationId) -> Self {
+        let mut envelope = Self::new(
+            invocation,
+            crate::gate::MAIN_TRACK,
+            CallOrigin::Link,
+            Author::FIRST_PERSON,
+        );
+        envelope.fail(
+            CommandError::new(
+                LINK_INTERRUPTED,
+                t3dd_base::message!(
+                    "the link to the host broke before this call was answered: call again with the same key of request"
+                ),
+            )
+            .worth_retrying(),
+        );
+        envelope
     }
 
     /// Marks the call failed with `error`.

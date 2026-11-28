@@ -30,11 +30,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::thread::Thread;
 
-use serde_json::{Value, json};
-use t3dd_base::ErrorCode;
 use t3dd_command::{
-    CallRequest, CallSource, CallTicket, Envelope, InvocationId, OutboundWaker, RESULT_FORMAT,
-    Registry, Status,
+    CallRequest, CallSource, CallTicket, Envelope, InvocationId, OutboundWaker, Registry,
 };
 
 use crate::host::{HostCall, McpHost};
@@ -43,18 +40,6 @@ use crate::settings::McpSettings;
 
 /// The name of the thread that hands the envelopes to the calls that wait for them.
 const ROUTER_THREAD: &str = "t3dd-mcp-answers";
-
-/// Fixed (format): the code of a call the gate of the host will not answer, its connection gone
-/// (docs/design/commandes.md §3.5.3): the caller calls again with the same key of request. A code
-/// of the module `link`, which `t3dd_command` does not declare (its codes are those of the
-/// domain `command`, `t3dd_command::codes`): declared here, by the grammar of the codes of the
-/// foundation, until the lot `commandes-L4e` gives an envelope of refusal a public constructor
-/// (amendment 33 point 11 (e)).
-const LINK_INTERRUPTED: ErrorCode = ErrorCode::declare("link.interrupted");
-
-/// The text of a call answered `link.interrupted`.
-const INTERRUPTED_MESSAGE: &str = "the host stopped serving its commands before this call was \
-answered: call again with the same key of request";
 
 /// One place of the table of the answers.
 enum Slot {
@@ -662,25 +647,14 @@ impl GateHost {
         }
         out
     }
-}
 
-/// The envelope of a call the gate will not answer: `link.interrupted`, retryable, of the
-/// invocation of the call when the gate gave one, of no call otherwise; the members the schema
-/// of the envelope requires (`t3dd_command::envelope_schema`).
-fn interrupted(invocation: Option<InvocationId>) -> Vec<u8> {
-    let envelope = json!({
-        "format": RESULT_FORMAT,
-        "status": Status::Failed.as_str(),
-        "result": Value::Null,
-        "error": {
-            "code": LINK_INTERRUPTED.as_str(),
-            "message": INTERRUPTED_MESSAGE,
-            "retryable": true,
-            "details": {},
-        },
-        "invocation": {"id": invocation.unwrap_or(InvocationId::NONE).to_string()},
-    });
-    serde_json::to_vec(&envelope).unwrap_or_default()
+    /// The envelope of a call the gate will not answer, as JSON: `link.interrupted`, of the
+    /// invocation of the call when the gate gave one, of no call otherwise.
+    fn interrupted(&self, invocation: Option<InvocationId>) -> Vec<u8> {
+        self.written(&Envelope::link_interrupted(
+            invocation.unwrap_or(InvocationId::NONE),
+        ))
+    }
 }
 
 impl McpHost for GateHost {
@@ -695,7 +669,7 @@ impl McpHost for GateHost {
     fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
         let answers = self.gate.answers.as_ref();
         let Some(rank) = answers.reserve() else {
-            return interrupted(None);
+            return self.interrupted(None);
         };
         let mut taken = Taken {
             answers,
@@ -730,11 +704,11 @@ impl McpHost for GateHost {
             }
             Deposited::Interrupted(invocation) => {
                 drop(table);
-                interrupted(invocation)
+                self.interrupted(invocation)
             }
             Deposited::Wait(invocation) => match answers.answer_in(table, rank) {
                 Some(envelope) => self.written(&envelope),
-                None => interrupted(Some(invocation)),
+                None => self.interrupted(Some(invocation)),
             },
         }
     }
