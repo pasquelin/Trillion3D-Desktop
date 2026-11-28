@@ -30,7 +30,7 @@ pub const MANIFEST: &str = "Cargo.toml";
 
 /// The git command that lists, NUL-separated, every file git tracks or would track: the
 /// files of the repository, what a copy of the workspace holds.
-const LIST_REPOSITORY_FILES: [&str; 5] = [
+const LIST_REPOSITORY_FILES: &[&str] = &[
     "ls-files",
     "--cached",
     "--others",
@@ -387,7 +387,7 @@ pub fn description(directory: &Path) -> Result<String> {
 pub const CARGO_CONFIGURATION_DIRECTORY: &str = ".cargo";
 
 /// The names Cargo accepts for a configuration file, the current one first.
-pub const CARGO_CONFIGURATION_FILES: [&str; 2] = ["config.toml", "config"];
+pub const CARGO_CONFIGURATION_FILES: &[&str] = &["config.toml", "config"];
 
 /// Variable that names the home of Cargo, where its user-wide configuration lives.
 pub const CARGO_HOME_VARIABLE: &str = "CARGO_HOME";

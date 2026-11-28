@@ -647,7 +647,7 @@ impl Host {
         players.add(true);
         let world = MainWorld {
             resources: vec![
-                Box::new(BoundaryReads::new(main.inbound_places())),
+                Box::new(BoundaryReads::new(&main)),
                 Box::new(players),
                 Box::new(OpenDocuments::default()),
             ],
@@ -714,6 +714,7 @@ impl Host {
                 world: &mut self.world,
                 steps: &mut self.history,
                 tick: TickIndex(self.tick),
+                opens_step: true,
                 track: MAIN_TRACK,
                 budget: self.budget,
                 play_limits: self.limits,

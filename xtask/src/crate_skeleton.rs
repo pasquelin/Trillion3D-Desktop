@@ -19,7 +19,8 @@ use conformity_check::crate_map::CRATE_TABLE;
 /// What separates the columns of the table.
 const COLUMN_SEPARATOR: char = '\t';
 
-/// The columns of a line of the table: name, work package, layer, design, type, description.
+/// Fixed (format): the columns of a line of `tools/crates.tsv`: name, work package, layer,
+/// design, type, description.
 const COLUMNS: usize = 6;
 
 /// What starts a comment line of the table.

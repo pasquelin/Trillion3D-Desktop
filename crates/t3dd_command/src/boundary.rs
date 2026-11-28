@@ -45,16 +45,21 @@ use core::num::NonZeroUsize;
 /// The reads of a step, ranged by node 1 for node 2: a resource of the world of each track
 /// (wrapped by the ECS in a resource of the foundation).
 pub struct BoundaryReads {
+    /// The track whose reads it holds: what node 2 wakes the service through when it leaves
+    /// something.
+    track: TrackId,
     pending: BoundedQueue<Box<Envelope>>,
     finished: BoundedQueue<Box<Envelope>>,
 }
 
 impl BoundaryReads {
-    /// The table of reads of a track, reserved when the track is born: the places of its
-    /// inbound queue (`command.inbound_capacity`), as the opening of the track converted
-    /// them (`TrackCommands::inbound_places`). They come checked, in the range of the
-    /// setting (the registry of settings judges; checked in a debug build).
-    pub fn new(inbound_places: NonZeroUsize) -> Self {
+    /// The table of reads of a track, reserved when the track is born, from what its
+    /// opening gave (`Registry::open_track`): its track, and the places of its inbound queue
+    /// (`command.inbound_capacity`) as that opening converted them, so that the two cannot
+    /// disagree. The places come checked, in the range of the setting (the registry of
+    /// settings judges; checked in a debug build).
+    pub fn new(commands: &TrackCommands) -> Self {
+        let inbound_places = commands.capacity;
         debug_assert!(
             u32::try_from(inbound_places.get()).is_ok_and(|places| {
                 (crate::settings::bounds::INBOUND_CAPACITY_LEAST
@@ -64,6 +69,7 @@ impl BoundaryReads {
             "`command.inbound_capacity` out of its range: {inbound_places}"
         );
         Self {
+            track: commands.track,
             pending: BoundedQueue::new(inbound_places),
             finished: BoundedQueue::new(inbound_places),
         }
@@ -263,6 +269,8 @@ impl GestureTable {
 /// What the boundary of a track holds of its own, reserved when the track is born, written
 /// by its boundary only.
 pub struct TrackCommands {
+    /// The track it was opened for: what its table of reads (`BoundaryReads::new`) keeps.
+    track: TrackId,
     waiting: VecDeque<Box<Envelope>>,
     deferred: VecDeque<Box<Envelope>>,
     /// Calls not over, run again first at the next boundary: a sliced undo, the end of a
@@ -284,12 +292,12 @@ pub struct TrackCommands {
     pub(crate) record: Option<SequencedRing<CallRecordEntry>>,
     pub(crate) ids: IdSource,
     pub(crate) gestures: GestureTable,
-    /// The rank of the next call recorded at this boundary: the commands of the systems, the
-    /// game actions, then the calls of the surfaces, one order for the step.
+    /// The rank of the next call recorded in the step: the commands of the systems, the game
+    /// actions, then the calls of the surfaces, one order for the step, over every boundary
+    /// of it.
     rank: u32,
-    /// The step whose boundary the commands of the systems opened (`sent_calls`): taken by
-    /// node 1 of that step, which goes on from their ranks instead of starting again.
-    opened_at: Option<TickIndex>,
+    /// The step whose run of ranks `rank` goes on (`ranks_of_step`).
+    ranked_step: Option<TickIndex>,
     /// The budget whose delay of `busy` the track published last: published again only when
     /// it changes.
     published_retry: Option<BoundaryBudget>,
@@ -304,13 +312,6 @@ impl TrackCommands {
     /// The number of calls accepted and not yet applied.
     pub fn deferred(&self) -> usize {
         self.deferred.len()
-    }
-
-    /// The places of the inbound queue of the track, those its queue was made with at the
-    /// first opening of its place (kept by a track opened again): what its table of reads
-    /// (`BoundaryReads::new`) is sized by.
-    pub fn inbound_places(&self) -> NonZeroUsize {
-        self.capacity
     }
 
     /// The number of game actions waiting for their date.
@@ -338,10 +339,7 @@ impl TrackCommands {
         track: TrackId,
         steps: &'a mut dyn StepSink,
     ) -> SentCalls<'a> {
-        if self.opened_at != Some(tick) {
-            self.rank = 0;
-            self.opened_at = Some(tick);
-        }
+        self.ranks_of_step(tick);
         SentCalls {
             commands: self,
             registry,
@@ -352,7 +350,17 @@ impl TrackCommands {
         }
     }
 
-    /// The rank of the next call recorded at this boundary.
+    /// Starts the ranks again only when the step changes: the commands of the systems and
+    /// every boundary of a step (a lot without a step, then the lot that opens it) share one
+    /// run, so that (track, step, rank) stays one order, without a gap or a double.
+    fn ranks_of_step(&mut self, tick: TickIndex) {
+        if self.ranked_step != Some(tick) {
+            self.rank = 0;
+            self.ranked_step = Some(tick);
+        }
+    }
+
+    /// The rank of the next call recorded in the step.
     fn take_rank(&mut self) -> u32 {
         let rank = self.rank;
         self.rank += 1;
@@ -392,8 +400,15 @@ pub struct BoundaryInput<'w> {
     pub world: &'w mut dyn WorldAccess,
     /// The history of the documents of the track.
     pub steps: &'w mut dyn StepSink,
-    /// The step that begins.
+    /// The step that begins; in a lot without a step, the step still to open.
     pub tick: TickIndex,
+    /// Whether this lot opens the step `tick`. A lot without a step (a track paused, settings
+    /// alone) applies the calls of the surfaces and plays no game action: those dated for
+    /// `tick` wait for the lot that opens it, and those without a date are given `tick`, not
+    /// the step after. It carries in `tick` the step still to open, the number the lot that
+    /// opens it will carry: the ranks of the calls go on from one boundary of a step to the
+    /// next, and another number would start them again at zero and double them.
+    pub opens_step: bool,
     /// The track.
     pub track: TrackId,
     /// The budget of the boundary.
@@ -428,6 +443,10 @@ pub struct BoundaryReport {
     pub slow: u32,
     /// Whether the endpoint was woken.
     pub woke: bool,
+    /// The instant the budget of the boundary ends, from the instant it began: the deadline
+    /// of the reads it ranged for node 2; `Nanos(u64::MAX)` for a budget without limit. Zero
+    /// for a pass of node S2, which ranges no read.
+    pub reads_deadline: Nanos,
 }
 
 /// What node 2 did.
@@ -518,6 +537,7 @@ impl Registry {
             )
         })?;
         Ok(TrackCommands {
+            track,
             waiting: VecDeque::with_capacity(places.get() + pending),
             deferred: VecDeque::with_capacity(places.get()),
             again: VecDeque::with_capacity(places.get()),
@@ -528,7 +548,7 @@ impl Registry {
             ids,
             gestures: GestureTable::new(crate::settings::bounds::GESTURE_MAX_OPEN_MOST),
             rank: 0,
-            opened_at: None,
+            ranked_step: None,
             published_retry: None,
         })
     }
@@ -585,6 +605,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         world,
         steps,
         tick,
+        opens_step,
         track,
         budget,
         play_limits,
@@ -593,12 +614,13 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     } = input;
     let mut report = BoundaryReport::default();
     let start = registry.clock.now().0;
+    let budget_ns = budget.budget_ns();
+    report.reads_deadline =
+        Nanos(budget_ns.map_or(u64::MAX, |budget_ns| start.saturating_add(budget_ns)));
     let mut woke = false;
-    // The commands of the systems opened this boundary: its calls rank after theirs.
-    // Otherwise the ranks of the step start here.
-    if commands.opened_at.take() != Some(tick) {
-        commands.rank = 0;
-    }
+    // Its calls rank after those of the step already ranked (the commands of the systems, a
+    // boundary of a lot without a step); otherwise the ranks of the step start here.
+    commands.ranks_of_step(tick);
     // `history.max_steps` and `history.max_bytes` changed: in force from this boundary.
     if let Some(store) = steps.store() {
         let bounds = registry.history_bounds();
@@ -609,7 +631,11 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     let Some(inbound) = registry.track(track) else {
         return report;
     };
-    inbound.next_tick.store(tick.0 + 1, Ordering::Release);
+    // The step given to the game actions without a date: the next one once this lot opens
+    // `tick`; a lot without a step leaves it at `tick`, the first step opened plays them.
+    if opens_step {
+        inbound.next_tick.store(tick.0 + 1, Ordering::Release);
+    }
     // The delay of `busy` the gate advises for this track: the budget of the version applied
     // to its world, published when it changes.
     if commands.published_retry != Some(budget) {
@@ -647,6 +673,9 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     while let Some(envelope) = commands.again.pop_back() {
         commands.deferred.push_front(envelope);
     }
+    // The calls held before the read, whatever becomes of them: places the read cannot take.
+    let held = commands.deferred.len();
+    registry.calls_about_to_be_read(inbound);
     while commands.waiting.len() + commands.deferred.len() + in_flight < commands.capacity.get() {
         let Some(envelope) = inbound.inbound.pop() else {
             break;
@@ -676,20 +705,22 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             commands.deferred.push_back(envelope);
         }
     }
-    // 3. (a′) The game actions of this step, in the order of their stamps, out of the budget.
-    play_actions(
-        registry,
-        world,
-        tick,
-        budget,
-        play_limits,
-        commands,
-        lend(&mut hook),
-        &mut report,
-        &mut woke,
-    );
+    // 3. (a′) The game actions of this step, in the order of their stamps, out of the budget;
+    // none in a lot without a step, whose step is still to open.
+    if opens_step {
+        play_actions(
+            registry,
+            world,
+            tick,
+            budget,
+            play_limits,
+            commands,
+            lend(&mut hook),
+            &mut report,
+            &mut woke,
+        );
+    }
     // 4. The other calls, in their order of arrival, under the budget.
-    let budget_ns = budget.budget_ns();
     while let Some(mut envelope) = commands.deferred.pop_front() {
         let now = registry.clock.now().0;
         if let Some(budget_ns) = budget_ns
@@ -824,6 +855,15 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         record_call(registry, commands, &envelope, tick);
         put_out(registry, &mut commands.waiting, envelope, &mut woke);
     }
+    registry.boundary_ended(
+        inbound,
+        crate::registry::BoundaryLeft {
+            answers_wait: !commands.waiting.is_empty(),
+            calls_carried: !commands.deferred.is_empty() || !commands.again.is_empty(),
+            read_bounded: in_flight > 0 || held > 0,
+        },
+    );
+    registry.wake_ends_waiting_room(inbound);
     // The gestures changed: published for `gesture.list`, read at once.
     if core::mem::take(&mut commands.gestures.changed) {
         inbound.gestures.publish(registry, &commands.gestures);
@@ -1507,6 +1547,11 @@ pub fn play_boundary_reads(
                 drop(envelope);
             }
         }
+        registry.reads_ended(
+            reads.track,
+            report.left > 0,
+            report.played > 0 && !reads.finished.is_empty(),
+        );
     })
     .ok();
     if report.played > 0 {
@@ -1733,6 +1778,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     );
     // A retry the last deadline cut goes on first: it takes the first element of the pass.
     pass.retry_due_ones();
+    registry.take_ends_from_workers();
     // The ends applied in several slices go on first, each once per pass.
     let mut left = registry.poses.len();
     while left > 0 {
@@ -1816,6 +1862,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     }
     report.woke = woke;
     wait_for_room(registry, !waiting.is_empty());
+    registry.service_pass_ended(report.deferred_by_budget > 0);
     report
 }
 
@@ -2936,7 +2983,7 @@ mod tests {
         body: impl FnOnce(&mut ServicePass<'_>),
     ) -> Result<(), Box<dyn std::error::Error>> {
         let limits = PlayLimits::with_rules(crate::tests::STEPS_NONZERO);
-        let mut lent = crate::tests::TestWorld::new(&limits, crate::tests::LEAST_INBOUND_PLACES);
+        let mut lent = crate::tests::TestWorld::lent(&limits);
         let mut steps = crate::history::NoDocuments;
         let mut ids = IdSource::new(t3dd_base::SessionSeed(1), 0)?;
         let mut pass = ServicePass::start(
