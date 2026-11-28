@@ -101,7 +101,7 @@ impl Places {
     }
 
     /// A place, the thread waiting in line for it; `None` once `cancelled` holds (it is looked
-    /// at each time the thread is woken: see [`Places::wake_threads`]).
+    /// at each time the thread is woken: see [`Places::wake_waiters`]).
     pub(crate) fn take_blocking(self: &Arc<Self>, cancelled: impl Fn() -> bool) -> Option<Place> {
         let mut state = self.state();
         if state.free > 0 && state.waiters.is_empty() {
@@ -128,7 +128,7 @@ impl Places {
 
     /// Wakes every thread and every task that waits, to look again whether its call was
     /// cancelled.
-    pub(crate) fn wake_threads(&self) {
+    pub(crate) fn wake_waiters(&self) {
         for waiter in &self.state().waiters {
             waiter.thread.notify_one();
             #[cfg(feature = "rmcp")]
@@ -137,7 +137,7 @@ impl Places {
     }
 
     /// A place, the task awaiting in line for it; `None` once `cancelled` holds (it is looked
-    /// at each time the task is woken: see [`Places::wake_threads`]). A task dropped while it
+    /// at each time the task is woken: see [`Places::wake_waiters`]). A task dropped while it
     /// waits leaves the line, and gives back the place it was just handed.
     #[cfg(feature = "rmcp")]
     pub(crate) async fn take_unless(
@@ -248,7 +248,7 @@ mod tests {
         assert!(waiting.as_mut().poll(&mut context).is_pending());
         // Cancelled and woken, it leaves without the place.
         cancelled.store(true, Ordering::Release);
-        places.wake_threads();
+        places.wake_waiters();
         assert!(matches!(
             waiting.as_mut().poll(&mut context),
             Poll::Ready(None)
@@ -278,7 +278,7 @@ mod tests {
             std::thread::yield_now();
         }
         cancelled.store(true, Ordering::Release);
-        places.wake_threads();
+        places.wake_waiters();
         assert!(waiting.join().is_ok_and(|left| left));
         drop(held);
         assert!(places.try_take().is_some());

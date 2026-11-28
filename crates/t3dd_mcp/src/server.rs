@@ -167,7 +167,7 @@ pub(crate) struct Changed {
     /// The list of tools: a new generation, or settings that make another list.
     pub(crate) tools: bool,
     /// The list of resources: a new generation of the catalogue (amendment 37 point 3), whose
-    /// topics a client lists again.
+    /// topics a client lists again, or another size of a page.
     pub(crate) resources: bool,
 }
 
@@ -1128,8 +1128,8 @@ impl McpServer {
             .find_map(|call| call.cancelled.upgrade());
         if let Some(cancelled) = marked {
             cancelled.store(true, Ordering::Release);
-            // A thread that waits for a place for it leaves the line.
-            self.places.wake_threads();
+            // A thread or a task that waits for a place for it leaves the line.
+            self.places.wake_waiters();
             return None;
         }
         if self.subscriptions.end(id) {

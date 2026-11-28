@@ -273,7 +273,7 @@ const READ_METHODS: &[&str] = &[
 ];
 
 /// The methods that open or end a subscription: served over a transport that streams alone.
-pub(crate) const STREAM_METHODS: &[&str] = &[
+const STREAM_METHODS: &[&str] = &[
     "subscriptions/listen",
     "resources/subscribe",
     "resources/unsubscribe",

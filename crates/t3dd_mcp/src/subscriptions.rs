@@ -153,20 +153,25 @@ impl Opening {
         let all = level(&topics);
         let read_all = serde_json::from_slice::<Value>(&all)
             .is_ok_and(|envelope| envelope["status"] == "done");
-        let mut answered = vec![b'['];
         if read_all || topics.len() == 1 {
-            answered.extend(all);
+            envelopes_of(std::iter::once(all))
         } else {
-            for (rank, topic) in topics.iter().enumerate() {
-                if rank > 0 {
-                    answered.push(b',');
-                }
-                answered.extend(level(&[topic]));
-            }
+            envelopes_of(topics.iter().map(|topic| level(&[topic])))
         }
-        answered.push(b']');
-        answered
     }
+}
+
+/// The envelopes `answers` gives, as one array of JSON, in their order.
+fn envelopes_of(answers: impl Iterator<Item = Vec<u8>>) -> Vec<u8> {
+    let mut answered = vec![b'['];
+    for (rank, envelope) in answers.enumerate() {
+        if rank > 0 {
+            answered.push(b',');
+        }
+        answered.extend(envelope);
+    }
+    answered.push(b']');
+    answered
 }
 
 /// One topic a subscription watches.
@@ -230,16 +235,10 @@ impl WatchRead {
         if !self.apart {
             return host.call(&HostCall::new(EVENT_READ, &self.args));
         }
-        let mut answered = vec![b'['];
-        for (rank, topic) in self.topics.iter().enumerate() {
-            if rank > 0 {
-                answered.push(b',');
-            }
+        envelopes_of(self.topics.iter().map(|topic| {
             let args = json!({"topics": [topic], "after": self.after});
-            answered.extend(host.call(&HostCall::new(EVENT_READ, &args.to_string())));
-        }
-        answered.push(b']');
-        answered
+            host.call(&HostCall::new(EVENT_READ, &args.to_string()))
+        }))
     }
 }
 
@@ -370,6 +369,13 @@ impl Subscriptions {
         self.open
             .iter()
             .flat_map(|subscription| &subscription.watches)
+    }
+
+    /// Every topic watched, of every subscription, to change.
+    fn watches_mut(&mut self) -> impl Iterator<Item = &mut Watch> {
+        self.open
+            .iter_mut()
+            .flat_map(|subscription| &mut subscription.watches)
     }
 
     /// The rank of the subscriptions of `resources/subscribe`, when one is open.
@@ -684,12 +690,7 @@ impl Subscriptions {
     /// The host no longer knows `topic`: its watches are no longer read, and say nothing more,
     /// until a new generation of the catalogue.
     fn vanished(&mut self, topic: &str) {
-        for watch in self
-            .open
-            .iter_mut()
-            .flat_map(|subscription| &mut subscription.watches)
-            .filter(|watch| *watch.topic == *topic)
-        {
+        for watch in self.watches_mut().filter(|watch| *watch.topic == *topic) {
             watch.vanished = true;
         }
     }
@@ -698,11 +699,7 @@ impl Subscriptions {
     /// numbered from the start again. Every watch starts again from the start of the numbering
     /// (at most one notification of more), its topic watched again even if it had vanished.
     pub(crate) fn generation_changed(&mut self) {
-        for watch in self
-            .open
-            .iter_mut()
-            .flat_map(|subscription| &mut subscription.watches)
-        {
+        for watch in self.watches_mut() {
             watch.after = 0;
             watch.told = false;
             watch.vanished = false;
