@@ -25,18 +25,17 @@ use t3dd_settings::{
     SettingValue, Settings,
 };
 
+use crate::boot::facts::{ALLOWED, DEVICE_CLASS};
+
 /// The fact of the page read on the machine.
 const PAGE_FACT: &str = "memory.page_bytes";
-/// The fact of the memory the process may use.
-const ALLOWED_FACT: &str = "memory.allowed_bytes";
-/// The fact of the class of the device.
-const CLASS_FACT: &str = "device.class";
 /// The fact of the system.
 const OS_FACT: &str = "os";
 
 /// Setting bound (memory.budget_bytes): 2⁴⁸ bytes, past any memory a process is given; that
-/// of `memory.unread_total_bytes`, `memory.pool.max_bytes` and
-/// `memory.budget.class_cap_bytes` too. No crate reads it, so it is written once, here.
+/// of `memory.unread_total_bytes`, `memory.pool.max_bytes`, `memory.budget.class_cap_bytes`,
+/// `memory.pressure.available_warning_bytes`, `memory.pressure.available_critical_bytes` and
+/// `history.max_total_bytes` too. No crate reads it, so it is written once, here.
 pub const MEMORY_BYTES_HIGHEST: u64 = 1 << 48;
 /// Setting bound (memory.pressure.available_warning_fraction): a share of 1/1 024 of the
 /// allowed memory, the smallest.
@@ -85,8 +84,8 @@ pub const DELAY_MS_HIGHEST: u32 = 60_000;
 pub const DELAY_MS_LOWEST: u32 = 0;
 /// Setting bound (memory.pool.max_bytes): one byte, the least a pool may hold.
 pub const POOL_BYTES_LOWEST: u64 = 1;
-/// Setting bound (memory.pressure.available_warning_bytes): none, the threshold read from its
-/// share alone; the least of `memory.pressure.available_critical_bytes` too.
+/// Setting bound (memory.pressure.available_warning_bytes): none, a threshold met only when no
+/// byte is left available; the least of `memory.pressure.available_critical_bytes` too.
 pub const AVAILABLE_BYTES_LOWEST: u64 = 0;
 /// Setting bound (memory.pressure.poll_interval_ms): 0, which turns the reading of the pressure
 /// off.
@@ -455,7 +454,7 @@ fn nudge_delay_ms(view: &FactView<'_>) -> SettingValue {
 /// The memory the process may use, as the facts give it; the lowest budget where they give
 /// none (the start refuses a host whose fact is missing or under it, before any rule runs).
 fn allowed_of(view: &FactView<'_>) -> u64 {
-    view.unsigned(ALLOWED_FACT).unwrap_or(BUDGET_BYTES_LOWEST)
+    view.unsigned(ALLOWED).unwrap_or(BUDGET_BYTES_LOWEST)
 }
 
 /// `memory.pressure.available_warning_bytes`: the smaller of its ceiling and its share.
@@ -507,7 +506,7 @@ fn prefault(view: &FactView<'_>) -> SettingValue {
 
 /// The class of the device the facts give; `None` where they give none.
 fn class_of(view: &FactView<'_>) -> Option<DeviceClass> {
-    view.text(CLASS_FACT)
+    view.text(DEVICE_CLASS)
         .and_then(|text| DeviceClass::parse(text).ok())
 }
 

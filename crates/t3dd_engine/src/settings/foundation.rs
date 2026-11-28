@@ -20,8 +20,8 @@ use t3dd_settings::{
     SettingSetValue, SettingValue, Settings,
 };
 
-/// The fact of the memory the process may use.
-const ALLOWED_FACT: &str = "memory.allowed_bytes";
+use crate::boot::facts::ALLOWED;
+
 /// The fact of the processing units the process may use.
 const UNITS_FACT: &str = "cpu.available_total";
 
@@ -51,7 +51,8 @@ pub const MODULE_HISTORY_HIGHEST: u32 = 1 << 20;
 pub const DEFAULT_PREPARE_WARN_MS: u32 = 100;
 /// Setting bound (engine.module_prepare_warn_ms): a minute.
 pub const PREPARE_WARN_MS_HIGHEST: u32 = 60_000;
-/// Setting bound (module.prepare_warn_ms): a millisecond, the shortest preparation said slow.
+/// Setting bound (engine.module_prepare_warn_ms): a millisecond, the shortest preparation
+/// said slow.
 pub const PREPARE_WARN_MS_LOWEST: u32 = 1;
 /// Setting bound (engine.service_only.lot_budget_us): a microsecond.
 pub const LOT_BUDGET_US_LOWEST: u64 = 1;
@@ -136,7 +137,7 @@ pub enum RoleChoice {
 /// `journal.rings_max_bytes`: its share of the allowed memory, between its floor and its cap.
 fn rings_max_bytes(view: &FactView<'_>) -> SettingValue {
     let allowed = view
-        .unsigned(ALLOWED_FACT)
+        .unsigned(ALLOWED)
         .unwrap_or(DEFAULT_RINGS_DERIVED_FLOOR_BYTES);
     let fraction = view
         .setting("journal.rings_memory_fraction")
@@ -166,9 +167,7 @@ fn intern_shards(view: &FactView<'_>) -> SettingValue {
 /// microseconds, rounded down; the step of a new game while no set declares the rate.
 fn lot_budget_us(view: &FactView<'_>) -> SettingValue {
     let budget = match view.setting(RATE_SETTING) {
-        Some(SettingValue::Rate(rate)) => (u128::from(rate.den()) * u128::from(US_PER_SECOND))
-            .checked_div(u128::from(rate.num()))
-            .and_then(|micros| u64::try_from(micros).ok())
+        Some(SettingValue::Rate(rate)) => u64::try_from(rate.instant_ns(1) / u128::from(NS_PER_US))
             .unwrap_or(LOT_BUDGET_US_HIGHEST),
         _ => LOT_BUDGET_US_UNTIL_RATE,
     };
