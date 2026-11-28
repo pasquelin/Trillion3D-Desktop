@@ -178,15 +178,9 @@ pub mod commands {
                 )),
                 LIST_FAILED,
             )),
-            None => current_platform().map(str::to_owned).ok_or_else(|| {
-                command_error(
-                    &Error::Usage(format!(
-                        "this system is none of {}: name one with `platform`",
-                        PLATFORMS.join(", ")
-                    )),
-                    LIST_FAILED,
-                )
-            }),
+            None => current_platform()
+                .map(str::to_owned)
+                .map_err(|error| command_error(&error, LIST_FAILED)),
         }
     }
 

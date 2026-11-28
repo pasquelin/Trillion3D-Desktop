@@ -179,13 +179,20 @@ impl TargetReport {
     }
 }
 
-/// The system the tool runs on, as the marks of features name it; `None` for a system that
-/// is none of them.
-pub fn current_platform() -> Option<&'static str> {
+/// The system the tool runs on, as the marks of features name it; a system that is none of
+/// them is refused, the platforms said: its permitted features are not known.
+pub fn current_platform() -> Result<&'static str> {
     PLATFORMS
         .iter()
         .copied()
         .find(|platform| *platform == std::env::consts::OS)
+        .ok_or_else(|| {
+            Error::Usage(format!(
+                "this system is none of the platforms the marks of features name ({}): the \
+                 features permitted on it are not known",
+                PLATFORMS.join(", ")
+            ))
+        })
 }
 
 /// The features permitted on `platform`, for the workspace that contains `directory`.

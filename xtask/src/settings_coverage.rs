@@ -475,12 +475,7 @@ fn test_selection(features: &str) -> Vec<String> {
 /// on `echo`: whether it ran, whether it passed, and what it printed. A system that is none of
 /// the platforms the marks of features name is refused, as `dev.features.list` refuses it.
 pub fn run_test(root: &Path, echo: &mut dyn Write) -> Result<TestRun> {
-    let platform = crate::features::current_platform().ok_or_else(|| {
-        Error::Usage(format!(
-            "this system is none of {}: the features of the test of the coverage are not read",
-            crate::crate_graph::platform_features::PLATFORMS.join(", ")
-        ))
-    })?;
+    let platform = crate::features::current_platform()?;
     let features = crate::features::permitted_features(root, platform)?;
     let selection = test_selection(&crate::features::features_argument(&features));
     let run = crate::commands::check::run_ignored(
