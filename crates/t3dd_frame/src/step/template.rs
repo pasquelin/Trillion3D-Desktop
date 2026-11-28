@@ -227,6 +227,7 @@ impl StepTemplate {
         }
         #[cfg(test)]
         let written = executed.clone();
+        let keeping_awake = awake.names().to_vec();
         spec.nodes.push(template_node(
             CLOSING_NODE,
             Box::new(ClosingNode {
@@ -250,6 +251,7 @@ impl StepTemplate {
             systems: gathered,
             families,
             layout,
+            keeping_awake,
             #[cfg(test)]
             written,
         })
@@ -902,11 +904,18 @@ pub struct StepGraph {
     systems: GraphSystems,
     families: Families,
     layout: Vec<FamilyNodes>,
+    keeping_awake: Vec<&'static str>,
     #[cfg(test)]
     written: NodeSet,
 }
 
 impl StepGraph {
+    /// The systems of the graph that keep its track awake, by their names, in the order they
+    /// were placed: what `frame.status` says keeps a track awake.
+    pub fn systems_keeping_awake(&self) -> &[&'static str] {
+        &self.keeping_awake
+    }
+
     /// The nodes whose writes node 10 reads: kept in the tests only, the shipped graph holds
     /// them in node 10 alone.
     #[cfg(test)]
