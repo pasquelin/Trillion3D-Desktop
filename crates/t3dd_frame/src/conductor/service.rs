@@ -115,7 +115,8 @@ pub trait ServiceSource {
 
     /// The world of `track` waits for the mode of authority `mode` (amendment 12 point 69):
     /// the graphs compiled for it are asked, which a later bundle of the track brings
-    /// (`ServiceBundle::graphs`, `CompiledTrackGraphs::authority`). Nothing by default.
+    /// (`ServiceBundle::graphs`, `CompiledTrackGraphs::authority`). Told once for a mode, again
+    /// only when the mode the world waits for changes. Nothing by default.
     fn authority_waits(&mut self, track: TrackId, mode: AuthorityCheck) {
         let _ = (track, mode);
     }

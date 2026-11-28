@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use t3dd_base::{
     FrameIndex, MonotonicClock, NameKey, NanoDuration, Nanos, Rate, TickIndex, TrackId,
 };
-use t3dd_ecs::World;
 use t3dd_ecs::spatial::PropagationCosts;
+use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishTarget, PublishedCopies};
 use t3dd_tasks::{
@@ -129,6 +129,9 @@ struct TrackEntry {
     /// no lot of steps leaves until the graphs of that mode are installed (amendment 12
     /// point 69).
     step_retired: bool,
+    /// The mode of authority its world waits for, as the facade was last told it: told again
+    /// only when what node S6 reads changes.
+    authority_told: Option<AuthorityCheck>,
 }
 
 /// What the conductor keeps of an output stage.
@@ -1056,6 +1059,7 @@ impl FrameConductor {
             clock_reload: None,
             costs_seen: 0,
             step_retired: false,
+            authority_told: None,
         };
         let place = usize::from(id.to_raw());
         while self.entries.len() <= place {
@@ -1966,8 +1970,11 @@ impl FrameConductor {
             self.status.stage_failed[LotKind::Service.rank()] += 1;
             sim.pause();
         }
-        if let Some(mode) = authority {
-            services.authority_waits(track, mode);
+        if authority != entry.authority_told {
+            entry.authority_told = authority;
+            if let Some(mode) = authority {
+                services.authority_waits(track, mode);
+            }
         }
         for born in born {
             self.add_born(scheduler, born, bundle.as_mut());
