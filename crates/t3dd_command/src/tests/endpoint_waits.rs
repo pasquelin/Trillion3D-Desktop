@@ -201,3 +201,82 @@ fn a_pending_that_announces_its_answer_of_end_carries_the_mark() -> Outcome {
     assert!(written(&answered[0])?.get("answer_follows").is_none());
     Ok(())
 }
+
+/// A source of an agent whose destructions wait for a person.
+fn confirmed_agent(number: u32) -> CallSource {
+    CallSource::new(
+        number,
+        crate::ids::CallOrigin::Link,
+        crate::endpoint::Grants::NONE
+            .grant(crate::decl::Effect::Observe)
+            .under_confirmation(crate::decl::Effect::Destroy),
+        (crate::ids::AuthorKind::Agent, 1),
+        false,
+    )
+}
+
+#[test]
+fn the_approved_calls_are_counted_until_their_source_takes_them() -> Outcome {
+    let registry = registry()?;
+    let (mut first, mut second) = (confirmed_agent(7), confirmed_agent(8));
+    // Two calls of the first source parked, one of the second.
+    let park = |agent: &mut CallSource| -> Result<(), Box<dyn std::error::Error>> {
+        let asked = registry
+            .call(agent, CallRequest::json("demo.remove", "{}"))
+            .ready()
+            .ok_or("at once")?;
+        assert_eq!(asked.error_code(), Some(crate::codes::NEEDS_CONFIRMATION));
+        Ok(())
+    };
+    park(&mut first)?;
+    park(&mut first)?;
+    park(&mut second)?;
+    let tokens: Vec<u64> = registry
+        .confirmations
+        .waiting(0)
+        .iter()
+        .map(|parked| parked.token)
+        .collect();
+    assert_eq!(tokens.len(), 3);
+    // Parked, none approved: nothing to take.
+    assert_eq!(registry.approved_calls_to_take(), 0);
+    let mut person = interface();
+    let mut answer = |name: &str, token: u64| {
+        registry
+            .call(
+                &mut person,
+                CallRequest::json(name, &format!("{{\"token\":\"{token:x}\"}}")),
+            )
+            .ready()
+    };
+    for token in &tokens {
+        let approved = answer("confirmation.approve", *token).ok_or("at once")?;
+        assert_eq!(approved.status, Status::Done, "{approved:?}");
+    }
+    assert_eq!(registry.approved_calls_to_take(), 3);
+    // Approved again, or refused once approved: nothing changes.
+    for name in ["confirmation.approve", "confirmation.reject"] {
+        assert!(answer(name, tokens[0]).is_some_and(|refused| refused.error_code().is_some()));
+    }
+    assert_eq!(registry.approved_calls_to_take(), 3);
+    // The first source takes its two calls again; the second ends without taking its own.
+    let _taken = registry.service_waits(&mut first);
+    assert_eq!(registry.approved_calls_to_take(), 1);
+    registry.end_source(&mut second);
+    assert_eq!(registry.approved_calls_to_take(), 0);
+    // An approved call let go by a smaller table is no longer to take either.
+    park(&mut first)?;
+    let token = registry
+        .confirmations
+        .waiting(0)
+        .first()
+        .map(|parked| parked.token)
+        .ok_or("parked")?;
+    assert!(answer("confirmation.approve", token).is_some());
+    assert_eq!(registry.approved_calls_to_take(), 1);
+    let mut let_go = Vec::new();
+    registry.confirmations.resize(0, &mut let_go);
+    assert_eq!(let_go.len(), 1);
+    assert_eq!(registry.approved_calls_to_take(), 0);
+    Ok(())
+}

@@ -295,10 +295,17 @@ impl Answers {
 
     /// One round of the router: the envelope it held, then every envelope the registry has for
     /// the endpoint, until none is left or one is held; then the waits of the source, those the
-    /// ends of jobs just taken meet among them. Whether it went to its end: a round cut short
-    /// (an envelope held for a deposit, the source held by a call) is owed a wake by the call
-    /// that cut it.
-    fn round(&self, commands: &Registry, source: &Mutex<CallSource>) -> bool {
+    /// ends of jobs just taken meet among them, and the calls of the source a person approved:
+    /// only when the source has a wait (`nearest`) or the registry an approved call to take,
+    /// both read without a lock, so that a round with nothing to serve never looks at the source
+    /// (amendment 33 point 14 (b)). Whether it went to its end: a round cut short (an envelope
+    /// held for a deposit, the source held by a call) is owed a wake by the call that cut it.
+    fn round(
+        &self,
+        commands: &Registry,
+        source: &Mutex<CallSource>,
+        nearest: &NearestWait,
+    ) -> bool {
         {
             let mut table = self.table();
             if let Some(held) = table.held.take()
@@ -311,6 +318,9 @@ impl Answers {
             if !self.route(&mut self.table(), envelope) {
                 return false;
             }
+        }
+        if nearest.time_left(commands).is_none() && commands.approved_calls_to_take() == 0 {
+            return true;
         }
         self.serve_waits(commands, source)
     }
@@ -410,7 +420,7 @@ impl Answers {
         let _published = self.router.thread.set(std::thread::current());
         loop {
             self.router.woken.store(false, Ordering::SeqCst);
-            let whole = self.round(commands, source);
+            let whole = self.round(commands, source, nearest);
             self.router.rounds.fetch_add(1, Ordering::Release);
             if self.router.closing.load(Ordering::SeqCst) {
                 return;

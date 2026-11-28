@@ -878,6 +878,8 @@ fn every_held_wait_is_answered_while_calls_cross_the_router() -> Outcome {
 /// the way): never left running.
 struct Crossing {
     stop: Arc<AtomicBool>,
+    /// The calls answered so far.
+    made: Arc<AtomicUsize>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -885,18 +887,26 @@ impl Crossing {
     /// The calls through `gate`, started.
     fn start(gate: &GateHost) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
+        let made = Arc::new(AtomicUsize::new(0));
         let thread = {
-            let (gate, stop) = (gate.clone(), Arc::clone(&stop));
+            let (gate, stop, made) = (gate.clone(), Arc::clone(&stop), Arc::clone(&made));
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Acquire) {
                     gate.call(&HostCall::new("relay.value.get", &value_args(0)));
+                    made.fetch_add(1, Ordering::Relaxed);
                 }
             })
         };
         Self {
             stop,
+            made,
             thread: Some(thread),
         }
+    }
+
+    /// The calls answered so far.
+    fn made(&self) -> usize {
+        self.made.load(Ordering::Relaxed)
     }
 
     /// Stops the calls and waits for their thread, once.
@@ -913,6 +923,94 @@ impl Drop for Crossing {
         // Past its bound, the thread is left: the test has failed already.
         let _ended = self.stop();
     }
+}
+
+/// The calls queued for a boundary in [`a_burst_of_calls_wakes_the_router_only_to_serve`], each
+/// applied by a boundary of its own.
+const BURST_QUEUED: u32 = 16;
+
+/// The calls answered at once that make the burst, at the least, across the queued ones.
+const BURST_CALLS: usize = 2_000;
+
+/// The threads that make the burst, each calling one call after the other.
+const BURST_THREADS: usize = 4;
+
+#[test]
+fn a_burst_of_calls_wakes_the_router_only_to_serve() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    let gate = gate(&registry)?;
+    asleep_at_rest(&gate)?;
+    let rounds = gate.router_rounds();
+    // Calls answered at once, from several threads, all the while: each holds the source in its
+    // turn, while the router is woken by the boundaries that answer the queued calls.
+    let mut crossings: Vec<Crossing> = (0..BURST_THREADS).map(|_| Crossing::start(&gate)).collect();
+    let made = |crossings: &[Crossing]| crossings.iter().map(Crossing::made).sum::<usize>();
+    for value in 0..BURST_QUEUED {
+        let queued = set_on_a_thread(&gate, value);
+        boundary.apply(&registry, 1)?;
+        let answer = json_of(&joined(queued, "the answer of a queued call")?)?;
+        assert_eq!(answer["result"]["value"], value, "{answer}");
+    }
+    until("the burst made", || made(&crossings) >= BURST_CALLS)?;
+    for crossing in &mut crossings {
+        crossing.stop()?;
+    }
+    // Nothing to serve (no wait, no approved call): a round for each wake that brings an
+    // envelope (the boundary of each queued call), and one more at most when its envelope came
+    // before its call took its place; never one per call of the burst.
+    let woken = gate.router_rounds() - rounds;
+    assert!(
+        woken <= 2 * u64::from(BURST_QUEUED),
+        "{woken} rounds for {} calls, {BURST_QUEUED} of them answered at a boundary",
+        made(&crossings)
+    );
+    assert_eq!(gate.unclaimed_envelopes(), 0);
+    Ok(())
+}
+
+#[test]
+fn gate_host_router_takes_an_approved_call() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    // A change waits for a person: the agent reads, its changes are confirmed.
+    let grants = Grants::NONE
+        .grant(Effect::Observe)
+        .under_confirmation(Effect::Control);
+    let source = CallSource::new(7, CallOrigin::Link, grants, (AuthorKind::Agent, 2), false);
+    let gate = GateHost::new(
+        Arc::clone(&registry),
+        source,
+        &McpSettings::default(),
+        &StdThreads,
+    )?;
+    asleep_at_rest(&gate)?;
+    let asked = json_of(&gate.call(&HostCall::new("relay.value.set", &value_args(3))))?;
+    assert_eq!(
+        asked["error"]["code"], "command.needs_confirmation",
+        "{asked}"
+    );
+    let token = asked["error"]["details"]["token"]
+        .as_str()
+        .ok_or("a token")?
+        .to_owned();
+    // A person approves it, the source holding no wait: the router takes the call again all the
+    // same, at the wake of the approval, and its boundary applies it.
+    let mut person = CallSource::interface(1);
+    let approve = json!({"token": token}).to_string();
+    let approved = registry
+        .call(
+            &mut person,
+            CallRequest::json("confirmation.approve", &approve),
+        )
+        .ready()
+        .ok_or("an answer now")?;
+    assert_eq!(approved.error_code(), None, "{approved:?}");
+    boundary.apply(&registry, 1)?;
+    assert_eq!(registry.approved_calls_to_take(), 0);
+    // Its envelope, which no call waits for (its caller heard the confirmation asked), counted.
+    until("the envelope of the approved call, counted", || {
+        gate.unclaimed_envelopes() == 1
+    })?;
+    Ok(())
 }
 
 #[test]

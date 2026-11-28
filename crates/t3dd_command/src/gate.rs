@@ -166,6 +166,10 @@ pub(crate) struct Confirmations {
     /// The size the table has: read in one atomic word by the service lot, which takes the
     /// lock only when `confirmation.max_pending` differs.
     size: core::sync::atomic::AtomicU32,
+    /// The calls a person approved that their source has not taken again yet: written under
+    /// the lock of the table, read without it by an endpoint (`Registry::approved_calls_to_take`),
+    /// which serves its sources only when this or a wait says there is something to serve.
+    approved: core::sync::atomic::AtomicU32,
 }
 
 #[derive(Default)]
@@ -209,6 +213,15 @@ impl Confirmations {
         Self {
             table: std::sync::Mutex::new(table),
             size: core::sync::atomic::AtomicU32::new(count),
+            approved: core::sync::atomic::AtomicU32::new(0),
+        }
+    }
+
+    /// `count` approved calls left the table, taken by their source or dropped: under its lock.
+    fn approved_gone(&self, count: usize) {
+        if count > 0 {
+            self.approved
+                .fetch_sub(u32::try_from(count).unwrap_or(u32::MAX), Ordering::SeqCst);
         }
     }
 
@@ -292,6 +305,9 @@ impl Confirmations {
             parked.token == token && !parked.approved && parked.expires_ns > now_ns
         })?;
         parked.approved = true;
+        // Before the wake of the endpoint that follows: an endpoint that read no approved call
+        // reads its wake flag after, and sees the wake (`Registry::approved_calls_to_take`).
+        self.approved.fetch_add(1, Ordering::SeqCst);
         Some(parked.call.command)
     }
 
@@ -316,6 +332,7 @@ impl Confirmations {
                     approved.push(parked.call);
                 }
             }
+            self.approved_gone(approved.len());
         }
         (approved, expired)
     }
@@ -326,14 +343,13 @@ impl Confirmations {
         let Ok(mut table) = self.table.lock() else {
             return;
         };
+        let mut approved = 0;
         for place in &mut table.places {
-            if place
-                .as_ref()
-                .is_some_and(|parked| parked.call.invocation.source == source)
-            {
-                *place = None;
+            if let Some(parked) = place.take_if(|parked| parked.call.invocation.source == source) {
+                approved += usize::from(parked.approved);
             }
         }
+        self.approved_gone(approved);
     }
 
     /// Takes the size of `confirmation.max_pending`: the calls past a smaller table are
@@ -352,13 +368,16 @@ impl Confirmations {
             return;
         }
         if table.places.len() > count {
+            let mut approved = 0;
             out.extend(
                 table
                     .places
                     .drain(count..)
                     .flatten()
+                    .inspect(|parked| approved += usize::from(parked.approved))
                     .map(|parked| parked.call),
             );
+            self.approved_gone(approved);
         } else {
             table.places.resize_with(count, || None);
         }
@@ -770,6 +789,15 @@ impl Registry {
         );
         self.wake();
         Ok(InvocationId::NONE)
+    }
+
+    /// The calls a person approved that their source has not taken again yet, every source
+    /// counted: one atomic read, no lock. An endpoint whose sources hold no wait serves them only
+    /// when it is not 0 (a call approved waits for the next service of its source). Read after
+    /// the endpoint lowered its wake flag: an approval it does not see here is counted after
+    /// this read, and its wake (`confirmation.approve` wakes the endpoint) comes after that.
+    pub fn approved_calls_to_take(&self) -> u32 {
+        self.confirmations.approved.load(Ordering::SeqCst)
     }
 
     /// The calls of `source` a person approved, dispatched with it; the calls past their
