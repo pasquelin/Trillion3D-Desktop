@@ -1,21 +1,24 @@
 //! The settings of the clock read track by track (`docs/design/frame.md` amendment 12 point
-//! 64): node 1 reads the nine settings of scope `track` in the copies of the world of its track,
-//! only at a boundary whose version moved one of their sets; on the return of the lot, the
-//! conductor sets at once what takes effect at the next boundary, and keeps the rest for the
-//! next lot of service of the track, whose node S6 reserves the ring that the steps pending
-//! need, put in place once the slots of the ring before are home. The nine settings take effect
-//! when the host starts, as declared: the tests say the host started again after each write.
+//! 64, amendment 13 point 98 (b)): node 1 reads the nine settings of scope `track` in the
+//! copies of the world of its track, only at a boundary whose version moved one of their sets;
+//! on the return of the lot, the conductor sets at once the three that take effect at the next
+//! boundary. The six others wait for the reload of the ring or of the clock of the track: node
+//! S2 of the main track reads the values that wait, the conductor has the next lot of service
+//! of the track reload with them — node S6 reserves the ring that the steps pending need, put
+//! in place once the slots of the ring before are home — then says the target reloaded, and
+//! the value becomes the running one.
 
-use t3dd_base::{Nanos, TrackId};
-use t3dd_frame::conductor::{FrameSettings, LotKind};
+use t3dd_base::{Nanos, Rate, TrackId};
+use t3dd_frame::conductor::{FrameSettings, LotKind, TrackClockSettings};
 use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::settings::{
     FrameLockstepSettings, FramePipelineSettings, FrameSimSettings, FrameTimeSettings,
     FrameVariableStepSettings,
 };
-use t3dd_settings::{ReloadTarget, Reloaded, SettingSetDecl, SettingValue, SettingsEntry};
+use t3dd_settings::{Address, SettingSetDecl, SettingValue, TrackName};
 
 use super::commands::project_write;
+use super::service::two_tracks_of;
 use super::trial::{TestSettings, add_served_track, service_graph};
 use crate::l2_common::facts::session_write;
 use crate::l2_common::settings::TRIAL_TRACK_SET;
@@ -32,7 +35,8 @@ const SETS: [(&str, &SettingSetDecl); 6] = [
 ];
 
 /// A conductor of two tracks, `one` and `two`, born in the settings of `SETS`, whose graphs of
-/// service are the frame's; the settings of the tests.
+/// service are the frame's; the settings of the tests, which give versions to the tracks
+/// without a lot of service.
 fn two_tracks() -> (Rig, TestSettings, TrackId, TrackId) {
     let mut rig = Rig::new(2, &FrameSettings::default());
     let mut settings = TestSettings::new(&SETS);
@@ -45,33 +49,6 @@ fn two_tracks() -> (Rig, TestSettings, TrackId, TrackId) {
     let one = add(&mut rig, "one");
     let two = add(&mut rig, "two");
     (rig, settings, one, two)
-}
-
-/// Writes `value` to `name` in the session (in the file of the project when `project`), a
-/// setting taken when the host starts, then says the host started again: what makes the value
-/// effective; the buffer of `track` goes in its mailbox, dated at its next step.
-fn write_then_restart(
-    settings: &mut TestSettings,
-    rig: &mut Rig,
-    track: TrackId,
-    (name, value): (&str, SettingValue),
-    project: bool,
-) {
-    // Pending until the host starts again: no version yet.
-    let _ = settings.apply_with(|index, made| {
-        if project {
-            project_write(index, name, value, made)
-        } else {
-            session_write(name, value)
-        }
-    });
-    settings.publish(rig, track, name, |_, _| {
-        SettingsEntry::Reloaded(Reloaded {
-            target: ReloadTarget::Host,
-            module: None,
-            track: None,
-        })
-    });
 }
 
 /// The speed of the clock of `track`.
@@ -102,12 +79,11 @@ fn track_reads_its_own_clock_settings() {
         let (mut rig, mut settings, one, two) = two_tracks();
         let start = rig.conductor.time();
         play(&mut rig, start, 0..2);
-        write_then_restart(
-            &mut settings,
+        settings.write(
             &mut rig,
             one,
-            ("frame.time_scale@one", SettingValue::Float(2.0)),
-            false,
+            "frame.time_scale@one",
+            SettingValue::Float(2.0),
         );
         play(&mut rig, start, 2..4);
         assert_eq!(speed(&rig, one), Some(2.0));
@@ -125,12 +101,11 @@ fn next_boundary_clock_settings_apply_at_lot_return() {
         let start = rig.conductor.time();
         play(&mut rig, start, 0..2);
         let served = service_lots(&rig, one);
-        write_then_restart(
-            &mut settings,
+        settings.write(
             &mut rig,
             one,
-            ("frame.time_scale@one", SettingValue::Float(0.5)),
-            false,
+            "frame.time_scale@one",
+            SettingValue::Float(0.5),
         );
         // One lot: the step that applied the version comes back, and its speed is set then,
         // without a lot of service.
@@ -159,49 +134,219 @@ fn clock_settings_read_only_on_change() {
         play(&mut rig, start, 4..6);
         assert_eq!(reads(&mut rig), 0);
         // A version of a set of the clock: read once, then never again while nothing changes.
-        write_then_restart(
-            &mut settings,
+        settings.write(
             &mut rig,
             one,
-            ("frame.sim.backlog_lots@one", SettingValue::Unsigned(3)),
-            false,
+            "frame.time_scale@one",
+            SettingValue::Float(1.5),
         );
         play(&mut rig, start, 6..12);
         assert_eq!(reads(&mut rig), 1);
     });
 }
 
+/// A conductor whose main track carries the settings service of `SETS`, a value `value`
+/// written to `name` before its first lot of service (in the file of the project when
+/// `project`, else in the session), and a second track: the rig, the main track, the second.
+fn written(name: &str, value: SettingValue, project: bool) -> (Rig, TrackId, TrackId) {
+    two_tracks_of(
+        &SETS,
+        |service| {
+            let entry = if project {
+                project_write(service.registry().decl_index(), name, value, 1)
+            } else {
+                session_write(name, value)
+            };
+            assert!(service.push(entry).is_ok());
+        },
+        None,
+    )
+}
+
+/// Plays `rounds` steps from step `from` of `start`, the main track asking for its lot of
+/// service at each.
+fn served(rig: &mut Rig, main: TrackId, start: Nanos, steps: core::ops::Range<u64>) {
+    for step in steps {
+        rig.ask_service(main);
+        rig.settle(Nanos(start.0 + step * STEP_120));
+    }
+}
+
+/// The running value of `name` for `track`, as the settings service of the main track says.
+fn running(rig: &mut Rig, track: TrackId, name: &str) -> Option<SettingValue> {
+    let service = rig
+        .conductor
+        .main_service_load()
+        .and_then(|load| load.settings.as_deref())?;
+    let registry = service.registry();
+    let key = match registry.decl_index().lookup(name) {
+        t3dd_settings::Lookup::Found { key, .. } => key,
+        _ => return None,
+    };
+    registry
+        .running(key, Address::Track(TrackName::Id(track)))
+        .cloned()
+}
+
+/// The clock every track reads by default, `change` made to it.
+fn clock_with(change: impl FnOnce(&mut TrackClockSettings)) -> TrackClockSettings {
+    let mut clock = FrameSettings::default().track_clock();
+    change(&mut clock);
+    clock
+}
+
+#[test]
+fn clock_settings_take_effect_as_declared() {
+    within(|| {
+        let rate = Rate::whole(120);
+        // At the next boundary of each track: the speed, the bounds of a variable step.
+        let cases: [(&str, SettingValue, bool); 3] = [
+            ("frame.time_scale", SettingValue::Float(2.0), false),
+            (
+                "frame.sim.variable.min_step_fraction",
+                SettingValue::Unsigned(8),
+                true,
+            ),
+            (
+                "frame.sim.variable.max_step_ticks",
+                SettingValue::Unsigned(3),
+                true,
+            ),
+        ];
+        for (name, value, project) in cases {
+            let (mut rig, main, other) = written(name, value.clone(), project);
+            let start = rig.conductor.time();
+            served(&mut rig, main, start, 0..4);
+            let clock = rig.home_lot(other).boundary.clock_settings();
+            let taken = match name {
+                "frame.time_scale" => speed(&rig, other) == value.as_float(),
+                "frame.sim.variable.min_step_fraction" => {
+                    Some(u64::from(clock.min_step_fraction.get())) == value.as_unsigned()
+                }
+                _ => clock.max_step_ticks.map(u64::from) == value.as_unsigned(),
+            };
+            assert!(taken, "{name}");
+            assert_eq!(running(&mut rig, other, name), Some(value), "{name}");
+        }
+        // With the ring or the clock of the track, at its next lot of service: the bounds of
+        // catching up, the steps pending, the steps per image.
+        let reloaded: [(&str, u64, TrackClockSettings); 6] = [
+            (
+                "frame.sim.catchup_span_ms",
+                200,
+                clock_with(|clock| clock.catchup_span_ms = 200),
+            ),
+            (
+                "frame.sim.max_ticks_per_job",
+                4,
+                clock_with(|clock| clock.max_ticks_per_job = Some(4)),
+            ),
+            (
+                "frame.sim.max_backlog_ticks",
+                30,
+                clock_with(|clock| clock.max_backlog_ticks = Some(30)),
+            ),
+            (
+                "frame.sim.backlog_lots",
+                4,
+                clock_with(|clock| clock.backlog_lots = 4),
+            ),
+            (
+                "frame.pipeline.max_pending_ticks",
+                5,
+                clock_with(|clock| clock.max_pending_ticks = Some(5)),
+            ),
+            (
+                "frame.lockstep.substeps",
+                3,
+                clock_with(|clock| clock.lockstep_substeps = Some(3)),
+            ),
+        ];
+        for (name, value, wanted) in reloaded {
+            let (mut rig, main, other) = written(name, SettingValue::Unsigned(value), true);
+            let before = service_lots(&rig, other);
+            let start = rig.conductor.time();
+            served(&mut rig, main, start, 0..8);
+            let sim = rig.conductor.tracks().get(other);
+            let wanted_limits = wanted.catchup_limits(rate);
+            assert_eq!(
+                sim.map(|sim| sim.clock.limits()),
+                Some(wanted_limits),
+                "{name}"
+            );
+            if name == "frame.lockstep.substeps" {
+                assert_eq!(sim.map(|sim| sim.clock.lockstep_substeps()), Some(3));
+            }
+            // Its own lot of service reloaded it, and the value runs.
+            assert!(service_lots(&rig, other) > before, "{name}");
+            assert_eq!(
+                running(&mut rig, other, name),
+                Some(SettingValue::Unsigned(value)),
+                "{name}"
+            );
+            assert_eq!(rig.conductor.status().clock_reloads_refused, 0, "{name}");
+        }
+    });
+}
+
 #[test]
 fn slot_settings_wait_for_the_ring_reload() {
     within(|| {
-        let (mut rig, mut settings, one, two) = two_tracks();
-        let start = rig.conductor.time();
-        play(&mut rig, start, 0..2);
+        let (mut rig, main, other) = written(
+            "frame.pipeline.max_pending_ticks",
+            SettingValue::Unsigned(5),
+            true,
+        );
         let pending = |rig: &Rig, track: TrackId| {
             rig.conductor
                 .tracks()
                 .get(track)
                 .map(|sim| sim.clock.limits().max_pending_ticks)
         };
-        let before = pending(&rig, one);
-        let served = service_lots(&rig, one);
-        write_then_restart(
-            &mut settings,
-            &mut rig,
-            one,
-            (
-                "frame.pipeline.max_pending_ticks",
-                SettingValue::Unsigned(5),
-            ),
-            true,
-        );
-        // The lot that applied the version comes back and asks for the lot of service of the
-        // track, whose node S6 reserves the ring; the ring takes its place once the slots of
-        // the one before are home, and the steps pending with it.
-        play(&mut rig, start, 2..6);
-        assert!(service_lots(&rig, one) > served);
-        assert_eq!(pending(&rig, one), Some(5));
-        assert_eq!(pending(&rig, two), before);
+        let before = pending(&rig, other);
+        let served_before = service_lots(&rig, other);
+        let start = rig.conductor.time();
+        // The lot of service of the main track reads the value that waits; the lot of service
+        // of the track that follows reserves the ring at node S6; the ring takes its place once
+        // the slots of the one before are home, and the steps pending with it.
+        served(&mut rig, main, start, 0..6);
+        assert_ne!(before, Some(5));
+        assert_eq!(pending(&rig, other), Some(5));
+        assert!(service_lots(&rig, other) > served_before);
         assert_eq!(rig.conductor.status().clock_reloads_refused, 0);
+    });
+}
+
+#[test]
+fn a_reload_is_running_once_the_ring_is_in_place() {
+    within(|| {
+        let name = "frame.pipeline.max_pending_ticks";
+        let (mut rig, main, other) = written(name, SettingValue::Unsigned(5), true);
+        let start = rig.conductor.time();
+        let five = Some(SettingValue::Unsigned(5));
+        assert_ne!(running(&mut rig, other, name), five);
+        // Cycle by cycle, from the lot of service of the main track that reads the value that
+        // waits: the value never runs before the ring of the new steps pending is in place, and
+        // it runs once it is.
+        rig.ask_service(main);
+        let started = std::time::Instant::now();
+        loop {
+            let _ = rig.cycle(start);
+            let in_place = rig
+                .conductor
+                .tracks()
+                .get(other)
+                .is_some_and(|sim| sim.clock.limits().max_pending_ticks == 5);
+            let runs = running(&mut rig, other, name) == five;
+            assert!(in_place || !runs, "running before the ring is in place");
+            if runs {
+                break;
+            }
+            std::thread::yield_now();
+            assert!(
+                started.elapsed() < crate::l2_common::INNER_LIMIT,
+                "the value never ran"
+            );
+        }
     });
 }

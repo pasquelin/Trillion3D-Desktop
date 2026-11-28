@@ -1,7 +1,9 @@
 //! The settings the conductor reads (`docs/design/frame.md` §9, amendments 7 to 9 and 11
-//! points 38 to 41 and 49), declared by the lot `levee-frame`: each default and each bound
-//! is written once, here, and `FrameSettings::read` turns them into the plain values of the
-//! conductor. A setting whose `auto` rule reads the rate of a track is optional, empty by
+//! points 38 to 41 and 49): each default and each bound is written once, here, and
+//! `FrameSettings::read` turns them into the plain values of the conductor. The nine settings
+//! of the clock of a track take effect as the §9 says (amendment 13 point 98 (b)): three at the
+//! next boundary of the track, the others when the loop reloads the ring or the clock of the
+//! track, at its next lot of service. A setting whose `auto` rule reads the rate of a track is optional, empty by
 //! default: empty is the rule, which the conductor applies track by track with the rate of
 //! the track, within the bounds declared here (amendment 11 point 49 (b)). Until a set
 //! declares `frame.sim.rate_hz` and makes them derived defaults, the word `auto` is refused
@@ -46,7 +48,7 @@ pub struct FrameTimeSettings {
     #[setting(default = 1.0, machine = none,
               origin = "reasoning: normal speed, which changes only the start time of the steps",
               scope = track, sources = "scene, session", writer = author,
-              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+              takes_effect = next_boundary)]
     pub time_scale: f64,
 }
 
@@ -120,7 +122,7 @@ pub struct FramePipelineSettings {
     #[setting(default = None, machine = none,
               origin = "reasoning: empty is the rule auto, back-pressure and dropping together",
               scope = track, sources = "project", writer = author,
-              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+              takes_effect = reload(resource("frame_slots"), reason = "the ring of the track and its bounds of catching up are taken at its next lot of service"))]
     pub max_pending_ticks: Option<u32>,
 }
 
@@ -135,7 +137,7 @@ pub struct FrameSimSettings {
     #[setting(default = 67, machine = none,
               origin = "to_measure: bench/frame-pipeline (TM-F4); two lots of it, about 133 ms of lag tolerated, at the low end of the published defaults, since time caught up after a hitch is lag shown to the player",
               scope = track, sources = "project, session", writer = author,
-              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+              takes_effect = reload(resource("frame_slots"), reason = "the ring of the track and its bounds of catching up are taken at its next lot of service"))]
     pub catchup_span_ms: u32,
 
     /// The most steps one lot plays. Empty (`{}` in a file, `null` in JSON): the rule `auto`,
@@ -145,7 +147,7 @@ pub struct FrameSimSettings {
     #[setting(default = None, machine = none,
               origin = "to_measure: bench/frame-pipeline; empty is the rule auto, the same real time caught up per lot at any rate",
               scope = track, sources = "project, session", writer = author,
-              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+              takes_effect = reload(resource("frame_slots"), reason = "the ring of the track and its bounds of catching up are taken at its next lot of service"))]
     pub max_ticks_per_job: Option<u32>,
 
     /// The most steps due and not begun before the rest is dropped. Empty (`{}` in a file,
@@ -154,7 +156,7 @@ pub struct FrameSimSettings {
     #[setting(default = None, machine = none,
               origin = "reasoning: empty is the rule auto, backlog_lots lots of catching up",
               scope = track, sources = "project, session", writer = author,
-              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+              takes_effect = reload(resource("frame_slots"), reason = "the ring of the track and its bounds of catching up are taken at its next lot of service"))]
     pub max_backlog_ticks: Option<u32>,
 
     /// The lots of catching up a track may lag before it drops time: the factor of the rule
@@ -163,7 +165,7 @@ pub struct FrameSimSettings {
     #[setting(default = 2, machine = none,
               origin = "reasoning: two lots of catching up of lag tolerated before time is dropped",
               scope = track, sources = "project, scene, session", writer = author,
-              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+              takes_effect = reload(resource("frame_slots"), reason = "the ring of the track and its bounds of catching up are taken at its next lot of service"))]
     pub backlog_lots: u32,
 }
 
@@ -178,7 +180,7 @@ pub struct FrameVariableStepSettings {
     #[setting(default = 64, machine = none,
               origin = "reasoning: a sixty-fourth of a step at 120 per second is 0.13 ms, 7 680 images per second: the bound cuts no real image",
               scope = track, simulation, sources = "project", writer = author,
-              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+              takes_effect = next_boundary)]
     pub min_step_fraction: u32,
 
     /// A variable step lasts at most this many nominal steps. Empty (`{}` in a file, `null`
@@ -187,7 +189,7 @@ pub struct FrameVariableStepSettings {
     #[setting(default = None, machine = none,
               origin = "reasoning: empty is the rule auto, never more than a lot of catching up",
               scope = track, simulation, sources = "project", writer = author,
-              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+              takes_effect = next_boundary)]
     pub max_step_ticks: Option<u32>,
 }
 
@@ -203,7 +205,7 @@ pub struct FrameLockstepSettings {
     #[setting(default = None, machine = none,
               origin = "reasoning: empty is the rule auto, a whole number of steps per image",
               scope = track, simulation, sources = "project, session", writer = author,
-              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+              takes_effect = reload(resource("track_clock"), reason = "the steps per image are taken with a new anchor of the clock, at the next lot of service of the track"))]
     pub substeps: Option<u32>,
 }
 
@@ -323,6 +325,7 @@ mod tests {
     use t3dd_settings::{ReloadTarget, SettingSetDecl, TakesEffect};
 
     use super::*;
+    use crate::step::{FRAME_SLOTS, TRACK_CLOCK};
 
     /// Every set the conductor reads.
     const SETS: [&SettingSetDecl; 11] = [
@@ -346,15 +349,66 @@ mod tests {
         "frame.wait.helper_slice_ms",
     ];
 
-    /// Every setting of the conductor takes effect when the host starts, since the conductor
-    /// reads them when it is made: none promises an effect it does not have (amendment 11
-    /// point 51 (e)).
+    /// The nine settings of the clock of a track, and when each takes effect (§9): three at the
+    /// next boundary, five with the ring of the track, one with a new anchor of its clock.
+    const OF_THE_CLOCK: [(&str, TakesEffectAt); 9] = [
+        ("frame.time_scale", TakesEffectAt::Boundary),
+        (
+            "frame.sim.variable.min_step_fraction",
+            TakesEffectAt::Boundary,
+        ),
+        ("frame.sim.variable.max_step_ticks", TakesEffectAt::Boundary),
+        (
+            "frame.sim.catchup_span_ms",
+            TakesEffectAt::Reload(FRAME_SLOTS),
+        ),
+        (
+            "frame.sim.max_ticks_per_job",
+            TakesEffectAt::Reload(FRAME_SLOTS),
+        ),
+        (
+            "frame.sim.max_backlog_ticks",
+            TakesEffectAt::Reload(FRAME_SLOTS),
+        ),
+        ("frame.sim.backlog_lots", TakesEffectAt::Reload(FRAME_SLOTS)),
+        (
+            "frame.pipeline.max_pending_ticks",
+            TakesEffectAt::Reload(FRAME_SLOTS),
+        ),
+        (
+            "frame.lockstep.substeps",
+            TakesEffectAt::Reload(TRACK_CLOCK),
+        ),
+    ];
+
+    /// When a setting of the clock takes effect.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum TakesEffectAt {
+        Boundary,
+        Reload(ReloadTarget),
+    }
+
+    /// The ten settings the conductor reads when it is made take effect when the host starts,
+    /// none promising an effect it does not have (amendment 11 point 51 (e)); the nine of the
+    /// clock of a track take effect as the §9 says, by the resources the loop reloads
+    /// (amendment 13 point 98 (b)).
     #[test]
     fn each_setting_takes_effect_when_the_conductor_is_made() {
-        let mut seen = 0;
+        let (mut at_start, mut of_the_clock) = (0, 0);
         for set in SETS {
             for setting in set.settings {
-                seen += 1;
+                if let Some(&(_, at)) = OF_THE_CLOCK.iter().find(|(name, _)| *name == setting.name)
+                {
+                    of_the_clock += 1;
+                    let taken = match setting.takes_effect {
+                        TakesEffect::NextBoundary => TakesEffectAt::Boundary,
+                        TakesEffect::Reload { target, .. } => TakesEffectAt::Reload(target),
+                        TakesEffect::Build { .. } => panic!("{} at the build", setting.name),
+                    };
+                    assert_eq!(taken, at, "{}", setting.name);
+                    continue;
+                }
+                at_start += 1;
                 let TakesEffect::Reload { target, reason } = setting.takes_effect else {
                     panic!(
                         "{} takes effect before the conductor reads it",
@@ -371,6 +425,10 @@ mod tests {
                 }
             }
         }
-        assert_eq!(seen, 19, "the settings of the conductor");
+        assert_eq!(
+            at_start, 10,
+            "the settings the conductor reads when it is made"
+        );
+        assert_eq!(of_the_clock, 9, "the settings of the clock of a track");
     }
 }

@@ -11,7 +11,7 @@ use t3dd_base::{
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{PublishTarget, PublishedCopies};
+use t3dd_settings::{PublishTarget, PublishedCopies, Reloaded, SettingsEntry};
 use t3dd_tasks::{
     AttachedThread, Band, BoundGraph, GraphError, GraphSlot, PortId, RunInput, RunOutcome,
     RunReport, Scheduler, TaskError, VersionBase,
@@ -33,7 +33,7 @@ use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSour
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
-use crate::step::TrackBoundary;
+use crate::step::{ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
 
 /// The graphs a track is born with, compiled off the frame and bound: its steps, its service,
@@ -140,6 +140,12 @@ struct TrackEntry {
     /// The mode of authority its world waits for, as the facade was last told it: told again
     /// only when what node S6 reads changes.
     authority_told: Option<AuthorityCheck>,
+    /// The values of the settings of its clock that wait for the reload of its ring or of its
+    /// clock, over what node 1 reads in its copies, until they are said reloaded (amendment 13
+    /// point 98 (b)).
+    clock_waits: ClockWaits,
+    /// Whether values came in `clock_waits` that no reload of its clock carries yet.
+    clock_fresh: bool,
 }
 
 /// What the conductor keeps of an output stage.
@@ -376,6 +382,12 @@ pub struct FrameConductor {
     /// The tracks whose world has not taken the last measure yet: none, and no track is
     /// compared with the measure any more.
     costs_owed: u32,
+    /// The tracks whose values that wait for a reload of their clock no reload carries yet:
+    /// none, and no track is looked at for them.
+    clock_fresh: u32,
+    /// The ring or the clock of a track reloaded with the values that waited (`Reloaded`), for
+    /// node S1 of the next lot of service of the main track to push (amendment 13 point 98 (b)).
+    reloaded: Vec<SettingsEntry>,
 }
 
 /// Fixed (structure): the workers of frame a calibrated wake takes, one waking the other; with
@@ -599,6 +611,8 @@ impl FrameConductor {
             costs: None,
             costs_measure: 0,
             costs_owed: 0,
+            clock_fresh: 0,
+            reloaded: Vec::new(),
         };
         // The hook of end of the lots of steps (frame-L3): a step a failed run leaves is closed
         // on the worker, before its world comes back. Placed here, so that no host forgets it;
@@ -1084,6 +1098,8 @@ impl FrameConductor {
             step_kept: None,
             mode_wait_said: false,
             authority_told: None,
+            clock_waits: ClockWaits::default(),
+            clock_fresh: false,
         };
         let place = usize::from(id.to_raw());
         while self.entries.len() <= place {
@@ -1717,6 +1733,11 @@ impl FrameConductor {
         // A variable step due as the master's image leaves goes with these lots (amendment 9,
         // point 2); were the master's image to leave only in the second pass, the deadline of
         // the cycle is then at once, and the step leaves at the next cycle, at the same instant.
+        if self.clock_fresh != 0 {
+            // Values of the settings of a clock that wait for its reload came back with the
+            // last lot of service of the main track: one comparison per cycle while none came.
+            self.follow_clock_waits(now);
+        }
         self.launch_tracks(scheduler, services, now, &mut report);
         self.launch_images(now, forced, paced, ImagePass::All, &mut report);
         if core::mem::take(&mut self.sim_started) {
@@ -1884,8 +1905,9 @@ impl FrameConductor {
         sim.clock.complete_lot(&flight.plan, played);
         // The settings of the clock node 1 read again, at the boundary of a version that moved
         // them: what takes effect at the next boundary now, the rest at the next lot of service.
+        let waits = entry.clock_waits;
         if let Some(clock) = lot.boundary.take_clock()
-            && follow_clock(sim, entry, clock, (mode, master, order), now)
+            && follow_clock(sim, entry, waits.over(clock), (mode, master, order), now)
         {
             lot.wants_service = true;
         }
@@ -2040,7 +2062,12 @@ impl FrameConductor {
             }
         }
         if let Some(reload) = reload {
-            Self::take_reload(sim, entry, reload, new_ring, &mut self.status);
+            Self::take_reload(
+                track,
+                (sim, entry),
+                (reload, new_ring),
+                (&mut self.status, &mut self.reloaded),
+            );
         }
         entry.carrier = Some(back.input);
         if failed {
@@ -2096,6 +2123,17 @@ impl FrameConductor {
             // Tracks or stages added while it was in flight: the lists reserved then, in
             // exchange for its own (amendment 9, point 30).
             load.exchange_room(&mut self.spare_owner_lists);
+            // The values that began to wait for the reload of a ring or of a clock in its
+            // series: kept by each track for its next lot of service.
+            for (waiting, waits) in load.clock_waits.drain(..) {
+                if let Some(entry) = entry_in(&mut self.entries, waiting) {
+                    entry.clock_waits.merge(&waits);
+                    if !entry.clock_fresh {
+                        entry.clock_fresh = true;
+                        self.clock_fresh = self.clock_fresh.saturating_add(1);
+                    }
+                }
+            }
             home_main_load(
                 &mut self.main_load,
                 &mut self.kept_service_hook,
@@ -2103,6 +2141,16 @@ impl FrameConductor {
                 load,
             );
         }
+        if !self.reloaded.is_empty() {
+            self.reloaded_due();
+        }
+    }
+
+    /// A ring or a clock said reloaded waits for node S1 of the main track: its next lot of
+    /// service is due now.
+    fn reloaded_due(&mut self) {
+        let now = self.last_now;
+        self.service_due = Some(self.service_due.map_or(now, |due| due.min(now)));
     }
 
     /// Installs the graph of steps node S6 bound for `track` in its slot, emptied or not for a
@@ -2153,16 +2201,16 @@ impl FrameConductor {
         Some(errors::graph(&refused.error))
     }
 
-    /// The reload of the clock of the track of `entry`, back from its lot of service: when
-    /// node S6 took it, the clock takes its bounds and its steps per image, and the ring node
-    /// S6 reserved takes the place of the ring before once its slots are home, with the new
-    /// `max_pending_ticks`; refused, it stays waiting for the next lot of service, counted.
+    /// The reload of the clock of `track`, back from its lot of service: when node S6 took
+    /// it, the clock takes its bounds and its steps per image, and the ring node S6 reserved
+    /// takes the place of the ring before once its slots are home, with the new
+    /// `max_pending_ticks`; the values that waited for it are then said reloaded, into
+    /// `reloaded`. Refused, it stays waiting for the next lot of service, counted.
     fn take_reload(
-        sim: &mut SimTrack,
-        entry: &mut TrackEntry,
-        reload: ClockReload,
-        ring: Option<FrameRing>,
-        status: &mut ConductorStatus,
+        track: TrackId,
+        (sim, entry): (&mut SimTrack, &mut TrackEntry),
+        (reload, ring): (ClockReload, Option<FrameRing>),
+        (status, reloaded): (&mut ConductorStatus, &mut Vec<SettingsEntry>),
     ) {
         if !reload.done {
             status.clock_reloads_refused += 1;
@@ -2178,6 +2226,56 @@ impl FrameConductor {
         sim.clock.reload_limits(limits);
         sim.clock.set_lockstep_substeps(reload.substeps);
         take_raised_ring(sim, entry);
+        say_reloaded(track, entry, reloaded);
+    }
+
+    /// The values of the settings of a clock that wait for its reload, back with the last lot of
+    /// service of the main track, for each track at home: a reload of its clock asked for its
+    /// next lot of service, or, when they change nothing the clock runs, said reloaded at once.
+    /// A track in flight is looked at again at the next cycle. Off the steady state.
+    fn follow_clock_waits(&mut self, now: Nanos) {
+        let how = (
+            self.settings.clock_mode,
+            self.master_rate(),
+            self.ring_order,
+        );
+        let mut fresh = 0_u32;
+        let mut place = 0;
+        while place < self.entries.len() {
+            let Ok(raw) = u16::try_from(place) else {
+                break;
+            };
+            place += 1;
+            let track = TrackId::from_raw(raw);
+            let (Some(sim), Some(entry)) = (
+                self.tracks.get_mut(track),
+                entry_in(&mut self.entries, track),
+            ) else {
+                continue;
+            };
+            if !entry.clock_fresh {
+                continue;
+            }
+            let Some(clock) =
+                track_lot(&mut entry.carrier).map(|lot| lot.boundary.clock_settings())
+            else {
+                fresh += 1;
+                continue;
+            };
+            entry.clock_fresh = false;
+            let waits = entry.clock_waits;
+            if follow_clock(sim, entry, waits.over(clock), how, now) {
+                if let Some(lot) = track_lot(&mut entry.carrier) {
+                    lot.wants_service = true;
+                }
+            } else {
+                say_reloaded(track, entry, &mut self.reloaded);
+            }
+        }
+        self.clock_fresh = fresh;
+        if !self.reloaded.is_empty() {
+            self.reloaded_due();
+        }
     }
 
     /// A track node S2 made, added at its place, paused, with its graphs installed; a refusal
@@ -2585,6 +2683,8 @@ impl FrameConductor {
         };
         if let Some(load) = main.as_deref_mut() {
             services.settings_entries(track, &mut load.entries);
+            // The rings and clocks reloaded with values that waited: node S1 says it.
+            load.entries.append(&mut self.reloaded);
         }
         // The places of the tracks to be born, reserved now: S2 knows the identity it makes.
         if is_main {
@@ -2787,7 +2887,13 @@ impl FrameConductor {
         }
         // A ring reserved when a stage was added in lockstep (amendment 9, point 5): a move,
         // no allocation.
-        take_raised_ring(sim, entry);
+        if take_raised_ring(sim, entry) {
+            say_reloaded(track, entry, &mut self.reloaded);
+            if !self.reloaded.is_empty() {
+                // Said to node S1 of the main track: its next lot of service is due now.
+                self.service_due = Some(self.service_due.map_or(now, |due| due.min(now)));
+            }
+        }
         let mailbox = track_lot(&mut entry.carrier).is_some_and(|lot| !lot.mailbox.is_empty());
         // In lockstep, a track plays in its turn only, never after the image of the turn left
         // (amendment 9, point 32).
@@ -3362,19 +3468,46 @@ fn journal_raise(asked: u32, raised: u32, now: bool) {
 
 /// Gives `entry` the ring reserved for its new `max_pending_ticks` — raised by lockstep, or
 /// read from the settings of the track — and the clock that bound, once every slot of its ring
-/// is home; before, nothing.
-fn take_raised_ring(sim: &mut SimTrack, entry: &mut TrackEntry) {
+/// is home; before, nothing. Whether it was put in place.
+fn take_raised_ring(sim: &mut SimTrack, entry: &mut TrackEntry) -> bool {
     if entry.pending_raise.is_none() || entry.ring.free_slots() != entry.ring.slots() {
-        return;
+        return false;
     }
     let Some((raised, ring)) = entry.pending_raise.take() else {
-        return;
+        return false;
     };
     // The ring replaced is kept: dropped off the frame, at the next change.
     entry.old_ring = Some(core::mem::replace(&mut entry.ring, ring));
     let mut limits = sim.clock.limits();
     limits.max_pending_ticks = raised;
     sim.clock.reload_limits(limits);
+    true
+}
+
+/// The values of the settings of the clock of `track` that waited, now running: the clock's
+/// said reloaded (`TRACK_CLOCK`), and the ring's (`FRAME_SLOTS`) once no ring reserved waits to
+/// take the place of the one before; into `reloaded`, for node S1 of the main track to push
+/// (amendment 13 point 98 (b)). Nothing while newer values wait for a reload of their own: the
+/// value said running would be theirs. No allocation when nothing waited.
+fn say_reloaded(track: TrackId, entry: &mut TrackEntry, reloaded: &mut Vec<SettingsEntry>) {
+    if entry.clock_fresh {
+        return;
+    }
+    let mut say = |target| {
+        reloaded.push(SettingsEntry::Reloaded(Reloaded {
+            target,
+            module: None,
+            track: Some(track),
+        }));
+    };
+    if entry.clock_waits.clock() {
+        entry.clock_waits.clear_clock();
+        say(TRACK_CLOCK);
+    }
+    if entry.clock_waits.slots() && entry.pending_raise.is_none() {
+        entry.clock_waits.clear_slots();
+        say(FRAME_SLOTS);
+    }
 }
 
 /// The settings of the clock of a track, as node 1 read them in its copies, on the return of

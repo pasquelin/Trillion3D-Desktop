@@ -7,7 +7,7 @@
 use core::num::NonZeroU32;
 
 use t3dd_ecs::World;
-use t3dd_settings::{SettingRef, SettingSetDecl, SettingValue};
+use t3dd_settings::{FieldIndex, ReloadTarget, SettingRef, SettingSetDecl, SettingValue};
 
 use crate::clock::SimSpeed;
 use crate::conductor::TrackClockSettings;
@@ -25,6 +25,116 @@ const CLOCK_SETS: [&SettingSetDecl; 5] = [
     FrameVariableStepSettings::DECL,
     FrameLockstepSettings::DECL,
 ];
+
+/// Fixed (name): the resource whose reload takes the bounds of catching up and the ring of a
+/// track (five settings of `frame.sim.*` and `frame.pipeline.*`), as their declarations name it.
+pub(crate) const FRAME_SLOTS: ReloadTarget = ReloadTarget::Resource("frame_slots");
+
+/// Fixed (name): the resource whose reload takes the steps per image of a track in lockstep
+/// (`frame.lockstep.substeps`), with a new anchor of its clock, as its declaration names it.
+pub(crate) const TRACK_CLOCK: ReloadTarget = ReloadTarget::Resource("track_clock");
+
+/// The values of the six settings of the clock of a track that wait for the reload of their
+/// resource (amendment 13 point 98 (b)): read at node S2 of the main track
+/// (`SettingsService::pending_reloads`), kept by the conductor over what node 1 reads in the
+/// copies until the reload of the track takes them, then said reloaded. Empty, it changes
+/// nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct ClockWaits {
+    catchup_span_ms: Option<u32>,
+    max_ticks_per_job: Option<Option<u32>>,
+    max_backlog_ticks: Option<Option<u32>>,
+    backlog_lots: Option<u32>,
+    max_pending_ticks: Option<Option<u32>>,
+    lockstep_substeps: Option<Option<u32>>,
+}
+
+impl ClockWaits {
+    /// Takes `value` for the setting at `location` (its set and its field), when it is one of
+    /// the six and the value is one the setting holds.
+    pub(crate) fn take(
+        &mut self,
+        location: (&'static SettingSetDecl, FieldIndex),
+        value: &SettingValue,
+    ) {
+        let is = |setting: SettingRef| {
+            core::ptr::eq(setting.set, location.0) && setting.field == location.1
+        };
+        if is(FrameSimSettings::CATCHUP_SPAN_MS) {
+            self.catchup_span_ms = whole(value).or(self.catchup_span_ms);
+        } else if is(FrameSimSettings::MAX_TICKS_PER_JOB) {
+            self.max_ticks_per_job = optional(value).or(self.max_ticks_per_job);
+        } else if is(FrameSimSettings::MAX_BACKLOG_TICKS) {
+            self.max_backlog_ticks = optional(value).or(self.max_backlog_ticks);
+        } else if is(FrameSimSettings::BACKLOG_LOTS) {
+            self.backlog_lots = whole(value).or(self.backlog_lots);
+        } else if is(FramePipelineSettings::MAX_PENDING_TICKS) {
+            self.max_pending_ticks = optional(value).or(self.max_pending_ticks);
+        } else if is(FrameLockstepSettings::SUBSTEPS) {
+            self.lockstep_substeps = optional(value).or(self.lockstep_substeps);
+        }
+    }
+
+    /// The values of `newer` where it holds one, these elsewhere.
+    pub(crate) fn merge(&mut self, newer: &Self) {
+        self.catchup_span_ms = newer.catchup_span_ms.or(self.catchup_span_ms);
+        self.max_ticks_per_job = newer.max_ticks_per_job.or(self.max_ticks_per_job);
+        self.max_backlog_ticks = newer.max_backlog_ticks.or(self.max_backlog_ticks);
+        self.backlog_lots = newer.backlog_lots.or(self.backlog_lots);
+        self.max_pending_ticks = newer.max_pending_ticks.or(self.max_pending_ticks);
+        self.lockstep_substeps = newer.lockstep_substeps.or(self.lockstep_substeps);
+    }
+
+    /// `clock` with the values that wait in place of its own.
+    pub(crate) fn over(&self, mut clock: TrackClockSettings) -> TrackClockSettings {
+        if let Some(span) = self.catchup_span_ms {
+            clock.catchup_span_ms = span;
+        }
+        if let Some(job) = self.max_ticks_per_job {
+            clock.max_ticks_per_job = job;
+        }
+        if let Some(backlog) = self.max_backlog_ticks {
+            clock.max_backlog_ticks = backlog;
+        }
+        if let Some(lots) = self.backlog_lots {
+            clock.backlog_lots = lots;
+        }
+        if let Some(pending) = self.max_pending_ticks {
+            clock.max_pending_ticks = pending;
+        }
+        if let Some(substeps) = self.lockstep_substeps {
+            clock.lockstep_substeps = substeps;
+        }
+        clock
+    }
+
+    /// Whether a value waits for the reload of the ring (`FRAME_SLOTS`).
+    pub(crate) fn slots(&self) -> bool {
+        self.catchup_span_ms.is_some()
+            || self.max_ticks_per_job.is_some()
+            || self.max_backlog_ticks.is_some()
+            || self.backlog_lots.is_some()
+            || self.max_pending_ticks.is_some()
+    }
+
+    /// Whether a value waits for the reload of the clock (`TRACK_CLOCK`).
+    pub(crate) fn clock(&self) -> bool {
+        self.lockstep_substeps.is_some()
+    }
+
+    /// The values of the ring said reloaded: none waits for it any more.
+    pub(crate) fn clear_slots(&mut self) {
+        *self = Self {
+            lockstep_substeps: self.lockstep_substeps,
+            ..Self::default()
+        };
+    }
+
+    /// The value of the clock said reloaded.
+    pub(crate) fn clear_clock(&mut self) {
+        self.lockstep_substeps = None;
+    }
+}
 
 /// Whether the version `world` last applied changed a field of one of the five sets: what its
 /// copies mark changed by that version alone. A borrow of the copies per set, only after a

@@ -42,7 +42,7 @@ fn two_tracks(
 }
 
 /// `two_tracks`, the settings service of the sets `sets`.
-fn two_tracks_of(
+pub(crate) fn two_tracks_of(
     sets: &[(&'static str, &'static SettingSetDecl)],
     prepare: impl FnOnce(&mut SettingsService),
     fanout: Option<Box<dyn SettingsFanout>>,

@@ -50,7 +50,7 @@ mod template;
 pub(crate) mod tests;
 mod variant;
 
-pub(crate) use clock::read_clock;
+pub(crate) use clock::{ClockWaits, FRAME_SLOTS, TRACK_CLOCK, read_clock};
 pub(crate) use close::place_step_hooks;
 pub use on_world::OnWorld;
 pub(crate) use on_world::lot_of;

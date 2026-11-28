@@ -25,7 +25,7 @@ use super::service::ServiceBundle;
 use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimStep};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceHook, SettingsFanout};
-use crate::step::TrackBoundary;
+use crate::step::{ClockWaits, TrackBoundary};
 use crate::track::DatedQueue;
 
 /// What the last step of a lot says of the track's sleep (§3.10), read by the conductor when
@@ -250,6 +250,10 @@ pub struct MainServiceLoad {
     pub s2_ns: u64,
     /// The lots whose node S2 ended past the budget of the lot (read by `frame.status`).
     pub overran: u64,
+    /// The values of the settings of the clock of each track that wait for the reload of its
+    /// ring or of its clock, as node S2 read them after the series (amendment 13 point 98 (b)):
+    /// the conductor keeps them for the next lot of service of the track. Empty in general.
+    pub(crate) clock_waits: Vec<(TrackId, ClockWaits)>,
 }
 
 /// The budget of a lot of service: when it began and how long it may last.
@@ -289,6 +293,7 @@ impl MainServiceLoad {
             budget: LotBudget::default(),
             s2_ns: 0,
             overran: 0,
+            clock_waits: Vec::new(),
         }
     }
 

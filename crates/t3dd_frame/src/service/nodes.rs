@@ -20,7 +20,7 @@ use crate::conductor::{
 };
 use crate::ring::FrameRing;
 use crate::settings::FrameServiceSettings;
-use crate::step::{StepBindRefused, lot_of};
+use crate::step::{ClockWaits, FRAME_SLOTS, StepBindRefused, TRACK_CLOCK, lot_of};
 
 /// Node S1, the intake of the settings service: the lot begins and its budget is read, the
 /// entries the facade gave (new facts) are pushed, the buffers the tracks and the stages
@@ -154,6 +154,7 @@ impl ExclusiveTask for SettingsPublication {
             budget,
             s2_ns,
             overran,
+            clock_waits,
             ..
         } = load;
         let Some(service) = settings.as_deref_mut() else {
@@ -202,6 +203,7 @@ impl ExclusiveTask for SettingsPublication {
         // The notes of a series this lot closed, each once: a refusal no answer took, a value
         // brought back within its bounds. None, and nothing is written.
         say_notes(service);
+        take_clock_waits(service, clock_waits);
         let ended = self.clock.now();
         *s2_ns = ended.0.saturating_sub(budget.started.0);
         if ended > budget.end() {
@@ -252,6 +254,30 @@ fn say_notes(service: &SettingsService) {
             note.code.as_str(),
             &*note.message
         );
+    }
+}
+
+/// The values of the settings of the clock that began to wait for the reload of the ring or of
+/// the clock of a track in the series, track by track, into `waits` for the conductor
+/// (amendment 13 point 98 (b)): two reads of empty lists when none waits.
+fn take_clock_waits(service: &SettingsService, waits: &mut Vec<(TrackId, ClockWaits)>) {
+    let index = service.registry().decl_index();
+    for target in [FRAME_SLOTS, TRACK_CLOCK] {
+        for reload in service.pending_reloads(target) {
+            let Some(location) = index.location(reload.key) else {
+                continue;
+            };
+            let at = match waits.iter().position(|(track, _)| *track == reload.track) {
+                Some(at) => at,
+                None => {
+                    waits.push((reload.track, ClockWaits::default()));
+                    waits.len() - 1
+                }
+            };
+            if let Some((_, held)) = waits.get_mut(at) {
+                held.take(location, &reload.value);
+            }
+        }
     }
 }
 
