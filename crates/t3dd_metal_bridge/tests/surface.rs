@@ -33,7 +33,7 @@ mod apple {
     use objc2::MainThreadOnly;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, NSObject};
-    use objc2_app_kit::NSView;
+    use objc2_app_kit::{NSScreen, NSView};
     use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize};
     use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WebWindowHandle, WindowHandle};
     use t3dd_metal_bridge::{
@@ -331,6 +331,16 @@ mod apple {
 
     /// The reason a test of a device is skipped on a machine without an adapter at the floor.
     const NO_ADAPTER: &str = "no adapter of this machine meets the floor";
+
+    /// The reason a test of the updates of a display link is skipped on a machine where the
+    /// system sees no screen, which would pace the link (amendment 5, line 12): the other tests
+    /// show no view in a window and need no graphic session.
+    const NO_SCREEN: &str = "the system sees no screen to pace a display link";
+
+    /// Whether the system sees no screen (`NSScreen::screens`, safe, of `objc2-app-kit`).
+    fn no_screen(main: MainThreadMarker) -> bool {
+        NSScreen::screens(main).is_empty()
+    }
 
     /// The adapter of the machine that meets the floor, if any.
     fn adapter() -> Option<AdapterInfo> {
@@ -875,6 +885,9 @@ mod apple {
     }
 
     fn display_link_wakes_the_present_thread(main: MainThreadMarker) -> Ran {
+        if no_screen(main) {
+            return Ok(Outcome::Skipped(NO_SCREEN));
+        }
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
@@ -1104,6 +1117,9 @@ mod apple {
     }
 
     fn display_link_image_is_never_presented_at_a_time(main: MainThreadMarker) -> Ran {
+        if no_screen(main) {
+            return Ok(Outcome::Skipped(NO_SCREEN));
+        }
         each_path(main, never_at_a_time_on)
     }
 
@@ -1159,6 +1175,9 @@ mod apple {
     fn acquire_allocates_nothing(main: MainThreadMarker) -> Ran {
         if cfg!(debug_assertions) {
             return Ok(Outcome::Skipped(UNDER_DEBUG_ASSERTIONS));
+        }
+        if no_screen(main) {
+            return Ok(Outcome::Skipped(NO_SCREEN));
         }
         each_path(main, acquire_allocates_nothing_on)
     }
@@ -1232,6 +1251,9 @@ mod apple {
     fn display_link_delegate_allocates_nothing(main: MainThreadMarker) -> Ran {
         if cfg!(debug_assertions) {
             return Ok(Outcome::Skipped(UNDER_DEBUG_ASSERTIONS));
+        }
+        if no_screen(main) {
+            return Ok(Outcome::Skipped(NO_SCREEN));
         }
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
