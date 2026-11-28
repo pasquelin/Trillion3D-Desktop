@@ -5,8 +5,8 @@
 //! - A [`CommandPool`] is owned by one worker. It keeps the **parts** of its batches, made once
 //!   and moved whole, by one pointer, from the pool to the batch, from the batch to its
 //!   submission, and back to the pool ([`CommandPool::recycle`]): the command buffer, its pass
-//!   descriptor and, under Metal 4, its command allocator; the reserves of its readback marks and
-//!   of its waits; the counts of the device's epochs and readback slots the batch uses. Nothing
+//!   descriptor and, under Metal 4, its command allocator; the head of the chain of the readback
+//!   slots it writes; the counts of the device's epochs and readback slots the batch uses. Nothing
 //!   is allocated, and no shared count is touched, per batch.
 //! - Under Metal 4, the allocator is reset only while its parts are in hand, so while no batch of
 //!   them is open, and once the GPU reached the value their last submission signals, noted at that
@@ -42,7 +42,7 @@ use crate::memory::{
     BufferObject, BufferUsage, MemoryKind, NativeObject, TextureObject, TextureUsage,
 };
 use crate::queue::{NOTHING_SUBMITTED, NativeQueue, NativeWait, QueueObject};
-use crate::readback::{Marks, ReadSlot};
+use crate::readback::{ReadChain, ReadSlot};
 use crate::table::NativeSlot;
 use crate::{BridgeError, keep_forever};
 
@@ -200,8 +200,8 @@ impl PoolShared {
 struct BatchParts {
     queue: NativeQueue,
     native: BatchNative,
-    /// The marks of the readback slots the batch writes, and the device's slots.
-    marks: Marks,
+    /// The chain of the readback slots the batch writes, and the device's slots.
+    readbacks: ReadChain,
     /// What the pool that made the parts shares with them: the parts are of that pool alone.
     lease: Arc<PoolShared>,
     /// The device's epochs, lent to the guard of the open batch and given back at its closing.
@@ -306,18 +306,18 @@ impl BatchParts {
         }
     }
 
-    /// The batch is submitted and signals `value`: noted, the marks turn `Written`, the waits are
-    /// cleared, and the pool may open its next batch once the GPU reached the value. `Release`:
+    /// The batch is submitted and signals `value`: noted, the slots of its chain turn `Written`,
+    /// and the pool may open its next batch once the GPU reached the value. `Release`:
     /// the submission happens before the pool's next opening, which reads the flag with `Acquire`.
     fn submitted(&mut self, value: u64) {
         self.open = false;
         self.value = value;
-        self.marks.submitted(self.queue, value);
+        self.readbacks.submitted(self.queue, value);
         self.lease.open.store(false, Ordering::Release);
     }
 
     /// The batch is thrown away, never committed: its encoder and its command buffer are ended,
-    /// its marks free their slots, and its pool may open its next batch. `Release`: the end of the
+    /// the slots of its chain are free, and its pool may open its next batch. `Release`: the end of the
     /// command buffer happens before the pool's next opening.
     fn discard(&mut self) {
         if !self.open {
@@ -327,7 +327,7 @@ impl BatchParts {
         if let Parts::Metal4 { buffer, .. } = &self.native.parts {
             buffer.endCommandBuffer();
         }
-        self.marks.discard_all();
+        self.readbacks.discard_all();
         self.open = false;
         self.lease.open.store(false, Ordering::Release);
     }
@@ -373,8 +373,6 @@ pub struct CommandPool {
     shared: Arc<PoolShared>,
     /// The parts of the next batch, while no batch of this pool holds them.
     spare: Option<Box<BatchParts>>,
-    /// The readback marks a batch of the pool reserves.
-    marks_capacity: usize,
 }
 
 impl CommandPool {
@@ -401,7 +399,7 @@ impl CommandPool {
     }
 
     /// Throws away a batch of this pool, never submitted, and keeps its parts for the next
-    /// batch: its encoder and its command buffer are ended, its marks free their slots, its guard
+    /// batch: its encoder and its command buffer are ended, the slots of its chain are free, its guard
     /// closes. Refused for a batch of another pool (`gpu.pool_mismatch`), which is then thrown away
     /// as a batch that dies is. No allocation.
     pub fn discard(&mut self, batch: NativeBatch) -> Result<(), BridgeError> {
@@ -416,8 +414,8 @@ impl CommandPool {
     }
 }
 
-/// A batch being encoded: its parts (its command buffer, the marks of the readback slots it
-/// writes, the waits it was opened with) and its epoch guard.
+/// A batch being encoded: its parts (its command buffer, the chain of the readback slots it
+/// writes) and its epoch guard.
 ///
 /// `batch_is_not_sync`: on the Apple systems, where the crate has its code (elsewhere the crate
 /// is empty and neither example runs), a batch is `Send`:
@@ -1104,9 +1102,9 @@ impl NativeBatch {
 
     /// Copies into the readback slot `slot` (F16o; P67): marks the slot written by this batch
     /// first (`Free → Writing`, refused while it is borrowed or written), then encodes the copy,
-    /// the range inside the slot. The mark is kept by the batch: the submission turns it into
-    /// `Written`, a batch thrown away frees the slot. The slots are the batch's own count of the
-    /// device's: no count is touched.
+    /// the range inside the slot, then links the slot in the batch's chain: the submission turns
+    /// it `Written`, a batch thrown away frees it. No capacity, no refusal for the count of the
+    /// slots a batch writes; no count is touched.
     pub fn read_back(
         &mut self,
         device: &BridgeDevice,
@@ -1116,12 +1114,9 @@ impl NativeBatch {
         crate::autorelease::per_call(|| {
             self.check(device)?;
             let parts = &mut *self.parts;
-            if parts.marks.is_full() {
-                return Err(BridgeError::ReadbackMarksFull);
-            }
-            let ring = parts.marks.slots();
+            let ring = parts.readbacks.slots();
             let (offset, room) = ring.range_of(slot)?;
-            let slots_buffer = ring.buffer()?;
+            let slots_buffer = ring.buffer(slot)?;
             let table = device.table();
             let mark = match from {
                 ReadSource::Buffer {
@@ -1180,11 +1175,11 @@ impl NativeBatch {
             let (mark, copied) = mark;
             match copied {
                 Ok(()) => {
-                    parts.marks.keep(mark);
+                    parts.readbacks.keep(mark);
                     Ok(())
                 }
                 Err(error) => {
-                    parts.marks.slots().discard(mark);
+                    parts.readbacks.slots().discard(mark);
                     Err(error)
                 }
             }
@@ -1193,13 +1188,9 @@ impl NativeBatch {
 }
 
 impl BridgeDevice {
-    /// A command pool for batches of `queue` (F15). Its batches reserve `marks` readback marks;
-    /// their parts are made at the first opening. Off the image.
-    pub fn create_pool(
-        &self,
-        queue: NativeQueue,
-        marks: usize,
-    ) -> Result<CommandPool, BridgeError> {
+    /// A command pool for batches of `queue` (F15); their parts are made at the first opening.
+    /// Off the image.
+    pub fn create_pool(&self, queue: NativeQueue) -> Result<CommandPool, BridgeError> {
         self.timelines().queue(queue.index())?;
         let event = self
             .events()
@@ -1213,7 +1204,6 @@ impl BridgeDevice {
                 event,
             }),
             spare: None,
-            marks_capacity: marks,
         })
     }
 
@@ -1281,7 +1271,7 @@ impl BridgeDevice {
                 #[cfg(test)]
                 cut_messages: 0,
             },
-            marks: Marks::new(Arc::clone(self.readback_slots()), pool.marks_capacity),
+            readbacks: ReadChain::new(Arc::clone(self.readback_slots())),
             lease: Arc::clone(&pool.shared),
             epochs: Some(Arc::clone(self.epochs())),
             open: false,
@@ -1344,7 +1334,8 @@ impl BridgeDevice {
     /// refused while another submitter holds it. Then: the waits (Metal 4: the queue's; Metal 3:
     /// a command buffer of them, committed first and kept by the first batch); each batch ended
     /// and committed; the last signals the value the boundary gives, which is recorded; each
-    /// batch's marks turn `Written`; each guard closes, after the value is recorded. The batches
+    /// batch's chain of readback slots turns `Written`; each guard closes, after the value is
+    /// recorded. The batches
     /// are drained into `spent`, in their order (P72: submitted once); refused, nothing native is
     /// done and `batches` is left as it was. Gives the value signaled.
     ///
@@ -1352,7 +1343,8 @@ impl BridgeDevice {
     /// token; Metal 4: one message per wait, two per batch (end, commit) and one signal; Metal 3:
     /// for a submission that waits, one command buffer more (its pool, one message per wait,
     /// one commit), then one commit per batch and the signal encoded; one store of the value, one
-    /// swap per mark, one store per pool's flag, one closing per guard. No allocation when
+    /// read of the link and one swap per readback slot of a chain, one store per pool's flag,
+    /// one closing per guard. No allocation when
     /// `spent` has room for the batches.
     pub fn submit(
         &self,

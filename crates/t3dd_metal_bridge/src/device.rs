@@ -340,9 +340,11 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
         .checked_next_multiple_of(READBACK_SLOT_ALIGNMENT)
         .filter(|step| *step > 0)
         .ok_or(BridgeError::InvalidDescription)?;
-    let readback_bytes = u64::try_from(options.readback_slots)
+    // The slots of a ring stay below what a link of a chain names.
+    let readback_bytes = u32::try_from(options.readback_slots)
         .ok()
-        .and_then(|slots| slots.checked_mul(slot_step))
+        .filter(|slots| *slots != u32::MAX)
+        .and_then(|slots| u64::from(slots).checked_mul(slot_step))
         .ok_or(BridgeError::InvalidDescription)?;
     let readback_buffer = memory::new_readback_buffer(&device, readback_bytes, &limits)?;
     for allocation in [bind.buffer_allocation(), bind.neutral_allocation()] {
@@ -352,13 +354,15 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
         .0
         .addAllocation(ProtocolObject::from_ref(&*readback_buffer.0));
     residency.0.commit();
-    let readback = ReadbackSlots::with_memory(
+    let readback = ReadbackSlots::with_rings(
         id,
-        options.readback_slots,
-        Some(SlotMemory {
-            buffer: readback_buffer,
-            slot_bytes: slot_step,
-        }),
+        core::iter::once((
+            options.readback_slots,
+            Some(SlotMemory {
+                buffer: readback_buffer,
+                slot_bytes: slot_step,
+            }),
+        )),
     );
     let watcher = Watcher::new(id, &events);
     let watch = watcher.hold();
@@ -468,6 +472,10 @@ impl ObjectCounts {
         self.alive[kind as usize].fetch_sub(1, Ordering::Relaxed);
     }
 }
+
+/// Fixed (structure): the ring of readback slots the opening makes, the first; its slots are
+/// those of `OpenOptions::readback_slots`.
+const OPENED_RING: usize = 0;
 
 /// Objects kept until the end of the process by destructions of devices while the GPU worked
 /// (F3): `gpu.device.closed` says it.
@@ -721,7 +729,7 @@ impl BridgeDevice {
 
     /// The readback slot of index `index`.
     pub fn readback_slot(&self, index: usize) -> Result<ReadSlot, BridgeError> {
-        self.readback.slot(index)
+        self.readback.slot(OPENED_RING, index)
     }
 
     /// Tries to read the readback slot `slot` (F13 `try_borrow`; P33, P34): never waits. The
@@ -1086,8 +1094,8 @@ mod tests {
             );
             let first = device.queue(0).must();
             let second = device.queue(1).must();
-            let mut pool_a = device.create_pool(first, 2).must();
-            let mut pool_b = device.create_pool(second, 2).must();
+            let mut pool_a = device.create_pool(first).must();
+            let mut pool_b = device.create_pool(second).must();
             let mut batch = device.open_batch(&mut pool_a, BatchKind::Frame).must();
             // Not resident before the service point that commits the residency set.
             assert_eq!(
@@ -1154,7 +1162,7 @@ mod tests {
             opened.service.service(&opened.device).must();
             let device = &opened.device;
             let queue = device.queue(0).must();
-            let mut pool = device.create_pool(queue, 1).must();
+            let mut pool = device.create_pool(queue).must();
             let slot = device.readback_slot(0).must();
             let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
             assert_eq!(
@@ -1206,6 +1214,51 @@ mod tests {
         }
     }
 
+    /// `discarded_batch_frees_its_readback_slots` (F15 `discard`, §3.13): a batch that copies into
+    /// two readback slots, thrown away into its pool, frees both at once, never submitted; a batch
+    /// that dies unsubmitted frees its slot too. On each path of the machine.
+    #[test]
+    fn discarded_batch_frees_its_readback_slots() {
+        for api in paths() {
+            let mut opened = open_on(api);
+            let usage = BufferUsage::COPY_SOURCE;
+            let source = buffer(&opened.device, MemoryKind::Device, usage);
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let mut pool = device.create_pool(device.queue(0).must()).must();
+            let slots = [
+                device.readback_slot(0).must(),
+                device.readback_slot(1).must(),
+            ];
+            let from = ReadSource::Buffer {
+                buffer: source,
+                offset: 0,
+                bytes: 16,
+            };
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            for slot in slots {
+                batch.read_back(device, from, slot).must();
+                assert!(matches!(device.try_take(slot), Ok(ReadOutcome::NotYet)));
+            }
+            pool.discard(batch).must();
+            for slot in slots {
+                assert_eq!(
+                    device.try_take(slot).err(),
+                    Some(BridgeError::ReadbackNotRequested),
+                    "{api:?}"
+                );
+            }
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            batch.read_back(device, from, slots[0]).must();
+            drop(batch);
+            assert_eq!(
+                device.try_take(slots[0]).err(),
+                Some(BridgeError::ReadbackNotRequested),
+                "{api:?}"
+            );
+        }
+    }
+
     /// A copy between two buffers, then both read back: the same bytes.
     #[test]
     fn a_copy_between_buffers_reads_back_the_same_bytes() {
@@ -1218,7 +1271,7 @@ mod tests {
             opened.service.service(&opened.device).must();
             let device = &opened.device;
             let queue = device.queue(0).must();
-            let mut pool = device.create_pool(queue, 2).must();
+            let mut pool = device.create_pool(queue).must();
             let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
             batch
                 .copy_buffer(
@@ -1322,7 +1375,7 @@ mod tests {
             Some(BridgeError::WrongDevice)
         );
         let queue = a.device.queue(0).must();
-        let mut pool = a.device.create_pool(queue, 1).must();
+        let mut pool = a.device.create_pool(queue).must();
         assert_eq!(
             b.device.open_batch(&mut pool, BatchKind::Frame).err(),
             Some(BridgeError::WrongDevice)
@@ -1451,7 +1504,7 @@ mod tests {
         );
         opened.service.service(&opened.device).must();
         let device = &opened.device;
-        let mut pool = device.create_pool(device.queue(0).must(), 1).must();
+        let mut pool = device.create_pool(device.queue(0).must()).must();
         let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
         let copy_to = |destination| BufferCopy {
             source,
@@ -1665,7 +1718,7 @@ mod tests {
         };
         let device = &opened.device;
         let queue = device.queue(0).must();
-        let mut pool = device.create_pool(queue, 1).must();
+        let mut pool = device.create_pool(queue).must();
         let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
         assert_eq!(
             device.open_batch(&mut pool, BatchKind::Frame).err(),
@@ -1684,7 +1737,7 @@ mod tests {
         );
         // A wait on a value not submitted is refused at the submission (P74), the batch left as
         // it was.
-        let mut other = opened.device.create_pool(queue, 1).must();
+        let mut other = opened.device.create_pool(queue).must();
         let wait = NativeWait {
             queue,
             value: submitted.value + 1,
@@ -1714,8 +1767,8 @@ mod tests {
             let opened = open_on(api);
             let device = &opened.device;
             let queue = device.queue(0).must();
-            let mut pool_a = device.create_pool(queue, 1).must();
-            let mut pool_b = device.create_pool(queue, 1).must();
+            let mut pool_a = device.create_pool(queue).must();
+            let mut pool_b = device.create_pool(queue).must();
             let b1 = device.open_batch(&mut pool_b, BatchKind::Frame).must();
             let a1 = device.open_batch(&mut pool_a, BatchKind::Frame).must();
             let submitted = send(device, a1, &[]);
@@ -1785,7 +1838,7 @@ mod tests {
                 let slot = device.readback_slot(0).must();
                 for _ in 0..BATCHES {
                     let mut watched = Vec::new();
-                    let mut pool = device.create_pool(queue, 1).must();
+                    let mut pool = device.create_pool(queue).must();
                     let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
                     batch.clear(device, texture, [0.0, 0.0, 1.0, 1.0]).must();
                     batch
@@ -1928,7 +1981,7 @@ mod tests {
                     })
                     .must();
                 let queue = device.queue(0).must();
-                let mut pool = device.create_pool(queue, 1).must();
+                let mut pool = device.create_pool(queue).must();
                 let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
                 let held = (at_close != AtClose::Done).then(|| batch.hold_on_gpu(device));
                 batch
@@ -2002,7 +2055,7 @@ mod tests {
                 let opened = open_on(api);
                 let device = &opened.device;
                 let queue = device.queue(0).must();
-                let mut pool = device.create_pool(queue, 1).must();
+                let mut pool = device.create_pool(queue).must();
                 let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
                 let held = in_flight.then(|| batch.hold_on_gpu(device));
                 let submitted = send(device, batch, &[]);
@@ -2174,7 +2227,7 @@ mod tests {
                 device.readback_slot(0).must(),
                 device.readback_slot(1).must(),
             );
-            let mut pool = device.create_pool(queue, 2).must();
+            let mut pool = device.create_pool(queue).must();
             let copy = BufferCopy {
                 source: from,
                 source_offset: 0,
@@ -2306,7 +2359,7 @@ mod tests {
             .range_of(device.readback_slot(1).must())
             .must();
         assert!(room.is_multiple_of(READBACK_SLOT_ALIGNMENT));
-        let mut pool = device.create_pool(device.queue(0).must(), 1).must();
+        let mut pool = device.create_pool(device.queue(0).must()).must();
         let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
         let row = u64::from(SIDE) * 4;
         let copy = |source_offset, bytes_per_row| BufferToTexture {
@@ -2350,7 +2403,7 @@ mod tests {
         let rows = buffer(device, MemoryKind::Device, BufferUsage::COPY_SOURCE);
         opened.service.service(&opened.device).must();
         let device = &opened.device;
-        let mut pool = device.create_pool(device.queue(0).must(), 1).must();
+        let mut pool = device.create_pool(device.queue(0).must()).must();
         let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
         let copy = |destination| BufferToTexture {
             source: rows,
@@ -2423,7 +2476,7 @@ mod tests {
         };
         let mut pool = opened
             .device
-            .create_pool(opened.device.queue(0).must(), 1)
+            .create_pool(opened.device.queue(0).must())
             .must();
         let mut batch = opened.device.open_batch(&mut pool, BatchKind::Frame).must();
         assert_eq!(
@@ -2451,10 +2504,10 @@ mod tests {
             let opened = open_on(api);
             let device = &opened.device;
             let (first, second) = (device.queue(0).must(), device.queue(1).must());
-            let mut pool_a = device.create_pool(first, 1).must();
+            let mut pool_a = device.create_pool(first).must();
             let (mut pool_b, mut pool_c) = (
-                device.create_pool(second, 1).must(),
-                device.create_pool(second, 1).must(),
+                device.create_pool(second).must(),
+                device.create_pool(second).must(),
             );
             let held_batch = device.open_batch(&mut pool_a, BatchKind::Frame).must();
             let held = held_batch.hold_on_gpu(device);
@@ -2495,8 +2548,8 @@ mod tests {
         let device = &opened.device;
         let queue = device.queue(0).must();
         let (mut pool_a, mut pool_b) = (
-            device.create_pool(queue, 1).must(),
-            device.create_pool(queue, 1).must(),
+            device.create_pool(queue).must(),
+            device.create_pool(queue).must(),
         );
         let first = device.open_batch(&mut pool_a, BatchKind::Frame).must();
         let second = device.open_batch(&mut pool_b, BatchKind::Frame).must();
@@ -2529,7 +2582,7 @@ mod tests {
         let device = &opened.device;
         let slot = buffer(device, MemoryKind::Device, BufferUsage::COPY_SOURCE);
         let queue = device.queue(0).must();
-        let mut pool = device.create_pool(queue, 1).must();
+        let mut pool = device.create_pool(queue).must();
         let batch = device.open_batch(&mut pool, BatchKind::Background).must();
         let kept = batch.keep_objects(device, &[slot]).must();
         assert_eq!(batch.verify_kept(device, &kept), Ok(()));
