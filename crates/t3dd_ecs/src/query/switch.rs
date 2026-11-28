@@ -41,9 +41,9 @@ use crate::storage::{ChunkMeta, MetaShared};
 
 /// Reads the switch of the type `T`, declared `toggle`, with each row of a walk: a run gives a
 /// `SwitchRun`, a row a `SwitchRow`. Optional: an archetype without `T` matches, its rows off.
-/// So an optional access does not require its type: alone in a query, it walks every entity of
-/// the world; name the type too (`With<T>`, or a type the query requires) to walk only the
-/// entities that have it.
+/// So an optional access does not require its type: alone in a query, it walks every entity the
+/// rest of the query keeps, with or without `T`; name the type too (`With<T>`, or a type the
+/// query requires) to walk only the entities that have it.
 ///
 /// ```
 /// # use t3dd_ecs::change::WorldVersion;
@@ -92,8 +92,9 @@ pub struct Switch<T>(PhantomData<fn() -> T>);
 /// Reads and sets the switch of the type `T`, declared `toggle` and written in place (not
 /// `replace_recorded`), with each row of a walk: a run gives a `SwitchRunMut`, a row a
 /// `SwitchRowMut`. Optional: an archetype without `T` matches, its rows off, nothing set. So,
-/// alone in a query, it walks every entity of the world: name the type too (`With<T>`, or a
-/// type the query requires) to walk only the entities that have it.
+/// alone in a query, it walks every entity the rest of the query keeps, with or without `T`:
+/// name the type too (`With<T>`, or a type the query requires) to walk only the entities that
+/// have it.
 ///
 /// A type without a switch is refused when the code compiles:
 ///
@@ -251,7 +252,7 @@ impl SwitchRunMut<'_> {
             return false;
         }
         let (row, version) = (self.start + at, self.version);
-        // Each set is a write of its own: a flip marks its row, at the version of the run.
+        // Each set is a write of its own: a flip marks its row, at the version of the walk.
         self.meta
             .as_deref_mut()
             .is_some_and(|meta| set_row_switch(meta, row, on, version, &mut false))
@@ -309,6 +310,7 @@ impl SwitchRowMut<'_> {
     /// version of the walk only then; a row of an archetype without the type is left as it is.
     pub fn set(&mut self, on: bool) -> bool {
         let (row, version) = (self.row, self.version);
+        // Each set is a write of its own: a flip marks its row, at the version of the walk.
         self.meta
             .as_deref_mut()
             .is_some_and(|meta| set_row_switch(meta, row, on, version, &mut false))
