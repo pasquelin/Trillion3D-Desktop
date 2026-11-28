@@ -198,7 +198,7 @@ pub mod commands {
     /// What the dry run says of the games `games` it would check: none has its own phrase.
     pub(super) fn games_checked(games: &[String]) -> String {
         if games.is_empty() {
-            "checks no game (dev.crate_graph.game_workspaces lists none)".to_owned()
+            format!("checks no game ({})", coverage::NO_GAME)
         } else {
             format!("checks the games {}", games.join(", "))
         }
@@ -254,7 +254,7 @@ mod tests {
             games_checked(&["a".to_owned(), "b".to_owned()]),
             "checks the games a, b"
         );
-        assert!(games_checked(&[]).starts_with("checks no game"));
+        assert!(games_checked(&[]).contains(crate::settings_coverage::NO_GAME));
     }
 
     /// The games checked are the one named, or those of the workspace, which the project file

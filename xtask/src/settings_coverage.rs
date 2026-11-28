@@ -151,9 +151,7 @@ impl GamePoint {
 /// be read, and why for each.
 pub fn games_point(root: &Path, games: &[String]) -> Result<GamePoint> {
     if games.is_empty() {
-        return Ok(GamePoint::NotRun(
-            "no game is named: dev.crate_graph.game_workspaces is empty".to_owned(),
-        ));
+        return Ok(GamePoint::NotRun(NO_GAME.to_owned()));
     }
     let mut reasons = Vec::new();
     for game in games {
@@ -163,6 +161,10 @@ pub fn games_point(root: &Path, games: &[String]) -> Result<GamePoint> {
     }
     Ok(GamePoint::NotRun(reasons.join("; ")))
 }
+
+/// What the coverage says when it is given no game, for the point of the games and for its dry
+/// run alike.
+pub const NO_GAME: &str = "no game is named: dev.crate_graph.game_workspaces is empty";
 
 /// The point of the game `game`, in the repository at `root`.
 pub fn game_point(root: &Path, game: &str) -> Result<GamePoint> {
