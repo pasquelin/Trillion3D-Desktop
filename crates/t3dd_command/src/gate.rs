@@ -218,10 +218,10 @@ impl Confirmations {
     }
 
     /// `count` approved calls left the table, taken by their source or dropped: under its lock.
-    fn approved_gone(&self, count: usize) {
+    /// Each was counted once by its approval, under the same lock.
+    fn approved_gone(&self, count: u32) {
         if count > 0 {
-            self.approved
-                .fetch_sub(u32::try_from(count).unwrap_or(u32::MAX), Ordering::SeqCst);
+            self.approved.fetch_sub(count, Ordering::SeqCst);
         }
     }
 
@@ -324,15 +324,17 @@ impl Confirmations {
         let (mut approved, mut expired) = (Vec::new(), Vec::new());
         if let Ok(mut table) = self.table.lock() {
             Self::expire(&mut table, now_ns, &mut expired);
+            let mut taken = 0;
             for place in &mut table.places {
                 if place.as_ref().is_some_and(|parked| {
                     parked.approved && parked.call.invocation.source == source
                 }) && let Some(parked) = place.take()
                 {
                     approved.push(parked.call);
+                    taken += 1;
                 }
             }
-            self.approved_gone(approved.len());
+            self.approved_gone(taken);
         }
         (approved, expired)
     }
@@ -346,7 +348,7 @@ impl Confirmations {
         let mut approved = 0;
         for place in &mut table.places {
             if let Some(parked) = place.take_if(|parked| parked.call.invocation.source == source) {
-                approved += usize::from(parked.approved);
+                approved += u32::from(parked.approved);
             }
         }
         self.approved_gone(approved);
@@ -374,7 +376,7 @@ impl Confirmations {
                     .places
                     .drain(count..)
                     .flatten()
-                    .inspect(|parked| approved += usize::from(parked.approved))
+                    .inspect(|parked| approved += u32::from(parked.approved))
                     .map(|parked| parked.call),
             );
             self.approved_gone(approved);
