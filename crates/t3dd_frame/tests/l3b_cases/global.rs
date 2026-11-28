@@ -1,0 +1,106 @@
+//! The global commands at node S2 of the main track (`docs/design/frame.md` §3.8, amendment 7
+//! point 9, amendment 13 points 50 and 86): a global command the boundary of the main track
+//! accepted runs at node S2 of the lot of service that follows, on what the lot lends, and is
+//! written to the global ring at the step whose boundary accepted it, never the next one.
+
+use std::sync::Arc;
+
+use t3dd_base::{Nanos, TrackId};
+use t3dd_command::{
+    CallRecordEntry, CallRequest, CallSource, CallTicket, InvocationId, Registry, Status,
+};
+use t3dd_frame::conductor::FrameSettings;
+use t3dd_frame::service::ServiceTemplate;
+use t3dd_frame::step::StepTemplate;
+
+use super::boundary::tally_world;
+use super::service::serve_settings;
+use super::tally::{TALLY_READER, Tally, tally_commands};
+use super::trial::{add_track_in, service_graph};
+use crate::l2_common::settings::TRIAL_TRACK_SET;
+use crate::l2_common::{Rig, STEP_120, within};
+
+/// A conductor whose main track, the first, holds a tally, plays the commands of the tally at
+/// its boundary and carries the settings service: the rig, the registry of the commands, the
+/// track.
+fn global_rig() -> (Rig, Arc<Registry>, TrackId) {
+    let mut rig = Rig::new(2, &FrameSettings::default());
+    let registry = Arc::new(tally_commands());
+    let template = StepTemplate::ordinary().with_commands(Arc::clone(&registry), TALLY_READER);
+    let service = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
+    let service = service_graph(&rig, service);
+    let (main, _) = add_track_in(
+        &mut rig,
+        "l3b.global",
+        template,
+        &[],
+        false,
+        service,
+        tally_world(),
+    );
+    if let Err(error) = rig.conductor.open_boundary(main) {
+        panic!("the boundary opens: {error}");
+    }
+    let sets = [("trial", &TRIAL_TRACK_SET)];
+    serve_settings(&mut rig, &registry, &[(main, "main")], &sets, |_| {}, None);
+    (rig, registry, main)
+}
+
+/// The source of calls of these tests.
+fn source() -> CallSource {
+    CallSource::interface(9)
+}
+
+/// Calls `tally.global.add` with `digit` from `source`: queued for the boundary of the main
+/// track.
+fn add_global(registry: &Registry, source: &mut CallSource, digit: u32) -> InvocationId {
+    let args = format!(r#"{{"digit": {digit}}}"#);
+    match registry.call(source, CallRequest::json("tally.global.add", &args)) {
+        CallTicket::Queued(invocation) => invocation,
+        CallTicket::Ready(envelope) => panic!("answered at once: {:?}", envelope.status),
+    }
+}
+
+/// The entries of the global ring for `invocation`.
+fn recorded(registry: &Registry, invocation: InvocationId) -> Vec<CallRecordEntry> {
+    registry
+        .global_calls_page(0, usize::MAX)
+        .calls
+        .into_iter()
+        .filter(|call| call.source == invocation.source.to_word() && call.seq == invocation.seq)
+        .collect()
+}
+
+/// Plays the steps `steps` of the tracks, each at its instant from `start`.
+fn play(rig: &mut Rig, start: Nanos, steps: core::ops::Range<u64>) {
+    for step in steps {
+        rig.settle(Nanos(start.0 + step * STEP_120));
+    }
+}
+
+#[test]
+fn s2_calls_written_to_the_global_ring() {
+    within(|| {
+        let (mut rig, registry, main) = global_rig();
+        let mut source = source();
+        let start = rig.conductor.time();
+        play(&mut rig, start, 0..1);
+        let digit = 7;
+        let invocation = add_global(&registry, &mut source, digit);
+        // The boundary of the next step accepts it, and asks for the lot of service whose node
+        // S2 runs it on the world of the main track.
+        play(&mut rig, start, 1..2);
+        match rig.home_lot(main).world.resource::<Tally>() {
+            Ok(tally) => assert_eq!(tally.digits, u64::from(digit)),
+            Err(error) => panic!("the tally: {error}"),
+        }
+        let answer = registry.take_outbound();
+        assert!(
+            answer.is_some_and(
+                |answer| answer.invocation == invocation && answer.status == Status::Done
+            )
+        );
+        // Written once to the global ring.
+        assert_eq!(recorded(&registry, invocation).len(), 1);
+    });
+}

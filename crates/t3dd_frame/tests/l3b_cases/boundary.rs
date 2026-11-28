@@ -31,7 +31,7 @@ use crate::l2_common::settings::TRIAL_TRACK_SET;
 use crate::l2_common::{Rig, STEP_120, within, world_of};
 
 /// A world that holds a tally and declares the resources of the step.
-fn tally_world() -> World {
+pub(crate) fn tally_world() -> World {
     tally_world_of(0)
 }
 
