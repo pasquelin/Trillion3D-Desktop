@@ -9,6 +9,7 @@ use t3dd_ecs::AuthorityCheck;
 use t3dd_settings::SettingsEntry;
 
 use crate::service::{CompiledTrackGraphs, TrackBirth};
+use crate::track::FrameError;
 
 /// What waits for the service point of a track: a set of reasons, read by the conductor at
 /// each cycle where the track is home.
@@ -54,8 +55,8 @@ impl ServiceDemand {
 /// What the facade lends a service lot: its track, why it runs, the graphs compiled for the
 /// track and the tracks to be born (the typed part, amendment 12 point 63), and the facade's
 /// own load (the running modules to serve), which only the nodes of the service lot read.
-/// Given back on the lot's return, the refusals of the births and the graphs a binding refused
-/// in it.
+/// Given back on the lot's return, the refusals of the births, the graphs a binding refused and
+/// the refusal of the scheduler to install the graph of steps in it.
 pub struct ServiceBundle {
     /// The track served.
     pub track: TrackId,
@@ -69,6 +70,11 @@ pub struct ServiceBundle {
     /// The facade's load: its modules live in a crate above this one, so the lot carries
     /// them without naming their type.
     pub load: Option<Box<dyn Any + Send>>,
+    /// Why the scheduler refused to install the graph of steps the lot bound, written on the
+    /// lot's return (amendment 13 point 98 (a)). For graphs of a mode of authority, whose slot
+    /// was emptied, the conductor keeps the graph bound, pauses the track and tries again at
+    /// its next lot of service; otherwise the graph before stays.
+    pub step_graph_refused: Option<FrameError>,
 }
 
 impl ServiceBundle {
@@ -80,6 +86,7 @@ impl ServiceBundle {
             graphs: None,
             births: Vec::new(),
             load: None,
+            step_graph_refused: None,
         }
     }
 }
@@ -92,6 +99,7 @@ impl core::fmt::Debug for ServiceBundle {
             .field("graphs", &self.graphs.is_some())
             .field("births", &self.births.len())
             .field("load", &self.load.is_some())
+            .field("step_graph_refused", &self.step_graph_refused.is_some())
             .finish()
     }
 }

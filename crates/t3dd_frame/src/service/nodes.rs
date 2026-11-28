@@ -461,15 +461,11 @@ fn bind_graphs(
     bound: (&mut Option<BoundGraph>, &mut Option<super::ServiceGraph>),
 ) {
     if let Some(mode) = graphs.authority {
-        // Refused while a graph is still bound to the world: the graphs wait for the next
-        // service, the graph of steps before staying retired.
-        if let Err(error) = world.set_authority_check(mode) {
-            t3dd_journal::journal!(
-                warn,
-                "frame",
-                "the graphs of a mode of authority wait: the world refused the mode ({})",
-                error.code().as_str()
-            );
+        // Refused while a graph is still bound to the world (the graph before holds its storage
+        // until the scheduler frees its body): the graphs go back with their mode, which the
+        // conductor sees, says once and has tried again at the next service (amendment 13
+        // point 103).
+        if world.set_authority_check(mode).is_err() {
             return;
         }
         graphs.authority = None;

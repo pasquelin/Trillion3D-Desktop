@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use t3dd_base::{Nanos, PlayerId, Rate, TrackId};
 use t3dd_command::{PlayerTable, Registry};
-use t3dd_ecs::{EcsRules, WorldId};
+use t3dd_ecs::{AuthorityCheck, EcsRules, WorldId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, ServiceSource};
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate, TrackBirth, codes};
@@ -337,6 +337,89 @@ fn service_graph_installed_between_lots() {
                 .iter()
                 .filter_map(|bundle| bundle.graphs.as_deref())
                 .all(CompiledTrackGraphs::is_empty)
+        );
+    });
+}
+
+/// The graphs of `track` compiled for the mode of authority `mode`, the system `SECOND` in
+/// its steps.
+fn graphs_for_mode(rig: &mut Rig, track: TrackId, mode: AuthorityCheck) -> CompiledTrackGraphs {
+    let lot = rig.home_lot(track);
+    let target = StepTarget {
+        authority: mode,
+        ..StepTarget::of(&lot.world)
+    };
+    let step = StepTemplate::ordinary()
+        .assemble(&target, &[core(&SECOND)])
+        .and_then(|graph| graph.compile(&rig.scheduler, None));
+    let service = ServiceTemplate::track().compile(&rig.scheduler);
+    let (Ok(step), Ok(service)) = (step, service) else {
+        panic!("the graphs of the mode compile");
+    };
+    CompiledTrackGraphs {
+        step: Some(step),
+        service: Some(service),
+        authority: Some(mode),
+    }
+}
+
+#[test]
+fn authority_switch_never_loses_the_track() {
+    within(|| {
+        let (mut rig, mut facade, _) = main_rig();
+        let service = service_graph(&rig, ServiceTemplate::track());
+        let (track, _) =
+            add_served_track(&mut rig, "l3b.authority", &[core(&SECOND)], false, service);
+        let slots = rig.conductor.track_slots(track).cloned();
+        let start = rig.conductor.time();
+        for step in 0..3 {
+            settle_with(&mut rig, &mut facade, Nanos(start.0 + step * STEP_120));
+        }
+        // The world is held bound, as the graph before holds it until the scheduler frees its
+        // body: node S6 of the lot that brings the graphs of the mode refuses the mode.
+        let held = match rig.home_lot(track).world.storage_binding() {
+            Ok(binding) => binding,
+            Err(error) => panic!("a binding of the storage: {error}"),
+        };
+        let graphs = graphs_for_mode(&mut rig, track, AuthorityCheck::Remote);
+        facade.graphs = Some((track, graphs));
+        settle_with(&mut rig, &mut facade, Nanos(start.0 + 3 * STEP_120));
+        let before = rig.conductor.track_steps(track);
+        // The graphs came back with their mode, which the world still waits for; the track
+        // keeps its place and plays no step.
+        let back = facade.back.iter_mut().rev().find_map(|bundle| {
+            bundle
+                .graphs
+                .take()
+                .filter(|graphs| graphs.authority.is_some())
+        });
+        let Some(back) = back else {
+            panic!("the graphs come back with their mode");
+        };
+        for step in 4..6 {
+            settle_with(&mut rig, &mut facade, Nanos(start.0 + step * STEP_120));
+        }
+        assert_eq!(rig.conductor.track_steps(track), before);
+        assert_eq!(rig.conductor.track_slots(track).cloned(), slots);
+        // Freed, the world takes the mode at the next lot of service, and the graph of the mode
+        // is installed in the same slot: the track plays again.
+        drop(held);
+        facade.graphs = Some((track, *back));
+        for step in 6..10 {
+            settle_with(&mut rig, &mut facade, Nanos(start.0 + step * STEP_120));
+        }
+        assert_eq!(rig.conductor.track_slots(track).cloned(), slots);
+        assert!(rig.conductor.track_steps(track) > before);
+        assert_eq!(
+            rig.home_lot(track).world.authority_check(),
+            AuthorityCheck::Remote
+        );
+        assert_eq!(rig.conductor.status().step_graphs_refused, 0);
+        assert!(
+            facade
+                .back
+                .iter()
+                .all(|bundle| bundle.step_graph_refused.is_none())
         );
     });
 }

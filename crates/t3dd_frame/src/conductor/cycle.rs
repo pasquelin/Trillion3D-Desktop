@@ -129,6 +129,14 @@ struct TrackEntry {
     /// no lot of steps leaves until the graphs of that mode are installed (amendment 12
     /// point 69).
     step_retired: bool,
+    /// The graph of steps bound for that mode that the scheduler refused to install in the
+    /// emptied slot: kept, the track paused, installed again at its next lot of service
+    /// (amendment 13 point 98 (a)).
+    step_kept: Option<BoundGraph>,
+    /// Whether the journal said that its world, still bound to the graph before, refused the
+    /// mode of the graphs brought for it: said once per change of mode (amendment 13 point
+    /// 103).
+    mode_wait_said: bool,
     /// The mode of authority its world waits for, as the facade was last told it: told again
     /// only when what node S6 reads changes.
     authority_told: Option<AuthorityCheck>,
@@ -1073,6 +1081,8 @@ impl FrameConductor {
             clock_reload: None,
             costs_seen: 0,
             step_retired: false,
+            step_kept: None,
+            mode_wait_said: false,
             authority_told: None,
         };
         let place = usize::from(id.to_raw());
@@ -1945,6 +1955,7 @@ impl FrameConductor {
         mut back: Returned,
     ) {
         let failed = matches!(back.outcome, RunOutcome::Failed { .. });
+        let (now, period) = (self.last_now, self.target_period);
         let Some(lot) = back.input.as_any_mut().downcast_mut::<TrackLot>() else {
             return;
         };
@@ -1968,8 +1979,44 @@ impl FrameConductor {
         entry.flight = None;
         // The base a lot reached is the base of the next, of steps or of service (§3.6).
         entry.version_base = back.report.version_base_end;
-        if let Some(step) = step_graph {
-            Self::install_step(scheduler, track, entry, step, &mut self.status);
+        // The graph of steps the lot bound; else the one kept from a refusal, installed again.
+        let kept = entry.step_kept.take();
+        let retried = step_graph.is_none() && kept.is_some();
+        if let Some(step) = step_graph.or(kept)
+            && let Some(refused) = Self::install_step(
+                scheduler,
+                track,
+                (sim, entry),
+                step,
+                retried,
+                &mut self.status,
+            )
+            && let Some(bundle) = bundle.as_mut()
+        {
+            bundle.step_graph_refused = Some(refused);
+        }
+        // Graphs that came back with their mode of authority: the world, still bound to the
+        // graph before until the scheduler frees its body, refused the mode at node S6. The
+        // mode stays waiting and the track keeps its place (amendment 13 point 103).
+        let mode_waits = bundle
+            .as_ref()
+            .and_then(|bundle| bundle.graphs.as_deref())
+            .is_some_and(|graphs| graphs.authority.is_some());
+        if mode_waits && !entry.mode_wait_said {
+            entry.mode_wait_said = true;
+            t3dd_journal::journal!(
+                info,
+                "frame",
+                "the world of the track {} is still bound to its graph of steps before: the mode of authority of its new graphs is set at its next lot of service",
+                track.to_raw()
+            );
+        }
+        if mode_waits || entry.step_kept.is_some() {
+            // Its next lot of service tries again, at the latest one step or one image later:
+            // the track plays no step meanwhile, and the conductor never spins on it.
+            lot.wants_service = true;
+            let step = some_duration(sim.clock.step().duration_ns);
+            entry.retry_at = Some(retry_at(now, step, period));
         }
         if let Some(graph) = graph {
             if !graph.main && self.main_track == Some(track) {
@@ -2058,27 +2105,43 @@ impl FrameConductor {
         }
     }
 
-    /// Installs the graph of steps node S6 bound for the track `track` of `entry` in its slot,
-    /// emptied or not for a mode of authority: the track never loses its place. No run of the
-    /// graph is in flight between two lots of the track; a refusal keeps the graph before (or,
-    /// the slot emptied, no lot of steps), counted as a refusal of a graph of steps and said in
-    /// the journal.
+    /// Installs the graph of steps node S6 bound for `track` in its slot, emptied or not for a
+    /// mode of authority: the track never loses its place. No run of the graph is in flight
+    /// between two lots of the track. A refusal is counted as a refusal of a graph of steps and
+    /// given back: the slot holding a graph, the graph before stays; the slot emptied, the graph
+    /// is kept for the next lot of service and the track paused, said in the journal once
+    /// (`retried`: the graph is the one kept).
     fn install_step(
         scheduler: &Scheduler,
         track: TrackId,
-        entry: &mut TrackEntry,
+        (sim, entry): (&mut SimTrack, &mut TrackEntry),
         graph: BoundGraph,
+        retried: bool,
         status: &mut ConductorStatus,
-    ) {
+    ) -> Option<FrameError> {
         let refused = match scheduler.install_graph(entry.slots.step, graph) {
             Ok(()) => {
                 entry.step_retired = false;
-                None
+                entry.mode_wait_said = false;
+                return None;
             }
-            Err(refused) => Some(t3dd_base::HasErrorCode::code(&refused.error)),
+            Err(refused) => refused,
         };
-        if let Some(code) = refused {
-            status.step_graphs_refused += 1;
+        status.step_graphs_refused += 1;
+        let code = t3dd_base::HasErrorCode::code(&refused.error);
+        if entry.step_retired {
+            entry.step_kept = Some(refused.graph);
+            sim.pause();
+            if !retried {
+                t3dd_journal::journal!(
+                    warn,
+                    "frame",
+                    "the graph of steps of the new mode of authority of the track {} was refused ({}): the track is paused, and the graph installed again at its next lot of service",
+                    track.to_raw(),
+                    code.as_str()
+                );
+            }
+        } else {
             t3dd_journal::journal!(
                 warn,
                 "frame",
@@ -2087,6 +2150,7 @@ impl FrameConductor {
                 code.as_str()
             );
         }
+        Some(errors::graph(&refused.error))
     }
 
     /// The reload of the clock of the track of `entry`, back from its lot of service: when
@@ -3179,6 +3243,11 @@ impl FrameConductor {
                 // Refused without a step nor a period: tried again at the next wake.
                 Some(Retry::OnWake) => continue,
                 Some(Retry::At(_)) | None => {}
+            }
+            if entry.step_retired {
+                // Its slot of steps emptied for a mode of authority: it plays no step until a
+                // lot of service installs the graph of that mode.
+                continue;
             }
             if self.main_steps_held && self.main_track == Some(id) {
                 continue;
