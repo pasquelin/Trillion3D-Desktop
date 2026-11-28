@@ -188,7 +188,8 @@ gilrs = "0.11"
 # of the types the boundary uses, and `block2`, the block of the notifications of the
 # shared events (§3.11). Lot `metal-pont-L1`: the device, the queues of Metal 4 and Metal 3,
 # the shared events, buffers, textures, heaps, the residency set, command buffers, the
-# render pass that clears, the copy, the drawable. Each later lot adds the files it uses.
+# render pass that clears, the copy, the fences of the cuts of Metal 3, the drawable. Each later
+# lot adds the files it uses.
 objc2-metal = { version = "0.3.2", default-features = false, features = [
     "std",
     "block2",
@@ -201,6 +202,7 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
     "MTLDevice",
     "MTLDrawable",
     "MTLEvent",
+    "MTLFence",
     "MTLHeap",
     "MTLPixelFormat",
     "MTLRenderCommandEncoder",

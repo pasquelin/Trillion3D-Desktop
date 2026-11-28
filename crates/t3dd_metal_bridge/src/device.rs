@@ -813,6 +813,7 @@ fn identity_after(given: u64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cut::{Cut, PassStages};
     use crate::encode::{BufferCopy, BufferToTexture, NativeBatch, ReadSource, SpentBatch};
     use crate::epoch::{BatchKind, KeptVerifyError};
     use crate::memory::{BufferUsage, MemoryKind, TextureFormat, TextureUsage};
@@ -1113,6 +1114,76 @@ mod tests {
             drop(borrow);
             pool_a.recycle(cleared.spent).must();
             pool_b.recycle(read.spent).must();
+            opened.device.retire(texture).must();
+            settle(&mut opened);
+            release_fully(&mut opened, texture);
+        }
+    }
+
+    /// `clear_then_copy_is_ordered_by_its_cut` (F16j, P139): in one batch, a pass clears a
+    /// target, a cut orders the render pass before the copy, and the copy reads the target back:
+    /// the bytes are the cleared ones, and the boundary wrote both sides of the cut, one barrier
+    /// under Metal 4, a fence updated then waited for under Metal 3. A cut with an empty side is
+    /// refused. A read that succeeds does not prove the absence of a race; the messages counted
+    /// show the cut is written. On each path of the machine.
+    #[test]
+    fn clear_then_copy_is_ordered_by_its_cut() {
+        for api in paths() {
+            let mut opened = open_on(api);
+            let device = &opened.device;
+            let texture = target(
+                device,
+                TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+            );
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut pool = device.create_pool(queue, 1).must();
+            let slot = device.readback_slot(0).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            assert_eq!(
+                batch.cut(
+                    device,
+                    &Cut {
+                        before: PassStages::default(),
+                        after: PassStages::COPY,
+                    },
+                ),
+                Err(BridgeError::InvalidDescription)
+            );
+            batch.clear(device, texture, [0.0, 1.0, 0.0, 1.0]).must();
+            batch
+                .cut(
+                    device,
+                    &Cut {
+                        before: PassStages::RENDER,
+                        after: PassStages::COPY,
+                    },
+                )
+                .must();
+            batch
+                .read_back(device, ReadSource::Texture { texture }, slot)
+                .must();
+            let written = match api {
+                ApiPath::Metal4 => 1,
+                ApiPath::Metal3 => 2,
+            };
+            assert_eq!(batch.cut_messages(), written, "{api:?}");
+            let read = send(device, batch, &[]);
+            wait_done(&opened, queue, read.value);
+            let device = &opened.device;
+            let ReadOutcome::Ready(borrow) = device.try_take(slot).must() else {
+                panic!("the slot is written and its writer done");
+            };
+            assert!(
+                borrow
+                    .bytes()
+                    .chunks(4)
+                    .all(|texel| texel == [0, 255, 0, 255]),
+                "{api:?}"
+            );
+            drop(borrow);
+            pool.recycle(read.spent).must();
             opened.device.retire(texture).must();
             settle(&mut opened);
             release_fully(&mut opened, texture);

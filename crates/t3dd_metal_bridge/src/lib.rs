@@ -52,6 +52,13 @@ mod autorelease;
     target_os = "tvos",
     target_os = "visionos"
 ))]
+mod cut;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 mod device;
 #[cfg(any(
     target_os = "macos",
@@ -112,6 +119,13 @@ mod table;
 
 // The surface of the crate, F1 to F32 of the audit for this lot, and the types they take and
 // give; nothing else is public.
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub use cut::{Cut, PassStages};
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",

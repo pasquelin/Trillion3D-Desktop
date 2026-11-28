@@ -27,12 +27,14 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
     MTL4CommandAllocator, MTL4CommandBuffer, MTL4CommandEncoder, MTL4CommandQueue,
-    MTL4ComputeCommandEncoder, MTL4RenderPassDescriptor, MTLBlitCommandEncoder, MTLBuffer,
-    MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue, MTLDevice, MTLEvent,
-    MTLLoadAction, MTLOrigin, MTLRenderPassColorAttachmentDescriptor, MTLRenderPassDescriptor,
+    MTL4ComputeCommandEncoder, MTL4RenderCommandEncoder, MTL4RenderPassDescriptor,
+    MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder,
+    MTLCommandQueue, MTLDevice, MTLEvent, MTLFence, MTLLoadAction, MTLOrigin,
+    MTLRenderCommandEncoder, MTLRenderPassColorAttachmentDescriptor, MTLRenderPassDescriptor,
     MTLSharedEvent, MTLSize, MTLStoreAction, MTLTexture,
 };
 
+use crate::cut::Cut;
 use crate::device::{BridgeDevice, DeviceId};
 use crate::epoch::{BatchKind, EpochGuard, Epochs, KeptObjects, KeptVerifyError};
 use crate::event::QueueEvents;
@@ -82,7 +84,7 @@ const COLOR_CHANNELS: usize = 4;
 /// A clearing color: red, green, blue, alpha.
 pub type ClearColor = [f64; COLOR_CHANNELS];
 
-/// The copy encoder open in a batch: copies follow each other in one encoder.
+/// The pass of copy open in a batch: copies follow each other in one pass.
 #[derive(Debug)]
 enum CopyEncoder {
     Metal4(Retained<ProtocolObject<dyn MTL4ComputeCommandEncoder>>),
@@ -98,8 +100,25 @@ impl CopyEncoder {
     }
 }
 
+/// The render pass open in a batch: a clearing pass stays open until the next command, so that a
+/// cut after it is written in it (P139).
+#[derive(Debug)]
+enum RenderEncoder {
+    Metal4(Retained<ProtocolObject<dyn MTL4RenderCommandEncoder>>),
+    Metal3(Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>),
+}
+
+impl RenderEncoder {
+    fn end(self) {
+        match self {
+            Self::Metal4(encoder) => encoder.endEncoding(),
+            Self::Metal3(encoder) => encoder.endEncoding(),
+        }
+    }
+}
+
 /// The native parts of a batch, of one path: its queue, its command buffer, its pass descriptor
-/// and, under Metal 4, its command allocator.
+/// and, under Metal 4, its command allocator; under Metal 3, the fence of its cuts.
 #[derive(Debug)]
 enum Parts {
     Metal4 {
@@ -125,24 +144,36 @@ enum Parts {
         pass: Retained<MTLRenderPassDescriptor>,
         /// The pass's cleared attachment, its actions set once.
         attachment: Retained<MTLRenderPassColorAttachmentDescriptor>,
+        /// The fence the passes of the batch update and wait for at its cuts (P139); made once
+        /// with the parts. `objc2-metal` marks it `Send` and `Sync` (Apple declares it `Sendable`).
+        fence: Retained<ProtocolObject<dyn MTLFence>>,
     },
 }
 
-/// The native parts of one batch and its open encoder, moved between threads (P173, P174).
+/// The native parts of one batch and its open pass, moved between threads (P173, P174).
 #[derive(Debug)]
 struct BatchNative {
     parts: Parts,
-    encoder: Option<CopyEncoder>,
+    /// The pass of copy open, if any; never open with a render pass.
+    copy: Option<CopyEncoder>,
+    /// The render pass open, if any; never open with a pass of copy.
+    render: Option<RenderEncoder>,
+    /// The cut given since the last pass ended, written at the start of the next pass.
+    cut: Option<Cut>,
+    /// The native messages written for the cuts of the batch, for the tests.
+    #[cfg(test)]
+    cut_messages: u32,
 }
 
 // SAFETY: P173 — "only one thread of the processor may access a command buffer at a time" (Metal
 // programming guide, read). The mark covers every part of one batch: its command buffer, the
 // command buffer of the waits of Metal 3, the pass descriptor and its color attachment, the open
-// copy encoder, and the queue (which `objc2-metal` marks `Send` and `Sync` itself). They are owned
-// by one batch, which one worker encodes, then moves whole to the submission, or by one pool, which
-// one worker owns. P174 — not verified (Apple's rule on an allocator used from several threads is
-// not read): the allocator of Metal 4 moves with them, and only their owner calls it, at the
-// opening of a batch. They move between threads; nothing shares them by reference, so no `Sync`.
+// pass of copy or render pass, and the queue and the fence (which `objc2-metal` marks `Send` and
+// `Sync` itself). They are owned by one batch, which one worker encodes, then moves whole to the
+// submission, or by one pool, which one worker owns. P174 — not verified (Apple's rule on an
+// allocator used from several threads is not read): the allocator of Metal 4 moves with them, and
+// only their owner calls it, at the opening of a batch. They move between threads; nothing shares
+// them by reference, so no `Sync`.
 unsafe impl Send for BatchNative {}
 
 /// What a pool shares with the parts of its batches: whether one of its batches is open, and the
@@ -187,6 +218,7 @@ impl BatchParts {
     /// holds the parts, and the GPU reached their last value. No wait: the waits are given at the
     /// submission (P74).
     fn begin(&mut self) -> Result<(), BridgeError> {
+        self.native.reset();
         match &mut self.native.parts {
             Parts::Metal4 {
                 allocator, buffer, ..
@@ -255,7 +287,7 @@ impl BatchParts {
     /// the signal is encoded, then the command buffer committed. The caller holds the queue's
     /// token.
     fn commit(&mut self, signal: Option<u64>) {
-        self.native.end_encoder();
+        self.native.end_pass();
         let event: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&*self.lease.event);
         match &self.native.parts {
             Parts::Metal4 { queue, buffer, .. } => {
@@ -291,7 +323,7 @@ impl BatchParts {
         if !self.open {
             return;
         }
-        self.native.end_encoder();
+        self.native.end_pass();
         if let Parts::Metal4 { buffer, .. } = &self.native.parts {
             buffer.endCommandBuffer();
         }
@@ -567,33 +599,96 @@ fn packed_bytes(texture: &TextureObject) -> Result<(u64, u64), BridgeError> {
 
 const ORIGIN: MTLOrigin = MTLOrigin { x: 0, y: 0, z: 0 };
 
+/// The order a copy keeps with the other commands of its batch on the same resources: held by the
+/// cut the caller gives between them, which the boundary writes (P139); without one, two such
+/// commands may overlap, a wrong image, never an access outside the ranges of the copy.
 impl BatchNative {
-    /// Ends the open encoder, if any.
-    fn end_encoder(&mut self) {
-        if let Some(encoder) = self.encoder.take() {
-            encoder.end();
+    /// Ends the open pass, if any.
+    fn end_pass(&mut self) {
+        if let Some(copy) = self.copy.take() {
+            copy.end();
+        }
+        if let Some(render) = self.render.take() {
+            render.end();
         }
     }
 
-    /// The open copy encoder, opened unless one is: copies follow each other in it. Metal gives
-    /// the encoder to be released later: the pool of the call that opens it takes it (P181).
-    fn copy_encoder(&mut self) -> Result<&CopyEncoder, BridgeError> {
-        let encoder = match self.encoder.take() {
-            Some(open) => open,
-            None => match &self.parts {
-                Parts::Metal4 { buffer, .. } => CopyEncoder::Metal4(
-                    buffer
-                        .computeCommandEncoder()
-                        .ok_or(BridgeError::NativeRefused)?,
-                ),
-                Parts::Metal3 { buffer, .. } => CopyEncoder::Metal3(
-                    buffer
-                        .blitCommandEncoder()
-                        .ok_or(BridgeError::NativeRefused)?,
-                ),
-            },
+    /// Nothing of the last batch of these parts is left: no pass open, no cut waiting.
+    fn reset(&mut self) {
+        self.end_pass();
+        self.cut = None;
+    }
+
+    /// Counts one native message written for a cut, for the tests.
+    #[inline]
+    fn count_cut_message(&mut self) {
+        #[cfg(test)]
+        {
+            self.cut_messages += 1;
+        }
+    }
+
+    /// A cut between the commands written so far and the next ones (F16j, P139): under Metal 3,
+    /// the open pass updates the fence (the producing side); the open pass ends; the cut waits for
+    /// the start of the next pass, joined with one given since the last pass ended.
+    fn cut(&mut self, cut: Cut) {
+        let produced = match (&self.parts, &self.copy, &self.render) {
+            (Parts::Metal3 { fence, .. }, Some(CopyEncoder::Metal3(encoder)), _) => {
+                crate::cut::metal3_copy_produces(encoder, fence);
+                true
+            }
+            (Parts::Metal3 { fence, .. }, _, Some(RenderEncoder::Metal3(encoder))) => {
+                crate::cut::metal3_render_produces(encoder, fence);
+                true
+            }
+            _ => false,
         };
-        Ok(self.encoder.insert(encoder))
+        if produced {
+            self.count_cut_message();
+        }
+        self.end_pass();
+        self.cut = Some(cut.joined(self.cut));
+    }
+
+    /// The open pass of copy, opened unless one is: copies follow each other in it; an open
+    /// render pass ends first. A new pass writes the cut given since the last pass ended before
+    /// its first command (P139). Metal gives the encoder to be released later: the pool of the
+    /// call that opens it takes it (P181).
+    fn copy_encoder(&mut self) -> Result<&CopyEncoder, BridgeError> {
+        if let Some(render) = self.render.take() {
+            render.end();
+        }
+        let encoder = match self.copy.take() {
+            Some(open) => open,
+            None => {
+                let cut = self.cut.take();
+                let made = match &self.parts {
+                    Parts::Metal4 { buffer, .. } => {
+                        let encoder = buffer
+                            .computeCommandEncoder()
+                            .ok_or(BridgeError::NativeRefused)?;
+                        if let Some(cut) = cut {
+                            crate::cut::metal4_barrier(ProtocolObject::from_ref(&*encoder), cut);
+                        }
+                        CopyEncoder::Metal4(encoder)
+                    }
+                    Parts::Metal3 { buffer, fence, .. } => {
+                        let encoder = buffer
+                            .blitCommandEncoder()
+                            .ok_or(BridgeError::NativeRefused)?;
+                        if cut.is_some() {
+                            crate::cut::metal3_copy_consumes(&encoder, fence);
+                        }
+                        CopyEncoder::Metal3(encoder)
+                    }
+                };
+                if cut.is_some() {
+                    self.count_cut_message();
+                }
+                made
+            }
+        };
+        Ok(self.copy.insert(encoder))
     }
 
     /// Copies `bytes` bytes between two buffers, every precondition checked by the caller.
@@ -610,11 +705,10 @@ impl BatchNative {
                 // SAFETY: P53 — both ranges are inside their buffers and aligned (checked by
                 // `copy_buffer` and `read_back`); P55 — in one buffer they do not overlap; P56 —
                 // the uses are present; P68 — both buffers are live slots of this device, read in
-                // the batch's open guard, so alive until the GPU is done (invariant 1). Not held in
-                // this lot: the order between two commands of one batch that touch the same
-                // resource (no resource is tracked, and the cuts that order them, F16j and P139,
-                // come with the lot amendment 2 of the design names). Two such commands may
-                // overlap: a wrong image, never an access outside these ranges.
+                // the batch's open guard, so alive until the GPU is done (invariant 1). P139 — the order with the
+                // other commands of the batch on the same resources is the cuts' the caller gives
+                // (see `impl BatchNative`): without one, a wrong image, never an access outside
+                // these ranges.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
                         source,
@@ -627,11 +721,10 @@ impl BatchNative {
             }
             CopyEncoder::Metal3(encoder) => {
                 // SAFETY: P53, P55, P56, P68 — held as for the copy of Metal 4 just above, by the
-                // same checks, on the blit encoder of Metal 3. Not held in this lot: the order
-                // between two commands of one batch that touch the same resource (no resource is
-                // tracked, and the cuts that order them, F16j and P139, come with the lot amendment
-                // 2 of the design names). Two such commands may overlap: a wrong image, never an
-                // access outside these ranges.
+                // same checks, on the blit encoder of Metal 3. P139 — the order with the
+                // other commands of the batch on the same resources is the cuts' the caller gives
+                // (see `impl BatchNative`): without one, a wrong image, never an access outside
+                // these ranges.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
                         source,
@@ -664,10 +757,10 @@ impl BatchNative {
                 // destination range holds the packed rows (checked by `read_back`); P56 — the
                 // texture has the use; P68 — the texture is a live slot read in the open guard, the
                 // destination buffer the device's readback ring, alive with its slots, which the
-                // batch holds. Not held in this lot: the order between two commands of one batch
-                // that touch the same resource (no resource is tracked, and the cuts that order
-                // them, F16j and P139, come with the lot amendment 2 of the design names). Two such
-                // commands may overlap: a wrong image, never an access outside these ranges.
+                // batch holds. P139 — the order with the
+                // other commands of the batch on the same resources is the cuts' the caller gives
+                // (see `impl BatchNative`): without one, a wrong image, never an access outside
+                // these ranges.
                 unsafe {
                     encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
                         source, ONLY_SLICE, ONLY_LEVEL, ORIGIN, size, destination,
@@ -677,11 +770,10 @@ impl BatchNative {
             }
             CopyEncoder::Metal3(encoder) => {
                 // SAFETY: P53, P56, P68 — held as for the copy of Metal 4 just above, by the same
-                // checks, on the blit encoder of Metal 3. Not held in this lot: the order between
-                // two commands of one batch that touch the same resource (no resource is tracked,
-                // and the cuts that order them, F16j and P139, come with the lot amendment 2 of the
-                // design names). Two such commands may overlap: a wrong image, never an access
-                // outside these ranges.
+                // checks, on the blit encoder of Metal 3. P139 — the order with the
+                // other commands of the batch on the same resources is the cuts' the caller gives
+                // (see `impl BatchNative`): without one, a wrong image, never an access outside
+                // these ranges.
                 unsafe {
                     encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
                         source, ONLY_SLICE, ONLY_LEVEL, ORIGIN, size, destination,
@@ -709,11 +801,10 @@ impl BatchNative {
             CopyEncoder::Metal4(encoder) => {
                 // SAFETY: P53 — the source range holds every row of the texture at the given pitch,
                 // and the size is the texture's own (checked by `copy_buffer_to_texture`); P56 —
-                // the uses are present; P68 — both are live slots read in the open guard. Not held
-                // in this lot: the order between two commands of one batch that touch the same
-                // resource (no resource is tracked, and the cuts that order them, F16j and P139,
-                // come with the lot amendment 2 of the design names). Two such commands may
-                // overlap: a wrong image, never an access outside these ranges.
+                // the uses are present; P68 — both are live slots read in the open guard. P139 — the order with the
+                // other commands of the batch on the same resources is the cuts' the caller gives
+                // (see `impl BatchNative`): without one, a wrong image, never an access outside
+                // these ranges.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
                         source, source_offset, bytes_per_row, bytes_per_image, size,
@@ -723,11 +814,10 @@ impl BatchNative {
             }
             CopyEncoder::Metal3(encoder) => {
                 // SAFETY: P53, P56, P68 — held as for the copy of Metal 4 just above, by the same
-                // checks, on the blit encoder of Metal 3. Not held in this lot: the order between
-                // two commands of one batch that touch the same resource (no resource is tracked,
-                // and the cuts that order them, F16j and P139, come with the lot amendment 2 of the
-                // design names). Two such commands may overlap: a wrong image, never an access
-                // outside these ranges.
+                // checks, on the blit encoder of Metal 3. P139 — the order with the
+                // other commands of the batch on the same resources is the cuts' the caller gives
+                // (see `impl BatchNative`): without one, a wrong image, never an access outside
+                // these ranges.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
                         source, source_offset, bytes_per_row, bytes_per_image, size,
@@ -739,10 +829,10 @@ impl BatchNative {
         Ok(())
     }
 
-    /// A pass that clears `texture` to `color` and stores it (F16a, F16i): the pass is opened and
-    /// ended at once.
+    /// A pass that clears `texture` to `color` and stores it (F16a, F16i), left open until the next
+    /// command or cut; the cut given since the last pass ended is written at its start (P139).
     fn clear(&mut self, texture: &TextureObject, color: ClearColor) -> Result<(), BridgeError> {
-        self.end_encoder();
+        self.end_pass();
         let [red, green, blue, alpha] = color;
         let target: &ProtocolObject<dyn MTLTexture> = &texture.native.0;
         let attachment = match &self.parts {
@@ -755,18 +845,42 @@ impl BatchNative {
             blue,
             alpha,
         });
-        // Given to be released later: the pool of the call (P181), which it leaves ended.
-        let encoder = match &self.parts {
+        let cut = self.cut.take();
+        // Given to be released later: the pool of the call (P181).
+        let made = match &self.parts {
             Parts::Metal4 { buffer, pass, .. } => buffer
                 .renderCommandEncoderWithDescriptor(pass)
-                .map(|encoder| encoder.endEncoding()),
-            Parts::Metal3 { buffer, pass, .. } => buffer
+                .map(|encoder| {
+                    if let Some(cut) = cut {
+                        crate::cut::metal4_barrier(ProtocolObject::from_ref(&*encoder), cut);
+                    }
+                    RenderEncoder::Metal4(encoder)
+                }),
+            Parts::Metal3 {
+                buffer,
+                pass,
+                fence,
+                ..
+            } => buffer
                 .renderCommandEncoderWithDescriptor(pass)
-                .map(|encoder| encoder.endEncoding()),
+                .map(|encoder| {
+                    if cut.is_some() {
+                        crate::cut::metal3_render_consumes(&encoder, fence);
+                    }
+                    RenderEncoder::Metal3(encoder)
+                }),
         };
-        // The descriptor keeps no texture past the pass.
+        // The descriptor keeps no texture past the making of the pass, which copied it.
         attachment.setTexture(None);
-        encoder.ok_or(BridgeError::NativeRefused)
+        let Some(made) = made else {
+            self.cut = cut;
+            return Err(BridgeError::NativeRefused);
+        };
+        if cut.is_some() {
+            self.count_cut_message();
+        }
+        self.render = Some(made);
+        Ok(())
     }
 }
 
@@ -801,11 +915,17 @@ impl NativeBatch {
         event
     }
 
+    /// The native messages written so far for the cuts of the batch, for the tests.
+    #[cfg(test)]
+    pub(crate) fn cut_messages(&self) -> u32 {
+        self.parts.native.cut_messages
+    }
+
     /// A weak reference to the copy encoder open in the batch, for the tests that watch its life.
     #[cfg(test)]
     pub(crate) fn watch_encoder(&self) -> Option<objc2::rc::Weak<objc2::runtime::AnyObject>> {
         use objc2::runtime::AnyObject;
-        self.parts.native.encoder.as_ref().map(|encoder| {
+        self.parts.native.copy.as_ref().map(|encoder| {
             let object: &AnyObject = match encoder {
                 CopyEncoder::Metal4(encoder) => (**encoder).as_ref(),
                 CopyEncoder::Metal3(encoder) => (**encoder).as_ref(),
@@ -844,6 +964,23 @@ impl NativeBatch {
             return Err(KeptVerifyError::WrongDevice);
         }
         kept.verify(&self.guard, device.table())
+    }
+
+    /// Cuts the batch between the commands written so far and the next ones (F16j, P139): the
+    /// work of `cut.before` written before finishes, and its writes are visible, before the work
+    /// of `cut.after` written after begins. The boundary writes both sides: under Metal 4, one
+    /// consumer barrier at the start of the next pass; under Metal 3, a fence the open pass
+    /// updates and the next pass waits for (not held under Metal 3 for a cut with no pass before
+    /// it in the batch: see the module of the cuts). Refused with an empty side
+    /// (`gpu.invalid_description`).
+    ///
+    /// Cost: under Metal 3, one message to the open pass; the end of the open pass; one message at
+    /// the start of the next pass. No allocation.
+    pub fn cut(&mut self, device: &BridgeDevice, cut: &Cut) -> Result<(), BridgeError> {
+        self.check(device)?;
+        cut.check()?;
+        self.parts.native.cut(*cut);
+        Ok(())
     }
 
     /// Clears the texture of `target` to `color` (F16a, F16i; P40, P57): a live texture of this
@@ -1138,7 +1275,11 @@ impl BridgeDevice {
             queue: pool.queue,
             native: BatchNative {
                 parts,
-                encoder: None,
+                copy: None,
+                render: None,
+                cut: None,
+                #[cfg(test)]
+                cut_messages: 0,
             },
             marks: Marks::new(Arc::clone(self.readback_slots()), pool.marks_capacity),
             lease: Arc::clone(&pool.shared),
@@ -1185,6 +1326,7 @@ impl BridgeDevice {
                 };
                 Parts::Metal3 {
                     wait_buffer: None,
+                    fence: self.native().newFence().ok_or(BridgeError::NativeRefused)?,
                     buffer: queue
                         .commandBufferWithUnretainedReferences()
                         .ok_or(BridgeError::NativeRefused)?,
