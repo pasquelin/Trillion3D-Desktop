@@ -39,20 +39,21 @@ use t3dd_ecs::{
     system,
 };
 use t3dd_frame::clock::{ClockMode, SimClock, StepMode, TrackClock};
-use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT};
+use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, TrackGraphs};
 use t3dd_frame::settings::FrameIdleSettings;
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
 use t3dd_frame::track::TrackState;
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingValue;
+use t3dd_tasks::TaskFault;
 
 use asleep::put_to_sleep;
 use l2_common::facts::{TEST_L1D_BYTES, test_facts_with_l1d};
 use l2_common::journal::journal_holds;
 use l2_common::source::{TestSource, cycle_until, external};
 use l2_common::{
-    ImageProbe, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, locked, wait_for,
-    within, world_of,
+    ImageProbe, Probe, Rig, STEP_120, TestStage, graph_of, idle_service, image_graph, locked,
+    main_graph, spec, wait_for, within, world_of,
 };
 use trial::{TestSettings, add_track_in, core, idle};
 
@@ -767,6 +768,72 @@ fn pause_beside_an_awake_track(paused_at: fn(&TrackClock, u64) -> Nanos) {
         clock_of(&rig, asleep).due_at(next),
         clock_of(&rig, awake).due_at(next)
     );
+}
+
+/// The fault of a lot that fails, in `a_failed_lot_pauses_an_asleep_track_at_its_step`.
+fn failed(
+    _: &t3dd_tasks::TaskContext<'_>,
+    _: &mut dyn t3dd_tasks::RunInput,
+) -> Result<t3dd_tasks::ExclusiveOutcome, TaskFault> {
+    Err(TaskFault {
+        code: t3dd_frame::track::codes::UNKNOWN_TRACK,
+    })
+}
+
+#[test]
+fn a_failed_lot_pauses_an_asleep_track_at_its_step() {
+    within(|| {
+        // Its lot of service fails while it sleeps: paused at the first step whose instant
+        // has not come, then resumed at that step.
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let service = graph_of(&rig.scheduler, "l5.failing_service", failed);
+        let track = rig.add_track(
+            "l5.failed_service",
+            Rate::whole(120),
+            false,
+            &probe,
+            service,
+        );
+        let clock = clock_of(&rig, track);
+        rig.settle(clock.due_at(TickIndex(0)));
+        let _ = put_to_sleep(&mut rig, track, None);
+        rig.ask_service(track);
+        rig.settle(within_step(&clock, SLEPT_STEPS));
+        let at = TickIndex(SLEPT_STEPS + 1);
+        assert_eq!(state_of(&rig, track), TrackState::Paused { at });
+        assert_eq!(rig.conductor.steps_slept(track), Some(SLEPT_STEPS));
+        let resumed = within_step(&clock, 2 * SLEPT_STEPS);
+        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
+            sim.resume(resumed);
+        }
+        rig.settle(resumed);
+        assert_eq!(probe.steps_of(track).last(), Some(&at.0));
+        // Its lot of steps fails, the track put to sleep while the lot is out: paused the same
+        // way when the lot comes back.
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let graphs = TrackGraphs {
+            step: graph_of(&rig.scheduler, "l5.failing_steps", failed),
+            service: main_graph(idle_service(&rig.scheduler)),
+            more: Vec::new(),
+        };
+        let added = rig.conductor.add_track(
+            &rig.scheduler,
+            spec("l5.failed_steps", Rate::whole(120), StepMode::Fixed, false),
+            l2_common::world(),
+            graphs,
+        );
+        let Ok(track) = added else {
+            panic!("the track was not added");
+        };
+        let clock = clock_of(&rig, track);
+        rig.cycle(clock.due_at(TickIndex(0)));
+        let _ = put_to_sleep(&mut rig, track, None);
+        rig.settle(within_step(&clock, SLEPT_STEPS));
+        assert_eq!(rig.conductor.status().stage_failed[0], 1);
+        assert_eq!(state_of(&rig, track), TrackState::Paused { at });
+        assert_eq!(rig.conductor.steps_slept(track), Some(at.0));
+    });
 }
 
 #[test]
