@@ -100,7 +100,8 @@ fn every_refused_case_is_found_with_its_reason() -> Result<()> {
 
 /// The constants of a default or a bound of a setting are listed, each with its key and its
 /// path, for the coverage of the settings to join them to the declarations (reglages.md,
-/// amendment 19, points 7 and 16); one that is not public is not listed.
+/// amendment 19, points 7 and 16); one seen less far than its kind admits is not listed
+/// (amendment 20, point 8).
 #[test]
 fn the_setting_constants_are_listed_with_their_path() -> Result<()> {
     let report = checked(&samples(), &["admitted.rs", "refused.rs"])?;
@@ -131,6 +132,12 @@ fn the_setting_constants_are_listed_with_their_path() -> Result<()> {
             ("default", "memory.pool_count", "admitted::Budget::POOLS"),
             ("bound", "memory.trait_most", "admitted::Bounds::MOST"),
             ("bound", "memory.impl_most", "admitted::Budget::MOST"),
+            ("bound", "memory.crate_most", "admitted::CRATE_MOST"),
+            (
+                "bound",
+                "memory.private_least",
+                "admitted::private_module::PRIVATE_LEAST"
+            ),
         ]
     );
     assert!(

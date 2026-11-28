@@ -178,3 +178,10 @@ macro_rules! given_back {
         $( return -1 ; )+ => => // refused: literal-in-expression
     };
 }
+
+/// Setting default (memory.crate_default): a default seen in its crate only, which the
+/// declaration in another crate cannot read.
+pub(crate) const CRATE_DEFAULT: u32 = 14; // refused: setting-constant-not-public
+
+/// Setting bound (memory.parent_most): a bound seen by the module above only.
+pub(super) const PARENT_MOST: u32 = 15; // refused: setting-constant-not-public

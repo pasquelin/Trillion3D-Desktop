@@ -14,7 +14,7 @@
 //!    until the game and the tool exist in the workspace, the point says it was not run and
 //!    why; once both exist and the call is not written, the point fails, so that the check
 //!    never passes in silence over a game it did not read;
-//! 3. the join of the public constants of a default or a bound of a setting
+//! 3. the join of the listed constants of a default or a bound of a setting
 //!    (`Setting default (<key>):`, `Setting bound (<key>):`, listed by `dev.hardcoded.check`)
 //!    to the constants the declarations name, as the test of point 1 prints them (reglages.md,
 //!    amendment 19, points 16 and 59 (c)), and to those the declarations of the game name once

@@ -945,13 +945,16 @@ in the position of an expression, but:
   const FORMAT_VERSION: u32 = 3;
   ```
 
-- in a public constant whose documentation starts with `Setting default (<key>):` or
+- in a constant whose documentation starts with `Setting default (<key>):` or
   `Setting bound (<key>):`, `<key>` the name of the setting: the default or a bound of a setting
   of a crate the settings registry cannot reach (the foundation under `t3dd_settings`), or of a
   setting of the build, which the declaration of the setting reads. The check lists these
   constants, with their key and their path in their crate (`setting_constants` in the result),
-  for the coverage of the settings to join them to the declarations; one that is not public is
-  refused at its name, whatever it holds (`setting-constant-not-public`). A constant `Fixed (<kind>):` of a limit of the
+  for the coverage of the settings to join them to the declarations. A default is `pub`, for the
+  declaration in another crate to read it; a bound is `pub` or `pub(crate)`, for a check of its
+  crate to read it too (`pub` in a private module is seen in the crate as well). One seen less
+  far (no `pub`, `pub(super)`, `pub(in …)`, or a default `pub(crate)`) is refused at its name,
+  whatever it holds (`setting-constant-not-public`). A constant `Fixed (<kind>):` of a limit of the
   structure, a format or a standard may be named in the attributes of a setting
   (`#[reflect(range(2..=MOST_GRAPHS))]`, `#[setting(default = MOST_GRAPHS)]`): its value is
   written once, in the constant. A default or a bound of any other setting is written only in
@@ -1011,7 +1014,7 @@ by token, and every number in it is refused unless the list admits it.
 | `literal-in-expression` | a literal in an expression, outside a constant |
 | `literal-array-length` | the length of an array written as a literal: in a type (`[u8; 32]`) or in `[value; 32]`; name it with a constant |
 | `fixed-constant-without-kind` | a literal in a `const` or a `static` whose documentation does not start with `Fixed (<kind>):`, one of the four kinds, and a reason, nor with `Setting default (<key>):` or `Setting bound (<key>):` |
-| `setting-constant-not-public` | a constant of a setting that is not public, whatever it holds, refused at its name: the declaration, in another crate, cannot read it |
+| `setting-constant-not-public` | a constant of a setting seen less far than its kind admits, whatever it holds, refused at its name: a default is `pub`, for the declaration in another crate to read it; a bound is `pub` or `pub(crate)` |
 | `constant-without-phrase` | a `const` or a `static` of a type of number whose initializer is one literal of the list admitted, without the phrase that says what it is |
 
 The result says, for each literal refused, its `file`, its `line`, its `column` (at its minus for

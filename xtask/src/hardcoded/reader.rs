@@ -10,9 +10,9 @@
 //! of a setting, of a range, of a length, and the name of a constant they read, point 9), never
 //! read; the item of a `const` or a `static` whose documentation starts with `Fixed (<kind>):`,
 //! one of the four kinds of rule n°4, and a reason, and so the written numbers of the variants
-//! of an enumeration documented so (point 31); the item of a public constant whose
-//! documentation starts with `Setting default (<key>):` or `Setting bound (<key>):` (points 7
-//! and 10), listed; the literals of the list admitted (the setting
+//! of an enumeration documented so (point 31); the item of a constant whose documentation
+//! starts with `Setting default (<key>):` or `Setting bound (<key>):` (points 7 and 10), seen as
+//! far as its kind asks (amendment 20, point 8), listed; the literals of the list admitted (the setting
 //! `dev.hardcoded.allowed_literals`), but in a `const` or a `static` of a type of number whose
 //! initializer is that one literal: such a constant always says what it is, by its phrase
 //! (point 59 (f)); what is only structure (point 1): an index between
@@ -58,9 +58,10 @@ pub const LITERAL_ARRAY_LENGTH: &str = "literal-array-length";
 /// constant of a setting.
 pub const FIXED_CONSTANT_WITHOUT_KIND: &str = "fixed-constant-without-kind";
 
-/// A constant of a default or a bound of a setting that is not public, whatever it holds,
-/// refused at its name: the declaration of the setting, in another crate, cannot read it
-/// (reglages.md, amendment 19, point 7).
+/// A constant of a setting seen less far than its kind admits, whatever it holds, refused at
+/// its name: a default `pub`, read by the declaration of the setting in another crate; a bound
+/// `pub` or `pub(crate)`, read by a check of its crate too (reglages.md, amendment 19, point 7;
+/// amendment 20, point 8).
 pub const SETTING_CONSTANT_NOT_PUBLIC: &str = "setting-constant-not-public";
 
 /// A constant or a static of a type of number whose initializer is one literal of the list
@@ -177,8 +178,9 @@ impl SettingConstantKind {
     }
 }
 
-/// A public constant of the default or a bound of a setting (reglages.md, amendment 19, points 7
-/// and 10).
+/// A constant of the default or a bound of a setting, seen as far as its kind asks: a default
+/// `pub`, a bound `pub` or `pub(crate)` (reglages.md, amendment 19, points 7 and 10; amendment
+/// 20, point 8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SettingConstant {
     /// What it holds.
@@ -214,7 +216,7 @@ pub struct Read {
     pub refused: Vec<Refused>,
     /// The modules of tests declared in other files.
     pub test_modules: Vec<TestModule>,
-    /// The public constants of settings, in their order in the file.
+    /// The constants of settings seen as far as their kind asks, in their order in the file.
     pub setting_constants: Vec<SettingConstant>,
     /// The numeric build settings declared, in their order in the file.
     pub build_settings: Vec<BuildSettingRead>,
@@ -245,17 +247,50 @@ pub fn read(file: &syn::File, allowed: &[i64], bounds: bool) -> Read {
 enum Constant {
     /// Outside any constant.
     Outside,
-    /// In a constant kept a constant, of a kind and with a reason, or in a public constant of a
+    /// In a constant kept a constant, of a kind and with a reason, or in a constant of a
     /// setting: every literal is admitted.
     Fixed,
     /// In a constant whose documentation does not justify it.
     Unjustified,
 }
 
+/// How far an item is seen, for the rule of the constants of settings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    /// `pub`, or as public as a trait.
+    Everywhere,
+    /// `pub(crate)`.
+    Crate,
+    /// No `pub`, `pub(super)`, `pub(in …)`.
+    Less,
+}
+
+/// How far the visibility `visibility` lets an item be seen.
+fn seen(visibility: &syn::Visibility) -> Seen {
+    match visibility {
+        _ if public(visibility) => Seen::Everywhere,
+        syn::Visibility::Restricted(restricted)
+            if restricted.in_token.is_none() && restricted.path.is_ident("crate") =>
+        {
+            Seen::Crate
+        }
+        _ => Seen::Less,
+    }
+}
+
+/// Whether a constant of a setting of the kind `kind`, seen as far as `seen`, is admitted: a
+/// default `pub`, a bound `pub` or `pub(crate)` (reglages.md, amendment 20, point 8).
+fn seen_enough(kind: SettingConstantKind, seen: Seen) -> bool {
+    match kind {
+        SettingConstantKind::Default => seen == Seen::Everywhere,
+        SettingConstantKind::Bound => seen != Seen::Less,
+    }
+}
+
 /// What a constant item is, for [`Reader::in_constant`].
 struct ConstantItem<'a> {
     attrs: &'a [Attribute],
-    public: bool,
+    seen: Seen,
     name: &'a Ident,
     /// The one literal that initializes it, its value with its sign, and the start of its minus
     /// when it has one, when it is of a type of number.
@@ -685,7 +720,7 @@ impl Reader<'_> {
             self.constant = if justifies(&text) {
                 Constant::Fixed
             } else if let Some((kind, key)) = setting_constant(&text) {
-                if item.public {
+                if seen_enough(kind, item.seen) {
                     self.read.setting_constants.push(SettingConstant {
                         kind,
                         key,
@@ -695,7 +730,7 @@ impl Reader<'_> {
                         owner: self.owner.clone(),
                     });
                 } else {
-                    // Whatever it holds, no declaration of another crate can read it.
+                    // Whatever it holds, what reads it cannot.
                     self.refuse_at(
                         item.name.span().start(),
                         item.name.to_string(),
@@ -924,7 +959,7 @@ impl<'ast> Visit<'ast> for Reader<'_> {
             Item::Const(constant) if !test_only(&constant.attrs) => {
                 let described = ConstantItem {
                     attrs: &constant.attrs,
-                    public: public(&constant.vis),
+                    seen: seen(&constant.vis),
                     name: &constant.ident,
                     single: single_literal(&constant.ty, Some(&constant.expr)),
                 };
@@ -933,7 +968,7 @@ impl<'ast> Visit<'ast> for Reader<'_> {
             Item::Static(constant) if !test_only(&constant.attrs) => {
                 let described = ConstantItem {
                     attrs: &constant.attrs,
-                    public: public(&constant.vis),
+                    seen: seen(&constant.vis),
                     name: &constant.ident,
                     single: single_literal(&constant.ty, Some(&constant.expr)),
                 };
@@ -989,7 +1024,11 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                 // language refuses `pub` there.
                 let described = ConstantItem {
                     attrs: &constant.attrs,
-                    public: self.trait_impl || public(&constant.vis),
+                    seen: if self.trait_impl {
+                        Seen::Everywhere
+                    } else {
+                        seen(&constant.vis)
+                    },
                     name: &constant.ident,
                     single: single_literal(&constant.ty, Some(&constant.expr)),
                 };
@@ -1014,7 +1053,7 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                 // The constant of a trait is as public as its trait.
                 let described = ConstantItem {
                     attrs: &constant.attrs,
-                    public: true,
+                    seen: Seen::Everywhere,
                     name: &constant.ident,
                     single: single_literal(
                         &constant.ty,

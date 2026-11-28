@@ -179,3 +179,12 @@ macro_rules! lowered {
         $( $name - 1 ; $name? - 1 ; )+ => =>
     };
 }
+
+/// Setting bound (memory.crate_most): a bound a check of its crate reads, seen in its crate
+/// only.
+pub(crate) const CRATE_MOST: u64 = 1 << 30;
+
+mod private_module {
+    /// Setting bound (memory.private_least): `pub` in a private module, seen in the crate.
+    pub const PRIVATE_LEAST: u64 = 1 << 10;
+}

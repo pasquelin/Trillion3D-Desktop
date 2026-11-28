@@ -89,8 +89,8 @@ pub struct LiteralEntry {
     pub reason: String,
 }
 
-/// A public constant of the default or a bound of a setting (reglages.md, amendment 19, points
-/// 7, 10 and 16).
+/// A constant of the default or a bound of a setting, seen as far as its kind asks (reglages.md,
+/// amendment 19, points 7, 10 and 16; amendment 20, point 8).
 #[command_result]
 #[reflect(name = "dev.hardcoded_setting_constant", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -142,8 +142,8 @@ pub struct HardcodedReport {
     pub test_files: u32,
     /// The literals refused, by file, then in their order in the file.
     pub refused: Vec<LiteralEntry>,
-    /// The public constants of a default or a bound of a setting, which the coverage of the
-    /// settings joins to the declarations.
+    /// The constants of a default or a bound of a setting seen as far as their kind asks, which
+    /// the coverage of the settings joins to the declarations.
     pub setting_constants: Vec<SettingConstantEntry>,
     /// The numeric build settings declared, whose variables the coverage of the settings
     /// checks are all different.

@@ -87,8 +87,8 @@ pub struct Report {
     pub test_files: usize,
     /// The literals refused, by file, then in their order in the file.
     pub findings: Vec<Finding>,
-    /// The public constants of a default or a bound of a setting, by file, then in their order
-    /// in the file (reglages.md, amendment 19, points 7, 10 and 16).
+    /// The constants of a default or a bound of a setting seen as far as their kind asks, by
+    /// file, then in their order in the file (reglages.md, amendment 19, points 7, 10 and 16).
     pub setting_constants: Vec<ListedConstant>,
     /// The numeric build settings declared, by file, then in their order in the file
     /// (reglages.md, amendment 19, point 34).
@@ -107,7 +107,7 @@ pub struct ListedBuildSetting {
     pub setting: BuildSettingRead,
 }
 
-/// A public constant of a setting, in its file and its crate.
+/// A constant of a setting seen as far as its kind asks, in its file and its crate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListedConstant {
     /// The file, relative to the root, its parts separated by `/`.
