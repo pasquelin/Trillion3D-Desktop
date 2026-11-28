@@ -220,7 +220,7 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
         .collect();
     let mut outcomes: Vec<Option<reader::Read>> = vec![None; all.len()];
     let mut settled = vec![false; all.len()];
-    let mut left_out: Vec<PathBuf> = Vec::new();
+    let mut left_out: HashSet<PathBuf> = HashSet::new();
     loop {
         let waiting: Vec<usize> = (0..all.len())
             .filter(|&at| !settled.get(at).copied().unwrap_or(true))
@@ -246,10 +246,7 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
             if let Some(slot) = settled.get_mut(at) {
                 *slot = true;
             }
-            if all
-                .get(at)
-                .is_some_and(|file| !left_out.iter().any(|place| file.starts_with(place)))
-            {
+            if all.get(at).is_some_and(|file| !lies_in(&left_out, file)) {
                 wave.push(at);
             }
         }
@@ -264,11 +261,10 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
             }
         }
     }
-    let excluded = |file: &Path| left_out.iter().any(|place| file.starts_with(place));
     let mut report = Report::default();
     let mut crates: Vec<(String, checks::Read)> = Vec::new();
     for (file, outcome) in files.iter().zip(outcomes) {
-        let Some(outcome) = outcome.filter(|_| !excluded(file)) else {
+        let Some(outcome) = outcome.filter(|_| !lies_in(&left_out, file)) else {
             report.test_files += 1;
             continue;
         };
@@ -315,21 +311,32 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
     Ok(report)
 }
 
+/// Whether `folder` is the folder of the programs of a package, whose every file is the root of
+/// one.
+fn programs(folder: &Path) -> bool {
+    folder
+        .file_name()
+        .is_some_and(|name| name == PROGRAMS_FOLDER)
+}
+
+/// Whether `file` is one of `places`, or lies below one: a walk up its folders, each looked up
+/// once.
+fn lies_in(places: &HashSet<PathBuf>, file: &Path) -> bool {
+    file.ancestors().any(|place| places.contains(place))
+}
+
 /// The file that declares the module of `file`, as the compiler looks for it: for the root of
 /// a library or a program in `src`, or a program of `src/bin`, none; for a `mod.rs`, the file of
 /// the module of the folder above; for any other file, the file of the module of its folder
 /// (its `mod.rs`, `lib.rs` or `main.rs`, or the file beside the folder, of its name). The first
-/// that exists among the files read.
+/// that exists on the disk; [`check`] waits for it only when it is among the files read.
 fn declarer(file: &Path) -> Option<PathBuf> {
     let folder = file.parent()?;
     let name = file.file_name()?;
     let in_source = folder
         .file_name()
         .is_some_and(|parent| parent == SOURCE_FOLDER);
-    let in_programs = folder
-        .file_name()
-        .is_some_and(|parent| parent == PROGRAMS_FOLDER);
-    if in_programs || (in_source && CRATE_ROOT_FILES.iter().any(|root| name == *root)) {
+    if programs(folder) || (in_source && CRATE_ROOT_FILES.iter().any(|root| name == *root)) {
         return None;
     }
     let module_folder = if name == MODULE_FILE {
@@ -519,12 +526,12 @@ pub fn listed_files(root: &Path, patterns: &[String]) -> Result<Vec<PathBuf>> {
 /// builds of every package below it left out ([`PACKAGE_FOLDERS_LEFT_OUT`]): a path given by
 /// hand reads what the default path reads.
 fn engine_files(folder: &Path) -> Result<Vec<PathBuf>> {
+    // The name first: the manifest is looked for on the disk only beside a folder so named.
     crate::math_api::rust_files_except(folder, &|directory, path| {
-        directory.join(PACKAGE_MANIFEST).is_file()
-            && path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| PACKAGE_FOLDERS_LEFT_OUT.contains(&name))
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| PACKAGE_FOLDERS_LEFT_OUT.contains(&name))
+            && directory.join(PACKAGE_MANIFEST).is_file()
     })
 }
 
@@ -626,12 +633,9 @@ fn module_places(file: &Path, module: &TestModule) -> Vec<PathBuf> {
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| MODULE_FOLDER_FILES.contains(&name));
-    let in_programs = folder
-        .file_name()
-        .is_some_and(|parent| parent == PROGRAMS_FOLDER);
     // A `#[path]` outside any inline module names the file from the folder of `file`.
     let from_folder = module.path.is_some() && module.within.is_empty();
-    let mut base = if module_folder_file || in_programs || from_folder {
+    let mut base = if module_folder_file || programs(folder) || from_folder {
         folder.to_path_buf()
     } else {
         file.with_extension("")

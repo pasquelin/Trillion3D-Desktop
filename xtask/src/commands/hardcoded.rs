@@ -240,8 +240,8 @@ pub mod commands {
     /// `dev.hardcoded.literals_refused`, each literal in the result with its file, line, column
     /// and reason, one of those its field `reason` names; with `dev.hardcoded.read_failed` when
     /// a file does not read as Rust, and with an error of the arguments when a path names a
-    /// link, which is never followed. `root`
-    /// reads another working tree, its root given absolute.
+    /// link or a folder read holds one, a link being never followed. `root` reads another
+    /// working tree, its root given absolute.
     #[command(name = "dev.hardcoded.check", effect = observe, phase = immediate,
               scope = global, idempotent, errors(LITERALS_REFUSED, READ_FAILED, PROJECT_FILE_INVALID),
               example(args = r#"{"paths": ["crates/t3dd_base/src"]}"#))]

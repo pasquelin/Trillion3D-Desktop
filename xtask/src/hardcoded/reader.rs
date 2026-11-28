@@ -395,12 +395,9 @@ fn documentation(attrs: &[Attribute]) -> String {
     for attr in attrs {
         if let Meta::NameValue(pair) = &attr.meta
             && pair.path.is_ident("doc")
-            && let Expr::Lit(ExprLit {
-                lit: Lit::Str(line),
-                ..
-            }) = &pair.value
+            && let Some(line) = text_of(&pair.value)
         {
-            text.push_str(&line.value());
+            text.push_str(&line);
             text.push('\n');
         }
     }
@@ -585,8 +582,9 @@ fn rule_bodies(tokens: TokenStream) -> Option<Vec<TokenStream>> {
 }
 
 impl Reader<'_> {
-    /// Notes the literal `lit`, of value `value` and written after a minus when `negative`, in
-    /// the position `reason` says, unless the list admits it or a justified constant holds it.
+    /// Notes the literal `lit`, of value `value` and written after a minus that starts at
+    /// `minus` when it has one, in the position `reason` says, unless the list admits it or a
+    /// justified constant holds it.
     fn note(
         &mut self,
         lit: &Lit,
@@ -1035,18 +1033,14 @@ impl<'ast> Visit<'ast> for Reader<'_> {
 
     fn visit_expr(&mut self, expr: &'ast Expr) {
         match expr {
-            Expr::Unary(unary) if matches!(unary.op, UnOp::Neg(_)) => {
-                match (&unary.op, &*unary.expr) {
-                    (UnOp::Neg(minus), Expr::Lit(ExprLit { lit, .. })) if numeric(lit) => {
-                        let start = Some(minus.span.start());
-                        self.note(lit, negated(whole_value(lit)), start, LITERAL_IN_EXPRESSION);
-                    }
-                    _ => visit::visit_expr(self, expr),
+            Expr::Unary(unary) => match (&unary.op, &*unary.expr) {
+                (UnOp::Neg(minus), Expr::Lit(ExprLit { lit, .. })) if numeric(lit) => {
+                    let start = Some(minus.span.start());
+                    self.note(lit, negated(whole_value(lit)), start, LITERAL_IN_EXPRESSION);
                 }
-            }
-            Expr::Unary(unary) if matches!(unary.op, UnOp::Not(_)) => {
-                self.bits_operand(&unary.expr);
-            }
+                (UnOp::Not(_), operand) => self.bits_operand(operand),
+                _ => visit::visit_expr(self, expr),
+            },
             Expr::Binary(binary) if shifts(&binary.op) => {
                 self.bits_operand(&binary.left);
                 // The shift is a width: structure, in any base.
@@ -1063,14 +1057,16 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                 self.index(&index.index);
             }
             Expr::Call(call) => {
+                let called = called_name(&call.func);
+                let radix = called
+                    .as_deref()
+                    .and_then(|name| radix_place(RADIX_FUNCTIONS, name));
                 if let Some(function) = self.functions.last_mut()
-                    && let Some(called) = called_name(&call.func)
+                    && let Some(called) = called
                 {
                     function.calls.push(called);
                 }
                 self.visit_expr(&call.func);
-                let radix =
-                    called_name(&call.func).and_then(|name| radix_place(RADIX_FUNCTIONS, &name));
                 self.arguments(call.args.iter(), radix);
             }
             Expr::MethodCall(call) => {
