@@ -480,16 +480,16 @@ fn gate_host_router_sleeps_at_rest() -> Outcome {
     assert_eq!(boundary.step(&registry), 0);
     assert_eq!(gate.router_rounds(), first);
     // The end of the job, which no call waits for: one wake of the registry, no call on its
-    // way through the gate. The router's round takes the envelope and counts it; the registry,
-    // which keeps the result for `job.status` then, wakes the endpoint for the waits that end
-    // may meet: one round more, on the router's own thread, before it looks whether to sleep.
-    // Then it falls asleep, no wake waiting: the fact the test waits for.
+    // way through the gate. The router's round takes the envelope and counts it, the registry
+    // keeping the result for `job.status` as it is taken, then serves the waits that end may
+    // meet, in the same round: nothing wakes it again. Then it falls asleep, no wake waiting:
+    // the fact the test waits for.
     boundary.run_jobs(&registry);
     until("the router asleep again after the end of the job", || {
         gate.router_sleeps() > asleep
     })?;
     assert_eq!(gate.unclaimed_envelopes(), 1);
-    assert_eq!(gate.router_rounds(), first + 2);
+    assert_eq!(gate.router_rounds(), first + 1);
     assert_eq!(gate.router_sleeps(), asleep + 1);
     let (woken, asleep) = (gate.router_rounds(), gate.router_sleeps());
     // Asleep again: the same calls at once and an empty boundary leave it asleep.

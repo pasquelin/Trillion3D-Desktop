@@ -1710,7 +1710,10 @@ impl Registry {
         }
     }
 
-    /// Keeps the final envelope of a job as the endpoint takes it out: off every frame.
+    /// Keeps the final envelope of a job as the endpoint takes it out: off every frame. A
+    /// `job.wait` that waits for this result is answered by the service of the waits that
+    /// follows the take, in the same round of the endpoint (`service_waits`): no wake of the
+    /// endpoint for it, which would only bring an empty round.
     pub(crate) fn keep_job_outcome(&self, envelope: &Envelope) {
         if envelope.status == Status::Pending {
             return;
@@ -1720,8 +1723,6 @@ impl Registry {
             && JobState::from_word(slot.state.load(Ordering::Acquire)).is_over()
         {
             slot.keep_outcome(job, Box::new(envelope.duplicate()));
-            // A `job.wait` that waits for this result answers now.
-            self.wake();
         }
     }
 
@@ -2935,7 +2936,9 @@ impl Registry {
     }
 
     /// Answers the waits of `source` whose job ended, whose events came, or whose deadline
-    /// passed: never a blocked thread.
+    /// passed: never a blocked thread. The endpoint calls it after it took the envelopes out
+    /// (`take_outbound`): the ends of jobs it took are kept then, and the waits they meet are
+    /// answered here, nothing waking the endpoint for them.
     pub fn service_waits(&self, source: &mut crate::endpoint::CallSource) -> Vec<Box<Envelope>> {
         let now = self.clock.now().0;
         let mut answered = Vec::new();
