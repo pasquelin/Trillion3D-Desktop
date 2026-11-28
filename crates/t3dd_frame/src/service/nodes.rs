@@ -58,7 +58,6 @@ impl ExclusiveTask for SettingsIntake {
             saves,
             entries,
             budget,
-            series,
             ..
         } = load;
         let Some(service) = settings.as_deref_mut() else {
@@ -74,8 +73,7 @@ impl ExclusiveTask for SettingsIntake {
         service.begin_lot(now, &self.commands);
         // The entries the facade gave, before the entries waiting are applied (amendment 7
         // point 1): one the full queue refuses waits for the next lot, in its order.
-        *series = !entries.is_empty();
-        if *series {
+        if !entries.is_empty() {
             let mut given = core::mem::take(entries);
             for entry in given.drain(..) {
                 if let Err(entry) = service.push(entry) {
@@ -154,7 +152,6 @@ impl ExclusiveTask for SettingsPublication {
             route,
             first_unplanned,
             budget,
-            series,
             s2_ns,
             overran,
             ..
@@ -168,7 +165,6 @@ impl ExclusiveTask for SettingsPublication {
                 .copied()
                 .unwrap_or(TickIndex(0))
         };
-        let mut applied = 0;
         if let Some(global) = global.as_mut() {
             // The last step the main track played before this lot: the boundary of that step
             // accepted the newest of these commands.
@@ -177,7 +173,7 @@ impl ExclusiveTask for SettingsPublication {
             // The pass is given no limit yet: it is to receive the duration of its budget
             // (amendment 13 point 93 (c), `commandes.md` amendment 37 point 20 (b)); what it
             // takes is measured against the budget of the lot below.
-            applied = t3dd_command::apply_global_writes(
+            t3dd_command::apply_global_writes(
                 &self.commands,
                 global.input(
                     &mut lent,
@@ -186,8 +182,7 @@ impl ExclusiveTask for SettingsPublication {
                     global_record.as_mut(),
                     NO_DEADLINE,
                 ),
-            )
-            .applied;
+            );
         }
         // The tracks to be born, in the order of the bundle, after the global commands: a
         // refusal goes back with the bundle.
@@ -204,11 +199,9 @@ impl ExclusiveTask for SettingsPublication {
             }
         }
         let version = service.close_pass(&self.commands);
-        // The notes of a series this lot closed: a refusal no answer took, a value brought
-        // back within its bounds.
-        if version.is_some() || applied > 0 || *series {
-            say_notes(service);
-        }
+        // The notes of a series this lot closed, each once: a refusal no answer took, a value
+        // brought back within its bounds. None, and nothing is written.
+        say_notes(service);
         let ended = self.clock.now();
         *s2_ns = ended.0.saturating_sub(budget.started.0);
         if ended > budget.end() {
@@ -248,8 +241,8 @@ impl ExclusiveTask for SettingsPublication {
 /// begin, the clock of the registry the deadline is read on being its own.
 const NO_DEADLINE: Nanos = Nanos(u64::MAX);
 
-/// The notes of the last series of `service` in the journal, one line each: what a refusal
-/// said that no answer took.
+/// The notes of the series `service` closed in this lot in the journal, one line each: what a
+/// refusal said that no answer took.
 fn say_notes(service: &SettingsService) {
     for note in service.notes() {
         t3dd_journal::journal!(

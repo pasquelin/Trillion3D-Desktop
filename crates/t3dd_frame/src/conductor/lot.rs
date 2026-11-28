@@ -207,11 +207,11 @@ pub struct ClockReload {
 /// service lots and moved into each (amendment 7): the settings service, the global ring of
 /// the record of calls, the route of the next version, the lists of returns of the tracks and
 /// stages at home, the first step not planned of each track, and the deadline the lot gives
-/// back. Filled and used by frame-L3; the conductor only moves it.
+/// back. Filled and used by the nodes of service; the conductor only moves it.
 pub struct MainServiceLoad {
     /// The settings service, boxed: a lot moves its pointer, never the structure.
     pub settings: Option<Box<SettingsService>>,
-    /// The ring of the global commands of the record of calls (frame-L3).
+    /// The ring of the global commands of the record of calls.
     pub global_record: Option<SequencedRing<CallRecordEntry>>,
     /// What node S2 holds of its own from one pass to the next (`Registry::open_global`).
     pub global: Option<GlobalCommands>,
@@ -230,13 +230,13 @@ pub struct MainServiceLoad {
     pub first_unplanned: Vec<TickIndex>,
     /// The deadline of the settings service, written at node S6.
     pub due: ServiceDue,
-    /// The hook of the service lot (frame-L3): the swap of the game code, between two steps.
+    /// The hook of the service lot: the swap of the game code, between two steps.
     pub hook: Option<ServiceHook>,
-    /// The swaps of the game code the hook made (read by `frame.status`, frame-L6).
+    /// The swaps of the game code the hook made (for `frame.status`).
     pub swaps: u64,
-    /// The swaps of the game code that failed (read by `frame.status`, frame-L6).
+    /// The swaps of the game code that failed (for `frame.status`).
     pub swaps_failed: u64,
-    /// The swaps whose pause or photo passed its cap (read by `frame.status`, frame-L6).
+    /// The swaps whose pause or photo passed its cap (for `frame.status`).
     pub swaps_overran: u64,
     /// The entries of the settings service that come from no command, as the facade gives
     /// them (`ServiceSource::settings_entries`): node S1 pushes them; one the full queue
@@ -245,10 +245,8 @@ pub struct MainServiceLoad {
     /// When the lot began, as node S1 read it, and its budget: the nominal step of the main
     /// track divided by `frame.service.budget_fraction` (amendment 13 point 93 (c)).
     pub budget: LotBudget,
-    /// Whether node S1 pushed entries of the facade: a series of the settings service opens.
-    pub series: bool,
-    /// What the lot took up to the end of node S2, in nanoseconds, at its last lot (read by
-    /// `frame.status`, frame-L6).
+    /// What the lot took up to the end of node S2, in nanoseconds, at its last lot (for
+    /// `frame.status`).
     pub s2_ns: u64,
     /// The lots whose node S2 ended past the budget of the lot (read by `frame.status`).
     pub overran: u64,
@@ -289,7 +287,6 @@ impl MainServiceLoad {
             swaps_overran: 0,
             entries: Vec::new(),
             budget: LotBudget::default(),
-            series: false,
             s2_ns: 0,
             overran: 0,
         }

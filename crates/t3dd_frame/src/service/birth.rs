@@ -155,6 +155,19 @@ fn complete(
     costs: Option<PropagationCosts>,
     copies: t3dd_settings::PublishedCopies,
 ) -> Result<(TrackGraphs, TrackBoundary), FrameError> {
+    // The lines of its files their sets refused: no answer takes them, the journal says them.
+    for (path, refused) in copies.refused() {
+        t3dd_journal::journal!(
+            warn,
+            "setting",
+            "{}: {}:{}:{}: {}",
+            refused.code.as_str(),
+            &**path,
+            refused.at.line,
+            refused.at.column,
+            &*refused.message
+        );
+    }
     world
         .install_settings(copies)
         .map_err(|error| errors::of_world(&error))?;
