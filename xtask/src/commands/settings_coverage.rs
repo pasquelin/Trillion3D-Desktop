@@ -73,9 +73,8 @@ pub struct CoverageReport {
     /// exist in the workspace.
     #[reflect(untrusted)]
     pub game_said: String,
-    /// The public constants of a default or a bound of a setting, not joined to the
-    /// declarations of the game while it does not exist: `<key> (<kind>) <- <path>
-    /// (<file>:<line>)`.
+    /// The constants of a default or a bound of a setting that no declaration read names, while
+    /// the declarations of the games are not read: `<key> (<kind>) <- <path> (<file>:<line>)`.
     #[reflect(untrusted)]
     pub unverified_setting_constants: Vec<String>,
     /// The file of the dated report written, relative to the root of the repository; empty
@@ -128,17 +127,21 @@ pub mod commands {
         pub INCOMPLETE = "dev.settings_coverage.incomplete"
     );
 
-    /// Check the coverage of the settings (C-9) and write its dated report.
+    /// Check the coverage of the settings (C-9), and write its dated report when asked.
     ///
     /// Runs the test `settings_coverage` of `t3dd_settings` alone with `--ignored` (every
     /// declaration complete, every default within its bounds on every profile of host and every
     /// synthetic machine); then `setting.coverage.check` on each game checked (`game`, or the
     /// games of `dev.crate_graph.game_workspaces`), without a window, through the tool `t3dd`,
-    /// said not run until a game and the tool exist; then writes the report
-    /// in `dev.settings_coverage.report_dir` (a folder ignored by git), never over one that
-    /// exists (`unavailable`, reason `result_exists`). Each point is the event
-    /// `dev.settings_coverage.step_done`. Fails with `dev.settings_coverage.incomplete` when the
-    /// coverage is not whole.
+    /// said not run until a game and the tool exist; then joins the constants of a default or a
+    /// bound of a setting that `dev.hardcoded.check` lists to the constants the declarations
+    /// name, and checks that no two keys of numeric build settings give the same variable;
+    /// then, when `write_report` (the setting `dev.settings_coverage.write_report`) asks for
+    /// it, writes the report in `dev.settings_coverage.report_dir` (a folder ignored by git),
+    /// never over one that exists (`unavailable`, reason `result_exists`); the result holds
+    /// what the report holds. Each point is the event `dev.settings_coverage.step_done`. Fails
+    /// with `dev.settings_coverage.incomplete` when the coverage is not whole: the test failed
+    /// or did not run, a path names two constants listed, or two keys give one variable.
     #[command(name = "dev.settings_coverage.check", effect = persist, phase = immediate,
               scope = global, errors(INCOMPLETE, PROJECT_FILE_INVALID),
               example(args = r#"{"report_dir": "/tmp/coverage/<date>/"}"#))]

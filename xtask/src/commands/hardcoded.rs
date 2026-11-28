@@ -228,12 +228,13 @@ pub mod commands {
     /// Check that the code of the engine holds no value of behaviour written as a literal.
     ///
     /// Reads, with `syn`, every file of Rust under `dev.hardcoded.paths` (by default the code
-    /// of the engine), the code of tests left out and the bodies of `macro_rules!` read, and
-    /// refuses every numeric literal in the position of an expression that the rule does not
-    /// admit: outside the attributes, the constants whose documentation starts with
-    /// `Fixed (<kind>):` and a reason (`math`, `format`, `standard`, `structure`), the public
-    /// constants `Setting default (<key>):` and `Setting bound (<key>):` (listed in the
-    /// result), the list `dev.hardcoded.allowed_literals` (but in a `const` or a `static` of a
+    /// of the engine), the code of tests left out and the bodies of `macro_rules!` read, a call
+    /// of a macro whose contents read as no expression (`json!`, `quote!`) read token by token,
+    /// and refuses every numeric literal in the position of an expression that the rule does
+    /// not admit: outside the attributes, the constants whose documentation starts with
+    /// `Fixed (<kind>):` and a reason (`math`, `format`, `standard`, `structure`), the
+    /// constants `Setting default (<key>):` (`pub`) and `Setting bound (<key>):` (`pub` or
+    /// `pub(crate)`), listed in the result, the list `dev.hardcoded.allowed_literals` (but in a `const` or a `static` of a
     /// type of number initialized by that one literal: it says what it is by its phrase,
     /// `constant-without-phrase`), what is only structure (an index, the shift of an operation
     /// on bits, the base of a conversion), and a literal in binary or hexadecimal that is an
