@@ -1794,12 +1794,12 @@ impl FrameConductor {
             entry.lockstep_done = true;
         }
         let before = sim.state;
-        // A track paused meanwhile stays paused: only an awake track falls asleep, and only in
-        // a mode of its clock that jumps over the steps it sleeps through; held awake in the
-        // others, counted.
+        // A track paused meanwhile stays paused: only an awake track falls asleep, never by a
+        // lot that failed (it is paused below), and only in a mode of its clock that jumps over
+        // the steps it sleeps through; held awake in the others, counted.
         let sleep = match core::mem::take(&mut lot.sleep) {
-            _ if sim.state != TrackState::Awake => SleepRequest::Awake,
             SleepRequest::Awake => SleepRequest::Awake,
+            _ if failed || sim.state != TrackState::Awake => SleepRequest::Awake,
             _ if !jumps_slept_steps(&sim.clock) => {
                 entry.sleeps_held = entry.sleeps_held.saturating_add(1);
                 SleepRequest::Awake
