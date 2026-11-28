@@ -15,19 +15,21 @@ use super::maintainer_rules::MECHANIC_CRATES;
 use super::manifest::{BUILD_SCRIPT_KEY, KIND_MODULE, KIND_SOCLE, Package};
 use super::violation::{FOUNDATION_OWNER, Violation};
 
-/// The marks a module may take in a project (`core.md` §3.2), from the widest to the
-/// narrowest: present in every output, in the outputs for development and for test only,
-/// in the output for development only.
+/// Fixed (format): the marks a module may take in a project (`core.md` §3.2), from the widest
+/// to the narrowest: present in every output, in the outputs for development and for test only,
+/// in the output for development only; three, as the format of the manifest names them.
 pub const MARKS: [&str; 3] = ["all", "test", "development"];
 
 /// What joins the segments of the name of a fact.
 pub const FACT_SEPARATOR: char = '.';
 
-/// The fewest segments of the name of a fact: a domain, then a name (`reglages.md` §3.6).
-pub const FACT_LEAST_SEGMENTS: usize = 2;
+/// The fewest segments of the name of a fact, a domain then a name (`reglages.md` §3.6): those
+/// of a dotted name of the engine, read from its one copy.
+pub const FACT_LEAST_SEGMENTS: usize = t3dd_base::DOTTED_NAME_MIN_SEGMENTS;
 
-/// The longest name of a fact, in characters: the grammar of names (`commandes.md` §9.3).
-pub const FACT_LONGEST_NAME: usize = 64;
+/// The longest name of a fact, in bytes, by the grammar of names (`commandes.md` §9.3), read
+/// from its one copy.
+pub const FACT_LONGEST_NAME: usize = t3dd_base::NAME_MAX_BYTES;
 
 /// Adds what the manifests of the members break to `violations`.
 ///
@@ -253,7 +255,8 @@ fn check_socle(workspace: &Workspace, packages: &[Package], violations: &mut Vec
 }
 
 /// Whether `name` has the grammar of the name of a fact: lowercase ASCII letters, digits
-/// and `_`, in at least two segments joined by `.`, none empty, 64 characters at most.
+/// and `_`, in at least [`FACT_LEAST_SEGMENTS`] segments joined by `.`, none empty,
+/// [`FACT_LONGEST_NAME`] bytes at most.
 fn is_fact_name(name: &str) -> bool {
     name.len() <= FACT_LONGEST_NAME
         && name.split(FACT_SEPARATOR).count() >= FACT_LEAST_SEGMENTS

@@ -23,7 +23,8 @@ pub(super) const RESULT_FORMAT: &str = "t3dd.build-time.v2";
 /// What the paths of a result are relative to, said in the result itself.
 const PATH_ANCHOR: &str = "workspace root";
 
-/// The number of the first trial: trials are numbered from one.
+/// Fixed (format): the number of the first trial, as the result writes it: trials are
+/// numbered from one.
 const FIRST_TRIAL: usize = 1;
 
 /// What a trial compiled.
@@ -76,7 +77,7 @@ pub(super) struct Outcome {
     pub(super) trials: Trials,
     /// The lines the system printed on the thermal state of the machine, before the
     /// trials and after them; `None` where it is not read.
-    pub(super) thermal_state: [Option<Vec<String>>; 2],
+    pub(super) thermal_state: (Option<Vec<String>>, Option<Vec<String>>),
     /// Number of units of a full build.
     pub(super) units: usize,
     /// Number of members of the workspace a full build covers.
@@ -101,6 +102,12 @@ struct Summary {
     max: Duration,
 }
 
+/// Fixed (math): the halves of a sorted count, whose middle trials make the median.
+const MIDDLE_HALVES: usize = 2;
+
+/// Fixed (math): the two middle trials whose mean is the median of an even count.
+const MEAN_OF_TWO: u32 = 2;
+
 impl Summary {
     fn of(trials: &Trials) -> Self {
         let mut durations: Vec<Duration> = trials.0.iter().map(|trial| trial.duration).collect();
@@ -108,10 +115,10 @@ impl Summary {
         let count = durations.len();
         // `Trials` is never empty, so every index below is in bounds. Of an odd number, the
         // two middle trials are the same one, and their mean is it.
-        let lower = durations[(count - 1) / 2];
-        let upper = durations[count / 2];
+        let lower = durations[(count - 1) / MIDDLE_HALVES];
+        let upper = durations[count / MIDDLE_HALVES];
         Self {
-            median: (lower + upper) / 2,
+            median: (lower + upper) / MEAN_OF_TWO,
             min: durations[0],
             max: durations[count - 1],
         }
@@ -306,8 +313,8 @@ impl ResultDocument<'_> {
             (
                 "thermal_state",
                 document::object([
-                    ("before_trials", lines(&outcome.thermal_state[0])),
-                    ("after_trials", lines(&outcome.thermal_state[1])),
+                    ("before_trials", lines(&outcome.thermal_state.0)),
+                    ("after_trials", lines(&outcome.thermal_state.1)),
                 ]),
             ),
             (
@@ -342,7 +349,7 @@ mod tests {
     fn the_trees_of_fresh_tree_hide_the_home_directory() -> Result<()> {
         let workspace = TemporaryDirectory::create("trees-workspace")?;
         let home = TemporaryDirectory::create("trees-home")?;
-        let mut asked = options(Measure::FreshTree);
+        let mut asked = options(Measure::FreshTree)?;
         asked.build_directory = Some(home.path().join("builds"));
         let layout = Layout::plan(&described(&workspace)?, workspace.path(), &asked)?;
         let trees = fresh_trees(&layout, Some(home.path()))?;

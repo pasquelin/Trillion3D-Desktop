@@ -72,6 +72,11 @@ conformité les relit.
   bugs, la mémoire et les ressources jamais rendues. Les défauts réels sont corrigés à
   leur cause, puis les corrections sont relues à leur tour, jusqu'à un tour sans défaut
   réel. Un cas qui n'existe que sur le papier est noté, pas corrigé.
+  **Après trois tours, la relecture s'allège (DEC-243)** : les trois premiers tours restent
+  complets ; ensuite, seul un défaut qui donne un résultat faux, un plantage ou un coût
+  pendant le jeu relance un tour complet par un agent neuf. Un défaut faible (un coût hors
+  du jeu, un message incomplet, un compteur, un doublon, un texte) est quand même corrigé
+  par l'auteur, et l'agent qui conduit le chantier relit lui-même cette correction.
 - **Les performances d'abord** (DEC-080). Un défaut de performance — travail inutile,
   allocation ou copie évitable sur un chemin chaud, contention, mauvaise disposition des
   données — est un défaut réel : il se corrige, il ne se note pas. Une optimisation

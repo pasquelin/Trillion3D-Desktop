@@ -35,14 +35,14 @@ const FEATURE_SEPARATOR: &str = ",";
 /// compiles C: `t3dd_collections` depends on `t3dd_alloc`, whose allocator, mimalloc, is
 /// written in C. For iOS, the compiler of Apple's kit serves; for Android, the compiler of
 /// the Android kit, named by its variables ([`KIT_COMPILER_TARGETS`]).
-pub const PHONE_TARGETS: [&str; 2] = ["aarch64-apple-ios", "aarch64-linux-android"];
+pub const PHONE_TARGETS: &[&str] = &["aarch64-apple-ios", "aarch64-linux-android"];
 
 /// The targets whose C compiler and archiver are those of the target's own kit, which the
 /// build scripts do not find by themselves: each must be named by its variables
 /// ([`kit_variables`]), or `dev.target.check` refuses before it compiles anything. The Android
 /// kit gives them (`toolchains/llvm/prebuilt/<host>/bin/`: `<target><API level>-clang` and
 /// `llvm-ar`); the continuous integration names those of the kit its runner holds.
-const KIT_COMPILER_TARGETS: [&str; 1] = ["aarch64-linux-android"];
+const KIT_COMPILER_TARGETS: &[&str] = &["aarch64-linux-android"];
 
 /// What the variable that names the C compiler of a target starts with, the target
 /// following with `_` for `-`: the convention of the `cc` library the build scripts call.
@@ -74,7 +74,7 @@ const TARGET_LIBRARY_DIRECTORY: &str = "lib";
 const ANALYSIS_CONFIGURATION_VARIABLE: &str = "CLIPPY_CONF_DIR";
 
 /// The lints of the analysis the web configuration feeds, refused.
-const WEB_ANALYSIS_LINTS: [&str; 2] = ["clippy::disallowed_methods", "clippy::disallowed_types"];
+const WEB_ANALYSIS_LINTS: &[&str] = &["clippy::disallowed_methods", "clippy::disallowed_types"];
 
 /// The option of the compiler that sets a condition of compilation.
 const CONDITION_OPTION: &str = "--cfg";
@@ -179,12 +179,20 @@ impl TargetReport {
     }
 }
 
-/// The system the tool runs on, as the marks of features name it; `None` for a system that
-/// is none of them.
-pub fn current_platform() -> Option<&'static str> {
+/// The system the tool runs on, as the marks of features name it; a system that is none of
+/// them is refused, the platforms said: its permitted features are not known.
+pub fn current_platform() -> Result<&'static str> {
     PLATFORMS
-        .into_iter()
+        .iter()
+        .copied()
         .find(|platform| *platform == std::env::consts::OS)
+        .ok_or_else(|| {
+            Error::Usage(format!(
+                "this system is none of the platforms the marks of features name ({}): the \
+                 features permitted on it are not known",
+                PLATFORMS.join(", ")
+            ))
+        })
 }
 
 /// The features permitted on `platform`, for the workspace that contains `directory`.
@@ -224,7 +232,7 @@ fn target_check(
     } else {
         (
             selected(members, |member| member.is_kind(KIND_SOCLE)),
-            &PHONE_TARGETS,
+            PHONE_TARGETS,
         )
     };
     let mut report = TargetReport {
@@ -429,9 +437,12 @@ fn require_targets(root: &Path, targets: &[&str]) -> Result<()> {
 
 /// The variables that name the C compiler and the archiver of `target`: the target with `_`
 /// for `-`, after [`C_COMPILER_VARIABLE`] and [`ARCHIVER_VARIABLE`].
-fn kit_variables(target: &str) -> [String; 2] {
+fn kit_variables(target: &str) -> (String, String) {
     let suffix = target.replace('-', "_");
-    [C_COMPILER_VARIABLE, ARCHIVER_VARIABLE].map(|prefix| format!("{prefix}{suffix}"))
+    (
+        format!("{C_COMPILER_VARIABLE}{suffix}"),
+        format!("{ARCHIVER_VARIABLE}{suffix}"),
+    )
 }
 
 /// Refuses the first of `targets` that takes the C compiler of its kit
@@ -443,11 +454,12 @@ fn require_kit_compilers(targets: &[&str], is_set: &dyn Fn(&str) -> bool) -> Res
         if !KIT_COMPILER_TARGETS.contains(target) {
             continue;
         }
-        let variables = kit_variables(target);
-        if !variables.iter().all(|variable| is_set(variable)) {
+        let (compiler, archiver) = kit_variables(target);
+        if !(is_set(&compiler) && is_set(&archiver)) {
             return Err(Error::KitCompilerMissing {
                 target: (*target).to_owned(),
-                variables,
+                compiler,
+                archiver,
             });
         }
     }
@@ -626,7 +638,10 @@ mod tests {
                 let path = entry.map_err(Error::io("read", &folder))?.path();
                 if path.is_dir() {
                     folders.push(path);
-                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                } else if path
+                    .extension()
+                    .is_some_and(|extension| extension == crate::math_api::RUST_EXTENSION)
+                {
                     read.push(path);
                 }
             }
@@ -839,16 +854,20 @@ mod tests {
         assert!(PHONE_TARGETS.contains(&android));
         assert_eq!(
             kit_variables(android),
-            ["CC_aarch64_linux_android", "AR_aarch64_linux_android"]
+            (
+                "CC_aarch64_linux_android".to_owned(),
+                "AR_aarch64_linux_android".to_owned()
+            )
         );
         let none = |_: &str| false;
         let only_the_compiler = |name: &str| name.starts_with(C_COMPILER_VARIABLE);
         let both = |_: &str| true;
         for is_set in [&none as &dyn Fn(&str) -> bool, &only_the_compiler] {
-            match require_kit_compilers(&PHONE_TARGETS, is_set) {
+            match require_kit_compilers(PHONE_TARGETS, is_set) {
                 Err(refusal @ Error::KitCompilerMissing { .. }) => {
                     let message = refusal.to_string();
-                    for variable in kit_variables(android) {
+                    let (compiler, archiver) = kit_variables(android);
+                    for variable in [compiler, archiver] {
                         assert!(message.contains(&variable), "{message}");
                     }
                     assert!(message.contains("(c_compiler_missing)"), "{message}");
@@ -856,7 +875,7 @@ mod tests {
                 other => panic!("refused for its kit compiler, not {other:?}"),
             }
         }
-        assert!(require_kit_compilers(&PHONE_TARGETS, &both).is_ok());
+        assert!(require_kit_compilers(PHONE_TARGETS, &both).is_ok());
         assert!(require_kit_compilers(&["aarch64-apple-ios"], &none).is_ok());
         assert!(require_kit_compilers(&[WEB_TARGET], &none).is_ok());
     }

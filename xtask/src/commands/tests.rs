@@ -62,6 +62,20 @@ fn json(text: &str) -> Result<Value> {
     crate::document::Shape::of("an answer of the tool").parse(text)
 }
 
+/// The settings of the tooling for the values `session` gives, in a repository without a
+/// project file: their declared defaults beneath.
+fn resolved(session: &crate::settings::Session) -> Result<crate::settings::Resolved> {
+    let bare = crate::test_support::TemporaryDirectory::create("commands-settings")?;
+    crate::settings::resolve(bare.path(), session).map_err(|error| Error::Failed {
+        message: format!("{error:?}"),
+    })
+}
+
+/// The series `args` ask for, their settings resolved in a repository without a project file.
+fn series_of(args: &build_time::SeriesArgs) -> Result<SeriesOptions> {
+    args.series(&resolved(&args.session()?)?)
+}
+
 /// The tool, or the error of the test.
 fn tool() -> Result<Tool> {
     Tool::new().map_err(|error| Error::Failed {
@@ -235,6 +249,7 @@ fn the_catalogue_holds_every_command_of_the_domain_dev() -> Result<()> {
     assert_eq!(names, declared);
     // The commands of the design, and the one that runs an ignored test alone.
     for name in [
+        "dev.bare_graph.check",
         "dev.bench.check",
         "dev.build_time.measure",
         "dev.build_time.run_series",
@@ -244,9 +259,11 @@ fn the_catalogue_holds_every_command_of_the_domain_dev() -> Result<()> {
         "dev.crate_map.generate",
         "dev.crate_skeleton.create",
         "dev.features.list",
+        "dev.hardcoded.check",
         "dev.ignored_test.run",
         "dev.math_api.check",
         "dev.math_usage.measure",
+        "dev.settings_coverage.check",
         "dev.spec_index.generate",
         "dev.target.check",
     ] {
@@ -259,6 +276,7 @@ fn the_catalogue_holds_every_command_of_the_domain_dev() -> Result<()> {
         "dev.bench.waiting",
         "dev.bench.project_done",
         "dev.check.step_done",
+        "dev.settings_coverage.step_done",
     ] {
         assert!(tool.registry.topic(topic).is_some(), "{topic}");
     }
@@ -462,6 +480,116 @@ fn the_conformity_check_answers_its_report() -> Result<()> {
         r#"{"sections": ["licences"]}"#,
     )?;
     assert_eq!(exit_status(&refused), EXIT_USAGE);
+    Ok(())
+}
+
+/// The check of the hard-coded values answers through the registry, as the step `hardcoded`
+/// calls it: done on a sample that holds nothing refused; failed with status 1, each literal in
+/// the result, on a sample that holds some; a path that names nothing, or a value its setting
+/// refuses, refused with status 2. The same answers by the call and by its dry run.
+#[test]
+fn the_hardcoded_check_answers_its_report() -> Result<()> {
+    let tool = tool()?;
+    let admitted = call(
+        &tool,
+        "dev.hardcoded.check",
+        r#"{"paths": ["xtask/tests/hardcoded/admitted.rs"]}"#,
+    )?;
+    let answer = json(&admitted.to_json(&tool.registry))?;
+    assert_eq!(exit_status(&admitted), 0, "{answer}");
+    assert_eq!(answer["result"]["passed"], true);
+    assert_eq!(answer["result"]["files"], 1);
+    let refused = call(
+        &tool,
+        "dev.hardcoded.check",
+        r#"{"paths": ["xtask/tests/hardcoded/refused.rs"]}"#,
+    )?;
+    let answer = json(&refused.to_json(&tool.registry))?;
+    assert_eq!(exit_status(&refused), EXIT_FAILURE, "{answer}");
+    assert_eq!(
+        answer["error"]["code"],
+        crate::commands::hardcoded::commands::LITERALS_REFUSED.as_str()
+    );
+    let first = &answer["result"]["refused"][0];
+    assert_eq!(first["file"], "xtask/tests/hardcoded/refused.rs");
+    assert_eq!(first["reason"], "literal-in-expression");
+    assert!(first["line"].as_u64().is_some_and(|line| line > 1));
+    // The list given replaces the default: 2 admitted, 0 no longer.
+    let given = call(
+        &tool,
+        "dev.hardcoded.check",
+        r#"{"paths": ["xtask/tests/hardcoded/refused.rs"], "allowed_literals": [2]}"#,
+    )?;
+    let given = json(&given.to_json(&tool.registry))?;
+    let literals: Vec<&str> = given["result"]["refused"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|entry| entry["literal"].as_str())
+        .collect();
+    assert!(literals.contains(&"0") && !literals.contains(&"2"));
+    for args in [
+        r#"{"paths": ["crates/*/absent"]}"#,
+        r#"{"allowed_literals": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]}"#,
+    ] {
+        let refused = call(&tool, "dev.hardcoded.check", args)?;
+        assert_eq!(exit_status(&refused), EXIT_USAGE, "{args}");
+        let planned = dry_run(&tool, "dev.hardcoded.check", args)?;
+        assert_eq!(exit_status(&planned), EXIT_USAGE, "{args}");
+    }
+    Ok(())
+}
+
+/// The graph of the settings without options holds neither `toml_edit` nor `toml_parser`, as
+/// the step `settings-no-default` checks; a package it holds, named refused, fails the call
+/// with status 1; a call without a package is refused with status 2.
+#[test]
+fn the_bare_graph_refuses_what_it_holds() -> Result<()> {
+    let tool = tool()?;
+    let clean = call(
+        &tool,
+        "dev.bare_graph.check",
+        r#"{"package": "t3dd_settings", "refused": ["toml_edit", "toml_parser"]}"#,
+    )?;
+    let answer = json(&clean.to_json(&tool.registry))?;
+    assert_eq!(exit_status(&clean), 0, "{answer}");
+    assert!(
+        answer["result"]["packages"]
+            .as_u64()
+            .is_some_and(|count| count > 1)
+    );
+    let held = call(
+        &tool,
+        "dev.bare_graph.check",
+        r#"{"package": "t3dd_settings", "refused": ["t3dd_base"]}"#,
+    )?;
+    let answer = json(&held.to_json(&tool.registry))?;
+    assert_eq!(exit_status(&held), EXIT_FAILURE, "{answer}");
+    assert_eq!(answer["result"]["found"][0], "t3dd_base");
+    let unnamed = call(&tool, "dev.bare_graph.check", r#"{"refused": ["x"]}"#)?;
+    assert_eq!(exit_status(&unnamed), EXIT_USAGE);
+    let empty = call(
+        &tool,
+        "dev.bare_graph.check",
+        r#"{"package": "t3dd_settings", "refused": [""]}"#,
+    )?;
+    assert_eq!(exit_status(&empty), EXIT_USAGE);
+    // The dry run refuses what the call refuses, and plans the rest.
+    for (args, status) in [
+        (r#"{"refused": ["x"]}"#, EXIT_USAGE),
+        (
+            r#"{"package": "t3dd_settings", "refused": [""]}"#,
+            EXIT_USAGE,
+        ),
+        (
+            r#"{"package": "t3dd_settings", "refused": ["toml_edit"]}"#,
+            0,
+        ),
+    ] {
+        let planned = dry_run(&tool, "dev.bare_graph.check", args)?;
+        assert_eq!(exit_status(&planned), status, "{args}");
+    }
     Ok(())
 }
 
@@ -746,6 +874,8 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
         trial_timeout: std::num::NonZeroU64::new(30),
         seed: Seed::None,
         cargo_arguments: vec!["--package".to_owned(), "leaf".to_owned()],
+        failed_log_lines: crate::settings::BuildTimeSettings::default().shown_log_lines(),
+        log_read_chunk_bytes: crate::settings::BuildTimeSettings::default().log_chunk()?,
     };
     let arguments = replay_arguments(&options, "target/b", None);
     assert_eq!(arguments["mode"], "incremental");
@@ -811,7 +941,10 @@ fn the_label_of_the_home_directory_is_refused_in_every_argument() {
         },
     ] {
         assert!(
-            matches!(args.options(), Err(Error::Usage(message)) if message.contains("<home>")),
+            matches!(
+                args.options(&crate::settings::BuildTimeSettings::default()),
+                Err(Error::Usage(message)) if message.contains("<home>")
+            ),
             "{args:?}"
         );
     }
@@ -826,11 +959,11 @@ fn the_replay_of_a_series_spells_out_its_machine_side() -> Result<()> {
         name: "moteur-cold".to_owned(),
         mode: Some(build_time::MeasureMode::Cold),
         trial: true,
-        poll_seconds: 3,
-        allow_compilers: true,
+        poll_seconds: Some(3),
+        allow_compilers: Some(true),
         ..build_time::SeriesArgs::default()
     };
-    let asked: SeriesOptions = args.series()?;
+    let asked: SeriesOptions = series_of(&args)?;
     let machine = asked.machine_settings()?.written();
     let replay = series_replay(&asked, &machine, "target/b", Some("bench/x"), None);
     assert_eq!(replay["name"], "moteur-cold");
@@ -854,7 +987,7 @@ fn the_replay_of_a_series_spells_out_its_machine_side() -> Result<()> {
             ..build_time::SeriesArgs::default()
         },
     ] {
-        assert!(matches!(refused.series(), Err(Error::Usage(_))));
+        assert!(matches!(series_of(&refused), Err(Error::Usage(_))));
     }
     Ok(())
 }
@@ -878,9 +1011,10 @@ fn the_arguments_of_a_series_are_the_settings_of_the_machine_side() -> Result<()
     Ok(())
 }
 
-/// The settings of the machine side of a series take, in the arguments, the defaults of the
-/// machine side (`bench_runner`), each one a value with its default, never an absent one: a
-/// series given no setting reads the same settings as the machine side alone.
+/// The settings of the machine side of a series are the session of the settings `dev.bench.*`:
+/// absent from the call, each takes the value of the project, or its declared default, which is
+/// the default of the machine side (`bench_runner`), written once there. A series given no
+/// setting reads the same settings as the machine side alone; `auto` asks for the rule.
 #[test]
 fn the_machine_settings_of_a_series_carry_their_defaults() -> Result<()> {
     let args = build_time::SeriesArgs {
@@ -888,18 +1022,55 @@ fn the_machine_settings_of_a_series_carry_their_defaults() -> Result<()> {
         mode: Some(build_time::MeasureMode::Cold),
         ..build_time::SeriesArgs::default()
     };
-    assert_eq!(args.wait_limit_seconds, 600);
-    assert_eq!(args.poll_seconds, 10);
-    assert_eq!(args.load_limit_percent, bench_runner::DERIVED);
-    assert!(!args.allow_compilers);
-    assert_eq!(args.compilers, ["rustc", "cargo", "clippy-driver"]);
-    assert_eq!(args.tools, ["xtask"]);
-    assert_eq!(args.listed_processes, 7);
-    assert_eq!(args.thermal_pressure_limit, 0);
-    let from_arguments = args.series()?.machine_settings()?.written();
+    let asked = series_of(&args)?;
+    let from_arguments = asked.machine_settings()?.written();
     let alone = bench_runner::MachineSettings::read(&|_| Ok(None))?.written();
     assert_eq!(from_arguments, alone);
-    // In the schema of the arguments, none of them may be absent any more.
+    let value_of = |options: &SeriesOptions, setting: &bench_runner::SettingName| {
+        options
+            .machine
+            .iter()
+            .find(|(variable, _)| *variable == setting.variable)
+            .map(|(_, value)| value.clone())
+    };
+    assert_eq!(
+        value_of(&asked, &bench_runner::LOAD_LIMIT).as_deref(),
+        Some(bench_runner::DERIVED)
+    );
+    // A number given, then `auto` given: the number, then the rule.
+    let given = series_of(&build_time::SeriesArgs {
+        load_limit_percent: Some("250".to_owned()),
+        ..args.clone()
+    })?;
+    assert_eq!(
+        value_of(&given, &bench_runner::LOAD_LIMIT).as_deref(),
+        Some("250")
+    );
+    let rule = series_of(&build_time::SeriesArgs {
+        load_limit_percent: Some(bench_runner::DERIVED.to_owned()),
+        ..args.clone()
+    })?;
+    assert_eq!(
+        value_of(&rule, &bench_runner::LOAD_LIMIT).as_deref(),
+        Some(bench_runner::DERIVED)
+    );
+    // Neither a number nor `auto`, or a value out of the bounds of its setting: refused.
+    assert!(matches!(
+        build_time::SeriesArgs {
+            load_limit_percent: Some("lots".to_owned()),
+            ..args.clone()
+        }
+        .session(),
+        Err(Error::Usage(_))
+    ));
+    assert!(
+        series_of(&build_time::SeriesArgs {
+            thermal_pressure_limit: Some(9),
+            ..args.clone()
+        })
+        .is_err()
+    );
+    // In the schema of the arguments, each may be absent: the project or the default gives it.
     let tool = tool()?;
     let described: Value = serde_json::from_slice(
         tool.registry
@@ -913,7 +1084,7 @@ fn the_machine_settings_of_a_series_carry_their_defaults() -> Result<()> {
     })?;
     for setting in crate::build_time::series::series_machine_settings() {
         let schema = &described["input_schema"]["properties"][setting.key];
-        assert!(schema["anyOf"].is_null(), "{}: {schema}", setting.key);
+        assert!(schema["anyOf"].is_array(), "{}: {schema}", setting.key);
     }
     Ok(())
 }
@@ -969,5 +1140,40 @@ fn every_right_word_of_the_shipped_synonyms_is_in_the_catalogue() -> Result<()> 
         synonyms_without_command("revert\tundo\nrevert\tnowhereword\n")?,
         ["revert → nowhereword"]
     );
+    Ok(())
+}
+
+/// A count past 32 bits is carried as the greatest a `u32` holds, never cut nor zeroed.
+#[test]
+fn a_count_past_32_bits_is_carried_as_the_greatest() {
+    assert_eq!(super::saturated(7_usize), 7);
+    assert_eq!(super::saturated(u64::MAX), u32::MAX);
+    assert_eq!(super::saturated(u128::from(u32::MAX) + 1), u32::MAX);
+}
+
+/// The table of the commands of the manual names every command of the tool once, and no other:
+/// a command added, removed or renamed without the manual fails.
+#[test]
+fn the_manual_names_every_command_of_the_tool() -> Result<()> {
+    let tool = tool()?;
+    // The domains of the commands: a row of another name is a program, not a command.
+    let domain = |name: &str| name.split_once('.').map(|(domain, _)| domain.to_owned());
+    let domains: std::collections::BTreeSet<String> = tool
+        .registry
+        .decls()
+        .filter_map(|decl| domain(decl.name))
+        .collect();
+    let rows = crate::test_support::manual_table("| Command | What it is for |")?;
+    let named: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row.first())
+        .map(|name| name.trim_matches('`'))
+        .filter(|name| domain(name).is_some_and(|domain| domains.contains(&domain)))
+        .collect();
+    let once: std::collections::BTreeSet<&str> = named.iter().copied().collect();
+    assert_eq!(once.len(), named.len(), "a command named twice: {named:?}");
+    let ours: std::collections::BTreeSet<&str> =
+        tool.registry.decls().map(|decl| decl.name).collect();
+    assert_eq!(once, ours);
     Ok(())
 }

@@ -7,6 +7,7 @@
 mod image_period;
 mod l4_common;
 mod l4_runs;
+mod poll;
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};

@@ -12,7 +12,7 @@ use t3dd_command::CallRecordEntry;
 use t3dd_ecs::World;
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishedCopies, SettingsPublisher};
-use t3dd_tasks::{BoundGraph, RunInput};
+use t3dd_tasks::RunInput;
 
 use super::mail::{
     RETURNS_PER_MAILBOX_SLOT, RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns,
@@ -23,10 +23,11 @@ use super::port::LotKind;
 use super::service::ServiceBundle;
 use crate::clock::{LotPlan, RateAnchor, SimStep};
 use crate::ring::FrameSlot;
+use crate::service::ServiceHook;
 use crate::track::DatedQueue;
 
 /// What the last step of a lot says of the track's sleep (§3.10), read by the conductor when
-/// the lot comes back: decided by the node of the balance.
+/// the lot comes back: decided by the closing node, node 10.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum SleepRequest {
     /// The track stays awake.
@@ -148,7 +149,7 @@ pub struct ServiceLoad {
     pub bundle: Option<ServiceBundle>,
     /// The graph of service the lot bound (node S6): installed by the conductor on return,
     /// before the next lot of the track.
-    pub next_service_graph: Option<BoundGraph>,
+    pub next_service_graph: Option<crate::service::ServiceGraph>,
     /// The state of the main track's settings service; only in the main track's service lot.
     pub main: Option<Box<MainServiceLoad>>,
 }
@@ -168,11 +169,20 @@ pub struct MainServiceLoad {
     /// The lists of returns of the tracks and stages at home, exchanged for empty ones at
     /// launch: node S1 gives their buffers back to the service.
     pub returned: Vec<SettingsReturns>,
-    /// For each track, the first step not planned when the lot left: its next step at home,
-    /// the step after its lot in flight, step 0 for a track born in the lot.
-    pub first_unplanned: Vec<(TrackId, TickIndex)>,
+    /// For each place of the table of the tracks (a track's identity is its place), the first
+    /// step not planned when the lot left: its next step at home, the step after its lot in
+    /// flight, step 0 for a track born in the lot (amendment 13 point 83).
+    pub first_unplanned: Vec<TickIndex>,
     /// The deadline of the settings service, written at node S6.
     pub due: ServiceDue,
+    /// The hook of the service lot (frame-L3): the swap of the game code, between two steps.
+    pub hook: Option<ServiceHook>,
+    /// The swaps of the game code the hook made (read by `frame.status`, frame-L6).
+    pub swaps: u64,
+    /// The swaps of the game code that failed (read by `frame.status`, frame-L6).
+    pub swaps_failed: u64,
+    /// The swaps whose pause or photo passed its cap (read by `frame.status`, frame-L6).
+    pub swaps_overran: u64,
 }
 
 impl MainServiceLoad {
@@ -185,6 +195,10 @@ impl MainServiceLoad {
             returned: Vec::with_capacity(owners),
             first_unplanned: Vec::with_capacity(owners),
             due: ServiceDue(None),
+            hook: None,
+            swaps: 0,
+            swaps_failed: 0,
+            swaps_overran: 0,
         }
     }
 
@@ -211,7 +225,7 @@ impl MainServiceLoad {
 pub(crate) struct SpareOwnerLists {
     route: Vec<RouteEntry>,
     returned: Vec<SettingsReturns>,
-    first_unplanned: Vec<(TrackId, TickIndex)>,
+    first_unplanned: Vec<TickIndex>,
 }
 
 impl SpareOwnerLists {

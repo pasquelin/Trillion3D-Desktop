@@ -26,7 +26,12 @@ use t3dd_settings::{
 /// A builder of a development host with every test set.
 pub fn builder(profile: HostProfile) -> SettingsBuilder {
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, profile);
-    builder.declare_keys(kit::KIT_CHANNELS, &kit::KIT_KEYS.map(sets::key));
+    builder.declare_keys(
+        kit::KIT_CHANNELS,
+        &kit::KIT_KEYS
+            .map(sets::key)
+            .map(t3dd_settings::DeclaredKey::from),
+    );
     for (module, set) in sets::ALL_SETS {
         if let Err(error) = builder.add_set(ModuleName(module), set) {
             panic!("the set of {module} is declared: {error}");

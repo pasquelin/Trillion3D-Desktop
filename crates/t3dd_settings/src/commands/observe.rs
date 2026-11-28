@@ -314,6 +314,10 @@ pub(crate) fn describe(
             .decl_index()
             .module(key)
             .map_or_else(String::new, |module| String::from(module.0)),
+        default_module: registry
+            .decl_index()
+            .key_default(key)
+            .map_or_else(String::new, |default| String::from(default.module.0)),
         module_on: registry.module_on(info.set),
         since: decl.since.map(String::from),
         renamed_from: decl
@@ -430,17 +434,25 @@ pub(crate) fn origin_text(origin: ValueOrigin) -> String {
     }
 }
 
-/// A candidate of a resolution.
+/// A candidate of a resolution. The default of a key that its module gives says that module
+/// for its origin.
 fn candidate_row(
     registry: &SettingsRegistry,
     texts: &mut ValueTexts<'_>,
     key: SettingKey,
     candidate: &Candidate,
 ) -> CandidateRow {
+    let given = match candidate.position {
+        Position::Default { .. } => registry.decl_index().key_default(key),
+        _ => None,
+    };
     CandidateRow {
         position: position_text(registry, candidate.position),
         value: texts.value(key, &candidate.value),
-        origin: origin_text(candidate.origin),
+        origin: given.map_or_else(
+            || origin_text(candidate.origin),
+            |default| format!("module {}", default.module.0),
+        ),
         masked: candidate.masked,
     }
 }

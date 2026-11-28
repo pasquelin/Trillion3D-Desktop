@@ -153,9 +153,9 @@ impl DedicatedRole {
     }
 }
 
-/// The place of the role of service in the tables kept per role.
+/// Fixed (structure): the place of the role of service in the tables kept per role.
 const SERVICE_PLACE: usize = 0;
-/// The place of the role of a device.
+/// Fixed (structure): the place of the role of a device.
 const PERIPHERAL_PLACE: usize = 1;
 /// Fixed (structure): the place of the role of a device whose clock leads the loop.
 const PERIPHERAL_CLOCK_PLACE: usize = 2;

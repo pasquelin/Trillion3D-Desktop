@@ -335,6 +335,7 @@ const TEXT_MARKS: &[(&str, &str, bool)] = &[
     ("setting.coverage_row", "lacks", false),
     ("setting.coverage_row", "name", false),
     ("setting.description", "default", false),
+    ("setting.description", "default_module", false),
     ("setting.description", "default_origin", false),
     ("setting.description", "default_reads", false),
     ("setting.description", "description", false),

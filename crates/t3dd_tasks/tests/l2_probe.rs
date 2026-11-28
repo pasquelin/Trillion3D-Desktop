@@ -3,10 +3,12 @@
 //! nothing when off, the class of the main thread reread at its service point at the rhythm
 //! of the probe; the ratio measured after the calibration of the spinning and never with it,
 //! measured again only when nothing is in flight, cut by a run opened, and tried again; a
-//! measure of no length ends at once and leaves no worker turning idle. Every test ends
-//! within a bound of time, or fails.
+//! measure of no length ends at once and leaves no worker turning idle; neither the start nor
+//! the stop waits for workers of service a loaded machine keeps off the cores. Every test
+//! ends within a bound of time, or fails.
 
 mod l2_common;
+mod poll;
 mod probe_nudge;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -17,9 +19,9 @@ use std::time::Instant;
 use l2_common::{LIMIT, levels, one_level, quiet_config, until, within};
 use t3dd_base::{NS_PER_MS, NanoDuration};
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Count, Counter, NativeThreads, Scheduler, SchedulerConfig,
-    SchedulerStatus, TaskContext, TaskError, TaskKind, TaskPayload, TaskThrottleSettings,
-    TaskTraits, ThreadProvider, ThrottleConfig,
+    AttachedRole, Band, CoreOccupancy, Count, Counter, Family, NativeThreads, Scheduler,
+    SchedulerConfig, SchedulerStatus, TaskContext, TaskError, TaskKind, TaskPayload,
+    TaskThrottleSettings, TaskTraits, ThreadProvider, ThrottleConfig,
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
@@ -30,17 +32,6 @@ fn nudge(scheduler: &Scheduler) -> bool {
 
 fn probes(status: &SchedulerStatus) -> u64 {
     status.counter(Counter::ProbesRun)
-}
-
-/// `config` with the service family of the standard class. On two levels, the rule gives the
-/// service the lowest class of the system (`idle` under macOS), which a loaded machine keeps
-/// off the cores for tens of seconds, and the stop still waits for every worker to leave: a
-/// test on two levels would end only when the machine lets its service run. These tests prove
-/// the probe and the measure, not the class: theirs is the one of a machine at rest, until the
-/// stop no longer waits for the workers of service asleep.
-fn standard_service(mut config: SchedulerConfig) -> SchedulerConfig {
-    config.service_class = Some(t3dd_topology::ThreadClass::Standard);
-    config
 }
 
 /// The settings of a probe that runs at the shortest interval its setting admits.
@@ -193,7 +184,7 @@ fn main_thread_class_reread_at_probe_rhythm() {
 fn level_calibration_after_spin_calibration_never_together() {
     within(|| {
         let scheduler = Scheduler::start(
-            &standard_service(SchedulerConfig::default()),
+            &SchedulerConfig::default(),
             &levels(&[("Performance", 2), ("Efficiency", 2)]),
         )?;
         let calibration = scheduler.status().calibration;
@@ -230,32 +221,32 @@ static COUNTED: TaskKind = TaskKind {
     run: counted,
 };
 
-/// Posts one task of a frame, then waits until it ran and every worker rests again — or a
-/// measure was launched meanwhile: the worker that ran it went to rest with nothing queued,
-/// where it launches a measure asked once its time came (D16). A task posted while another
-/// waits would keep a frame in flight at every rest of a loaded machine, and no measure would
-/// ever be launched.
+/// Posts one task of a frame, then waits until it ran and every worker of frame rests again —
+/// or a measure was launched meanwhile: the worker that ran it went to rest with nothing
+/// queued, where it launches a measure asked once its time came (D16). A task posted while
+/// another waits would keep a frame in flight at every rest of a loaded machine, and no
+/// measure would ever be launched. The workers of service launch nothing, and in the lowest
+/// class, the default on two levels, a loaded machine may keep them awake off the cores long
+/// after a wake: they are not waited for.
 fn rest_once(scheduler: &Scheduler) -> bool {
+    let Some(frame) = Family::ALL
+        .iter()
+        .position(|family| *family == Family::Frame)
+    else {
+        panic!("no family of frame");
+    };
     let (ran, launched) = (
         RESTED.load(Ordering::Acquire),
         scheduler.status().calibration.level.launched,
     );
     let _ = scheduler.spawn_fixed(&COUNTED, TaskPayload::default(), Band::Frame);
-    let started = Instant::now();
-    loop {
+    poll::until_within(REST_LIMIT, || {
         let status = scheduler.status();
-        if status.calibration.level.launched != launched
+        status.calibration.level.launched != launched
             || (RESTED.load(Ordering::Acquire) > ran
-                && status.searching == [0, 0]
-                && status.asleep.iter().sum::<u32>() >= status.live_workers)
-        {
-            return true;
-        }
-        if started.elapsed() > REST_LIMIT {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
+                && status.searching[frame] == 0
+                && status.asleep[frame] >= status.counts.frame)
+    })
 }
 
 /// How long `rest_once` waits for the workers to rest: shorter than the bound of a whole test
@@ -272,7 +263,7 @@ fn rested(scheduler: &Scheduler) -> bool {
 #[test]
 fn level_remeasure_waits_for_nothing_in_flight() {
     within(|| {
-        let mut config = standard_service(probing());
+        let mut config = probing();
         // The longest window its setting admits, so that the run opened below falls in it, even
         // on a busy machine that stalls the test between the launch and the opening.
         config.throttle.level_calibration = NanoDuration(
@@ -337,40 +328,65 @@ fn level_remeasure_waits_for_nothing_in_flight() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// A provider of threads whose workers of service start late, as a loaded machine keeps a
-/// thread of a low class off the cores (amendment 17 point 1): kept off until the test
-/// lets them go.
-struct LateService(Arc<KeptOff>);
+/// A provider of threads whose workers of service begin only once the test lets them go, as
+/// a loaded machine keeps a thread of a low class off the cores (amendment 17 point 1,
+/// amendment 26 point 17): neither the start nor the stop may wait for them. Kept off at most
+/// the bound of a step of a test (`LIMIT`), so that none is left hanging.
+#[derive(Clone, Default)]
+struct KeptOff(Arc<Held>);
 
-/// What the test and the provider share: the workers of service kept off, and whether they
-/// may go.
+/// What the test and the provider share.
 #[derive(Default)]
-struct KeptOff {
-    count: AtomicU64,
+struct Held {
+    /// The workers of service kept off.
+    kept: AtomicU64,
+    /// Whether they may begin.
     released: AtomicBool,
+    /// Those that began and ended.
+    left: AtomicU64,
 }
 
-impl ThreadProvider for LateService {
+impl KeptOff {
+    /// Lets the workers of service begin.
+    fn release(&self) {
+        self.0.released.store(true, Ordering::Release);
+    }
+
+    /// The workers of service kept off so far.
+    fn kept(&self) -> u64 {
+        self.0.kept.load(Ordering::Acquire)
+    }
+
+    /// The workers of service that began and ended.
+    fn left(&self) -> u64 {
+        self.0.left.load(Ordering::Acquire)
+    }
+}
+
+impl ThreadProvider for KeptOff {
     fn spawn(
         &self,
         name: &str,
         stack_bytes: usize,
         body: Box<dyn FnOnce() + Send>,
     ) -> Result<(), TaskError> {
-        let kept = name
+        let held = name
             .starts_with("t3dd-service")
             .then(|| Arc::clone(&self.0));
-        if let Some(kept) = &kept {
-            kept.count.fetch_add(1, Ordering::AcqRel);
+        if let Some(held) = &held {
+            held.kept.fetch_add(1, Ordering::AcqRel);
         }
         NativeThreads.spawn(
             name,
             stack_bytes,
             Box::new(move || {
-                if let Some(kept) = kept {
-                    let _ = until(|| kept.released.load(Ordering::Acquire));
+                if let Some(held) = &held {
+                    let _ = until(|| held.released.load(Ordering::Acquire));
                 }
                 body();
+                if let Some(held) = held {
+                    held.left.fetch_add(1, Ordering::AcqRel);
+                }
             }),
         )
     }
@@ -390,25 +406,59 @@ fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
         let mut config = SchedulerConfig {
             frame_workers: Count::Set(2),
             service_workers: Count::Set(2),
-            ..standard_service(SchedulerConfig::default())
+            ..SchedulerConfig::default()
         };
         config.throttle.level_calibration = NanoDuration(100_000_000);
-        let kept_off = Arc::new(KeptOff::default());
+        let kept_off = KeptOff::default();
         // The workers of service are let go only once the start returned: a start that waited
         // for them would never return.
         let scheduler = Scheduler::start_with(
             &config,
             &levels(&[("Performance", 2), ("Efficiency", 2)]),
-            Box::new(LateService(Arc::clone(&kept_off))),
+            Box::new(kept_off.clone()),
         );
-        kept_off.released.store(true, Ordering::Release);
+        kept_off.release();
         let scheduler = scheduler?;
         assert!(
-            kept_off.count.load(Ordering::Acquire) >= 1,
+            kept_off.kept() >= 1,
             "no worker of service was kept off the cores"
         );
         // The measure at start is read all the same, by the starting thread.
         assert!(scheduler.status().calibration.level.ended.is_some());
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Amendment 26 point 17: the stop waits for the tasks under way and the workers of frame,
+/// never for the workers of service a loaded machine keeps off the cores; it counts them, and
+/// each leaves on its own at the first core it gets.
+#[test]
+fn stop_never_waits_for_workers_of_service_kept_off_the_cores() {
+    within(|| {
+        let config = SchedulerConfig {
+            frame_workers: Count::Set(2),
+            service_workers: Count::Set(2),
+            ..quiet_config()
+        };
+        let kept_off = KeptOff::default();
+        // One level: the service of the standard class, so that once let go, each leaves at
+        // once even on a loaded machine.
+        let scheduler = Scheduler::start_with(&config, &one_level(4), Box::new(kept_off.clone()))?;
+        let service = scheduler.worker_counts().service;
+        // The workers of service are let go only once the stop returned: a stop that waited
+        // for them would never return.
+        let report = scheduler.stop();
+        kept_off.release();
+        assert_eq!(kept_off.kept(), u64::from(service));
+        assert_eq!(
+            report.workers_left, service,
+            "the workers of service kept off are counted, and only they"
+        );
+        assert!(
+            until(|| kept_off.left() == kept_off.kept()),
+            "a worker of service let go after the stop never left"
+        );
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
@@ -436,7 +486,7 @@ fn a_rule_past_the_bounds_of_its_setting_is_brought_to_them() {
             Ok(topology) => topology,
             Err(error) => panic!("{error}"),
         };
-        let mut config = standard_service(quiet_config());
+        let mut config = quiet_config();
         let margin = config.throttle.factor_margin;
         // The widest margin: the factor of the ratio brought back passes its most too.
         config.throttle.factor_margin = *TaskThrottleSettings::FACTOR_MARGIN_RANGE.end();

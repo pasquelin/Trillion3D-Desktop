@@ -136,7 +136,10 @@ tools/check.sh --cargo-deny-install  # la commande qui installe la version épin
 Chaque livraison de code — un lot, un banc, un outil — passe par une **relecture
 complète** avant d'être rendue au mainteneur (DEC-078). Des agents qui n'en ont rien écrit
 la nettoient, y cherchent les bugs et les ressources jamais rendues ; les défauts réels
-sont corrigés, puis les corrections sont relues à leur tour. Elle précède la relecture de
+sont corrigés, puis les corrections sont relues à leur tour ; après trois tours, seul un
+défaut qui donne un résultat faux, un plantage ou un coût pendant le jeu relance un tour
+complet, et l'agent qui conduit relit lui-même la correction d'un défaut faible (DEC-243).
+Elle précède la relecture de
 conformité et ne la remplace pas. C'est l'agent qui a lancé l'auteur du code qui la
 lance, jamais l'auteur.
 

@@ -182,7 +182,6 @@ ryu = "1.0.23"
 memchr = "2.8.3"
 # Platform and GPU (P2)
 winit = "0.30"
-gilrs = "0.11"
 # The bindings of Metal and of its presentation layer, for the boundary crate
 # `t3dd_metal_bridge` alone (docs/design/gpu.md §10): default features off, only the files
 # of the types the boundary uses, and `block2`, the block of the notifications of the
@@ -246,7 +245,6 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
 raw-window-handle = "0.6.2"
 ash = "0.38"
 windows = "0.62"
-shader-slang = "0.1"
 # Rendering (P3)
 meshopt = "0.7"
 # Assets (P4)

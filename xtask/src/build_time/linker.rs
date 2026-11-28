@@ -21,8 +21,12 @@ const SYSTEM: &str = "system";
 
 /// The variables of the flags of the compiler, the one Cargo reads first first, with what
 /// separates two flags in each.
-const FLAG_VARIABLES: [(&str, char); 2] =
-    [("CARGO_ENCODED_RUSTFLAGS", '\u{1f}'), ("RUSTFLAGS", ' ')];
+const FLAG_VARIABLES: &[(&str, char)] =
+    &[("CARGO_ENCODED_RUSTFLAGS", '\u{1f}'), ("RUSTFLAGS", ' ')];
+
+/// Fixed (standard): the backslashes of a command line of Windows that stand for one, before a
+/// quote: two make one, and one left over escapes the quote (the rules of `CommandLineToArgvW`).
+const BACKSLASHES_PER_ESCAPE: usize = 2;
 
 /// What a result says of a linker named by a `--config` of the measured build.
 const GIVEN_CONFIGURATION: &str = CONFIG_OPTION;
@@ -99,8 +103,11 @@ fn windows_words(line: &str) -> Vec<String> {
                 }
                 in_word = true;
                 if characters.peek() == Some(&'"') {
-                    word.extend(std::iter::repeat_n('\\', backslashes / 2));
-                    if backslashes % 2 == 1 {
+                    word.extend(std::iter::repeat_n(
+                        '\\',
+                        backslashes / BACKSLASHES_PER_ESCAPE,
+                    ));
+                    if backslashes % BACKSLASHES_PER_ESCAPE == 1 {
                         characters.next();
                         word.push('"');
                     }
@@ -340,9 +347,9 @@ mod tests {
     );
 
     #[test]
-    fn resolves_the_linker_on_each_source() {
-        let plain = options(Measure::Cold);
-        let mut given = options(Measure::Cold);
+    fn resolves_the_linker_on_each_source() -> crate::error::Result<()> {
+        let plain = options(Measure::Cold)?;
+        let mut given = options(Measure::Cold)?;
         given.cargo_arguments = vec![
             "--config".to_owned(),
             "target.aarch64-apple-darwin.linker=\"rust-lld\"".to_owned(),
@@ -409,23 +416,24 @@ mod tests {
                 assert_eq!(linker.version.as_deref(), Some("ld version 1"));
             }
         }
+        Ok(())
     }
 
     /// The other places that name a linker: the flags of every build and of the target given
     /// by `--target`, the linker of that target, and a `--config` counted only when it gives
     /// the same linker.
     #[test]
-    fn tells_the_flags_of_the_target_and_of_every_build() {
-        let plain = options(Measure::Cold);
-        let mut for_linux = options(Measure::Cold);
+    fn tells_the_flags_of_the_target_and_of_every_build() -> crate::error::Result<()> {
+        let plain = options(Measure::Cold)?;
+        let mut for_linux = options(Measure::Cold)?;
         for_linux.cargo_arguments =
             vec!["--target".to_owned(), "x86_64-unknown-linux-gnu".to_owned()];
-        let mut other_config = options(Measure::Cold);
+        let mut other_config = options(Measure::Cold)?;
         other_config.cargo_arguments = vec![
             "--config".to_owned(),
             "target.aarch64-apple-darwin.linker=\"clang\"".to_owned(),
         ];
-        let mut flag_config = options(Measure::Cold);
+        let mut flag_config = options(Measure::Cold)?;
         flag_config.cargo_arguments = vec![
             "--config=target.aarch64-apple-darwin.rustflags=[\"-C\", \"linker=wild\"]".to_owned(),
         ];
@@ -493,12 +501,13 @@ mod tests {
             assert_eq!(linker.program.as_deref(), program, "{flags}");
             assert_eq!(linker.source, source, "{flags} {set:?}");
         }
+        Ok(())
     }
 
     /// The target of the build given by `CARGO_BUILD_TARGET`, when no `--target` gives one.
     #[test]
-    fn reads_the_target_of_every_build() {
-        let plain = options(Measure::Cold);
+    fn reads_the_target_of_every_build() -> crate::error::Result<()> {
+        let plain = options(Measure::Cold)?;
         let linker = effective(
             named_linker(&log_with("-C linker=/opt/ld")),
             &plain,
@@ -522,6 +531,7 @@ mod tests {
             &variables(&[("CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER", "tools/ld")]),
         );
         assert_eq!(relative.source, "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER");
+        Ok(())
     }
 
     /// A linker written in a configuration as Cargo receives it, then as the compiler does:

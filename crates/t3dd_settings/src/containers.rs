@@ -246,7 +246,8 @@ impl<T: Clone> KeyedSetting<T> {
         &self.values
     }
 
-    /// The default of every key.
+    /// The default of the declaration: that of every key whose module gives it none. A key
+    /// may get its own at the freeze (`SettingsBuilder::declare_keys`); read a key by `get`.
     pub fn default_value(&self) -> &T {
         &self.default
     }
