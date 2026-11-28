@@ -564,10 +564,7 @@ fn switch_mut_marks_once() -> Outcome {
     world.written_in(steps(FIRST_STEP), &NodeSet::with_capacity(NODES));
     // By handle: one row, marked once, the version raised at the end of the call.
     open(&mut world, NEXT_STEP)?;
-    let (_, &first) = (0_u32..)
-        .zip(&entities)
-        .find(|&(rank, _)| has_lamp(rank))
-        .ok_or("a lamp")?;
+    let first = with_lamps(&entities).next().ok_or("a lamp")?;
     let mut query = world.query(&mut flip, FROM_START)?;
     assert!(query.get_mut(first, |mut row| row.set(false))?);
     assert!(!query.get_mut(first, |mut row| row.set(false))?);
@@ -607,7 +604,7 @@ fn switch_accesses_are_read_and_write() -> Outcome {
 }
 
 /// What each access of a step of the walk that allocates nothing gave, counted apart.
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Default, Debug)]
 struct Seen {
     /// The lamps on or marked, read by runs.
     lamps: usize,
