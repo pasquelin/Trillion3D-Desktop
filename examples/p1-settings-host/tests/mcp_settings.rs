@@ -379,6 +379,25 @@ fn project_file_checked_at_start() {
 }
 
 #[test]
+fn a_server_that_cannot_start_says_why() {
+    let project = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"task.max_dedicated_threads\" = 0\n",
+    ));
+    let host = project.launch(&[]);
+    let (status, errors, lines) = host.finish();
+    assert!(!status.success(), "a server that does not start fails");
+    assert!(
+        errors.contains("task.max_dedicated_threads"),
+        "the refusal of the scheduler is said: {errors}"
+    );
+    assert!(!errors.contains("unwound"), "nothing unwound: {errors}");
+    assert!(
+        lines.is_empty(),
+        "nothing on the standard output: {lines:?}"
+    );
+}
+
+#[test]
 fn stdout_holds_only_mcp_messages() {
     // A value out of its bounds, kept out without strict files: the start warns, on the
     // standard error.

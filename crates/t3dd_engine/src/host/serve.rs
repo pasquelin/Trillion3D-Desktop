@@ -33,13 +33,14 @@ impl ServerEnd {
     }
 }
 
-/// Says the server ended when dropped, whether it returned or unwound: the loop never waits for
-/// it in vain.
+/// Says the server unwound when dropped by a panic before it returned: the loop never waits
+/// for it in vain. Dropped without a panic and without an end (the body of a thread that did
+/// not start), it says nothing: the refusal of the start is said instead.
 struct EndsOnDrop(Arc<ServerEnd>);
 
 impl Drop for EndsOnDrop {
     fn drop(&mut self) {
-        if self.0.outcome.get().is_none() {
+        if std::thread::panicking() && self.0.outcome.get().is_none() {
             self.0
                 .end(Err(std::io::Error::other("the server of the host unwound")));
         }
