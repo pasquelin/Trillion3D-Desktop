@@ -26,6 +26,8 @@ mod commands;
 )]
 mod trial;
 
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
 use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
@@ -43,6 +45,7 @@ use t3dd_settings::SettingValue;
 
 use l2_common::facts::{TEST_L1D_BYTES, test_facts_with_l1d};
 use l2_common::journal::journal_holds;
+use l2_common::source::{TestSource, cycle_until, external};
 use l2_common::{
     ImageProbe, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, locked, wait_for,
     within, world_of,
@@ -94,6 +97,12 @@ const HELD_STEPS: u64 = 4;
 
 /// The images per second of the output a track follows in lockstep, two steps each.
 const LOCKSTEP_IMAGES_HZ: u32 = 60;
+
+/// The beats a source gives before it falls silent, in `a_mode_change_wakes_the_track_first`.
+const BEATS_HEARD: u64 = 4;
+
+/// The real time between two beats of the sources of the tests.
+const BEAT_PERIOD: Duration = Duration::from_millis(1);
 
 /// The steps a track sleeps through without a deadline in
 /// `a_sleep_without_deadline_keeps_game_time`: ten seconds at 120 steps a second.
@@ -278,6 +287,48 @@ fn held_awake(rig: &mut Rig, track: TrackId, now: Nanos, mode: &str, beat: impl 
         "{mode}: {:?}",
         rig.conductor.sleeps_held(track)
     );
+}
+
+/// Gives the conductor of `rig` a source of the tests that beats while `beating`.
+fn drive_by(rig: &mut Rig, beating: &Arc<AtomicBool>) {
+    let source = TestSource {
+        clock: rig.scheduler.clock(),
+        beating: Arc::clone(beating),
+        given: Arc::new(AtomicU64::new(0)),
+        limit: Arc::new(AtomicU64::new(u64::MAX)),
+        period: BEAT_PERIOD,
+    };
+    if let Err(error) = rig
+        .conductor
+        .set_clock_source(&rig.scheduler, Box::new(source))
+    {
+        panic!("{error}");
+    }
+}
+
+/// The source of `rig` beats, then falls silent until it is lost: `track`, back to real time,
+/// falls asleep there.
+fn asleep_once_lost(rig: &mut Rig, track: TrackId, beating: &AtomicBool) {
+    beating.store(true, Ordering::Release);
+    cycle_until(rig, |rig| {
+        rig.conductor
+            .clock_source()
+            .is_some_and(|state| state.beats >= BEATS_HEARD)
+    });
+    beating.store(false, Ordering::Release);
+    cycle_until(rig, |rig| {
+        rig.conductor.clock_source().is_some_and(|state| state.lost)
+            && matches!(state_of(rig, track), TrackState::Asleep { .. })
+    });
+}
+
+/// `track` is awake and driven by the source again.
+fn awake_in_external(rig: &Rig, track: TrackId, change: &str) {
+    assert!(
+        !matches!(state_of(rig, track), TrackState::Asleep { .. }),
+        "{change}: asleep under the source"
+    );
+    assert_eq!(clock_of(rig, track).mode(), ClockMode::External, "{change}");
 }
 
 /// Cycles at the instant of each step from `from`, `steps` of them: each step due is played
@@ -639,6 +690,32 @@ fn no_sleep_in_a_mode_without_the_jump() {
             TestStage::new(graph, LOCKSTEP_IMAGES_HZ, start),
         );
         held_awake(&mut rig, track, start, "lockstep", |_| {});
+    });
+}
+
+#[test]
+fn a_mode_change_wakes_the_track_first() {
+    within(|| {
+        let mut rig = Rig::new(2, &external());
+        let track = add_track(&mut rig, "l5.mode_change", &[core(&LEVEL_READER)]);
+        let first = Arc::new(AtomicBool::new(true));
+        drive_by(&mut rig, &first);
+        asleep_once_lost(&mut rig, track, &first);
+        // A new source: the track, fallen back to real time and asleep there, is woken before
+        // it follows the source.
+        let second = Arc::new(AtomicBool::new(false));
+        drive_by(&mut rig, &second);
+        awake_in_external(&rig, track, "a new source");
+        // The source lost, then found again: woken before it follows the source again.
+        asleep_once_lost(&mut rig, track, &second);
+        second.store(true, Ordering::Release);
+        cycle_until(&mut rig, |rig| {
+            rig.conductor
+                .clock_source()
+                .is_some_and(|state| state.restorations >= 1)
+        });
+        awake_in_external(&rig, track, "a source found again");
+        second.store(false, Ordering::Release);
     });
 }
 

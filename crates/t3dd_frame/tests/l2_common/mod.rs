@@ -7,6 +7,7 @@ pub mod facts;
 pub mod journal;
 pub mod scenarios;
 pub mod settings;
+pub mod source;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
