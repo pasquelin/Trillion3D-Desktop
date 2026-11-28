@@ -3069,7 +3069,7 @@ mod tests {
             .set_mode(ClockMode::Lockstep, conductor.last_now);
         conductor.tracks.add(track)?;
         // At rest first, its rest set by hand: the flag of the rest, the process's, that other
-        // tests of the program read, is not written.
+        // tests of the program read, is never set.
         conductor.rest = Rest::resting();
         assert!(conductor.rest.rests());
         let mut services = NoServices;
