@@ -79,6 +79,9 @@ const WEB_ANALYSIS_LINTS: &[&str] = &["clippy::disallowed_methods", "clippy::dis
 /// The option of the compiler that sets a condition of compilation.
 const CONDITION_OPTION: &str = "--cfg";
 
+/// The option of the compiler that refuses a lint: its messages are errors.
+const DENY_OPTION: &str = "--deny";
+
 /// The condition of compilation the analysis for the web sets, and nothing else sets
 /// (docs/design/workspace.md, amendment 17). In this analysis a crate of the web
 /// target is compiled for the host too, when a crate of macros depends on it; code the web
@@ -281,10 +284,9 @@ fn web_analysis(root: &Path, target: &str, selection: &[&str]) -> process::Comma
         .arg("--no-deps")
         .args(selection)
         .arg("--");
-    for lint in WEB_ANALYSIS_LINTS {
-        analysis.args(["--deny", lint]);
+    for lint in WEB_ANALYSIS_LINTS.iter().chain([&UNMET_EXPECTATION_LINT]) {
+        analysis.args([DENY_OPTION, lint]);
     }
-    analysis.args(["--deny", UNMET_EXPECTATION_LINT]);
     analysis.args([CONDITION_OPTION, WEB_ANALYSIS_CONDITION]);
     analysis
 }
@@ -609,7 +611,7 @@ mod tests {
         };
         for options in [
             [CONDITION_OPTION, WEB_ANALYSIS_CONDITION],
-            ["--deny", UNMET_EXPECTATION_LINT],
+            [DENY_OPTION, UNMET_EXPECTATION_LINT],
         ] {
             assert!(
                 compiler
@@ -624,8 +626,9 @@ mod tests {
     /// `check` step does not; the name of the condition is written once in the sources of the
     /// tool (`xtask/src`), in [`WEB_ANALYSIS_CONDITION`], which only this module can name, the
     /// analysis being the one other command it builds; and neither the configuration of Cargo
-    /// (`.cargo/config.toml`, when there is one) nor `tools/check.sh` writes it. Read from the
-    /// root of the workspace, wherever the test runs from.
+    /// (`.cargo/config.toml`, when there is one), nor `tools/check.sh`, nor the workflow of the
+    /// continuous integration writes it. Read from the root of the workspace, wherever the test
+    /// runs from.
     #[test]
     fn nothing_else_sets_the_web_analysis_condition() -> Result<()> {
         let check = cargo_for_target(Path::new("root"), TargetStep::Check, WEB_TARGET);
@@ -638,7 +641,10 @@ mod tests {
         );
         let tool = Path::new(env!("CARGO_MANIFEST_DIR"));
         let root = tool.join("..");
-        let mut read = vec![root.join("tools/check.sh")];
+        let mut read = vec![
+            root.join("tools/check.sh"),
+            root.join(".github/workflows/ci.yml"),
+        ];
         let cargo_configuration = root.join(".cargo/config.toml");
         if cargo_configuration.is_file() {
             read.push(cargo_configuration);
