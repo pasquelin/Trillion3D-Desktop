@@ -310,8 +310,8 @@ pub mod support;
 #[cfg(test)]
 mod tests;
 
-/// The types of a world given new keys (`World::rekey`): what the graphs of its systems are
-/// built and prepared again after.
+// The types of a world given new keys (`World::rekey`): what the graphs of its systems are
+// built and prepared again after.
 pub use crate::registry::error::RekeyRefusal;
 pub use crate::registry::{KeyMap, RekeyReport};
 pub use access::{Access, AccessKey, AccessList, conflicts};

@@ -3402,7 +3402,7 @@ impl StorageBinding {
     /// the types of another freeze than `stamp` (`ecs.types_changed`), those the node was built
     /// for: the comparisons of each node that runs a system and of the node of plan of each
     /// point of application, at its binding, never at a step (docs/design/ecs.md amendment 24
-    /// points 5, 41 (a), 42 (b) and 43).
+    /// points 41 (a), 42 (b) and 43).
     pub(crate) fn refuse_other(
         &self,
         world: WorldId,
@@ -3446,7 +3446,7 @@ impl StorageBinding {
     /// The number of the freeze of the types of the world of the binding
     /// (`FrozenTypes::stamp`), which cannot change while it lives (`World::rekey` refuses a
     /// binding open): a node compares it with the types it was built for.
-    pub fn types_stamp(&self) -> u64 {
+    pub(crate) fn types_stamp(&self) -> u64 {
         self.cells.types.stamp()
     }
 

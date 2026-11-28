@@ -266,8 +266,9 @@ impl CreationBatch {
         Ok(SectionId(id))
     }
 
-    /// `Busy` once the batch was applied: what it holds was checked and its handles reserved
-    /// at its first application, nothing is added after.
+    /// `Busy` once the batch was applied or cancelled: what it holds was checked and its handles
+    /// reserved at its first application, or given back by its cancellation; nothing is added
+    /// after.
     fn filling(&self) -> Result<(), EcsError> {
         if self.prepared {
             Err(EcsError::Busy)

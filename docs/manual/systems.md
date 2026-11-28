@@ -612,5 +612,6 @@ anything of the world changes.
 | `TypeGone` | a type the new code forgets is still held: an archetype, even empty, keyed values, links, a resource, events | declare it again, or take it out of the world first |
 
 `world.rekey` is also refused during a step (`ecs.step_open`) and while a binding is open
-(`ecs.binding_open`). It costs what it renumbers, never the entities: the types, the
+(`ecs.binding_open`); given the freeze the world has already, it changes nothing and gives an
+empty report, even then. It costs what it renumbers, never the entities: the types, the
 archetypes, the lanes of the writers and the records of the log.
