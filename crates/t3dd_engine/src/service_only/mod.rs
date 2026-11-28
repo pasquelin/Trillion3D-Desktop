@@ -298,10 +298,14 @@ impl ServiceOnlyLoop {
                 world: &mut self.world,
                 steps: &mut self.history,
                 tick: TickIndex(self.tick),
+                // Each lot is a step of the commands of the main track: the ranks of its calls
+                // start again at each lot, as they did.
+                opens_step: true,
                 track: MAIN_TRACK,
                 budget: self.budget,
                 play_limits: self.play,
                 commands: &mut self.main,
+                hook: None,
             },
         );
         let _reads = play_boundary_reads(

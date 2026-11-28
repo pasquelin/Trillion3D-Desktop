@@ -704,7 +704,7 @@ pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
         PlayerTable::new(&play).map_err(|refused| error::freeze("commands", &refused))?;
     let _local = players.add(true);
     let world = ServiceOnlyWorld {
-        reads: BoundaryReads::new(main.inbound_places()),
+        reads: BoundaryReads::new(&main),
         players,
     };
     let resolved_sets: Vec<Box<dyn Reflect>> = launch

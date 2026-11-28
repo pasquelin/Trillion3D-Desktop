@@ -16,8 +16,8 @@ use t3dd_journal::settings as journal;
 use t3dd_journal::{JournalLevel, JournalSettingsValues};
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    CombinationError, FactView, KeyedSetting, SettingChoice, SettingSetDecl, SettingSetValue,
-    SettingValue, Settings,
+    CombinationError, DeclaredKey, FactView, KeyedSetting, SettingChoice, SettingSetDecl,
+    SettingSetValue, SettingValue, Settings,
 };
 
 /// The fact of the memory the process may use.
@@ -447,10 +447,11 @@ pub const FOUNDATION_SETS: &[&SettingSetDecl] = &[
 ];
 
 /// The keys of `journal.level.*`: the channels the journal holds at the freeze.
-pub fn journal_channel_keys() -> Vec<NameKey> {
+pub fn journal_channel_keys() -> Vec<DeclaredKey> {
     t3dd_journal::channels()
         .iter()
         .filter_map(|channel| NameKey::new(channel.name()).ok())
+        .map(DeclaredKey::plain)
         .collect()
 }
 
