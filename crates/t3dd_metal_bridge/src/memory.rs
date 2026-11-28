@@ -346,8 +346,6 @@ pub(crate) struct BufferObject {
     pub(crate) usage: BufferUsage,
     /// Placed in a heap: its residency is the heap's.
     pub(crate) placed: bool,
-    /// Marked as an upload ring: no use the GPU writes by (F6).
-    pub(crate) upload_ring: bool,
 }
 
 /// A texture, with what the boundary checks against at each use.
@@ -493,7 +491,6 @@ pub(crate) fn new_buffer(
         kind: desc.kind,
         usage: desc.usage,
         placed: false,
-        upload_ring: desc.upload_ring,
     })
 }
 
@@ -668,7 +665,6 @@ pub(crate) fn place_buffer(
         kind: desc.kind,
         usage: desc.usage,
         placed: true,
-        upload_ring: desc.upload_ring,
     })
 }
 
