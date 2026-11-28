@@ -203,22 +203,35 @@ pub(crate) struct ApplyState {
     pub(crate) last: ApplyReport,
 }
 
+/// The room of the lists of a plan of application at the new keys of the types of a world
+/// (`World::rekey`): a place for the steps of each store, by new key, and the set of the
+/// stores touched when the one the world has is too small.
+pub(crate) type ApplyRoom = (Vec<Vec<StoreOp>>, Option<BitSet>);
+
 impl ApplyState {
-    /// Follows the new keys of `map`, in the second phase of `World::rekey`: the steps of each
-    /// store, empty out of an application, take the place of their type at its new key in
-    /// `room`, made by the first phase with an empty place per new key, and the set of the
-    /// stores touched takes `touched`, of room for every new key, when its own has less. The
-    /// first application after it finds for each store the room it had, and allocates nothing
-    /// more than before. A world never applied keeps its lists as they are, without room: its
-    /// first plan makes them, as it would have. Only exchanges: nothing that can fail, nothing
-    /// allocated.
-    pub(crate) fn rekey(&mut self, map: &KeyMap, mut room: Vec<Vec<StoreOp>>, touched: BitSet) {
+    /// The room its lists need for `types` types at new keys, made by the first phase of
+    /// `World::rekey`: `None` for a world that never applied deferred changes, whose first
+    /// plan makes its lists as it would have; the set of the stores touched only when its own
+    /// has less room.
+    pub(crate) fn room_for(&self, types: usize) -> Option<ApplyRoom> {
         if self.ops.is_empty() {
-            return;
+            return None;
         }
-        map.move_components(&mut room, &mut self.ops);
-        self.ops = room;
-        if self.touched_set.capacity() < touched.capacity() {
+        let touched = (self.touched_set.capacity() < types).then(|| BitSet::with_capacity(types));
+        Some(((0..types).map(|_| Vec::new()).collect(), touched))
+    }
+
+    /// Follows the new keys of `map`, in the second phase of `World::rekey`: the steps of each
+    /// store, empty out of an application, take the place of their type at its new key in the
+    /// room `room_for` made, and the set of the stores touched takes the one made beside, if
+    /// any. The first application after it finds for each store the room it had, and
+    /// allocates nothing more than before. Only exchanges: nothing that can fail, nothing
+    /// allocated.
+    pub(crate) fn rekey(&mut self, map: &KeyMap, room: ApplyRoom) {
+        let (mut ops, touched) = room;
+        map.move_components(&mut ops, &mut self.ops);
+        self.ops = ops;
+        if let Some(touched) = touched {
             self.touched_set = touched;
         }
     }

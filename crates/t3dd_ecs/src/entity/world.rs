@@ -32,7 +32,7 @@ use crate::deferred::AuthorityCheck;
 use crate::deferred::batch::BatchCounters;
 use crate::deferred::hooks::Hooks;
 use crate::deferred::lanes::{DeferredCells, RekeyedDeferred};
-use crate::deferred::plan::{ApplyState, MovedEntities};
+use crate::deferred::plan::{ApplyRoom, ApplyState, MovedEntities};
 use crate::deferred::values::references_by_key;
 use crate::entity::EntityHandle;
 use crate::entity::bundle::{BundleVisitor, ComponentBundle};
@@ -58,7 +58,7 @@ use crate::resource::{
 };
 use crate::storage::{
     BlockIndex, Change, ChunkExclusive, LayoutsGuard, RekeyedStores, RowAt, RowMove, RowTarget,
-    StoreGuard, StoreOp, Stores, TakeOutAll,
+    StoreGuard, Stores, TakeOutAll,
 };
 
 /// The memory account of the data of the components: the chunks of the columns and the pages
@@ -3099,10 +3099,9 @@ struct Rekeyed {
     staged: Vec<ComponentKey>,
     wanting: Vec<(ComponentKey, &'static ComponentDecl)>,
     inserting: Vec<Inserting>,
-    /// The places of the steps of each store a plan of application fills, one empty per new
-    /// key, and its set of the stores touched: what the steps it keeps move into.
-    apply_ops: Vec<Vec<StoreOp>>,
-    apply_touched: BitSet,
+    /// The room of the lists of the plan of application at the new keys, for a world that
+    /// applied deferred changes already.
+    apply_room: Option<ApplyRoom>,
 }
 
 impl Rekeyed {
@@ -3164,8 +3163,7 @@ impl Rekeyed {
             staged: Vec::with_capacity(types.len()),
             wanting: Vec::with_capacity(types.len()),
             inserting: Vec::with_capacity(types.len()),
-            apply_ops: types.keys().map(|_| Vec::new()).collect(),
-            apply_touched: BitSet::with_capacity(types.len()),
+            apply_room: world.apply.room_for(types.len()),
         })
     }
 }
@@ -3233,8 +3231,7 @@ impl World {
             staged,
             wanting,
             inserting,
-            apply_ops,
-            apply_touched,
+            apply_room,
         } = made;
         let archetype_count = u32::try_from(archetypes.len()).unwrap_or(u32::MAX);
         cells.stores.take_rekeyed(stores, &map);
@@ -3259,7 +3256,9 @@ impl World {
         self.staged = staged;
         self.wanting = wanting;
         self.inserting = inserting;
-        self.apply.rekey(&map, apply_ops, apply_touched);
+        if let Some(room) = apply_room {
+            self.apply.rekey(&map, room);
+        }
         for registered in &mut self.observers {
             registered.observer.rekeyed(&map);
         }
