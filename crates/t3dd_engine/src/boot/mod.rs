@@ -14,7 +14,6 @@ pub mod facts;
 pub mod files;
 pub mod folders;
 
-use std::collections::VecDeque;
 use std::hash::{BuildHasher, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -22,7 +21,7 @@ use std::task::Waker;
 
 use t3dd_alloc::rules::BUDGET_BYTES_LOWEST;
 use t3dd_alloc::{MachineMemoryFacts, MemoryRuleFacts, PressureWatcher, read_machine_memory_facts};
-use t3dd_base::{HostKind, HostProfile, IdSource, MonotonicClock, SessionSeed, ThreadStopwatch};
+use t3dd_base::{HostKind, HostProfile, MonotonicClock, SessionSeed, ThreadStopwatch};
 use t3dd_collections::{ContentHash, install_hash_seed};
 use t3dd_command::{
     BoundaryReads, CallSource, Capabilities, Effect, Grants, HostFacts as CommandHostFacts,
@@ -182,8 +181,7 @@ impl RunningHost {
     }
 }
 
-/// Fixed (structure): the first step of the main track, and the first identity of its
-/// global commands.
+/// Fixed (structure): the first step of the main track.
 const FIRST_STEP: u64 = 0;
 /// Fixed (format): the invocation of an entry of the registry no call made.
 const NO_INVOCATION: u64 = 0;
@@ -741,8 +739,12 @@ pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
     let next_pressure =
         (memory_values.pressure_poll_interval_ms != PRESSURE_READING_OFF).then(|| clock.now());
     let record = commands.open_global_record();
-    let ids =
-        IdSource::new(seed, FIRST_STEP).map_err(|refused| error::freeze("commands", &refused))?;
+    let global = commands.open_global().ok_or_else(|| {
+        error::freeze(
+            "commands",
+            &"the session has no range of identities left for the global commands",
+        )
+    })?;
     let service_loop = ServiceOnlyLoop {
         throttle: ThrottleEvents::new(&commands),
         task_events: TaskEvents::new(&commands, &scheduler),
@@ -755,8 +757,7 @@ pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
         main,
         history: NoDocuments,
         tick: FIRST_STEP,
-        waiting: VecDeque::new(),
-        ids,
+        global,
         record,
         saves,
         budget,

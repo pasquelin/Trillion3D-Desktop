@@ -18,7 +18,6 @@
 mod world;
 
 use core::any::{Any, TypeId};
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::Wake;
@@ -26,12 +25,10 @@ use std::thread::Thread;
 use std::time::Duration;
 
 use t3dd_alloc::{PressureWatcher, pressure};
-use t3dd_base::{
-    IdSource, MonotonicClock, NS_PER_MS, NS_PER_US, NanoDuration, Nanos, Rate, TickIndex,
-};
+use t3dd_base::{MonotonicClock, NS_PER_MS, NS_PER_US, NanoDuration, Nanos, Rate, TickIndex};
 use t3dd_collections::SequencedRing;
 use t3dd_command::{
-    BoundaryBudget, BoundaryInput, CallRecordEntry, CallSource, Envelope, GlobalInput, MAIN_TRACK,
+    BoundaryBudget, BoundaryInput, CallRecordEntry, CallSource, GlobalCommands, MAIN_TRACK,
     NoDocuments, PlayLimits, Registry, ServiceWaker, TrackCommands, WorldAccess, WorldRead,
     apply_global_writes, apply_surface_writes, play_boundary_reads,
 };
@@ -230,8 +227,9 @@ pub struct ServiceOnlyLoop {
     pub(crate) main: TrackCommands,
     pub(crate) history: NoDocuments,
     pub(crate) tick: u64,
-    pub(crate) waiting: VecDeque<Box<Envelope>>,
-    pub(crate) ids: IdSource,
+    /// What node S2 holds of its own: its waiting table, reserved once, and its range of the
+    /// identities of the session.
+    pub(crate) global: GlobalCommands,
     pub(crate) record: Option<SequencedRing<CallRecordEntry>>,
     pub(crate) saves: CallSource,
     pub(crate) budget: BoundaryBudget,
@@ -316,15 +314,13 @@ impl ServiceOnlyLoop {
         );
         let global = apply_global_writes(
             &self.commands,
-            GlobalInput {
-                lent: &mut self.lent,
-                steps: &mut self.history,
-                tick: TickIndex(self.tick),
-                waiting: &mut self.waiting,
-                ids: &mut self.ids,
-                record: self.record.as_mut(),
+            self.global.input(
+                &mut self.lent,
+                &mut self.history,
+                TickIndex(self.tick),
+                self.record.as_mut(),
                 deadline,
-            },
+            ),
         );
         self.tick += 1;
         let service = &mut self.lent.service;
