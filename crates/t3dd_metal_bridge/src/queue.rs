@@ -76,6 +76,9 @@ impl QueueObject {
     }
 }
 
+/// Fixed (structure): the native objects of a queue of Metal 3: the queue and its fence.
+const METAL3_QUEUE_OBJECTS: usize = 2;
+
 impl QueueObject {
     /// Keeps the queue, and its fence under Metal 3, until the end of the process (P4): the
     /// objects kept.
@@ -88,7 +91,7 @@ impl QueueObject {
             Self::Metal3 { queue, fence } => {
                 keep_forever(queue);
                 keep_forever(fence);
-                2
+                METAL3_QUEUE_OBJECTS
             }
         }
     }
