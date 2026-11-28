@@ -371,9 +371,11 @@ pub(crate) struct BoundaryLeft {
     /// Calls cut by the budget, or ends applied in several slices, go on at the next lot.
     pub(crate) calls_carried: bool,
     /// The read of its queue may have stopped for want of places in its tables, taken by
-    /// something else than calls of the queue: reads given to node 2, or slices carried from
-    /// the step before, which it applied. Neither: its read stopped only on an empty queue,
-    /// and nothing is looked at.
+    /// something else than calls of the queue: reads given to node 2 and still with it, or
+    /// calls it held before the read (slices carried from the step before, calls the budget
+    /// cut at the boundary before), whatever became of them (applied, handed to node S2,
+    /// refused, routed to a group). Neither: its read stopped only on an empty queue, and
+    /// nothing is looked at.
     pub(crate) read_bounded: bool,
 }
 
@@ -1510,9 +1512,9 @@ impl Registry {
     /// waiting for room in the outbound queue: only a take of an envelope frees it, the
     /// boundary asks for room (`outbound_room_made` wakes), and asks now only if room came
     /// meanwhile. Calls left in its queue because other things held the places of its tables
-    /// (the reads of node 2, which it plays in this step; the slices of the step before, which
-    /// this boundary applied): the next lot goes on with them, the boundary asks now. Nothing
-    /// left: no atomic read.
+    /// (the reads still with node 2; the calls it held before reading its queue, slices of
+    /// the step before or calls the budget cut, whatever became of them): the next lot goes
+    /// on with them, the boundary asks now. Nothing left, nothing held: no atomic read.
     pub(crate) fn boundary_ended(&self, inbound: &TrackInbound, left: BoundaryLeft) {
         // One wake at most, whatever its reasons.
         let room_came = left.answers_wait && self.want_room_for_tracks();

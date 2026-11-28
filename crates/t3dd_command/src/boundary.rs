@@ -680,6 +680,8 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     while let Some(envelope) = commands.again.pop_back() {
         commands.deferred.push_front(envelope);
     }
+    // The calls held before the read, whatever becomes of them: places the read cannot take.
+    let held = commands.deferred.len();
     registry.calls_about_to_be_read(inbound);
     while commands.waiting.len() + commands.deferred.len() + in_flight < commands.capacity.get() {
         let Some(envelope) = inbound.inbound.pop() else {
@@ -865,7 +867,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         crate::registry::BoundaryLeft {
             answers_wait: !commands.waiting.is_empty(),
             calls_carried: !commands.deferred.is_empty() || !commands.again.is_empty(),
-            read_bounded: in_flight > 0 || report.applied > 0,
+            read_bounded: in_flight > 0 || held > 0,
         },
     );
     registry.wake_ends_waiting_room(inbound);

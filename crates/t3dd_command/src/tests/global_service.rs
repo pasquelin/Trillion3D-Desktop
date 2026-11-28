@@ -2571,6 +2571,79 @@ fn slices_of_the_step_before_leave_calls_asked_for_again() -> Outcome {
 }
 
 #[test]
+fn calls_carried_by_the_budget_ask_for_the_service_again() -> Outcome {
+    let registry = registry_with(&settings_with(least_queues), host(true), |builder| {
+        builder.add_set(&GI_SET_OF).map(|_| ())
+    })?;
+    let mut main = Track::open(&registry, MAIN)?;
+    main.budget = BoundaryBudget {
+        budget_permille: 1,
+        ..BoundaryBudget::with_defaults(1)
+    };
+    let wakes = count_service_wakes(&registry);
+    let mut source = interface();
+    let mut call =
+        |name: &str, args: &str| queued(registry.call(&mut source, CallRequest::json(name, args)));
+    // Step N: a write past the budget; the global commands behind it are carried.
+    call("demo.set", "{\"value\":1}")?;
+    let carried = 2;
+    for _ in 0..carried {
+        call("gi.set", "{\"value\":2}")?;
+    }
+    let report = main.step(&registry);
+    assert_eq!(report.deferred_by_budget, carried);
+    let after_n = wakes_of(&wakes);
+    // Behind them, the queue filled with global commands; the wake is asked already.
+    let places = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    for _ in 0..places {
+        call("gi.set", "{\"value\":3}")?;
+    }
+    assert_eq!(wakes_of(&wakes), after_n);
+    // Step N + 1: the calls carried hold places, the read leaves as many in the queue, and
+    // every call goes to node S2, none applied: the boundary asks again.
+    let report = main.step(&registry);
+    assert_eq!((report.applied, report.global), (0, places));
+    assert_eq!(
+        registry.track(MAIN).map(|main| main.inbound.len()),
+        Some(usize::try_from(carried)?)
+    );
+    assert_eq!(wakes_of(&wakes), after_n + 1);
+    Ok(())
+}
+
+#[test]
+fn a_boundary_that_held_nothing_looks_at_nothing_at_its_end() -> Outcome {
+    let registry = registry()?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let wakes = count_service_wakes(&registry);
+    let mut source = interface();
+    let mut late = interface();
+    queued(registry.call(&mut source, CallRequest::json("demo.set", "{\"value\":1}")))?;
+    moved(&registry, &mut source, 1)?;
+    assert_eq!(wakes_of(&wakes), 1);
+    // Under the boundary, after its read: a call comes and asks a wake; then its mark is
+    // forced down, so that a look at it at the end of the boundary would wake once more.
+    let mut hook = DuringABoundary {
+        during: || {
+            let _ = registry.call(&mut late, CallRequest::json("demo.set", "{\"value\":2}"));
+            if let Some(main) = registry.track(MAIN) {
+                main.wake_asked
+                    .store(false, core::sync::atomic::Ordering::Relaxed);
+            }
+        },
+        done: false,
+    };
+    // It held nothing before its read and applies a call, a call left in its queue: its end
+    // looks at nothing.
+    let report = main.step_with(&registry, Some(&mut hook));
+    assert!(hook.done);
+    assert_eq!(report.applied, 1);
+    assert_eq!(registry.track(MAIN).map(|main| main.inbound.len()), Some(1));
+    assert_eq!(wakes_of(&wakes), 2);
+    Ok(())
+}
+
+#[test]
 fn deposit_without_waker_costs_nothing() -> Outcome {
     let registry = registry()?;
     let _main = Track::open(&registry, MAIN)?;
