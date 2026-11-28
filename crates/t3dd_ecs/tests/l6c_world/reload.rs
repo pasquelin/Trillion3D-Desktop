@@ -535,6 +535,12 @@ fn rekey_turns_three_keys_of_each_kind() -> Outcome {
     world.add_event(chirp, &Chirp(3))?;
     let resources = world.types().resources();
     let score = resources.key_of::<Score>();
+    let others = (resources.key_of::<Gauge>(), resources.key_of::<Tide>());
+    let components = (
+        key::<Speed>(&world)?,
+        key::<Weight>(&world)?,
+        key::<Extra>(&world)?,
+    );
     let kept = KeysKept {
         score: Arc::new(Mutex::new(score)),
         ping: Arc::new(Mutex::new(Some(ping))),
@@ -564,6 +570,14 @@ fn rekey_turns_three_keys_of_each_kind() -> Outcome {
     assert_ne!(new_ping, ping);
     assert_ne!(events.key_of::<Pong>(), Some(pong));
     assert_ne!(events.key_of::<Chirp>(), Some(chirp));
+    let resources = world.types().resources();
+    let (gauge, tide) = others;
+    assert_ne!(resources.key_of::<Gauge>(), gauge);
+    assert_ne!(resources.key_of::<Tide>(), tide);
+    let (speed, weight, extra) = components;
+    assert_ne!(key::<Speed>(&world)?, speed);
+    assert_ne!(key::<Weight>(&world)?, weight);
+    assert_ne!(key::<Extra>(&world)?, extra);
     assert_eq!(first_of(&world, new_ping)?, Some(1));
     assert_eq!(
         first_of(&world, events.key_of::<Pong>().ok_or("pong")?)?,
