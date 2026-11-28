@@ -40,6 +40,30 @@ impl WorldPosition {
         Vec3::from_array(d.as_vec3().to_array())
     }
 
+    /// The straight mix `self + (other − self)·t`, axis by axis, in `f64` from end to end:
+    /// `self` at 0, `other` at 1 (to the rounding of the difference), and as exact far from the
+    /// origin as near it.
+    #[inline]
+    #[must_use]
+    pub fn lerp(self, other: WorldPosition, t: f64) -> WorldPosition {
+        let [a, b, c] = self.0;
+        let [x, y, z] = other.0;
+        Self([a + (x - a) * t, b + (y - b) * t, c + (z - c) * t])
+    }
+
+    /// The square of the distance to `other`, in square metres, in `f64`: the differences first,
+    /// then their squares summed in order, `(dx² + dy²) + dz²`.
+    #[inline]
+    #[must_use]
+    pub fn distance_squared(self, other: WorldPosition) -> f64 {
+        let [dx, dy, dz] = [
+            self.0[0] - other.0[0],
+            self.0[1] - other.0[1],
+            self.0[2] - other.0[2],
+        ];
+        dx * dx + dy * dy + dz * dz
+    }
+
     /// This position moved by `local` turned by `rotation`, in `f64`: the rotation of
     /// [`Quat::rotate`], computed in double, then added to the position.
     ///
@@ -200,6 +224,42 @@ mod tests {
             let placed = start.offset_linear(linear, local).relative_to(start);
             assert!(near(placed, linear.mul_vec3(local), 1.0e-3));
         }
+    }
+
+    #[test]
+    fn world_lerp_keeps_far_positions_exact() {
+        // Ten thousand kilometres out, steps of a quarter of a millimetre: every value below
+        // is held exactly by an `f64`, so the mix must give it to the bit.
+        let far = 1.0e7;
+        let from = WorldPosition::from_array([far + 0.25, -far, 3.0 * far]);
+        let to = WorldPosition::from_array([far + 1.75, -far + 0.5, 3.0 * far - 1.0]);
+        assert_eq!(from.lerp(to, 0.0), from);
+        assert_eq!(from.lerp(to, 1.0), to);
+        assert_eq!(
+            from.lerp(to, 0.5).to_array(),
+            [far + 1.0, -far + 0.25, 3.0 * far - 0.5]
+        );
+        assert_eq!(
+            from.lerp(to, 0.25).to_array(),
+            [far + 0.625, -far + 0.125, 3.0 * far - 0.25]
+        );
+        // Past the ends, the same line.
+        assert_eq!(from.lerp(to, 2.0).to_array()[0], far + 3.25);
+    }
+
+    #[test]
+    fn world_distance_squared_is_exact_far_from_the_origin() {
+        let far = 1.0e7;
+        // Differences of 2.5, 6 and 0 metres from positions an `f32` cannot hold (its step is
+        // a metre out there): 42.25 square metres, exactly.
+        let a = WorldPosition::from_array([far + 0.25, -far, far * 0.5 + 0.125]);
+        let b = WorldPosition::from_array([far + 2.75, -far + 6.0, far * 0.5 + 0.125]);
+        assert_eq!(a.distance_squared(b), 42.25);
+        assert_eq!(b.distance_squared(a), 42.25);
+        assert_eq!(a.distance_squared(a), 0.0);
+        // A quarter of a millimetre is seen, ten thousand kilometres out.
+        let near = WorldPosition::from_array([far + 0.250_25, -far, far * 0.5 + 0.125]);
+        assert!(a.distance_squared(near) > 0.0);
     }
 
     #[test]

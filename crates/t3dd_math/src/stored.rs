@@ -570,6 +570,71 @@ impl Mat3 {
         self.x_axis * v.x + self.y_axis * v.y + self.z_axis * v.z
     }
 
+    /// How far the axes are from orthogonal: the largest dot product, in magnitude, of two of
+    /// its axes at unit length; 0 for orthogonal axes. An axis whose length cannot be held (its
+    /// squared length zero, subnormal or not finite) counts for 0: it is orthogonal to every
+    /// other. Never NaN.
+    #[inline]
+    #[must_use]
+    pub fn shear(self) -> f32 {
+        let axis = |axis: Vec3| {
+            let squared = axis.length_squared();
+            if length_held(squared) {
+                at_unit_length(axis, squared)
+            } else {
+                Vec3::ZERO
+            }
+        };
+        shear_of(axis(self.x_axis), axis(self.y_axis), axis(self.z_axis))
+    }
+
+    /// The scale on each axis and the rotation of this matrix, and whether it is sheared past
+    /// `shear_tolerance` ([`Self::shear`]).
+    ///
+    /// - **Not sheared** (the common case): exact. The scale is the length of each axis, the
+    ///   rotation that of the axes at unit length, and [`Self::from_scale_rotation`] gives the
+    ///   matrix back to the roundings. A mirror (a negative determinant) is carried by the sign
+    ///   of the first axis of the scale. Three lengths, three dot products, the sign of the
+    ///   determinant and a conversion to a quaternion, with no call nor branch that depends on
+    ///   the values.
+    /// - **Sheared**, or an axis whose length cannot be held in `f32`: the polar decomposition
+    ///   `M = R·S`, out of the common path. The rotation is `R`, the rotation nearest the
+    ///   matrix, and the scale the diagonal of `S`; `sheared` says whether the shear passed the
+    ///   tolerance. An axis of zero length gives a zero scale on that axis and a rotation
+    ///   completed by the other axes, the identity when none is left.
+    ///
+    /// Only the four operations and the square root, in a fixed order: the same bits on every
+    /// machine. Never NaN; an axis not finite counts as an axis of zero length.
+    #[inline]
+    #[must_use]
+    pub fn to_scale_rotation(self, shear_tolerance: f64) -> ScaleRotation {
+        let squared = [
+            self.x_axis.length_squared(),
+            self.y_axis.length_squared(),
+            self.z_axis.length_squared(),
+        ];
+        let [x, y, z] = [
+            at_unit_length(self.x_axis, squared[0]),
+            at_unit_length(self.y_axis, squared[1]),
+            at_unit_length(self.z_axis, squared[2]),
+        ];
+        // Not short-circuited: one test of the whole, the only branch of the common path.
+        let held = length_held(squared[0]) & length_held(squared[1]) & length_held(squared[2]);
+        if !held | (f64::from(shear_of(x, y, z)) > shear_tolerance) {
+            return polar_scale_rotation(self, shear_tolerance);
+        }
+        let mirror = 1.0_f32.copysign(x.dot(y.cross(z)));
+        ScaleRotation {
+            scale: Vec3::new(
+                squared[0].sqrt() * mirror,
+                squared[1].sqrt(),
+                squared[2].sqrt(),
+            ),
+            rotation: quat_of_rotation(x * mirror, y, z),
+            sheared: false,
+        }
+    }
+
     #[inline(always)]
     pub(crate) fn to_library(self) -> glam::Mat3 {
         glam::Mat3::from_cols_array(&self.to_cols_array())
@@ -578,6 +643,233 @@ impl Mat3 {
     #[inline(always)]
     pub(crate) fn from_library(m: glam::Mat3) -> Self {
         Self::from_cols_array(m.to_cols_array())
+    }
+}
+
+/// The scale on each axis and the rotation of a 3×3 matrix ([`Mat3::to_scale_rotation`]), and
+/// whether the matrix was sheared past the tolerance asked: then the couple is that of its
+/// polar decomposition.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScaleRotation {
+    /// The scale on each axis; a mirror is carried by the sign of the first.
+    pub scale: Vec3,
+    /// The rotation, a unit quaternion.
+    pub rotation: Quat,
+    /// Whether the matrix was sheared past the tolerance.
+    pub sheared: bool,
+}
+
+/// Whether a squared length can be held: at least the smallest normal `f32`, and finite. NaN
+/// is neither.
+#[inline(always)]
+fn length_held(squared: f32) -> bool {
+    (f32::MIN_POSITIVE..=f32::MAX).contains(&squared)
+}
+
+/// `axis` at unit length, its squared length `squared`: one square root, one division, three
+/// products.
+#[inline(always)]
+fn at_unit_length(axis: Vec3, squared: f32) -> Vec3 {
+    axis * (1.0 / squared.sqrt())
+}
+
+/// The largest dot product, in magnitude, of two of three axes at unit length.
+#[inline(always)]
+fn shear_of(x: Vec3, y: Vec3, z: Vec3) -> f32 {
+    x.dot(y).abs().max(x.dot(z).abs()).max(y.dot(z).abs())
+}
+
+/// `a` when `take_a`, `b` otherwise, part by part, by a mask of the bits: no branch.
+#[inline(always)]
+fn select(take_a: bool, a: [f32; QUAT_PARTS], b: [f32; QUAT_PARTS]) -> [f32; QUAT_PARTS] {
+    let mask = u32::from(take_a).wrapping_neg();
+    core::array::from_fn(|part| {
+        f32::from_bits((a[part].to_bits() & mask) | (b[part].to_bits() & !mask))
+    })
+}
+
+/// The unit quaternion of the rotation whose columns are `x`, `y` and `z`, orthonormal and of
+/// determinant +1. Each part `q` is read from the row of `4·q·qᵀ` (sums and differences of the
+/// terms) whose diagonal is the largest, at least 1: one square root, one division, never a
+/// part found from a small one. The row is chosen by masks, without a branch.
+#[inline(always)]
+fn quat_of_rotation(x: Vec3, y: Vec3, z: Vec3) -> Quat {
+    // The term of row r and column c is `m_rc`; the columns are the axes.
+    let (m00, m10, m20) = (x.x, x.y, x.z);
+    let (m01, m11, m21) = (y.x, y.y, y.z);
+    let (m02, m12, m22) = (z.x, z.y, z.z);
+    let dx = 1.0 + m00 - m11 - m22;
+    let dy = 1.0 - m00 + m11 - m22;
+    let dz = 1.0 - m00 - m11 + m22;
+    let dw = 1.0 + m00 + m11 + m22;
+    let (xy, xz, yz) = (m10 + m01, m02 + m20, m21 + m12);
+    let (wx, wy, wz) = (m21 - m12, m02 - m20, m10 - m01);
+    let rx = [dx, xy, xz, wx];
+    let ry = [xy, dy, yz, wy];
+    let rz = [xz, yz, dz, wz];
+    let rw = [wx, wy, wz, dw];
+    let x_first = dx >= dy;
+    let z_first = dz >= dw;
+    let (d_xy, r_xy) = (dx.max(dy), select(x_first, rx, ry));
+    let (d_zw, r_zw) = (dz.max(dw), select(z_first, rz, rw));
+    let xy_first = d_xy >= d_zw;
+    let diagonal = d_xy.max(d_zw);
+    let row = select(xy_first, r_xy, r_zw);
+    let factor = HALF / diagonal.sqrt();
+    Quat::from_array(row.map(|part| part * factor))
+}
+
+/// Fixed (algorithm): the sweeps of the cyclic Jacobi method that diagonalises `MᵀM` in the
+/// polar decomposition. Its convergence is quadratic on a 3×3 matrix: on the 5 000 sheared
+/// matrices of `a_sheared_matrix_gives_its_nearest_rotation` (axes scaled up to a thousand
+/// apart), two sweeps miss, three reach the rounding of the `f32` result, the fourth is a
+/// margin. The error reached: each term of the rotation within 6·10⁻⁷ of the nearest rotation,
+/// the test holds it under 2·10⁻⁶.
+const POLAR_SWEEPS: usize = 4;
+
+/// Fixed (algorithm): the pairs of axes a sweep of Jacobi rotates, in their order.
+const JACOBI_PAIRS: [(usize, usize); AXES] = [(0, 1), (0, 2), (1, 2)];
+
+/// Fixed (algorithm): the share of the largest singular value under which a direction is the
+/// rounding of the `f32` input, and not a direction of the matrix: the epsilon of an `f32`.
+const DIRECTION_FLOOR: f64 = f32::EPSILON as f64;
+
+/// A vector of three `f64`, for the polar decomposition.
+type Wide = [f64; AXES];
+
+/// The dot product, summed in order.
+#[inline]
+fn wide_dot(a: Wide, b: Wide) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// The cross product `a × b`.
+#[inline]
+fn wide_cross(a: Wide, b: Wide) -> Wide {
+    packed::cross(a, b)
+}
+
+/// `a` scaled by `s`.
+#[inline]
+fn wide_scaled(a: Wide, s: f64) -> Wide {
+    a.map(|part| part * s)
+}
+
+/// A unit vector orthogonal to the unit vector `u`: its cross product with the axis of the
+/// smallest part of `u`.
+fn orthogonal_to(u: Wide) -> Wide {
+    let magnitudes = u.map(f64::abs);
+    let axis = if magnitudes[0] <= magnitudes[1] && magnitudes[0] <= magnitudes[2] {
+        [1.0, 0.0, 0.0]
+    } else if magnitudes[1] <= magnitudes[2] {
+        [0.0, 1.0, 0.0]
+    } else {
+        [0.0, 0.0, 1.0]
+    };
+    let w = wide_cross(u, axis);
+    wide_scaled(w, 1.0 / wide_dot(w, w).sqrt())
+}
+
+/// The cold path of [`Mat3::to_scale_rotation`]: the polar decomposition `M = R·S`, in `f64`.
+/// `MᵀM` is diagonalised by `POLAR_SWEEPS` sweeps of Jacobi rotations; with its eigenvectors
+/// `v₁, v₂, v₃` in decreasing order, `u₁` and `u₂` are `M·v₁` and `M·v₂` made orthonormal, and
+/// `u₃ = u₁ × u₂`, so that `R = U·Vᵀ` is a rotation even when the matrix is singular; a
+/// direction under `DIRECTION_FLOOR` of the largest is completed by an orthogonal one. A
+/// negative determinant is carried by the first axis, turned before and given back on the
+/// scale.
+#[cold]
+#[inline(never)]
+fn polar_scale_rotation(m: Mat3, shear_tolerance: f64) -> ScaleRotation {
+    let wide = |axis: Vec3| {
+        let a = axis.to_array().map(f64::from);
+        if wide_dot(a, a).is_finite() {
+            a
+        } else {
+            [0.0; AXES]
+        }
+    };
+    let mut axes = [wide(m.x_axis), wide(m.y_axis), wide(m.z_axis)];
+    let mirrored = wide_dot(axes[0], wide_cross(axes[1], axes[2])) < 0.0;
+    if mirrored {
+        axes[0] = wide_scaled(axes[0], -1.0);
+    }
+    // `a = MᵀM`, by rows; `v`, its eigenvectors by columns.
+    let mut a: [Wide; AXES] =
+        core::array::from_fn(|i| core::array::from_fn(|j| wide_dot(axes[i], axes[j])));
+    let mut v: [Wide; AXES] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for _ in 0..POLAR_SWEEPS {
+        for (p, q) in JACOBI_PAIRS {
+            let apq = a[p][q];
+            if apq == 0.0 {
+                continue;
+            }
+            let theta = (a[q][q] - a[p][p]) / (2.0 * apq);
+            let t = 1.0_f64.copysign(theta) / (theta.abs() + (theta * theta + 1.0).sqrt());
+            let c = 1.0 / (t * t + 1.0).sqrt();
+            let s = t * c;
+            a[p][p] -= t * apq;
+            a[q][q] += t * apq;
+            a[p][q] = 0.0;
+            a[q][p] = 0.0;
+            for r in 0..AXES {
+                if r != p && r != q {
+                    let (arp, arq) = (a[r][p], a[r][q]);
+                    a[r][p] = c * arp - s * arq;
+                    a[p][r] = a[r][p];
+                    a[r][q] = s * arp + c * arq;
+                    a[q][r] = a[r][q];
+                }
+                let (vrp, vrq) = (v[r][p], v[r][q]);
+                v[r][p] = c * vrp - s * vrq;
+                v[r][q] = s * vrp + c * vrq;
+            }
+        }
+    }
+    // The eigenvectors, largest eigenvalue first; ties keep their order.
+    let mut order = [0, 1, 2];
+    order.sort_by(|&i, &j| a[j][j].total_cmp(&a[i][i]));
+    let column = |k: usize| [v[0][k], v[1][k], v[2][k]];
+    let image = |e: Wide| -> Wide {
+        core::array::from_fn(|r| axes[0][r] * e[0] + axes[1][r] * e[1] + axes[2][r] * e[2])
+    };
+    let (v1, v2) = (column(order[0]), column(order[1]));
+    let b1 = image(v1);
+    let n1 = wide_dot(b1, b1);
+    let rotation_columns: [Wide; AXES] = if n1 > 0.0 {
+        let u1 = wide_scaled(b1, 1.0 / n1.sqrt());
+        let b2 = image(v2);
+        let along = wide_dot(u1, b2);
+        let w: Wide = core::array::from_fn(|r| b2[r] - along * u1[r]);
+        let n2 = wide_dot(w, w);
+        let u2 = if n2 > DIRECTION_FLOOR * DIRECTION_FLOOR * n1 {
+            wide_scaled(w, 1.0 / n2.sqrt())
+        } else {
+            orthogonal_to(u1)
+        };
+        let u3 = wide_cross(u1, u2);
+        // `v₃` follows from the other two, so that `V` is a rotation.
+        let v3 = wide_cross(v1, v2);
+        // `R = U·Vᵀ`: its column j is `Σ uₖ·(vₖ)ⱼ`.
+        core::array::from_fn(|j| {
+            core::array::from_fn(|r| u1[r] * v1[j] + u2[r] * v2[j] + u3[r] * v3[j])
+        })
+    } else {
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+    };
+    // The narrowing is the point: each value of the rotation and of the scale, rounded once
+    // to the nearest `f32`.
+    let narrow = |c: Wide| Vec3::from_array(c.map(|part| part as f32));
+    let scale: [f32; AXES] =
+        core::array::from_fn(|j| wide_dot(rotation_columns[j], axes[j]) as f32);
+    let first = if mirrored { -scale[0] } else { scale[0] };
+    ScaleRotation {
+        scale: Vec3::new(first, scale[1], scale[2]),
+        rotation: quat_of_rotation(
+            narrow(rotation_columns[0]),
+            narrow(rotation_columns[1]),
+            narrow(rotation_columns[2]),
+        ),
+        sheared: f64::from(m.shear()) > shear_tolerance,
     }
 }
 
@@ -789,6 +1081,240 @@ mod tests {
         assert_eq!(
             Vec4::from_array([1.0, 2.0, 3.0, 4.0]).to_array(),
             [1.0, 2.0, 3.0, 4.0]
+        );
+    }
+
+    /// The largest difference between two matrices, term by term.
+    fn matrix_gap(a: Mat3, b: Mat3) -> f32 {
+        a.to_cols_array()
+            .into_iter()
+            .zip(b.to_cols_array())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max)
+    }
+
+    /// The columns of `m`, in `f64`.
+    fn columns_wide(m: Mat3) -> [Wide; AXES] {
+        [m.x_axis, m.y_axis, m.z_axis].map(|c| c.to_array().map(f64::from))
+    }
+
+    /// The rotation nearest a matrix of positive determinant, by the iteration of Newton
+    /// `X ← (X + X⁻ᵀ)/2`, run far past its convergence: the reference of the polar factor.
+    fn nearest_rotation_by_newton(columns: [Wide; AXES]) -> [Wide; AXES] {
+        let mut x = columns;
+        for _ in 0..100 {
+            let det = wide_dot(x[0], wide_cross(x[1], x[2]));
+            let inverse_transposed = [
+                wide_cross(x[1], x[2]),
+                wide_cross(x[2], x[0]),
+                wide_cross(x[0], x[1]),
+            ]
+            .map(|c| wide_scaled(c, 1.0 / det));
+            x = core::array::from_fn(|j| {
+                core::array::from_fn(|r| (x[j][r] + inverse_transposed[j][r]) * 0.5)
+            });
+        }
+        x
+    }
+
+    #[test]
+    fn scale_rotation_of_an_unsheared_matrix_is_exact() {
+        let mut values = TestValues::new(30);
+        for _ in 0..10_000 {
+            let q = values.rotation();
+            let scale = values.vec3_in(0.01, 50.0);
+            let m = Mat3::from_scale_rotation(scale, q);
+            let found = m.to_scale_rotation(1.0e-5);
+            assert!(!found.sheared);
+            assert!(m.shear() <= 1.0e-5);
+            // The scale is the length of each axis; the rotation that of the axes at unit
+            // length, the same one up to its sign.
+            for (found, given) in found.scale.to_array().into_iter().zip(scale.to_array()) {
+                assert!(
+                    (found - given).abs() <= given * 2.0e-6,
+                    "{found} against {given}"
+                );
+            }
+            assert!(found.rotation.dot(q).abs() >= 1.0 - 1.0e-6);
+            assert!((found.rotation.length() - 1.0).abs() <= 1.0e-6);
+            // And the matrix comes back, to the roundings.
+            let back = Mat3::from_scale_rotation(found.scale, found.rotation);
+            assert!(matrix_gap(back, m) <= 50.0 * 4.0e-6);
+        }
+        assert_eq!(Mat3::IDENTITY.shear(), 0.0);
+        let identity = Mat3::IDENTITY.to_scale_rotation(0.0);
+        assert_eq!(identity.scale, Vec3::ONE);
+        assert_eq!(identity.rotation, Quat::IDENTITY);
+    }
+
+    #[test]
+    fn a_sheared_matrix_gives_its_nearest_rotation() {
+        let mut values = TestValues::new(31);
+        let mut worst = 0.0_f64;
+        let mut seen = 0;
+        while seen < 5_000 {
+            // A rotation, a shear and a scale of up to a thousand between the axes.
+            let q = values.rotation();
+            let s = values.vec3_in(0.001, 1.0);
+            let shear = Mat3::from_cols(
+                Vec3::X,
+                Vec3::new(values.f32_in(-2.0, 2.0), 1.0, 0.0),
+                Vec3::new(values.f32_in(-2.0, 2.0), values.f32_in(-2.0, 2.0), 1.0),
+            );
+            let m = Mat3::from_quat(q)
+                .mul_mat3(shear)
+                .mul_mat3(Mat3::from_scale_rotation(s, Quat::IDENTITY));
+            if m.shear() <= 1.0e-3 {
+                continue;
+            }
+            seen += 1;
+            let found = m.to_scale_rotation(1.0e-5);
+            assert!(found.sheared);
+            // The reference: Newton's iteration on the matrix, its first axis turned for a
+            // negative determinant, as the decomposition does.
+            let mut columns = columns_wide(m);
+            let mirrored = wide_dot(columns[0], wide_cross(columns[1], columns[2])) < 0.0;
+            if mirrored {
+                columns[0] = wide_scaled(columns[0], -1.0);
+            }
+            let reference = nearest_rotation_by_newton(columns);
+            let shown = columns_wide(Mat3::from_quat(found.rotation));
+            for j in 0..AXES {
+                for r in 0..AXES {
+                    worst = worst.max((shown[j][r] - reference[j][r]).abs());
+                }
+            }
+            // The scale is the diagonal of `S = Rᵀ·M`, and carries the mirror on its first
+            // axis.
+            for j in 0..AXES {
+                let mut diagonal = wide_dot(reference[j], columns[j]);
+                if mirrored && j == 0 {
+                    diagonal = -diagonal;
+                }
+                let given = f64::from(found.scale.to_array()[j]);
+                assert!((given - diagonal).abs() <= 1.0e-5 * (1.0 + diagonal.abs()));
+            }
+        }
+        assert!(
+            worst <= 2.0e-6,
+            "the worst gap to the nearest rotation: {worst}"
+        );
+    }
+
+    #[test]
+    fn a_mirror_is_carried_by_the_first_axis() {
+        let q = Quat::from_axis_angle(Vec3::new(0.6, 0.0, 0.8), 0.7);
+        for scale in [
+            Vec3::new(-2.0, 3.0, 4.0),
+            Vec3::new(2.0, -3.0, 4.0),
+            Vec3::new(2.0, 3.0, -4.0),
+            Vec3::new(-2.0, -3.0, -4.0),
+        ] {
+            let m = Mat3::from_scale_rotation(scale, q);
+            let found = m.to_scale_rotation(1.0e-5);
+            assert!(!found.sheared);
+            assert!(found.scale.x < 0.0, "{scale:?}: {:?}", found.scale);
+            assert!(found.scale.y > 0.0 && found.scale.z > 0.0);
+            let back = Mat3::from_scale_rotation(found.scale, found.rotation);
+            assert!(matrix_gap(back, m) <= 1.0e-5, "{scale:?}");
+        }
+        // A sheared mirror too, through the polar decomposition.
+        let sheared = Mat3::from_cols(Vec3::new(-1.0, 0.0, 0.0), Vec3::new(0.5, 1.0, 0.0), Vec3::Z);
+        let found = sheared.to_scale_rotation(1.0e-5);
+        assert!(found.sheared);
+        assert!(found.scale.x < 0.0);
+    }
+
+    #[test]
+    fn a_zero_axis_gives_no_nan() {
+        let q = Quat::from_axis_angle(Vec3::Z, 0.4);
+        let r = Mat3::from_quat(q);
+        let cases = [
+            // One axis of zero length: the rotation completed by the other two.
+            Mat3::from_cols(Vec3::ZERO, r.y_axis * 2.0, r.z_axis * 3.0),
+            Mat3::from_cols(r.x_axis * 2.0, Vec3::ZERO, r.z_axis * 3.0),
+            // Two: completed from the one left.
+            Mat3::from_cols(r.x_axis * 2.0, Vec3::ZERO, Vec3::ZERO),
+            // None left: the identity.
+            Mat3::from_cols(Vec3::ZERO, Vec3::ZERO, Vec3::ZERO),
+            // Two axes along one line, a subnormal axis, axes not finite.
+            Mat3::from_cols(Vec3::X, Vec3::X * 2.0, Vec3::Z),
+            Mat3::from_cols(Vec3::new(1.0e-30, 0.0, 0.0), Vec3::Y, Vec3::Z),
+            Mat3::from_cols(Vec3::new(f32::NAN, 0.0, 0.0), Vec3::Y, Vec3::Z),
+            Mat3::from_cols(Vec3::new(f32::INFINITY, 0.0, 0.0), Vec3::Y, Vec3::Z),
+        ];
+        for m in cases {
+            let found = m.to_scale_rotation(1.0e-5);
+            assert!(found.scale.is_finite(), "{m:?}: {found:?}");
+            let parts = found.rotation.to_array();
+            assert!(parts.iter().all(|part| part.is_finite()), "{m:?}");
+            assert!((found.rotation.length() - 1.0).abs() <= 1.0e-6, "{m:?}");
+            assert!(!m.shear().is_nan());
+        }
+        // One axis of zero length: zero on it, the others exact, the rotation the same.
+        let found = cases[0].to_scale_rotation(1.0e-5);
+        assert!(!found.sheared);
+        assert_eq!(found.scale.x, 0.0);
+        assert!((found.scale.y - 2.0).abs() <= 1.0e-6);
+        assert!((found.scale.z - 3.0).abs() <= 1.0e-6);
+        assert!(found.rotation.dot(q).abs() >= 1.0 - 1.0e-6);
+        let none = cases[3].to_scale_rotation(1.0e-5);
+        assert_eq!(none.scale, Vec3::ZERO);
+        assert_eq!(none.rotation, Quat::IDENTITY);
+    }
+
+    /// The bits of a result: its scale, its rotation, whether sheared.
+    fn bits_of(found: ScaleRotation) -> ([u32; AXES], [u32; QUAT_PARTS], bool) {
+        (
+            found.scale.to_array().map(f32::to_bits),
+            found.rotation.to_array().map(f32::to_bits),
+            found.sheared,
+        )
+    }
+
+    #[test]
+    fn scale_rotation_gives_the_written_bits() {
+        // Four operations and the square root, in a fixed order: the same bits on every
+        // machine. One matrix of the common path, one through the polar decomposition, one
+        // mirrored.
+        let common = Mat3::from_cols(
+            Vec3::new(0.6, 0.8, 0.0),
+            Vec3::new(-1.6, 1.2, 0.0),
+            Vec3::new(0.0, 0.0, 3.0),
+        );
+        let sheared = Mat3::from_cols(
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.75, 1.0, 0.0),
+            Vec3::new(0.0, 0.25, 2.0),
+        );
+        let mirrored = Mat3::from_cols(
+            Vec3::new(0.0, 1.5, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 0.5),
+        );
+        assert_eq!(
+            bits_of(common.to_scale_rotation(1.0e-5)),
+            (
+                [0x3f80_0000, 0x4000_0000, 0x4040_0000],
+                [0, 0, 0x3ee4_f92f, 0x3f64_f92f],
+                false
+            )
+        );
+        assert_eq!(
+            bits_of(sheared.to_scale_rotation(1.0e-5)),
+            (
+                [0x3f6f_9a7e, 0x3f99_3146, 0x4000_e557],
+                [0xbd29_ea51, 0xbc49_e517, 0xbe36_d04b, 0x3f7b_a4bf],
+                true
+            )
+        );
+        assert_eq!(
+            bits_of(mirrored.to_scale_rotation(1.0e-5)),
+            (
+                [0xbfc0_0000, 0x3f80_0000, 0x3f00_0000],
+                [0, 0, 0x3f35_04f3, 0xbf35_04f3],
+                false
+            )
         );
     }
 }
