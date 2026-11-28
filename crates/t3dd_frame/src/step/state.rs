@@ -192,7 +192,7 @@ impl TrackBoundary {
             .open_track(track, &play_limits)
             .map_err(|error| error.0)?;
         world
-            .insert_resource(BoundaryReads::new(commands.inbound_places()))
+            .insert_resource(BoundaryReads::new(&commands))
             .map_err(|error| {
                 errors::of_code(error.code(), "the table of the reads of the boundary")
             })?;
@@ -297,14 +297,16 @@ impl TrackBoundary {
     /// Step (b) of node 1: the envelopes left waiting, the game actions of the step and the
     /// calls of the surfaces under the budget, after the commands of the systems in the same
     /// order of ranks, then the reads of the step ranged for node 2
-    /// (`t3dd_command::apply_surface_writes`); the hook of the track is lent for it. `None` for a
-    /// table not opened.
+    /// (`t3dd_command::apply_surface_writes`); the hook of the track is lent for it. A lot that
+    /// does not open the step `tick` (`opens_step` false) plays no game action and carries in
+    /// `tick` the step still to open. `None` for a table not opened.
     #[inline]
     pub(super) fn play_surfaces(
         &mut self,
         registry: &Registry,
         world: &mut World,
         tick: TickIndex,
+        opens_step: bool,
         track: TrackId,
     ) -> Option<BoundaryReport> {
         let Self {
@@ -317,6 +319,7 @@ impl TrackBoundary {
                 world,
                 steps: &mut **steps,
                 tick,
+                opens_step,
                 track,
                 budget: open.budget,
                 play_limits: open.play_limits,

@@ -5,10 +5,11 @@
 //! earliest; for a track whose table of commands is open, the budget and the bounds are read
 //! again when a copy of their settings moved, then (a) the commands the systems sent at the step
 //! before are played; in a lot that opens the step, (a′) the actions of a source the variant
-//! provides are applied; (b) the calls of the surfaces and the game actions dated for the step
-//! are played after the commands of the systems, in one order of ranks, in a lot without a step
-//! too, and the reads of the step ranged for node 2; the version of
-//! settings due at this step is applied to the world (step 1c) and its buffer goes to the list
+//! provides are applied; (b) the calls of the surfaces are played after the commands of the
+//! systems, in one order of ranks, in a lot without a step too, then, only in a lot that opens
+//! the step, the game actions dated for it, and the reads of the step ranged for node 2; the
+//! version of settings due at this step is applied to the world (step 1c) and its buffer goes
+//! to the list
 //! of returns, and the settings of the clock of the track are read again when that version
 //! moved one of their sets. Then, unless the lot has no step left — a pause, or a lot that only applies
 //! settings — it opens the step one version past the boundary (step (f)) and writes the clock of
@@ -88,17 +89,19 @@ impl ExclusiveTask for BoundaryNode {
         }
         // Step (a′): the actions of a source the variant provides, only in a lot that opens
         // the step: a lot with no step feeds nothing from it. The game actions dated for the
-        // step, which the calls of the surfaces bring, are played by step (b), in a lot without
-        // a step too.
+        // step, which the calls of the surfaces bring, are played by step (b) of the lot that
+        // opens their step, never by a lot without a step.
         if opens_step && let ActionSource::Provided(feed) = &self.actions {
             feed.feed(&mut lot.world, tick)?;
         }
         // Step (b): the calls of the surfaces, after the commands of the systems in the same
-        // order of ranks; global commands accepted ask for the service lot of the track.
+        // order of ranks; a lot without a step gives the step still to open, so that the ranks
+        // go on into the lot that opens it. Global commands accepted ask for the service lot of
+        // the track.
         if let Some(on) = &self.commands
             && let Some(report) =
                 lot.boundary
-                    .play_surfaces(&on.registry, &mut lot.world, tick, track)
+                    .play_surfaces(&on.registry, &mut lot.world, tick, opens_step, track)
             && report.global > 0
         {
             lot.wants_service = true;
