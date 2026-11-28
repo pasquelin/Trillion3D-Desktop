@@ -17,13 +17,14 @@ use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use common::{
-    FACT_WAIT, MODULES, Outcome, PLANT_NAME, RegistryHost, Served, Step, answer_of, answer_to,
-    approve_every_waiting, bytes_then_closed, cancel, catalogue_of, done, every_tool, input_of,
-    least_unsigned, lines_of, list_page, meta_latest, plan_b_exchange, registry, request, session,
-    session_unwaited, steps, unsigned_bounds, written_bytes, written_then_closed,
+    ChannelInput, ChannelOutput, FACT_WAIT, MODULES, Outcome, PLANT_NAME, RegistryHost, Served,
+    Step, answer_of, answer_to, approve_every_waiting, bytes_then_closed, cancel, catalogue_of,
+    done, every_tool, input_of, least_unsigned, line_of, lines_of, list_page, meta_latest,
+    plan_b_exchange, registry, request, session, session_unwaited, steps, unsigned_bounds,
+    written_bytes, written_then_closed,
 };
 #[cfg(feature = "rmcp")]
-use common::{PIPE, line_of, on_rmcp};
+use common::{PIPE, on_rmcp};
 use serde_json::{Value, json};
 use t3dd_command::{envelope_schema, grammar::domain_of};
 use t3dd_mcp::{
@@ -3949,6 +3950,69 @@ impl Drop for Dropped {
         // The test may have stopped waiting: nothing to tell then.
         let _heard = self.gone.send(());
     }
+}
+
+/// A line output that fails once `broken` holds, as a client that went away: what the plan B
+/// writes to.
+struct BreakingLines {
+    inner: ChannelOutput,
+    broken: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl std::io::Write for BreakingLines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.broken.load(Ordering::Acquire) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        self.inner.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.broken.load(Ordering::Acquire) {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        self.inner.flush()
+    }
+}
+
+#[test]
+fn the_plan_b_ends_with_an_output_that_fails() -> Outcome {
+    let settings = watching_settings()?;
+    let (mut server, _host) = EventHost::over(&[], &settings)?;
+    let (feed, messages) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (lines, written) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (ended, end) = std::sync::mpsc::channel::<()>();
+    let broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut output = BreakingLines {
+        inner: ChannelOutput {
+            lines,
+            line: Vec::new(),
+        },
+        broken: Arc::clone(&broken),
+    };
+    let serving = std::thread::spawn(move || {
+        let served = t3dd_mcp::serve_lines(
+            &mut server,
+            Box::new(ChannelInput::new(messages)),
+            &mut output,
+        );
+        // The test waits for this, at most `FACT_WAIT`.
+        let _heard = ended.send(());
+        served.map_err(|error| error.to_string())
+    });
+    feed.send(line_of(&listen(json!(1), &[uri(FINISHED)], json!({}))))?;
+    // Its acknowledgment: the stream is open, and watched.
+    written.recv_timeout(FACT_WAIT)?;
+    // The output fails, a request is not answered, the input ends.
+    broken.store(true, Ordering::Release);
+    feed.send(line_of(&request(2, "tools/list", json!({}))))?;
+    drop(feed);
+    // The server returns within the bound: no thread of it is left.
+    end.recv_timeout(FACT_WAIT)
+        .map_err(|_| "the server did not stop at the end of its input")?;
+    let served = serving.join().map_err(|_| "the server panicked")?;
+    assert!(served.is_err(), "{served:?}");
+    Ok(())
 }
 
 /// An output that fails once `broken` holds, as a client that went away.

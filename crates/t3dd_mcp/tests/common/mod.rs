@@ -20,7 +20,7 @@ pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 mod lines;
 
-use lines::ChannelOutput;
+pub use lines::ChannelOutput;
 pub use lines::{
     FACT_WAIT, cancel, catalogue_of, done, least_unsigned, meta_latest, request, unsigned_bounds,
 };
@@ -667,10 +667,21 @@ pub fn steps(
 }
 
 /// An input of the tests fed message by message: what a client writes, in time.
-struct ChannelInput {
+pub struct ChannelInput {
     messages: std::sync::mpsc::Receiver<Vec<u8>>,
     buffer: Vec<u8>,
     read: usize,
+}
+
+impl ChannelInput {
+    /// The input of the messages `messages`, ended once their sender is dropped.
+    pub fn new(messages: std::sync::mpsc::Receiver<Vec<u8>>) -> Self {
+        Self {
+            messages,
+            buffer: Vec::new(),
+            read: 0,
+        }
+    }
 }
 
 impl std::io::Read for ChannelInput {
@@ -732,11 +743,7 @@ fn plan_b_steps(
     let (ended, end) = std::sync::mpsc::channel::<()>();
     let serving = std::thread::spawn(move || {
         let mut server = server;
-        let input = ChannelInput {
-            messages,
-            buffer: Vec::new(),
-            read: 0,
-        };
+        let input = ChannelInput::new(messages);
         let mut output = ChannelOutput {
             lines,
             line: Vec::new(),
