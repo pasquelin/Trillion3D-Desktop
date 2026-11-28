@@ -841,9 +841,8 @@ pub(crate) const TOOLS_LIST_CHANGED: &str = "notifications/tools/list_changed";
 /// The notification `method` that a list changed, on the connection (`2025-11-25`): made at a
 /// change of a list alone, never at a request.
 pub(crate) fn list_changed_line(method: &str) -> Vec<u8> {
-    json!({"jsonrpc": "2.0", "method": method})
-        .to_string()
-        .into_bytes()
+    // One allocation: the name is of the constants above, nothing to escape.
+    format!("{{\"jsonrpc\":\"2.0\",\"method\":\"{method}\"}}").into_bytes()
 }
 
 /// The `_meta` of a message of the stream `id`.
