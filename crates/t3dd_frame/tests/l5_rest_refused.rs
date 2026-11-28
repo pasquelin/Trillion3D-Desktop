@@ -6,7 +6,7 @@
 
 #[expect(
     dead_code,
-    reason = "the helpers of the tests of the conductor, shared whole: this program uses the scheduler, the conductor and one test track"
+    reason = "the helpers of the tests of the conductor, shared whole: this program uses the scheduler and the conductor"
 )]
 mod l2_common;
 #[expect(
@@ -19,14 +19,12 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::Rate;
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings};
 use t3dd_frame::idle::drains_refused;
-use t3dd_frame::track::TrackState;
 use t3dd_journal::{JournalEntry, JournalGap, RecordObserver, any_ring_pending, journal};
 use t3dd_tasks::{Band, Choice, Count, TaskContext, TaskKind, TaskPayload};
 
-use l2_common::{INNER_LIMIT, Lift, Probe, Rig, config, idle_service, wait_for, within};
+use l2_common::{INNER_LIMIT, Lift, Rig, config, wait_for, within};
 use l5_common::{CountedWakes, drain_everything, give_waker};
 
 /// The reserve of tasks of fixed payload of the scheduler of the test: the fewest it takes,
@@ -110,17 +108,8 @@ fn a_refused_rest_drain_wakes_the_loop() {
         give_waker(&wakes);
         assert!(t3dd_journal::set_record_observer(Box::new(AfterTheCut)).is_ok());
         t3dd_journal::set_record_subscribers(1);
-        // A track asleep: the loop rests, and retries a refused drain by the step of its
-        // track.
-        let probe = Arc::new(Probe::default());
-        let service = idle_service(&rig.scheduler);
-        let track = rig.add_track("l5.refused", Rate::whole(120), false, &probe, service);
-        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-            sim.state = TrackState::Asleep {
-                since: sim.clock.next_tick(),
-                until: None,
-            };
-        }
+        // No track: the loop rests, sleeps without a deadline, and a drain of its own that the
+        // queue refuses waits for the next wake.
         // Every place of the reserve held, then one let go: the next drain posted takes it,
         // and the drain it posts in turn is refused.
         let mut held = 0_u32;
@@ -136,6 +125,7 @@ fn a_refused_rest_drain_wakes_the_loop() {
         wait_for("a place let go", || ENDED.load(Ordering::Acquire) == 1);
         drain_everything(Instant::now(), INNER_LIMIT);
         let refused_before = drains_refused();
+        let deadlines_before = rig.conductor.status().wakes_at_deadline;
         let phase = Arc::new(AtomicU8::new(0));
         let seen = Arc::clone(&phase);
         rig.run_until(INNER_LIMIT, move || match seen.load(Ordering::Acquire) {
@@ -151,8 +141,17 @@ fn a_refused_rest_drain_wakes_the_loop() {
                 }
                 false
             }
-            // The record the refused drain left is drained by the loop, which it woke.
+            // The record the refused drain left is drained by the loop, which it woke. Woken
+            // while the reserve was still full, the loop's own drain was refused too, and the
+            // loop waits for a wake: a thread made for it writes into its new ring, and wakes
+            // it as it ends.
             _ => {
+                if drains_refused() > refused_before + 1 {
+                    let _ = std::thread::spawn(|| {
+                        journal!(info, "test.rest", "a record of a thread of its own");
+                    })
+                    .join();
+                }
                 let drained = !any_ring_pending();
                 DRAINED.fetch_or(drained, Ordering::AcqRel);
                 drained
@@ -167,6 +166,12 @@ fn a_refused_rest_drain_wakes_the_loop() {
         assert!(
             DRAINED.load(Ordering::Acquire),
             "a record stayed unwritten: the refused drain did not wake the loop"
+        );
+        // Out of its rest by the refusal, never by a deadline: it had none.
+        assert_eq!(
+            rig.conductor.status().wakes_at_deadline,
+            deadlines_before,
+            "the loop woke at a deadline"
         );
     });
 }
