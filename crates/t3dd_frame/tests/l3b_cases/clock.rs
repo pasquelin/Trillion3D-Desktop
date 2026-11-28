@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use t3dd_base::{HasErrorCode, Nanos, Rate, TrackId};
 use t3dd_ecs::change::{VersionRange, WorldVersion};
-use t3dd_frame::conductor::{FrameSettings, LotKind, TrackClockSettings};
+use t3dd_frame::conductor::{FrameSettings, LotKind, MAIN_OUTPUT, TrackClockSettings};
 use t3dd_frame::ring::FrameRing;
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate};
 use t3dd_frame::settings::{
@@ -30,7 +30,10 @@ use super::service::{two_tracks_of, two_tracks_with};
 use super::trial::{TestSettings, add_served_track, service_graph};
 use crate::l2_common::facts::session_write;
 use crate::l2_common::settings::TRIAL_TRACK_SET;
-use crate::l2_common::{Excl, MODULE, Rig, STEP_120, lot, within};
+use crate::l2_common::{
+    Excl, ImageProbe, Lift, MODULE, Rig, STEP_120, TestStage, image_graph, lot, settle_but_held,
+    within,
+};
 
 /// The five sets of the clock of a track, and one set beside them.
 const SETS: [(&str, &SettingSetDecl); 6] = [
@@ -333,31 +336,63 @@ fn a_reload_is_running_once_the_ring_is_in_place() {
         let start = rig.conductor.time();
         let five = Some(SettingValue::Unsigned(5));
         assert_ne!(running(&mut rig, other, name), five);
-        // Cycle by cycle, from the lot of service of the main track that reads the value that
-        // waits: the value never runs before the ring of the new steps pending is in place, and
-        // it runs once it is.
-        rig.ask_service(main);
-        let started = std::time::Instant::now();
-        loop {
-            let _ = rig.cycle(start);
-            let in_place = rig
-                .conductor
+        let in_place = |rig: &Rig| {
+            rig.conductor
                 .tracks()
                 .get(other)
-                .is_some_and(|sim| sim.clock.limits().max_pending_ticks == 5);
-            let runs = running(&mut rig, other, name) == five;
-            assert!(in_place || !runs, "running before the ring is in place");
+                .is_some_and(|sim| sim.clock.limits().max_pending_ticks == 5)
+        };
+        // A stage whose images take the slots of the rings: a few steps go through it.
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let output = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        play(&mut rig, start, 0..3);
+        // The track pauses, a slot of its ring published; the next image takes it and is held.
+        if let Some(sim) = rig.conductor.tracks_mut().get_mut(other) {
+            let _ = sim.pause();
+        }
+        let held = Lift::holding(&images.hold);
+        let at = Nanos(start.0 + 3 * STEP_120);
+        // The lot of service of the main track reads the value that waits; the lot of service
+        // of the track reserves the ring, which cannot take its place while a slot is out.
+        let reserved = service_lots(&rig, other);
+        rig.ask_service(main);
+        settle_but_held(&mut rig, at, output, &images);
+        assert!(
+            service_lots(&rig, other) > reserved,
+            "the ring was reserved"
+        );
+        // A lot of service of the main track after it says nothing reloaded.
+        rig.ask_service(main);
+        settle_but_held(&mut rig, at, output, &images);
+        assert!(!in_place(&rig));
+        assert_ne!(
+            running(&mut rig, other, name),
+            five,
+            "running before the ring is in place"
+        );
+        // The image comes back, the next ones read the slots left: the ring takes its place
+        // once all of them are home, and the value runs then, never before.
+        drop(held);
+        let mut runs = false;
+        for step in 3..3 + CATCH_STEPS {
+            rig.settle(Nanos(start.0 + step * STEP_120));
+            runs = running(&mut rig, other, name) == five;
+            assert!(
+                in_place(&rig) || !runs,
+                "running before the ring is in place"
+            );
             if runs {
                 break;
             }
-            std::thread::yield_now();
-            assert!(
-                started.elapsed() < crate::l2_common::INNER_LIMIT,
-                "the value never ran"
-            );
         }
+        assert!(runs, "the value never ran");
     });
 }
+
+/// The steps a test of the ring plays at most once the slots of its ring may come home: past
+/// them, the value never ran.
+const CATCH_STEPS: u64 = 16;
 
 /// The graph of service of a track, the frame's, after a node that, while `open` holds, opens
 /// a step on the world of the lot, and otherwise leaves the step it opened: node S6 then finds
