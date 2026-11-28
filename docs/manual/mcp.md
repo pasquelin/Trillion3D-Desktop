@@ -100,9 +100,9 @@ client, and a topic nobody subscribed to costs nothing. One read watches every o
 subscription; it waits in the host up to `mcp.event_watch_ms`. After a read that brought
 nothing, the next one starts `mcp.event_watch_ms` after the start of that one at the
 earliest, whatever the host does: a host that answers at once (it cannot keep a read waiting)
-is read once a period, never in a loop. A subscription opened, or a resource read, wakes the
-watch. A client that only listens to its stream, and sends nothing, is told within
-`mcp.event_watch_ms` of an event.
+is read once a period, never in a loop. A subscription opened, or a resource read after its
+notification, wakes the watch. A client that only listens to its stream, and sends nothing, is
+told within `mcp.event_watch_ms` of an event.
 
 At rest, the watch costs one call of the host per period and per connection that has a
 subscription; nothing without a subscription. It ends with its connection.
