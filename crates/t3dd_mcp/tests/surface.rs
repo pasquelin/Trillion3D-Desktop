@@ -3285,11 +3285,13 @@ fn a_gap_of_a_read_topic_notifies_nothing() -> Outcome {
             served,
             server,
             vec![
-                // Two topics: one past a full ring, then read by the client; the other calm, known
-                // from further back, so that the read that watches reads both from there.
+                // Two topics: one past a full ring (a ring, then one more, each sorted before
+                // its queue fills), then read by the client; the other calm, known from further
+                // back, so that the read that watches reads both from there.
                 Step::Post(listen(json!(1), &[uri(FINISHED), uri(PROGRESS)], json!({}))),
                 Step::Await(1),
-                host.step_publish(FINISHED, ring_capacity() + 1),
+                host.step_publish(FINISHED, ring_capacity()),
+                host.step_publish(FINISHED, 1),
                 Step::Await(1),
                 // Told, it is no longer read; the other is read on, its number held where the
                 // first read left it; the first publishes again, twice its ring, which lets go
@@ -3298,7 +3300,10 @@ fn a_gap_of_a_read_topic_notifies_nothing() -> Outcome {
                 host.step_publish(FINISHED, ring_capacity()),
                 host.step_publish(FINISHED, ring_capacity()),
                 Step::Send(read_resource(2, &uri(FINISHED), true)),
-                // What the ring let go of the first, the client read: the next told is the other.
+                // A read that covers the first again, from the number of the other: it meets the
+                // gap of the first, which its client read.
+                host.step_reads_after(FINISHED, 1),
+                // The next told is the other.
                 host.step_publish(PROGRESS, 1),
                 Step::Await(1),
                 host.step_publish(FINISHED, 1),
@@ -3306,7 +3311,7 @@ fn a_gap_of_a_read_topic_notifies_nothing() -> Outcome {
             ],
         )?;
         assert_eq!(
-            lines[9][0]["params"]["uri"],
+            lines[11][0]["params"]["uri"],
             uri(PROGRESS),
             "{served:?}: {lines:?}"
         );
