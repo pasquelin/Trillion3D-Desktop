@@ -1,5 +1,5 @@
-//! The rest of the loop, end to end (`docs/design/frame.md` §3.10, amendment 13 point 92 (h),
-//! (i)): while a track plays, the loop never rests, and a record written into an empty ring
+//! The rest of the loop, end to end (`docs/design/frame.md` §3.10): while
+//! a track plays, the loop never rests, and a record written into an empty ring
 //! wakes nothing; once its track sleeps, the loop rests: it arms the wake of the log before it
 //! sleeps, the rings that held records are drained by the drain it posts, which arms the wake
 //! again at its end, and a record written into an empty ring then wakes the loop. The wakes

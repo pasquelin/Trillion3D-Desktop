@@ -1,5 +1,5 @@
-//! The wake of the log armed while the loop rests (`docs/design/frame.md` §3.10, amendments 1,
-//! 3 and 13 point 92 (h), (i); `core.md` §3.5): when it goes to wait with no lot in flight and
+//! The wake of the log armed while the loop rests (`docs/design/frame.md` §3.10; `core.md`
+//! §3.5): when it goes to wait with no lot in flight and
 //! no track awake — an output stage may still be due —, the conductor arms the wake of the log
 //! itself, so that the first record written into an empty ring wakes it, and posts the drain of
 //! the rings that already hold records; it disarms before it launches a lot again.

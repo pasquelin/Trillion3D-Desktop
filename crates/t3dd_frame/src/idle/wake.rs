@@ -1,6 +1,5 @@
-//! The wake of an asleep track (`docs/design/frame.md` §3.3, §3.10, amendments 8 point 12 and
-//! 13 points 92 (g), 94 (a) and 96 (a)): the jump over the steps it slept through, mode by mode
-//! of the clock.
+//! The wake of an asleep track (`docs/design/frame.md` §3.3, §3.10): the jump over the steps it
+//! slept through, mode by mode of the clock.
 //!
 //! | Mode of the clock | An asleep track |
 //! |-------------------|-----------------|
@@ -22,7 +21,7 @@ use crate::track::{SimTrack, TrackState};
 /// stays awake, and the conductor counts the sleeps it held (`frame.status` says why: the
 /// mode of the clock).
 #[inline]
-pub fn jumps_slept_steps(clock: &TrackClock) -> bool {
+pub(crate) fn jumps_slept_steps(clock: &TrackClock) -> bool {
     clock.step_mode() == StepMode::Fixed
         && matches!(
             clock.mode(),

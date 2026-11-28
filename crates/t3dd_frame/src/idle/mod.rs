@@ -2,7 +2,7 @@
 //! keep a track awake, the jump over the steps a track slept through, and the wake of the
 //! engine's log armed while the loop rests.
 //!
-//! `docs/design/frame.md` §3.10, amendments 3, 8 point 12 and 13 point 92.
+//! `docs/design/frame.md` §3.7 node 10, §3.10.
 //!
 //! - **A step that changed nothing ends the play.** At the last step of a lot, the closing
 //!   node asks the write summary of the world whether the step wrote; the track falls asleep
@@ -32,5 +32,4 @@ mod wake;
 pub(crate) use decide::{AwakeSystems, SleepRule};
 pub(crate) use rest::Rest;
 pub use rest::{RestArming, arm_at_rest, drains_refused};
-pub use wake::jumps_slept_steps;
-pub(crate) use wake::{due_to_wake, wake_to_pause, wake_track};
+pub(crate) use wake::{due_to_wake, jumps_slept_steps, wake_to_pause, wake_track};

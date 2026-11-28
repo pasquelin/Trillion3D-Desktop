@@ -1,5 +1,5 @@
-//! The sleep of a track and its wake (`docs/design/frame.md` §3.10, §12, amendments 8 point 12
-//! and 13 point 92): a step that changes nothing ends the play of its track, unless a system
+//! The sleep of a track and its wake (`docs/design/frame.md` §3.10, §12): a
+//! step that changes nothing ends the play of its track, unless a system
 //! keeps it awake or `frame.idle.sleep` is off; a track does not fall asleep before its last
 //! write; `frame.idle.verify` says a step the sleep would have skipped that wrote, and only
 //! such a step; a track asleep until a step plays that step at its instant. The cycles of the
