@@ -6,6 +6,7 @@
 use std::sync::{Arc, Mutex};
 
 use t3dd_base::{Nanos, TickIndex, TrackId};
+use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{ServiceTemplate, SettingsFanout};
 use t3dd_frame::settings::FrameServiceSettings;
@@ -16,7 +17,7 @@ use super::commands::{project_write, test_commands, test_settings_service};
 use super::trial::{SECOND, add_served_track, core, install_copies, main_settings, service_graph};
 use crate::l2_common::facts::{registry_of, session_write};
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
-use crate::l2_common::{Rig, STEP_120, locked, within};
+use crate::l2_common::{Rig, STEP_120, locked, wait_for, within};
 use t3dd_frame::conductor::LotKind;
 
 /// What the fan-out of the tests was told: the track, the version, the step.
@@ -161,7 +162,10 @@ fn service_lot_without_graphs_allocates_nothing() {
         };
         let before = lots(&rig);
         // Lots of service with no graph, no birth, nothing of the facade: the conductor
-        // launches and takes them back without one allocation.
+        // launches and takes them back without one allocation. Only the thread of the
+        // conductor is counted here; the nodes S1, S2 and S6, which run on the workers, are
+        // counted by the test of the crate `service_at_rest_allocates_nothing`, which plays the
+        // graph of service on the counted thread.
         let counted = allocation_counter::measure(|| {
             served_rounds(&mut rig, [main, other], start, 8, 64);
         });
@@ -218,5 +222,43 @@ fn service_respects_budget() {
         assert_eq!(budget(&mut rig), Some(STEP_120 / 8));
         let load = rig.conductor.main_service_load();
         assert!(load.is_some_and(|load| load.s2_ns > 0 || load.overran == 0));
+    });
+}
+
+#[test]
+fn propagation_costs_reach_each_world_once() {
+    within(|| {
+        let (mut rig, main, other) = two_tracks(|_| {}, None);
+        let start = rig.conductor.time();
+        rig.settle(start);
+        wait_for("the calibrated wake", || {
+            rig.scheduler.wake_cost().is_some()
+        });
+        let service_lots = |rig: &Rig| {
+            [main, other].map(|track| {
+                rig.conductor
+                    .track_lots(track)
+                    .map_or(0, |(lots, _)| lots[LotKind::Service.rank()])
+            })
+        };
+        let before = service_lots(&rig);
+        // A measure of the facade, completed by the conductor with its workers and the wake.
+        rig.conductor.set_propagation_costs(PropagationCosts {
+            dirty_trees_ns: 1.0,
+            levels_ns: 1.0,
+            workers: 0,
+            wake_ns: 0.0,
+        });
+        for step in 1..8 {
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        let frame = rig.scheduler.worker_counts().frame;
+        assert!(
+            rig.conductor
+                .propagation_costs()
+                .is_some_and(|costs| costs.workers == frame && costs.wake_ns > 0.0)
+        );
+        // One lot of service for each world to take it, then none.
+        assert_eq!(service_lots(&rig), before.map(|lots| lots + 1));
     });
 }

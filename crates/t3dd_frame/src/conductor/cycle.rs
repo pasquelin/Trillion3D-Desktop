@@ -363,7 +363,14 @@ pub struct FrameConductor {
     /// number of that measure: each world takes them at its next lot of service.
     costs: Option<PropagationCosts>,
     costs_measure: u64,
+    /// The tracks whose world has not taken the last measure yet: none, and no track is
+    /// compared with the measure any more.
+    costs_owed: u32,
 }
+
+/// Fixed (structure): the workers of frame a calibrated wake takes, one waking the other; with
+/// fewer, the scheduler never gives one and the propagation has no worker to share.
+const PARALLEL_LEAST_WORKERS: u32 = 2;
 
 /// The input of a track's lots, from its carrier.
 #[inline]
@@ -581,6 +588,7 @@ impl FrameConductor {
             measured: None,
             costs: None,
             costs_measure: 0,
+            costs_owed: 0,
         };
         // The hook of end of the lots of steps (frame-L3): a step a failed run leaves is closed
         // on the worker, before its world comes back. Placed here, so that no host forgets it;
@@ -1035,6 +1043,10 @@ impl FrameConductor {
             step,
             mailbox_slots,
         ));
+        // A measure exists: the world of the track is to take it at its first lot of service.
+        if self.costs_measure != 0 {
+            self.costs_owed = self.costs_owed.saturating_add(1);
+        }
         let entry = TrackEntry {
             carrier: Some(carrier),
             slots,
@@ -1668,7 +1680,8 @@ impl FrameConductor {
         };
         if self.measured.is_some() {
             // A measure of the costs of the propagation waits for the calibrated wake of the
-            // scheduler: one atomic read per cycle until it comes, none after.
+            // scheduler: one atomic read per cycle until it comes, none after; none at all
+            // where the scheduler never calibrates it.
             self.complete_costs(scheduler);
         }
         if core::mem::take(&mut self.period_stale) {
@@ -1722,17 +1735,31 @@ impl FrameConductor {
     /// `scheduler`, once it gives one: a new measure, which every world takes at its next lot
     /// of service.
     fn complete_costs(&mut self, scheduler: &Scheduler) {
+        let workers = scheduler.worker_counts().frame;
         let Some(wake) = scheduler.wake_cost() else {
+            if workers < PARALLEL_LEAST_WORKERS {
+                // Fewer than two workers of frame: the scheduler never calibrates its wake, and
+                // the propagation has no other worker to share; the measure waits no more.
+                self.measured = None;
+                t3dd_journal::journal!(
+                    info,
+                    "frame",
+                    "the costs of the propagation are not given to the worlds: {} worker of frame, their propagation goes in series",
+                    workers
+                );
+            }
             return;
         };
         let Some(mut costs) = self.measured.take() else {
             return;
         };
-        costs.workers = scheduler.worker_counts().frame;
+        costs.workers = workers;
         // A wake of a few microseconds: a count of nanoseconds of 32 bits holds it.
         costs.wake_ns = f64::from(u32::try_from(wake.0).unwrap_or(u32::MAX));
         self.costs = Some(costs);
         self.costs_measure = self.costs_measure.saturating_add(1);
+        // Every track is to take it: off the frame, once per measure.
+        self.costs_owed = u32::try_from(self.entries.iter().flatten().count()).unwrap_or(u32::MAX);
     }
 
     /// Whether `track` is at home: no lot in flight, its input here.
@@ -1926,7 +1953,8 @@ impl FrameConductor {
         let reload = lot.service.clock_reload.take();
         let new_ring = lot.service.new_ring.take();
         let authority = lot.service.authority_waiting.take();
-        lot.service.costs = None;
+        // The costs the tracks born in this lot took.
+        let born_costs = lot.service.costs.take();
         // Empty but after a lot that made tracks: no allocation for a lot that made none.
         let born = core::mem::take(&mut lot.service.born);
         let (Some(sim), Some(entry)) = (
@@ -1977,7 +2005,7 @@ impl FrameConductor {
             }
         }
         for born in born {
-            self.add_born(scheduler, born, bundle.as_mut());
+            self.add_born(scheduler, born, bundle.as_mut(), born_costs);
         }
         if let Some(mut bundle) = bundle {
             // A place reserved for a track that was not born is free again.
@@ -2091,6 +2119,7 @@ impl FrameConductor {
         scheduler: &Scheduler,
         born: BornTrack,
         bundle: Option<&mut ServiceBundle>,
+        costs: Option<PropagationCosts>,
     ) {
         let BornTrack {
             place,
@@ -2101,7 +2130,17 @@ impl FrameConductor {
         } = born;
         spec.paused = true;
         match self.insert_track(scheduler, Some(place), spec, world, graphs, boundary) {
-            Ok(_) => self.status.births += 1,
+            Ok(_) => {
+                self.status.births += 1;
+                // Born with the last measure: no lot of service only to give it again.
+                if costs.is_some() && costs == self.costs {
+                    let measure = self.costs_measure;
+                    if let Some(entry) = entry_in(&mut self.entries, place) {
+                        entry.costs_seen = measure;
+                        self.costs_owed = self.costs_owed.saturating_sub(1);
+                    }
+                }
+            }
             Err(error) => {
                 t3dd_journal::journal!(
                     warn,
@@ -2378,8 +2417,8 @@ impl FrameConductor {
             let demand = services.pending(track);
             let is_main = self.main_track == Some(track);
             // A measure of the costs of the propagation its world has not taken yet asks for
-            // its lot of service too: one comparison, once a measure exists.
-            let costs_stale = self.costs_measure != 0
+            // its lot of service too: one comparison, while a track has not taken it.
+            let costs_stale = self.costs_owed != 0
                 && self
                     .entry(track)
                     .is_some_and(|entry| entry.costs_seen != self.costs_measure);
@@ -2558,6 +2597,7 @@ impl FrameConductor {
                 entry.served_last = true;
                 if costs_due {
                     entry.costs_seen = measure;
+                    self.costs_owed = self.costs_owed.saturating_sub(1);
                 }
                 if for_due {
                     self.status.service_due_lots += 1;
