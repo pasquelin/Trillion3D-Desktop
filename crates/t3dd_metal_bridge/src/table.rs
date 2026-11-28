@@ -199,6 +199,23 @@ impl NativeSlot {
     pub(crate) fn device(self) -> DeviceTag {
         self.device
     }
+
+    /// The rank and the generation in one word, the generation in the high half.
+    #[inline]
+    pub(crate) fn packed(self) -> u64 {
+        (u64::from(self.generation) << HIGH_HALF) | u64::from(self.rank)
+    }
+}
+
+/// Where a view whose case waits for residency stands, at the service point (P180).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewWait {
+    /// Live, and its resource resident: its case is written.
+    Ready,
+    /// Not yet published, or its resource not yet resident: it waits for the next service point.
+    NotYet,
+    /// Retired or given back: its case is left as it is.
+    Gone,
 }
 
 /// The metadata of one slot.
@@ -448,6 +465,47 @@ impl<T> NativeTable<T> {
             return Err(BridgeError::NotLive);
         }
         Ok((slot.rank(), word))
+    }
+
+    /// The slot of this table packed by [`NativeSlot::packed`], if its rank is inside the table.
+    pub(crate) fn slot_of_packed(&self, packed: u64) -> Option<NativeSlot> {
+        let (generation, rank) = stack_parts(packed);
+        self.slots.get(rank as usize).map(|_| NativeSlot {
+            rank,
+            generation,
+            device: self.device.tag(),
+        })
+    }
+
+    /// Where the view packed in `view` stands for the write of its case (P180): of its
+    /// generation, reserved (not yet published) or live; and the resource it names, resident.
+    /// Two atomic reads, three for a live view; `SeqCst` on the word, which orders after the
+    /// `Release` of the publication (and so of the slot it names) and of `mark_ready`.
+    pub(crate) fn view_wait(&self, view: u64) -> ViewWait {
+        let (generation, rank) = stack_parts(view);
+        let Some(slot) = self.slots.get(rank as usize) else {
+            return ViewWait::Gone;
+        };
+        let word = slot.state.load(Ordering::SeqCst);
+        if generation_of(word) != generation {
+            return ViewWait::Gone;
+        }
+        match Status::of(word) {
+            Status::Reserved => ViewWait::NotYet,
+            Status::Live => {
+                let resource = slot.holds.load(Ordering::Relaxed);
+                let resident = self
+                    .slots
+                    .get(resource as usize)
+                    .is_some_and(|named| named.state.load(Ordering::SeqCst) & READY_BIT != 0);
+                if resident {
+                    ViewWait::Ready
+                } else {
+                    ViewWait::NotYet
+                }
+            }
+            _ => ViewWait::Gone,
+        }
     }
 
     /// Whether the object of `slot` may be named by a batch (F11 `is_ready`, P180): live, of its
@@ -773,6 +831,15 @@ impl<T> Reservation<'_, T> {
     #[cfg(test)]
     pub(crate) fn rank(&self) -> usize {
         self.rank as usize
+    }
+
+    /// The slot this reservation publishes.
+    pub(crate) fn slot(&self) -> NativeSlot {
+        NativeSlot {
+            rank: self.rank,
+            generation: self.generation,
+            device: self.table.device.tag(),
+        }
     }
 
     /// Stores `object` in the slot and publishes it: from now on, a batch may name it.

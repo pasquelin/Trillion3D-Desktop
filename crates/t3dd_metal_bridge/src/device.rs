@@ -680,14 +680,29 @@ impl BridgeDevice {
     /// the processor sees (`gpu.view_not_allowed`); the case inside the table and free. The view
     /// holds its resource: the resource is not given back while the view lives. Released in two
     /// steps: its case holds the empty descriptor first.
+    ///
+    /// A resource not yet resident (of its own allocation, before the service point after its
+    /// creation; P180): the case is taken and keeps the neutral view, so that a shader that reads
+    /// its index reads the neutral resource, never one that is not resident; the service point
+    /// that commits the residency set holding the resource writes it. The caller does nothing
+    /// more.
     pub fn create_view(&self, desc: &ViewDesc) -> Result<NativeSlot, BridgeError> {
         let reservation = self.table.reserve(Some(desc.resource))?;
-        let view = self.table.with_object(desc.resource.rank(), |resource| {
+        let resident = self.table.is_ready(desc.resource)?;
+        let (view, case, value) = self.table.with_object(desc.resource.rank(), |resource| {
             let resource = resource.ok_or(BridgeError::NotLive)?;
             // A view counts with its resource.
             let kind = resource.kind().ok_or(BridgeError::UsageMismatch)?;
             self.counted(kind, || memory::new_view(resource, desc, &self.bind))
         })?;
+        if resident {
+            self.bind.write(case, value)?;
+        } else {
+            // On the stack before the publication: the case is this creation's until the view's
+            // release, which cannot come before it is published.
+            self.bind
+                .wait_for_residency(case, reservation.slot(), value);
+        }
         Ok(reservation.publish(Arc::new(view), true, false))
     }
 
@@ -1453,6 +1468,68 @@ mod tests {
         pool.discard(batch).must();
     }
 
+    /// `view_case_waits_for_residency` (F7, F20, P180): a view on a texture of its own
+    /// allocation, made before the service point that makes the texture resident, takes its case,
+    /// which keeps the neutral view until that service point writes it; a view retired before it
+    /// leaves its case neutral; a view on a texture placed in a resident heap writes its case at
+    /// once.
+    #[test]
+    fn view_case_waits_for_residency() {
+        let Some(mut opened) = metal3() else {
+            return;
+        };
+        let device = &opened.device;
+        let read = TextureUsage::SHADER_READ.with(TextureUsage::RENDER_TARGET);
+        let (waiting, retired) = (target(device, read), target(device, read));
+        let view_on = |resource, case| ViewDesc {
+            resource,
+            case,
+            writable: false,
+        };
+        device.create_view(&view_on(waiting, 5)).must();
+        let gone = device.create_view(&view_on(retired, 6)).must();
+        let bind = device.bind_table();
+        assert_eq!(bind.read(5), Some(bind.neutral()));
+        assert_eq!(bind.read(6), Some(bind.neutral()));
+        // The case is taken meanwhile.
+        assert_eq!(
+            device.create_view(&view_on(retired, 5)).err(),
+            Some(BridgeError::CaseTaken)
+        );
+        device.retire(gone).must();
+        opened.service.service(&opened.device).must();
+        let device = &opened.device;
+        let bind = device.bind_table();
+        assert_ne!(bind.read(5), Some(bind.neutral()));
+        assert_eq!(bind.read(6), Some(bind.neutral()));
+        let heap = device
+            .create_heap(&HeapDesc {
+                bytes: 1 << 20,
+                kind: MemoryKind::Device,
+            })
+            .must();
+        let mut creator = opened.service.make_resident(&opened.device, heap).must();
+        let device = &opened.device;
+        let placed = device
+            .place_texture(
+                &mut creator,
+                &TextureDesc {
+                    width: SIDE,
+                    height: SIDE,
+                    format: TextureFormat::Rgba8Unorm,
+                    usage: TextureUsage::SHADER_READ,
+                    kind: MemoryKind::Device,
+                },
+                0,
+            )
+            .must();
+        device.create_view(&view_on(placed, 7)).must();
+        assert_ne!(
+            device.bind_table().read(7),
+            Some(device.bind_table().neutral())
+        );
+    }
+
     /// `view_keeps_its_resource` and `null_descriptor_before_destroy`, on the device: the
     /// resource of a view is not given back while the view lives; the view's case holds its
     /// identifier, then the neutral one before the view goes, which waits for the epoch noted
@@ -1474,6 +1551,9 @@ mod tests {
                 writable: false,
             })
             .must();
+        // Written by the service point that makes the texture resident (P180).
+        opened.service.service(&opened.device).must();
+        let device = &opened.device;
         let bind = device.bind_table();
         let identifier = bind.read(3).must();
         assert_ne!(identifier, bind.neutral());
@@ -1954,12 +2034,12 @@ mod tests {
         }
     }
 
-    /// `resource_leaves_the_set_before_it_goes` (P82): a resource of its own allocation leaves the
+    /// `released_object_leaves_the_committed_set_first` (P82): a resource of its own allocation leaves the
     /// residency set at the first try of its release, and is given back only once a service
     /// point committed the set without it; the service point commits once for every resource
     /// that left since its last commit, the release never.
     #[test]
-    fn resource_leaves_the_set_before_it_goes() {
+    fn released_object_leaves_the_committed_set_first() {
         let Some(mut opened) = metal3() else {
             return;
         };

@@ -16,7 +16,7 @@
 //! ([`crate::residency::ServicePoint::make_resident`]), then placed in by its one
 //! [`HeapCreator`], and given back to the service point for its release.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use objc2::rc::Retained;
@@ -28,7 +28,7 @@ use objc2_metal::{
 };
 
 use crate::device::ObjectKind;
-use crate::table::NativeSlot;
+use crate::table::{NativeSlot, NativeTable, ViewWait};
 use crate::{BridgeError, keep_forever};
 
 /// Fixed (format): the bytes of one case of the table of resources: the identifier of a texture
@@ -42,6 +42,10 @@ const NEUTRAL_TEXTURE_SIDE: usize = 1;
 /// Fixed (structure): the native objects a table of resources keeps: its buffer, its neutral
 /// texture.
 const KEPT_BY_A_BIND_TABLE: usize = 2;
+
+/// Fixed (format): the case that says "none": the end of the stack of the cases waiting for
+/// residency. The cases of a table stay below it.
+const NO_CASE: u32 = u32::MAX;
 
 /// The kind of memory of a resource (`docs/design/gpu.md` §3.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -706,6 +710,15 @@ pub(crate) struct BindTable {
     buffer: SharedBuffer,
     /// Whether a view holds each case.
     taken: Box<[AtomicBool]>,
+    /// The cases whose view waits for its resource to be resident (P180): a stack without a lock,
+    /// chained in the cases, its top here, or [`NO_CASE`].
+    waiting: AtomicU32,
+    /// Each case's link to the next case of the stack of the waiting cases.
+    waiting_next: Box<[AtomicU32]>,
+    /// Each waiting case's value, written once its resource is resident.
+    waiting_value: Box<[AtomicU64]>,
+    /// Each waiting case's view, its rank and its generation, checked live before the write.
+    waiting_view: Box<[AtomicU64]>,
     /// The identifier an empty texture case holds.
     neutral_texture: u64,
     /// The neutral texture itself, alive as long as the table.
@@ -719,6 +732,9 @@ impl BindTable {
         cases: usize,
         limits: &MemoryLimits,
     ) -> Result<Self, BridgeError> {
+        if u32::try_from(cases).is_err() || cases == NO_CASE as usize {
+            return Err(BridgeError::InvalidDescription);
+        }
         let bytes = cases
             .checked_mul(CASE_BYTES)
             .and_then(|bytes| u64::try_from(bytes).ok())
@@ -738,6 +754,10 @@ impl BindTable {
         let table = Self {
             buffer: buffer.native,
             taken: (0..cases).map(|_| AtomicBool::new(false)).collect(),
+            waiting: AtomicU32::new(NO_CASE),
+            waiting_next: (0..cases).map(|_| AtomicU32::new(NO_CASE)).collect(),
+            waiting_value: (0..cases).map(|_| AtomicU64::new(0)).collect(),
+            waiting_view: (0..cases).map(|_| AtomicU64::new(0)).collect(),
             neutral_texture,
             neutral_object: neutral.native,
         };
@@ -781,6 +801,70 @@ impl BindTable {
     pub(crate) fn give_back(&self, case: u32) {
         if let Some(slot) = self.taken.get(case as usize) {
             slot.store(false, Ordering::Release);
+        }
+    }
+
+    /// Puts the case `case`, taken by the view `view`, on the stack of the cases that wait for the
+    /// residency of their resource (P180): it keeps the neutral identifier until the service point
+    /// that commits the residency set holding the resource writes `value` in it. The stack is
+    /// chained in the cases: nothing is allocated. `Release` on the swap: the link, the value and
+    /// the view are seen by the service point that takes the stack.
+    pub(crate) fn wait_for_residency(&self, case: usize, view: NativeSlot, value: u64) {
+        let (Some(next), Some(written), Some(viewer), Ok(index)) = (
+            self.waiting_next.get(case),
+            self.waiting_value.get(case),
+            self.waiting_view.get(case),
+            u32::try_from(case),
+        ) else {
+            return;
+        };
+        written.store(value, Ordering::Relaxed);
+        viewer.store(view.packed(), Ordering::Relaxed);
+        let mut top = self.waiting.load(Ordering::Relaxed);
+        loop {
+            next.store(top, Ordering::Relaxed);
+            match self.waiting.compare_exchange_weak(
+                top,
+                index,
+                Ordering::Release,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return,
+                Err(now) => top = now,
+            }
+        }
+    }
+
+    /// At the service point, once the residency set is committed: takes the whole stack of the
+    /// waiting cases in one swap (no case can come back under an old top: no ABA), then writes the
+    /// value of each case whose view is live and whose resource is resident now; a view not yet
+    /// published, or whose resource is not resident yet, waits for the next service point; a view
+    /// retired or given back is dropped from the stack, its case left neutral (its release writes
+    /// the empty descriptor anyway). The service point is the one caller, and the one that releases
+    /// views: no write here can follow the release of its view. `Acquire` on the swap: it pairs
+    /// with the `Release` of each push. One swap, then per waiting case two atomic reads of the
+    /// table and one write.
+    pub(crate) fn serve_waiting<T>(&self, table: &NativeTable<T>) {
+        let mut case = self.waiting.swap(NO_CASE, Ordering::Acquire);
+        while let Some(next) = self.waiting_next.get(case as usize) {
+            let index = case as usize;
+            let following = next.load(Ordering::Relaxed);
+            let view = self.waiting_view[index].load(Ordering::Relaxed);
+            match table.view_wait(view) {
+                ViewWait::Ready => {
+                    let value = self.waiting_value[index].load(Ordering::Relaxed);
+                    // Inside the table: the index came from a case taken by its view.
+                    let _inside = self.write(index, value);
+                }
+                ViewWait::NotYet => {
+                    if let Some(slot) = table.slot_of_packed(view) {
+                        let value = self.waiting_value[index].load(Ordering::Relaxed);
+                        self.wait_for_residency(index, slot, value);
+                    }
+                }
+                ViewWait::Gone => {}
+            }
+            case = following;
         }
     }
 
@@ -829,13 +913,14 @@ impl BindTable {
 
 /// Makes the view of `desc` on `object` (F7): refused if a shader would write memory the
 /// processor sees (P17, `gpu.view_not_allowed`), which every buffer marked as an upload ring is
-/// (its kind is checked at its creation), or if the resource lacks the use (P13). Writes its
-/// case.
+/// (its kind is checked at its creation), or if the resource lacks the use (P13). Takes its case
+/// (P15) and gives the view, the index of its case and the value to write in it: the caller writes
+/// it at once, or has it wait for the residency of the resource (P180).
 pub(crate) fn new_view(
     object: &NativeObject,
     desc: &ViewDesc,
     table: &BindTable,
-) -> Result<NativeObject, BridgeError> {
+) -> Result<(NativeObject, usize, u64), BridgeError> {
     let (value, view) = match object {
         NativeObject::Buffer(buffer) => {
             if desc.writable && buffer.kind.visible_to_processor() {
@@ -883,8 +968,7 @@ pub(crate) fn new_view(
         _ => return Err(BridgeError::UsageMismatch),
     };
     let case = table.take(desc.case)?;
-    table.write(case, value)?;
-    Ok(view)
+    Ok((view, case, value))
 }
 
 /// Gives a released object back: its last count falls here, at the service point. A view gives

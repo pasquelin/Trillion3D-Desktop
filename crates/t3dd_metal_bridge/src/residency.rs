@@ -83,10 +83,13 @@ impl ServicePoint {
     /// One service point (§3.12 point 3, §3.13 transition 5): advances the epochs, frees the
     /// readback slots given up whose writer is done, puts into the residency set the live
     /// resources of their own allocation published since the last call, then commits the set
-    /// once, if anything entered or left it since its last commit.
+    /// once, if anything entered or left it since its last commit; then says those resources
+    /// may be named, and writes the cases of the views that waited for them (P180).
     ///
     /// Cost: the epochs' service (a read per queue of its event), one read per readback slot,
-    /// and per resource published one message to the set, plus one commit if anything changed.
+    /// and per resource published one message to the set, plus one commit if anything changed;
+    /// one swap for the waiting cases, and per waiting case two or three atomic reads and one
+    /// write.
     pub fn service(&mut self, device: &BridgeDevice) -> Result<ServiceReport, ServiceError> {
         self.check(device).map_err(ServiceError::Refused)?;
         let report = device
@@ -120,6 +123,8 @@ impl ServicePoint {
             // Only once the set is committed may a batch name what was added.
             table.walk(published, &mut |rank| table.mark_ready(rank));
         }
+        // The cases of the views that waited for a resource resident now (P180).
+        device.bind_table().serve_waiting(table);
         Ok(report)
     }
 
