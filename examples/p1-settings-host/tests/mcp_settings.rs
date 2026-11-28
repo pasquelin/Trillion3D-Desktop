@@ -582,3 +582,24 @@ fn the_project_named_dot_keeps_the_file_of_the_player() {
         file.display()
     );
 }
+
+#[test]
+fn a_host_without_a_folder_of_configuration_has_no_file_of_the_player() {
+    let project = Project::new(None);
+    // A system that gives no folder of configuration: no place, nothing to read, even strict.
+    let mut host = project.launch(&[
+        "--fact",
+        "os.user_config_dir=null",
+        "--set",
+        "setting.strict_files=true",
+    ]);
+    host.initialize();
+    let (value, _) = get(&mut host, "setting.dev_user_dir");
+    assert_eq!(value, "\"\"", "the rule gives no folder");
+    let (status, errors, _) = host.finish();
+    assert!(status.success(), "{errors}");
+    assert!(
+        !errors.contains("warning"),
+        "nothing is said unreadable: {errors}"
+    );
+}

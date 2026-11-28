@@ -30,8 +30,7 @@ use t3dd_command::{
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{
-    DEV_USER_FOLDER, FileSettings, SETTING_COMMANDS, SettingsCatalog, SettingsSearch,
-    SettingsService,
+    FileSettings, SETTING_COMMANDS, SettingsCatalog, SettingsSearch, SettingsService,
 };
 use t3dd_settings::file::{FileLimits, UserFilePlace};
 use t3dd_settings::{
@@ -245,7 +244,9 @@ fn player_place(
         let file = text("setting.user_file")?;
         return StoragePath::new(StorageRoot::User, &file).map(UserFilePlace::at);
     }
-    let folder = text("setting.dev_user_dir").unwrap_or_else(|| DEV_USER_FOLDER.to_owned());
+    // Empty where the system gives no folder of configuration, or where an author says none:
+    // no place.
+    let folder = text("setting.dev_user_dir")?;
     let identity = project.file_name()?.to_str()?;
     UserFilePlace::development(&folder, identity)
 }
