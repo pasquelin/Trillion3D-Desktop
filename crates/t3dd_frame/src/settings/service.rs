@@ -68,12 +68,12 @@ pub struct FrameReloadSettings {
     pub snapshot_max_permille: u32,
 }
 
-/// Setting bound (frame.service.budget_fraction): a lot of service lasts at least the whole
-/// nominal step.
+/// Setting bound (frame.service.budget_fraction): the budget of a lot of service is at most
+/// the whole nominal step.
 pub const SERVICE_BUDGET_FRACTION_LEAST: u32 = 1;
 
-/// Setting bound (frame.service.budget_fraction): a lot of service lasts at most a sixty-fourth
-/// of the nominal step.
+/// Setting bound (frame.service.budget_fraction): the budget of a lot of service is at least a
+/// sixty-fourth of the nominal step.
 pub const SERVICE_BUDGET_FRACTION_MOST: u32 = 64;
 
 /// The settings `frame.service.*`: the budget of a lot of service.
@@ -81,8 +81,9 @@ pub const SERVICE_BUDGET_FRACTION_MOST: u32 = 64;
 #[reflect(name = "frame.service_settings", version = 1, default)]
 #[settings(domain = "frame.service", group = none)]
 pub struct FrameServiceSettings {
-    /// A lot of service lasts at most the nominal step of its track divided by this; what is
-    /// left goes on at the next point of service. The parts of its nodes are taken from it.
+    /// The budget of a lot of service: the nominal step of its track divided by this. What the
+    /// lot takes up to the end of its node S2 is measured against it, and a lot past it is
+    /// counted.
     #[reflect(range(SERVICE_BUDGET_FRACTION_LEAST..=SERVICE_BUDGET_FRACTION_MOST), unit = "none")]
     #[setting(default = 4, machine = none,
               origin = "to_measure: bench/frame-pipeline (frame.service.deferred_ticks); a lot of a quarter of the nominal step leaves three quarters to the step it delays: a track never takes more than a step of delay from one service, and its catching up absorbs it at the next lot",
