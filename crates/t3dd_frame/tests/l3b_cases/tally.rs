@@ -12,7 +12,10 @@ use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, Rate};
 use t3dd_command::{
     BoundaryBudget, PlayLimits, Registry, command_args, command_result, command_set,
 };
-use t3dd_ecs::{DeferredWriter, EcsError, Resource, ResourceDecl, ResourceSet, World, system};
+use t3dd_ecs::{
+    Component, ComponentSet, DeferredWriter, EcsError, Query, Resource, ResourceDecl, ResourceSet,
+    World, component_set, system,
+};
 use t3dd_reflect::{Reflect, TypeDesc, ValueKind};
 use t3dd_settings::{SettingValue, Settings};
 
@@ -123,6 +126,47 @@ pub const SENT_FIRST: u32 = 1;
 
 /// The second digit `tally.send` sends at each step.
 pub const SENT_SECOND: u32 = 2;
+
+/// A row of the tests, which the system that sends by blocks walks.
+#[derive(Clone, Copy, Default, Reflect, Component)]
+#[reflect(name = "tally.row")]
+pub struct Row {
+    /// A value, unread.
+    pub value: u32,
+}
+
+/// The types of the tests of the boundary.
+pub static TALLY_TYPES: ComponentSet = component_set!(tally: Row);
+
+/// The digit `tally.send_too` sends at each step.
+pub const SENT_TOO: u32 = 3;
+
+/// The digits a block of rows may send: the place of the block, in this base.
+const BLOCK_DIGITS: u32 = 10;
+
+/// Sends one digit at each step, with no constraint of order with `tally.send`.
+#[system(module = "tally", always)]
+pub fn send_too(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    deferred.send::<calls::AddDigitCommand>(DigitArgs { digit: SENT_TOO });
+    Ok(())
+}
+
+/// Sends one digit for each block of rows it walks, the place of the block (its first row over
+/// its length, in `BLOCK_DIGITS`): its tasks run on several participants, and an order of
+/// blocks other than theirs changes the tally.
+#[system(module = "tally", always)]
+pub fn send_by_blocks(
+    mut rows: Query<'_, &Row>,
+    deferred: &mut DeferredWriter<'_>,
+) -> Result<(), EcsError> {
+    rows.for_each_chunk(|view| {
+        let len = u32::try_from(view.len()).unwrap_or(u32::MAX).max(1);
+        let first = view.split().first().map_or(0, |row| row.value);
+        deferred.send::<calls::AddDigitCommand>(DigitArgs {
+            digit: first / len % BLOCK_DIGITS,
+        });
+    })
+}
 
 /// Sends two digits at each step: they are played at the boundary of the next.
 #[system(module = "tally", always)]

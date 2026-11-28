@@ -13,7 +13,7 @@ use t3dd_command::{
     CallOrigin, CallRecordEntry, CallRequest, CallSource, CallTicket, Envelope, InvocationId,
     Registry, Status,
 };
-use t3dd_ecs::{TypeRegistry, World};
+use t3dd_ecs::{Component, EcsRules, ReflectedValues, TypeRegistry, World};
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::step::{
     BoundarySettingsReader, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate, codes,
@@ -21,22 +21,40 @@ use t3dd_frame::step::{
 use t3dd_settings::{SettingSetDecl, SettingValue};
 
 use super::tally::{
-    SEND, SENT_FIRST, SENT_SECOND, TALLY_READER, TALLY_RESOURCES, Tally, TallyBoundarySettings,
-    TallyPlaySettings, Total, read_boundary, tally_commands,
+    Row, SEND, SEND_BY_BLOCKS, SEND_TOO, TALLY_READER, TALLY_RESOURCES, TALLY_TYPES, Tally,
+    TallyBoundarySettings, TallyPlaySettings, Total, read_boundary, tally_commands,
 };
 use super::trial::{TestSettings, add_track_in, core, idle};
-use crate::l2_common::facts::test_rules;
+use crate::l2_common::facts::test_facts_with_l1d;
 use crate::l2_common::settings::TRIAL_TRACK_SET;
 use crate::l2_common::{Rig, STEP_120, within, world_of};
 
 /// A world that holds a tally and declares the resources of the step.
 fn tally_world() -> World {
+    tally_world_of(0)
+}
+
+/// The cache of first level the world of the test of the order is made for: small, so that its
+/// rows make many blocks, which the tasks of a node share among the workers.
+const SMALL_L1D_BYTES: u32 = 4 * 1024;
+
+/// A world of the tally with `rows` rows, made for a small cache of first level.
+fn tally_world_of(rows: u32) -> World {
     let mut types = TypeRegistry::new();
+    types.declare(&TALLY_TYPES);
     types.declare_resources(&STEP_RESOURCES);
     types.declare_resources(&TALLY_RESOURCES);
-    let mut world = world_of(&types, &test_rules());
+    let mut world = world_of(
+        &types,
+        &EcsRules::with_rules(test_facts_with_l1d(SMALL_L1D_BYTES)),
+    );
     if let Err(error) = world.insert_resource(Tally::default()) {
         panic!("the tally: {error}");
+    }
+    for value in 0..rows {
+        if let Err(error) = world.create_now(&mut ReflectedValues(&[(Row::DECL, &Row { value })])) {
+            panic!("a row: {error}");
+        }
     }
     world
 }
@@ -78,6 +96,18 @@ impl Bench {
         paused: bool,
         reader: Option<BoundarySettingsReader>,
     ) -> TrackId {
+        self.track_in(name, systems, paused, reader, tally_world())
+    }
+
+    /// Adds a track as `track` does, of the world `world`.
+    fn track_in(
+        &mut self,
+        name: &str,
+        systems: &[StepSystem],
+        paused: bool,
+        reader: Option<BoundarySettingsReader>,
+        world: World,
+    ) -> TrackId {
         let template = StepTemplate::ordinary()
             .with_commands(Arc::clone(&self.registry), reader.unwrap_or(TALLY_READER));
         let service = idle(&self.rig);
@@ -88,7 +118,7 @@ impl Bench {
             systems,
             paused,
             service,
-            tally_world(),
+            world,
         );
         if reader.is_some()
             && let Err(error) = self.rig.conductor.open_boundary(track)
@@ -149,11 +179,18 @@ fn digits(list: &[u32]) -> u64 {
 /// What a boundary played: the step, the rank, the origin and the command of each call.
 type Played = Vec<(u64, u32, u8, u32)>;
 
-/// Three steps of a track whose system sends two digits at each step, a surface calling one
-/// digit before steps 1 and 2: the tally and the calls recorded.
+/// The rows of the world of the test of the order: many blocks for the system that sends by
+/// blocks, shared among the workers.
+const ORDER_ROWS: u32 = 20_000;
+
+/// Three steps of a track whose three systems send at each step, without a constraint of order
+/// between them, one of them a digit per block of its rows, a surface calling one digit before
+/// steps 1 and 2: the tally and the calls recorded.
 fn order_on(workers: u32) -> (u64, Played) {
     let mut bench = Bench::new(workers);
-    let track = bench.track("l3b.order", &[core(&SEND)], false, Some(TALLY_READER));
+    let systems = [core(&SEND), core(&SEND_TOO), core(&SEND_BY_BLOCKS)];
+    let world = tally_world_of(ORDER_ROWS);
+    let track = bench.track_in("l3b.order", &systems, false, Some(TALLY_READER), world);
     bench.step();
     bench.call(track, "tally.digit.add", r#"{"digit": 3}"#);
     bench.step();
@@ -171,32 +208,34 @@ fn order_on(workers: u32) -> (u64, Played) {
 fn system_commands_order_is_total() {
     let one = within(|| order_on(1));
     let four = within(|| order_on(4));
-    // The same calls in the same order, whatever the workers.
+    // The same calls in the same order, whatever the workers and whichever of them sent.
     assert_eq!(one, four);
-    let (tally, played) = one;
-    // At step 1: the two digits the system sent at step 0, then the surface's; the same at
-    // step 2.
-    assert_eq!(
-        tally,
-        digits(&[SENT_FIRST, SENT_SECOND, 3, SENT_FIRST, SENT_SECOND, 4])
-    );
+    let (_, played) = one;
     let system = CallOrigin::System as u8;
     let local = CallOrigin::Local as u8;
-    let shape: Vec<(u64, u32, u8)> = played
-        .iter()
-        .map(|&(tick, rank, origin, _)| (tick, rank, origin))
-        .collect();
-    assert_eq!(
-        shape,
-        vec![
-            (1, 0, system),
-            (1, 1, system),
-            (1, 2, local),
-            (2, 0, system),
-            (2, 1, system),
-            (2, 2, local),
-        ]
-    );
+    for tick in [1, 2] {
+        let of_tick: Vec<(u32, u8)> = played
+            .iter()
+            .filter(|call| call.0 == tick)
+            .map(|&(_, rank, origin, _)| (rank, origin))
+            .collect();
+        // The commands of the systems first, at ranks that follow each other, then the call of
+        // the surface.
+        let sent = of_tick.len() - 1;
+        let ranks: Vec<u32> = of_tick.iter().map(|&(rank, _)| rank).collect();
+        assert_eq!(
+            ranks,
+            (0..u32::try_from(of_tick.len()).unwrap_or(0)).collect::<Vec<_>>()
+        );
+        assert!(of_tick[..sent].iter().all(|&(_, origin)| origin == system));
+        assert_eq!(of_tick[sent].1, local);
+        // Two systems of one command each, and many blocks of the third, on several workers.
+        assert!(
+            sent > 2 + 4,
+            "the system by blocks sent from {} blocks",
+            sent - 2
+        );
+    }
 }
 
 /// The budget of the boundary node 1 of `track` holds.

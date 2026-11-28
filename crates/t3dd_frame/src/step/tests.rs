@@ -464,14 +464,25 @@ fn families_and_versions_applied_allocate_nothing() -> Outcome {
     Ok(())
 }
 
-/// A world of the tally of the tests of the boundary, which declares the resources of the step.
+/// The rows of the world of the tally of the tests of the boundary.
+const TALLY_ROWS: u32 = 1_000;
+
+/// A world of the tally of the tests of the boundary, with its rows, which declares the
+/// resources of the step.
 fn tally_world() -> Outcome<World> {
     let mut types = TypeRegistry::new();
+    types.declare(&tally::TALLY_TYPES);
     types.declare_resources(&STEP_RESOURCES);
     types.declare_resources(&tally::TALLY_RESOURCES);
     let types = types.freeze()?;
     let mut world = World::new(&types, &facts::test_rules())?;
     world.insert_resource(tally::Tally::default())?;
+    for value in 0..TALLY_ROWS {
+        world.create_now(&mut ReflectedValues(&[(
+            tally::Row::DECL,
+            &tally::Row { value },
+        )]))?;
+    }
     Ok(world)
 }
 
@@ -480,10 +491,10 @@ fn boundary_steps_allocate_nothing() -> Outcome {
     let registry = Arc::new(tally::tally_commands());
     let template =
         StepTemplate::ordinary().with_commands(Arc::clone(&registry), tally::TALLY_READER);
-    let systems = [StepSystem {
-        decl: &tally::SEND,
+    let systems = [&tally::SEND, &tally::SEND_TOO, &tally::SEND_BY_BLOCKS].map(|decl| StepSystem {
+        decl,
         presence: None,
-    }];
+    });
     let source = core::cell::RefCell::new(CallSource::interface(9));
     // The table opened before the first lot; a call of a surface and a read before each lot,
     // their envelopes made at the gate, off the count, and taken back after it.
