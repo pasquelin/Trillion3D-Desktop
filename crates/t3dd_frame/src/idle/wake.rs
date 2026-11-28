@@ -8,11 +8,13 @@
 //! | `lockstep`, `external`, variable step | the instant of a step is known only when the image, the beat or the step comes; the jump there is not written: the track takes a new anchor at its wake, as after a sleep without a deadline |
 //!
 //! A sleep without a deadline takes a new anchor at its wake in every mode: its next step is
-//! due at once, without a burst (§3.3, CL-7).
+//! due at once, without a burst (§3.3, CL-7). The steps skipped are computed by the clock of
+//! the track, never walked through: a wake costs a few integer operations, however long the
+//! sleep.
 
 use t3dd_base::{Nanos, TickIndex};
 
-use crate::clock::{ClockMode, LotPlan, StepMode, TrackClock};
+use crate::clock::{ClockMode, LotPlan, SimInstant, StepMode, TrackClock, tick_at};
 use crate::track::{SimTrack, TrackState};
 
 /// `track` leaves its sleep at real instant `now`, as the table of the module says, and gives
@@ -32,7 +34,7 @@ pub(crate) fn wake_track(track: &mut SimTrack, now: Nanos) -> u64 {
             until: Some(until), ..
         } if skips => {
             let from = track.clock.next_tick();
-            let to = step_to_wake_at(&track.clock, until, now);
+            let to = step_to_wake_at(&track.clock, Some(until), now);
             skip_to(&mut track.clock, to);
             track.state = TrackState::Awake;
             to.0.saturating_sub(from.0)
@@ -56,39 +58,42 @@ pub(crate) fn due_to_wake(clock: &TrackClock, until: TickIndex, now: Nanos) -> N
     }
 }
 
-/// The step an asleep `clock` plays first when it wakes at `now`, asleep until `until`:
-/// `until` as fast as possible, or once due in real time; sooner, the last step due at `now`,
-/// found among the steps it slept through by halving (`due_at` grows with the step); its
-/// next step when none is due yet. Never past `until`, never before its next step.
-fn step_to_wake_at(clock: &TrackClock, until: TickIndex, now: Nanos) -> TickIndex {
+/// The step an asleep `clock` plays first when it wakes at `now`, asleep until `until` if a
+/// deadline was set: as fast as possible, `until`, or the next step without one; in real time,
+/// the last step due at `now` under the real anchor kept, at most `until`. Never before its
+/// next step.
+fn step_to_wake_at(clock: &TrackClock, until: Option<TickIndex>, now: Nanos) -> TickIndex {
     let next = clock.next_tick();
-    if until <= next || clock.mode() == ClockMode::AsFastAsPossible || clock.due_at(until) <= now {
-        return until.max(next);
-    }
-    if clock.due_at(next) > now {
-        return next;
-    }
-    // `low` is due at `now`, `high` is not.
-    let (mut low, mut high) = (next.0, until.0);
-    while low.saturating_add(1) < high {
-        let middle = low.midpoint(high);
-        if clock.due_at(TickIndex(middle)) <= now {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    TickIndex(low)
+    let last = if clock.mode() == ClockMode::AsFastAsPossible {
+        until.unwrap_or(next)
+    } else {
+        let due = last_due_at(clock, now).unwrap_or(next);
+        until.map_or(due, |until| due.min(until))
+    };
+    last.max(next)
 }
 
-/// Moves `clock` on to the step `to` as if the steps before it were played: the lot that
-/// takes them back plays at most `u32::MAX` steps, so a jump past it takes several. Its
-/// real anchor is kept.
+/// The last step due at real instant `now` under the real anchor of `clock`, if `now` is past
+/// it: the step that contains the simulated instant reached at `now`, by the exact inverse of
+/// the instant of a step (`tick_at`), as the clock plans its lots in real time. One division,
+/// in 128 bits: no overflow however long the sleep.
+#[inline]
+fn last_due_at(clock: &TrackClock, now: Nanos) -> Option<TickIndex> {
+    let real = clock.real_anchor();
+    let elapsed = now.0.checked_sub(real.real.0)?;
+    let reached = real.sim.0.saturating_add(real.speed.sim_span(elapsed));
+    Some(tick_at(clock.anchor(), SimInstant(reached)))
+}
+
+/// Moves `clock` on to the step `to`, the steps before it proven empty: the clock takes the
+/// last of them back as played, so that its next step is `to`, its anchors kept. One call,
+/// however many steps are skipped; nothing when `to` is its next step already.
 fn skip_to(clock: &mut TrackClock, to: TickIndex) {
-    while clock.next_tick() < to {
-        let next = clock.next_tick();
-        let mut skipped = LotPlan::none(next, clock.anchor(), clock.step());
-        skipped.ticks = u32::try_from(to.0 - next.0).unwrap_or(u32::MAX);
-        clock.complete_lot(&skipped, skipped.ticks);
-    }
+    let next = clock.next_tick();
+    let Some(last) = to.0.checked_sub(1).filter(|last| *last >= next.0) else {
+        return;
+    };
+    let mut skipped = LotPlan::none(TickIndex(last), clock.anchor(), clock.step());
+    skipped.ticks = 1;
+    clock.complete_lot(&skipped, skipped.ticks);
 }
