@@ -420,7 +420,7 @@ pub const DESIGNS: &str = "docs/design";
 pub const CRATES: &str = "crates";
 
 /// The extensions of Rust and Slang, written in lower case: the files that hold code.
-pub const OWN_EXTENSIONS: [&str; 2] = ["rs", "slang"];
+pub const OWN_EXTENSIONS: &[&str] = &["rs", "slang"];
 
 /// The crate a file under `crates/` belongs to, the folder right under it, with the path of
 /// the file in that folder.
@@ -443,7 +443,7 @@ mod tests {
         let root = crate::root_of(Path::new(env!("CARGO_MANIFEST_DIR")))
             .map_err(|error| error.to_string())?;
         let repository = Repository::open(&root).map_err(|error| error.to_string())?;
-        let outcome = run(&repository, &Section::ALL, crate::DEFAULT_THREADS, |path| {
+        let outcome = run(&repository, Section::ALL, crate::DEFAULT_THREADS, |path| {
             path.starts_with("tools/conformity/")
         });
         // The documentation reads every file: each is read, and no file twice.

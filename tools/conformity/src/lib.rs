@@ -36,28 +36,30 @@ use std::path::Path;
 use repository::Repository;
 pub use repository::root_of;
 
-/// A section of the check.
+/// Fixed (format): a section of the check, each written with its number, from 1, as the
+/// arguments, the answers and the manual name it (`--section 7`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
 pub enum Section {
-    /// 1. No C, C++ or file of the studied engine, no symbolic link git follows.
-    Provenance,
-    /// 2. Rust, and Slang for the shaders.
-    Languages,
-    /// 3. No C++ nor path of the studied engine in the documentation, no local path anywhere.
-    Documentation,
-    /// 4. The required sections of the specs, the designs and the studies.
-    Structure,
-    /// 5. No code in a crate without a validated design.
-    Gate,
-    /// 6. No name of the studied engine in the engine.
-    Vocabulary,
-    /// 7. No `unsafe`, nothing that gets around the compiler.
-    CleanCode,
+    /// No C, C++ or file of the studied engine, no symbolic link git follows.
+    Provenance = 1,
+    /// Rust, and Slang for the shaders.
+    Languages = 2,
+    /// No C++ nor path of the studied engine in the documentation, no local path anywhere.
+    Documentation = 3,
+    /// The required sections of the specs, the designs and the studies.
+    Structure = 4,
+    /// No code in a crate without a validated design.
+    Gate = 5,
+    /// No name of the studied engine in the engine.
+    Vocabulary = 6,
+    /// No `unsafe`, nothing that gets around the compiler.
+    CleanCode = 7,
 }
 
 impl Section {
     /// Every section, in its order.
-    pub const ALL: [Section; 7] = [
+    pub const ALL: &[Section] = &[
         Section::Provenance,
         Section::Languages,
         Section::Documentation,
@@ -67,17 +69,9 @@ impl Section {
         Section::CleanCode,
     ];
 
-    /// Its number, from 1.
+    /// Its number, from 1: the one its variant is written with.
     pub fn number(self) -> u8 {
-        match self {
-            Self::Provenance => 1,
-            Self::Languages => 2,
-            Self::Documentation => 3,
-            Self::Structure => 4,
-            Self::Gate => 5,
-            Self::Vocabulary => 6,
-            Self::CleanCode => 7,
-        }
+        self as u8
     }
 
     /// Its name, as an argument names it.
@@ -109,7 +103,8 @@ impl Section {
     /// The section a word names: its name or its number.
     pub fn named(word: &str) -> Option<Section> {
         Self::ALL
-            .into_iter()
+            .iter()
+            .copied()
             .find(|section| section.name() == word || section.number().to_string() == word)
     }
 }
@@ -166,9 +161,10 @@ pub struct Report {
     pub threads: usize,
 }
 
-/// The default of the setting `dev.conformity.threads`, how many threads read the files: 0,
-/// one per core the machine has, read where it runs. Set it to 1 while a bench holds the
-/// machine (`docs/design/workspace.md`, amendment 15, point 11).
+/// Setting default (dev.conformity.threads): how many threads read the files, 0, one per core
+/// the machine has, read where it runs. Set it to 1 while a bench holds the machine
+/// (`docs/design/workspace.md`, amendment 15, point 11). The program, which depends on nothing
+/// of the engine, writes it here; the declaration of the setting in the tool reads it.
 pub const DEFAULT_THREADS: usize = 0;
 
 /// The fingerprint of a file the pass read.
@@ -183,6 +179,7 @@ pub struct FileFingerprint {
 /// The fingerprint of `bytes`: FNV-1a, 64 bits, over their length then the bytes. Computed at
 /// compile time as well, for the sources carved into the binary.
 pub const fn fingerprint(bytes: &[u8]) -> u64 {
+    /// Fixed (standard): the offset basis of FNV-1a on 64 bits, as the hash defines it.
     const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     let length = (bytes.len() as u64).to_le_bytes();
     fingerprint_more(fingerprint_more(OFFSET_BASIS, &length), bytes)
@@ -190,6 +187,7 @@ pub const fn fingerprint(bytes: &[u8]) -> u64 {
 
 /// `hash`, FNV-1a, carried on over `bytes`.
 const fn fingerprint_more(mut hash: u64, mut rest: &[u8]) -> u64 {
+    /// Fixed (standard): the prime of FNV-1a on 64 bits, as the hash defines it.
     const PRIME: u64 = 0x0100_0000_01b3;
     while let Some((byte, after)) = rest.split_first() {
         hash = (hash ^ *byte as u64).wrapping_mul(PRIME);

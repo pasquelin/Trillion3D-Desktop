@@ -129,7 +129,7 @@ fn chosen_sections(names: &[String]) -> Result<Vec<Section>> {
             Section::named(name).ok_or_else(|| {
                 Error::Usage(format!(
                     "`{name}` is not a section of the conformity check: {}",
-                    joined_names(&Section::ALL)
+                    joined_names(Section::ALL)
                 ))
             })
         })

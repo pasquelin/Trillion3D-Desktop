@@ -22,7 +22,7 @@ const CODE_FOLDER: &str = "src/";
 const RUST_EXTENSION: &str = ".rs";
 /// The folder of its templates, and the extensions of a template.
 const TEMPLATE_FOLDER: &str = "templates/";
-const TEMPLATE_EXTENSIONS: [&str; 2] = [".md", ".txt"];
+const TEMPLATE_EXTENSIONS: &[&str] = &[".md", ".txt"];
 
 /// The source at `$path`, relative to the package, with the fingerprint of the bytes of
 /// `$file` when the binary was built: a constant of its own each, so that no evaluation at
@@ -36,7 +36,7 @@ macro_rules! source {
 
 /// Each source, relative to the package, with the fingerprint of the bytes it had when the
 /// binary was built.
-const SOURCES: [(&str, u64); 25] = [
+const SOURCES: &[(&str, u64)] = &[
     source!("Cargo.toml", "../Cargo.toml"),
     source!("src/crate_map.rs", "crate_map.rs"),
     source!("src/lib.rs", "lib.rs"),

@@ -460,7 +460,7 @@ fn say(progress: &mut dyn Write, line: &str) -> Result<()> {
 /// The dependency of the licence exclusions a manifest declares, if any: a key of that name, in
 /// any table (`[dependencies]`, a table of a target, `[patch]`…).
 fn excluded_dependency(manifest: &Document) -> Option<&'static str> {
-    BENCH_LICENCE_EXCLUSIONS.into_iter().find(|name| {
+    BENCH_LICENCE_EXCLUSIONS.iter().copied().find(|name| {
         let named = |path: &[String]| path.iter().any(|key| key == name);
         manifest.entries.iter().any(|entry| named(&entry.path))
             || manifest.tables.iter().any(|table| named(table))

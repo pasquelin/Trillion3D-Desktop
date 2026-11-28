@@ -67,27 +67,27 @@ const RUST_EXTENSION: &str = ".rs";
 // compared to an identifier without a text of its own. A keyword written raw (`r#unsafe`) is
 // an identifier, not the keyword.
 /// The attribute that lowers a lint level.
-const ALLOW: [&str; 2] = ["allow", "r#allow"];
+const ALLOW: &[&str] = &["allow", "r#allow"];
 /// The attribute that expects a lint, with its reason.
-const EXPECT: [&str; 2] = ["expect", "r#expect"];
+const EXPECT: &[&str] = &["expect", "r#expect"];
 /// The attribute that gives the file of a module.
-const PATH: [&str; 2] = ["path", "r#path"];
+const PATH: &[&str] = &["path", "r#path"];
 /// The condition that holds attributes.
-const CFG_ATTR: [&str; 2] = ["cfg_attr", "r#cfg_attr"];
+const CFG_ATTR: &[&str] = &["cfg_attr", "r#cfg_attr"];
 /// The attributes that set a lint level, or hold one: read in the content of a call of a
 /// macro.
-const LINT_ATTRIBUTES: [[&str; 2]; 3] = [ALLOW, EXPECT, CFG_ATTR];
+const LINT_ATTRIBUTES: &[&[&str]] = &[ALLOW, EXPECT, CFG_ATTR];
 /// The attributes read by `syn`: every other one (`doc`, `derive`, `cfg`…) finds nothing, and
 /// is left to the reading of its tokens.
-const READ_ATTRIBUTES: [[&str; 2]; 4] = [ALLOW, EXPECT, PATH, CFG_ATTR];
+const READ_ATTRIBUTES: &[&[&str]] = &[ALLOW, EXPECT, PATH, CFG_ATTR];
 /// The module of `forget`.
-const MEM: [&str; 2] = ["mem", "r#mem"];
+const MEM: &[&str] = &["mem", "r#mem"];
 /// The function that skips the drop of a value.
-const FORGET: [&str; 2] = ["forget", "r#forget"];
+const FORGET: &[&str] = &["forget", "r#forget"];
 /// The macro that brings in the text of a file.
-const INCLUDE: [&str; 2] = ["include", "r#include"];
+const INCLUDE: &[&str] = &["include", "r#include"];
 /// The keywords that may stand before `!` in an expression (`if !(…)`): no name of a macro.
-const EXPRESSION_KEYWORDS: [&str; 7] = ["if", "while", "match", "return", "break", "in", "yield"];
+const EXPRESSION_KEYWORDS: &[&str] = &["if", "while", "match", "return", "break", "in", "yield"];
 /// What opens an identifier written raw (`r#mem`).
 const RAW_PREFIX: &str = "r#";
 /// The ending of the name of a function that skips a check of its caller's.
@@ -95,7 +95,7 @@ const UNCHECKED_SUFFIX: &str = "_unchecked";
 /// The parts of an identifier refused wherever they stand in it, each with the kind of its
 /// finding: a change of type that skips the checks, a cell that skips the borrow rules, a value
 /// whose drop is skipped.
-const REFUSED_PARTS: [(&str, &str); 3] = [
+const REFUSED_PARTS: &[(&str, &str)] = &[
     ("transmute", "transmute"),
     ("UnsafeCell", "unsafe-cell"),
     ("ManuallyDrop", "manually-drop"),
@@ -182,21 +182,24 @@ fn walk(stream: TokenStream, content: Content, reading: &mut Reading) {
 /// `name !`, whatever its delimiters (`m![…]`, `m!(…)`, `m! {…}`). An attribute (`#![…]`), an
 /// array or an index (`[…]`, `t[…]`), a negation after a keyword (`if !(…)`) is none.
 fn is_macro_call(tokens: &[TokenTree], at: usize) -> bool {
-    let before = |back: usize| at.checked_sub(back).and_then(|place| tokens.get(place));
-    is_punct(before(1), '!')
-        && matches!(before(2), Some(TokenTree::Ident(name)) if !is_one_of(name, &EXPRESSION_KEYWORDS))
+    matches!(
+        tokens.get(..at).unwrap_or_default(),
+        [.., TokenTree::Ident(name), TokenTree::Punct(bang)]
+            if bang.as_char() == '!' && !is_one_of(name, EXPRESSION_KEYWORDS)
+    )
 }
 
 /// When the token at `at` of `tokens` follows `#` or `#!`, as the brackets of an attribute do:
 /// the line of its `#`.
 fn hash_line(tokens: &[TokenTree], at: usize) -> Option<u32> {
-    let before = |back: usize| at.checked_sub(back).and_then(|place| tokens.get(place));
-    let hash = if is_punct(before(1), '#') {
-        before(1)
-    } else if is_punct(before(1), '!') && is_punct(before(2), '#') {
-        before(2)
-    } else {
-        None
+    let hash = match tokens.get(..at).unwrap_or_default() {
+        [.., TokenTree::Punct(hash)] if hash.as_char() == '#' => Some(hash),
+        [.., TokenTree::Punct(hash), TokenTree::Punct(bang)]
+            if hash.as_char() == '#' && bang.as_char() == '!' =>
+        {
+            Some(hash)
+        }
+        _ => None,
     };
     hash.map(|hash| line_of(hash.span()))
 }
@@ -242,8 +245,8 @@ fn read_macro_content(tokens: &[TokenTree], reading: &mut Reading) {
 /// out only when the file holds what is searched inside a word.
 fn ident_hatches(ident: &Ident, tokens: &[TokenTree], at: usize, reading: &mut Reading) {
     let before = at.checked_sub(1).and_then(|before| tokens.get(before));
-    let next = tokens.get(at + 1);
-    let after_next = tokens.get(at + 2);
+    let following = tokens.get(at + 1..).unwrap_or_default();
+    let (next, after_next) = (following.first(), following.get(1));
     let next_ident =
         |wanted: &str| matches!(next, Some(TokenTree::Ident(ident)) if *ident == wanted);
     if ident == "unsafe" {
@@ -265,13 +268,13 @@ fn ident_hatches(ident: &Ident, tokens: &[TokenTree], at: usize, reading: &mut R
                 );
             }
         }
-    } else if is_one_of(ident, &MEM) {
+    } else if is_one_of(ident, MEM) {
         if is_path_separator(next, after_next)
-            && matches!(tokens.get(at + 3), Some(TokenTree::Ident(word)) if is_one_of(word, &FORGET))
+            && matches!(following, [_, _, TokenTree::Ident(word), ..] if is_one_of(word, FORGET))
         {
             reading.hatch("mem-forget", "`mem::forget`".to_owned());
         }
-    } else if is_one_of(ident, &INCLUDE)
+    } else if is_one_of(ident, INCLUDE)
         && let (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(group))) = (next, after_next)
         && bang.as_char() == '!'
     {
@@ -296,7 +299,7 @@ fn ident_hatches(ident: &Ident, tokens: &[TokenTree], at: usize, reading: &mut R
     }
     if reading.parts_in_text {
         let name = written(ident);
-        for (part, kind) in REFUSED_PARTS {
+        for &(part, kind) in REFUSED_PARTS {
             if name.contains(part) {
                 reading.hatch(kind, format!("`{name}`"));
             }
@@ -345,9 +348,9 @@ fn attribute(tokens: &[TokenTree], reading: &mut Reading) {
         // An attribute `syn` cannot read as a meta item: its first word still says what it
         // is, and a lint level without a reason it can see is refused.
         Err(_) => {
-            if is_one_of(ident, &ALLOW) {
+            if is_one_of(ident, ALLOW) {
                 reading.hatch("allow-attribute", "`#[allow]`".to_owned());
-            } else if is_one_of(ident, &EXPECT) {
+            } else if is_one_of(ident, EXPECT) {
                 reading.hatch(
                     "expect-without-reason",
                     "`#[expect]` the check cannot read".to_owned(),
@@ -364,9 +367,9 @@ fn meta_item(meta: &Meta, reading: &mut Reading) {
     let Some(name) = meta.path().get_ident() else {
         return;
     };
-    if is_one_of(name, &ALLOW) {
+    if is_one_of(name, ALLOW) {
         reading.hatch("allow-attribute", "`#[allow]`".to_owned());
-    } else if is_one_of(name, &EXPECT) {
+    } else if is_one_of(name, EXPECT) {
         let has_reason = arguments(meta).is_some_and(|items| {
             items
                 .iter()
@@ -378,7 +381,7 @@ fn meta_item(meta: &Meta, reading: &mut Reading) {
                 "`#[expect]` without `reason = \"…\"`".to_owned(),
             );
         }
-    } else if is_one_of(name, &PATH) {
+    } else if is_one_of(name, PATH) {
         if let Meta::NameValue(pair) = meta
             && let syn::Expr::Lit(syn::ExprLit {
                 lit: syn::Lit::Str(target),
@@ -391,7 +394,7 @@ fn meta_item(meta: &Meta, reading: &mut Reading) {
                 format!("`#[path]` of `{}`, a file that is not Rust", target.value()),
             );
         }
-    } else if is_one_of(name, &CFG_ATTR)
+    } else if is_one_of(name, CFG_ATTR)
         && let Some(items) = arguments(meta)
     {
         // The first item is the condition; the others are attributes.

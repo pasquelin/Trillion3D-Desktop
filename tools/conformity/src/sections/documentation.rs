@@ -14,8 +14,7 @@ use crate::vocabulary_patterns::{
 
 /// The languages of a code block refused in the documentation: C, C++ and the shading
 /// languages; those of the studied engine are added from its patterns.
-const CODE_BLOCK_LANGUAGES: [&str; 9] =
-    ["c", "cc", "cpp", "c++", "cxx", "h", "hpp", "hlsl", "glsl"];
+const CODE_BLOCK_LANGUAGES: &[&str] = &["c", "cc", "cpp", "c++", "cxx", "h", "hpp", "hlsl", "glsl"];
 
 /// The directive of C that includes a file, before `<` or `"`.
 const INCLUDE_DIRECTIVE: &str = "include";
@@ -27,10 +26,10 @@ const HEADER_EXTENSION: &str = "h";
 const HEADER_STEM: usize = 3;
 
 /// The folders under which a system keeps the home of each user, on macOS and Linux.
-const HOME_FOLDERS: [&str; 2] = ["/Users/", "/home/"];
+const HOME_FOLDERS: &[&str] = &["/Users/", "/home/"];
 /// The home of a user on Windows, after the letter of a drive; and the same with its separator
 /// doubled, as a text of Rust, JSON or TOML writes it.
-const WINDOWS_HOMES: [&str; 2] = [":\\Users", ":\\\\Users"];
+const WINDOWS_HOMES: &[&str] = &[":\\Users", ":\\\\Users"];
 /// What may follow the name of a user to end a path of macOS or Linux, besides a separator: a
 /// quote, a backquote, or the end of the line, when the path is absolute (its first `/` after no
 /// character of a path), so that a folder `home` inside a relative path is no home.
@@ -165,14 +164,19 @@ fn engine_like_identifiers(line: &str) -> Vec<&str> {
             && bytes
                 .get(at)
                 .is_some_and(|byte| ENGINE_IDENTIFIER_PREFIXES.as_bytes().contains(byte))
-            && bytes.get(at + 1).is_some_and(u8::is_ascii_uppercase)
-            && bytes.get(at + 2).is_some_and(u8::is_ascii_lowercase)
-            && bytes.get(at + 3).is_some_and(u8::is_ascii_lowercase);
+            && matches!(
+                bytes.get(at + 1..),
+                Some([capital, small, next_small, ..])
+                    if capital.is_ascii_uppercase()
+                        && small.is_ascii_lowercase()
+                        && next_small.is_ascii_lowercase()
+            );
         if !starts {
             at += 1;
             continue;
         }
-        let mut end = at + 4;
+        // The capital and the small letters are letters: the identifier runs on from them.
+        let mut end = at + 1;
         while bytes.get(end).is_some_and(u8::is_ascii_alphanumeric) {
             end += 1;
         }

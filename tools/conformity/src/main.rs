@@ -29,9 +29,13 @@ use conformity_check::{
 };
 use serde_json::{Value, json};
 
-/// The exit statuses (docs/design/commandes.md §3.12.1).
+/// Fixed (format): the exit status of a repository that does not conform, the one set of the
+/// tooling (docs/design/commandes.md §3.12.1).
 const EXIT_FAILED: u8 = 1;
+/// Fixed (format): the exit status of a command line not understood (commandes.md §3.12.1).
 const EXIT_USAGE: u8 = 2;
+/// Fixed (format): the exit status of a program refused, older than its sources (commandes.md
+/// §3.12.1).
 const EXIT_REFUSED: u8 = 3;
 
 /// The format of the answer in JSON.
