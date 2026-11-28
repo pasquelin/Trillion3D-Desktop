@@ -59,6 +59,7 @@ static FLOCK_RESOURCES: ResourceSet = ResourceSet {
 | `storage = "dense"` (default) or `"keyed"` | in the chunks of the archetypes, or kept by entity outside them (a type few entities have) |
 | `tracking = "rows"` or `"chunks"` (default) | what a change marks: the row, or the whole chunk |
 | `toggle` | the type is a switch, on or off per entity, filtered by `Enabled<T>` |
+| `switched_off_at_birth` | with `toggle`: the switch of a row is off when the row is born, rather than on (a rare event); refused without `toggle` |
 | `role = "authored"`, `"runtime"` (default) or `"derived"` | an authored type is what a scene saves; it must be `Clone` |
 | `replicated` | the type is sent over the network, with the network options built in |
 | `predicted` | a client keeps its own copy and advances it alone, then corrects it from the server; a world that rewinds puts it back. It must be `Copy` and dense, and is never a link |
@@ -66,6 +67,8 @@ static FLOCK_RESOURCES: ResourceSet = ResourceSet {
 | `cosmetic` | local to each machine, never rewound nor sent (the feet, the face, the cloth of a character): of the role `"runtime"`, never `predicted`, `replicated`, `authored` nor `derived` |
 | `group_key` | the rows of each archetype that has the type are grouped by its value, and a query can walk one group alone (`Query::group`); implement `GroupKey` on the type to say its value |
 | `relation(targets = …, on_target_destroyed = …, ordered)` | the type is a link from one entity to others, kept apart from the archetypes (see [Deferred changes](deferred-changes.md), "Links"): `targets` is `"one"` or `"many"`, `on_target_destroyed` is `"remove"`, `"destroy_source"` or `"keep_dangling"`, both required; `ordered` keeps the sources of a target in the order of a key you give by implementing `RelationOrder` |
+| `replace_recorded` | the value changes only through a change of structure (`insert` of the deferred writer, `World::insert_now`, `World::insert_all_now`): each replacement that changes its bits (`SameBits`) writes the record `Replace`, which an observer of the structure sees; never on a link. Writing it in place (a query that writes it, `get_mut`, `TrackedMut`, the raw slice of a chunk) is refused when your code compiles |
+| `companion = Type` | an entity that receives this type without `Type` receives `Type` too, its `Default`, in the same move. Never on a link nor a `keyed` type; `Type` is a dense component with a `Default`, never a group key, without a companion of its own: refused when your code compiles. A declaration written by hand that keeps the type out of the archetypes is refused when the world is made (`ecs.declaration_refused`) |
 | `no_same_bits` | you write the `SameBits` comparison yourself |
 
 An authored type is marked row by row in every build, a replicated or predicted one under its
@@ -182,14 +185,15 @@ A `#[cfg(…)]` on the function takes its declaration away with it.
 |-----|--------|
 | `module = "flock"` (required) | the module that owns the system |
 | `name = "flock.advance"` | its stable name, which starts with the module and a dot (refused otherwise); by default the module, a dot, then the function's name |
-| `after = "…"`, `before = "…"` | runs after or before another system, named by its stable name, or after or before a set of systems, named by its one segment (`[a-z][a-z0-9_]*`) |
-| `phase = "…"` | the phase of the frame it runs in |
+| `after = "…"`, `before = "…"` | runs after or before another system, named by its stable name, or after or before every system of a module of its phase, named by the module's one segment (`[a-z][a-z0-9_]*`); see "The order of a step" below |
+| `phase = "…"` | the phase of the step it runs in: `simulate` (the default), `react`, `publish` or `send`; any other name, `boundary` included, is refused when the step is assembled (`frame.unknown_phase`) |
 | `always` | runs at every step, whatever changed |
 | `exclusive` | takes `&mut World` as its only parameter and runs alone: nothing else runs at the same time |
 | `predicted` | replayed by a client that rewinds (see "Prediction and authority" below) |
 | `cosmetic` | local to each machine: it writes only `cosmetic` types |
 | `derived` | it writes only `derived` types, and gives the same result when it runs twice |
 | `family = "npc_decide"` | a member of a family of systems with a cadence and a budget (see "Families" below); one segment `[a-z][a-z0-9_]*` of a name key, of `NAME_KEY_MAX_BYTES` bytes at most (31), refused otherwise when your code compiles (`base.name_key_invalid`) |
+| `passes = "physics.passes"` | names the key of a setting, an integer with bounds, that gives the count of passes the system is compiled in (`SystemDecl::passes_setting` judges the setting); never on an exclusive system nor a member of a family, and the key is segments `[a-z][a-z0-9_]*` joined by dots: refused when your code compiles (`ecs.passes_refused`) |
 | `touches(A, B)`, `destroys_with(C)` | the types its deferred changes create, add or remove (`touches()`: none), and the types an entity it destroys has (`destroys_with()`: it destroys none); without them it may touch any type and destroy any entity. `touches` decides whether the system runs where the authority is elsewhere (see "Prediction and authority"); `touches` and `destroys_with` decide what a `cosmetic` or `derived` system may record and destroy (see "Classes of state"); a system that says `touches` sends its events by `EventOutbox`, never by its deferred writer. Until the records are checked against them (with the option `rollback`), the world trusts what they say |
 
 A system is never both `cosmetic` and `predicted`, nor `cosmetic` and `derived`, and an
@@ -197,6 +201,30 @@ exclusive system is neither `cosmetic` nor `derived` (what it writes is not decl
 rule of its class could be checked), nor in a family: refused when your code compiles, on the
 key in cause. A key that takes no value given one (`predicted = true`), `touches = "Body"` or
 `family(npc)` is refused with the form to write.
+
+### The order of a step
+
+A step runs its phases in their order: `simulate`, `react`, `publish`, then `send`; the
+changes deferred in `simulate` and in `react` are applied at the end of their phase. Inside a
+phase, `after` and `before` order the systems:
+
+- by a stable name (`after = "physics.solve"`), the system follows or precedes that system;
+- by a module's name (`after = "physics"`), it follows every system of the module that runs in
+  its own phase, or precedes them all with `before`. The systems of the module in another phase
+  are already ordered by the phases, and are not aimed at.
+
+A module's name aims only at the systems of the module that run in the phase. A constraint
+towards a system or a module the project does not hold binds nothing: the system keeps its
+place. So does a constraint towards a module with no system in the phase, when one of its
+systems runs in a phase the order of the phases already puts on the right side, even if
+another runs on the wrong side: it is neither bound nor refused. A constraint that the order
+of the phases contradicts is refused when the step is assembled (`frame.order_cycle`): after a
+system of a later phase, before one of an earlier phase, and towards a module with no system
+in the phase whose systems all run in phases that contradict it (`after = "net"` from
+`simulate`, when all of `net` runs in `send`). A module is judged by the systems it declares,
+whatever a world keeps of them, so a project is accepted or refused the same in every world.
+So is a cycle refused, and a system ordered against itself or its own module. Two systems
+without a constraint between them keep the order of their declaration.
 
 ### Prediction and authority
 
@@ -305,15 +333,34 @@ A `cosmetic` system reads predicted types freely: the cloth follows the body.
 
 A family groups systems that do not run in full at every step: the decisions of the
 characters one step in four, a search cut by a budget, the physics in several passes per step.
-The family, its cadence and its budget will be declared to the template of the step, which will
-give its systems a quota parameter (`StepQuota`, written by the frame). A system joins a family with
+The module declares the family, its cadence and its budget to the template of the step
+(`SystemFamily` in `Families`; a name taken twice is refused with `frame.family_duplicate`, a
+default budget out of `FAMILY_BUDGET_PERMILLE` with `setting.out_of_range`), which gives its
+systems a quota parameter (`StepQuota`, of the frame): a system of a family takes it.
+
+The cadence is every step, one step in n, a rate of its own, or up to n passes per step. One
+step in n is spread **entity by entity**: the door stays open at each step, and
+`StepQuota::is_due(entity)` says whether an entity is due at this step — each entity once every n
+steps, at its own step, the same on a replay. A walk skips the rows not due with one comparison
+each, no division. A family at a rate of its own keeps its door shut off its rate.
+
+The quota is the **family's**, not each system's: at the opening of the step, the budget of the
+family, a fraction of the step, divided by the mean time of a unit of work of the family over
+the steps before (`frame.family.quota_weight` weighs each new measure), is shared among the
+nodes of the family in the step — its systems times its passes — in the order of their ranks,
+the remainder one unit each to the first nodes. Each node has one unit at least. A system serves
+`StepQuota::units()` units, its share, and says how many it served with `StepQuota::served`
+(for a family of one step in n, the entities due it served). The share never depends on which
+worker runs first: the same step makes the same world. A family named by a system but
+declared by no module is refused when the step is assembled (`frame.family_unknown`). A
+system joins a family with
 `#[system(family = "npc_decide")]`; an exclusive system cannot (`ecs.family_on_exclusive`,
 refused when your code compiles, and when a declaration written by hand is built): it is a
 barrier, never cut by a quota.
 
-Every parameter may shut its system's door at a step (`SystemNeed::gate`): the quota will,
-off its cadence or when it gives nothing. The door is read first, before anything else, so a
-system off its cadence costs one read and runs no block. A step it asked for with `WakeAt` that
+Every parameter may shut its system's door at a step (`SystemNeed::gate`): the quota does,
+off its cadence, past the passes of the step, or when it gives nothing. The door is read
+first, before anything else, so a system off its cadence costs one read and runs no block. A step it asked for with `WakeAt` that
 passes while its door is shut does not wake the graph at each step: the system keeps it, and
 runs when its door opens again. What a quota does not serve waits for the next step: serve the
 rows in the order of the walk, from a cursor kept in a resource of
@@ -321,15 +368,33 @@ your module (`predicted` when the family is, so that a rewind puts it back). The
 walk depends neither on the size of the chunks nor on the machine, so the same rows are served
 everywhere.
 
+A node of a family runs as one task: its share is served once, in the order of the rows of its
+first query, the same on every machine whatever the cores and the size of the blocks; the other
+nodes of the step stay parallel. A family of several passes per step holds in one phase: its
+systems declaring two phases is refused when the step is assembled
+(`frame.family_across_phases`), since its passes follow each other with no point where changes
+are applied between them. In the order of its phase it is one block, placed pass by pass at the
+place of its first member: « after S » follows the last pass of S, « before S » precedes its
+first, and a system that should sit between two members of the block is refused
+(`frame.order_cycle`). Two systems without a constraint between them keep the order of their
+declaration.
+
 A family of several passes per step has one node per pass, each built for its pass
 (`SystemSetup::pass`, which a parameter reads with `NeedBuild::pass`), the passes one after the
 other. A pass sees what the one before wrote. The entities created and destroyed in the passes
-are changed once, at the end of the last pass, in the order of the passes. A pass the step
-does not make (fewer passes than compiled) will run nothing, its door shut by the quota. Each pass reads its inboxes and the
+are changed once, at the end of the last pass, in the order of the passes: the template of the
+step places every pass inside its phase, and the point where the phase's changes are applied
+after the last. A pass the step
+does not make (fewer passes than compiled) runs nothing, its door shut by the quota. The graph
+is compiled for the bound of the cadence (`SubSteps(n)`); the passes of a step are the module's
+own setting when it gives one with its family (`FamilyPasses`, the set and the reading of the
+value), read again at the boundary of a step when its copy changes; a value past the bound
+compiled is said in the journal, and the passes before stay. `StepQuota::passes()` gives the
+passes of the step, `StepQuota::sub_step_ns()` the duration of one. Each pass reads its inboxes and the
 rows added as a system of its own: a system that reads events in each of four passes sees
 them four times. To handle them once, read them at the pass 0 only: a parameter of your own
 reads its pass when it is built (`NeedBuild::pass`) and its family (`NeedBuild::family`), as
-the quota will.
+the quota does.
 
 ### When a system runs
 
@@ -401,6 +466,7 @@ alone, one after the other, in the order of the graph.
 | `ecs.cosmetic_write_refused` | a `cosmetic` system that writes, touches or destroys with a type that is not `cosmetic`, or writes a `predicted` resource (take `predicted` off the resource, or write it elsewhere), or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `cosmetic` types |
 | `ecs.derived_write_refused` | a `derived` system that writes, touches or destroys with a type that is not `derived`, or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `derived` types |
 | `ecs.ui_type_predicted` | a type of the interface declared `predicted`: refused when your code compiles, and when a declaration written by hand is frozen |
+| `ecs.passes_refused` | a system in `passes` that is exclusive, a member of a family, or whose key is not segments joined by dots: refused when your code compiles, and when a declaration written by hand is built; a setting no setting of the build has, or one that is not an integer with bounds, refused by `SystemDecl::passes_setting` |
 
 ## Trying a system: `TestWorld`
 

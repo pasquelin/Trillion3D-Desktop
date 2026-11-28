@@ -480,13 +480,19 @@ impl Writer {
                 }
             }
             ValueKind::WorldPosition => {
-                // Three coordinates, each checked by the reader against the bounds.
+                // One coordinate per axis of the maths, each checked by the reader against
+                // the bounds.
                 let mut coordinate = Map::new();
                 coordinate.insert("type".to_owned(), Value::from("number"));
                 if let Some(bounds) = range {
                     insert_bounds(&mut coordinate, bounds);
                 }
-                return json!({"type": "array", "items": coordinate, "minItems": 3, "maxItems": 3});
+                return json!({
+                    "type": "array",
+                    "items": coordinate,
+                    "minItems": t3dd_math::AXES,
+                    "maxItems": t3dd_math::AXES,
+                });
             }
             ValueKind::StableId => {
                 map.insert("type".to_owned(), Value::from("string"));
@@ -775,6 +781,10 @@ mod tests {
         let desc = <Placed as t3dd_reflect::Reflected>::TYPE_DESC;
         let schema = schema_of(desc, SchemaStyle { texts: false });
         let coordinate = &schema["properties"]["at"]["items"];
+        // The published format: a world position is a list of exactly three numbers, written
+        // out here so that the schema cannot change with the axes of the maths unseen.
+        assert_eq!(schema["properties"]["at"]["minItems"], 3, "{schema}");
+        assert_eq!(schema["properties"]["at"]["maxItems"], 3, "{schema}");
         assert_eq!(coordinate["type"], "number", "{schema}");
         assert_eq!(coordinate["minimum"], -10.0, "{schema}");
         assert_eq!(coordinate["maximum"], 10.0, "{schema}");

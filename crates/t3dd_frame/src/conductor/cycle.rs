@@ -29,6 +29,7 @@ use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
+use crate::service::{ServiceGraph, ServiceHook};
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
 
 /// The graphs a track is born with, compiled off the frame and bound: its steps, its service,
@@ -37,8 +38,8 @@ use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
 pub struct TrackGraphs {
     /// The graph of its steps.
     pub step: BoundGraph,
-    /// The graph of its service lot.
-    pub service: BoundGraph,
+    /// The graph of its service lot, and whether it is the main one.
+    pub service: ServiceGraph,
     /// Its other graphs, which its hook may name.
     pub more: Vec<BoundGraph>,
 }
@@ -112,6 +113,8 @@ struct TrackEntry {
     lots: [u64; LotKind::TRACK_KINDS],
     refused: [u64; LotKind::TRACK_KINDS],
     steps: u64,
+    /// Whether its graph of service is the main one: only then may it be the main track.
+    main_service: bool,
 }
 
 /// What the conductor keeps of an output stage.
@@ -297,6 +300,9 @@ pub struct FrameConductor {
     entries: Vec<Option<TrackEntry>>,
     main_track: Option<TrackId>,
     main_load: Option<Box<MainServiceLoad>>,
+    /// The hook of the service lot placed while the main service state was out in a lot:
+    /// placed in it when it comes back (frame-L3, amendment 12 point 65).
+    kept_service_hook: Option<Option<ServiceHook>>,
     service_due: Option<Nanos>,
     stages: Vec<StageEntry>,
     master: Option<(OutputId, bool)>,
@@ -341,6 +347,19 @@ fn image_input(carrier: &mut Option<Box<dyn RunInput>>) -> Option<&mut ImageInpu
 #[inline]
 fn entry_in(entries: &mut [Option<TrackEntry>], track: TrackId) -> Option<&mut TrackEntry> {
     entries.get_mut(usize::from(track.to_raw()))?.as_mut()
+}
+
+/// The main service state `load` comes home, from a lot back or refused: a hook placed while
+/// it was out (`kept`) is placed in it. A borrow of these two fields alone, beside the entries.
+fn home_main_load(
+    home: &mut Option<Box<MainServiceLoad>>,
+    kept: &mut Option<Option<ServiceHook>>,
+    mut load: Box<MainServiceLoad>,
+) {
+    if let Some(hook) = kept.take() {
+        load.hook = hook;
+    }
+    *home = Some(load);
 }
 
 /// The steps a run played, from how it ended.
@@ -476,7 +495,7 @@ impl FrameConductor {
             .map_err(|error| errors::graph(&error))?;
         let clock = scheduler.clock();
         let owners = settings.tracks_initial.saturating_add(1);
-        Ok(Self {
+        let mut conductor = Self {
             settings: *settings,
             drive,
             waiter,
@@ -499,6 +518,7 @@ impl FrameConductor {
             entries: Vec::with_capacity(settings.tracks_initial),
             main_track: None,
             main_load: Some(Box::new(MainServiceLoad::new(owners))),
+            kept_service_hook: None,
             service_due: None,
             stages: Vec::new(),
             master: None,
@@ -517,7 +537,25 @@ impl FrameConductor {
             last_now: clock.now(),
             stop: Arc::new(AtomicBool::new(false)),
             status: ConductorStatus::default(),
-        })
+        };
+        // The hook of end of the lots of steps (frame-L3): a step a failed run leaves is closed
+        // on the worker, before its world comes back. Placed here, so that no host forgets it;
+        // the port is new, so the placing holds.
+        let _ = crate::step::place_step_hooks(&mut conductor);
+        Ok(conductor)
+    }
+
+    /// Places the hook of the service lot of the main track; none removes it (frame-L3).
+    /// Placed at once when the main service state is at home, otherwise kept and placed when
+    /// it comes back: it follows the main track, never a world.
+    pub fn set_service_hook(&mut self, hook: Option<ServiceHook>) {
+        match self.main_load.as_deref_mut() {
+            Some(load) => {
+                load.hook = hook;
+                self.kept_service_hook = None;
+            }
+            None => self.kept_service_hook = Some(hook),
+        }
     }
 
     /// The time of the last cycle, or of the start: what a track added now is anchored at.
@@ -582,15 +620,24 @@ impl FrameConductor {
         Ok(())
     }
 
-    /// The main track: the first added unless set. Its service lot carries the settings
-    /// service. Set, its step gives the period of an image from the next cycle, when no stage
-    /// has a cadence of its own.
+    /// The main track: the first added whose graph of service is the main one, unless set. Its
+    /// service lot carries the settings service and the hook of the service lot. Set, its step
+    /// gives the period of an image from the next cycle, when no stage has a cadence of its
+    /// own.
     ///
     /// # Errors
     ///
-    /// `frame.unknown_track`.
+    /// `frame.unknown_track`; `frame.main_service_missing`, a track whose graph of service is
+    /// not the main one.
     pub fn set_main_track(&mut self, track: TrackId) -> Result<(), FrameError> {
         self.tracks.find(track)?;
+        if !self.entry(track).is_some_and(|entry| entry.main_service) {
+            return Err(t3dd_base::EngineError::new(
+                crate::service::codes::MAIN_SERVICE_MISSING,
+                t3dd_base::message!("the track {track} has no main graph of service: it cannot be the main track", track = track.to_raw();
+                                    hint = "add the track with the graph of ServiceTemplate::main"),
+            ));
+        }
         self.main_track = Some(track);
         // Its step may give the period: computed again at the next cycle.
         self.period_stale = true;
@@ -871,7 +918,13 @@ impl FrameConductor {
         let settings = self.settings.clock_settings(spec.rate, master);
         let raise = self.settings.lockstep_raise(spec.rate, master);
         let spec_rate = spec.rate;
-        let mut sim = SimTrack::new(spec, settings, self.last_now);
+        let mailbox_slots = self.settings.settings_mailbox_slots;
+        let returns_room = mailbox_slots.saturating_mul(RETURNS_PER_MAILBOX_SLOT);
+        // The queue of the track, the one its lots fill, reserved to its list of returns, which
+        // bounds what it holds; the queue of the lot, exchanged at each launch, receives nothing
+        // in a step.
+        let mut sim =
+            SimTrack::new(spec, settings, self.last_now).with_queue_capacity(returns_room);
         let mut fell_back = false;
         if let Some(source) = &self.source {
             let state = source.state();
@@ -887,6 +940,7 @@ impl FrameConductor {
         let step = sim.clock.step();
         let pending = usize::try_from(settings.limits.max_pending_ticks).unwrap_or(usize::MAX);
         let id = self.tracks.add(sim)?;
+        let main_service = graphs.service.main;
         // A failure gives back all it took: the track, and the slots of graph reserved.
         let slots = match Self::install_all(scheduler, graphs) {
             Ok(slots) => slots,
@@ -906,7 +960,6 @@ impl FrameConductor {
                 return Err(error);
             }
         };
-        let mailbox_slots = self.settings.settings_mailbox_slots;
         let carrier: Box<dyn RunInput> =
             Box::new(TrackLot::new(id, world, anchor, step, mailbox_slots));
         let entry = TrackEntry {
@@ -929,6 +982,7 @@ impl FrameConductor {
             lots: [0; LotKind::TRACK_KINDS],
             refused: [0; LotKind::TRACK_KINDS],
             steps: 0,
+            main_service,
         };
         let place = usize::from(id.to_raw());
         while self.entries.len() <= place {
@@ -937,11 +991,10 @@ impl FrameConductor {
         if let Some(slot) = self.entries.get_mut(place) {
             *slot = Some(entry);
         }
-        self.spare_returns.push(SettingsReturns::new(
-            mailbox_slots.saturating_mul(RETURNS_PER_MAILBOX_SLOT),
-        ));
+        self.spare_returns.push(SettingsReturns::new(returns_room));
         self.reserve_owners();
-        if self.main_track.is_none() {
+        // The main track by default: the first added whose graph of service is the main one.
+        if self.main_track.is_none() && main_service {
             self.main_track = Some(id);
         }
         self.retarget(scheduler);
@@ -1025,7 +1078,7 @@ impl FrameConductor {
         };
         Ok(TrackSlots {
             step: install(graphs.step)?,
-            service: install(graphs.service)?,
+            service: install(graphs.service.graph)?,
             more: graphs
                 .more
                 .into_iter()
@@ -1655,12 +1708,15 @@ impl FrameConductor {
     /// home, its sleep is applied.
     fn step_back(&mut self, track: TrackId, mut back: Returned) {
         let stages = self.stages.len();
-        let failed = matches!(back.outcome, RunOutcome::Failed { .. });
         let markers = self.settings.pacing_markers;
         let is_main = self.main_track == Some(track);
         let Some(lot) = back.input.as_any_mut().downcast_mut::<TrackLot>() else {
             return;
         };
+        // A run ended with steps left to play ended inside an open step: paused as a failure
+        // (amendment 13 point 81 (b)).
+        let failed = matches!(back.outcome, RunOutcome::Failed { .. })
+            || (matches!(back.outcome, RunOutcome::Ended { .. }) && lot.plan.ticks > 0);
         let (Some(sim), Some(entry)) = (
             self.tracks.get_mut(track),
             entry_in(&mut self.entries, track),
@@ -1749,12 +1805,26 @@ impl FrameConductor {
         entry.flight = None;
         // The base a lot reached is the base of the next, of steps or of service (§3.6).
         entry.version_base = back.report.version_base_end;
-        if let Some(graph) = graph
-            && scheduler.install_graph(entry.slots.service, graph).is_err()
-        {
-            // Between two lots of the track no run of its graph of service is in flight; a
-            // refusal (a thread's inbox too small) keeps the graph before, and is counted.
-            self.status.service_graphs_refused += 1;
+        if let Some(graph) = graph {
+            if !graph.main && self.main_track == Some(track) {
+                // The main track keeps a main graph: the one before stays.
+                self.status.service_graphs_refused += 1;
+                t3dd_journal::journal!(
+                    warn,
+                    "frame",
+                    "a graph of service that is not the main one was refused for the main track {}: the graph before stays",
+                    track.to_raw()
+                );
+            } else if scheduler
+                .install_graph(entry.slots.service, graph.graph)
+                .is_err()
+            {
+                // Between two lots of the track no run of its graph of service is in flight; a
+                // refusal (a thread's inbox too small) keeps the graph before, and is counted.
+                self.status.service_graphs_refused += 1;
+            } else {
+                entry.main_service = graph.main;
+            }
         }
         entry.carrier = Some(back.input);
         if failed {
@@ -1785,7 +1855,7 @@ impl FrameConductor {
             // Tracks or stages added while it was in flight: the lists reserved then, in
             // exchange for its own (amendment 9, point 30).
             load.exchange_room(&mut self.spare_owner_lists);
-            self.main_load = Some(load);
+            home_main_load(&mut self.main_load, &mut self.kept_service_hook, load);
         }
     }
 
@@ -2189,7 +2259,7 @@ impl FrameConductor {
                         services.give_back(bundle);
                     }
                     if let Some(load) = lot.service.main.take() {
-                        self.main_load = Some(load);
+                        home_main_load(&mut self.main_load, &mut self.kept_service_hook, load);
                     }
                 }
                 entry.carrier = Some(input);
@@ -2203,7 +2273,11 @@ impl FrameConductor {
     /// planned of each track.
     fn prepare_main_load(&mut self, main: TrackId) -> Option<Box<MainServiceLoad>> {
         let mut load = self.main_load.take()?;
+        // One case per place of the table, step 0 for a place without a track; within the
+        // room reserved, never grown.
         load.first_unplanned.clear();
+        let places = load.first_unplanned.capacity();
+        load.first_unplanned.resize(places, TickIndex(0));
         for (id, sim) in self.tracks.iter() {
             let Some(entry) = entry_in(&mut self.entries, id) else {
                 continue;
@@ -2212,8 +2286,8 @@ impl FrameConductor {
                 Some(flight) if flight.kind == LotKind::Step => flight.plan.end(),
                 _ => sim.clock.next_tick(),
             };
-            if load.first_unplanned.len() < load.first_unplanned.capacity() {
-                load.first_unplanned.push((id, first));
+            if let Some(case) = load.first_unplanned.get_mut(usize::from(id.to_raw())) {
+                *case = first;
             }
             if id == main {
                 // The main track's own list travels in its own lot: S1 reads it there.

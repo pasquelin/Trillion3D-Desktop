@@ -624,9 +624,9 @@ pub struct PreparedWait(std::sync::Arc<PreparedWaitWord>);
 #[derive(Debug, Default)]
 struct PreparedWaitWord(AtomicU64);
 
-/// No job started, the deadline not passed.
+/// Fixed (structure): no job started, the deadline not passed: the word a wait starts at.
 const WAIT_PENDING: u64 = 0;
-/// The deadline was answered by `pending`: the caller waits no more.
+/// Fixed (structure): the deadline was answered by `pending`: the caller waits no more.
 const WAIT_ANSWERED: u64 = 1;
 /// Fixed (structure): the call ended: its final envelope goes out.
 const WAIT_OVER: u64 = 2;

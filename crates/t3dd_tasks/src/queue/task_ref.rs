@@ -8,11 +8,12 @@ use crate::graph::GraphWork;
 /// Fixed (structure): the bits below the form, in the format of a reference of a task (§9).
 const FORM_SHIFT: u32 = 62;
 
-/// The form of a task of the reserve: the low 32 bits are its slot in the reserve. Its free
-/// bits above them carry a token of L4 (amendment 21 point 4): a step of a job or a drain of
-/// a lane, never a slot of the reserve.
+/// Fixed (structure): the form of a task of the reserve: the low 32 bits are its slot in the
+/// reserve. Its free bits above them carry a token of L4 (amendment 21 point 4): a step of a
+/// job or a drain of a lane, never a slot of the reserve.
 const FORM_POOLED: u64 = 0;
-/// A node of a graph: a range of its blocks, or the whole node (exclusive, bound).
+/// Fixed (structure): a node of a graph: a range of its blocks, or the whole node
+/// (exclusive, bound).
 const FORM_NODE: u64 = 1;
 /// Fixed (structure): the successors of a node of a graph to release and plan: a range of its
 /// list.
@@ -45,7 +46,7 @@ pub(crate) const START_SHIFT: u32 = 16;
 const TOKEN_SHIFT: u32 = 60;
 /// Fixed (structure): the width of the kind of a token: 2 bits.
 const TOKEN_KIND_MASK: u64 = 0b11;
-/// A token of a step of a job.
+/// Fixed (structure): a token of a step of a job; 0 is a task of the reserve.
 const TOKEN_JOB: u64 = 1;
 /// Fixed (structure): a token of a drain of a lane.
 const TOKEN_LANE: u64 = 2;

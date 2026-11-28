@@ -14,8 +14,8 @@ use crate::schema::{SchemaStyle, envelope_schema, nested_schema, schema_of};
 /// The identifier of the format of the catalogue.
 pub const CATALOG_FORMAT: &str = "t3dd.catalog.v1";
 
-/// The level of API of this registry's general contract: a name, a code, a field never
-/// change meaning within a level.
+/// Fixed (format): the level of API of this registry's general contract, written in the
+/// catalogue: a name, a code, a field never change meaning within a level.
 pub const API_LEVEL: u32 = 1;
 
 /// The module label of a command of the foundation or of the tool, which belongs to no module:

@@ -169,7 +169,7 @@ pub fn key(text: &str) -> NameKey {
 /// A builder of a development host with the three sets.
 pub fn builder() -> SettingsBuilder {
     let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
-    builder.declare_keys("light_kinds", &[key("sun"), key("spot")]);
+    builder.declare_keys("light_kinds", &[key("sun").into(), key("spot").into()]);
     for (module, set) in [
         ("shadow", ShadowSettings::DECL),
         ("render", LevelSettings::DECL),
@@ -191,7 +191,7 @@ pub fn index() -> DeclIndex {
 /// knew.
 pub fn index_without_access() -> DeclIndex {
     let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Game, HostProfile::Development);
-    builder.declare_keys("light_kinds", &[key("sun"), key("spot")]);
+    builder.declare_keys("light_kinds", &[key("sun").into(), key("spot").into()]);
     for (module, set) in [
         ("shadow", ShadowSettings::DECL),
         ("render", LevelSettings::DECL),
