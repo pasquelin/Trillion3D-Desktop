@@ -701,18 +701,22 @@ impl Subscriptions {
                     && alone.is_none_or(|alone| *watch.topic == *alone)
                     && read.topics.contains(&watch.topic)
             }) {
-                let news = newest
-                    .iter()
-                    .find(|(topic, _, _)| *topic == &*watch.topic)
-                    .is_some_and(|(_, seq, gap)| {
-                        *seq > watch.after || (*gap && watch.after <= read.after)
-                    });
+                let found = newest.iter().find(|(topic, _, _)| *topic == &*watch.topic);
+                let news = found.is_some_and(|(_, seq, gap)| {
+                    *seq > watch.after || (*gap && watch.after <= read.after)
+                });
                 if news {
                     watch.told = true;
                     out.push(updated(stream, &watch.uri));
                 }
                 brought |= news || last > watch.after;
-                watch.after = watch.after.max(last);
+                // A gap met by a read from further back may lie past a watch ahead of it: that
+                // watch stays where it is, and the next read, from there, tells it.
+                let ahead_of_a_gap =
+                    found.is_some_and(|(_, _, gap)| *gap) && watch.after > read.after;
+                if news || !ahead_of_a_gap {
+                    watch.after = watch.after.max(last);
+                }
             }
         }
         brought
@@ -1042,6 +1046,31 @@ mod tests {
             5,
             "the later watch, from its own level"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_gap_is_told_to_a_watch_ahead_of_the_read() -> Result<(), String> {
+        let settings = McpSettings::default();
+        let period = Duration::from_millis(u64::from(settings.event_watch_ms()));
+        // Two streams of one topic: one behind, one ahead.
+        let mut subscriptions = watching(&["job.finished"], &[10])?;
+        subscriptions
+            .open(&opening(2, &["job.finished"]), 2, &[Some(40)], &settings)
+            .map_err(|error| error.message)?;
+        subscriptions.answered(2);
+        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        assert_eq!(args_of(&read)?["after"], 10);
+        let gapped = json!({"status": "done", "result": {"events": [], "last": 50,
+                                                            "gaps": ["job.finished: 3"]}});
+        let mut out = Vec::new();
+        subscriptions.watched(&read, Some(gapped.to_string().as_bytes()), &mut out);
+        assert_eq!(out.len(), 1, "the one behind told: {out:?}");
+        // The one ahead stays where it is: the next read starts from it, and tells it.
+        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        assert_eq!(args_of(&read)?["after"], 40);
+        subscriptions.watched(&read, Some(gapped.to_string().as_bytes()), &mut out);
+        assert_eq!(out.len(), 2, "the one ahead told: {out:?}");
         Ok(())
     }
 
