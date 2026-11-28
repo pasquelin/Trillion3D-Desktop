@@ -27,6 +27,14 @@
 //! Until then a running link still wakes the main thread at each refresh, delivering nothing, and
 //! the last image stays visible in the view (that a layer keeps its last content is not
 //! verified).
+//!
+//! **The device and its surfaces** (P194): a surface holds what it uses of the core of its device
+//! (the layer holds the native device; the surface, the Metal 4 queues it set the residency set
+//! of its images on, and the core it shares with the device). The device's end waits for no
+//! surface. Under Metal 4, the end of a surface takes the residency set of its images out of the
+//! queues once no batch may name one of them: its device open, at the service point that sees the
+//! epoch of the end reached; its device destroyed once the GPU reached every value, at once;
+//! destroyed while the GPU worked, never (kept and counted).
 
 use core::cell::RefCell;
 #[cfg(not(target_os = "macos"))]
@@ -62,6 +70,7 @@ use crate::BridgeError;
 use crate::device::{BridgeDevice, DeviceId};
 use crate::memory::TextureFormat;
 use crate::queue::{NativeQueue, QueueObject};
+use crate::residency::ServiceHome;
 
 /// Fixed (standard): the latencies a display link admits, in images (`docs/design/gpu.md` §9,
 /// `APPLE_LINK_LATENCY_FRAMES`; fiche `preferredFrameLatency` of `CAMetalDisplayLink`: "the only
@@ -235,14 +244,78 @@ pub enum HdrMetadata {
 
 /// The layer of a surface, moved between the threads of the surface (P177).
 #[derive(Debug)]
-struct SurfaceLayer(Retained<CAMetalLayer>);
+pub(crate) struct SurfaceLayer(Retained<CAMetalLayer>);
 
 // SAFETY: P177 — Apple declares `CAMetalLayer` `Sendable`, and not `@MainActor` (read on
 // 2026-11-27): the layer may move between threads; `objc2-quartz-core` 0.3.2 marks it neither
 // `Send` nor `Sync`. Its attachment and its size are set with the marker of the main thread
 // (P154); `nextDrawable` and its format are called by the one thread that holds the surface,
-// which is not `Sync`. Nothing shares it by reference: no `Sync`.
+// which is not `Sync`; at the end of a surface of Metal 4, the layer moves to the one thread that
+// takes its residency set out of the queues (P180, P194). Nothing shares it by reference: no
+// `Sync`.
 unsafe impl Send for SurfaceLayer {}
+
+/// The end of a surface of Metal 4 (P180, P194): the residency set of the images of its layer
+/// leaves the queues it was set on once no batch may name one of those images, then the layer and
+/// the queues are let go.
+#[derive(Debug)]
+pub(crate) struct SurfaceEnd {
+    pub(crate) layer: SurfaceLayer,
+    pub(crate) queues: Box<[Retained<ProtocolObject<dyn MTL4CommandQueue>>]>,
+    /// The epoch read at the end of the surface: every batch that may name an image of the layer
+    /// was opened in it or before.
+    pub(crate) epoch: u64,
+}
+
+impl SurfaceEnd {
+    /// The end, waiting for `epoch`.
+    pub(crate) fn at(self, epoch: u64) -> Self {
+        Self { epoch, ..self }
+    }
+
+    /// Whether the epochs reached the epoch of the end: `reached` is `K`.
+    pub(crate) fn reached(&self, reached: u64) -> bool {
+        reached >= self.epoch
+    }
+
+    /// The residency set of the layer leaves the queues, in a pool of its own (P181): the set is
+    /// given to be released later.
+    pub(crate) fn leave(self) {
+        crate::autorelease::per_call(|| {
+            let images = self.layer.0.residencySet();
+            for queue in &self.queues {
+                queue.removeResidencySet(&images);
+            }
+        });
+    }
+
+    /// Keeps the layer, and with it the residency set of its images, until the end of the process:
+    /// the GPU may still read them (P4). The objects kept.
+    pub(crate) fn keep(self) -> usize {
+        crate::keep_forever(&self.layer.0);
+        1
+    }
+}
+
+/// The end of a layer of `device` that no window shows, its residency set on the Metal 4 queues of
+/// the device as a surface sets it: for the tests of the ends, which need no view.
+#[cfg(test)]
+pub(crate) fn unshown_end(device: &BridgeDevice) -> SurfaceEnd {
+    crate::autorelease::per_call(|| {
+        let layer = CAMetalLayer::new();
+        layer.setDevice(Some(device.native()));
+        let queues = metal4_queues(device);
+        let images = layer.residencySet();
+        for queue in &queues {
+            queue.addResidencySet(&images);
+        }
+        SurfaceEnd {
+            layer: SurfaceLayer(layer),
+            queues,
+            epoch: 0,
+        }
+    })
+}
 
 /// An image of a layer, to present (P177).
 #[derive(Debug)]
@@ -680,6 +753,9 @@ pub struct BridgeSurface {
     link_image: Option<LayerImage>,
     /// The Metal 4 queues the residency set of the layer's images is set on (P180).
     queues: Box<[Retained<ProtocolObject<dyn MTL4CommandQueue>>]>,
+    /// The core of the device it shares with the device (P194): its end, after the device's,
+    /// waits for nothing.
+    core: Arc<ServiceHome>,
     missed: u64,
     acquire_expired: u64,
     last_acquire_wait_ns: u64,
@@ -762,6 +838,7 @@ pub fn create_surface(
             sink: None,
             link_image: None,
             queues,
+            core: Arc::clone(device.service_home()),
             missed: 0,
             acquire_expired: 0,
             last_acquire_wait_ns: 0,
@@ -1153,10 +1230,13 @@ impl BridgeSurface {
         // `Release`: what the surface did happens before what the delegate and the sweep do next.
         self.shared.finished.store(true, Ordering::Release);
         if !self.queues.is_empty() {
-            let images = self.layer.0.residencySet();
-            for queue in &self.queues {
-                queue.removeResidencySet(&images);
-            }
+            // Out of the queues once no batch may name an image of the layer (P180, P194): one
+            // retain of the layer, and the queues moved, no allocation but the push of the end.
+            self.core.end_surface(SurfaceEnd {
+                layer: SurfaceLayer(Retained::clone(&self.layer.0)),
+                queues: core::mem::take(&mut self.queues),
+                epoch: 0,
+            });
         }
         // The table of the main thread may be gone already when the surface dies at the end of
         // that thread: then there is nothing left to end.

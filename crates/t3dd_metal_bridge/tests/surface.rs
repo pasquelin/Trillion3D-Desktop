@@ -41,7 +41,7 @@ mod apple {
         CommandPool, Cut, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FinalCopy,
         FrameRateRange, LayerDesc, LayerExtent, MainThreadMarker, MemoryKind, NativeBatch,
         NativeSlot, OpenedDevice, PassStages, SpentBatch, SurfaceImage, TextureDesc, TextureFormat,
-        TextureUsage, create_surface, main_thread, open, prime_this_thread,
+        TextureUsage, create_surface, kept_at_close, main_thread, open, prime_this_thread,
     };
 
     use super::common::{FAULT_DELAY, allocations, floor_adapter, options};
@@ -121,7 +121,7 @@ mod apple {
     }
 
     /// Every test of the binary.
-    const TESTS: [Test; 19] = [
+    const TESTS: [Test; 20] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -191,6 +191,11 @@ mod apple {
             name: "surface_dropped_off_main_thread_ends_without_a_later_call",
             allocation: false,
             body: surface_dropped_off_main_thread_ends_without_a_later_call,
+        },
+        Test {
+            name: "surface_outlives_its_device_without_waiting",
+            allocation: false,
+            body: surface_outlives_its_device_without_waiting,
         },
         Test {
             name: "display_link_wakes_the_present_thread",
@@ -882,6 +887,60 @@ mod apple {
             "the link ended with its surface",
         )?;
         Ok(Outcome::Passed)
+    }
+
+    /// `surface_outlives_its_device_without_waiting` (P194, amendment 5, line 6): a surface that
+    /// presented outlives its device, whose end waits for no surface; after it, the surface still
+    /// takes an image of its layer, which holds the native device, and its own end waits for
+    /// nothing and keeps nothing. The same surface let go with its device open keeps nothing
+    /// either. On each path (the residency set of the images of the layer is on the queues under
+    /// Metal 4; that its end waits for its epoch is shown by `surface_end_waits_for_its_epoch`).
+    fn surface_outlives_its_device_without_waiting(main: MainThreadMarker) -> Ran {
+        each_path(main, outlives_its_device_on)
+    }
+
+    fn outlives_its_device_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let kept = kept_at_close();
+        // The device open when the surface ends.
+        let Some(mut open_first) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        present_once(&mut open_first)?;
+        drop(open_first.surface.take());
+        let opened = &mut open_first.opened;
+        for _ in 0..ROUNDS {
+            must(opened.service.service(&opened.device), "the service point")?;
+        }
+        drop(open_first);
+        // The device destroyed first.
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        present_once(&mut made)?;
+        let Made {
+            opened, surface, ..
+        } = made;
+        drop(opened);
+        let mut surface = some(surface, "the surface")?;
+        let image = some(surface.acquire(), "an image of the layer after its device")?;
+        drop(image);
+        drop(surface);
+        check(
+            kept_at_close() == kept,
+            "the ends of the surface and of its device keep nothing",
+        )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// Presents one image of the surface of `made`, then lets the presenter go: the image shown
+    /// is let go with its parts.
+    fn present_once(made: &mut Made) -> Result<(), String> {
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let image = some(surface.acquire(), "an image")?;
+        let surface = some(made.surface.as_ref(), "the surface")?;
+        let presented = presenter.present(&made.opened.device, surface, image, None)?;
+        check(presented == Ok(()), "the image is presented")
     }
 
     fn display_link_wakes_the_present_thread(main: MainThreadMarker) -> Ran {

@@ -22,15 +22,16 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use crossbeam_queue::ArrayQueue;
+use crossbeam_queue::{ArrayQueue, SegQueue};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLAllocation, MTLDevice, MTLResidencySet, MTLResidencySetDescriptor};
 
 use crate::device::{BridgeDevice, DeviceId, ObjectKind};
-use crate::epoch::{ServiceBusy, ServiceReport};
+use crate::epoch::{Epochs, ServiceBusy, ServiceReport};
 use crate::memory::{self, HeapCreator, NativeObject, NewHeap, ReturnedHeap};
+use crate::surface::SurfaceEnd;
 use crate::table::{NativeSlot, NotYet, ReleaseRefusal, ReleaseStep};
 use crate::{BridgeError, keep_forever};
 
@@ -98,25 +99,110 @@ const HOME_CLOSED_KEPT: u8 = 2;
 /// service point at a time.
 const SERVICE_POINTS: usize = 1;
 
-/// The way back to its device of what a service point let go holds (P183): a bounded queue
-/// without a lock of one place, and the verdict of the destruction of the device. Shared by the
-/// device and its service point.
+/// Fixed (structure): the places for the end of a surface the service point found not reached
+/// yet, and puts back: one, the oldest, which the next ones wait behind.
+const ENDS_WAITING: usize = 1;
+
+/// What a device shares with its service point and with its surfaces (P183, P194): the way back
+/// of what a service point let go holds, a bounded queue without a lock of one place; the ends of
+/// the surfaces whose images a batch may still name; the epochs of the device; and the verdict of
+/// the destruction of the device. Its count is the shared ownership of the core of the device:
+/// the device and each live surface hold one (one increment and one decrement per surface), and
+/// the last holder lets it go without waiting for anything.
 #[derive(Debug)]
 pub(crate) struct ServiceHome {
     core: ArrayQueue<ServiceCore>,
+    /// The ends of the surfaces of Metal 4 let go while the device lives (P180, P194): each
+    /// leaves the queues once the epochs reach the epoch of its end. Pushed by the end of a
+    /// surface, off the image (a push may allocate a segment); popped by the service point and
+    /// by the destruction of the device, without an allocation.
+    ends: SegQueue<SurfaceEnd>,
+    /// The oldest end the service point found not reached, put back for its next call.
+    waiting: ArrayQueue<SurfaceEnd>,
+    /// The epochs of the device: the epoch of the end of a surface, and the epoch reached.
+    epochs: Arc<Epochs>,
     /// [`HOME_OPEN`], then the verdict of the destruction of the device. `SeqCst`, with the push
-    /// and the pop of the queue: a service point let go pushes then reads it, the destruction
-    /// writes it then pops; whichever pops what came back settles it by the verdict, so that it
-    /// is settled once.
+    /// and the pop of the queues: a service point let go, or the end of a surface, pushes then
+    /// reads it; the destruction writes it then pops; whichever pops what came back settles it by
+    /// the verdict, so that it is settled once.
     closed: AtomicU8,
 }
 
 impl ServiceHome {
-    pub(crate) fn new() -> Arc<Self> {
+    pub(crate) fn new(epochs: Arc<Epochs>) -> Arc<Self> {
         Arc::new(Self {
             core: ArrayQueue::new(SERVICE_POINTS),
+            ends: SegQueue::new(),
+            waiting: ArrayQueue::new(ENDS_WAITING),
+            epochs,
             closed: AtomicU8::new(HOME_OPEN),
         })
+    }
+
+    /// The end of a surface of Metal 4 (P180, P194), on the thread that lets it go, never
+    /// waiting. The device open: the end waits for the epoch read now, which every batch that may
+    /// still name an image of the surface was opened in or before, and the service point that
+    /// sees it reached takes the residency set of the layer out of the queues. The device
+    /// destroyed once the GPU reached every value: out of the queues at once. Destroyed while the
+    /// GPU worked: kept until the end of the process, and counted.
+    pub(crate) fn end_surface(&self, end: SurfaceEnd) {
+        match self.closed.load(Ordering::SeqCst) {
+            HOME_OPEN => {
+                let end = end.at(self.epochs.current());
+                self.ends.push(end);
+                let verdict = self.closed.load(Ordering::SeqCst);
+                if verdict != HOME_OPEN {
+                    // The destruction may have emptied the queue before this push: settled here.
+                    crate::device::count_kept(self.settle_ends(verdict));
+                }
+            }
+            verdict => crate::device::count_kept(Self::settle_end(end, verdict)),
+        }
+    }
+
+    /// The ends of surfaces whose epoch is reached leave the queues, at a service point, the oldest
+    /// first; the first not reached is put back, and the ones after it wait behind it.
+    ///
+    /// Cost when no surface ended: one atomic read and two pops of empty queues; no allocation.
+    fn serve_ends(&self) {
+        let reached = self.epochs.reached();
+        while let Some(end) = self.waiting.pop().or_else(|| self.ends.pop()) {
+            if !end.reached(reached) {
+                // The one place was just emptied, or was empty: the service point alone pushes it.
+                if let Err(end) = self.waiting.push(end) {
+                    crate::device::count_kept(end.keep());
+                }
+                return;
+            }
+            end.leave();
+        }
+    }
+
+    /// The ends of surfaces not settled yet, for the tests.
+    #[cfg(test)]
+    pub(crate) fn ends_waiting(&self) -> usize {
+        self.waiting.len() + self.ends.len()
+    }
+
+    /// Settles every end of a surface waiting, by the verdict of the destruction of the device.
+    /// The objects kept.
+    fn settle_ends(&self, verdict: u8) -> usize {
+        let mut kept = 0;
+        while let Some(end) = self.waiting.pop().or_else(|| self.ends.pop()) {
+            kept += Self::settle_end(end, verdict);
+        }
+        kept
+    }
+
+    /// Settles the end of a surface once its device is destroyed: out of the queues if the GPU
+    /// reached every value, else kept until the end of the process. The objects kept.
+    fn settle_end(end: SurfaceEnd, verdict: u8) -> usize {
+        if verdict == HOME_CLOSED_DONE {
+            end.leave();
+            0
+        } else {
+            end.keep()
+        }
     }
 
     /// What a service point let go held, for the next service point of the device: `None` while
@@ -137,9 +223,11 @@ impl ServiceHome {
             HOME_CLOSED_KEPT
         };
         self.closed.store(verdict, Ordering::SeqCst);
-        self.core
+        let kept = self
+            .core
             .pop()
-            .map_or(0, |core| Self::settle(core, verdict))
+            .map_or(0, |core| Self::settle(core, verdict));
+        kept + self.settle_ends(verdict)
     }
 
     /// Settles what a service point held once its device is destroyed: given back if the GPU
@@ -223,7 +311,13 @@ impl ServicePoint {
     /// on the stack; one `try_recv` of the heaps back, and one pass over the heaps being given
     /// back.
     pub fn service(&mut self, device: &BridgeDevice) -> Result<ServiceReport, ServiceError> {
-        self.core().map_err(ServiceError::Refused)?.service(device)
+        let report = self
+            .core()
+            .map_err(ServiceError::Refused)?
+            .service(device)?;
+        // The ends of the surfaces whose epoch is reached now (P180, P194).
+        self.home.serve_ends();
+        Ok(report)
     }
 
     /// Tries to give back the object of `slot` (F11 `release`, P27): refused, with nothing

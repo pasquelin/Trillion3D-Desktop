@@ -370,7 +370,7 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
     // The way back of the heaps their placers let go (P182): a place for every heap the device
     // may have, reserved here.
     let (heap_home, heaps_back) = std::sync::mpsc::sync_channel(options.max_heaps);
-    let service_home = ServiceHome::new();
+    let service_home = ServiceHome::new(Arc::clone(&epochs));
     Ok(OpenedDevice {
         device: BridgeDevice {
             id,
@@ -416,7 +416,8 @@ pub struct BridgeDevice {
     watch: WatchHold,
     /// The way back to the service point of the heaps their placers let go (P182).
     heap_home: SyncSender<ReturnedHeap>,
-    /// The way back of what a service point let go holds (P183).
+    /// The way back of what a service point let go holds (P183), and the core it shares with its
+    /// surfaces (P194).
     service_home: Arc<ServiceHome>,
 }
 
@@ -577,6 +578,11 @@ impl BridgeDevice {
 
     pub(crate) fn bind_table(&self) -> &BindTable {
         &self.bind
+    }
+
+    /// What the device shares with its service point and its surfaces (P183, P194).
+    pub(crate) fn service_home(&self) -> &Arc<ServiceHome> {
+        &self.service_home
     }
 
     /// The one wait of the destruction: whether every queue reaches the last value submitted on
@@ -781,6 +787,13 @@ impl Drop for BridgeDevice {
     /// what the GPU may still read or write, the listener and the blocks included, is kept until
     /// the end of the process, and counted ([`kept_at_close`]). The loss of the device, after
     /// which nothing would be awaited, is read by `metal-pont-L2` (F4).
+    ///
+    /// No surface is awaited (P194): a live surface holds what it uses of the core of the device
+    /// (its layer holds the native device, the queues it set the residency set of its images on,
+    /// and the core it shares with the device), and its end, after this one, waits for nothing:
+    /// the wait reached, the residency set of its images leaves the queues at once; else it is
+    /// kept until the end of the process and counted. No submission can follow: every one borrows
+    /// the device.
     fn drop(&mut self) {
         self.watch.stop_arming();
         let deadline = Instant::now() + self.close_wait;
@@ -2343,6 +2356,50 @@ mod tests {
         LetGoDuringTheWait,
         /// The GPU is held past the wait, which lasts nothing.
         HeldPastTheWait,
+    }
+
+    /// `surface_end_waits_for_its_epoch` (P180, P194, amendment 5, lines 6 and 11): under Metal 4,
+    /// the end of a surface, its device open, waits while a batch opened before it lives and until
+    /// a service point sees its epoch reached; then the residency set of its layer leaves the
+    /// queues. The device destroyed once the GPU reached every value, an end waiting is settled by
+    /// the destruction, and a later end at once (that nothing is kept: the test binary of the
+    /// surface, whose tests run one at a time). Under Metal 3 a surface sets no
+    /// residency set: "skipped", by its name.
+    #[test]
+    fn surface_end_waits_for_its_epoch() {
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        if !adapter.metal4 {
+            eprintln!("skipped: Metal4: the adapter does not take this path");
+            return;
+        }
+        let mut opened = open_on(ApiPath::Metal4);
+        let queue = opened.device.queue(0).must();
+        let mut pool = opened.device.create_pool(queue).must();
+        let batch = opened.device.open_batch(&mut pool, BatchKind::Frame).must();
+        let home = Arc::clone(opened.device.service_home());
+        home.end_surface(crate::surface::unshown_end(&opened.device));
+        settle(&mut opened);
+        assert_eq!(
+            home.ends_waiting(),
+            1,
+            "a batch opened before the end lives"
+        );
+        drop(batch);
+        settle(&mut opened);
+        assert_eq!(home.ends_waiting(), 0, "the epoch of the end is reached");
+        home.end_surface(crate::surface::unshown_end(&opened.device));
+        let after = crate::surface::unshown_end(&opened.device);
+        drop(pool);
+        drop(opened);
+        assert_eq!(home.ends_waiting(), 0, "settled by the destruction");
+        home.end_surface(after);
+        assert_eq!(
+            home.ends_waiting(),
+            0,
+            "settled at once after the destruction"
+        );
     }
 
     /// `device_dropped_with_work_in_flight_frees_nothing_early` (F3, P4): a device destroyed while
