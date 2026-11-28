@@ -642,3 +642,16 @@ fn the_folder_of_the_player_written_in_a_file_of_the_session_takes_effect() {
         file.display()
     );
 }
+
+#[test]
+fn levels_given_that_the_topology_refuses_stop_the_start() {
+    let project = Project::new(None);
+    // More units available on the level than it has.
+    let levels = "cpu.levels=[{\"name\":\"p\",\"available\":16,\"max\":8,\"l1d_bytes\":65536,\"l2_bytes\":4194304,\"cores_per_l2\":4}]";
+    let host = project.launch(&["--fact", levels]);
+    let (status, errors, lines) = host.finish();
+    assert!(!status.success(), "the start stops: {errors}");
+    assert!(errors.contains("engine.fact_invalid"), "{errors}");
+    assert!(errors.contains("cpu.levels"), "{errors}");
+    assert!(lines.is_empty(), "nothing is served: {lines:?}");
+}

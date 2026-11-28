@@ -380,12 +380,18 @@ impl Machine {
     /// Takes `given`, facts given by the launch: when they give the levels of the cores, the
     /// scheduler starts on them, and the units the process may use follow them; every fact
     /// given wins over what the levels give.
-    fn take_given(&mut self, given: &FactSet) {
+    ///
+    /// # Errors
+    ///
+    /// `engine.fact_invalid`: levels given that the topology refuses.
+    fn take_given(&mut self, given: &FactSet) -> Result<(), EngineError> {
         if let Some(topology) = given_topology(
             given.get(LEVELS),
             self.topology.line_bytes(),
             self.topology.page_bytes(),
-        ) {
+        )
+        .map_err(error::fact)?
+        {
             topology_facts(&mut self.facts, &topology);
             self.topology = topology;
             self.given_topology = true;
@@ -393,6 +399,7 @@ impl Machine {
         for (name, value) in given.iter() {
             self.facts.set(name, value.clone());
         }
+        Ok(())
     }
 }
 
@@ -493,7 +500,7 @@ fn freeze(
     let launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
     let given = fact_set(&launched.read.facts);
     let given_device_class = !matches!(given.get(DEVICE_CLASS), FactValue::Absent);
-    machine.take_given(&given);
+    machine.take_given(&given)?;
     builder.add_facts(machine.facts.clone());
     // The files: of the project, of the player, of the session, through the storage.
     let working = working_folder();
@@ -596,7 +603,7 @@ fn freeze(
             .text(&path)?
             .ok_or_else(|| error::fact(format!("{path}: no such file")))?;
         let given = facts_of_text(&text, &path, registry.decl_index())?;
-        machine.take_given(&given);
+        machine.take_given(&given)?;
         let mut pushed = given;
         if machine.given_topology {
             topology_facts(&mut pushed, &machine.topology);

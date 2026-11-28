@@ -183,9 +183,18 @@ pub fn machine_facts(
 /// The topology the levels given describe, on the line and the page read: what the scheduler
 /// starts on when `cpu.levels` is given rather than read. `None` when the fact is not given as
 /// levels.
-pub fn given_topology(levels: &FactValue, line_bytes: u32, page_bytes: u32) -> Option<CpuTopology> {
+///
+/// # Errors
+///
+/// Levels the topology refuses (none, more units available than its most), with the reason:
+/// the start stops, never two sources that say otherwise.
+pub fn given_topology(
+    levels: &FactValue,
+    line_bytes: u32,
+    page_bytes: u32,
+) -> Result<Option<CpuTopology>, String> {
     let FactValue::Levels(levels) = levels else {
-        return None;
+        return Ok(None);
     };
     let described: Vec<LevelDescription> = levels
         .iter()
@@ -201,7 +210,8 @@ pub fn given_topology(levels: &FactValue, line_bytes: u32, page_bytes: u32) -> O
     CpuTopology::from_description(&TopologyDescription::of_levels(
         described, line_bytes, page_bytes,
     ))
-    .ok()
+    .map(Some)
+    .map_err(|refused| format!("the fact {LEVELS} given is refused by the topology: {refused}"))
 }
 
 /// The low power mode and the thermal state the facts give, without allocating: each absent
