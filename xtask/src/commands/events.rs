@@ -41,7 +41,7 @@ pub mod topics {
 
     /// A point of the coverage of the settings ended.
     ///
-    /// The points: the test, the game, the constants of settings, the report.
+    /// The points: the test, the games, the constants of settings, the report.
     #[event_topic(name = "dev.settings_coverage.step_done")]
     pub type CoverageStepDone = CoverageStepPayload;
 }
@@ -108,7 +108,7 @@ pub struct CheckStepPayload {
 #[reflect(name = "dev.coverage_step_payload", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CoverageStepPayload {
-    /// The point: 1 the test, 2 the game, 3 the constants of settings, 4 the report.
+    /// The point: 1 the test, 2 the games, 3 the constants of settings, 4 the report.
     pub point: u64,
     /// 1 passed, 0 failed, 2 not run (the point of the games, until a game is read: the
     /// result says why).

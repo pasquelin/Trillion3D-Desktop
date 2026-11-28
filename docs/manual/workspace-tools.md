@@ -1120,10 +1120,10 @@ synthetic machine. The command, in four points, each the event
    test
    freezes the declarations of `t3dd_settings` only: today the constants of the other crates
    are joined by nothing, and are said unverified (`unverified_setting_constants`, `<key>
-   (<kind>) <- <path> (<file>:<line>)`), without a failure. Once the point of the game reads
-   the declarations of the game, which register the sets of every crate, the constants those
+   (<kind>) <- <path> (<file>:<line>)`), without a failure. Once the point of the games reads
+   the declarations of the games, which register the sets of every crate, the constants those
    declarations name are joined too, and from then on a constant not joined fails the point;
-   a manifest of the game on the disk alone fails nothing. The same
+   a manifest of a game on the disk alone fails nothing. The same
    point fails when two keys of build settings give the same variable of the build (`a.b_c`
    and `a_b.c` both give `T3DD_A_B_C`): it compares the variables written beside the keys in
    the calls of `build_setting!`, which the compilation checks are those of their keys;

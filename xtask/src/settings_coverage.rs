@@ -10,14 +10,15 @@
 //!    `test-all-features` so that no crate is built a second time, what it prints kept: it
 //!    calls the one rule of the coverage, that of `setting.coverage.check`, on the
 //!    declarations present, on every profile of host and every synthetic machine;
-//! 2. `setting.coverage.check` on the game `game`, without a window, through the tool `t3dd`:
-//!    until the game and the tool exist in the workspace, the point says it was not run and
-//!    why; once both exist and the call is not written, the point fails, so that the check
-//!    never passes in silence over a game it did not read;
+//! 2. `setting.coverage.check` on each game checked (the one the call names, or those of
+//!    `dev.crate_graph.game_workspaces`), without a window, through the tool `t3dd`: until a
+//!    game and the tool exist in the workspace, the point says it was not run and why; once
+//!    both exist and the call is not written, the point fails, so that the check never passes
+//!    in silence over a game it did not read;
 //! 3. the join of the listed constants of a default or a bound of a setting
 //!    (`Setting default (<key>):`, `Setting bound (<key>):`, listed by `dev.hardcoded.check`)
 //!    to the constants the declarations name, as the test of point 1 prints them (reglages.md,
-//!    amendment 19, points 16 and 59 (c)), and to those the declarations of the game name once
+//!    amendment 19, points 16 and 59 (c)), and to those the declarations of the games name once
 //!    point 2 reads them: until then, the constants not joined are said
 //!    `unverified_setting_constants`, without a failure; from then on, one not joined fails the
 //!    point. Two keys of numeric build settings that give the same variable fail it too;
@@ -493,8 +494,8 @@ pub fn run_test(root: &Path, echo: &mut dyn Write) -> Result<TestRun> {
     })
 }
 
-/// The report of the coverage, made on `stamp` for the game `game`: the verdict of the test and
-/// what it printed, what the point of the game said.
+/// The report of the coverage, made on `stamp` for the games `games`: the verdict of the test
+/// and what it printed, what the point of the games said.
 pub fn report_of(
     stamp: &str,
     games: &[String],

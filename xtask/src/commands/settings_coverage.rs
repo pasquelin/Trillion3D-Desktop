@@ -103,8 +103,9 @@ pub mod commands {
     ///
     /// Runs the test `settings_coverage` of `t3dd_settings` alone with `--ignored` (every
     /// declaration complete, every default within its bounds on every profile of host and every
-    /// synthetic machine); then `setting.coverage.check` on `game`, without a window, through
-    /// the tool `t3dd`, said not run until the game and the tool exist; then writes the report
+    /// synthetic machine); then `setting.coverage.check` on each game checked (`game`, or the
+    /// games of `dev.crate_graph.game_workspaces`), without a window, through the tool `t3dd`,
+    /// said not run until a game and the tool exist; then writes the report
     /// in `dev.settings_coverage.report_dir` (a folder ignored by git), never over one that
     /// exists (`unavailable`, reason `result_exists`). Each point is the event
     /// `dev.settings_coverage.step_done`. Fails with `dev.settings_coverage.incomplete` when the
@@ -194,6 +195,15 @@ pub mod commands {
         }
     }
 
+    /// What the dry run says of the games `games` it would check: none has its own phrase.
+    pub(super) fn games_checked(games: &[String]) -> String {
+        if games.is_empty() {
+            "checks no game (dev.crate_graph.game_workspaces lists none)".to_owned()
+        } else {
+            format!("checks the games {}", games.join(", "))
+        }
+    }
+
     /// Why the coverage is not whole, its test having run (`ran`) or not: a test that failed
     /// names the settings it found incomplete; one that did not run was not built, or not
     /// found.
@@ -213,12 +223,12 @@ pub mod commands {
         let root = start_root()?;
         let resolved = settings::resolve(&root, &args.session())?;
         let held: SettingsCoverageSettings = resolved.set();
+        let games = games_checked(&args.games(&resolved));
         Ok(Plan {
             summary: format!(
-                "runs the test {} of {} alone, checks the games {}, and writes {} in {}",
+                "runs the test {} of {} alone, {games}, and writes {} in {}",
                 coverage::TEST_NAME,
                 coverage::TEST_PACKAGE,
-                args.games(&resolved).join(", "),
                 coverage::REPORT_FILE,
                 held.report_dir
             ),
@@ -231,10 +241,21 @@ pub mod commands {
 #[cfg(test)]
 mod tests {
     use super::CoverageArgs;
-    use super::commands::not_whole;
+    use super::commands::{games_checked, not_whole};
     use crate::settings::{PROJECT_FILE, Session, resolve};
     use crate::settings_coverage::TEST_NAME;
     use crate::test_support::TemporaryDirectory;
+
+    /// The dry run names the games it would check, and says when there is none, never an
+    /// empty list.
+    #[test]
+    fn the_dry_run_says_the_games_or_that_there_is_none() {
+        assert_eq!(
+            games_checked(&["a".to_owned(), "b".to_owned()]),
+            "checks the games a, b"
+        );
+        assert!(games_checked(&[]).starts_with("checks no game"));
+    }
 
     /// The games checked are the one named, or those of the workspace, which the project file
     /// may change.
