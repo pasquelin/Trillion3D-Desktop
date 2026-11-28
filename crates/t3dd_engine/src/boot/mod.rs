@@ -52,7 +52,7 @@ use self::folders::read_user_folders;
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
 use crate::service_only::{
     JournalWaker, Lent, LoopWaker, RegistryWaker, SAVES_SOURCE, ServiceOnlyLoop, ServiceOnlyWorld,
-    forget_posted_drain, lot_rate,
+    TopologyWait, forget_posted_drain, lot_rate,
 };
 use crate::settings::apply::{ChangedParts, SocleInForce};
 use crate::settings::boundary::BOUNDARY_READER;
@@ -862,6 +862,7 @@ pub(crate) fn start_on(
         stop_due: None,
         active_since_poll: false,
         reread: None,
+        topology_waits: TopologyWait::None,
         drain_refused: false,
     };
     Ok(RunningHost {

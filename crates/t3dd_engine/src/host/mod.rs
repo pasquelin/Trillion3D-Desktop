@@ -42,8 +42,11 @@ pub struct HostState {
     pub(crate) lots: AtomicU64,
     /// The lots that applied a change of a set of settings.
     pub(crate) changed_lots: AtomicU64,
-    /// The times the loop fell asleep.
+    /// The times the loop slept, counted once it woke to work: a return of its park that
+    /// finds nothing to do is no sleep.
     pub(crate) sleeps: AtomicU64,
+    /// Whether the loop is parked, or about to be, nothing to do.
+    pub(crate) asleep: AtomicBool,
     /// The times the registry called the wake of the loop, those that found it awake already
     /// included: shared with what wakes the loop, which holds nothing else of this state.
     pub(crate) wakes: Arc<AtomicU64>,
@@ -63,6 +66,7 @@ impl HostState {
             lots: AtomicU64::new(0),
             changed_lots: AtomicU64::new(0),
             sleeps: AtomicU64::new(0),
+            asleep: AtomicBool::new(false),
             wakes: Arc::new(AtomicU64::new(0)),
             serving: AtomicBool::new(false),
             server: OnceLock::new(),
@@ -75,9 +79,14 @@ impl HostState {
         self.lots.load(Ordering::Acquire)
     }
 
-    /// The times the loop fell asleep so far.
+    /// The times the loop slept so far, each counted once it woke to work.
     pub fn sleeps(&self) -> u64 {
         self.sleeps.load(Ordering::Acquire)
+    }
+
+    /// Whether the loop is parked, or about to be, nothing to do.
+    pub fn asleep(&self) -> bool {
+        self.asleep.load(Ordering::Acquire)
     }
 }
 

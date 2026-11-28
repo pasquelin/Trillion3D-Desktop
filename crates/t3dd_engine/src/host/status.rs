@@ -12,7 +12,7 @@ pub struct HostStatus {
     pub lots: u64,
     /// The lots that applied a change of a set of settings.
     pub changed_lots: u64,
-    /// The times the loop fell asleep, nothing to do.
+    /// The times the loop slept, nothing to do, each counted once it woke to work.
     pub sleeps: u64,
     /// The times the registry called its wake, those that found it awake already included.
     pub wakes: u64,

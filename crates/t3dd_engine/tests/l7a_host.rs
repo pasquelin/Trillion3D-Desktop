@@ -369,7 +369,12 @@ fn reload_host_setting_waits_for_the_next_launch() {
     let project = Project::new(None);
     let mut host = project.launch(&[], &[]);
     let before = current::<JournalSettings>(&host, JournalSettings::DECL).history_records;
-    let written = set(&mut host, "journal.history_records", "2048");
+    // Written into the file of the project: what a next launch reads.
+    let written = call(
+        &mut host,
+        "setting.project.set",
+        r#"{"name":"journal.history_records","value":"2048"}"#,
+    );
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
     let pending = call(&mut host, "setting.pending.list", "{}");
     let listed = json(&host, &pending).to_string();
@@ -379,8 +384,9 @@ fn reload_host_setting_waits_for_the_next_launch() {
         running, before,
         "the running value waits for the next launch"
     );
-    // The next launch takes it.
-    let next = project.launch(&["--set", "journal.history_records=2048"], &[]);
+    // The next launch takes it from the file, nothing on its command line.
+    drop(host);
+    let next = project.launch(&[], &[]);
     let taken = current::<JournalSettings>(&next, JournalSettings::DECL).history_records;
     assert_eq!(taken, 2048);
 }
@@ -577,6 +583,7 @@ fn energy_state_follows_power_facts() {
     );
     host.service_loop().lot();
     assert!(host.scheduler().status().jobs.paused_for_low_power);
+    drop(host);
     let started = project.launch(&["--fact", "power.low_power_mode=true"], &[]);
     assert!(started.scheduler().status().jobs.paused_for_low_power);
 }
@@ -585,7 +592,9 @@ fn energy_state_follows_power_facts() {
 fn service_only_loop_sleeps_at_rest() {
     let _alone = alone();
     let project = Project::new(None);
-    let host = project.launch(&["--set", "memory.pressure.poll_interval_ms=0"], &[]);
+    let mut host = project.launch(&["--set", "memory.pressure.poll_interval_ms=0"], &[]);
+    // Nothing is due: no period wakes the loop, only a wake runs a lot.
+    assert_eq!(host.service_loop().next_due(), None);
     let state = Arc::clone(host.state());
     let waker = Arc::clone(host.service_loop_waker());
     let done = Arc::new(AtomicBool::new(false));
@@ -595,16 +604,19 @@ fn service_only_loop_sleeps_at_rest() {
         host.service_loop()
             .run_until(&|_| stop.load(Ordering::Acquire));
     });
-    // Asleep: nothing is due, no wake waits.
-    wait_for("the sleep of the loop", || state.sleeps() >= 1);
-    let (lots, sleeps) = (state.lots(), state.sleeps());
-    // Each wake gives one lot, then the loop sleeps again: it never spins.
-    for round in 1..=3_u64 {
+    for _ in 0..3 {
+        wait_for("the sleep of the loop", || state.asleep());
+        let (lots, sleeps) = (state.lots(), state.sleeps());
         waker.wake();
-        wait_for("the sleep after a wake", || {
-            state.sleeps() >= sleeps + round
+        wait_for("the lot of the wake, then the sleep", || {
+            state.lots() > lots && state.asleep()
         });
-        assert_eq!(state.lots(), lots + round, "one lot per wake");
+        // Each lot run at rest follows a sleep the loop woke from: it never spins.
+        assert_eq!(
+            state.lots() - lots,
+            state.sleeps() - sleeps,
+            "one lot per sleep"
+        );
     }
     done.store(true, Ordering::Release);
     waker.wake();
@@ -735,6 +747,7 @@ fn service_only_lot_budget_follows_its_setting() {
         host.service_loop().lot_budget(),
         ServiceOnlyLoop::lot_budget_us(LOT_BUDGET_US_UNTIL_RATE)
     );
+    drop(host);
     let budget_us = 500_u64;
     let mut host = project.launch(
         &[

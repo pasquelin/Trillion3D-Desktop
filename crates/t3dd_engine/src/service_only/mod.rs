@@ -49,7 +49,7 @@ use crate::host::{HostState, rank_of};
 use crate::settings::apply::{ChangedParts, SocleInForce, Targets};
 use crate::settings::boundary::BOUNDARY_READER;
 use crate::settings::command::{CommandPlaySettings, CommandSettings, JobSettings};
-use crate::settings::foundation::{ServiceOnlySettings, US_PER_SECOND};
+use crate::settings::foundation::{LOT_BUDGET_US_HIGHEST, ServiceOnlySettings, US_PER_SECOND};
 use crate::settings::memory::PRESSURE_READING_OFF;
 use crate::settings::{memory_sets, resolved, task_sets};
 use crate::tasks::{EnergyFollower, SchedulerFacts, scheduler_config};
@@ -145,9 +145,12 @@ static JOURNAL_DRAIN: TaskKind = TaskKind {
 /// topology could not be read.
 type Reread = Result<(CpuTopology, EnergyState), String>;
 
-/// Fixed (structure): one step a second, the longest lot `engine.service_only.lot_budget_us`
-/// admits, for a budget that gives no rate.
-const SLOWEST_LOT_RATE: Rate = Rate::whole(1);
+/// Fixed (structure): the rate of the longest lot `engine.service_only.lot_budget_us` admits,
+/// its highest bound: the rate of a budget that gives none.
+const SLOWEST_LOT_RATE: Rate = {
+    assert!(US_PER_SECOND <= u32::MAX as u64 && LOT_BUDGET_US_HIGHEST <= u32::MAX as u64);
+    Rate::new_const(US_PER_SECOND as u32, LOT_BUDGET_US_HIGHEST as u32)
+};
 
 /// The rate of the steps of a lot of `us` microseconds: the step the budget of the boundary
 /// reads. A rate of one step a second when the budget gives no rate.
@@ -215,6 +218,17 @@ impl WorldAccess for Lent {
     }
 }
 
+/// Where a topology read again stands on its way to the scheduler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopologyWait {
+    /// None waits.
+    None,
+    /// Its facts wait to be pushed to the registry.
+    Facts,
+    /// Its facts are pushed: the next pass resolves them, then the scheduler takes it.
+    Pass,
+}
+
 /// What one lot did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LotReport {
@@ -266,6 +280,8 @@ pub struct ServiceOnlyLoop {
     pub(crate) active_since_poll: bool,
     /// The rereading of the topology posted and not taken yet.
     pub(crate) reread: Option<Arc<OnceLock<Reread>>>,
+    /// Where the topology read again stands on its way to the scheduler.
+    pub(crate) topology_waits: TopologyWait,
     /// Whether the scheduler refused a drain of the journal since the last wake: no lot is run
     /// for the journal until the next one.
     pub(crate) drain_refused: bool,
@@ -334,6 +350,7 @@ impl ServiceOnlyLoop {
         if changed {
             self.put_changes_in_force();
         }
+        self.apply_topology_read();
         self.lent.service.free_released();
         let _woken = self.commands.service_storage();
         let applied = boundary.applied.saturating_add(global.applied);
@@ -360,6 +377,11 @@ impl ServiceOnlyLoop {
         }
         let mut memory = None;
         if parts.foundation_changed() {
+            if parts.scheduler && self.topology_waits == TopologyWait::Pass {
+                // The configuration given now holds the topology read again, its facts
+                // resolved by this pass.
+                self.topology_waits = TopologyWait::None;
+            }
             match self.socle.apply_changed(
                 registry,
                 Targets {
@@ -430,11 +452,38 @@ impl ServiceOnlyLoop {
         }
         if let Some(facts) = self.pending_facts.take() {
             // Full, the facts wait for the next lot: nothing is lost.
-            if let Err(SettingsEntry::Facts(back)) =
-                self.lent.service.push(SettingsEntry::Facts(facts))
-            {
-                self.pending_facts = Some(back);
+            match self.lent.service.push(SettingsEntry::Facts(facts)) {
+                Err(SettingsEntry::Facts(back)) => self.pending_facts = Some(back),
+                _ if self.topology_waits == TopologyWait::Facts => {
+                    self.topology_waits = TopologyWait::Pass;
+                }
+                _ => {}
             }
+        }
+    }
+
+    /// Gives the scheduler the topology read again, the pass of its facts over: its
+    /// configuration built on the values they resolved. Nothing when a changed set of the
+    /// scheduler gave it already.
+    fn apply_topology_read(&mut self) {
+        if self.topology_waits != TopologyWait::Pass {
+            return;
+        }
+        self.topology_waits = TopologyWait::None;
+        let registry = self.lent.service.registry();
+        let config = scheduler_config(
+            registry,
+            &memory_sets(registry),
+            resolved::<JobSettings>(registry, JobSettings::DECL).max_running,
+            self.resolution_ns,
+        );
+        if let Err(refused) = self.scheduler.apply(&config, &self.topology) {
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "the scheduler kept its topology: {}",
+                refused.to_string()
+            );
         }
     }
 
@@ -520,22 +569,10 @@ impl ServiceOnlyLoop {
                 let facts = self.pending_facts.get_or_insert_with(FactSet::new);
                 topology_facts(facts, &topology);
                 energy_facts(facts, &energy);
-                let registry = self.lent.service.registry();
-                let config = scheduler_config(
-                    registry,
-                    &memory_sets(registry),
-                    resolved::<JobSettings>(registry, JobSettings::DECL).max_running,
-                    self.resolution_ns,
-                );
-                if let Err(refused) = self.scheduler.apply(&config, &topology) {
-                    t3dd_journal::journal!(
-                        warn,
-                        "engine",
-                        "the scheduler kept its topology: {}",
-                        refused.to_string()
-                    );
-                }
+                // The scheduler takes it once the registry resolved its facts: the classes
+                // its rules read (the workers of service) are those of the new topology.
                 self.topology = topology;
+                self.topology_waits = TopologyWait::Facts;
             }
             Some(Err(why)) => t3dd_journal::journal!(
                 warn,
@@ -596,6 +633,7 @@ impl ServiceOnlyLoop {
         }
         self.commands.global_work()
             || self.pending_facts.is_some()
+            || self.topology_waits == TopologyWait::Pass
             || self.reread_ended()
             || self.next_due().is_some_and(|due| due <= self.clock.now())
             || (!self.drain_refused
@@ -604,7 +642,9 @@ impl ServiceOnlyLoop {
     }
 
     /// Runs lots until `done` holds after a lot, asleep between two when no work waits: the
-    /// thread parks until a wake or its next due, never on a delay of its own.
+    /// thread parks until a wake or its next due, never on a delay of its own. A sleep is
+    /// counted once the loop woke to work; a return of the park with nothing to do (the mark
+    /// of a wake a lot served already) parks again, uncounted.
     pub fn run_until(&mut self, done: &dyn Fn(&Self) -> bool) {
         let _runs_here = self.waker.thread.get_or_init(std::thread::current);
         loop {
@@ -612,7 +652,10 @@ impl ServiceOnlyLoop {
             if done(self) {
                 return;
             }
-            while !self.has_work() {
+            loop {
+                if self.has_work() {
+                    break;
+                }
                 if done(self) {
                     return;
                 }
@@ -622,13 +665,18 @@ impl ServiceOnlyLoop {
                 if self.has_work() {
                     break;
                 }
-                self.state.sleeps.fetch_add(1, Ordering::Relaxed);
+                self.state.asleep.store(true, Ordering::Release);
                 match self.next_due() {
                     Some(due) => {
                         let wait = due.0.saturating_sub(self.clock.now().0);
                         std::thread::park_timeout(Duration::from_nanos(wait));
                     }
                     None => std::thread::park(),
+                }
+                self.state.asleep.store(false, Ordering::Release);
+                if self.has_work() {
+                    self.state.sleeps.fetch_add(1, Ordering::Relaxed);
+                    break;
                 }
             }
         }

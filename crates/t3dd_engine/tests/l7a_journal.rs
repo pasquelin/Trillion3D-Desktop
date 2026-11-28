@@ -36,7 +36,7 @@ fn a_record_wakes_the_loop_asleep_and_is_drained_off_its_lots() {
     });
     // Asleep, the records of its start drained: nothing is due, no wake waits.
     wait_for("the sleep of the loop", || {
-        state.sleeps() >= 1 && !t3dd_journal::any_ring_pending()
+        state.asleep() && !t3dd_journal::any_ring_pending()
     });
     let lots = state.lots();
     let text = "a record written while the loop sleeps";
