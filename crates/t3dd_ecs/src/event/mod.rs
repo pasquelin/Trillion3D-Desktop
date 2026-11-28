@@ -871,7 +871,9 @@ impl StorageShare {
 
 impl World {
     /// Adds a reader of the events of `E` named `name` (a system): it sees the events ranged
-    /// from now on. Out of a step.
+    /// from now on. Out of a step. A name is held once per type of event
+    /// (`ecs.event_reader_name_taken`): it is what finds the reader again after new keys
+    /// (`World::event_reader`). A refusal changes nothing.
     pub fn add_event_reader<E: Event>(
         &mut self,
         name: &'static str,
@@ -885,11 +887,14 @@ impl World {
             .events()
             .key_of::<E>()
             .ok_or(EcsError::UnknownType)?;
-        let (rank, generation) = self
-            .cells
-            .events
-            .ring_mut(event)?
-            .add_reader(name, ReaderOwner::Direct)?;
+        let mut ring = self.cells.events.ring_mut(event)?;
+        if ring.owned_reader(name, ReaderOwner::Direct).is_some() {
+            return Err(EcsError::EventReaderNameTaken {
+                event: E::DECL.desc.stable_name,
+                name,
+            });
+        }
+        let (rank, generation) = ring.add_reader(name, ReaderOwner::Direct)?;
         Ok(EventReaderId {
             event,
             rank,
@@ -899,8 +904,9 @@ impl World {
 
     /// The reader of the events of `E` named `name` that `add_event_reader` added, if the world
     /// has one: what finds it again once the types of the world are given new keys
-    /// (`World::rekey`), which keeps it, its cursor and its losses, but refuses its former
-    /// identifier. Out of a step: `None` while one is open. Linear in the readers of `E`.
+    /// (`World::rekey`), which keeps it, its cursor and its losses; its former identifier is
+    /// refused only when the key of its type changed, and never reads another type. Out of a
+    /// step: `None` while one is open. Linear in the readers of `E`.
     pub fn event_reader<E: Event>(&self, name: &'static str) -> Option<EventReaderId> {
         if self.step.is_some() {
             return None;

@@ -583,9 +583,10 @@ or an `EventKey` may name another type, or none, once the world has new ones. Re
 by hand (`world.add_event_reader::<E>(name)`) is kept, with its cursor and its losses; once its
 type has another key, its former `EventReaderId` is refused (`ecs.stale`, `ecs.wrong_type` or
 `ecs.unknown_type`, never a read of another type): find it again with
-`world.event_reader::<E>(name)`, out of a step. The
-readers of the inboxes of systems are found again when the world is prepared for the new
-graphs.
+`world.event_reader::<E>(name)`, out of a step. Since the name is what finds it, a name is held
+once per type of event: a second reader of the same name is refused
+(`ecs.event_reader_name_taken`). The readers of the inboxes of systems are found again when the
+world is prepared for the new graphs.
 
 A refusal (`ecs.rekey_refused`, the reason in `RekeyRefusal`) leaves the world exactly as it
 was: everything is checked, and every table at the new keys made beside the world, before

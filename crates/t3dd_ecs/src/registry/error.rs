@@ -188,6 +188,7 @@ pub mod codes {
         &PASSES_REFUSED,
         &REKEY_REFUSED,
         &TYPES_CHANGED,
+        &EVENT_READER_NAME_TAKEN,
         &ARCHETYPE_TAIL_FRAGMENTED,
     ];
 
@@ -287,6 +288,12 @@ pub mod codes {
         /// such as its types before they were given new keys (`World::rekey`), prepared for it,
         /// bound to it or run on it: build it again from the types of the world.
         pub TYPES_CHANGED = "ecs.types_changed"
+    );
+    t3dd_base::error_code!(
+        /// A reader of events added by hand under a name a reader added by hand of the same
+        /// type already holds: the name is what finds the reader again after new keys
+        /// (`World::event_reader`), so it is held once per type.
+        pub EVENT_READER_NAME_TAKEN = "ecs.event_reader_name_taken"
     );
     t3dd_base::error_code!(
         /// A warning, never a refusal: the rows left empty in the last chunks of the
@@ -671,6 +678,14 @@ pub enum EcsError {
     },
     /// `ecs.types_changed`.
     TypesChanged,
+    /// `ecs.event_reader_name_taken`: a reader of the events of `event` added by hand under
+    /// `name`, which a reader added by hand of that type already holds.
+    EventReaderNameTaken {
+        /// The stable name of the type of event.
+        event: &'static str,
+        /// The name of the reader.
+        name: &'static str,
+    },
 }
 
 impl From<ReflectError> for EcsError {
@@ -755,6 +770,7 @@ impl HasErrorCode for EcsError {
             Self::PassesRefused { .. } => codes::PASSES_REFUSED,
             Self::RekeyRefused { .. } => codes::REKEY_REFUSED,
             Self::TypesChanged => codes::TYPES_CHANGED,
+            Self::EventReaderNameTaken { .. } => codes::EVENT_READER_NAME_TAKEN,
         }
     }
 }
@@ -978,6 +994,10 @@ impl fmt::Display for EcsError {
             Self::TypesChanged => f.write_str(
                 "this was built for the types of another freeze than the world's, such as its types before they were given new keys by a reload: build it again from the types of the world, and prepare the world for it again",
             ),
+            Self::EventReaderNameTaken { event, name } => write!(
+                f,
+                "a reader of the events `{event}` named `{name}` is held already: a name finds its reader again after a reload, so it is held once per type; read through that reader (`World::event_reader`), or give this one another name"
+            ),
         }
     }
 }
@@ -1088,6 +1108,10 @@ mod tests {
                 reason: RekeyRefusal::TypeGone,
             },
             EcsError::TypesChanged,
+            EcsError::EventReaderNameTaken {
+                event: "a.b",
+                name: "a.reader",
+            },
         ];
         // The codes of the errors, then those the world only says.
         assert_eq!(all.len() + codes::WARNED.len(), codes::ALL.len());

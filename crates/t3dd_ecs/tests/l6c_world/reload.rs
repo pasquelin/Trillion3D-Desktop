@@ -472,3 +472,38 @@ fn a_hand_held_reader_is_found_again_after_rekey() -> Outcome {
     world.abandon_step();
     Ok(())
 }
+
+/// The names of the readers of the pongs of `world`.
+fn pong_readers(world: &World) -> Result<Vec<&'static str>, EcsError> {
+    let pong = world
+        .types()
+        .events()
+        .key_of::<Pong>()
+        .ok_or(EcsError::UnknownType)?;
+    let mut names = Vec::new();
+    world.event_readers(pong, &mut |name, _| names.push(name), &mut |_| {})?;
+    Ok(names)
+}
+
+#[test]
+fn a_reader_name_is_held_once_per_type() -> Outcome {
+    let mut world = world()?;
+    let reader = world.add_event_reader::<Pong>(LISTENER)?;
+    // The same name for the same type is refused, the readers as they were; for another type
+    // it is free.
+    let before = pong_readers(&world)?;
+    let taken = Some(EcsError::EventReaderNameTaken {
+        event: "second.pong",
+        name: LISTENER,
+    });
+    assert_eq!(world.add_event_reader::<Pong>(LISTENER).err(), taken);
+    assert_eq!(pong_readers(&world)?, before);
+    world.add_event_reader::<crate::support::Ping>(LISTENER)?;
+    // After new keys, the name still finds the one reader, and is still held.
+    world.rekey(&types(&REVERSED)?)?;
+    let found = world.event_reader::<Pong>(LISTENER).ok_or("found again")?;
+    assert_ne!(found, reader);
+    assert_eq!(world.add_event_reader::<Pong>(LISTENER).err(), taken);
+    assert_eq!(pong_readers(&world)?, before);
+    Ok(())
+}
