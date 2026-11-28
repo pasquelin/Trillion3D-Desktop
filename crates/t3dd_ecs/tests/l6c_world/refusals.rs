@@ -5,7 +5,7 @@ use t3dd_base::ErrorCode;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::deferred::{ApplyPoint, SystemId, apply_nodes, trim_nodes};
 use t3dd_ecs::query::QueryState;
-use t3dd_ecs::stage::RekeyRefusal;
+use t3dd_ecs::stage::{RekeyRefusal, RekeyReport};
 use t3dd_ecs::{
     BatchOrigin, ComponentKey, CreationBatch, EcsError, GraphSlot, GraphSystems, Query,
     StorageBinding, SystemSetup, World, codes, system,
@@ -415,5 +415,24 @@ fn a_split_batch_is_refused_after_rekey() -> Outcome {
     );
     assert_eq!(world.status()?.entities, 1);
     assert_eq!(rows_of::<Speed>(&mut world)?, 1);
+    Ok(())
+}
+
+#[test]
+fn a_rekey_to_the_same_freeze_changes_nothing() -> Outcome {
+    let (mut world, _) = peopled(64)?;
+    let types = world.types().clone();
+    // A graph prepared for the types of the world.
+    let nudge = NUDGE.build_for(&SystemSetup::new(world.id(), &types, NodeRank(1)))?;
+    let mut systems = GraphSystems::new(world.id(), &types);
+    systems.add(NodeRank(1), &NUDGE, &nudge)?;
+    world.prepare_systems(GraphSlot(0), &systems)?;
+    let since = next_boundary(&mut world)?;
+    let before = whole(&world, since)?;
+    // The same freeze: an empty report, the world as it was, the graph still bound.
+    assert_eq!(world.rekey(&types)?, RekeyReport::default());
+    assert_eq!(whole(&world, since)?, before);
+    let mut binding = world.storage_binding()?;
+    assert_eq!(bind_refusal(nudge.into_node_spec(), &mut binding), None);
     Ok(())
 }

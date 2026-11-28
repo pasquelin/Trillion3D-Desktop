@@ -3192,8 +3192,14 @@ impl World {
     /// type of another shape, version or type of value (`LayoutChanged`), declared otherwise
     /// (`DeclarationChanged`), or that `types` forgets while the world holds it (`TypeGone`).
     /// Out of a frame: linear in the types, the archetypes, the lanes and the records of the
-    /// log, never in the entities.
+    /// log, never in the entities. Given the freeze the world has already, it changes nothing
+    /// and gives an empty report.
     pub fn rekey(&mut self, types: &FrozenTypes) -> Result<RekeyReport, EcsError> {
+        // The freeze the world has already: nothing to give, nothing touched, the graphs
+        // prepared for it kept.
+        if types.stamp() == self.cells.types.stamp() {
+            return Ok(RekeyReport::default());
+        }
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
