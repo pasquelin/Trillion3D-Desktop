@@ -817,7 +817,7 @@ pub struct MemoryPressureSettings {
 }
 
 /// The reading on is at least its shortest interval; the ceiling at rest is at least the
-/// interval; the critical share and ceiling are at most those of the warning.
+/// interval; the critical share, ceiling and threshold are at most those of the warning.
 fn pressure_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     let read = |field| set.read(field);
     let interval = read(MemoryPressureSettings::POLL_INTERVAL_MS.field).as_unsigned();
@@ -866,6 +866,21 @@ fn pressure_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
                 "memory.pressure.available_warning_cap_bytes",
             ],
             reason: "the critical ceiling is at most the ceiling of the warning",
+        });
+    }
+    // On the resolved values, a rule at its value: what the watcher refuses, refused here at
+    // the write (core.md §9: the critical threshold from 0 to the threshold of the warning).
+    let warning = read(MemoryPressureSettings::AVAILABLE_WARNING_BYTES.field).as_unsigned();
+    let critical = read(MemoryPressureSettings::AVAILABLE_CRITICAL_BYTES.field).as_unsigned();
+    if let (Some(warning), Some(critical)) = (warning, critical)
+        && critical > warning
+    {
+        return Err(CombinationError {
+            settings: &[
+                "memory.pressure.available_critical_bytes",
+                "memory.pressure.available_warning_bytes",
+            ],
+            reason: "the critical threshold is at most the threshold of the warning",
         });
     }
     Ok(())
@@ -1119,6 +1134,12 @@ mod tests {
         pressure = MemoryPressureSettings {
             poll_interval_ms: alloc::PRESSURE_POLL_INTERVAL_MS_LOWEST - 1,
             ..MemoryPressureSettings::default()
+        };
+        assert!(pressure_valid(&pressure).is_err());
+        let default = MemoryPressureSettings::default();
+        pressure = MemoryPressureSettings {
+            available_critical_bytes: default.available_warning_bytes + 1,
+            ..default
         };
         assert!(pressure_valid(&pressure).is_err());
     }

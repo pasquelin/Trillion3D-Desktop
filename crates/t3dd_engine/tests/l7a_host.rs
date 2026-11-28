@@ -20,7 +20,7 @@ use t3dd_engine::settings::command::COMMAND_SETS;
 use t3dd_engine::settings::command::{CommandPlaySettings, CommandSettings};
 use t3dd_engine::settings::foundation::FOUNDATION_SETS;
 use t3dd_engine::settings::foundation::{JournalSettings, LOT_BUDGET_US_UNTIL_RATE};
-use t3dd_engine::settings::memory::MEMORY_SETS;
+use t3dd_engine::settings::memory::{MEMORY_SETS, MemoryPressureSettings};
 use t3dd_engine::{BootStep, HostLaunch, RunningHost, ServiceOnlyLoop, start};
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::commands::DEV_USER_FOLDER;
@@ -147,15 +147,21 @@ fn call(host: &mut RunningHost, name: &str, args: &str) -> Envelope {
     match commands.call(&mut person(), CallRequest::json(name, args)) {
         CallTicket::Ready(envelope) => *envelope,
         CallTicket::Queued(invocation) => {
-            for _ in 0..SETTLE_LOTS {
+            // A job runs on a worker meanwhile: the lots go on until its answer comes.
+            let mut answer = None;
+            wait_for(name, || {
                 host.service_loop().lot();
                 while let Some(envelope) = commands.take_outbound() {
                     if envelope.invocation == invocation && envelope.status != Status::Pending {
-                        return *envelope;
+                        answer = Some(*envelope);
                     }
                 }
+                answer.is_some()
+            });
+            match answer {
+                Some(envelope) => envelope,
+                None => panic!("{name}: no answer"),
             }
-            panic!("{name}: no answer within {SETTLE_LOTS} lots");
         }
     }
 }
@@ -972,6 +978,126 @@ fn pending_user_files_written_at_stop() {
         "{}: {text}",
         file.display()
     );
+}
+
+/// The thresholds of the pressure on available memory the registry of `host` resolved:
+/// (warning, critical).
+fn thresholds(host: &RunningHost) -> (u64, u64) {
+    let pressure = current::<MemoryPressureSettings>(host, MemoryPressureSettings::DECL);
+    (
+        pressure.available_warning_bytes,
+        pressure.available_critical_bytes,
+    )
+}
+
+/// Whether `envelope` refuses a write by a combination naming both thresholds of the pressure.
+fn refused_inverted(host: &RunningHost, envelope: &Envelope) -> bool {
+    let answer = json(host, envelope).to_string();
+    envelope.status != Status::Done
+        && answer.contains("memory.pressure.available_critical_bytes")
+        && answer.contains("memory.pressure.available_warning_bytes")
+}
+
+#[test]
+fn pressure_thresholds_inverted_are_refused_at_the_write() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let file = project.root.join("journal.log");
+    let journal = format!("journal.file={}", text(&file));
+    // 64 GiB allowed: both thresholds are at their ceilings.
+    let mut host = project.launch(
+        &[
+            "--fact",
+            "memory.allowed_bytes=68719476736",
+            "--set",
+            &journal,
+        ],
+        &[],
+    );
+    let (warning, critical) = thresholds(&host);
+    // Written above the warning resolved by its rule.
+    let written = set(
+        &mut host,
+        "memory.pressure.available_critical_bytes",
+        &(warning + 1).to_string(),
+    );
+    assert!(refused_inverted(&host, &written), "{:?}", written.error);
+    // Written under the critical resolved by its rule.
+    let written = set(
+        &mut host,
+        "memory.pressure.available_warning_bytes",
+        &(critical - 1).to_string(),
+    );
+    assert!(refused_inverted(&host, &written), "{:?}", written.error);
+    // One written, then a factor that moves the rule of the other past it.
+    let written = set(
+        &mut host,
+        "memory.pressure.available_warning_bytes",
+        &(critical + 1).to_string(),
+    );
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    let cap = current::<MemoryPressureSettings>(&host, MemoryPressureSettings::DECL)
+        .available_critical_cap_bytes;
+    // A factor of the project, written into its file.
+    let written = call(
+        &mut host,
+        "setting.project.set",
+        &format!(
+            r#"{{"name":"memory.pressure.available_critical_cap_bytes","value":"{}"}}"#,
+            cap + 2
+        ),
+    );
+    assert!(refused_inverted(&host, &written), "{:?}", written.error);
+    assert_eq!(thresholds(&host), (critical + 1, critical));
+    // One written, then the fact its rule reads grows the other past it: the registry stays
+    // in order.
+    drop(host);
+    let mut host = project.launch(
+        &[
+            "--fact",
+            "memory.allowed_bytes=1073741824",
+            "--set",
+            &journal,
+        ],
+        &[],
+    );
+    let (_, critical) = thresholds(&host);
+    let written = set(
+        &mut host,
+        "memory.pressure.available_warning_bytes",
+        &(critical + 1).to_string(),
+    );
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    let grown = FactSet::new().with("memory.allowed_bytes", FactValue::Unsigned(68_719_476_736));
+    assert!(
+        host.settings_service()
+            .push(SettingsEntry::Facts(grown))
+            .is_ok()
+    );
+    host.service_loop().lot();
+    let (warning, critical) = thresholds(&host);
+    assert!(critical <= warning, "{critical} over {warning}");
+    // The watcher never had to refuse: the registry refused first.
+    t3dd_journal::journal!(warn, "engine", "the last record of the test");
+    wait_for("the last record in the file of the journal", || {
+        host.service_loop().lot();
+        std::fs::read_to_string(&file).is_ok_and(|written| written.contains("the last record"))
+    });
+    let written = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(
+        !written.contains("the watcher of the pressure kept its values"),
+        "{written}"
+    );
+    drop(host);
+    // Both written, inverted, in one file: the line is refused at the freeze.
+    let inverted = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"memory.pressure.available_warning_bytes\" = 1000\n\"memory.pressure.available_critical_bytes\" = 2000\n",
+    ));
+    let refused = match start(inverted.launching(&["--set", "setting.strict_files=true"], &[])) {
+        Ok(_) => panic!("thresholds inverted in a file stop a strict start"),
+        Err(error) => t3dd_engine::error_text(&error),
+    };
+    assert!(refused.contains("engine.file_refused"), "{refused}");
 }
 
 /// The budget of the rings the registry computes, 8 GiB of memory allowed given, with `values`

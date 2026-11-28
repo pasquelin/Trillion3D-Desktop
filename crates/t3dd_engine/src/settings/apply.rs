@@ -173,10 +173,17 @@ impl SocleInForce {
         targets: Targets<'_>,
         parts: ChangedParts,
     ) -> Result<(), t3dd_tasks::TaskError> {
-        if let Some(memory) = self.apply_layer_zero(registry, parts) {
-            // A value refused keeps the watcher on the values it had: the registry checked
-            // them already, a refusal here is the watcher's own bound.
-            let _kept = targets.pressure.apply_settings(&memory);
+        if let Some(memory) = self.apply_layer_zero(registry, parts)
+            && let Err(refused) = targets.pressure.apply_settings(&memory)
+        {
+            // The registry refuses at the write what the watcher refuses: should one still come,
+            // the watcher keeps the values it had, and the journal says it.
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "the watcher of the pressure kept its values: {}",
+                refused.to_string()
+            );
         }
         if parts.command {
             self.apply_commands(registry, targets.commands);
