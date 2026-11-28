@@ -151,7 +151,9 @@ rank past the run reads as off and unmarked, and a `set` there does nothing. Row
 give the version you last read at, as for `RowsChanged`.
 
 - **Optional**, like `Option<&T>`: an entity without `T` is walked all the same; its switch
-  reads as off and never marked, and `set` writes nothing there.
+  reads as off and never marked, and `set` writes nothing there. So the access does not
+  require `T`: a query that names nothing else walks every entity of the world. Name the type
+  too, with `With<T>` or a type the query requires, to walk only the entities that have it.
 - **One borrow**: the chunk of `T` only, and a filter on the same type (`Enabled<T>`,
   `RowsChanged<T>`, `AnyRowsChanged<(…, T)>`) reads that chunk too: it costs no second borrow.
 - **Marks**: `set` marks the row only when the switch changes; setting a switch to the state it

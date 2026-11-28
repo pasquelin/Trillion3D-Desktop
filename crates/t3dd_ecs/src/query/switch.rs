@@ -40,10 +40,13 @@ use crate::storage::{ChunkMeta, MetaShared};
 
 /// Reads the switch of the type `T`, declared `toggle`, with each row of a walk: a run gives a
 /// `SwitchRun`, a row a `SwitchRow`. Optional: an archetype without `T` matches, its rows off.
+/// So an optional access does not require its type: alone in a query, it walks every entity of
+/// the world; name the type too (`With<T>`, or a type the query requires) to walk only the
+/// entities that have it.
 ///
 /// ```
 /// # use t3dd_ecs::change::WorldVersion;
-/// # use t3dd_ecs::query::{QueryState, Switch};
+/// # use t3dd_ecs::query::{QueryState, Switch, With};
 /// #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
 /// #[reflect(name = "demo.lamp")]
 /// #[component(toggle, tracking = "rows")]
@@ -52,7 +55,7 @@ use crate::storage::{ChunkMeta, MetaShared};
 /// /// The rows whose lamp is on, and those whose lamp was flipped or written after `since`.
 /// fn lamps(
 ///     world: &mut t3dd_ecs::World,
-///     state: &mut QueryState<Switch<Lamp>>,
+///     state: &mut QueryState<Switch<Lamp>, With<Lamp>>,
 ///     since: WorldVersion,
 /// ) -> Result<(usize, usize), t3dd_ecs::EcsError> {
 ///     let (mut lit, mut moved) = (0, 0);
@@ -87,7 +90,9 @@ pub struct Switch<T>(PhantomData<fn() -> T>);
 
 /// Reads and sets the switch of the type `T`, declared `toggle` and written in place (not
 /// `replace_recorded`), with each row of a walk: a run gives a `SwitchRunMut`, a row a
-/// `SwitchRowMut`. Optional: an archetype without `T` matches, its rows off, nothing set.
+/// `SwitchRowMut`. Optional: an archetype without `T` matches, its rows off, nothing set. So,
+/// alone in a query, it walks every entity of the world: name the type too (`With<T>`, or a
+/// type the query requires) to walk only the entities that have it.
 ///
 /// A type without a switch is refused when the code compiles:
 ///
