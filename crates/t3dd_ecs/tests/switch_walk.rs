@@ -531,8 +531,8 @@ fn switch_mut_marks_once() -> Outcome {
         }
         past += usize::from(run.set(rows, false));
     })?;
-    assert!(chunks > 1);
-    // One archetype of lamps fills several chunks, each of several words.
+    assert!(chunks > 1, "the runs of lamps: {chunks}");
+    // One archetype of lamps fills several chunks, its full ones of two words.
     assert_eq!(crossed(&world, with_lamps(&entities))?, (true, true));
     assert!(flipped > 0);
     assert_eq!((again, past), (0, 0));
