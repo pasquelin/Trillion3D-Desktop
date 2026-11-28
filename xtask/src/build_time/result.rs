@@ -349,7 +349,7 @@ mod tests {
     fn the_trees_of_fresh_tree_hide_the_home_directory() -> Result<()> {
         let workspace = TemporaryDirectory::create("trees-workspace")?;
         let home = TemporaryDirectory::create("trees-home")?;
-        let mut asked = options(Measure::FreshTree);
+        let mut asked = options(Measure::FreshTree)?;
         asked.build_directory = Some(home.path().join("builds"));
         let layout = Layout::plan(&described(&workspace)?, workspace.path(), &asked)?;
         let trees = fresh_trees(&layout, Some(home.path()))?;

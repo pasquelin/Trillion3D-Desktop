@@ -192,7 +192,7 @@ mod tests {
     fn plans_the_modification_of_a_leaf_crate() -> Result<()> {
         let directory = fixture("probe-plan")?;
         let workspace = Workspace::load(directory.path())?;
-        let mut options = options(Measure::Incremental);
+        let mut options = options(Measure::Incremental)?;
 
         let modification = Modification::plan(&workspace, &options)?;
         assert_eq!(modification.crate_name, "leaf");
@@ -239,7 +239,7 @@ mod tests {
     fn refuses_a_crate_with_dependents_unless_asked() -> Result<()> {
         let directory = fixture("probe-dependents")?;
         let workspace = Workspace::load(directory.path())?;
-        let mut options = options(Measure::Incremental);
+        let mut options = options(Measure::Incremental)?;
         options.modified_crate = "base".to_owned();
 
         match Modification::plan(&workspace, &options) {
@@ -264,7 +264,7 @@ mod tests {
         )?;
         directory.write("crates/macros/src/lib.rs", "//! Macros.\n")?;
         let workspace = Workspace::load(directory.path())?;
-        let mut options = options(Measure::Incremental);
+        let mut options = options(Measure::Incremental)?;
         options.modified_crate = "macros".to_owned();
         assert!(matches!(
             Modification::plan(&workspace, &options),

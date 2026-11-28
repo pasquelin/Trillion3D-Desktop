@@ -901,10 +901,10 @@ mod tests {
         Some(seconds.parse::<u64>().ok()? * 1_000_000 + fraction.parse::<u64>().ok()?)
     }
 
-    fn two_trials(measure: Measure) -> Options {
-        let mut options = options(measure);
+    fn two_trials(measure: Measure) -> Result<Options> {
+        let mut options = options(measure)?;
         options.trials = NonZeroUsize::MIN.saturating_add(1);
-        options
+        Ok(options)
     }
 
     /// Makes the build script of `base` run at every build, which compiles `base` again:
@@ -920,7 +920,7 @@ mod tests {
     #[test]
     fn cold_measure_compiles_every_unit_at_each_trial() -> Result<()> {
         let directory = fixture("cold")?;
-        let mut options = two_trials(Measure::Cold);
+        let mut options = two_trials(Measure::Cold)?;
         options.keep_build_directory = true;
         // The log read below is plain text wherever the test runs: the measure gives the
         // timed builds its color (`never` by default), which wins over the one the
@@ -997,7 +997,7 @@ mod tests {
     #[test]
     fn no_change_measure_rebuilds_nothing_and_says_each_trial() -> Result<()> {
         let directory = fixture("no-change")?;
-        let options = two_trials(Measure::NoChange);
+        let options = two_trials(Measure::NoChange)?;
         let (result, said) = measure_saying(&directory, &options);
         let result = result?;
         // Each trial is said once it passed its check, in its order.
@@ -1098,7 +1098,7 @@ mod tests {
     #[test]
     fn incremental_measure_rebuilds_the_leaf_crate_and_leaves_the_tree_alone() -> Result<()> {
         let directory = fixture("incremental")?;
-        let mut options = two_trials(Measure::Incremental);
+        let mut options = two_trials(Measure::Incremental)?;
         options.keep_build_directory = true;
         let result = measure(&directory, &options)?;
 
@@ -1145,7 +1145,7 @@ mod tests {
     #[test]
     fn incremental_measure_of_a_crate_with_dependents_rebuilds_them_too() -> Result<()> {
         let directory = fixture("incremental-dependents")?;
-        let mut options = options(Measure::Incremental);
+        let mut options = options(Measure::Incremental)?;
         options.modified_crate = "base".to_owned();
         assert!(matches!(
             measure(&directory, &options),
@@ -1188,11 +1188,11 @@ mod tests {
         test_support::commit(&directory)?;
 
         // A plain build does not compile `tool`: `leaf` is still a leaf.
-        let result = measure(&directory, &options(Measure::Incremental))?;
+        let result = measure(&directory, &options(Measure::Incremental)?)?;
         assert_eq!(rebuilt(&result), [Some(vec!["leaf"])]);
 
         // A build of the whole workspace compiles it: it is a dependent, rebuilt.
-        let mut options = options(Measure::Incremental);
+        let mut options = options(Measure::Incremental)?;
         options.cargo_arguments = vec!["--workspace".to_owned()];
         assert!(matches!(
             measure(&directory, &options),
@@ -1222,7 +1222,7 @@ mod tests {
         let home = TemporaryDirectory::create("home-of-ann")?;
         let home_text = home.path().to_string_lossy().into_owned();
         let workspace = Workspace::load(directory.path())?;
-        let mut options = options(Measure::Cold);
+        let mut options = options(Measure::Cold)?;
         options.build_directory = Some(home.path().join("b"));
         let configuration = home.path().join("x.toml").to_string_lossy().into_owned();
         options.cargo_arguments = vec!["--config".to_owned(), configuration];
@@ -1332,7 +1332,7 @@ mod tests {
     #[test]
     fn refuses_a_crate_the_measured_build_leaves_out_before_building() -> Result<()> {
         let directory = fixture("not-default")?;
-        let mut options = options(Measure::Incremental);
+        let mut options = options(Measure::Incremental)?;
         options.modified_crate = "tool".to_owned();
         assert!(matches!(
             measure(&directory, &options),
@@ -1350,7 +1350,7 @@ mod tests {
         let status = provenance::tree_changes(directory.path())?;
 
         for kind in Measure::ALL {
-            match measure(&directory, &options(kind)) {
+            match measure(&directory, &options(kind)?) {
                 Err(Error::CommandFailed {
                     code,
                     output: FailureOutput::Log { path, last_lines },
@@ -1377,7 +1377,7 @@ mod tests {
 
         // Once the crate is repaired, the measure takes its directory over and runs.
         directory.write("crates/leaf/src/lib.rs", LEAF_SOURCE)?;
-        let result = measure(&directory, &options(Measure::NoChange))?;
+        let result = measure(&directory, &options(Measure::NoChange)?)?;
         assert_eq!(rebuilt(&result), [Some(Vec::new())]);
         Ok(())
     }
@@ -1387,7 +1387,7 @@ mod tests {
         let directory = fixture("unexpected")?;
         rebuild_base_at_every_build(&directory)?;
         for kind in [Measure::NoChange, Measure::Incremental] {
-            match measure(&directory, &options(kind)) {
+            match measure(&directory, &options(kind)?) {
                 Err(Error::UnexpectedWork { detail, .. }) => {
                     assert!(detail.contains("base"), "{}: {detail}", kind.name());
                 }
@@ -1402,7 +1402,7 @@ mod tests {
         let directory = fixture("dirty")?;
         let changed = format!("{LEAF_SOURCE}// Not committed.\n");
         directory.write("crates/leaf/src/lib.rs", &changed)?;
-        let mut options = options(Measure::NoChange);
+        let mut options = options(Measure::NoChange)?;
         options.keep_build_directory = true;
         let result = measure(&directory, &options)?;
         let changed_path = "crates/leaf/src/lib.rs";
@@ -1441,7 +1441,7 @@ mod tests {
     fn more_arguments_reach_the_measured_build() -> Result<()> {
         let directory = fixture("arguments")?;
         let only_leaf = vec!["--package".to_owned(), "leaf".to_owned()];
-        let mut options = options(Measure::NoChange);
+        let mut options = options(Measure::NoChange)?;
         options.cargo_arguments.clone_from(&only_leaf);
         let result = measure(&directory, &options)?;
         // Only `leaf` and what it depends on are built: `app` is not a unit of the build.
@@ -1485,7 +1485,7 @@ mod tests {
     #[test]
     fn fresh_tree_measure_builds_a_new_tree_at_each_trial() -> Result<()> {
         let directory = fixture("fresh-tree")?;
-        let options = two_trials(Measure::FreshTree);
+        let options = two_trials(Measure::FreshTree)?;
         let result = measure(&directory, &options)?;
         assert_eq!(text(&result, "measure"), "fresh-tree");
         assert_eq!(parameter(&result, "seed"), Some(&document::string("none")));
@@ -1524,11 +1524,11 @@ mod tests {
         );
 
         // A tree seeded with the build directory of a tree already built.
-        let mut cold = options_with_kept(Measure::Cold);
+        let mut cold = options_with_kept(Measure::Cold)?;
         cold.trials = NonZeroUsize::MIN;
         measure(&directory, &cold)?;
         let built = directory.path().join("target/xtask/build-time/cold/target");
-        let mut seeded = two_trials(Measure::FreshTree);
+        let mut seeded = two_trials(Measure::FreshTree)?;
         seeded.seed = Seed::Clone(built.clone());
         seeded.keep_build_directory = true;
         let result = measure(&directory, &seeded)?;
@@ -1546,7 +1546,7 @@ mod tests {
 
         // A build directory that holds the measure's own: the measure would delete it, and
         // copy its trees into themselves. Refused before anything is built.
-        let mut holding = two_trials(Measure::FreshTree);
+        let mut holding = two_trials(Measure::FreshTree)?;
         holding.seed = Seed::Clone(directory.path().join("target"));
         assert!(matches!(
             measure(&directory, &holding),
@@ -1554,7 +1554,7 @@ mod tests {
         ));
 
         // A wrapper that nothing gives is refused before anything is built.
-        let mut wrapped = two_trials(Measure::FreshTree);
+        let mut wrapped = two_trials(Measure::FreshTree)?;
         wrapped.seed = Seed::Wrapper;
         assert!(matches!(
             measure(&directory, &wrapped),
@@ -1564,10 +1564,10 @@ mod tests {
     }
 
     /// The options of a measure of the fixture whose directory stays when it ends.
-    fn options_with_kept(kind: Measure) -> Options {
-        let mut options = options(kind);
+    fn options_with_kept(kind: Measure) -> Result<Options> {
+        let mut options = options(kind)?;
         options.keep_build_directory = true;
-        options
+        Ok(options)
     }
 
     #[cfg(unix)]
@@ -1587,7 +1587,7 @@ mod tests {
             ),
         )?;
         test_support::commit(&directory)?;
-        let mut options = options(Measure::Cold);
+        let mut options = options(Measure::Cold)?;
         options.trial_timeout = NonZeroU64::new(1);
         let started = std::time::Instant::now();
         match measure(&directory, &options) {

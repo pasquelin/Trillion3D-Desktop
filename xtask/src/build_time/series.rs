@@ -492,12 +492,12 @@ mod variables {
     /// A folder the call gives is the call's, and the replay gives it again, `<date>` kept; one
     /// of the project or the default is the root's, whatever folder the call starts in.
     #[test]
-    fn the_folder_of_the_results_is_taken_from_where_it_was_given() {
+    fn the_folder_of_the_results_is_taken_from_where_it_was_given() -> crate::error::Result<()> {
         let root = std::env::temp_dir().join("t3dd-results-root");
         let start = root.join("crates").join("t3dd_math");
         let mut series = SeriesOptions {
             name: "s".to_owned(),
-            measure: crate::build_time::fixture::options(crate::build_time::Measure::NoChange),
+            measure: crate::build_time::fixture::options(crate::build_time::Measure::NoChange)?,
             results_dir: "out/<date>/".to_owned(),
             results_dir_given: true,
             trial: false,
@@ -511,6 +511,7 @@ mod variables {
         series.results_dir_given = false;
         assert_eq!(results_base(&series, &start, &root), root);
         assert_eq!(results_template(&series, &start, &root), None);
+        Ok(())
     }
 
     #[test]
@@ -572,10 +573,10 @@ mod tests {
     /// A series named `name` of the measure `measure`, its files in `results`: no wait, a
     /// compiler beside it allowed (other builds run on the machine of a test), and no program
     /// that would make it refuse as another bench.
-    fn series(name: &str, measure: Measure, results: &Path) -> SeriesOptions {
-        SeriesOptions {
+    fn series(name: &str, measure: Measure, results: &Path) -> Result<SeriesOptions> {
+        Ok(SeriesOptions {
             name: name.to_owned(),
-            measure: options(measure),
+            measure: options(measure)?,
             results_dir: results.display().to_string(),
             results_dir_given: true,
             trial: false,
@@ -584,7 +585,7 @@ mod tests {
                 ("T3DD_BENCH_ALLOW_COMPILERS", "1".to_owned()),
                 ("T3DD_BENCH_TOOLS", "xtask-test-no-such-bench".to_owned()),
             ],
-        }
+        })
     }
 
     /// Runs `series` of the workspace `workspace` on the seat of the test.
@@ -633,7 +634,7 @@ mod tests {
         let tools = TemporaryDirectory::create("series-tools")?;
         let results = TemporaryDirectory::create("series-results")?;
         let cargo = recording_cargo(&tools)?;
-        let asked = series("moteur-no-change", Measure::NoChange, results.path());
+        let asked = series("moteur-no-change", Measure::NoChange, results.path())?;
 
         // 0: measured, its two files written.
         let written = run_in(&asked, &workspace, &tools, &cargo);
@@ -694,7 +695,7 @@ mod tests {
 
         // 3: a folder of results git sees, inside the workspace: refused, nothing made.
         let seen = workspace.path().join("results");
-        let asked = series("s", Measure::NoChange, &seen);
+        let asked = series("s", Measure::NoChange, &seen)?;
         let refused = run_in(&asked, &workspace, &tools, &cargo);
         assert!(
             refused_for(&refused, "results_dir_seen_by_git"),
@@ -714,7 +715,7 @@ mod tests {
         held.try_lock().map_err(|_| Error::Failed {
             message: "the lock of the test cannot be taken".to_owned(),
         })?;
-        let asked = series("s", Measure::NoChange, results.path());
+        let asked = series("s", Measure::NoChange, results.path())?;
         let locked = run_in(&asked, &workspace, &tools, &cargo);
         assert!(refused_for(&locked, "machine_locked"), "{locked:?}");
         File::unlock(&held).map_err(Error::io("unlock", &lock))?;
@@ -729,7 +730,7 @@ mod tests {
         assert!(refused_for(&changed, "tree_changed"), "{changed:?}");
 
         // 2: a setting not understood, before any lock.
-        let mut wrong = series("s", Measure::NoChange, results.path());
+        let mut wrong = series("s", Measure::NoChange, results.path())?;
         wrong
             .machine
             .push(("T3DD_BENCH_POLL_SECONDS", "0".to_owned()));
@@ -743,7 +744,7 @@ mod tests {
             cargo: cargo.as_os_str(),
             is_set: &|name| name == bench_runner::POLL.variable,
         };
-        let asked = series("s", Measure::NoChange, results.path());
+        let asked = series("s", Measure::NoChange, results.path())?;
         let mut lines = io::sink();
         let mut events = |_: ProgressEvent| {};
         let mut progress = Progress {
@@ -768,7 +769,7 @@ mod tests {
         held.try_lock().map_err(|_| Error::Failed {
             message: "the lock of the test cannot be taken".to_owned(),
         })?;
-        let mut no_crate = series("s", Measure::Incremental, results.path());
+        let mut no_crate = series("s", Measure::Incremental, results.path())?;
         no_crate.measure.modified_crate = "nope".to_owned();
         let unknown = run_in(&no_crate, &workspace, &tools, &cargo);
         assert_eq!(status(&unknown), EXIT_USAGE, "{unknown:?}");
@@ -776,7 +777,7 @@ mod tests {
             .iter()
             .any(|variable| std::env::var_os(variable).is_some());
         if !wrapper_given {
-            let mut no_wrapper = series("s", Measure::FreshTree, results.path());
+            let mut no_wrapper = series("s", Measure::FreshTree, results.path())?;
             no_wrapper.measure.seed = crate::build_time::Seed::Wrapper;
             let refused = run_in(&no_wrapper, &workspace, &tools, &cargo);
             assert_eq!(status(&refused), EXIT_USAGE, "{refused:?}");
@@ -801,7 +802,7 @@ mod tests {
         let results = TemporaryDirectory::create("series-each-results")?;
         let cargo = recording_cargo(&tools)?;
         for measure in Measure::ALL {
-            let mut asked = series(measure.name(), measure, results.path());
+            let mut asked = series(measure.name(), measure, results.path())?;
             asked.trial = true;
             let written = run_in(&asked, &workspace, &tools, &cargo);
             assert_eq!(status(&written), 0, "{}: {written:?}", measure.name());
@@ -827,7 +828,7 @@ mod tests {
         let broken = "//! Leaf.\n\n/// Broken.\npub fn broken() -> u32 {\n    not_defined\n}\n";
         workspace.write("crates/leaf/src/lib.rs", broken)?;
         // A trial accepts the tree with changes; the measure fails on it.
-        let mut asked = series("broken", Measure::Cold, results.path());
+        let mut asked = series("broken", Measure::Cold, results.path())?;
         asked.trial = true;
         let failed = run_in(&asked, &workspace, &tools, &cargo);
         assert_eq!(status(&failed), EXIT_FAILURE, "{failed:?}");

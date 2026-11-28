@@ -540,7 +540,7 @@ mod tests {
         directory.write("a-file", "")?;
         let workspace = described(&directory)?;
         for given in ["a-file", "a-file/below"] {
-            let mut options = options(Measure::Cold);
+            let mut options = options(Measure::Cold)?;
             options.build_directory = Some(PathBuf::from(given));
             let planned = Layout::plan(&workspace, directory.path(), &options);
             assert!(
@@ -551,7 +551,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStrExt as _;
-            let mut options = options(Measure::Cold);
+            let mut options = options(Measure::Cold)?;
             options.build_directory =
                 Some(PathBuf::from(std::ffi::OsStr::from_bytes(b"not-text-\xff")));
             let planned = Layout::plan(&workspace, directory.path(), &options);
@@ -568,7 +568,7 @@ mod tests {
         let directory = TemporaryDirectory::create("layout-default")?;
         let workspace = described(&directory)?;
         // Planned, nothing is written yet: the directory comes with the preparation.
-        let layout = Layout::plan(&workspace, directory.path(), &options(Measure::Cold))?;
+        let layout = Layout::plan(&workspace, directory.path(), &options(Measure::Cold)?)?;
         assert!(!directory.path().join("target").exists());
         layout.prepare()?;
         assert_eq!(
@@ -599,7 +599,7 @@ mod tests {
         let start = root.path().join("sub");
         fs::create_dir_all(&start).map_err(Error::io("create directory", &start))?;
         let locate = |build: &str| {
-            let mut options = options(Measure::NoChange);
+            let mut options = options(Measure::NoChange)?;
             options.build_directory = Some(PathBuf::from(build));
             Layout::locate(&workspace, &start, &options)
         };
@@ -621,7 +621,7 @@ mod tests {
         let directory = fixture("layout-sources")?;
         let root = directory.path();
         let workspace = Workspace::load(root)?;
-        let mut options = options(Measure::Cold);
+        let mut options = options(Measure::Cold)?;
         options.build_directory = Some(PathBuf::from("crates"));
         match Layout::locate(&workspace, root, &options) {
             Err(Error::BuildDirectoryHoldsSources { directory, file }) => {
@@ -653,7 +653,7 @@ mod tests {
         let directory = fixture("layout-ignore")?;
         let root = directory.path();
         let workspace = Workspace::load(root)?;
-        let mut options = options(Measure::Cold);
+        let mut options = options(Measure::Cold)?;
 
         // An ignore file that leaves the lock file of a measure visible is refused, and
         // the message says what to do.
@@ -687,7 +687,7 @@ mod tests {
     fn takes_over_only_what_a_measure_created() -> Result<()> {
         let directory = TemporaryDirectory::create("layout-claim")?;
         let root = directory.path();
-        let layout = Layout::locate(&described(&directory)?, root, &options(Measure::Cold))?;
+        let layout = Layout::locate(&described(&directory)?, root, &options(Measure::Cold)?)?;
         let measure = layout.path(&layout.measure);
 
         // A directory that does not exist is created, with its marker.
@@ -722,7 +722,7 @@ mod tests {
     fn clears_what_an_interrupted_deletion_left() -> Result<()> {
         let directory = TemporaryDirectory::create("layout-interrupted")?;
         let root = directory.path();
-        let layout = Layout::locate(&described(&directory)?, root, &options(Measure::Cold))?;
+        let layout = Layout::locate(&described(&directory)?, root, &options(Measure::Cold)?)?;
         let measure = layout.path(&layout.measure);
         let deleting = layout.deletion_path();
 
@@ -762,7 +762,7 @@ mod tests {
         let layout = Layout::locate(
             &described(&directory)?,
             directory.path(),
-            &options(Measure::Cold),
+            &options(Measure::Cold)?,
         )?;
         let held = layout.lock()?;
         match layout.lock() {
@@ -796,7 +796,7 @@ mod tests {
         directory.write("notes/untracked.txt", "kept")?;
         directory.write("target/ignored.txt", "left out")?;
 
-        let mut options = options(Measure::Cold);
+        let mut options = options(Measure::Cold)?;
         options.build_directory = Some(PathBuf::from("measures"));
         let layout = Layout::locate(&Workspace::load(root)?, root, &options)?;
         layout.claim()?;
@@ -833,7 +833,7 @@ mod tests {
             .map_err(Error::io("link", &link))?;
         test_support::commit(&directory)?;
 
-        let layout = Layout::locate(&Workspace::load(root)?, root, &options(Measure::Cold))?;
+        let layout = Layout::locate(&Workspace::load(root)?, root, &options(Measure::Cold)?)?;
         match layout.snapshot() {
             Err(Error::UnsupportedEntry { path }) => assert_eq!(path, Path::new("link.rs")),
             other => panic!("expected an unsupported entry, got {other:?}"),

@@ -64,10 +64,11 @@ pub(super) fn described(directory: &TemporaryDirectory) -> Result<Workspace> {
 }
 
 /// The options of a measure of the fixture: one trial, the leaf crate `leaf`, the
-/// defaults for the rest, those of the settings read from their declarations.
-pub(super) fn options(measure: Measure) -> Options {
+/// defaults for the rest, those of the settings read from their declarations; a default out of
+/// its bounds is the error said.
+pub(super) fn options(measure: Measure) -> Result<Options> {
     let settings = crate::settings::BuildTimeSettings::default();
-    Options {
+    Ok(Options {
         measure,
         trials: NonZeroUsize::MIN,
         profile: DEFAULT_PROFILE.to_owned(),
@@ -80,6 +81,6 @@ pub(super) fn options(measure: Measure) -> Options {
         seed: Seed::None,
         cargo_arguments: Vec::new(),
         failed_log_lines: settings.shown_log_lines(),
-        log_read_chunk_bytes: settings.log_chunk().unwrap_or(std::num::NonZeroU64::MIN),
-    }
+        log_read_chunk_bytes: settings.log_chunk()?,
+    })
 }

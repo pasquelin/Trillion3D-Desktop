@@ -720,7 +720,7 @@ mod tests {
         let directory = TemporaryDirectory::create("stop-tree")?;
         let group_file = directory.path().join("group");
         let child_file = directory.path().join("child");
-        let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold);
+        let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
         let outcome = builder_in(&directory, &options, |builder| {
             // A stand-in for Cargo: says its group, starts a long child, says its number, and
             // waits for it.
@@ -760,7 +760,7 @@ mod tests {
     fn the_measured_command_writes_the_temporary_folder_by_its_variable() -> Result<()> {
         let directory = TemporaryDirectory::create("measured-command")?;
         let elsewhere = TemporaryDirectory::create("measured-command-builds")?;
-        let mut options = crate::build_time::fixture::options(crate::build_time::Measure::Cold);
+        let mut options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
         options.build_directory = Some(elsewhere.path().join("b"));
         let line = builder_in(&directory, &options, |builder| builder.command_line(None))??;
         assert!(line.starts_with("cargo build "), "{line}");
