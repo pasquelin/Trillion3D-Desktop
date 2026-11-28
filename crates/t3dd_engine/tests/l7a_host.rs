@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use t3dd_base::{HostKind, HostProfile, NS_PER_US, NanoDuration};
+use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
+use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
 use t3dd_command::{CallRequest, CallSource, CallTicket, Envelope, Grants, Status};
 use t3dd_engine::settings::FRAME_SETS;
 use t3dd_engine::settings::boundary::BOUNDARY_READER;
@@ -21,6 +23,8 @@ use t3dd_engine::settings::foundation::{JournalSettings, LOT_BUDGET_US_UNTIL_RAT
 use t3dd_engine::settings::memory::MEMORY_SETS;
 use t3dd_engine::{BootStep, HostLaunch, RunningHost, ServiceOnlyLoop, start};
 use t3dd_reflect::{Reflect, value_as};
+use t3dd_settings::commands::DEV_USER_FOLDER;
+use t3dd_settings::file::PLAYER_FILE_NAME;
 use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
 
 /// The values of `set` the registry of `host` resolved.
@@ -137,10 +141,10 @@ fn person() -> CallSource {
     source
 }
 
-/// Calls `name` with `args` on `host`, running lots until it is answered.
-fn call(host: &mut RunningHost, source: &mut CallSource, name: &str, args: &str) -> Envelope {
+/// Calls `name` with `args` on `host` as a person, running lots until it is answered.
+fn call(host: &mut RunningHost, name: &str, args: &str) -> Envelope {
     let commands = Arc::clone(host.commands());
-    match commands.call(source, CallRequest::json(name, args)) {
+    match commands.call(&mut person(), CallRequest::json(name, args)) {
         CallTicket::Ready(envelope) => *envelope,
         CallTicket::Queued(invocation) => {
             for _ in 0..SETTLE_LOTS {
@@ -170,12 +174,7 @@ fn json(host: &RunningHost, envelope: &Envelope) -> serde_json::Value {
 
 /// The value of `name` as `setting.get` answers it, and its position.
 fn get(host: &mut RunningHost, name: &str) -> (String, String) {
-    let envelope = call(
-        host,
-        &mut person(),
-        "setting.get",
-        &format!(r#"{{"names":["{name}"]}}"#),
-    );
+    let envelope = call(host, "setting.get", &format!(r#"{{"names":["{name}"]}}"#));
     let value = json(host, &envelope);
     let state = &value["result"]["states"][0];
     (
@@ -188,7 +187,6 @@ fn get(host: &mut RunningHost, name: &str) -> (String, String) {
 fn set(host: &mut RunningHost, name: &str, value: &str) -> Envelope {
     call(
         host,
-        &mut person(),
         "setting.set",
         &format!(r#"{{"name":"{name}","value":{value:?}}}"#),
     )
@@ -378,10 +376,16 @@ fn file_value_out_of_bounds_reported_with_its_range() {
     };
     assert!(refused.contains("engine.file_refused"), "{refused}");
     assert!(refused.contains("settings/project.toml"), "{refused}");
-    assert!(refused.contains("4096"), "the range is said: {refused}");
+    assert!(
+        refused.contains(&NAME_MAX_BYTES_HIGHEST.to_string()),
+        "the range is said: {refused}"
+    );
     // Without strict files, the host starts on the other values, the default kept.
     let mut host = project.launch(&[], &[]);
-    assert_eq!(get(&mut host, "name.max_bytes").0, "255");
+    assert_eq!(
+        get(&mut host, "name.max_bytes").0,
+        DEFAULT_NAME_MAX_BYTES.to_string()
+    );
 }
 
 #[test]
@@ -401,24 +405,28 @@ fn socle_settings_take_effect_at_the_next_lot() {
     // Names: the next name interned takes the new bound.
     assert_eq!(set(&mut host, "name.max_bytes", "8").status, Status::Done);
     assert!(t3dd_collections::intern("name_longer_than_eight").is_err());
-    assert_eq!(set(&mut host, "name.max_bytes", "255").status, Status::Done);
+    let default = DEFAULT_NAME_MAX_BYTES.to_string();
+    assert_eq!(
+        set(&mut host, "name.max_bytes", &default).status,
+        Status::Done
+    );
     // Journal: its file, at once.
     let file = project.root.join("journal.log");
-    let path = format!("{:?}", file.display().to_string());
-    assert_eq!(set(&mut host, "journal.file", &path).status, Status::Done);
+    assert_eq!(
+        set(&mut host, "journal.file", &text(&file)).status,
+        Status::Done
+    );
     t3dd_journal::journal!(warn, "engine", "a record of the test");
     // Drained by a task of the service the next lot posts.
-    let written = (0..SETTLE_LOTS * SETTLE_LOTS).any(|_| {
+    wait_for("the file of the journal", || {
         host.service_loop().lot();
-        std::thread::yield_now();
         file.exists()
     });
-    assert!(written, "the journal writes its file");
     assert_eq!(set(&mut host, "journal.file", "\"\"").status, Status::Done);
     // Commands: the page of a list.
     let written = set(&mut host, "command.list_limit", "1");
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
-    let listed = call(&mut host, &mut person(), "command.list", "{}");
+    let listed = call(&mut host, "command.list", "{}");
     let answer = json(&host, &listed);
     assert_eq!(
         answer["result"]["commands"].as_array().map(Vec::len),
@@ -438,7 +446,7 @@ fn reload_host_setting_waits_for_the_next_launch() {
     let before = current::<JournalSettings>(&host, JournalSettings::DECL).history_records;
     let written = set(&mut host, "journal.history_records", "2048");
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
-    let pending = call(&mut host, &mut person(), "setting.pending.list", "{}");
+    let pending = call(&mut host, "setting.pending.list", "{}");
     let listed = json(&host, &pending).to_string();
     assert!(listed.contains("journal.history_records"), "{listed}");
     let running = current::<JournalSettings>(&host, JournalSettings::DECL).history_records;
@@ -506,7 +514,6 @@ fn a_stack_under_its_bound_plus_the_pattern_room_is_refused_at_the_write() {
     let least = *t3dd_tasks::TaskStackSettings::FRAME_RANGE.start();
     let refused = call(
         &mut host,
-        &mut person(),
         "setting.project.set",
         &format!(r#"{{"name":"task.stack_bytes.frame","value":"{least}"}}"#),
     );
@@ -526,7 +533,7 @@ fn a_host_without_frames_puts_no_worker_of_service_at_the_lowest_class() {
     let mut host = project.launch(&[], &[]);
     let (class, _) = get(&mut host, "task.service_class");
     assert_ne!(class, "\"idle\"", "the rule of a host of the kind tool");
-    let listed = call(&mut host, &mut person(), "task.thread.list", "{}");
+    let listed = call(&mut host, "task.thread.list", "{}");
     let threads = json(&host, &listed)["result"]["threads"]
         .as_array()
         .cloned()
@@ -604,17 +611,18 @@ fn service_only_loop_sleeps_at_rest() {
     let stop = Arc::clone(&done);
     let serving = std::thread::spawn(move || {
         let mut host = host;
-        let done = stop;
         host.service_loop()
-            .run_until(&|_| done.load(Ordering::Acquire));
+            .run_until(&|_| stop.load(Ordering::Acquire));
     });
     // Asleep: nothing is due, no wake waits.
-    wait_for(|| state.sleeps() >= 1);
+    wait_for("the sleep of the loop", || state.sleeps() >= 1);
     let (lots, sleeps) = (state.lots(), state.sleeps());
     // Each wake gives one lot, then the loop sleeps again: it never spins.
     for round in 1..=3_u64 {
         waker.wake();
-        wait_for(|| state.sleeps() >= sleeps + round);
+        wait_for("the sleep after a wake", || {
+            state.sleeps() >= sleeps + round
+        });
         assert_eq!(state.lots(), lots + round, "one lot per wake");
     }
     done.store(true, Ordering::Release);
@@ -654,17 +662,13 @@ fn no_deposit_is_missed_by_the_loop_asleep() {
             CallTicket::Queued(invocation) => invocation,
             CallTicket::Ready(envelope) => panic!("a global read is queued: {envelope:?}"),
         };
-        let answered = (0..SETTLE_LOTS * SETTLE_LOTS).any(|_| {
+        wait_for("the answer of a deposit that wakes the loop asleep", || {
             let mut found = false;
             while let Some(envelope) = commands.take_outbound() {
                 found |= envelope.invocation == invocation && envelope.status != Status::Pending;
             }
-            if !found {
-                std::thread::yield_now();
-            }
             found
         });
-        assert!(answered, "the deposit woke the loop asleep");
     }
     assert!(state.sleeps() >= 1, "the loop slept between the deposits");
     done.store(true, Ordering::Release);
@@ -674,15 +678,18 @@ fn no_deposit_is_missed_by_the_loop_asleep() {
     }
 }
 
+/// The looks a test gives a fact before it fails: past them, the fact never comes.
+const LOOKS: usize = SETTLE_LOTS * SETTLE_LOTS;
+
 /// Waits for `fact`, the thread yielding between two looks; fails past a bound of looks.
-fn wait_for(fact: impl Fn() -> bool) {
-    for _ in 0..SETTLE_LOTS * SETTLE_LOTS {
+fn wait_for(what: &str, mut fact: impl FnMut() -> bool) {
+    for _ in 0..LOOKS {
         if fact() {
             return;
         }
         std::thread::yield_now();
     }
-    panic!("a fact awaited does not come");
+    panic!("{what} does not come");
 }
 
 #[test]
@@ -798,19 +805,16 @@ fn service_only_settings_follow_a_write() {
 
 #[test]
 fn boundary_reader_reads_the_declared_sets() {
-    let rate = t3dd_base::Rate::whole(120);
+    let hz = core::num::NonZeroU32::new(120).unwrap_or(core::num::NonZeroU32::MIN);
     let (budget, play) = (BOUNDARY_READER.read)(
         &CommandSettings::default(),
         &CommandPlaySettings::default(),
-        rate,
+        t3dd_base::Rate::whole(hz.get()),
     );
-    let defaults = t3dd_command::PlayLimits::with_rules(
-        core::num::NonZeroU32::new(120).unwrap_or(core::num::NonZeroU32::MIN),
-    );
-    assert_eq!(play, defaults);
+    assert_eq!(play, t3dd_command::PlayLimits::with_rules(hz));
     assert_eq!(
         budget,
-        t3dd_command::BoundaryBudget::with_defaults(t3dd_base::NS_PER_SECOND / 120)
+        t3dd_command::BoundaryBudget::with_defaults(t3dd_base::NS_PER_SECOND / u64::from(hz.get()))
     );
     // Every value of the set reaches the rules of the commands, at a rate that is not whole:
     // each value is not its default, so that one left behind is seen.
@@ -891,14 +895,18 @@ fn pending_user_files_written_at_stop() {
     let mut host = project.launch(&["--set", "setting.user_save_delay_ms=60000"], &[]);
     let written = call(
         &mut host,
-        &mut person(),
         "setting.user.set",
         r#"{"name":"setting.list_page_size","value":"42"}"#,
     );
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
     let (_code, report) = host.serve_and_report(Box::new(|_served| Ok(())));
     assert_eq!(report.user_files_written, 1, "{report:?}");
-    let file = project.user().join("t3dd/projects/project/settings.json");
+    // One file per project under the folder of development, the project named by its folder.
+    let file = project
+        .user()
+        .join(DEV_USER_FOLDER)
+        .join("project")
+        .join(PLAYER_FILE_NAME);
     let text = std::fs::read_to_string(&file).unwrap_or_default();
     assert!(
         text.contains("setting.list_page_size"),
