@@ -101,7 +101,7 @@ impl TargetCheckReport {
     fn of(report: TargetReport) -> Self {
         let call = |call: RefusedCall| RefusedCallEntry {
             file: call.file,
-            line: u32::try_from(call.line).unwrap_or(u32::MAX),
+            line: super::saturated(call.line),
             lint: call.lint,
         };
         Self {
@@ -178,14 +178,15 @@ pub mod commands {
                 )),
                 LIST_FAILED,
             )),
-            None => current_platform().map(str::to_owned).ok_or_else(|| {
-                command_error(
-                    &Error::Usage(format!(
-                        "this system is none of {}: name one with `platform`",
-                        PLATFORMS.join(", ")
-                    )),
-                    LIST_FAILED,
-                )
+            None => current_platform().map(str::to_owned).map_err(|error| {
+                // This call takes a platform: it says so after the common text.
+                let error = match error {
+                    Error::Usage(message) => {
+                        Error::Usage(format!("{message}; name one with `platform`"))
+                    }
+                    other => other,
+                };
+                command_error(&error, LIST_FAILED)
             }),
         }
     }

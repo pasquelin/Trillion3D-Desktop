@@ -14,7 +14,8 @@ use crate::error::{Error, Result};
 /// Directory, under the workspace root, that holds the layered crates of the engine.
 pub const ENGINE_DIRECTORY: &str = "crates";
 
-/// Column of the table that holds the layer of the crate, counted from zero.
+/// Fixed (format): the column of `tools/crates.tsv` that holds the layer of the crate, counted
+/// from zero.
 const TABLE_LAYER_COLUMN: usize = 2;
 
 /// The lock file of the workspace, under its root: it lists every package a build uses.

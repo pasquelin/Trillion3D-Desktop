@@ -2746,7 +2746,10 @@ dependencies = [
  "serde_json",
  "syn 3.0.10",
  "t3dd_base",
+ "t3dd_collections",
  "t3dd_command",
+ "t3dd_reflect",
+ "t3dd_settings",
 ]
 
 [[package]]
