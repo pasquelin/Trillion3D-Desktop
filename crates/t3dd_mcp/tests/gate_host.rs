@@ -5,7 +5,7 @@
 use std::any::{Any, TypeId};
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, BufRead, Read};
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -156,7 +156,7 @@ fn registry_with(
     builder.add_set(&t3dd_command::CORE_SET)?;
     builder.add_set(&relay::SET)?;
     let registry = Arc::new(builder.freeze()?);
-    let boundary = Boundary::open(&registry, settings)?;
+    let boundary = Boundary::open(&registry)?;
     registry.set_runner(Box::new(HeldJobs(Arc::clone(&boundary.jobs))));
     Ok((registry, boundary))
 }
@@ -226,10 +226,7 @@ struct Boundary {
 
 impl Boundary {
     /// The main track of `registry`, opened.
-    fn open(
-        registry: &Registry,
-        settings: &CommandSettingsValues,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    fn open(registry: &Registry) -> Result<Self, Box<dyn std::error::Error>> {
         let limits =
             PlayLimits::with_rules(NonZeroU32::new(STEPS_PER_SECOND).ok_or("steps in a second")?);
         let main = registry
@@ -238,17 +235,15 @@ impl Boundary {
         let mut players = PlayerTable::new(&limits)
             .map_err(|error| format!("the table of the players: {error:?}"))?;
         players.add(true).ok_or("a local player")?;
-        let inbound = NonZeroUsize::new(usize::try_from(settings.inbound_capacity)?)
-            .ok_or("an inbound queue of a track")?;
         Ok(Self {
-            main,
             world: World {
                 resources: vec![
-                    Box::new(BoundaryReads::new(inbound)),
+                    Box::new(BoundaryReads::new(&main)),
                     Box::new(players),
                     Box::new(OpenDocuments::default()),
                 ],
             },
+            main,
             // The least history its settings admit: the calls of the tests make none.
             history: HistoryStore::new(HistoryBounds {
                 max_steps: t3dd_command::settings::bounds::HISTORY_MAX_STEPS_LEAST,
@@ -286,6 +281,7 @@ impl Boundary {
                 world: &mut self.world,
                 steps: &mut self.history,
                 tick: TickIndex(self.tick),
+                opens_step: true,
                 track: MAIN_TRACK,
                 budget: self.budget,
                 play_limits: self.limits,

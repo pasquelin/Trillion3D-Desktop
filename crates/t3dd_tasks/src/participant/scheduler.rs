@@ -1261,13 +1261,6 @@ impl Scheduler {
         JobRunner::new(Arc::clone(&self.shared), registry)
     }
 
-    /// The job of a command `id` was cancelled (amendment 23 point 3): the facade calls it after
-    /// `Registry::cancel_job`. A job paused for energy is queued again, so that its last step
-    /// sees the cancel and gives its place back. Off the frame. Whether the runner held it.
-    pub fn command_job_cancelled(&self, id: t3dd_command::JobId) -> bool {
-        crate::job::command_job_cancelled(&self.shared, id)
-    }
-
     /// What starts the jobs in steps of the engine (amendment 21 point 6).
     pub fn job_spawner(&self) -> JobSpawner {
         JobSpawner::new(Arc::clone(&self.shared))

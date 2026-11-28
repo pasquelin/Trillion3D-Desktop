@@ -12,6 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
+use crate::math_api::RUST_EXTENSION;
 use crate::workspace::repository_files;
 
 use super::maintainer_rules::TOOLCHAIN_FILES;
@@ -19,10 +20,7 @@ use super::manifest::Package;
 use super::violation::Violation;
 
 /// The names of a file that pins a compiler.
-const TOOLCHAIN_FILE_NAMES: [&str; 2] = ["rust-toolchain.toml", "rust-toolchain"];
-
-/// Extension of a Rust source.
-const RUST_EXTENSION: &str = "rs";
+const TOOLCHAIN_FILE_NAMES: &[&str] = &["rust-toolchain.toml", "rust-toolchain"];
 
 /// What starts an attribute that turns on a feature of a nightly compiler, spaces left
 /// out.

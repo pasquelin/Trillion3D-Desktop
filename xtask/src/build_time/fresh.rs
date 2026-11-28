@@ -36,7 +36,7 @@ const SEED_WRAPPER: &str = "wrapper";
 /// configuration file writes it.
 const WRAPPER_KEY: &str = "rustc-wrapper";
 /// The variables through which a compiler wrapper is given to Cargo.
-const WRAPPER_VARIABLES: [&str; 2] = ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"];
+const WRAPPER_VARIABLES: &[&str] = &["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"];
 
 /// What starts the line Cargo writes for a package it compiles.
 const COMPILING: &str = "Compiling";

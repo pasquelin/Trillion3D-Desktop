@@ -31,10 +31,13 @@ mod crate_skeleton;
 mod document;
 mod error;
 mod features;
+mod hardcoded;
 mod math_api;
 mod math_usage;
 mod process;
 mod provenance;
+mod settings;
+mod settings_coverage;
 #[cfg(test)]
 mod test_support;
 mod workspace;
