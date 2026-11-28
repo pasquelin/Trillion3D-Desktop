@@ -28,7 +28,7 @@ use crate::fact::{FactSet, FactValue};
 use crate::index::SettingKey;
 use crate::registry::publish::{PublishTarget, SettingsVersion, TrackDelta};
 use crate::registry::types::{
-    ClearWhat, ReplyOutcome, SettingTarget, SettingsBatch, SettingsEntry, SettingsReply,
+    ClearWhat, Note, ReplyOutcome, SettingTarget, SettingsBatch, SettingsEntry, SettingsReply,
     VersionOut, WriteStatus,
 };
 use crate::registry::{NS_PER_MS, ProfileCompiler, SettingsError, SettingsRegistry};
@@ -365,6 +365,13 @@ impl SettingsService {
     /// The answers of the entries applied by S1 since the last pass opened.
     pub fn replies(&self) -> &[SettingsReply] {
         &self.out.replies
+    }
+
+    /// The notes of the last series applied (a refusal no answer took, a value brought back
+    /// within its bounds), which node S2 of the loop writes to the journal: empty when the
+    /// series left none. A read, nothing allocated; the next series to open replaces them.
+    pub fn notes(&self) -> &[Note] {
+        &self.out.notes
     }
 
     /// Node S3: the ranks of the sets whose common values the last pass changed: the modules'
@@ -898,3 +905,54 @@ const _: fn() = || {
     fn assert_sync<T: Send + Sync>() {}
     assert_sync::<SettingsService>();
 };
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::{HostKind, HostProfile, Nanos};
+    use t3dd_command::SourceId;
+
+    use super::SettingsService;
+    use crate::commands::declare_sets;
+    use crate::registry::SettingsBuilder;
+    use crate::source::{FileError, FilePosition};
+
+    /// The refusal of a line no answer takes, as a judgment gives it.
+    fn refusal(message: &str) -> (Box<str>, FileError) {
+        (
+            Box::from("settings/user.toml"),
+            FileError {
+                code: crate::codes::OUT_OF_RANGE,
+                at: FilePosition { line: 3, column: 1 },
+                message: Box::from(message),
+                key: None,
+            },
+        )
+    }
+
+    /// `reglages.md` amendment 20 point 9: the notes a series leaves are read after it closes,
+    /// and the next series replaces them.
+    #[test]
+    fn the_notes_of_a_series_are_read_after_it() {
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        assert!(declare_sets(&mut builder).is_ok(), "the sets of the files");
+        let Ok((registry, _)) = builder.freeze() else {
+            panic!("the registry freezes");
+        };
+        let compiler = registry.profile_compiler();
+        let mut service = SettingsService::new(registry, compiler, SourceId::live(1));
+        assert!(service.notes().is_empty(), "no series yet");
+        service.now = Nanos(1);
+        service.open_pass();
+        service.note_refused(&[refusal("out of its bounds")]);
+        // The series closes, as `close_pass` closes it, without a registry of commands.
+        let _ = service.registry.close_pass(&mut service.out);
+        service.open = false;
+        let notes = service.notes();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].code, crate::codes::OUT_OF_RANGE);
+        assert!(notes[0].message.contains("out of its bounds"));
+        // The next series opens: the notes of the one before leave.
+        service.open_pass();
+        assert!(service.notes().is_empty());
+    }
+}
