@@ -13,7 +13,7 @@
 
 use t3dd_base::{Nanos, TickIndex};
 
-use crate::clock::{ClockMode, LotPlan, SimInstant, StepMode, TrackClock, tick_at};
+use crate::clock::{ClockMode, LotPlan, StepMode, TrackClock};
 use crate::track::{SimTrack, TrackState};
 
 /// Whether a track whose clock is `clock` may fall asleep: only in a mode where the jump over
@@ -72,22 +72,10 @@ fn step_to_wake_at(clock: &TrackClock, until: Option<TickIndex>, now: Nanos) -> 
     let last = if clock.mode() == ClockMode::AsFastAsPossible {
         until.unwrap_or(next)
     } else {
-        let due = last_due_at(clock, now).unwrap_or(next);
+        let due = clock.last_due_real(now).unwrap_or(next);
         until.map_or(due, |until| due.min(until))
     };
     last.max(next)
-}
-
-/// The last step due at real instant `now` under the real anchor of `clock`, if `now` is past
-/// it: the step that contains the simulated instant reached at `now`, by the exact inverse of
-/// the instant of a step (`tick_at`), as the clock plans its lots in real time. One division,
-/// in 128 bits: no overflow however long the sleep.
-#[inline]
-fn last_due_at(clock: &TrackClock, now: Nanos) -> Option<TickIndex> {
-    let real = clock.real_anchor();
-    let elapsed = now.0.checked_sub(real.real.0)?;
-    let reached = real.sim.0.saturating_add(real.speed.sim_span(elapsed));
-    Some(tick_at(clock.anchor(), SimInstant(reached)))
 }
 
 /// Moves `clock` on to the step `to`, the steps before it proven empty: the clock takes the

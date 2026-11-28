@@ -244,7 +244,7 @@ impl TrackClock {
     /// The last step due at real instant `now` under the real anchor, if any: the step that
     /// contains the simulated instant reached at `now`, by the exact inverse (`tick_at`).
     #[inline]
-    fn last_due_real(&self, now: Nanos) -> Option<TickIndex> {
+    pub(crate) fn last_due_real(&self, now: Nanos) -> Option<TickIndex> {
         let elapsed = now.0.checked_sub(self.real.real.0)?;
         let sim = self
             .real
