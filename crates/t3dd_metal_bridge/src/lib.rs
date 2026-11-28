@@ -304,6 +304,9 @@ pub enum BridgeError {
     /// A window handle of a kind the boundary does not attach, or a view of another class than
     /// the one of the system (`gpu.surface.window_kind_unsupported`, P169, P170).
     WindowKindUnsupported,
+    /// The view a surface was attached to is gone: nothing is changed
+    /// (`gpu.surface.window_unavailable`, §3.20).
+    WindowUnavailable,
     /// A setting of a display link whose link is ended: its surface destroyed, or its link
     /// replaced by a second one (`gpu.surface.link_ended`, P185).
     LinkEnded,
@@ -351,6 +354,7 @@ impl BridgeError {
             Self::PoolMismatch => "gpu.pool_mismatch",
             Self::NotMainThread => "gpu.not_main_thread",
             Self::WindowKindUnsupported => "gpu.surface.window_kind_unsupported",
+            Self::WindowUnavailable => "gpu.surface.window_unavailable",
             Self::LinkEnded => "gpu.surface.link_ended",
             Self::LinkOutOfBounds => "gpu.surface.link_out_of_bounds",
             Self::SurfaceImageStale => "gpu.surface.image_stale",

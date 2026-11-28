@@ -30,12 +30,11 @@ mod apple {
     use std::sync::Arc;
     use std::time::Instant;
 
-    use objc2::msg_send;
-    use objc2::rc::{Allocated, Retained};
+    use objc2::MainThreadOnly;
+    use objc2::rc::Retained;
     use objc2::runtime::{AnyClass, AnyObject, NSObject};
-    use objc2_foundation::{
-        NSArray, NSBundle, NSDate, NSPoint, NSRect, NSRunLoop, NSSize, ns_string,
-    };
+    use objc2_app_kit::NSView;
+    use objc2_foundation::{NSDate, NSPoint, NSRect, NSRunLoop, NSSize};
     use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WebWindowHandle, WindowHandle};
     use t3dd_metal_bridge::{
         AdapterInfo, ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, ClearColor,
@@ -269,11 +268,6 @@ mod apple {
                 return 1;
             }
         };
-        // AppKit first, as in an application, whose window library links it before any layer.
-        if let Err(message) = view_class() {
-            eprintln!("error: {message}");
-            return 1;
-        }
         if choice.list {
             for test in TESTS.iter().filter(|test| choice.takes(test)) {
                 println!("{}: test", test.name);
@@ -358,49 +352,27 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    /// The class `NSView`, AppKit loaded first if the binary does not link it: `classNamed:` of
-    /// its bundle loads its code (the bridge itself never loads it, the window's library does).
-    fn view_class() -> Result<&'static AnyClass, String> {
-        if let Some(class) = AnyClass::get(c"NSView") {
-            return Ok(class);
-        }
-        let appkit = some(
-            NSBundle::bundleWithPath(ns_string!("/System/Library/Frameworks/AppKit.framework")),
-            "the bundle of AppKit",
-        )?;
-        some(appkit.classNamed(ns_string!("NSView")), "the class NSView")
-    }
-
-    /// A new `NSView` of the given frame, never in a window.
-    fn new_view(x: f64, y: f64, width: f64, height: f64) -> Result<Retained<AnyObject>, String> {
-        let class = view_class()?;
+    /// A new `NSView` of the given frame, never in a window. AppKit is linked by `objc2-app-kit`,
+    /// as an application's window library links it, before any layer.
+    fn new_view(
+        main: MainThreadMarker,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    ) -> Retained<NSView> {
         let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
-        // SAFETY: P170 — `alloc` of the class `NSView`, on the main thread (the binary's `main`);
-        // the object is initialized once, just below.
-        let view: Allocated<AnyObject> = unsafe { msg_send![class, alloc] };
-        // SAFETY: P170 — `initWithFrame:`, the initializer of `NSView`, once, with a rectangle.
-        let view: Option<Retained<AnyObject>> = unsafe { msg_send![view, initWithFrame: frame] };
-        some(view, "a new view")
-    }
-
-    /// Adds `child` on top of the subviews of `parent`.
-    fn add_subview(parent: &AnyObject, child: &AnyObject) {
-        // SAFETY: P170 — both are `NSView`s this binary made, on the main thread.
-        let () = unsafe { msg_send![parent, addSubview: child] };
+        NSView::initWithFrame(NSView::alloc(main), frame)
     }
 
     /// The subviews of `view`, from the lowest.
-    fn subviews(view: &AnyObject) -> Vec<Retained<AnyObject>> {
-        // SAFETY: P170 — `view` is an `NSView`, on the main thread; `subviews` gives an array of
-        // views, never nil.
-        let array: Retained<NSArray<AnyObject>> = unsafe { msg_send![view, subviews] };
-        array.to_vec()
+    fn subviews(view: &NSView) -> Vec<Retained<NSView>> {
+        view.subviews().to_vec()
     }
 
     /// The deepest view of `view` that holds the point, in the coordinates of its parent.
-    fn hit(view: &AnyObject, x: f64, y: f64) -> Option<Retained<AnyObject>> {
-        // SAFETY: P170 — `view` is an `NSView`, on the main thread; `hitTest:` takes a point.
-        unsafe { msg_send![view, hitTest: NSPoint::new(x, y)] }
+    fn hit(view: &NSView, x: f64, y: f64) -> Option<Retained<NSView>> {
+        view.hitTest(NSPoint::new(x, y))
     }
 
     /// Whether two references name the same object.
@@ -420,7 +392,7 @@ mod apple {
     /// A surface on a new parent view: the view, the surface, and the device.
     struct Made {
         opened: OpenedDevice,
-        parent: Retained<AnyObject>,
+        parent: Retained<NSView>,
         surface: Option<BridgeSurface>,
     }
 
@@ -430,7 +402,7 @@ mod apple {
         let Some(opened) = device(api)? else {
             return Ok(None);
         };
-        let parent = new_view(0.0, 0.0, SIDE, SIDE)?;
+        let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
         let surface = must(
             create_surface(
                 &opened.device,
@@ -602,27 +574,19 @@ mod apple {
         let children = subviews(&made.parent);
         check(children.len() == 1, "the surface adds one subview")?;
         let child = &children[0];
-        // SAFETY: P170 — the child is an `NSView`, on the main thread; `layer` gives its layer.
-        let layer: Option<Retained<AnyObject>> = unsafe { msg_send![&**child, layer] };
-        let layer = some(layer, "the child view has a layer")?;
+        let layer = some(child.layer(), "the child view has a layer")?;
         let metal = some(AnyClass::get(c"CAMetalLayer"), "the class CAMetalLayer")?;
         check(
             same_class(&layer, metal),
             "the layer of the child view is a CAMetalLayer",
         )?;
-        // SAFETY: P170 — `wantsLayer` of the child view.
-        let wants: bool = unsafe { msg_send![&**child, wantsLayer] };
-        check(wants, "the child view hosts its layer")?;
-        // SAFETY: P170 — `frame` of the child view.
-        let frame: NSRect = unsafe { msg_send![&**child, frame] };
+        check(child.wantsLayer(), "the child view hosts its layer")?;
         check(
-            frame.size == NSSize::new(SIDE, SIDE),
+            child.frame().size == NSSize::new(SIDE, SIDE),
             "the child view has the size of its parent",
         )?;
-        // SAFETY: P170 — `layer` of the parent view received.
-        let parent_layer: Option<Retained<AnyObject>> = unsafe { msg_send![&*made.parent, layer] };
         check(
-            parent_layer.is_none(),
+            made.parent.layer().is_none(),
             "the layer of the view received is never touched",
         )?;
         made.surface = None;
@@ -630,6 +594,24 @@ mod apple {
             subviews(&made.parent).is_empty(),
             "the child view ends with its surface",
         )?;
+        // The view received is never retained: once it is gone, a resize is refused by its name,
+        // nothing changed (amendment 5, line 9).
+        let Some(made) = self::made(main, ApiPath::Metal3)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let Made {
+            opened,
+            parent,
+            surface,
+        } = made;
+        drop(parent);
+        let mut surface = some(surface, "the surface")?;
+        check(
+            surface.resize_layer(LARGER, main) == Err(BridgeError::WindowUnavailable),
+            "a resize after the view is gone is refused",
+        )?;
+        drop(surface);
+        drop(opened);
         Ok(Outcome::Passed)
     }
 
@@ -644,8 +626,10 @@ mod apple {
         };
         let children = subviews(&made.parent);
         let child = some(children.first(), "the child view")?;
-        // SAFETY: P170 — `nextResponder` of the child view.
-        let next: Option<Retained<AnyObject>> = unsafe { msg_send![&**child, nextResponder] };
+        // SAFETY: P170 — `nextResponder` of the child view, on the main thread; its next responder
+        // is not retained by it (the binding's rule), and is the parent, alive in `made` for the
+        // whole test.
+        let next = unsafe { child.nextResponder() };
         let next = some(next, "the child view has a next responder")?;
         check(
             same(&next, &made.parent),
@@ -663,10 +647,10 @@ mod apple {
         let Some(opened) = device(ApiPath::Metal3)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
-        let parent = new_view(0.0, 0.0, SIDE, SIDE)?;
+        let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
         let quarter = SIDE / 4.0;
-        let button = new_view(0.0, 0.0, quarter, quarter)?;
-        add_subview(&parent, &button);
+        let button = new_view(main, 0.0, 0.0, quarter, quarter);
+        parent.addSubview(&button);
         let surface = must(
             create_surface(
                 &opened.device,

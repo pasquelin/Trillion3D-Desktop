@@ -29,17 +29,25 @@
 //! verified).
 
 use core::cell::RefCell;
-use core::ffi::{CStr, c_void};
+#[cfg(not(target_os = "macos"))]
+use core::ffi::CStr;
+use core::ffi::c_void;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::Thread;
 
-use objc2::rc::{Allocated, Retained};
-use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::rc::Retained;
+#[cfg(target_os = "macos")]
+use objc2::rc::Weak;
+#[cfg(not(target_os = "macos"))]
+use objc2::runtime::AnyClass;
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
-use objc2_foundation::{NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize};
+#[cfg(target_os = "macos")]
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSWindowOrderingMode};
+use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSSize};
 use objc2_metal::{MTL4CommandQueue, MTLDrawable, MTLTexture};
 use objc2_quartz_core::{
     CAEDRMetadata, CAFrameRateRange, CAMetalDisplayLink, CAMetalDisplayLinkDelegate,
@@ -65,25 +73,17 @@ pub const APPLE_LINK_LATENCY_FRAMES: [u8; 2] = [1, 2];
 /// `CAMetalLayer` names (P111); any other is refused.
 const LAYER_FORMATS: [TextureFormat; 2] = [TextureFormat::Bgra8Unorm, TextureFormat::Rgba16Float];
 
-/// Fixed (standard): `NSViewWidthSizable | NSViewHeightSizable` of `NSAutoresizingMaskOptions`
-/// (AppKit, `NSView.h`: 2 and 16): AppKit resizes the child view with the view it was given
-/// (§3.20, step 3).
+/// AppKit resizes the child view with the view it was given (§3.20, step 3): width and height
+/// sizable, the typed constants of `objc2-app-kit`.
 #[cfg(target_os = "macos")]
-const RESIZE_WITH_PARENT: usize = 2 | 16;
-
-/// Fixed (standard): `NSWindowBelow` of `NSWindowOrderingMode` (AppKit, `NSGraphics.h`: -1): with
-/// no other view, the child view goes below every subview already there (§3.20, step 4).
-#[cfg(target_os = "macos")]
-const BELOW_EVERY_SUBVIEW: isize = -1;
+const RESIZE_WITH_PARENT: NSAutoresizingMaskOptions =
+    NSAutoresizingMaskOptions::ViewWidthSizable.union(NSAutoresizingMaskOptions::ViewHeightSizable);
 
 /// Fixed (structure): the places of the sink of a display link: one, the image of the newest
 /// update (§3.20 demand 2, "le puits").
 const SINK_PLACES: usize = 1;
 
-/// The class of the views of the system: `NSView` (AppKit), `UIView` (UIKit).
-#[cfg(target_os = "macos")]
-const VIEW_CLASS: &CStr = c"NSView";
-/// The class of the views of the system: `NSView` (AppKit), `UIView` (UIKit).
+/// The class of the views of UIKit: `UIView`.
 #[cfg(not(target_os = "macos"))]
 const VIEW_CLASS: &CStr = c"UIView";
 
@@ -376,9 +376,14 @@ impl Link {
 
 /// What a view of the system holds of a surface.
 enum Host {
-    /// AppKit: the child view the boundary made, which hosts the layer.
+    /// AppKit: the child view the boundary made, which hosts the layer, and a weak reference to
+    /// the view received, its parent (amendment 5, line 9): the parent is never retained, and is
+    /// read only while it lives.
     #[cfg(target_os = "macos")]
-    ChildView(Retained<AnyObject>),
+    ChildView {
+        child: Retained<NSView>,
+        parent: Weak<NSView>,
+    },
     /// UIKit: the layer added under the layer of the view.
     #[cfg(not(target_os = "macos"))]
     Sublayer(Retained<CAMetalLayer>),
@@ -390,34 +395,23 @@ impl Host {
     fn remove(self) {
         match self {
             #[cfg(target_os = "macos")]
-            Self::ChildView(view) => {
-                // SAFETY: P170 — `view` is the `NSView` this crate made, on the main thread (the
-                // caller holds the marker); `removeFromSuperview` takes nothing.
-                let () = unsafe { msg_send![&*view, removeFromSuperview] };
-            }
+            Self::ChildView { child, .. } => child.removeFromSuperview(),
             #[cfg(not(target_os = "macos"))]
             Self::Sublayer(layer) => layer.removeFromSuperlayer(),
         }
     }
 
     /// Sets the frame of the host to the bounds of its parent, and gives the scale of the layer
-    /// for `width` pixels across (UIKit), on the main thread.
-    fn fit(&self, width: u32) {
+    /// for `width` pixels across (UIKit), on the main thread. AppKit: refused, nothing changed,
+    /// once the view received is gone (`gpu.surface.window_unavailable`, its weak reference no
+    /// longer loads).
+    fn fit(&self, width: u32) -> Result<(), BridgeError> {
         match self {
             #[cfg(target_os = "macos")]
-            Self::ChildView(view) => {
+            Self::ChildView { child, parent } => {
                 let _ = width;
-                // SAFETY: P170 — `view` is the `NSView` this crate made, on the main thread;
-                // `superview` takes nothing and gives a view or nil.
-                let parent: Option<Retained<AnyObject>> = unsafe { msg_send![&**view, superview] };
-                if let Some(parent) = parent {
-                    // SAFETY: P170 — `parent` is the view the child was added to, an `NSView`
-                    // (its class checked at the creation), on the main thread.
-                    let bounds: NSRect = unsafe { msg_send![&*parent, bounds] };
-                    // SAFETY: P170 — `view` is an `NSView`, on the main thread; `setFrame:` takes
-                    // a rectangle.
-                    let () = unsafe { msg_send![&**view, setFrame: bounds] };
-                }
+                let parent = parent.load().ok_or(BridgeError::WindowUnavailable)?;
+                child.setFrame(parent.bounds());
             }
             #[cfg(not(target_os = "macos"))]
             Self::Sublayer(layer) => {
@@ -430,6 +424,7 @@ impl Host {
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -542,6 +537,7 @@ fn sweep(main: MainThreadMarker) {
 }
 
 /// Whether `object` is of the class named `name`, or of a class under it: no message.
+#[cfg(not(target_os = "macos"))]
 fn is_of_class(object: &AnyObject, name: &CStr) -> bool {
     let Some(class) = AnyClass::get(name) else {
         return false;
@@ -576,48 +572,42 @@ fn attach(
     let _ = main;
     match window.as_raw() {
         #[cfg(target_os = "macos")]
-        RawWindowHandle::AppKit(handle) => attach_appkit(view_of(handle.ns_view, window), layer),
+        RawWindowHandle::AppKit(handle) => {
+            attach_appkit(view_of(handle.ns_view, window), layer, main)
+        }
         #[cfg(not(target_os = "macos"))]
         RawWindowHandle::UiKit(handle) => attach_uikit(view_of(handle.ui_view, window), layer),
         _ => Err(BridgeError::WindowKindUnsupported),
     }
 }
 
-/// AppKit (§3.20, steps 1 to 4): a child view of the boundary, at the bounds of the view, hosts
-/// the layer (`layer` first, then `wantsLayer`, on a new view whose `wantsLayer` is false),
-/// resizes with its parent, and goes below every subview already there. The view received is
-/// never changed but for the new subview.
+/// AppKit (§3.20, steps 1 to 4; P170): the view is an `NSView` or a view under it, checked by
+/// its class before any message (`gpu.surface.window_kind_unsupported`); a child view of the
+/// boundary, at the bounds of the view, hosts the layer (`layer` first, then `wantsLayer`, on a
+/// new view whose `wantsLayer` is false: "the order is crucial", fiche `NSView.wantsLayer`),
+/// resizes with its parent, and goes below every subview already there ("below" and no other
+/// view: below them all, fiche of `addSubview:positioned:relativeTo:` read); the parent becomes
+/// the child's next responder. The view received is never changed but for the new subview, and
+/// never retained: the host keeps a weak reference to it. Every message is a safe method of
+/// `objc2-app-kit`, on the main thread (`main`, P154).
 #[cfg(target_os = "macos")]
-fn attach_appkit(view: &AnyObject, layer: &CAMetalLayer) -> Result<Host, BridgeError> {
-    if !is_of_class(view, VIEW_CLASS) {
-        return Err(BridgeError::WindowKindUnsupported);
-    }
-    let class = AnyClass::get(VIEW_CLASS).ok_or(BridgeError::WindowKindUnsupported)?;
-    // SAFETY: P170 — `view` is an `NSView` (its class just checked), on the main thread (the
-    // caller holds the marker, P154); `bounds` takes nothing and gives a rectangle.
-    let bounds: NSRect = unsafe { msg_send![view, bounds] };
-    // SAFETY: P170 — `alloc` of the class `NSView`, on the main thread; it gives an object to be
-    // initialized once, just below.
-    let child: Allocated<AnyObject> = unsafe { msg_send![class, alloc] };
-    // SAFETY: P170 — `initWithFrame:`, the initializer of `NSView`, once, on the object just
-    // allocated, with a rectangle; nil is refused.
-    let child: Option<Retained<AnyObject>> = unsafe { msg_send![child, initWithFrame: bounds] };
-    let child = child.ok_or(BridgeError::NativeRefused)?;
-    // SAFETY: P170 — on the new `NSView`, whose `wantsLayer` is false by default, `setLayer:`
-    // first, with the layer of Metal ("the order is crucial", fiche `NSView.wantsLayer`).
-    let () = unsafe { msg_send![&*child, setLayer: layer] };
-    // SAFETY: P170 — then `setWantsLayer:` true, on the same view: it hosts the layer.
-    let () = unsafe { msg_send![&*child, setWantsLayer: true] };
-    // SAFETY: P170 — `setAutoresizingMask:` with width and height sizable, an
-    // `NSAutoresizingMaskOptions`.
-    let () = unsafe { msg_send![&*child, setAutoresizingMask: RESIZE_WITH_PARENT] };
-    // SAFETY: P170 — `addSubview:positioned:relativeTo:` on the `NSView` received, "below" and no
-    // other view: below every subview already there (fiche read); the parent becomes the child's
-    // next responder.
-    let () = unsafe {
-        msg_send![view, addSubview: &*child, positioned: BELOW_EVERY_SUBVIEW, relativeTo: None::<&AnyObject>]
-    };
-    Ok(Host::ChildView(child))
+fn attach_appkit(
+    view: &AnyObject,
+    layer: &CAMetalLayer,
+    main: MainThreadMarker,
+) -> Result<Host, BridgeError> {
+    let view: &NSView = view
+        .downcast_ref::<NSView>()
+        .ok_or(BridgeError::WindowKindUnsupported)?;
+    let child = NSView::initWithFrame(NSView::alloc(main), view.bounds());
+    child.setLayer(Some(layer));
+    child.setWantsLayer(true);
+    child.setAutoresizingMask(RESIZE_WITH_PARENT);
+    view.addSubview_positioned_relativeTo(&child, NSWindowOrderingMode::Below, None);
+    Ok(Host::ChildView {
+        child,
+        parent: Weak::from(view),
+    })
 }
 
 /// UIKit (§3.20): the layer of the view is read-only and never nil; the layer of Metal is added
@@ -711,7 +701,7 @@ pub fn create_surface(
         apply_desc(&layer, desc);
         layer.setDrawableSize(size_of(extent));
         let host = attach(window, &layer, main)?;
-        host.fit(extent.width);
+        host.fit(extent.width)?;
         let shared = Arc::new(SurfaceShared::default());
         let placed = with_table(main, |table| {
             table.insert(Held {
@@ -872,8 +862,9 @@ impl BridgeSurface {
 
     /// Sets the size of the layer's images to `extent`, and the frame of its child view (AppKit)
     /// or its own frame and scale (UIKit) to the bounds of the view, on the main thread (F21
-    /// `resize_layer`; P154). The link is not touched. Then `recreate`, on the thread of the
-    /// surface.
+    /// `resize_layer`; P154). Refused, nothing changed, once the view received is gone
+    /// (`gpu.surface.window_unavailable`). The link is not touched. Then `recreate`, on the
+    /// thread of the surface.
     pub fn resize_layer(
         &mut self,
         extent: LayerExtent,
@@ -881,17 +872,15 @@ impl BridgeSurface {
     ) -> Result<(), BridgeError> {
         sweep(main);
         check_extent(extent, self.largest_side)?;
-        self.layer.0.setDrawableSize(size_of(extent));
         let rank = self.entry;
         with_table(main, |table| {
-            if let Some(held) = table
+            table
                 .entries
                 .get(rank as usize)
                 .and_then(|entry| entry.held.as_ref())
-            {
-                held.host.fit(extent.width);
-            }
-        });
+                .map_or(Ok(()), |held| held.host.fit(extent.width))
+        })?;
+        self.layer.0.setDrawableSize(size_of(extent));
         Ok(())
     }
 

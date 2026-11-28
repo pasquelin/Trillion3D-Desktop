@@ -38,13 +38,31 @@ objc2-metal = { workspace = true, features = ["objc2-core-foundation"] }
 objc2-quartz-core = { workspace = true }
 raw-window-handle = { workspace = true }
 
+# The views of AppKit, in safe Rust (docs/design/gpu.md §10, amendment 5, line 9): the child view
+# that hosts the layer, the weak reference to the view received, the constants of the resizing and
+# of the order of the subviews; and the color spaces of the layer (line 14).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { workspace = true, features = [
+    "std",
+    "NSResponder",
+    "NSView",
+    "NSGraphics",
+    "NSColorSpace",
+    "objc2-core-graphics",
+    "objc2-quartz-core",
+] }
+
 # For the tests only: the allocations counted on the path of an image
 # (docs/regles/07-conventions-rust.md, "Tout système chaud a un test d'allocation").
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
 allocation-counter = { workspace = true }
-# The dates the test binary of the surface runs the main run loop until, the bundle of AppKit it
-# loads its views from, and the arrays of their subviews.
-objc2-foundation = { workspace = true, features = ["NSArray", "NSBundle", "NSDate"] }
+# The dates the test binary of the surface runs the main run loop until.
+objc2-foundation = { workspace = true, features = ["NSDate"] }
+
+# The screens the tests of the display link look for: without one, they say "skipped"
+# (docs/design/gpu.md §12, amendment 5, line 12).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { workspace = true, features = ["NSScreen"] }
 
 # The tests of the surface, without the harness: the calls of the presentation layer need the
 # main thread, and the harness runs each test on a thread of its own (docs/design/gpu.md §12;
