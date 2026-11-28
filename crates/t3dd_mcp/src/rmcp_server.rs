@@ -1002,6 +1002,9 @@ pub async fn serve_rmcp(
     let mut stopped_rmcp = false;
     let mut highest_taken: Option<Vec<u64>> = None;
     loop {
+        // A message served here (a list, a request of the resources) may open a stream or put
+        // a catalogue in place; one handed to `rmcp` wakes the watcher itself, when it must.
+        let mut served_here = false;
         match read_bounded(&mut requests, &mut message, max).await? {
             Read::End => break,
             Read::TooLong => answered.push(too_long()),
@@ -1011,6 +1014,7 @@ pub async fn serve_rmcp(
                     method: Some(method),
                     id: Some(id),
                 }) if method == "tools/list" && (id.is_string() || id.is_number()) => {
+                    served_here = true;
                     if let Some((id, params)) = request_of(&message) {
                         // One look under the lock when the catalogue is fresh.
                         let served_now = {
@@ -1037,6 +1041,7 @@ pub async fn serve_rmcp(
                     id: Some(id),
                 }) if of_resources(&method) && (id.is_string() || id.is_number()) => {
                     // Served as the plan B serves them: the same messages on both servers.
+                    served_here = true;
                     if let Ok(request) = serde_json::from_slice::<Value>(&message) {
                         let stale = {
                             let mut server = lock(&server);
@@ -1163,9 +1168,9 @@ pub async fn serve_rmcp(
             }
         }
         // Its answers handed: a stream it opened at once is acknowledged, then told. No stream
-        // is open before the watcher starts (at the first request that opens or ends one): a
-        // connection that never sent one never takes the lock here.
-        if watcher.is_some() {
+        // is open before the watcher starts, and only a message served here opens one or puts
+        // a catalogue in place: any other message never takes the lock here.
+        if served_here && watcher.is_some() {
             let mut server = lock(&server);
             server.handed_now();
             kick.wake(&mut server);
