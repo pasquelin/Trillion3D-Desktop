@@ -13,7 +13,8 @@ use t3dd_ecs::{
 use t3dd_tasks::{NodeKind, NodeRank, NodeSpec};
 
 use crate::support::{
-    Anchor, FIRST, FIRST_DENSE, FIRST_LONE, FIRST_RESOURCES, FIRST_RESOURCES_WIDE,
+    Anchor, FIRST, FIRST_DENSE, FIRST_LONE, FIRST_RESOURCES, FIRST_RESOURCES_EVERY_STEP,
+    FIRST_RESOURCES_PRESENTED, FIRST_RESOURCES_WIDE, FIRST_RESOURCES_WIDE_PING, FIRST_UNLINKED,
     FIRST_UNRECORDED, FIRST_WIDE, IN_ORDER, Modules, Outcome, REVERSED, SECOND, SECOND_DARK,
     SECOND_RESOURCES, SECOND_RESOURCES_SILENT, Seen, Sight, Speed, key, log_after, next_boundary,
     peopled, sight, types, world,
@@ -78,8 +79,8 @@ fn rekey_refused_leaves_world_unchanged() -> Outcome {
     let one = *made.first().ok_or("an entity")?;
     world.insert_now(one, Anchor(77))?;
     let before = whole(&world, since)?;
-    // Each check refuses at its own place: a shape, a declaration, a resource held and gone,
-    // an event held and gone.
+    // Each check refuses at its own place: a shape, a declaration, a keyed type held and gone,
+    // a link held and gone, a resource held and gone, an event held and gone.
     let refusals = [
         (
             Modules {
@@ -101,6 +102,13 @@ fn rekey_refused_leaves_world_unchanged() -> Outcome {
                 resources: IN_ORDER.resources,
             },
             refused("first.heat", RekeyRefusal::TypeGone),
+        ),
+        (
+            Modules {
+                components: &[&FIRST_UNLINKED, &SECOND],
+                resources: IN_ORDER.resources,
+            },
+            refused("first.leads", RekeyRefusal::TypeGone),
         ),
         (
             Modules {
@@ -198,7 +206,9 @@ fn rekey_refused_in_a_step_or_while_changes_wait() -> Outcome {
         end: WorldVersion(world.version().0 + 2),
     };
     world.open_step(step)?;
+    let in_step = whole(&world, since)?;
     assert_eq!(world.rekey(&reversed).err(), Some(EcsError::StepOpen));
+    assert_eq!(whole(&world, since)?, in_step);
     world.abandon_step();
     world.rekey(&reversed)?;
     Ok(())
@@ -209,8 +219,8 @@ fn rekey_layout_change_refused() -> Outcome {
     let (mut world, _) = peopled(64)?;
     let since = next_boundary(&mut world)?;
     let before = whole(&world, since)?;
-    // A component, then a resource, of the same stable name and another shape: their rows and
-    // their values cannot keep their places; the migration of the scene carries them.
+    // A component, an event, then a resource, of the same stable name and another shape: their
+    // rows and their values cannot keep their places; the migration of the scene carries them.
     for (modules, ty) in [
         (
             Modules {
@@ -218,6 +228,13 @@ fn rekey_layout_change_refused() -> Outcome {
                 resources: IN_ORDER.resources,
             },
             "first.speed",
+        ),
+        (
+            Modules {
+                components: IN_ORDER.components,
+                resources: &[&FIRST_RESOURCES_WIDE_PING, &SECOND_RESOURCES],
+            },
+            "first.ping",
         ),
         (
             Modules {
@@ -241,8 +258,9 @@ fn rekey_declaration_change_refused() -> Outcome {
     let (mut world, _) = peopled(64)?;
     let since = next_boundary(&mut world)?;
     let before = whole(&world, since)?;
-    // The record of the replacements, the companion, the switch off at birth: each declared
-    // otherwise is refused, with its type.
+    // The record of the replacements, the companion, the switch off at birth, a resource that
+    // changes at each step, an event of presentation: each declared otherwise is refused, with
+    // its type.
     for (modules, ty) in [
         (
             Modules {
@@ -264,6 +282,20 @@ fn rekey_declaration_change_refused() -> Outcome {
                 resources: IN_ORDER.resources,
             },
             "second.lamp",
+        ),
+        (
+            Modules {
+                components: IN_ORDER.components,
+                resources: &[&FIRST_RESOURCES_EVERY_STEP, &SECOND_RESOURCES],
+            },
+            "first.score",
+        ),
+        (
+            Modules {
+                components: IN_ORDER.components,
+                resources: &[&FIRST_RESOURCES_PRESENTED, &SECOND_RESOURCES],
+            },
+            "first.ping",
         ),
     ] {
         assert_eq!(

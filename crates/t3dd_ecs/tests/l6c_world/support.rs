@@ -159,6 +159,9 @@ pub static FIRST_LONE: ComponentSet = ComponentSet {
 /// The module `first` without its keyed type and its link.
 pub static FIRST_DENSE: ComponentSet = component_set!(first: Speed, Anchor, Spot, Mark);
 
+/// The module `first` without its link.
+pub static FIRST_UNLINKED: ComponentSet = component_set!(first: Speed, Heat, Anchor, Spot, Mark);
+
 /// The types of the module `second`.
 pub static SECOND: ComponentSet = component_set!(second: Weight, Band, Lamp);
 
@@ -225,6 +228,24 @@ impl Resource for WideScore {
     const DECL: &'static ResourceDecl = &ResourceDecl::of::<WideScore>();
 }
 
+/// The same stable name as the ping, of another shape.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "first.ping")]
+pub struct WidePing {
+    pub value: u32,
+    pub echo: u32,
+}
+
+impl Event for WidePing {
+    const DECL: &'static EventDecl = &EventDecl::of::<WidePing>();
+}
+
+/// The score, declared as changing at each step.
+pub static EVERY_STEP_SCORE: ResourceDecl = ResourceDecl::of::<Score>().every_step();
+
+/// The ping, declared as an event of presentation.
+pub static PRESENTED_PING: EventDecl = EventDecl::of::<Ping>().presentation();
+
 /// The resources and the events of the module `first`.
 pub static FIRST_RESOURCES: ResourceSet = ResourceSet {
     module: "first",
@@ -237,6 +258,27 @@ pub static FIRST_RESOURCES_WIDE: ResourceSet = ResourceSet {
     module: "first",
     resources: &[WideScore::DECL],
     events: &[Ping::DECL],
+};
+
+/// The module `first`, its ping of another shape.
+pub static FIRST_RESOURCES_WIDE_PING: ResourceSet = ResourceSet {
+    module: "first",
+    resources: &[Score::DECL],
+    events: &[WidePing::DECL],
+};
+
+/// The module `first`, its score changing at each step.
+pub static FIRST_RESOURCES_EVERY_STEP: ResourceSet = ResourceSet {
+    module: "first",
+    resources: &[&EVERY_STEP_SCORE],
+    events: &[Ping::DECL],
+};
+
+/// The module `first`, its ping of presentation.
+pub static FIRST_RESOURCES_PRESENTED: ResourceSet = ResourceSet {
+    module: "first",
+    resources: &[Score::DECL],
+    events: &[&PRESENTED_PING],
 };
 
 /// The resources and the events of the module `second`.
@@ -467,8 +509,12 @@ pub fn member(rank: u32) -> Bundle {
     }
 }
 
+/// The name of the reader of the pongs a peopled world holds by hand.
+pub const LISTENER: &str = "test.reload.listener";
+
 /// A world of the modules `first` then `second` peopled with `count` members, a heat and a link
-/// on some of them, the two resources placed and an event of each type ranged.
+/// on some of them, the two resources placed, an event of each type ranged and a reader of the
+/// pongs.
 pub fn peopled(count: u32) -> Result<(World, Vec<EntityHandle>), Box<dyn std::error::Error>> {
     peopled_of(&IN_ORDER, count)
 }
@@ -483,6 +529,9 @@ pub fn peopled_of(
     for rank in 0..count {
         made.push(world.create_now(&mut member(rank))?);
     }
+    // The keyed values and the links of a later version than the members: the types do not
+    // all have the same.
+    next_boundary(&mut world)?;
     for (at, &[first, second]) in made.as_chunks::<2>().0.iter().enumerate().step_by(16) {
         world.insert_now(first, Heat(u32::try_from(at)?))?;
         world.relate_now(key::<Leads>(&world)?, first, second, &Leads)?;
@@ -493,12 +542,14 @@ pub fn peopled_of(
     let pong = world.types().events().key_of::<Pong>().ok_or("pong")?;
     world.add_event(ping, &Ping { value: 1 })?;
     world.add_event(pong, &Pong { value: 2 })?;
+    world.add_event_reader::<Pong>(LISTENER)?;
     Ok((world, made))
 }
 
 /// What a world is, for the tests that compare it before and after: its fingerprints, its
-/// count of entities and of archetypes, its version, its resources and its events, each read
-/// by its type, never by its key.
+/// count of entities and of archetypes, its version and the version of each of its types, its
+/// resources and their versions, its events and their readers, each read by its type or its
+/// stable name, never by its key.
 #[derive(PartialEq, Debug)]
 pub struct Sight {
     layout: ContentHash,
@@ -507,23 +558,62 @@ pub struct Sight {
     archetypes: u32,
     resident_bytes: u64,
     version: WorldVersion,
-    score: Option<Score>,
-    gauge: Option<Gauge>,
-    pings: Vec<(u64, Option<Ping>)>,
+    type_versions: Vec<(&'static str, WorldVersion)>,
+    score: Option<(Score, WorldVersion)>,
+    gauge: Option<(Gauge, WorldVersion)>,
+    pings: Events<Ping>,
+    pongs: Events<Pong>,
+}
+
+/// The events of one type a world keeps, with their numbers, its readers with their losses,
+/// and the length of each queue kept.
+#[derive(PartialEq, Debug)]
+pub struct Events<E> {
+    kept: Vec<(u64, Option<E>)>,
+    readers: Vec<(&'static str, u64)>,
+    lengths: Vec<usize>,
+}
+
+/// What `world` keeps of the events of `E`.
+fn events_of<E: Event + Copy>(world: &World) -> Result<Events<E>, EcsError> {
+    let event = world
+        .types()
+        .events()
+        .key_of::<E>()
+        .ok_or(EcsError::UnknownType)?;
+    let mut kept = Vec::new();
+    world.read_events(event, 0, &mut |number, value| {
+        kept.push((number, t3dd_reflect::value_as::<E>(value).copied()));
+    })?;
+    let (mut readers, mut lengths) = (Vec::new(), Vec::new());
+    world.event_readers(
+        event,
+        &mut |name, lost| readers.push((name, lost)),
+        &mut |length| lengths.push(length),
+    )?;
+    Ok(Events {
+        kept,
+        readers,
+        lengths,
+    })
+}
+
+/// The resource `T` of `world` and the version of its last write, if it is placed.
+fn resource_of<T: Resource + Copy>(world: &World) -> Option<(T, WorldVersion)> {
+    let key = world.types().resources().key_of::<T>()?;
+    let value = *world.resource::<T>().ok()?;
+    Some((value, world.resource_version(key)))
 }
 
 /// What `world` is.
 pub fn sight(world: &World) -> Result<Sight, EcsError> {
     let status = world.status()?;
-    let mut pings = Vec::new();
-    let ping = world
-        .types()
-        .events()
-        .key_of::<Ping>()
-        .ok_or(EcsError::UnknownType)?;
-    world.read_events(ping, 0, &mut |number, value| {
-        pings.push((number, t3dd_reflect::value_as::<Ping>(value).copied()));
-    })?;
+    let types = world.types();
+    let mut type_versions = types
+        .keys()
+        .map(|key| Ok((types.name_of(key), world.type_version(key)?)))
+        .collect::<Result<Vec<_>, EcsError>>()?;
+    type_versions.sort_unstable();
     Ok(Sight {
         layout: world.fingerprint(FingerprintForm::Layout)?,
         content: world.fingerprint(FingerprintForm::Content)?,
@@ -531,9 +621,11 @@ pub fn sight(world: &World) -> Result<Sight, EcsError> {
         archetypes: status.archetypes,
         resident_bytes: status.resident_bytes,
         version: world.version(),
-        score: world.resource::<Score>().ok().map(|score| *score),
-        gauge: world.resource::<Gauge>().ok().map(|gauge| *gauge),
-        pings,
+        type_versions,
+        score: resource_of::<Score>(world),
+        gauge: resource_of::<Gauge>(world),
+        pings: events_of::<Ping>(world)?,
+        pongs: events_of::<Pong>(world)?,
     })
 }
 

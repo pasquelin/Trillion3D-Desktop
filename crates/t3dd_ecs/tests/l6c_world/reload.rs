@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_ecs::change::LogReaderId;
-use t3dd_ecs::deferred::SystemId;
+use t3dd_ecs::deferred::{AuthorityCheck, SystemId};
 use t3dd_ecs::{Component, EcsError, EntityHandle, StructureKind, World};
 use t3dd_tasks::NodeRank;
 
@@ -170,12 +170,24 @@ fn rekey_keeps_replace_and_companions() -> Outcome {
     })?;
     world.write_queued_now()?;
     let anchor = Some(key::<Anchor>(&world)?);
-    let replaced = taken(&records)
-        .iter()
-        .filter(|&&(kind, ty)| kind == StructureKind::Replace && ty == anchor)
-        .count();
-    assert_eq!(replaced, 1);
+    let replaced = |records: &Arc<Mutex<Vec<_>>>| {
+        taken(records)
+            .iter()
+            .filter(|&&(kind, ty)| kind == StructureKind::Replace && ty == anchor)
+            .count()
+    };
+    assert_eq!(replaced(&records), 1);
     assert_eq!(rows_of::<Mark>(&mut world)?, marks + 1);
+    // The same in a world whose authority is elsewhere, which replays the anchor at once too,
+    // by its own table at the new keys.
+    world.set_authority_check(AuthorityCheck::Remote)?;
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.insert(held, Anchor(4));
+        deferred.insert(held, Anchor(4));
+    })?;
+    world.write_queued_now()?;
+    assert_eq!(replaced(&records), 1);
     Ok(())
 }
 
