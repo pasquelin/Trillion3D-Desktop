@@ -3870,22 +3870,73 @@ fn each_revision_has_its_one_way_to_subscribe() -> Outcome {
     Ok(())
 }
 
-/// A host of the tests that says when it is dropped: the server that held it is gone.
+/// A host of the tests that says when it is dropped (the server that held it is gone), holds
+/// a listing of the topics while the test says so, and counts its reads of the level.
 #[cfg(feature = "rmcp")]
-struct Dropped(EventHost, std::sync::mpsc::Sender<()>);
+struct Dropped {
+    host: EventHost,
+    gone: std::sync::mpsc::Sender<()>,
+    hold: Arc<Hold>,
+}
+
+/// What [`Dropped`] shares with its test: whether a listing of the topics is held, and came;
+/// the reads of the level made.
+#[cfg(feature = "rmcp")]
+#[derive(Default)]
+struct Hold {
+    /// Held, and came.
+    state: Mutex<(bool, bool)>,
+    changed: Condvar,
+    level_reads: AtomicUsize,
+}
+
+#[cfg(feature = "rmcp")]
+impl Hold {
+    /// Holds the next listings, or lets them go.
+    fn set(&self, held: bool) {
+        lock(&self.state).0 = held;
+        self.changed.notify_all();
+    }
+
+    /// Waits until a listing came, at most `FACT_WAIT`.
+    fn came(&self) -> Result<(), String> {
+        let state = lock(&self.state);
+        let (state, _timeout) = self
+            .changed
+            .wait_timeout_while(state, FACT_WAIT, |state| !state.1)
+            .unwrap_or_else(PoisonError::into_inner);
+        state
+            .1
+            .then_some(())
+            .ok_or_else(|| "no listing of the topics".to_owned())
+    }
+}
 
 #[cfg(feature = "rmcp")]
 impl McpHost for Dropped {
     fn generation(&self) -> u64 {
-        self.0.generation()
+        self.host.generation()
     }
 
     fn catalog(&self) -> Vec<u8> {
-        self.0.catalog()
+        self.host.catalog()
     }
 
     fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
-        self.0.call(call)
+        if call.name == "event.list_topics" {
+            let mut state = lock(&self.hold.state);
+            state.1 = true;
+            self.hold.changed.notify_all();
+            // Held while the test says so, at most `FACT_WAIT`.
+            let _released = self
+                .hold
+                .changed
+                .wait_timeout_while(state, FACT_WAIT, |state| state.0);
+        }
+        if call.name == "event.read" && call.args.contains("\"newest\":true") {
+            self.hold.level_reads.fetch_add(1, Ordering::AcqRel);
+        }
+        self.host.call(call)
     }
 }
 
@@ -3893,7 +3944,7 @@ impl McpHost for Dropped {
 impl Drop for Dropped {
     fn drop(&mut self) {
         // The test may have stopped waiting: nothing to tell then.
-        let _heard = self.1.send(());
+        let _heard = self.gone.send(());
     }
 }
 
@@ -3937,10 +3988,18 @@ impl tokio::io::AsyncWrite for Breaking {
 #[test]
 fn the_watch_ends_with_its_connection() -> Outcome {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-    let settings = watching_settings()?;
+    // One place for the calls served at once: a listing held takes it.
+    let settings =
+        watching_settings()?.with_concurrent_calls(least_u32(McpSettings::CONCURRENT_CALLS)?)?;
     let (_unused, host) = EventHost::over(&[], &settings)?;
     let (gone, dropped) = std::sync::mpsc::channel();
-    let server = McpServer::new(Box::new(Dropped(host, gone)), settings.clone());
+    let hold = Arc::new(Hold::default());
+    let dropping = Dropped {
+        host,
+        gone,
+        hold: Arc::clone(&hold),
+    };
+    let server = McpServer::new(Box::new(dropping), settings.clone());
     on_rmcp(settings.blocking_threads(), async move {
         let (mut to_server, server_in) = tokio::io::duplex(PIPE);
         let (server_out, from_server) = tokio::io::duplex(PIPE);
@@ -3962,6 +4021,18 @@ fn the_watch_ends_with_its_connection() -> Outcome {
         tokio::time::timeout(FACT_WAIT, from_server.next_line())
             .await??
             .ok_or("the acknowledgment")?;
+        // A listing of the topics held in the one place, and a read of a resource waiting for
+        // it.
+        hold.set(true);
+        to_server
+            .write_all(&line_of(&request(3, "resources/list", json!({}))))
+            .await?;
+        let listing = Arc::clone(&hold);
+        tokio::task::spawn_blocking(move || listing.came()).await??;
+        let levels = hold.level_reads.load(Ordering::Acquire);
+        to_server
+            .write_all(&line_of(&read_resource(4, &uri(FINISHED), false)))
+            .await?;
         // The output fails: the service of the connection ends on an error.
         broken.store(true, Ordering::Release);
         let list = line_of(&request(2, "tools/list", json!({})));
@@ -3975,8 +4046,12 @@ fn the_watch_ends_with_its_connection() -> Outcome {
         })
         .await??;
         assert!(served.is_err(), "{served:?}");
-        // The task that watched held the server, and its host: both gone.
+        // The listing let go: the read that waited for its place is gone with its connection,
+        // never served.
+        hold.set(false);
+        // The tasks that watched and served held the server, and its host: all gone.
         tokio::task::spawn_blocking(move || dropped.recv_timeout(FACT_WAIT)).await??;
+        assert_eq!(hold.level_reads.load(Ordering::Acquire), levels);
         Ok(())
     })
 }

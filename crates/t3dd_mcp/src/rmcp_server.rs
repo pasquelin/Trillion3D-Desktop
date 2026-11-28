@@ -31,7 +31,7 @@ use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Notify, mpsc};
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
 use crate::host::McpHost;
 use crate::places::{Place, Places};
@@ -273,16 +273,20 @@ async fn serve_ours(
 }
 
 /// The end of the service of a connection, whatever it is: once dropped, the task that watches
-/// the events is told to stop, and, should the service end before its own end (an error),
-/// every task it started is stopped too (`rmcp`, the relay, the writer, the watcher), so that
-/// none outlives its connection, nor holds the server (amendment 37 point 14 (d)).
+/// the events is told to stop, and every task the service started is stopped (`rmcp`, the
+/// writer, the relay, the watcher, and those that serve a request of the resources), so that
+/// none outlives its connection, nor holds the server (amendment 37 point 21 (d)). At the own
+/// end of the service, every one of them has ended already: stopping them changes nothing.
 struct ServiceEnd {
     stop: Arc<AtomicBool>,
     kick: Arc<Kick>,
-    /// The tasks the service started.
-    tasks: Vec<tokio::task::AbortHandle>,
-    /// The service reached its own end: its tasks ended there.
-    ended: bool,
+    running: Option<AbortHandle>,
+    writer: Option<AbortHandle>,
+    relay: Option<AbortHandle>,
+    watcher: Option<AbortHandle>,
+    /// The tasks that serve a request of the resources, those that ended taken out as others
+    /// start: never more than those in flight, and one.
+    requests: JoinSet<()>,
 }
 
 impl ServiceEnd {
@@ -291,16 +295,24 @@ impl ServiceEnd {
         self.stop.store(true, Ordering::Release);
         self.kick.stop();
     }
+
+    /// Serves a request of the resources by `task`, stopped with the connection.
+    fn serve(&mut self, task: impl Future<Output = ()> + Send + 'static) {
+        while self.requests.try_join_next().is_some() {}
+        self.requests.spawn(task);
+    }
 }
 
 impl Drop for ServiceEnd {
     fn drop(&mut self) {
         self.stop_watch();
-        if !self.ended {
-            for task in &self.tasks {
-                task.abort();
-            }
+        for task in [&self.running, &self.writer, &self.relay, &self.watcher]
+            .into_iter()
+            .flatten()
+        {
+            task.abort();
         }
+        // `requests`, dropped, stops its tasks.
     }
 }
 
@@ -923,8 +935,11 @@ pub async fn serve_rmcp(
     let mut service_end = ServiceEnd {
         stop: Arc::clone(&stop),
         kick: Arc::clone(&kick),
-        tasks: Vec::new(),
-        ended: false,
+        running: None,
+        writer: None,
+        relay: None,
+        watcher: None,
+        requests: JoinSet::new(),
     };
     // Lines as long as ours, its line break counted: `rmcp` drops none that we pass it.
     let transport = AsyncRwTransport::new_server(their_read, their_write)
@@ -936,7 +951,7 @@ pub async fn serve_rmcp(
         service.waiting().await.map_err(io::Error::other)?;
         Ok::<(), io::Error>(())
     });
-    service_end.tasks.push(running.abort_handle());
+    service_end.running = Some(running.abort_handle());
     // The one writer of the output: answers of `rmcp` and pages, each message whole.
     let writer = tokio::spawn(async move {
         // Small pieces gathered, a large page or envelope written as it is, never copied.
@@ -950,7 +965,7 @@ pub async fn serve_rmcp(
         }
         Ok::<(), io::Error>(())
     });
-    service_end.tasks.push(writer.abort_handle());
+    service_end.writer = Some(writer.abort_handle());
     // The answers of `rmcp`, line by line, to the writer; when the writer is gone, they are
     // still read, and dropped, so that `rmcp` never waits on a full pipe.
     let relayed = lines.clone();
@@ -974,7 +989,7 @@ pub async fn serve_rmcp(
         }
         Ok::<(), io::Error>(())
     });
-    service_end.tasks.push(relaying.abort_handle());
+    service_end.relay = Some(relaying.abort_handle());
     let mut relay = Some(relaying);
     // What the relay gave, once `rmcp` stopped and the relay read all it wrote.
     let mut relay_ended = None;
@@ -1060,11 +1075,11 @@ pub async fn serve_rmcp(
                                 lines.clone(),
                                 Arc::clone(&stop),
                             ));
-                            service_end.tasks.push(watching.abort_handle());
+                            service_end.watcher = Some(watching.abort_handle());
                             watcher = Some(watching);
                         }
                         if let Some(Work::Call(call)) = work {
-                            tokio::spawn(serve_ours(
+                            service_end.serve(serve_ours(
                                 Arc::clone(&server),
                                 Arc::clone(&places),
                                 call,
@@ -1212,9 +1227,7 @@ pub async fn serve_rmcp(
         }
     }
     drop(lines);
-    let written = writer.await.map_err(io::Error::other)?;
-    service_end.ended = true;
-    written
+    writer.await.map_err(io::Error::other)?
 }
 
 #[cfg(test)]
