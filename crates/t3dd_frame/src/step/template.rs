@@ -19,7 +19,7 @@ use t3dd_command::{BoundaryReads, Registry};
 use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::{
     ApplyPoint, AuthorityCheck, EcsError, FrozenTypes, GraphSystems, SystemDecl, SystemOrder,
-    SystemSetup, World, WorldId, apply_nodes,
+    SystemSetup, World, WorldId, apply_nodes, foundation_systems,
 };
 use t3dd_settings::{DeclIndex, SettingKey};
 use t3dd_tasks::{
@@ -168,7 +168,8 @@ impl StepTemplate {
         Self::new(StepVariant::default())
     }
 
-    /// Assembles the graph of a step of `target` with `systems`: node 1, node 2 for a template
+    /// Assembles the graph of a step of `target` with `systems`, after the systems the world
+    /// brings itself for its types (`t3dd_ecs::foundation_systems`): node 1, node 2 for a template
     /// that plays the commands of its tracks, the systems of each phase at their rank (a system
     /// declared in passes once per pass, its count read in the settings of the target), the
     /// points of application after `simulate` and after `react`, the
@@ -194,6 +195,17 @@ impl StepTemplate {
         target: &StepTarget<'_>,
         systems: &[StepSystem],
     ) -> Result<StepGraph, FrameError> {
+        // The systems the world brings itself for its types come first, with no flag of
+        // presence (`ecs.md` amendment 31 point 17), then those of the modules.
+        let systems: Vec<StepSystem> = foundation_systems(target.types)
+            .iter()
+            .map(|&decl| StepSystem {
+                decl,
+                presence: None,
+            })
+            .chain(systems.iter().cloned())
+            .collect();
+        let systems = systems.as_slice();
         let id = target.world;
         let StepVariant {
             actions,
