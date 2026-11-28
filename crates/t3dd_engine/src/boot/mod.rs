@@ -47,7 +47,7 @@ use self::facts::{
     DEVICE_CLASS, HostFacts, LEVELS, UNREAD_DEVICE_CLASS, USER_CONFIG, clock_resolution,
     given_topology, machine_facts, topology_facts,
 };
-use self::files::{FilesRead, Reader, host_storage, out_of_the_session, session_path};
+use self::files::{FilesRead, Reader, absolute_in, host_storage, out_of_the_session, session_path};
 use self::folders::read_user_folders;
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
 use crate::service_only::{
@@ -455,7 +455,12 @@ fn freeze(
     builder.add_facts(machine.facts.clone());
     // The files: of the project, of the player, of the session, through the storage.
     let working = working_folder();
-    let project = project_given(&launched.read).map_or_else(|| working.clone(), PathBuf::from);
+    // Made absolute by its text: `--project .` is the working folder, its name that of the
+    // project.
+    let project = project_given(&launched.read).map_or_else(
+        || working.clone(),
+        |given| absolute_in(&working, Path::new(given)),
+    );
     let user = match machine.facts.get(USER_CONFIG) {
         FactValue::Text(folder) => Some(PathBuf::from(&**folder)),
         _ => None,
@@ -467,6 +472,13 @@ fn freeze(
         profile: launch.profile,
     };
     let place = player_place(&project, &launched, &machine.facts, context);
+    if place.is_none() && context.profile != HostProfile::ShippedGame {
+        t3dd_journal::journal!(
+            warn,
+            "engine",
+            "this host has no place for the file of the player (setting.dev_user_dir empty, or a folder of the project without a name): its values are neither read nor written"
+        );
+    }
     let mut files = FilesRead::default();
     {
         let reader = Reader {

@@ -253,7 +253,8 @@ pub enum StorageOp<'a> {
     Remove(&'a StoragePath),
     /// Whether a file exists.
     Exists(&'a StoragePath),
-    /// Whether the folder of a root exists: a logical path never names a root whole.
+    /// Whether the folder of a root exists: a logical path never names a root whole. Something
+    /// there that is no folder is an error, never an absence.
     RootExists(StorageRoot),
     /// The names of the files of a folder; empty when it does not exist.
     List(&'a StoragePath),
@@ -620,7 +621,8 @@ impl<'a> StorageCalls<'a> {
         }
     }
 
-    /// Whether the folder of `root` exists: a root not given has none.
+    /// Whether the folder of `root` exists: a root not given has none; something there that is
+    /// no folder is an error, which says it.
     pub fn root_exists(&mut self, root: StorageRoot) -> Result<bool, StorageError> {
         match self.run(StorageOp::RootExists(root))? {
             StorageAnswer::Flag(flag) => Ok(flag),
@@ -2681,7 +2683,13 @@ mod native {
                 Ok(found) if found.is_dir() => fs::read_dir(folder)
                     .map(|_| true)
                     .map_err(|failure| error(folder, &failure)),
-                Ok(_) => Ok(false),
+                // Something is there, which is no folder: neither absent nor a folder.
+                Ok(_) => Err(StorageError {
+                    path: folder.display().to_string(),
+                    cause: String::from("it is not a folder"),
+                    not_found: false,
+                    waiting: false,
+                }),
                 Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(false),
                 Err(failure) => Err(error(folder, &failure)),
             }
@@ -3918,9 +3926,11 @@ mod tests {
             !calls.root_exists(StorageRoot::User).map_err(io)?,
             "a folder absent"
         );
+        let file = calls.root_exists(StorageRoot::Local);
         assert!(
-            !calls.root_exists(StorageRoot::Local).map_err(io)?,
-            "a file in its place"
+            file.as_ref()
+                .is_err_and(|refused| refused.cause.contains("not a folder")),
+            "a file in its place is not a folder: {file:?}"
         );
         assert!(
             !calls.root_exists(StorageRoot::Backup).map_err(io)?,

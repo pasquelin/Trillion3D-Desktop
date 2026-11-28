@@ -335,9 +335,10 @@ fn a_project_folder_absent_is_refused_at_start() {
     if let Err(error) = std::fs::write(&file, b"not a folder") {
         panic!("the file of the test is written: {error}");
     }
+    let said = refused(&file).unwrap_or_default();
     assert!(
-        refused(&file).is_some(),
-        "a file in the place of the folder"
+        said.contains("engine.project_unreadable") && said.contains("not a folder"),
+        "a file in the place of the folder is no folder, never absent: {said}"
     );
     let empty = project.root.join("empty");
     if let Err(error) = std::fs::create_dir_all(&empty) {

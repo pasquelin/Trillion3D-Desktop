@@ -61,7 +61,9 @@ pub fn session_path(given: &str, working: &Path) -> Option<StoragePath> {
         return Some(logical);
     }
     let path = absolute_in(working, Path::new(given));
-    let relative = path.strip_prefix(absolute_in(working, Path::new(""))).ok()?;
+    let relative = path
+        .strip_prefix(absolute_in(working, Path::new("")))
+        .ok()?;
     let parts: Vec<&str> = relative
         .components()
         .map(|part| match part {
@@ -156,7 +158,7 @@ impl Reader<'_> {
         let named = project.display().to_string();
         match StorageCalls::immediate(self.storage).root_exists(StorageRoot::Project) {
             Ok(true) => Ok(()),
-            Ok(false) => Err(error::project(&named, "it is not a folder that exists")),
+            Ok(false) => Err(error::project(&named, "it does not exist")),
             Err(refused) => Err(error::project(&named, &refused.cause)),
         }
     }
@@ -218,10 +220,9 @@ impl Reader<'_> {
         for file in files {
             match session_path(&file.path, self.working) {
                 Some(path) => self.read(FileLayer::Session, &path, file.format, out),
-                None => out.unreadable.push((
-                    file.path.to_string(),
-                    out_of_the_session(self.working),
-                )),
+                None => out
+                    .unreadable
+                    .push((file.path.to_string(), out_of_the_session(self.working))),
             }
         }
     }

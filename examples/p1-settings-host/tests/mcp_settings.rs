@@ -15,6 +15,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use t3dd_settings::commands::DEV_USER_FOLDER;
+use t3dd_settings::file::PLAYER_FILE_NAME;
 
 /// Numbers the folders of the tests apart.
 static FOLDERS: AtomicU64 = AtomicU64::new(0);
@@ -549,5 +551,34 @@ fn a_session_file_of_the_working_folder_is_read() {
     assert!(
         errors.contains(&format!("working folder `{}`", outside.display())),
         "{errors}"
+    );
+}
+
+#[test]
+fn the_project_named_dot_keeps_the_file_of_the_player() {
+    let project = Project::new(None);
+    let folder = project.root.join("project");
+    // `--project .` after the absolute one: the last given wins.
+    let mut host = project.launch_in(&folder, &["--project", ".", "--grant", "persist,control"]);
+    host.initialize();
+    let written = host.call(
+        "setting.user.set",
+        json!({"name": "setting.list_page_size", "value": "42"}),
+    );
+    assert_eq!(written["status"], json!("done"), "{written}");
+    let (status, errors, _) = host.finish();
+    assert!(status.success(), "{errors}");
+    // The file of the player of the project, named by its folder, written at the stop.
+    let file = project
+        .root
+        .join("user")
+        .join(DEV_USER_FOLDER)
+        .join("project")
+        .join(PLAYER_FILE_NAME);
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(
+        text.contains("setting.list_page_size"),
+        "{}: {text}",
+        file.display()
     );
 }
