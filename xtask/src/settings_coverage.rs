@@ -100,6 +100,19 @@ pub fn outcome(passed: bool) -> u64 {
     if passed { PASSED } else { FAILED }
 }
 
+/// What the point `point` gave, `given`, its event sent first by `done`: the outcome
+/// `outcome_of` says of it, or failed for an error, so that every point says its end, even one
+/// that stopped before its work.
+pub fn announced<T>(
+    point: u64,
+    given: Result<T>,
+    outcome_of: impl FnOnce(&T) -> u64,
+    done: &dyn Fn(u64, u64),
+) -> Result<T> {
+    done(point, given.as_ref().map_or(outcome(false), outcome_of));
+    given
+}
+
 /// What the game point found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GamePoint {
@@ -558,12 +571,48 @@ pub fn write_report(root: &Path, folder: &Path, report: &Value) -> Result<PathBu
 #[cfg(test)]
 mod tests {
     use super::{
-        GamePoint, NAMED_HEADING, NOT_RUN, NamedConstant, REPORT_FILE, constants_point,
-        declared_names, game_point, games_point, printed_lines, report_of, test_selection,
-        variables_point, write_report,
+        FAILED, GamePoint, NAMED_HEADING, NOT_RUN, NamedConstant, PASSED, REPORT_FILE, TEST_POINT,
+        announced, constants_point, declared_names, game_point, games_point, printed_lines,
+        report_of, test_selection, variables_point, write_report,
     };
     use crate::error::{Error, Result};
     use crate::test_support::{TemporaryDirectory, commit};
+
+    /// Every point sends its event: what it gave says its outcome, and an error before its work
+    /// (a system unknown, manifests that do not read) says it failed.
+    #[test]
+    fn a_point_says_its_end_even_on_an_error() {
+        let heard = std::cell::RefCell::new(Vec::new());
+        let done = |point: u64, outcome: u64| heard.borrow_mut().push((point, outcome));
+        let stopped: Result<bool> = Err(Error::Usage("before the test".to_owned()));
+        assert!(announced(TEST_POINT, stopped, |_| PASSED, &done).is_err());
+        assert!(
+            announced(
+                TEST_POINT,
+                Ok(false),
+                |passed| super::outcome(*passed),
+                &done
+            )
+            .is_ok()
+        );
+        assert!(
+            announced(
+                TEST_POINT,
+                Ok(true),
+                |passed| super::outcome(*passed),
+                &done
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            heard.into_inner(),
+            [
+                (TEST_POINT, FAILED),
+                (TEST_POINT, FAILED),
+                (TEST_POINT, PASSED)
+            ]
+        );
+    }
 
     /// The test of the coverage is selected as the step `test-all-features` of the script
     /// selects the workspace, the features between the two and its target last: Cargo then

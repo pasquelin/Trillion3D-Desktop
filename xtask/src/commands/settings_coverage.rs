@@ -132,55 +132,52 @@ pub mod commands {
             );
         };
         let incomplete = |error: &Error| command_error(error, INCOMPLETE);
-        let stamp = bench_runner::utc_stamp()
+        // What stops before the test (the date, the features read) fails its point too.
+        let tested = bench_runner::utc_stamp()
             .map_err(Error::from)
-            .map_err(|error| incomplete(&error))?;
-        let test =
-            coverage::run_test(&root, &mut io::stderr()).map_err(|error| incomplete(&error))?;
-        done(TEST_POINT, outcome(test.passed));
+            .and_then(|stamp| Ok((stamp, coverage::run_test(&root, &mut io::stderr())?)));
+        let (stamp, test) =
+            coverage::announced(TEST_POINT, tested, |(_, test)| outcome(test.passed), &done)
+                .map_err(|error| incomplete(&error))?;
         let games = args.games(&resolved);
-        let point = games_point(&root, &games).map_err(|error| incomplete(&error));
         // A point not run says so: never passed.
-        done(
+        let point = coverage::announced(
             GAME_POINT,
-            point
-                .as_ref()
-                .map_or(outcome(false), |point| point.outcome()),
-        );
-        let point = point?;
-        let constants = coverage::declared_names(test.passed, &test.printed)
-            .and_then(|named| {
-                // The coverage alone reads the bounds the checks of the sets name.
-                let options = crate::hardcoded::Options {
-                    bounds: true,
-                    ..crate::commands::hardcoded::options(&resolved)
-                };
-                let found = crate::hardcoded::check(&root, &options)?;
-                coverage::variables_point(&found.build_settings)?;
-                let named: Vec<coverage::NamedConstant> = named
-                    .into_iter()
-                    .chain(
-                        found
-                            .checked_bounds
-                            .iter()
-                            .map(coverage::NamedConstant::bound),
-                    )
-                    .collect();
-                coverage::constants_point(
-                    &found.setting_constants,
-                    &named,
-                    point.declarations_named(),
+            games_point(&root, &games),
+            coverage::GamePoint::outcome,
+            &done,
+        )
+        .map_err(|error| incomplete(&error))?;
+        let constants = coverage::declared_names(test.passed, &test.printed).and_then(|named| {
+            // The coverage alone reads the bounds the checks of the sets name.
+            let options = crate::hardcoded::Options {
+                bounds: true,
+                ..crate::commands::hardcoded::options(&resolved)
+            };
+            let found = crate::hardcoded::check(&root, &options)?;
+            coverage::variables_point(&found.build_settings)?;
+            let named: Vec<coverage::NamedConstant> = named
+                .into_iter()
+                .chain(
+                    found
+                        .checked_bounds
+                        .iter()
+                        .map(coverage::NamedConstant::bound),
                 )
-            })
-            .map_err(|error| incomplete(&error));
-        done(CONSTANTS_POINT, outcome(constants.is_ok()));
-        let unverified = constants?;
+                .collect();
+            coverage::constants_point(&found.setting_constants, &named, point.declarations_named())
+        });
+        let unverified = coverage::announced(CONSTANTS_POINT, constants, |_| outcome(true), &done)
+            .map_err(|error| incomplete(&error))?;
         let report = coverage::report_of(&stamp, &games, &test, &point, &unverified);
         let folder = root.join(settings::dated(&held.report_dir, &stamp));
-        let written =
-            coverage::write_report(&root, &folder, &report).map_err(|error| incomplete(&error));
-        done(REPORT_POINT, outcome(written.is_ok()));
-        let written = written?;
+        let written = coverage::announced(
+            REPORT_POINT,
+            coverage::write_report(&root, &folder, &report),
+            |_| outcome(true),
+            &done,
+        )
+        .map_err(|error| incomplete(&error))?;
         *result = CoverageReport {
             passed: test.passed,
             test_ran: test.ran,
