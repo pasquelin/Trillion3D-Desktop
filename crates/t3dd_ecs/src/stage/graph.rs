@@ -276,8 +276,8 @@ impl World {
     /// in a step, `BindingOpen` while a binding lives (prepare, then bind), `Busy`,
     /// `ecs.types_changed` for systems built for the types of the world before they were given
     /// new keys (`World::rekey`), and `ecs.bind_wrong_value` for the systems of another world,
-    /// or a system built prepared for another graph, or whose writer or reader was retired since, or whose
-    /// systems were built for another mode of authority than the world's
+    /// or a system built prepared for another graph, or whose writer or reader was retired
+    /// since, or whose systems were built for another mode of authority than the world's
     /// (`World::authority_check`: the graph is built again when the mode changes); a graph
     /// that breaks the rules of the classes (`GraphSystems::check`,
     /// `ecs.cosmetic_read_by_predicted`) is refused first. Out of a frame: it allocates.

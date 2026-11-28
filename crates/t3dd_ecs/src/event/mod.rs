@@ -775,9 +775,7 @@ impl EventCells {
     /// Takes the rings `rekeyed` made, each ring of a type kept, its events and its readers,
     /// moved to its new key: the second phase of `World::rekey`, only exchanges.
     pub(crate) fn take_rekeyed(&mut self, rekeyed: RekeyedEvents, map: &KeyMap) {
-        let mut rings = rekeyed.0;
-        map.move_events(&mut rings, &mut self.rings);
-        self.rings = rings;
+        map.take_events(&mut self.rings, rekeyed.0);
     }
 }
 

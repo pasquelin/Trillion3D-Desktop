@@ -584,15 +584,13 @@ impl DeferredCells {
     /// `World::rekey`, only exchanges.
     pub(crate) fn take_rekeyed(&mut self, rekeyed: RekeyedDeferred, map: &KeyMap) {
         let RekeyedDeferred {
-            mut store_ops,
-            mut sinks,
+            store_ops,
+            sinks,
             references,
             lanes,
         } = rekeyed;
-        map.move_components(&mut store_ops, &mut self.store_ops);
-        self.store_ops = store_ops;
-        map.move_components(&mut sinks, &mut self.sinks);
-        self.sinks = sinks;
+        map.take_components(&mut self.store_ops, store_ops);
+        map.take_components(&mut self.sinks, sinks);
         self.any_references = references.iter().any(|&holds| holds);
         self.references = references;
         let table = self.writers.get_mut();
@@ -600,11 +598,9 @@ impl DeferredCells {
             .writers
             .iter_mut()
             .flat_map(|writer| writer.lanes.iter_mut());
-        for (lane, mut made) in old_lanes.zip(lanes) {
-            map.move_components(&mut made.values, &mut lane.values);
-            lane.values = made.values;
-            map.move_events(&mut made.events, &mut lane.events);
-            lane.events = made.events;
+        for (lane, made) in old_lanes.zip(lanes) {
+            map.take_components(&mut lane.values, made.values);
+            map.take_events(&mut lane.events, made.events);
         }
     }
 

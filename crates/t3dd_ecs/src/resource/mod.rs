@@ -382,9 +382,7 @@ impl ResourceCells {
     /// Takes the cells `rekeyed` made, each resource and its version moved to its new key: the
     /// second phase of `World::rekey`, only exchanges.
     pub(crate) fn take_rekeyed(&mut self, rekeyed: RekeyedResources, map: &KeyMap) {
-        let mut slots = rekeyed.0;
-        map.move_resources(&mut slots, &mut self.slots);
-        self.slots = slots;
+        map.take_resources(&mut self.slots, rekeyed.0);
     }
 }
 

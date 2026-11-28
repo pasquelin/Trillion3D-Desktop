@@ -3227,8 +3227,8 @@ impl World {
             types,
             tables,
             stores,
-            mut keyed,
-            mut pairs,
+            keyed,
+            pairs,
             archetypes,
             deferred,
             resources,
@@ -3241,10 +3241,8 @@ impl World {
         } = made;
         let archetype_count = u32::try_from(archetypes.len()).unwrap_or(u32::MAX);
         cells.stores.take_rekeyed(stores, &map);
-        map.move_components(&mut keyed, &mut cells.keyed);
-        cells.keyed = keyed;
-        map.move_components(&mut pairs, &mut cells.pairs);
-        cells.pairs = pairs;
+        map.take_components(&mut cells.keyed, keyed);
+        map.take_components(&mut cells.pairs, pairs);
         *cells.archetypes.get_mut() = archetypes;
         let (log_records, log_records_without_type) = cells.log.get_mut().rekey(&map);
         cells.deferred.take_rekeyed(deferred, &map);

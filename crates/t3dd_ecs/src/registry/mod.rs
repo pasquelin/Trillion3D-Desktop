@@ -184,22 +184,41 @@ impl KeyMap {
         (count(kept), count(added), count(forgotten))
     }
 
-    /// Moves each value of `old`, a table by key of component, to its place by new key in
-    /// `new`, made beside it with a value for each new key: what is left in `old` is what held
-    /// the place of the types forgotten, and the values `new` had for the types kept. Only
-    /// exchanges: nothing that can fail.
-    pub(crate) fn move_components<T>(&self, new: &mut [T], old: &mut [T]) {
-        move_from(&self.components_from, ComponentKey::index, new, old);
+    /// Gives `old`, a table by key of component, the table `new` made beside it with a value
+    /// for each new key, each value of `old` moved first to its place by new key in `new`:
+    /// what is dropped with the old table is what held the place of the types forgotten, and
+    /// the values `new` had for the types kept. Only exchanges and an assignment: nothing that
+    /// can fail, nothing allocated.
+    pub(crate) fn take_components<T, C: AsMut<[T]>>(&self, old: &mut C, mut new: C) {
+        move_from(
+            &self.components_from,
+            ComponentKey::index,
+            new.as_mut(),
+            old.as_mut(),
+        );
+        *old = new;
     }
 
     /// The same, for a table by key of resource.
-    pub(crate) fn move_resources<T>(&self, new: &mut [T], old: &mut [T]) {
-        move_from(&self.resources_from, ResourceKey::index, new, old);
+    pub(crate) fn take_resources<T, C: AsMut<[T]>>(&self, old: &mut C, mut new: C) {
+        move_from(
+            &self.resources_from,
+            ResourceKey::index,
+            new.as_mut(),
+            old.as_mut(),
+        );
+        *old = new;
     }
 
     /// The same, for a table by key of event.
-    pub(crate) fn move_events<T>(&self, new: &mut [T], old: &mut [T]) {
-        move_from(&self.events_from, EventKey::index, new, old);
+    pub(crate) fn take_events<T, C: AsMut<[T]>>(&self, old: &mut C, mut new: C) {
+        move_from(
+            &self.events_from,
+            EventKey::index,
+            new.as_mut(),
+            old.as_mut(),
+        );
+        *old = new;
     }
 }
 

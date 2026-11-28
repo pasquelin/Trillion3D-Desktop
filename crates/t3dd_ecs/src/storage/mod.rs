@@ -282,9 +282,7 @@ impl Stores {
     /// `World::rekey`, only exchanges. The layouts do not move: the archetypes keep their
     /// numbers.
     pub(crate) fn take_rekeyed(&mut self, rekeyed: RekeyedStores, map: &KeyMap) {
-        let mut slots = rekeyed.0;
-        map.move_components(&mut slots, &mut self.stores);
-        self.stores = slots;
+        map.take_components(&mut self.stores, rekeyed.0);
     }
 
     /// The memory account of the chunks of the stores.

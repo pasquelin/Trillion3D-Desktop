@@ -228,9 +228,8 @@ impl ApplyState {
     /// allocates nothing more than before. Only exchanges: nothing that can fail, nothing
     /// allocated.
     pub(crate) fn rekey(&mut self, map: &KeyMap, room: ApplyRoom) {
-        let (mut ops, touched) = room;
-        map.move_components(&mut ops, &mut self.ops);
-        self.ops = ops;
+        let (ops, touched) = room;
+        map.take_components(&mut self.ops, ops);
         if let Some(touched) = touched {
             self.touched_set = touched;
         }
