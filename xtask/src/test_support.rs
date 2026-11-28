@@ -1,5 +1,5 @@
 //! What the tests of several modules share: a directory that lasts one test, git run in
-//! it, and the manifest of a small package.
+//! it, the manifest of a small package, and the tables of the manual of the tooling.
 
 use std::env;
 use std::fs;
@@ -54,6 +54,31 @@ pub fn commit(directory: &TemporaryDirectory) -> Result<()> {
     }
     git(directory, &["add", "--all"])?;
     git(directory, &["commit", "--quiet", "--message", "fixture"]).map(|_| ())
+}
+
+/// The manual of the tooling, relative to the root of the repository: where a person reads the
+/// commands, the settings and the steps that the tests compare to what they describe.
+pub const TOOLING_MANUAL: &str = "docs/manual/workspace-tools.md";
+
+/// The cells of each row of the table of the manual of the tooling whose heading line is
+/// `heading`, each cell trimmed; no row when the manual has no such heading.
+pub fn manual_table(heading: &str) -> Result<Vec<Vec<String>>> {
+    let manual = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join(TOOLING_MANUAL);
+    let text = fs::read_to_string(&manual).map_err(Error::io("read", &manual))?;
+    Ok(text
+        .lines()
+        .skip_while(|line| *line != heading)
+        .skip(2)
+        .take_while(|line| line.starts_with('|'))
+        .map(|line| {
+            line.trim_matches('|')
+                .split(" | ")
+                .map(|cell| cell.trim().to_owned())
+                .collect()
+        })
+        .collect())
 }
 
 /// The manifest of a package named `name`, followed by `tables`: the dependencies, the

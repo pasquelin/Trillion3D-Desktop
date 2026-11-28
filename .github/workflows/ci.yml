@@ -97,6 +97,10 @@ jobs:
       # §3.11.4).
       - name: Maths interface
         run: tools/check.sh math-api
+      # Fails if the code of the engine holds a value of behaviour written as a literal
+      # (docs/design/reglages.md §3.15): blocking from its entry (DEC-108, DEC-224).
+      - name: Hard-coded values
+        run: tools/check.sh hardcoded
 
   # Security advisories and yanked releases read live data, the advisory database and
   # the registry: this job can turn red without any commit. It is a job of its own so
@@ -158,6 +162,12 @@ jobs:
       # On the three systems: the commands present depend on the system.
       - name: Parity of the commands
         run: tools/check.sh command-parity
+      # The coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone,
+      # built as the step test-all-features builds the workspace, which reuses that build,
+      # and the join of the constants of settings; it writes no report, its result holding what
+      # the report holds (docs/design/workspace.md §15.4, amendment 19, point 2).
+      - name: Coverage of the settings
+        run: tools/check.sh settings-coverage
       - name: Tests, all features
         run: tools/check.sh test-all-features
         env:

@@ -28,8 +28,17 @@ serde_json = { workspace = true }
 t3dd_command = { path = "../crates/t3dd_command" }
 t3dd_base = { path = "../crates/t3dd_base" }
 # The source of the maths crate read item by item, for `dev.math_api.check` and
-# `dev.math_usage.measure` (docs/design/core.md §3.11.4).
-syn = { workspace = true }
+# `dev.math_usage.measure` (docs/design/core.md §3.11.4); the code of the engine walked as a
+# tree for `dev.hardcoded.check`, by the option `visit`, the one option the tooling adds to the
+# key of the workspace (docs/design/workspace.md §15.13, amendment 2, point 1).
+syn = { workspace = true, features = ["visit"] }
+# The settings of the tooling, `dev.*`, declared with the derivation of the settings registry
+# and resolved by it, the repository being the project (docs/design/workspace.md §15.4, §15.13):
+# the registry, the reflection the derivation names, and the hash of the content of the
+# project file that the registry keeps with it.
+t3dd_settings = { path = "../crates/t3dd_settings" }
+t3dd_reflect = { path = "../crates/t3dd_reflect" }
+t3dd_collections = { path = "../crates/t3dd_collections" }
 # The tokens of the source of the crates that use the maths crate, for the identifiers they
 # name (`dev.math_usage.measure`): the reader `syn` stands on, never a second one written here.
 # The option `span-locations` keeps the line of each token: `dev.math_api.check` says the line
