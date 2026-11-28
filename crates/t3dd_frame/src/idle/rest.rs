@@ -39,9 +39,11 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use t3dd_base::Nanos;
 use t3dd_tasks::{AttachedThread, Band, TaskContext, TaskKind, TaskPayload};
 
-use crate::track::{TrackState, TrackTable};
+use super::wake::wake_track;
+use crate::track::{SimTrack, TrackState, TrackTable};
 
 /// What the arming of the wake at rest found. Public, with `arm_at_rest`, so that the race of
 /// the arming against a writer is proven in a program of its own: the wake of the log is the
@@ -140,6 +142,16 @@ impl Rest {
             (false, true) => self.awake = self.awake.saturating_add(1),
             _ => {}
         }
+    }
+
+    /// `track` leaves its sleep at real instant `now` (`wake_track`), the count following:
+    /// gives the steps it skipped.
+    #[inline]
+    pub(crate) fn wake(&mut self, track: &mut SimTrack, now: Nanos) -> u64 {
+        let before = track.state;
+        let slept = wake_track(track, now);
+        self.moved(before, track.state);
+        slept
     }
 
     /// The states of the tracks may have changed from outside (a track added, the table lent):

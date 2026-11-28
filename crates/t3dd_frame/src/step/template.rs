@@ -227,7 +227,7 @@ impl StepTemplate {
         }
         #[cfg(test)]
         let written = executed.clone();
-        let keeping_awake = awake.names().to_vec();
+        let keeping_awake = awake.take_names();
         spec.nodes.push(template_node(
             CLOSING_NODE,
             Box::new(ClosingNode {

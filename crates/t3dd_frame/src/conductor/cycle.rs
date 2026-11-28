@@ -27,7 +27,7 @@ use super::service::{ServiceDemand, ServiceSource};
 use super::waiter::{ConductorWaiter, WaitPrecision, WakeCause, WakeHandle};
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
-use crate::idle::{Rest, due_to_wake, wake_track};
+use crate::idle::{Rest, due_to_wake};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{ServiceGraph, ServiceHook};
@@ -2062,9 +2062,7 @@ impl FrameConductor {
                         {
                             // A value changed may change what its systems do: it wakes, past
                             // the steps it slept through.
-                            let before = sim.state;
-                            let slept = wake_track(sim, now);
-                            rest.moved(before, sim.state);
+                            let slept = rest.wake(sim, now);
                             if let Some(entry) = entry_in(entries, track) {
                                 entry.slept = entry.slept.saturating_add(slept);
                             }
@@ -2412,9 +2410,7 @@ impl FrameConductor {
                 }
                 // Out of its sleep: past the steps it slept through, or due now without a
                 // burst after a sleep without a deadline; in lockstep, in its turn only.
-                let before = sim.state;
-                entry.slept = entry.slept.saturating_add(wake_track(sim, now));
-                self.rest.moved(before, sim.state);
+                entry.slept = entry.slept.saturating_add(self.rest.wake(sim, now));
                 if sim.clock.mode() == ClockMode::Lockstep && !in_turn {
                     return StepsLaunch::Nothing;
                 }

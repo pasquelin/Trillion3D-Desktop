@@ -50,9 +50,10 @@ impl AwakeSystems {
         }
     }
 
-    /// The names of the systems that keep the track awake, in the order they were placed.
-    pub(crate) fn names(&self) -> &[&'static str] {
-        &self.names
+    /// The names of the systems that keep the track awake, in the order they were placed,
+    /// taken once the graph is assembled: the rule reads only the flags.
+    pub(crate) fn take_names(&mut self) -> Vec<&'static str> {
+        core::mem::take(&mut self.names)
     }
 
     /// Whether one of them is present now: no read for a system of the core, one atomic read
@@ -107,7 +108,7 @@ impl SleepRule {
             decides,
             awake,
             seen: AtomicU64::new(NOT_READ),
-            switches: AtomicU8::new(switches_of(defaults.sleep, defaults.verify)),
+            switches: AtomicU8::new(switch_bits(defaults.sleep, defaults.verify)),
             refusal_said: AtomicBool::new(false),
             skipped_until: AtomicU64::new(NONE_SKIPPED),
         }
@@ -204,7 +205,7 @@ impl SleepRule {
             let sleep = copy.read(FrameIdleSettings::SLEEP.field);
             let verify = copy.read(FrameIdleSettings::VERIFY.field);
             if let (SettingValue::Bool(sleep), SettingValue::Bool(verify)) = (sleep, verify) {
-                read = Some(switches_of(sleep, verify));
+                read = Some(switch_bits(sleep, verify));
             }
         }) {
             Ok(_) => {
@@ -230,6 +231,6 @@ impl SleepRule {
 
 /// The bits of `frame.idle.sleep` and `frame.idle.verify`.
 #[inline]
-const fn switches_of(sleep: bool, verify: bool) -> u8 {
+const fn switch_bits(sleep: bool, verify: bool) -> u8 {
     (if sleep { SLEEP } else { 0 }) | (if verify { VERIFY } else { 0 })
 }
