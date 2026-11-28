@@ -67,8 +67,8 @@ pub use clock::{DEFAULT_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR, clock_step_ns};
 pub use cpu::{AtLevel, CpuLevel, at_level, machine_cpu};
 pub use date::{rfc3339_utc, utc_now, utc_stamp};
 pub use load_limit::{
-    CoreLevels, DERIVED, LoadLimit, ONE_CORE_PERCENT, SAME_LEVEL_PERCENT, load_limit_rule,
-    machine_core_levels,
+    CoreLevels, DERIVED, LEAST_LOAD_LIMIT_PERCENT, LoadLimit, ONE_CORE_PERCENT, SAME_LEVEL_PERCENT,
+    load_limit_rule, machine_core_levels,
 };
 pub use noise::{
     BELOW_THE_CLOCK, Gap, IN_THE_NOISE, NOISE_IQRS, noise_gap, noise_gap_of_means, noise_rule_text,
@@ -488,7 +488,8 @@ impl MachineSettings {
         let load_text = text_of(lookup, LOAD_LIMIT)?;
         let load_limit = LoadLimit::parse(&load_text).ok_or_else(|| {
             Stop::Usage(format!(
-                "{} must be {DERIVED} or a whole number, at least 1, not '{load_text}'",
+                "{} must be {DERIVED} or a whole number, at least {LEAST_LOAD_LIMIT_PERCENT}, not \
+                 '{load_text}'",
                 LOAD_LIMIT.variable
             ))
         })?;

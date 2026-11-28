@@ -245,6 +245,9 @@ const fn machine_least(least: u64) -> u32 {
     least as u32
 }
 
+/// The least of `dev.bench.load_limit_percent` given as a number, that of the machine side.
+const LOAD_LIMIT_LEAST: u32 = machine_least(bench_runner::LEAST_LOAD_LIMIT_PERCENT);
+
 /// The least of `dev.bench.poll_seconds`, that of the machine side.
 const POLL_LEAST: u32 = machine_least(bench_runner::LEAST_POLL_SECONDS);
 
@@ -333,7 +336,7 @@ pub struct BenchSettings {
     /// The load the other programs may take, in percent of one core: by default the rule on
     /// the levels of cores read on the machine, 100 % for each logical core of every level but
     /// the fastest; `auto` asks for the rule.
-    #[reflect(range(1..=u32::MAX), unit = "percent")]
+    #[reflect(range(LOAD_LIMIT_LEAST..=u32::MAX), unit = "percent")]
     #[setting(default = derived(bench_load_limit_rule, reads = ["cpu.levels"]),
               origin = "fact: cpu.levels",
               sources = "project, session", writer = author)]
@@ -912,12 +915,19 @@ mod tests {
         Ok(())
     }
 
-    /// The least of a count of the machine side the tool takes is the one the benches take,
-    /// read there: the least accepted on both sides, the value below it refused on both.
+    /// The bounds of a count of the machine side the tool takes are those the benches take:
+    /// the least, read there, accepted on both sides, the value below it refused on both, and
+    /// the greatest value of the tool accepted by the benches too.
     #[test]
-    fn the_least_counts_of_the_machine_side_are_those_of_the_benches() -> crate::error::Result<()> {
+    fn the_bounds_of_the_counts_of_the_machine_side_are_those_of_the_benches()
+    -> crate::error::Result<()> {
         let root = bare()?;
         for (setting, key, least) in [
+            (
+                bench_runner::LOAD_LIMIT,
+                BenchSettings::LOAD_LIMIT_PERCENT,
+                bench_runner::LEAST_LOAD_LIMIT_PERCENT,
+            ),
             (
                 bench_runner::POLL,
                 BenchSettings::POLL_SECONDS,
@@ -929,7 +939,11 @@ mod tests {
                 bench_runner::LEAST_LISTED_PROCESSES,
             ),
         ] {
-            for value in [Some(least), least.checked_sub(1)].into_iter().flatten() {
+            let most = u64::from(u32::MAX);
+            for value in [Some(least), least.checked_sub(1), Some(most)]
+                .into_iter()
+                .flatten()
+            {
                 let text = value.to_string();
                 let lookup = |name: &str| Ok((name == setting.variable).then(|| text.clone()));
                 let bench_takes = bench_runner::MachineSettings::read(&lookup).is_ok();
@@ -939,7 +953,7 @@ mod tests {
                 assert_eq!(tool_takes, bench_takes, "{} = {value}", setting.variable);
                 assert_eq!(
                     bench_takes,
-                    value == least,
+                    value >= least,
                     "{} = {value}",
                     setting.variable
                 );
