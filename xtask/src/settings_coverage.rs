@@ -138,9 +138,9 @@ impl GamePoint {
     }
 
     /// The constants the declarations of the game name, for the join of the constants of
-    /// settings, once the point has read them: none while it is not run. The point that reads
-    /// the game (`core-LT6`) gives them here; from then on, a constant they do not join fails
-    /// the join (reglages.md, amendment 19, point 59 (c)).
+    /// settings, once the point has read them: none while it is not run. Once the point reads
+    /// the game, it gives them here, and a constant they do not join fails the join
+    /// (reglages.md, amendment 19, point 59 (c)).
     pub fn declarations_named(&self) -> Option<&[NamedConstant]> {
         match self {
             Self::NotRun(_) => None,

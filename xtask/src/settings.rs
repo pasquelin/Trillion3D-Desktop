@@ -370,7 +370,7 @@ pub struct BenchSettings {
     /// The pause between two looks at the load while waiting.
     #[reflect(range(POLL_LEAST..=u32::MAX), unit = "s")]
     #[setting(default = POLL_DEFAULT, machine = none,
-              origin = "reasoning: the pause of the former command of the bench (bench/shared/README.md)",
+              origin = "reasoning: a look at the load every ten seconds sees a quiet machine soon enough for a wait of minutes, and the looks take nothing from it (bench/shared/README.md)",
               sources = "project, session", writer = author)]
     pub poll_seconds: u32,
 
@@ -758,8 +758,8 @@ mod tests {
         assert!(super::machine_value(&resolved, &bench, &unknown).is_err());
         assert!(resolved.is_rule(BenchSettings::LOAD_LIMIT_PERCENT));
         assert!(resolved.is_default(CheckSettings::SHELL));
-        // The values the code wrote as constants before they were settings: the same, read from
-        // the declarations (docs/design/reglages.md, amendment 19, point 2).
+        // The defaults of the settings of the tooling, read from their declarations
+        // (docs/design/reglages.md, amendment 19, point 2).
         assert_eq!(check.tail_lines, 20);
         let build_time: super::BuildTimeSettings = resolved.set();
         assert_eq!(
