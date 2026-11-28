@@ -3412,12 +3412,15 @@ fn an_idle_watch_reads_once_per_period() -> Outcome {
         let (Some(first), Some(last)) = (came.first(), came.last()) else {
             return Err("reads that watch".into());
         };
-        // Over the periods from the first read to the last, at most one read more than periods:
-        // a count, never a time a read took.
+        // Over the periods from the first read to the last, at most two reads more than
+        // periods (a count, never a time a read took): one for the read that starts the span,
+        // one for a thread set aside between the start of a period and its read. A loop that
+        // never waits makes its reads within one period, and is still over.
         let span = last.duration_since(*first);
         let periods = span.as_nanos().div_ceil(period.as_nanos());
+        let slack = 2;
         assert!(
-            u128::try_from(came.len())? <= periods + 1,
+            u128::try_from(came.len())? <= periods + slack,
             "{served:?}, {waits:?}: {} reads over {span:?}, a period of {period:?}",
             came.len()
         );
