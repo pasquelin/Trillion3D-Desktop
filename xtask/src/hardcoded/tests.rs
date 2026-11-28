@@ -187,8 +187,9 @@ fn the_constants_the_check_of_a_set_names_are_given_for_its_settings() -> Result
         "crates/t3dd_a/src/lib.rs",
         "#[settings(domain = \"a.topology\", group = none, check = topology_valid)]\n\
          struct TopologySettings {\n    interval_ms: u32,\n    #[reflect(rename = \"ratio\")]\n    same_ratio: f64,\n    r#type: u32,\n    levels: KeyedSetting<u32>,\n}\n\
-         fn topology_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {\n    interval_valid(set.read(TopologySettings::INTERVAL_MS.field))\n}\n\
-         fn interval_valid(value: u64) -> Result<(), CombinationError> {\n    helper(value < INTERVAL_LEAST_MS)\n}\n\
+         fn topology_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {\n    interval_valid(set.read(TopologySettings::INTERVAL_MS.field))?;\n    ratio_valid(1);\n    Ok(())\n}\n\
+         fn interval_valid(value: u64) -> Result<(), CombinationError> {\n    helper(value < INTERVAL_LEAST_MS || matches!(value, 0 | GAP_LEAST..=GAP_MOST))\n}\n\
+         fn ratio_valid(value: u64) -> bool {\n    match value {\n        2 | RATIO_LEAST..RATIO_MOST => true,\n        RATIO_ALONE => true,\n        _ => false,\n    }\n}\n\
          #[cfg(test)]\nfn helper(_: bool) -> Result<(), CombinationError> {\n    check(TESTS_ONLY)\n}\n",
     )?;
     directory.write(
@@ -210,19 +211,30 @@ fn the_constants_the_check_of_a_set_names_are_given_for_its_settings() -> Result
         .iter()
         .map(|bound| (bound.key.as_str(), bound.written.as_str()))
         .collect();
-    assert_eq!(
-        bounds,
-        [
-            ("a.topology.interval_ms", "INTERVAL_LEAST_MS"),
-            ("a.topology.interval_ms", "TopologySettings::INTERVAL_MS"),
-            ("a.topology.ratio", "INTERVAL_LEAST_MS"),
-            ("a.topology.ratio", "TopologySettings::INTERVAL_MS"),
-            ("a.topology.type", "INTERVAL_LEAST_MS"),
-            ("a.topology.type", "TopologySettings::INTERVAL_MS"),
-            ("a.topology.levels.*", "INTERVAL_LEAST_MS"),
-            ("a.topology.levels.*", "TopologySettings::INTERVAL_MS"),
-        ]
-    );
+    // Each setting of the set, with every constant named: in an expression, as a bound of a
+    // range in a pattern of `matches!` or of an arm, as a pattern alone; a literal of a
+    // pattern is never refused.
+    let keys = [
+        "a.topology.interval_ms",
+        "a.topology.ratio",
+        "a.topology.type",
+        "a.topology.levels.*",
+    ];
+    let named = [
+        "GAP_LEAST",
+        "GAP_MOST",
+        "INTERVAL_LEAST_MS",
+        "RATIO_ALONE",
+        "RATIO_LEAST",
+        "RATIO_MOST",
+        "TopologySettings::INTERVAL_MS",
+    ];
+    let expected: Vec<(&str, &str)> = keys
+        .iter()
+        .flat_map(|key| named.iter().map(move |constant| (*key, *constant)))
+        .collect();
+    assert_eq!(bounds, expected);
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
     Ok(())
 }
 

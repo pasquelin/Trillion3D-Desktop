@@ -992,7 +992,9 @@ admitted as structure: those of the engine build masks of bits. The review keeps
 for what the check lets through there: a capacity or a threshold hidden in a shift or a
 pattern. The arguments of a macro are read when they read as expressions separated by commas
 (`assert!`, `format!`, `vec!`), or as the `[value; count]` of `vec!`; of `matches!`, the value
-and the guard of the pattern (`if …`), the pattern itself not being read. Any other invocation
+and the guard of the pattern (`if …`), the pattern itself refusing no number, as any pattern.
+The constants a pattern names, a bound of a range among them (`0 | LEAST..=MOST`), are listed
+for the join of the coverage of the settings as those of an expression. Any other invocation
 (`json!`, `thread_local!`, `quote!`, a macro of a syntax of its own) is read token by token,
 and every number in it is refused unless the list admits it: an invocation is never skipped.
 Token by token, a minus is the sign of the number after it unless it follows an operand (a

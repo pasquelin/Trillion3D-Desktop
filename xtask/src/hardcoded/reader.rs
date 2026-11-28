@@ -837,10 +837,11 @@ impl Reader<'_> {
         let name = last_name(&mac.path).unwrap_or_default();
         if PATTERN_MACROS.contains(&name.as_str()) {
             match mac.parse_body_with(pattern_macro) {
-                Ok(expressions) => {
+                Ok((expressions, pattern)) => {
                     for expr in &expressions {
                         self.visit_expr(expr);
                     }
+                    self.visit_pat(&pattern);
                 }
                 Err(_) => self.tokens(mac.tokens.clone()),
             }
@@ -874,12 +875,12 @@ impl Reader<'_> {
 }
 
 /// The expressions of a call of `matches!` or `assert_matches!`: the value, the guard of the
-/// pattern when it has one, and what follows (a message). The pattern is not read, as no
-/// pattern is.
-fn pattern_macro(input: syn::parse::ParseStream<'_>) -> syn::Result<Vec<Expr>> {
+/// pattern when it has one, and what follows (a message); and the pattern, read as any pattern
+/// is.
+fn pattern_macro(input: syn::parse::ParseStream<'_>) -> syn::Result<(Vec<Expr>, Pat)> {
     let mut expressions = vec![input.parse::<Expr>()?];
     input.parse::<Token![,]>()?;
-    Pat::parse_multi_with_leading_vert(input)?;
+    let pattern = Pat::parse_multi_with_leading_vert(input)?;
     if input.peek(Token![if]) {
         input.parse::<Token![if]>()?;
         expressions.push(input.parse()?);
@@ -887,7 +888,7 @@ fn pattern_macro(input: syn::parse::ParseStream<'_>) -> syn::Result<Vec<Expr>> {
     if input.parse::<Option<Token![,]>>()?.is_some() {
         expressions.extend(Punctuated::<Expr, Token![,]>::parse_terminated(input)?);
     }
-    Ok(expressions)
+    Ok((expressions, pattern))
 }
 
 /// The text of the numeric literal `lit` as written, its suffix with it.
@@ -1034,10 +1035,28 @@ impl<'ast> Visit<'ast> for Reader<'_> {
         }
     }
 
-    // A literal in a pattern is not in the position of an expression.
+    // A literal in a pattern is not in the position of an expression: none is refused there.
+    // The constants a pattern names are gathered as those of an expression, the bounds of a
+    // range with them (`0 | LEAST..=MOST`), a constant alone (`MOST =>`) too.
     fn visit_pat(&mut self, pat: &'ast Pat) {
-        if !matches!(pat, Pat::Lit(_) | Pat::Range(_)) {
-            visit::visit_pat(self, pat);
+        match pat {
+            Pat::Lit(_) => {}
+            Pat::Range(range) => {
+                for bound in [&range.start, &range.end].into_iter().flatten() {
+                    if let Expr::Path(path) = &**bound {
+                        self.visit_expr_path(path);
+                    }
+                }
+            }
+            Pat::Ident(binding) if binding.subpat.is_none() => {
+                if let Some(function) = self.functions.last_mut() {
+                    let name = binding.ident.to_string();
+                    if super::checks::constant_name(&name) {
+                        function.constants.push(name);
+                    }
+                }
+            }
+            _ => visit::visit_pat(self, pat),
         }
     }
 
