@@ -95,6 +95,9 @@ pub struct RekeyReport {
     pub archetypes: u32,
     /// The records of the structure log written again at the new keys.
     pub log_records: u64,
+    /// Those of them whose type the new freeze forgets: kept, they name no type, never the
+    /// type that took the key of theirs. A reader of the log by stable name reads them so.
+    pub log_records_without_type: u64,
 }
 
 /// One kind of key, both ways: the new key of each old one, the old key of each new one.

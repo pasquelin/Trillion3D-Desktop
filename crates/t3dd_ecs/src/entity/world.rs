@@ -3242,7 +3242,7 @@ impl World {
         map.move_components(&mut pairs, &mut cells.pairs);
         cells.pairs = pairs;
         *cells.archetypes.get_mut() = archetypes;
-        let log_records = cells.log.get_mut().rekey(&map);
+        let (log_records, log_records_without_type) = cells.log.get_mut().rekey(&map);
         cells.deferred.take_rekeyed(deferred, &map);
         cells.resources.take_rekeyed(resources, &map);
         cells.events.take_rekeyed(events, &map);
@@ -3269,6 +3269,7 @@ impl World {
             types_forgotten,
             archetypes: archetype_count,
             log_records,
+            log_records_without_type,
         })
     }
 }

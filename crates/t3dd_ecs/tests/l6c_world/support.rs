@@ -159,6 +159,9 @@ pub static FIRST_LONE: ComponentSet = ComponentSet {
 /// The module `first` without its keyed type and its link.
 pub static FIRST_DENSE: ComponentSet = component_set!(first: Speed, Anchor, Spot, Mark);
 
+/// The module `first` without its keyed type: the type after it takes its key.
+pub static FIRST_UNHEATED: ComponentSet = component_set!(first: Speed, Anchor, Spot, Mark, Leads);
+
 /// The module `first` without its link.
 pub static FIRST_UNLINKED: ComponentSet = component_set!(first: Speed, Heat, Anchor, Spot, Mark);
 

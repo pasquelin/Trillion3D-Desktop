@@ -10,10 +10,10 @@ use t3dd_ecs::{Component, EcsError, EntityHandle, StructureKind, World};
 use t3dd_tasks::NodeRank;
 
 use crate::support::{
-    Anchor, Band, Bundle, Extra, FIRST, FIRST_CLAIMED, FIRST_RESOURCES, Heat, IN_ORDER, Keeper,
-    LISTENER, Lamp, Leads, MARK_AT_START, Mark, Modules, Outcome, Pong, RENAMED, REVERSED, SECOND,
-    SECOND_RESOURCES, Speed, Spot, THIRD, Weight, key, log_after, member, next_boundary, peopled,
-    peopled_of, rows_of, sight, types, world,
+    Anchor, Band, Bundle, Extra, FIRST, FIRST_CLAIMED, FIRST_RESOURCES, FIRST_UNHEATED, Heat,
+    IN_ORDER, Keeper, LISTENER, Lamp, Leads, MARK_AT_START, Mark, Modules, Outcome, Pong, RENAMED,
+    REVERSED, SECOND, SECOND_RESOURCES, Speed, Spot, THIRD, Weight, key, log_after, member,
+    next_boundary, peopled, peopled_of, rows_of, sight, types, world,
 };
 
 /// The address of the first row of the chunk of `entity` in the column of `T`: the same
@@ -107,6 +107,45 @@ fn rekey_keeps_log_readers_exact() -> Outcome {
         next_boundary(&mut world)?;
     }
     assert_eq!(log_after(&world, since)?, (records, false));
+    Ok(())
+}
+
+#[test]
+fn a_record_of_a_type_forgotten_names_no_type() -> Outcome {
+    let mut world = world()?;
+    let one = world.create_now(&mut member(0))?;
+    let since = next_boundary(&mut world)?;
+    // A heat given then taken back: the world holds none, the log keeps both records.
+    world.insert_now(one, Heat(1))?;
+    world.remove_now(one, key::<Heat>(&world)?)?;
+    let heat = key::<Heat>(&world)?;
+    let (records, _) = log_after(&world, since)?;
+    let of_heat = records
+        .iter()
+        .filter(|seen| seen.ty == Some("first.heat"))
+        .count();
+    assert_eq!(of_heat, 2);
+    let without_heat = Modules {
+        components: &[&FIRST_UNHEATED, &SECOND],
+        resources: IN_ORDER.resources,
+    };
+    let report = world.rekey(&types(&without_heat)?)?;
+    // Another type took the key of the heat; the records of the heat, kept in their places,
+    // name no type, never that one, and the report counts them.
+    let taken = world.types().keys().find(|&key| key == heat);
+    assert!(taken.is_some_and(|key| world.types().name_of(key) != "first.heat"));
+    let (after, gap) = log_after(&world, since)?;
+    assert!(!gap);
+    assert_eq!(after.len(), records.len());
+    for (was, is) in records.iter().zip(&after) {
+        let ty = if was.ty == Some("first.heat") {
+            None
+        } else {
+            was.ty
+        };
+        assert_eq!(*is, crate::support::Seen { ty, ..*was });
+    }
+    assert_eq!(report.log_records_without_type, 2);
     Ok(())
 }
 

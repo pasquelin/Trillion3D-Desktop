@@ -534,13 +534,21 @@ impl StructureLog {
 
     /// Writes every record kept again at the new key of its type (`World::rekey`), in place:
     /// the versions, the segments and the windows of the readers stay, so that a reader reads
-    /// after the new keys what it would have read before, at them, without a gap. Returns the
-    /// records written. Linear in the records kept; nothing allocated, nothing that can fail.
-    pub(crate) fn rekey(&mut self, map: &KeyMap) -> u64 {
+    /// after the new keys what it would have read before, at them, without a gap. A record of a
+    /// type the new keys forget is kept and names no type. Returns the records written, and
+    /// those of them that lost their type. Linear in the records kept; nothing allocated,
+    /// nothing that can fail.
+    pub(crate) fn rekey(&mut self, map: &KeyMap) -> (u64, u64) {
+        let mut untyped = 0_u64;
         for record in self.records.iter_mut() {
-            *record = record.rekeyed(map);
+            let rekeyed = record.rekeyed(map);
+            untyped += u64::from(record.key().is_some() && rekeyed.key().is_none());
+            *record = rekeyed;
         }
-        u64::try_from(self.records.len()).unwrap_or(u64::MAX)
+        (
+            u64::try_from(self.records.len()).unwrap_or(u64::MAX),
+            untyped,
+        )
     }
 
     /// The steps whose segment passed `ecs.log.max_bytes` alone.
