@@ -307,6 +307,9 @@ pub(crate) struct PreparedCall {
     cancelled: Arc<AtomicBool>,
     /// What its answer is made of.
     reply: Reply,
+    /// The numbering of the events when it began ([`Subscriptions::epoch`]): a read of events
+    /// that ends under another one moves no watch.
+    epoch: u64,
 }
 
 impl PreparedCall {
@@ -329,6 +332,7 @@ impl PreparedCall {
             number: 0,
             cancelled: Arc::default(),
             reply,
+            epoch: 0,
         }
     }
 
@@ -1084,6 +1088,7 @@ impl McpServer {
             number: 0,
             cancelled: Arc::default(),
             reply: Reply::Tool,
+            epoch: 0,
         })
     }
 
@@ -1096,6 +1101,7 @@ impl McpServer {
     pub(crate) fn begin(&mut self, call: &mut PreparedCall) {
         self.next_call += 1;
         call.number = self.next_call;
+        call.epoch = self.subscriptions.epoch();
         // The entries of calls dropped without their end go first.
         self.calls
             .retain(|in_flight| in_flight.cancelled.strong_count() > 0);
@@ -1231,18 +1237,21 @@ impl McpServer {
     /// its topics (`envelopes`: one for all, or, when the host refused it, one for each): the
     /// level each says, what its topics hold being no news; a topic the host does not know is
     /// left out of a stream, and refused to `resources/subscribe`, by the code of its revision.
+    /// Read before a new generation, under the numbering before, it starts from the start.
     fn finish_opening(
         &mut self,
         call: &PreparedCall,
         opening: &Opening,
         envelopes: &[Value],
     ) -> Result<Outcome, RpcError> {
+        let renumbered = call.epoch != self.subscriptions.epoch();
         let lasts: Vec<Option<u64>> = envelopes
             .iter()
             .map(|envelope| {
                 (envelope["status"] == "done")
                     .then(|| number_of(&envelope["result"]["last"]))
                     .flatten()
+                    .map(|last| if renumbered { 0 } else { last })
             })
             .collect();
         if opening.stream == Stream::Subscribed
@@ -1261,7 +1270,8 @@ impl McpServer {
     /// page of `event.read` as JSON; the subscriptions of the topic watch it again after the
     /// last event the client read: the level of the topic for a read of its newest, the last
     /// event of the page for one after a number (never the number asked, which may pass the
-    /// level). A topic the host no longer knows is a resource unknown.
+    /// level); none when it was read before a new generation, under the numbering before. A
+    /// topic the host no longer knows is a resource unknown.
     fn finish_read(
         &mut self,
         call: &PreparedCall,
@@ -1280,8 +1290,10 @@ impl McpServer {
                 .and_then(|event| number_of(&event["seq"])),
             _ => number_of(&page["last"]),
         };
-        self.subscriptions
-            .read(topic, read_up_to.unwrap_or_default());
+        if call.epoch == self.subscriptions.epoch() {
+            self.subscriptions
+                .read(topic, read_up_to.unwrap_or_default());
+        }
         let mut result = json!({"contents": [{"uri": uri, "mimeType": EVENTS_MIME_TYPE,
                                               "text": page.to_string()}]});
         if call.latest {
@@ -1626,6 +1638,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::settings::Exposure;
+    use crate::subscriptions::uri_of;
 
     /// A zone that keeps the texts attached to it.
     #[derive(Default)]
@@ -1941,6 +1954,111 @@ pub(crate) mod tests {
         if let Some(number) = call.opened() {
             server.answered(number);
         }
+        Ok(())
+    }
+
+    /// The meta of a request of the revision `2026-07-28`.
+    fn latest_meta() -> Value {
+        json!({META_PROTOCOL_VERSION: PROTOCOL_LATEST, META_CLIENT_CAPABILITIES: {}})
+    }
+
+    /// The `subscriptions/listen` of `id` for the topics `topics`, prepared and begun on
+    /// `server`: its first read to answer.
+    fn listening(
+        server: &mut McpServer,
+        id: u64,
+        topics: &[&str],
+    ) -> Result<Box<PreparedCall>, String> {
+        let uris: Vec<String> = topics.iter().map(|topic| uri_of(topic)).collect();
+        let params = json!({"notifications": {"resourceSubscriptions": uris},
+                            "_meta": latest_meta()});
+        let Opened::Read(mut call) = server
+            .prepare_listen(&Value::from(id), &params)
+            .map_err(|error| error.message)?
+        else {
+            return Err("a first read to make".to_owned());
+        };
+        server.begin(&mut call);
+        Ok(call)
+    }
+
+    /// Ends `call` on `server` with what the host `answered`; its answer written.
+    fn ended_with(
+        server: &mut McpServer,
+        call: &PreparedCall,
+        answered: &Value,
+    ) -> Result<(), String> {
+        match server.complete(call, Some(answered.to_string().into_bytes())) {
+            Completion::Answer(Ok(_)) => {}
+            _ => return Err("the call answered".to_owned()),
+        }
+        if let Some(number) = call.opened() {
+            server.answered(number);
+        }
+        Ok(())
+    }
+
+    /// A page of `event.read` of the events `events` (topic, number), its last `last`.
+    fn events_page(events: &[(&str, u64)], last: u64) -> Value {
+        let events: Vec<Value> = events
+            .iter()
+            .map(|(topic, seq)| json!({"topic": topic, "seq": seq}))
+            .collect();
+        json!({"status": "done", "result": {"events": events, "last": last, "gaps": []}})
+    }
+
+    #[test]
+    fn a_read_from_before_a_hot_reload_moves_no_watch() -> Result<(), String> {
+        let generation = Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let mut server = McpServer::new(
+            Box::new(Moving(Arc::clone(&generation))),
+            McpSettings::default(),
+        );
+        server.refresh().map_err(|error| error.message)?;
+        let (finished, progress) = ("job.finished", "job.progress");
+        // A stream on two topics, opened at the start of the numbering.
+        let first = listening(&mut server, 1, &[finished, progress])?;
+        ended_with(&mut server, &first, &json!([events_page(&[], 0)]))?;
+        // A refusal read before a reload marks nothing: the next read reads both topics,
+        // together, from the start.
+        let refused = server.next_watch().ok_or("a read that watches")?;
+        generation.store(2, Ordering::Release);
+        server.refresh().map_err(|error| error.message)?;
+        let not_found = json!({"status": "failed", "error": {"code": codes::NOT_FOUND.as_str()}});
+        let mut told = Vec::new();
+        server.watched(&refused, Some(not_found.to_string().as_bytes()), &mut told);
+        // Out before the next reload: that read, a read of a resource, and the first read of
+        // another stream.
+        let watching = server.next_watch().ok_or("a read that watches")?;
+        assert_eq!((watching.after(), watching.is_apart()), (0, false));
+        let mut reading = server
+            .prepare_read(&Value::from(2), &json!({"uri": uri_of(finished)}))
+            .map_err(|error| error.message)?;
+        server.begin(&mut reading);
+        let second = listening(&mut server, 3, &[finished])?;
+        // The host reloads: its events are numbered from the start again.
+        generation.store(3, Ordering::Release);
+        server.refresh().map_err(|error| error.message)?;
+        // What they read under the numbering before comes after: nothing moves.
+        let old = 4100;
+        server.watched(
+            &watching,
+            Some(events_page(&[(progress, old)], old).to_string().as_bytes()),
+            &mut told,
+        );
+        assert!(told.is_empty(), "{told:?}");
+        ended_with(&mut server, &reading, &events_page(&[(finished, old)], old))?;
+        ended_with(
+            &mut server,
+            &second,
+            &json!([events_page(&[(finished, old)], old)]),
+        )?;
+        // The first event of the new numbering is told to every watch.
+        let next = server.next_watch().ok_or("a read that watches")?;
+        assert_eq!(next.after(), 0);
+        let page = events_page(&[(finished, 1), (progress, 2)], 2);
+        server.watched(&next, Some(page.to_string().as_bytes()), &mut told);
+        assert_eq!(told.len(), 3, "both streams told: {told:?}");
         Ok(())
     }
 

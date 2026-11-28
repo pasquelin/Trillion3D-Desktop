@@ -226,9 +226,23 @@ pub(crate) struct WatchRead {
     waits: bool,
     /// Its period, `mcp.event_watch_ms`.
     pub(crate) period: Duration,
+    /// The numbering of the events it reads ([`Subscriptions::epoch`]).
+    epoch: u64,
 }
 
 impl WatchRead {
+    /// The number it reads after.
+    #[cfg(test)]
+    pub(crate) fn after(&self) -> u64 {
+        self.after
+    }
+
+    /// Whether it reads each topic apart.
+    #[cfg(test)]
+    pub(crate) fn is_apart(&self) -> bool {
+        self.apart
+    }
+
     /// Makes it through `host`: one read of all its topics, its envelope; or, apart, one read
     /// of each, their envelopes as one array of JSON, in the order of its topics.
     pub(crate) fn make(&self, host: &dyn McpHost) -> Vec<u8> {
@@ -330,6 +344,9 @@ pub(crate) struct Subscriptions {
     /// The resources of a `resources/subscribe` whose first read is out, each with whether a
     /// `resources/unsubscribe` of it came meanwhile: that subscription is then not opened.
     subscribing: Vec<(String, bool)>,
+    /// The numbering of the events the watches hold, one more at each new generation: a read
+    /// prepared under another one moves no watch.
+    epoch: u64,
 }
 
 impl Default for Subscriptions {
@@ -343,6 +360,7 @@ impl Default for Subscriptions {
             woken: false,
             apart: false,
             subscribing: Vec::new(),
+            epoch: 0,
         }
     }
 }
@@ -356,6 +374,12 @@ impl Subscriptions {
     /// Whether a read that watches is out of the loop.
     pub(crate) fn watching(&self) -> bool {
         self.watching
+    }
+
+    /// The numbering of the events the watches hold: a read carries the one of its
+    /// preparation, and, should it have changed when its answer comes, moves no watch.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
     }
 
     /// Whether the topics watched changed since this was last asked: a read that waits for its
@@ -565,6 +589,7 @@ impl Subscriptions {
             paced: !self.brought,
             waits: self.waits && !apart,
             period,
+            epoch: self.epoch,
         })
     }
 
@@ -584,7 +609,9 @@ impl Subscriptions {
     /// only to a watch known no further than that number. A topic the host no longer knows is
     /// no longer watched; when it refused a read of several topics, the next one reads each
     /// apart. A read that brought nothing new, `pending`, or a failure, paces the next one;
-    /// after `pending`, the next one asks no wait, after something new, it asks one.
+    /// after `pending`, the next one asks no wait, after something new, it asks one. A read
+    /// prepared before a new generation, under the numbering before, moves no watch, and marks
+    /// no topic: the next read goes at once.
     pub(crate) fn watched(
         &mut self,
         read: &WatchRead,
@@ -592,6 +619,10 @@ impl Subscriptions {
         out: &mut Vec<Vec<u8>>,
     ) {
         self.watching = false;
+        if read.epoch != self.epoch {
+            self.brought = true;
+            return;
+        }
         let answer: Value = answered
             .and_then(|answered| serde_json::from_slice(answered).ok())
             .unwrap_or_default();
@@ -699,6 +730,7 @@ impl Subscriptions {
     /// numbered from the start again. Every watch starts again from the start of the numbering
     /// (at most one notification of more), its topic watched again even if it had vanished.
     pub(crate) fn generation_changed(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
         for watch in self.watches_mut() {
             watch.after = 0;
             watch.told = false;
@@ -1108,6 +1140,7 @@ mod tests {
                     paced,
                     waits: true,
                     period,
+                    epoch: 0,
                 };
                 let _gone = tell.send(waiting.start(&read));
             });
