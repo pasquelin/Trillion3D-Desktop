@@ -35,12 +35,18 @@ const WILDCARD: char = '*';
 /// The file of a module whose own modules lie in its folder.
 const MODULE_FILE: &str = "mod.rs";
 
+/// The root of a library, in `src`.
+const LIBRARY_ROOT: &str = "lib.rs";
+
+/// The root of a program, in `src`.
+const PROGRAM_ROOT: &str = "main.rs";
+
 /// The roots of a library and of a program, in `src`: no file declares them.
-const CRATE_ROOT_FILES: &[&str] = &["lib.rs", "main.rs"];
+const CRATE_ROOT_FILES: &[&str] = &[LIBRARY_ROOT, PROGRAM_ROOT];
 
 /// The names of the files whose modules lie in their own folder: a `mod.rs`, and the root of a
 /// library and of a program.
-const MODULE_FOLDER_FILES: &[&str] = &[MODULE_FILE, "lib.rs", "main.rs"];
+const MODULE_FOLDER_FILES: &[&str] = &[MODULE_FILE, LIBRARY_ROOT, PROGRAM_ROOT];
 
 /// What separates the parts of the path of an item of Rust.
 pub const PATH_SEPARATOR: &str = "::";

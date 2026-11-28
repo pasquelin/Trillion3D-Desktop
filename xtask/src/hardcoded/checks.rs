@@ -33,10 +33,12 @@ const RENAME_ARGUMENT: &str = "rename";
 pub const KEY_SEPARATOR: &str = ".";
 
 /// The type of a field that is a setting per key, by the last part of its path, as the
-/// derivation reads it.
+/// derivation reads it. A copy of the name the derivation of `t3dd_settings_macros` reads: a
+/// crate of procedural macros exports no constant, so the tool cannot read the name there.
 const KEYED_SETTING: &str = "KeyedSetting";
 
-/// The last part of the key of a setting per key, as the derivation writes it.
+/// The last part of the key of a setting per key, as the derivation writes it: a copy of the
+/// derivation's, for the same reason as [`KEYED_SETTING`].
 const KEY_SEGMENT: &str = "*";
 
 /// A set of settings with a check.

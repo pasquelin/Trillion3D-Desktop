@@ -106,8 +106,9 @@ impl Budget {
 
 /// A constant of a trait is named by its trait.
 pub trait Bounds {
-    /// Setting bound (memory.trait_most): the bound a trait gives.
-    const MOST: u64;
+    /// Setting bound (memory.trait_most): the bound a trait gives, which an implementation may
+    /// replace.
+    const MOST: u64 = 8;
 }
 
 impl Bounds for Budget {
