@@ -719,7 +719,7 @@ impl BatchNative {
     /// Metal 4 in the open pass of copy, the barrier of the queue then the barrier of the encoder;
     /// in a new pass, the barrier of the queue (Metal 4) or the wait for the fence of the queue
     /// (Metal 3) before its first command. A pass that cannot be made keeps the cut for the next
-    /// command. Metal gives the encoder to be released later: the pool of the call that opens it
+    /// command. Metal gives the encoder to be released later: a pool made around its making alone
     /// takes it (P181).
     fn copy_encoder(&mut self) -> Result<&CopyEncoder, BridgeError> {
         if self.render.is_some() {
@@ -739,7 +739,9 @@ impl BatchNative {
             return Ok(self.copy.insert(open));
         }
         let cut = self.cut.take();
-        let made = match &self.parts {
+        // Given to be released later: a pool where a command makes an encoder, at most one per
+        // pass, nothing per command (P181).
+        let made = crate::autorelease::per_call(|| match &self.parts {
             Parts::Metal4 { buffer, .. } => buffer.computeCommandEncoder().map(|encoder| {
                 let written = cut.map_or(0, |cut| {
                     crate::cut::metal4_barrier(ProtocolObject::from_ref(&*encoder), cut)
@@ -750,7 +752,7 @@ impl BatchNative {
                 let written = cut.map_or(0, |_| crate::cut::metal3_copy_consumes(&encoder, fence));
                 (CopyEncoder::Metal3(encoder), written)
             }),
-        };
+        });
         let Some((made, written)) = made else {
             self.cut = cut;
             return Err(BridgeError::NativeRefused);
@@ -942,8 +944,8 @@ impl BatchNative {
             alpha,
         });
         let cut = self.cut.take();
-        // Given to be released later: the pool of the call (P181).
-        let made = match &self.parts {
+        // Given to be released later: a pool where a command makes an encoder (P181).
+        let made = crate::autorelease::per_call(|| match &self.parts {
             Parts::Metal4 { buffer, pass, .. } => buffer
                 .renderCommandEncoderWithDescriptor(pass)
                 .map(|encoder| {
@@ -964,7 +966,7 @@ impl BatchNative {
                         cut.map_or(0, |_| crate::cut::metal3_render_consumes(&encoder, fence));
                     (RenderEncoder::Metal3(encoder), written)
                 }),
-        };
+        });
         // The descriptor keeps no texture past the making of the pass, which copied it.
         attachment.setTexture(None);
         let Some((made, written)) = made else {
@@ -1087,15 +1089,13 @@ impl NativeBatch {
         target: NativeSlot,
         color: ClearColor,
     ) -> Result<(), BridgeError> {
-        crate::autorelease::per_call(|| {
-            self.check(device)?;
-            let read = device.table().read(&self.guard, target)?;
-            let texture = as_texture(&read)?;
-            if !texture.usage.contains(TextureUsage::RENDER_TARGET) || texture.format.is_depth() {
-                return Err(BridgeError::UsageMismatch);
-            }
-            self.parts.native.clear(texture, color)
-        })
+        self.check(device)?;
+        let read = device.table().read(&self.guard, target)?;
+        let texture = as_texture(&read)?;
+        if !texture.usage.contains(TextureUsage::RENDER_TARGET) || texture.format.is_depth() {
+            return Err(BridgeError::UsageMismatch);
+        }
+        self.parts.native.clear(texture, color)
     }
 
     /// Copies between two buffers (F16h; P53 to P56): both live, of this device, with the uses,
@@ -1109,41 +1109,38 @@ impl NativeBatch {
         device: &BridgeDevice,
         copy: &BufferCopy,
     ) -> Result<(), BridgeError> {
-        crate::autorelease::per_call(|| {
-            self.check(device)?;
-            let table = device.table();
-            let source = table.read(&self.guard, copy.source)?;
-            let destination = table.read(&self.guard, copy.destination)?;
-            let (source, destination) = (as_buffer(&source)?, as_buffer(&destination)?);
-            if !source.usage.contains(BufferUsage::COPY_SOURCE)
-                || !destination.usage.contains(BufferUsage::COPY_DESTINATION)
-                || destination.kind == MemoryKind::Upload
-            {
-                return Err(BridgeError::UsageMismatch);
-            }
-            range_inside(copy.source_offset, copy.bytes, source.bytes)?;
-            range_inside(copy.destination_offset, copy.bytes, destination.bytes)?;
-            let all_aligned = aligned(copy.source_offset)
-                && aligned(copy.destination_offset)
-                && aligned(copy.bytes);
-            if copy.bytes == 0 || !all_aligned {
-                return Err(BridgeError::OutOfBounds);
-            }
-            let same = copy.source == copy.destination;
-            let apart = copy.source_offset + copy.bytes <= copy.destination_offset
-                || copy.destination_offset + copy.bytes <= copy.source_offset;
-            if same && !apart {
-                return Err(BridgeError::OutOfBounds);
-            }
-            let (from, to, bytes) = (
-                to_native(copy.source_offset)?,
-                to_native(copy.destination_offset)?,
-                to_native(copy.bytes)?,
-            );
-            self.parts
-                .native
-                .copy_buffers(&source.native.0, from, &destination.native.0, to, bytes)
-        })
+        self.check(device)?;
+        let table = device.table();
+        let source = table.read(&self.guard, copy.source)?;
+        let destination = table.read(&self.guard, copy.destination)?;
+        let (source, destination) = (as_buffer(&source)?, as_buffer(&destination)?);
+        if !source.usage.contains(BufferUsage::COPY_SOURCE)
+            || !destination.usage.contains(BufferUsage::COPY_DESTINATION)
+            || destination.kind == MemoryKind::Upload
+        {
+            return Err(BridgeError::UsageMismatch);
+        }
+        range_inside(copy.source_offset, copy.bytes, source.bytes)?;
+        range_inside(copy.destination_offset, copy.bytes, destination.bytes)?;
+        let all_aligned =
+            aligned(copy.source_offset) && aligned(copy.destination_offset) && aligned(copy.bytes);
+        if copy.bytes == 0 || !all_aligned {
+            return Err(BridgeError::OutOfBounds);
+        }
+        let same = copy.source == copy.destination;
+        let apart = copy.source_offset + copy.bytes <= copy.destination_offset
+            || copy.destination_offset + copy.bytes <= copy.source_offset;
+        if same && !apart {
+            return Err(BridgeError::OutOfBounds);
+        }
+        let (from, to, bytes) = (
+            to_native(copy.source_offset)?,
+            to_native(copy.destination_offset)?,
+            to_native(copy.bytes)?,
+        );
+        self.parts
+            .native
+            .copy_buffers(&source.native.0, from, &destination.native.0, to, bytes)
     }
 
     /// Copies packed rows of a buffer into a whole 2D texture (F16h; P53, P56): the rows at least
@@ -1155,47 +1152,45 @@ impl NativeBatch {
         device: &BridgeDevice,
         copy: &BufferToTexture,
     ) -> Result<(), BridgeError> {
-        crate::autorelease::per_call(|| {
-            self.check(device)?;
-            let table = device.table();
-            let source = table.read(&self.guard, copy.source)?;
-            let destination = table.read(&self.guard, copy.destination)?;
-            let (source, texture) = (as_buffer(&source)?, as_texture(&destination)?);
-            if !source.usage.contains(BufferUsage::COPY_SOURCE)
-                || !texture.usage.contains(TextureUsage::COPY_DESTINATION)
-                || texture.format.is_depth()
-                || texture.kind == MemoryKind::Upload
-            {
-                return Err(BridgeError::UsageMismatch);
-            }
-            let (_, row) = packed_bytes(texture)?;
-            if copy.bytes_per_row < row {
-                return Err(BridgeError::OutOfBounds);
-            }
-            texture_copy_layout(
-                texture,
-                copy.source_offset,
-                copy.bytes_per_row,
-                device.largest_texture_side(),
-                false,
-            )?;
-            let image = copy
-                .bytes_per_row
-                .checked_mul(u64::from(texture.height))
-                .ok_or(BridgeError::OutOfBounds)?;
-            range_inside(copy.source_offset, image, source.bytes)?;
-            let (offset, pitch) = (
-                to_native(copy.source_offset)?,
-                to_native(copy.bytes_per_row)?,
-            );
-            self.parts.native.copy_buffer_to_texture(
-                &source.native.0,
-                offset,
-                pitch,
-                BYTES_PER_IMAGE_2D,
-                texture,
-            )
-        })
+        self.check(device)?;
+        let table = device.table();
+        let source = table.read(&self.guard, copy.source)?;
+        let destination = table.read(&self.guard, copy.destination)?;
+        let (source, texture) = (as_buffer(&source)?, as_texture(&destination)?);
+        if !source.usage.contains(BufferUsage::COPY_SOURCE)
+            || !texture.usage.contains(TextureUsage::COPY_DESTINATION)
+            || texture.format.is_depth()
+            || texture.kind == MemoryKind::Upload
+        {
+            return Err(BridgeError::UsageMismatch);
+        }
+        let (_, row) = packed_bytes(texture)?;
+        if copy.bytes_per_row < row {
+            return Err(BridgeError::OutOfBounds);
+        }
+        texture_copy_layout(
+            texture,
+            copy.source_offset,
+            copy.bytes_per_row,
+            device.largest_texture_side(),
+            false,
+        )?;
+        let image = copy
+            .bytes_per_row
+            .checked_mul(u64::from(texture.height))
+            .ok_or(BridgeError::OutOfBounds)?;
+        range_inside(copy.source_offset, image, source.bytes)?;
+        let (offset, pitch) = (
+            to_native(copy.source_offset)?,
+            to_native(copy.bytes_per_row)?,
+        );
+        self.parts.native.copy_buffer_to_texture(
+            &source.native.0,
+            offset,
+            pitch,
+            BYTES_PER_IMAGE_2D,
+            texture,
+        )
     }
 
     /// Copies into the readback slot `slot` (F16o; P67): marks the slot written by this batch
@@ -1209,79 +1204,76 @@ impl NativeBatch {
         from: ReadSource,
         slot: ReadSlot,
     ) -> Result<(), BridgeError> {
-        crate::autorelease::per_call(|| {
-            self.check(device)?;
-            let parts = &mut *self.parts;
-            let ring = parts.readbacks.slots();
-            let (offset, room) = ring.range_of(slot)?;
-            let slots_buffer = ring.buffer(slot)?;
-            let table = device.table();
-            let mark = match from {
-                ReadSource::Buffer {
-                    buffer,
-                    offset: from_offset,
-                    bytes,
-                } => {
-                    let read = table.read(&self.guard, buffer)?;
-                    let source = as_buffer(&read)?;
-                    if !source.usage.contains(BufferUsage::COPY_SOURCE) {
-                        return Err(BridgeError::UsageMismatch);
-                    }
-                    range_inside(from_offset, bytes, source.bytes)?;
-                    if bytes == 0 || bytes > room || !aligned(from_offset) || !aligned(bytes) {
-                        return Err(BridgeError::OutOfBounds);
-                    }
-                    let (from_offset, to_offset, length) = (
-                        to_native(from_offset)?,
-                        to_native(offset)?,
-                        to_native(bytes)?,
-                    );
-                    let mark = ring.begin_write(slot, bytes, device)?;
-                    let copied = parts.native.copy_buffers(
-                        &source.native.0,
-                        from_offset,
-                        slots_buffer,
-                        to_offset,
-                        length,
-                    );
-                    (mark, copied)
+        self.check(device)?;
+        let parts = &mut *self.parts;
+        let ring = parts.readbacks.slots();
+        let (offset, room) = ring.range_of(slot)?;
+        let slots_buffer = ring.buffer(slot)?;
+        let table = device.table();
+        let mark = match from {
+            ReadSource::Buffer {
+                buffer,
+                offset: from_offset,
+                bytes,
+            } => {
+                let read = table.read(&self.guard, buffer)?;
+                let source = as_buffer(&read)?;
+                if !source.usage.contains(BufferUsage::COPY_SOURCE) {
+                    return Err(BridgeError::UsageMismatch);
                 }
-                ReadSource::Texture { texture } => {
-                    let read = table.read(&self.guard, texture)?;
-                    let source = as_texture(&read)?;
-                    if !source.usage.contains(TextureUsage::COPY_SOURCE) || source.format.is_depth()
-                    {
-                        return Err(BridgeError::UsageMismatch);
-                    }
-                    let (all, row) = packed_bytes(source)?;
-                    if all > room {
-                        return Err(BridgeError::OutOfBounds);
-                    }
-                    texture_copy_layout(source, offset, row, device.largest_texture_side(), true)?;
-                    let (to_offset, row_bytes) = (to_native(offset)?, to_native(row)?);
-                    let mark = ring.begin_write(slot, all, device)?;
-                    let copied = parts.native.copy_texture_to_buffer(
-                        source,
-                        slots_buffer,
-                        to_offset,
-                        row_bytes,
-                        BYTES_PER_IMAGE_2D,
-                    );
-                    (mark, copied)
+                range_inside(from_offset, bytes, source.bytes)?;
+                if bytes == 0 || bytes > room || !aligned(from_offset) || !aligned(bytes) {
+                    return Err(BridgeError::OutOfBounds);
                 }
-            };
-            let (mark, copied) = mark;
-            match copied {
-                Ok(()) => {
-                    parts.readbacks.keep(mark);
-                    Ok(())
-                }
-                Err(error) => {
-                    parts.readbacks.slots().discard(mark);
-                    Err(error)
-                }
+                let (from_offset, to_offset, length) = (
+                    to_native(from_offset)?,
+                    to_native(offset)?,
+                    to_native(bytes)?,
+                );
+                let mark = ring.begin_write(slot, bytes, device)?;
+                let copied = parts.native.copy_buffers(
+                    &source.native.0,
+                    from_offset,
+                    slots_buffer,
+                    to_offset,
+                    length,
+                );
+                (mark, copied)
             }
-        })
+            ReadSource::Texture { texture } => {
+                let read = table.read(&self.guard, texture)?;
+                let source = as_texture(&read)?;
+                if !source.usage.contains(TextureUsage::COPY_SOURCE) || source.format.is_depth() {
+                    return Err(BridgeError::UsageMismatch);
+                }
+                let (all, row) = packed_bytes(source)?;
+                if all > room {
+                    return Err(BridgeError::OutOfBounds);
+                }
+                texture_copy_layout(source, offset, row, device.largest_texture_side(), true)?;
+                let (to_offset, row_bytes) = (to_native(offset)?, to_native(row)?);
+                let mark = ring.begin_write(slot, all, device)?;
+                let copied = parts.native.copy_texture_to_buffer(
+                    source,
+                    slots_buffer,
+                    to_offset,
+                    row_bytes,
+                    BYTES_PER_IMAGE_2D,
+                );
+                (mark, copied)
+            }
+        };
+        let (mark, copied) = mark;
+        match copied {
+            Ok(()) => {
+                parts.readbacks.keep(mark);
+                Ok(())
+            }
+            Err(error) => {
+                parts.readbacks.slots().discard(mark);
+                Err(error)
+            }
+        }
     }
 
     /// Makes the batch present `image` of `surface`, with the output image `output` copied into
