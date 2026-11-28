@@ -1,15 +1,16 @@
 //! New keys refused, and what was built for the old keys refused after them: a refusal leaves
 //! the world as it was, whatever the check that refuses.
 
+use t3dd_base::ErrorCode;
 use t3dd_ecs::change::WorldVersion;
-use t3dd_ecs::deferred::SystemId;
+use t3dd_ecs::deferred::{ApplyPoint, SystemId, apply_nodes, trim_nodes};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::stage::RekeyRefusal;
 use t3dd_ecs::{
     BatchOrigin, ComponentKey, CreationBatch, EcsError, GraphSlot, GraphSystems, Query,
-    SystemSetup, World, codes, system,
+    StorageBinding, SystemSetup, World, codes, system,
 };
-use t3dd_tasks::{NodeKind, NodeRank};
+use t3dd_tasks::{NodeKind, NodeRank, NodeSpec};
 
 use crate::support::{
     Anchor, FIRST, FIRST_DENSE, FIRST_LONE, FIRST_RESOURCES, FIRST_RESOURCES_WIDE,
@@ -50,6 +51,16 @@ fn whole(world: &World, since: WorldVersion) -> Result<Whole, EcsError> {
         keys: types.keys().map(|key| (types.name_of(key), key)).collect(),
         log: log_after(world, since)?,
     })
+}
+
+/// The code of the refusal of `node` bound to `binding`, if it is refused.
+fn bind_refusal(node: NodeSpec, binding: &mut StorageBinding) -> Option<ErrorCode> {
+    let bound = match node.kind {
+        NodeKind::Parallel(mut task) => task.bind(binding),
+        NodeKind::Exclusive(mut task) => task.bind(binding),
+        NodeKind::Milestone => Ok(()),
+    };
+    bound.err().map(|refused| refused.code)
 }
 
 /// The refusal of a rekey for the type `ty`, for `reason`.
@@ -275,6 +286,16 @@ fn old_types_refused_after_rekey() -> Outcome {
     let survey = SURVEY.build_for(&SystemSetup::new(world.id(), &old, NodeRank(2)))?;
     let mut systems = GraphSystems::new(world.id(), &old);
     systems.add(NodeRank(1), &NUDGE, &nudge)?;
+    // A graph of the nodes of a point of application alone, and one of the nodes of the trim
+    // alone: no system in them refuses for them.
+    let apply = apply_nodes(
+        world.id(),
+        &old,
+        ApplyPoint::AfterSimulate,
+        world.authority_check(),
+    );
+    let trim = trim_nodes(world.id(), &old);
+    assert!(!apply.stores.is_empty() && !trim.stores.is_empty());
     let mut query = QueryState::<&Speed>::new(&old)?;
     let mut batch = CreationBatch::new(&old);
     let section = batch.section(&[speed])?;
@@ -294,15 +315,17 @@ fn old_types_refused_after_rekey() -> Outcome {
         Some(EcsError::TypesChanged)
     );
     let mut binding = world.storage_binding()?;
-    for built in [nudge, survey] {
-        let bound = match built.into_node_spec().kind {
-            NodeKind::Parallel(mut task) => task.bind(&mut binding),
-            NodeKind::Exclusive(mut task) => task.bind(&mut binding),
-            NodeKind::Milestone => Ok(()),
-        };
+    let built = [nudge, survey].map(t3dd_ecs::BuiltSystem::into_node_spec);
+    // Every node that takes a share: the node of entities and log takes none, its plan refuses.
+    let deferred = core::iter::once(apply.plan)
+        .chain(apply.stores)
+        .chain(trim.stores);
+    for node in built.into_iter().chain(deferred) {
+        let name = node.name;
         assert_eq!(
-            bound.err().map(|refused| refused.code),
-            Some(codes::TYPES_CHANGED)
+            bind_refusal(node, &mut binding),
+            Some(codes::TYPES_CHANGED),
+            "{name}"
         );
     }
     // A refused node took no share.

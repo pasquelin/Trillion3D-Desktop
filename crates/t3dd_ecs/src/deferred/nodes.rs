@@ -90,7 +90,9 @@ fn store_access(key: ComponentKey) -> AccessKey {
 /// The nodes of the point of application `point` of the world `world`, of the types `types`,
 /// in a graph built for the mode of authority `authority`: compiled without the world. The node
 /// of plan compares that mode with the one of the world at the binding, so that a graph built
-/// for another mode is refused even when it runs no system (`ecs.bind_wrong_value`).
+/// for another mode is refused even when it runs no system (`ecs.bind_wrong_value`); each node
+/// keeps the number of the freeze of `types`, so that a graph built for other types is refused
+/// at its binding, before any share is taken (`ecs.types_changed`).
 pub fn apply_nodes(
     world: WorldId,
     types: &FrozenTypes,
@@ -98,12 +100,14 @@ pub fn apply_nodes(
     authority: AuthorityCheck,
 ) -> ApplyNodes {
     let (plan, store, entities) = point.names();
+    let stamp = types.stamp();
     let mut plan_node = NodeSpec::new(
         plan,
         MODULE,
         NodeKind::Exclusive(Box::new(PlanNode {
             world,
             authority,
+            stamp,
             share: None,
         })),
     );
@@ -111,6 +115,7 @@ pub fn apply_nodes(
     let stores = store_nodes(types, store, |key| {
         NodeKind::Parallel(Box::new(StoreNode {
             world,
+            stamp,
             key,
             share: None,
         }))
@@ -145,11 +150,13 @@ impl TrimNodes {
 }
 
 /// The nodes of the step `trim` of the world `world`, of the types `types`: compiled without
-/// the world.
+/// the world, refused at their binding for other types (`ecs.types_changed`).
 pub fn trim_nodes(world: WorldId, types: &FrozenTypes) -> TrimNodes {
+    let stamp = types.stamp();
     let stores = store_nodes(types, "ecs.trim.store", |key| {
         NodeKind::Parallel(Box::new(TrimNode {
             world,
+            stamp,
             key,
             share: None,
         }))
@@ -198,8 +205,14 @@ fn world_of(input: &mut dyn RunInput, world: WorldId) -> Result<&mut World, Task
     Ok(found)
 }
 
-/// The share of a node of store, taken from the binding of its world.
-fn bind_share(binding: &mut dyn Any, world: WorldId) -> Result<StorageShare, BindError> {
+/// The share of a node of store, taken from the binding of its world: refused, before any
+/// share is taken, for another world (`ecs.bind_wrong_value`), then for the types of another
+/// freeze than `stamp` (`ecs.types_changed`), whose store would be another one.
+fn bind_share(
+    binding: &mut dyn Any,
+    world: WorldId,
+    stamp: u64,
+) -> Result<StorageShare, BindError> {
     let wrong = BindError {
         code: codes::BIND_WRONG_VALUE,
     };
@@ -207,6 +220,9 @@ fn bind_share(binding: &mut dyn Any, world: WorldId) -> Result<StorageShare, Bin
     if binding.world() != world {
         return Err(wrong);
     }
+    binding
+        .refuse_other_types(stamp)
+        .map_err(|error| BindError { code: error.code() })?;
     Ok(binding.share())
 }
 
@@ -227,6 +243,9 @@ struct PlanNode {
     /// The mode of authority the graph was built for: a binding of a world of another mode is
     /// refused.
     authority: AuthorityCheck,
+    /// The number of the freeze of the types the graph was built for: a binding of a world
+    /// whose types took new keys since is refused.
+    stamp: u64,
     /// The share it takes at the binding, as every node that binds: the world knows a graph is
     /// bound to it, even one without any node of store nor system (docs/design/ecs.md
     /// amendment 25 point 31 (d)).
@@ -246,8 +265,12 @@ impl ExclusiveTask for PlanNode {
     }
 
     fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
-        // One comparison of the graph with its binding: the world, then its mode of authority.
+        // The comparisons of the graph with its binding, before the share is taken: the world,
+        // its mode of authority, then its types.
         let binding = StorageBinding::bind_exclusive(binding, self.world, self.authority)?;
+        binding
+            .refuse_other_types(self.stamp)
+            .map_err(|error| BindError { code: error.code() })?;
         self.share = Some(binding.share());
         Ok(())
     }
@@ -276,6 +299,8 @@ impl ExclusiveTask for EntitiesNode {
 /// steps; none when it has none.
 struct StoreNode {
     world: WorldId,
+    /// The number of the freeze of the types `key` is of.
+    stamp: u64,
     key: ComponentKey,
     share: Option<StorageShare>,
 }
@@ -300,7 +325,7 @@ impl FrameTask for StoreNode {
     }
 
     fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
-        self.share = Some(bind_share(binding, self.world)?);
+        self.share = Some(bind_share(binding, self.world, self.stamp)?);
         Ok(())
     }
 }
@@ -308,6 +333,8 @@ impl FrameTask for StoreNode {
 /// The node of the step `trim` of one store.
 struct TrimNode {
     world: WorldId,
+    /// The number of the freeze of the types `key` is of.
+    stamp: u64,
     key: ComponentKey,
     share: Option<StorageShare>,
 }
@@ -356,7 +383,7 @@ impl FrameTask for TrimNode {
     }
 
     fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
-        self.share = Some(bind_share(binding, self.world)?);
+        self.share = Some(bind_share(binding, self.world, self.stamp)?);
         Ok(())
     }
 }
