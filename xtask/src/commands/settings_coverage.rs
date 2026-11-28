@@ -1,6 +1,6 @@
 //! `dev.settings_coverage.check`: the coverage of the settings, C-9 (docs/design/reglages.md
 //! §3.15; docs/design/workspace.md §15.4). The step `settings-coverage` of `tools/check.sh` is
-//! its call, without an argument.
+//! its call, writing no report.
 
 use t3dd_command::{command_args, command_result, command_set};
 
@@ -21,6 +21,10 @@ pub struct CoverageArgs {
     /// setting, when absent.
     #[reflect(path)]
     pub report_dir: Option<String>,
+    /// Whether the dated report is written (the setting `dev.settings_coverage.write_report`):
+    /// the value of the project, or the default of the setting, when absent. Written or not,
+    /// the result holds what the report holds.
+    pub write_report: Option<bool>,
 }
 
 impl CoverageArgs {
@@ -42,6 +46,7 @@ impl CoverageArgs {
             SettingsCoverageSettings::REPORT_DIR,
             self.report_dir.clone(),
         );
+        session.give(SettingsCoverageSettings::WRITE_REPORT, self.write_report);
         session
     }
 }
@@ -53,6 +58,8 @@ impl CoverageArgs {
 pub struct CoverageReport {
     /// Whether the coverage is whole (C-9, 100 %): the test ran and passed, and no point failed.
     pub passed: bool,
+    /// The date of the call, in UTC, as the report writes it.
+    pub date: String,
     /// Whether the test `settings_coverage` was built, found and run.
     pub test_ran: bool,
     /// What the test printed: the settings checked, those whose default is still to measure,
@@ -71,9 +78,32 @@ pub struct CoverageReport {
     /// (<file>:<line>)`.
     #[reflect(untrusted)]
     pub unverified_setting_constants: Vec<String>,
-    /// The file of the dated report written, relative to the root of the repository.
+    /// The file of the dated report written, relative to the root of the repository; empty
+    /// when the call writes none.
     #[reflect(untrusted)]
     pub report: String,
+}
+
+/// The result of a coverage made on `stamp` for the games `games`, `report` the file of its
+/// report, empty when none is written: what the report holds, written or not.
+fn result_of(
+    stamp: String,
+    games: Vec<String>,
+    test: crate::settings_coverage::TestRun,
+    point: &crate::settings_coverage::GamePoint,
+    unverified: Vec<String>,
+    report: String,
+) -> CoverageReport {
+    CoverageReport {
+        passed: test.passed,
+        date: stamp,
+        test_ran: test.ran,
+        test_printed: test.printed,
+        games,
+        game_said: point.said(),
+        unverified_setting_constants: unverified,
+        report,
+    }
 }
 
 /// The command of the coverage of the settings.
@@ -89,8 +119,7 @@ pub mod commands {
     use crate::error::Error;
     use crate::settings::{self, PROJECT_FILE_INVALID, SettingsCoverageSettings};
     use crate::settings_coverage::{
-        self as coverage, CONSTANTS_POINT, GAME_POINT, REPORT_POINT, TEST_POINT, games_point,
-        outcome,
+        self as coverage, CONSTANTS_POINT, GAME_POINT, TEST_POINT, games_point, outcome,
     };
 
     t3dd_base::error_code!(
@@ -172,22 +201,11 @@ pub mod commands {
             .map_err(|error| incomplete(&error))?;
         let report = coverage::report_of(&stamp, &games, &test, &point, &unverified);
         let folder = root.join(settings::dated(&held.report_dir, &stamp));
-        let written = coverage::announced(
-            REPORT_POINT,
-            coverage::write_report(&root, &folder, &report),
-            |_| outcome(true),
-            &done,
-        )
-        .map_err(|error| incomplete(&error))?;
-        *result = CoverageReport {
-            passed: test.passed,
-            test_ran: test.ran,
-            test_printed: test.printed,
-            games,
-            game_said: point.said(),
-            unverified_setting_constants: unverified,
-            report: crate::build_time::series::shown_result(&written, &root),
-        };
+        let written = coverage::report_kept(&root, &folder, &report, held.write_report, &done)
+            .map_err(|error| incomplete(&error))?
+            .map(|file| crate::build_time::series::shown_result(&file, &root))
+            .unwrap_or_default();
+        *result = super::result_of(stamp, games, test, &point, unverified, written);
         if result.passed {
             Ok(Applied::Done)
         } else {
@@ -245,6 +263,45 @@ mod tests {
     use crate::settings::{PROJECT_FILE, Session, resolve};
     use crate::settings_coverage::TEST_NAME;
     use crate::test_support::TemporaryDirectory;
+
+    /// The result holds what the report holds, so that a call that writes none loses nothing.
+    #[test]
+    fn the_result_holds_what_the_report_holds() {
+        use crate::settings_coverage::{GamePoint, TestRun, report_of};
+        let test = TestRun {
+            ran: true,
+            passed: true,
+            printed: vec!["settings checked: 1".to_owned()],
+        };
+        let point = GamePoint::NotRun("no game yet".to_owned());
+        let games = vec!["examples/g".to_owned()];
+        let unverified = vec!["a.b (bound) <- c::D (f.rs:1)".to_owned()];
+        let report = report_of("2026-11-28", &games, &test, &point, &unverified);
+        let result = super::result_of(
+            "2026-11-28".to_owned(),
+            games,
+            test,
+            &point,
+            unverified,
+            String::new(),
+        );
+        assert_eq!(report["date"], result.date.as_str());
+        assert_eq!(report["test"]["ran"], result.test_ran);
+        assert_eq!(report["test"]["passed"], result.passed);
+        assert_eq!(
+            report["test"]["printed"],
+            bench_runner::serde_json::json!(result.test_printed)
+        );
+        assert_eq!(
+            report["games"]["paths"],
+            bench_runner::serde_json::json!(result.games)
+        );
+        assert_eq!(report["games"]["said"], result.game_said.as_str());
+        assert_eq!(
+            report["unverified_setting_constants"],
+            bench_runner::serde_json::json!(result.unverified_setting_constants)
+        );
+    }
 
     /// The dry run names the games it would check, and says when there is none, never an
     /// empty list.

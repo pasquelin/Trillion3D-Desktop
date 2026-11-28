@@ -78,7 +78,7 @@ each, `<topic> <field>=<value>…`:
 | `dev.bench.waiting` | `waited_seconds`, `load_percent`, `limit_percent` | a series waits for a quiet machine |
 | `dev.bench.project_done` | `project`, `projects`, `verdict` (0 verified, 1 not verified, 2 failed) | a project of `bench/` was checked |
 | `dev.check.step_done` | `step`, `steps` (the steps of the run, the default ones counted when none is named), `passed` (1 or 0), `milliseconds` | a step of `tools/check.sh` ended |
-| `dev.settings_coverage.step_done` | `point` (1 the test, 2 the games, 3 the constants of settings, 4 the report), `passed` (1 passed, 0 failed, 2 not run: the point of the games, until a game is read) | a point of the coverage of the settings ended |
+| `dev.settings_coverage.step_done` | `point` (1 the test, 2 the games, 3 the constants of settings, 4 the report), `passed` (1 passed, 0 failed, 2 not run: the point of the games, until a game is read; the point of the report, when the call writes none) | a point of the coverage of the settings ended |
 
 ## The settings of the tooling
 
@@ -92,8 +92,8 @@ call reads its settings again, from three sources, the later over the earlier:
 3. the session: the arguments of the call that name the setting.
 
 The steps of `tools/check.sh` and the CI read the value of the project, and pass an argument
-for a setting only where the step itself is the rule: `settings-coverage` gives its report a
-temporary folder, `build-time-tool` asks one trial per measure. Any other argument is for a
+for a setting only where the step itself is the rule: `settings-coverage` writes no report,
+`build-time-tool` asks one trial per measure. Any other argument is for a
 trial by hand. A value the setting refuses (out of its
 bounds, of another type, from a source it does not take) is refused as an argument (status
 `2`, `command.invalid_arguments`, the setting named); a project file that does not read, or an
@@ -113,6 +113,7 @@ format = "t3dd.settings.v1"
 | `dev.hardcoded.allowed_literals` | the literals `dev.hardcoded.check` admits anywhere | `[0, 1]` | `0` to `16` items, each `-9007199254740991` to `9007199254740991` | project, session |
 | `dev.hardcoded.paths` | the code `dev.hardcoded.check` reads | `["crates/*/src"]` | `1` to `256` items | project, session |
 | `dev.settings_coverage.report_dir` | the folder of the report of `dev.settings_coverage.check` | `bench/resultats/brut/settings-coverage/<date>/` | `1` to `4096` characters | project, session |
+| `dev.settings_coverage.write_report` | whether `dev.settings_coverage.check` writes its dated report; its result holds what the report holds, written or not | `true` | — | project, session |
 | `dev.crate_graph.game_workspaces` | the games whose graph `dev.crate_graph.check` reads, and the games of `dev.settings_coverage.check`; a merge never takes a value typed for one call | `["examples/p1-simulation"]` | `0` to `64` items | project |
 | `dev.build_time.cargo_color` | the color of the timed builds | `never` | — | project, session |
 | `dev.build_time.results_dir` | the folder of the files of a series | `bench/resultats/brut/temps-de-build/<date>/` | `1` to `4096` characters | project, session |
@@ -1078,6 +1079,7 @@ computation, a flag written `true`, a text that carries a behaviour.
 ```
 cargo xtask call dev.settings_coverage.check
 cargo xtask call dev.settings_coverage.check --args '{"report_dir": "/tmp/coverage/<date>/"}'
+cargo xtask call dev.settings_coverage.check --arg write_report false
 ```
 
 The coverage of the settings is whole when every setting the engine declares has the origin of
@@ -1137,17 +1139,19 @@ synthetic machine. The command, in four points, each the event
    point said, the constants unverified), in the
    folder of `dev.settings_coverage.report_dir`, never over a report that exists (status `3`,
    `result_exists`), never in a folder git sees (status `3`, `results_dir_seen_by_git`). The
-   report of a work package copies it.
+   report of a work package copies it. With `write_report` at `false` (the setting
+   `dev.settings_coverage.write_report`), nothing is written: the point says « not run », and
+   the result alone holds what the report holds.
 
-The result says whether the coverage is whole (`passed`), whether the test ran (`test_ran`),
-what it printed, the `games` and what their point said, the constants unverified, and the file
-of the report. A coverage that is not whole fails the command
+The result says whether the coverage is whole (`passed`), the `date` of the call, whether the
+test ran (`test_ran`), what it printed, the `games` and what their point said, the constants
+unverified, and the file of the report, empty when none is written. A coverage that is not whole fails the command
 (`dev.settings_coverage.incomplete`, status `1`), and the step `settings-coverage` with it; the
 message says whether the test failed (its output names each setting incomplete) or did not run
-(not built, or not found by its whole path). The step writes the report in a temporary folder, outside the
-repository, and removes it once the call ends: ten runs of the step leave nothing on the disk,
-the result printed holding what the report holds. A report to keep is written by a call by hand,
-in the folder of `dev.settings_coverage.report_dir`.
+(not built, or not found by its whole path). The step calls it with `write_report` at `false`:
+ten runs of the step leave nothing on the disk, and an interruption stops the script as for any
+other step. A report to keep is written by a call by hand, in the folder of
+`dev.settings_coverage.report_dir`.
 
 ## Check a graph without options: `dev.bare_graph.check`
 
@@ -1437,7 +1441,7 @@ Without an argument, the script runs these steps in this order:
 | `doc` | documentation of the workspace's crates, every feature permitted on this system on | `cargo doc --workspace --no-deps $(cargo xtask call dev.features.list --result-text argument)` |
 | `profiling-full` | lints and tests of the profiler recording from the start: with every feature on, it records on demand | `cargo clippy --all-targets`, then `cargo test`, `--package t3dd_profiling --package p0-profilage --features p0-profilage/instrumentation`: the feature of the example turns on the profiler's, and runs the example's test of the exchange with a profiler |
 | `command-parity` | the catalogue of the tooling follows the schema of the catalogue, and each command of the tooling is in it, in its help and in its gate; the parity tests of the surfaces of the tool `t3dd` join this step with their lots | `cargo xtask call dev.ignored_test.run` on the test `commands::tests::parity_dev_commands_reach_every_surface_of_the_tool` of `xtask` |
-| `settings-coverage` | the coverage of the settings (C-9), and its dated report | `cargo xtask call dev.settings_coverage.check` |
+| `settings-coverage` | the coverage of the settings (C-9), writing no report | `cargo xtask call dev.settings_coverage.check --arg write_report false` |
 | `conformity` | rules of the project: provenance, languages, documentation, structure, validation gate, vocabulary, clean code | `cargo run --quiet --package conformity-check` |
 | `deny` | licences, sources and bans of the dependencies | `cargo deny check bans licenses sources` |
 | `crate-graph` | the rules of the crate graph | `cargo xtask call dev.crate_graph.check` |

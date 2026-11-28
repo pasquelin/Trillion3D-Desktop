@@ -164,8 +164,8 @@ jobs:
         run: tools/check.sh command-parity
       # The coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone,
       # built as the step test-all-features builds the workspace, which reuses that build,
-      # and the join of the constants of settings; its report is written in a temporary folder,
-      # removed once the step ends (docs/design/workspace.md §15.4).
+      # and the join of the constants of settings; it writes no report, its result holding what
+      # the report holds (docs/design/workspace.md §15.4, amendment 19, point 2).
       - name: Coverage of the settings
         run: tools/check.sh settings-coverage
       - name: Tests, all features

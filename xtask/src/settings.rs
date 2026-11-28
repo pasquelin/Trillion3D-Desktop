@@ -97,6 +97,13 @@ pub struct SettingsCoverageSettings {
               origin = "reasoning: ignored by git; the report of the work package copies it (docs/design/workspace.md §15.4)",
               sources = "project, session", writer = author)]
     pub report_dir: String,
+
+    /// Whether the call writes its dated report: a check that writes none leaves nothing on
+    /// the disk, its result holding what the report holds.
+    #[setting(default = true, machine = none,
+              origin = "reasoning: a call by hand keeps its report for the report of the work package; the steps of the checks write none (docs/design/workspace.md, amendment 19, point 2)",
+              sources = "project, session", writer = author)]
+    pub write_report: bool,
 }
 
 /// The settings of `dev.crate_graph.check`.

@@ -161,28 +161,6 @@ settings_no_default() {
             --arg refused toml_edit --arg refused toml_parser
 }
 
-# The coverage of the settings, its dated report written in a folder of its own, outside the
-# repository, removed once the step ends, interrupted or not: a run leaves nothing on the disk
-# (DEC-131). The result the command prints holds what the report holds. A subshell of its own,
-# so that its traps hold for the step alone: its end removes the folder; an interruption
-# removes it too, then ends the subshell by the same signal, so that the script sees a step
-# killed and stops, as it does for every other step.
-settings_coverage() (
-    folder=$(mktemp -d) || exit
-    # The number of this subshell: `$$` is that of the script, and `$BASHPID` is not in every
-    # bash (3.2, that of macOS, lacks it).
-    self=$(exec sh -c 'echo "$PPID"')
-    trap 'rm -rf "$folder"' EXIT
-    # The program `kill` takes the place of the subshell and ends it by the signal: the `kill`
-    # of bash, sent to itself from its trap, may leave it ending by a status (bash 3.2), which
-    # the script would take for a step that failed, and go on.
-    for signal in INT TERM HUP; do
-        # shellcheck disable=SC2064 # the signal is written in now, the folder read then
-        trap "rm -rf \"\$folder\"; exec kill -s $signal \$self" "$signal"
-    done
-    cargo xtask call dev.settings_coverage.check --arg report_dir "$folder/<date>/"
-)
-
 # Runs the ignored test of the package `$1` whose whole path is `$2`, alone, and fails
 # unless it ran (`dev.ignored_test.run`): a test renamed would otherwise leave its step
 # passing with nothing run. More arguments of the call may follow (`--arg cargo_args <word>`).
@@ -327,9 +305,9 @@ step() {
             description="no value of behaviour written as a literal under the paths of dev.hardcoded.paths, the tests left out"
             set -- cargo xtask call dev.hardcoded.check ;;
         settings-coverage)
-            description="coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone, built as the step test-all-features builds the workspace, the games checked by the tool t3dd once a game and the tool exist, the constants of settings joined; its report written in a temporary folder, removed"
-            shown="cargo xtask call dev.settings_coverage.check, its report_dir a temporary folder removed after the call; its test: cargo test --locked --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument) --test commands_coverage -- --ignored --exact settings_coverage --show-output"
-            set -- settings_coverage ;;
+            description="coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone, built as the step test-all-features builds the workspace, the games checked by the tool t3dd once a game and the tool exist, the constants of settings joined; no report written, the result holding what it holds"
+            shown="cargo xtask call dev.settings_coverage.check --arg write_report false; its test: cargo test --locked --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument) --test commands_coverage -- --ignored --exact settings_coverage --show-output"
+            set -- cargo xtask call dev.settings_coverage.check --arg write_report false ;;
         command-parity)
             description="parity of the commands of the tooling: the catalogue follows its schema; each command in it, its help and its gate; the tools of MCP follow the catalogue"
             shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask, then test parity_mcp_schemas of t3dd_mcp (--test surface)"

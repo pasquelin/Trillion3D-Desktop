@@ -93,7 +93,8 @@ pub const REPORT_POINT: u64 = 4;
 const FAILED: u64 = 0;
 /// Fixed (format): a point that passed, in the payload of the event.
 const PASSED: u64 = 1;
-/// Fixed (format): a point not run, and why the result says, in the payload of the event.
+/// Fixed (format): a point not run, and why the result says, in the payload of the event: the
+/// point of the games until a game is read, the point of the report when the call writes none.
 const NOT_RUN: u64 = 2;
 
 /// The outcome of a point that ran, as the payload of the event writes it.
@@ -525,6 +526,29 @@ pub fn report_of(
     })
 }
 
+/// Writes `report` in `folder`, under the root `root`, when `write` asks for it, the event of its
+/// point sent by `done`: the file written; none when the call writes none, its point said not
+/// run, and nothing on the disk.
+pub fn report_kept(
+    root: &Path,
+    folder: &Path,
+    report: &Value,
+    write: bool,
+    done: &dyn Fn(u64, u64),
+) -> Result<Option<PathBuf>> {
+    if !write {
+        done(REPORT_POINT, NOT_RUN);
+        return Ok(None);
+    }
+    announced(
+        REPORT_POINT,
+        write_report(root, folder, report),
+        |_| outcome(true),
+        done,
+    )
+    .map(Some)
+}
+
 /// Writes `report` as the file of the report in `folder`, relative to the root `root`: never
 /// over a report that exists (`result_exists`), never in a folder git sees
 /// (`results_dir_seen_by_git`). Gives the file written.
@@ -569,12 +593,36 @@ pub fn write_report(root: &Path, folder: &Path, report: &Value) -> Result<PathBu
 #[cfg(test)]
 mod tests {
     use super::{
-        FAILED, GamePoint, NAMED_HEADING, NOT_RUN, NamedConstant, PASSED, REPORT_FILE, TEST_POINT,
-        announced, constants_point, declared_names, game_point, games_point, printed_lines,
-        report_of, test_selection, variables_point, write_report,
+        FAILED, GamePoint, NAMED_HEADING, NOT_RUN, NamedConstant, PASSED, REPORT_FILE,
+        REPORT_POINT, TEST_POINT, announced, constants_point, declared_names, game_point,
+        games_point, printed_lines, report_kept, report_of, test_selection, variables_point,
+        write_report,
     };
     use crate::error::{Error, Result};
     use crate::test_support::{TemporaryDirectory, commit};
+
+    /// A report not asked for is not written: nothing on the disk, its point said not run;
+    /// asked for, it is the file written, its point passed.
+    #[test]
+    fn a_report_not_asked_for_leaves_nothing_on_the_disk() -> Result<()> {
+        let outside = TemporaryDirectory::create("coverage-kept")?;
+        outside.write(".gitignore", "ignored/\n")?;
+        commit(&outside)?;
+        let folder = outside.path().join("ignored/report");
+        let heard = std::cell::RefCell::new(Vec::new());
+        let done = |point: u64, outcome: u64| heard.borrow_mut().push((point, outcome));
+        let report = bench_runner::serde_json::json!({ "date": "d" });
+        let kept = report_kept(outside.path(), &folder, &report, false, &done)?;
+        assert!(kept.is_none());
+        assert!(!outside.path().join("ignored").exists());
+        let kept = report_kept(outside.path(), &folder, &report, true, &done)?;
+        assert!(kept.is_some_and(|file| file.is_file()));
+        assert_eq!(
+            heard.into_inner(),
+            [(REPORT_POINT, NOT_RUN), (REPORT_POINT, PASSED)]
+        );
+        Ok(())
+    }
 
     /// Every point sends its event: what it gave says its outcome, and an error before its work
     /// (a system unknown, manifests that do not read) says it failed.
