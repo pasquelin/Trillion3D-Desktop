@@ -216,11 +216,11 @@ impl TestWorld {
     /// (`GraphSlot::TESTS`), as `World::run_system_alone_at` does, its node kept: built at its
     /// first run for the mode of authority and the types of the world (every system kept built
     /// again when one of them changed since: each then runs as at its first run), the systems
-    /// kept checked
-    /// as one graph (`GraphSystems::check`), the world prepared again for every system kept and
-    /// the node bound at each. Its deferred changes wait for `write_queued_now`. A system of the
-    /// authority in a world whose authority is elsewhere is left out: it does not run, and
-    /// `left_out` lists it. `ecs.bind_wrong_value` when another system holds the rank.
+    /// kept checked as one graph (`GraphSystems::check`), the world prepared again for every
+    /// system kept and the node bound at each. Its deferred changes wait for `write_queued_now`.
+    /// A system of the authority in a world whose authority is elsewhere is left out: it does
+    /// not run, and `left_out` lists it. `ecs.bind_wrong_value` when another system holds the
+    /// rank.
     pub fn run_alone_at(
         &mut self,
         system: &'static SystemDecl,
@@ -267,8 +267,8 @@ impl TestWorld {
         self.world.run_node_alone(node, GraphSlot::TESTS, rank)
     }
 
-    /// Builds every system kept again, at its rank, for the mode of authority of the world now:
-    /// the graph they make is replaced whole, or nothing changes.
+    /// Builds every system kept again, at its rank, for the mode of authority and the types of
+    /// the world now: the graph they make is replaced whole, or nothing changes.
     fn rebuild(&mut self) -> Result<(), EcsError> {
         let mut systems = GraphSystems::new(self.world.id(), self.world.types());
         let mut kept = Vec::with_capacity(self.kept.len());

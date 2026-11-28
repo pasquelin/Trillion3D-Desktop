@@ -189,36 +189,18 @@ impl KeyMap {
     /// what is dropped with the old table is what held the place of the types forgotten, and
     /// the values `new` had for the types kept. Only exchanges and an assignment: nothing that
     /// can fail, nothing allocated.
-    pub(crate) fn take_components<T, C: AsMut<[T]>>(&self, old: &mut C, mut new: C) {
-        move_from(
-            &self.components_from,
-            ComponentKey::index,
-            new.as_mut(),
-            old.as_mut(),
-        );
-        *old = new;
+    pub(crate) fn take_components<T, C: AsMut<[T]>>(&self, old: &mut C, new: C) {
+        take_from(&self.components_from, ComponentKey::index, old, new);
     }
 
     /// The same, for a table by key of resource.
-    pub(crate) fn take_resources<T, C: AsMut<[T]>>(&self, old: &mut C, mut new: C) {
-        move_from(
-            &self.resources_from,
-            ResourceKey::index,
-            new.as_mut(),
-            old.as_mut(),
-        );
-        *old = new;
+    pub(crate) fn take_resources<T, C: AsMut<[T]>>(&self, old: &mut C, new: C) {
+        take_from(&self.resources_from, ResourceKey::index, old, new);
     }
 
     /// The same, for a table by key of event.
-    pub(crate) fn take_events<T, C: AsMut<[T]>>(&self, old: &mut C, mut new: C) {
-        move_from(
-            &self.events_from,
-            EventKey::index,
-            new.as_mut(),
-            old.as_mut(),
-        );
-        *old = new;
+    pub(crate) fn take_events<T, C: AsMut<[T]>>(&self, old: &mut C, new: C) {
+        take_from(&self.events_from, EventKey::index, old, new);
     }
 }
 
@@ -227,16 +209,19 @@ fn none_in<K>(table: &[Option<K>]) -> usize {
     table.iter().filter(|key| key.is_none()).count()
 }
 
-/// Exchanges each place of `new` with the place of `old` its old key, in `from`, names.
-fn move_from<K: Copy, T>(
+/// Exchanges each place of `new` with the place of `old` its old key, in `from`, names, then
+/// gives `old` the table `new`.
+fn take_from<K: Copy, T, C: AsMut<[T]>>(
     from: &[Option<K>],
     index: impl Fn(K) -> usize,
-    new: &mut [T],
-    old: &mut [T],
+    old: &mut C,
+    mut new: C,
 ) {
-    for (place, from) in new.iter_mut().zip(from) {
-        if let Some(before) = from.and_then(|key| old.get_mut(index(key))) {
+    let places = old.as_mut();
+    for (place, from) in new.as_mut().iter_mut().zip(from) {
+        if let Some(before) = from.and_then(|key| places.get_mut(index(key))) {
             core::mem::swap(place, before);
         }
     }
+    *old = new;
 }

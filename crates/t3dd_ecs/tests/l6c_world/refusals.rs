@@ -15,13 +15,14 @@ use t3dd_ecs::{
 use t3dd_tasks::{NodeKind, NodeRank, NodeSpec};
 
 use crate::support::{
-    Anchor, FIRST, FIRST_COSMETIC, FIRST_DENSE_HEAT, FIRST_DERIVED, FIRST_EVENTS_ONLY,
+    Anchor, Bundle, FIRST, FIRST_COSMETIC, FIRST_DENSE_HEAT, FIRST_DERIVED, FIRST_EVENTS_ONLY,
     FIRST_HEAT_TAKEN, FIRST_LONE, FIRST_NEXT, FIRST_RESHAPED, FIRST_RESOURCES,
     FIRST_RESOURCES_EVERY_STEP, FIRST_RESOURCES_PRESENTED, FIRST_RESOURCES_WIDE,
     FIRST_RESOURCES_WIDE_PING, FIRST_RETRACKED, FIRST_SINGLE, FIRST_UNHEATED, FIRST_UNLINKED,
-    FIRST_UNRECORDED, FIRST_WIDE, IN_ORDER, Keeper, LISTENER, Modules, Outcome, Pong, REVERSED,
-    SECOND, SECOND_DARK, SECOND_RESOURCES, SECOND_RESOURCES_SILENT, SECOND_UNGROUPED, Seen, Sight,
-    Speed, Spot, key, log_after, next_boundary, peopled, rows_of, sight, step_after, types, world,
+    FIRST_UNRECORDED, FIRST_WIDE, IN_ORDER, Keeper, LISTENER, Mark, Modules, Outcome, Pong,
+    REVERSED, SECOND, SECOND_DARK, SECOND_RESOURCES, SECOND_RESOURCES_SILENT, SECOND_UNGROUPED,
+    Seen, Sight, Speed, Spot, key, log_after, member, next_boundary, peopled, rows_of, sight,
+    step_after, types, world,
 };
 
 /// Moves every speed on: a parallel system of the trial.
@@ -175,15 +176,15 @@ fn rekey_refused_leaves_world_unchanged() -> Outcome {
         *anchor.lock().unwrap_or_else(PoisonError::into_inner),
         Some(anchor_key)
     );
-    let marks = rows_of::<crate::support::Mark>(&mut world)?;
+    let marks = rows_of::<Mark>(&mut world)?;
     let writer = world.add_writer(SystemId(NodeRank(1)))?;
     world.begin_writes(writer, 1)?;
     world.write_deferred(writer, 0, 0, &mut |deferred| {
         deferred.insert(one, Anchor(78));
         deferred.insert(one, Anchor(78));
-        deferred.create(&mut crate::support::Bundle {
+        deferred.create(&mut Bundle {
             spot: Some(Spot(1)),
-            ..crate::support::Bundle::default()
+            ..Bundle::default()
         });
     })?;
     records
@@ -197,7 +198,7 @@ fn rekey_refused_leaves_world_unchanged() -> Outcome {
         .filter(|&&seen| seen == (StructureKind::Replace, Some(anchor_key)))
         .count();
     assert_eq!(replaced, 1);
-    assert_eq!(rows_of::<crate::support::Mark>(&mut world)?, marks + 1);
+    assert_eq!(rows_of::<Mark>(&mut world)?, marks + 1);
     let pong = world.types().events().key_of::<Pong>().ok_or("pong")?;
     world.add_event(pong, &Pong { value: 5 })?;
     let mut pongs = Vec::new();
@@ -241,7 +242,7 @@ fn rekey_refused_while_shares_live() -> Outcome {
 #[test]
 fn rekey_refused_in_a_step_or_while_changes_wait() -> Outcome {
     let mut world = world()?;
-    let held = world.create_now(&mut crate::support::member(0))?;
+    let held = world.create_now(&mut member(0))?;
     let reversed = types(&REVERSED)?;
     let since = next_boundary(&mut world)?;
     // A deferred change that waits for its application.
@@ -471,7 +472,7 @@ fn rekey_declaration_change_refused() -> Outcome {
 #[test]
 fn old_types_refused_after_rekey() -> Outcome {
     let mut world = world()?;
-    world.create_now(&mut crate::support::member(0))?;
+    world.create_now(&mut member(0))?;
     let old = world.types().clone();
     let speed = key::<Speed>(&world)?;
     // What a host built for the types before: systems and their graph, a query, a batch.
@@ -611,7 +612,7 @@ fn a_test_world_runs_its_systems_after_rekey() -> Outcome {
         IN_ORDER.resources,
         &crate::machine::rules_with_chunk(page, 1),
     )?;
-    let one = world.create_now(&mut crate::support::member(0))?;
+    let one = world.create_now(&mut member(0))?;
     let speed_of = |world: &World| -> Result<Option<Speed>, EcsError> {
         let value = world.read_reflected(one, key::<Speed>(world)?)?;
         Ok(t3dd_reflect::value_as::<Speed>(&*value).copied())

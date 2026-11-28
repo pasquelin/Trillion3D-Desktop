@@ -10,12 +10,12 @@ use t3dd_ecs::{Component, EcsError, EntityHandle, StructureKind, World};
 use t3dd_tasks::NodeRank;
 
 use crate::support::{
-    Anchor, Band, Bundle, Extra, FIRST, FIRST_CLAIMED, FIRST_RESOURCES, FIRST_UNHEATED, Heat,
-    IN_ORDER, Keeper, LISTENER, Lamp, Leads, MARK_AT_START, Mark, Modules, Outcome, Pong, RENAMED,
-    REVERSED, SECOND, SECOND_RESOURCES, Speed, Spot, THIRD, Weight, key, log_after, member,
-    next_boundary, peopled, peopled_of, rows_of, sight, step_after, types, world,
+    Anchor, Band, Bundle, Chirp, Extra, FIRST, FIRST_CLAIMED, FIRST_RESOURCES, FIRST_UNHEATED,
+    Gauge, Heat, IN_ORDER, Keeper, LISTENER, Lamp, Leads, MARK_AT_START, Mark, Modules, Outcome,
+    Ping, Pong, RENAMED, REVERSED, SECOND, SECOND_RESOURCES, Score, Speed, Spot, THIRD,
+    THIRD_RESOURCES, Tide, Weight, key, log_after, member, next_boundary, peopled, peopled_of,
+    rows_of, sight, step_after, types, world, world_of,
 };
-use crate::support::{Chirp, THIRD_RESOURCES, Tide, world_of};
 
 /// The address of the first row of the chunk of `entity` in the column of `T`: the same
 /// address once the types are given new keys proves the column was not copied.
@@ -473,8 +473,9 @@ fn rekey_keeps_the_edges_of_the_archetypes() -> Outcome {
     // edge kept, to the archetype it led to, at the new keys; no archetype made, and nothing
     // allocated that the same moves without new keys do not allocate (a move without its edge
     // looks its archetype up by a list of its types).
-    assert_eq!(edges_followed(true)?, edges_followed(false)?);
-    assert!(edges_followed(true)?.same);
+    let rekeyed = edges_followed(true)?;
+    assert_eq!(rekeyed, edges_followed(false)?);
+    assert!(rekeyed.same);
     Ok(())
 }
 
@@ -538,7 +539,7 @@ fn a_reader_name_is_held_once_per_type() -> Outcome {
     });
     assert_eq!(world.add_event_reader::<Pong>(LISTENER).err(), taken);
     assert_eq!(pong_readers(&world)?, before);
-    world.add_event_reader::<crate::support::Ping>(LISTENER)?;
+    world.add_event_reader::<Ping>(LISTENER)?;
     // After new keys, the name still finds the one reader, and is still held.
     world.rekey(&types(&REVERSED)?)?;
     let found = world.event_reader::<Pong>(LISTENER).ok_or("found again")?;
@@ -585,18 +586,18 @@ fn rekey_turns_three_keys_of_each_kind() -> Outcome {
         resources: &[&SECOND_RESOURCES, &THIRD_RESOURCES, &FIRST_RESOURCES],
     };
     let mut world = world_of(&three)?;
-    world.insert_resource(crate::support::Score { points: 7 })?;
-    world.insert_resource(crate::support::Gauge(3))?;
+    world.insert_resource(Score { points: 7 })?;
+    world.insert_resource(Gauge(3))?;
     world.insert_resource(Tide(9))?;
     let events = world.types().events();
-    let ping = events.key_of::<crate::support::Ping>().ok_or("ping")?;
+    let ping = events.key_of::<Ping>().ok_or("ping")?;
     let pong = events.key_of::<Pong>().ok_or("pong")?;
     let chirp = events.key_of::<Chirp>().ok_or("chirp")?;
-    world.add_event(ping, &crate::support::Ping { value: 1 })?;
+    world.add_event(ping, &Ping { value: 1 })?;
     world.add_event(pong, &Pong { value: 2 })?;
     world.add_event(chirp, &Chirp(3))?;
     let resources = world.types().resources();
-    let score = resources.key_of::<crate::support::Score>();
+    let score = resources.key_of::<Score>();
     let kept = KeysKept {
         score: Arc::new(Mutex::new(score)),
         ping: Arc::new(Mutex::new(Some(ping))),
@@ -605,13 +606,13 @@ fn rekey_turns_three_keys_of_each_kind() -> Outcome {
     world.add_structure_observer(Box::new(kept));
     world.rekey(&types(&turned)?)?;
     // Each resource and each queue of events at the new key of its own type.
-    assert_eq!(world.resource::<crate::support::Score>()?.points, 7);
-    assert_eq!(world.resource::<crate::support::Gauge>()?.0, 3);
+    assert_eq!(world.resource::<Score>()?.points, 7);
+    assert_eq!(world.resource::<Gauge>()?.0, 3);
     assert_eq!(world.resource::<Tide>()?.0, 9);
     let first_of = |world: &World, event| -> Result<Option<u64>, EcsError> {
         let mut first = None;
         world.read_events(event, 0, &mut |_, value| {
-            first = first.or(t3dd_reflect::value_as::<crate::support::Ping>(value)
+            first = first.or(t3dd_reflect::value_as::<Ping>(value)
                 .map(|ping| u64::from(ping.value))
                 .or(t3dd_reflect::value_as::<Pong>(value).map(|pong| u64::from(pong.value)))
                 .or(t3dd_reflect::value_as::<Chirp>(value).map(|chirp| u64::from(chirp.0))));
@@ -619,7 +620,7 @@ fn rekey_turns_three_keys_of_each_kind() -> Outcome {
         Ok(first)
     };
     let events = world.types().events();
-    let new_ping = events.key_of::<crate::support::Ping>().ok_or("ping")?;
+    let new_ping = events.key_of::<Ping>().ok_or("ping")?;
     assert_eq!(first_of(&world, new_ping)?, Some(1));
     assert_eq!(
         first_of(&world, events.key_of::<Pong>().ok_or("pong")?)?,
@@ -630,7 +631,7 @@ fn rekey_turns_three_keys_of_each_kind() -> Outcome {
         Some(3)
     );
     // The observer read the new key of each.
-    let new_score = world.types().resources().key_of::<crate::support::Score>();
+    let new_score = world.types().resources().key_of::<Score>();
     assert_eq!(
         *told_score.lock().unwrap_or_else(PoisonError::into_inner),
         new_score

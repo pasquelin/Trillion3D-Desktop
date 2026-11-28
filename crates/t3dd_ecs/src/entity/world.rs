@@ -3698,6 +3698,7 @@ mod tests {
 
     use crate::change::step::NodeRewind;
     use crate::change::{VersionRange, WorldVersion};
+    use crate::registry::error::RekeyRefusal;
     use crate::{
         Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, GroupKey,
         ReflectedValues, TypeRegistry, World,
@@ -3926,7 +3927,7 @@ mod tests {
             world.rekey(&types).err(),
             Some(EcsError::RekeyRefused {
                 ty: None,
-                reason: crate::registry::error::RekeyRefusal::DeferredPending,
+                reason: RekeyRefusal::DeferredPending,
             })
         );
         world.end_application(false)?;
