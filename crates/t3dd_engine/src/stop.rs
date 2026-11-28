@@ -1,6 +1,7 @@
-//! The stop of a host without a track (docs/design/core.md amendment 25 point 10): the server
-//! ended and its threads given back, its calls answered, the files of the player that wait
-//! written, `Scheduler::stop`, and the registry of commands let go on the thread of the facade.
+//! The stop of a host without a track (docs/design/core.md amendment 25 points 10 and 19 (b)):
+//! the server ended, its calls answered and its threads asked to stop, then the files of the
+//! player that wait written, `Scheduler::stop`, and the registry of commands let go on the
+//! thread of the facade.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -15,7 +16,7 @@ pub struct StopReport {
     pub user_files_written: usize,
     /// The files of the player whose write did not end at the stop.
     pub user_files_failed: usize,
-    /// The dedicated threads of the server still running at the stop, asked to stop.
+    /// The dedicated threads of the server still running once the stop is done, asked to stop.
     pub threads_left: usize,
     /// The workers of the scheduler left running; `None` when a handle still held it.
     pub workers_left: Option<u32>,
@@ -37,23 +38,25 @@ fn write_pending_user_files(service_loop: &mut ServiceOnlyLoop, report: &mut Sto
     report.user_files_failed = left;
 }
 
-/// Stops the host: what `serve_without_track` does once its server ended.
+/// Stops the host: what `serve_without_track` does once its server ended. In the order of
+/// docs/design/core.md amendment 25 points 10 and 19 (b): the threads of the server asked to
+/// stop, then the files of the player that wait written, the settings service let go,
+/// `Scheduler::stop`, the registry of commands let go here; a thread of the server is counted
+/// as left only when it still runs once all this is done.
 pub fn stop(
     mut service_loop: ServiceOnlyLoop,
     threads: &Arc<Mutex<Vec<DedicatedThread>>>,
 ) -> StopReport {
     let mut report = StopReport::default();
-    write_pending_user_files(&mut service_loop, &mut report);
-    for thread in threads
+    let threads: Vec<DedicatedThread> = threads
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .drain(..)
-    {
-        if !thread.is_finished() {
-            thread.request_stop();
-            report.threads_left += 1;
-        }
+        .collect();
+    for thread in &threads {
+        thread.request_stop();
     }
+    write_pending_user_files(&mut service_loop, &mut report);
     let ServiceOnlyLoop {
         commands,
         scheduler,
@@ -68,5 +71,9 @@ pub fn stop(
         .map(|scheduler| scheduler.stop().workers_left);
     // The registry, or this hold of it, is let go here, on the thread of the facade.
     report.registry_ended_here = Arc::try_unwrap(commands).is_ok();
+    report.threads_left = threads
+        .iter()
+        .filter(|thread| !thread.is_finished())
+        .count();
     report
 }
