@@ -16,8 +16,9 @@ mod publish;
 mod service;
 
 pub use conductor::{
-    FrameClockSourceSettings, FrameConductorSettings, FrameLockstepSettings, FrameMailboxSettings,
-    FrameOutputSettings, FramePacingSettings, FramePipelineSettings, FrameSimSettings,
-    FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
+    CONDUCTOR_SETS, FrameClockSourceSettings, FrameConductorSettings, FrameLockstepSettings,
+    FrameMailboxSettings, FrameOutputSettings, FramePacingSettings, FramePipelineSettings,
+    FrameSimSettings, FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings,
+    FrameWaitSettings,
 };
 pub use service::{FrameFamilySettings, FrameReloadSettings};

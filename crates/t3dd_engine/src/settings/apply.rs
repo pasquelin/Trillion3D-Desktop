@@ -13,7 +13,7 @@ use t3dd_tasks::Scheduler;
 use t3dd_topology::CpuTopology;
 
 use crate::settings::command::{
-    CommandEnvelopeSettings, CommandPlaySettings, CommandSettings, JobSettings,
+    COMMAND_SETS, CommandEnvelopeSettings, CommandPlaySettings, CommandSettings, JobSettings,
 };
 use crate::settings::foundation::{
     JournalSettings, LevelChoice, NameSettings, ServiceOnlySettings, apply_channel_levels,
@@ -21,7 +21,7 @@ use crate::settings::foundation::{
 use crate::settings::memory::{
     MEMORY_SETS, MemoryArenaSettings, MemoryPressureSettings, MemorySets,
 };
-use crate::settings::{command_core_sets, command_sets, is_one_of, memory_sets, resolved};
+use crate::settings::{command_sets, is_one_of, memory_sets, resolved};
 use crate::tasks::scheduler_config;
 
 /// Which parts of the foundation a pass changed.
@@ -71,13 +71,13 @@ impl ChangedParts {
             self.name = true;
         } else if is(ServiceOnlySettings::DECL) {
             self.service_loop = true;
-        } else if command_core_sets().any(is) {
+        } else if is_one_of(set, COMMAND_SETS) {
             // `command.play.*` feeds the boundary alone, `command.envelope.*` is fixed by the
             // build: neither feeds the values of the registry of commands.
             self.command |= !is(CommandPlaySettings::DECL) && !is(CommandEnvelopeSettings::DECL);
             self.scheduler |= is(JobSettings::DECL);
             self.service_loop |= is(CommandSettings::DECL) || is(CommandPlaySettings::DECL);
-        } else if set.domain == t3dd_tasks::TASK_MODULE.0 || set.domain.starts_with(TASK_DOMAINS) {
+        } else if is_one_of(set, t3dd_tasks::TASK_SETS) {
             self.scheduler = true;
         }
     }
@@ -89,9 +89,6 @@ impl ChangedParts {
         self.memory || self.journal || self.name || self.command || self.scheduler
     }
 }
-
-/// The start of the domains of the sets of the scheduler under `task`.
-const TASK_DOMAINS: &str = "task.";
 
 /// What the values of a version are put in force on, past the crates of layer 0.
 pub struct Targets<'a> {

@@ -16,8 +16,8 @@ use t3dd_base::noise::{NOISE_IQRS, NoiseRule, ONE_STEP_FACTOR};
 use t3dd_base::{HostKind, KIB, MIB, NS_PER_MS, NanoDuration};
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    CombinationError, FactView, SettingSetValue, SettingType, SettingValue, Settings,
-    SettingsBuilder, SettingsError,
+    CombinationError, FactView, SettingSetDecl, SettingSetValue, SettingType, SettingValue,
+    Settings, SettingsBuilder, SettingsError,
 };
 use t3dd_topology::{
     CpuTopology, LevelDescription, LevelLabel, Placement, SystemKind, ThermalLevel, ThreadClass,
@@ -2366,37 +2366,41 @@ pub struct TaskSettingSets {
 ///
 /// What the builder refuses (a name declared twice).
 pub fn declare_sets(builder: &mut SettingsBuilder) -> Result<(), SettingsError> {
-    for decl in [
-        TaskSettings::DECL,
-        TaskServiceSettings::DECL,
-        TaskSpinRatioSettings::DECL,
-        TaskSpinCalibrationSettings::DECL,
-        TaskStackSettings::DECL,
-        TaskDedicatedStackSettings::DECL,
-        TaskDedicatedClassSettings::DECL,
-        GraphTableSettings::DECL,
-        TaskPortsSettings::DECL,
-        TaskTimerSettings::DECL,
-        TaskBackgroundSettings::DECL,
-        TaskStealSettings::DECL,
-        TaskPerfHintSettings::DECL,
-        TaskEditorSettings::DECL,
-        TaskThrottleSettings::DECL,
-        TaskPanicSettings::DECL,
-        TaskTopologySettings::DECL,
-        TaskTestSettings::DECL,
-        TaskRuleSettings::DECL,
-        TaskJobSlotsSettings::DECL,
-        TaskGlobalQueueSlotsSettings::DECL,
-        TaskFixedTaskSlotsSettings::DECL,
-        TaskNoiseSettings::DECL,
-        TaskSpinSettings::DECL,
-        TaskThreadsSettings::DECL,
-    ] {
+    for decl in TASK_SETS {
         builder.add_set(TASK_MODULE, decl)?;
     }
     Ok(())
 }
+
+/// Every set `task.*` this crate declares, in the order `declare_sets` inscribes them: the
+/// list a host reads, never copied (docs/design/core.md amendment 25 point 20 (h)).
+pub const TASK_SETS: &[&SettingSetDecl] = &[
+    TaskSettings::DECL,
+    TaskServiceSettings::DECL,
+    TaskSpinRatioSettings::DECL,
+    TaskSpinCalibrationSettings::DECL,
+    TaskStackSettings::DECL,
+    TaskDedicatedStackSettings::DECL,
+    TaskDedicatedClassSettings::DECL,
+    GraphTableSettings::DECL,
+    TaskPortsSettings::DECL,
+    TaskTimerSettings::DECL,
+    TaskBackgroundSettings::DECL,
+    TaskStealSettings::DECL,
+    TaskPerfHintSettings::DECL,
+    TaskEditorSettings::DECL,
+    TaskThrottleSettings::DECL,
+    TaskPanicSettings::DECL,
+    TaskTopologySettings::DECL,
+    TaskTestSettings::DECL,
+    TaskRuleSettings::DECL,
+    TaskJobSlotsSettings::DECL,
+    TaskGlobalQueueSlotsSettings::DECL,
+    TaskFixedTaskSlotsSettings::DECL,
+    TaskNoiseSettings::DECL,
+    TaskSpinSettings::DECL,
+    TaskThreadsSettings::DECL,
+];
 
 /// A count the author set, or the scheduler's rule.
 fn count(authored: bool, value: u32) -> Count {

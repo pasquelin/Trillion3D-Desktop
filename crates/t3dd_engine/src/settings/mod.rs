@@ -13,11 +13,7 @@ pub mod memory;
 
 use t3dd_base::ModuleName;
 use t3dd_ecs::settings::EcsSettings;
-use t3dd_frame::settings::{
-    FrameClockSourceSettings, FrameLockstepSettings, FrameMailboxSettings, FrameOutputSettings,
-    FramePacingSettings, FramePipelineSettings, FrameSimSettings, FrameTimeSettings,
-    FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
-};
+use t3dd_frame::settings::CONDUCTOR_SETS;
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::commands::{FileSettings, SETTING_MODULE, UserSettings};
 use t3dd_settings::{
@@ -57,21 +53,6 @@ const ECS_MODULE: ModuleName = ModuleName("ecs");
 
 /// The module of the conductor, whose sets the facade inscribes.
 const FRAME_MODULE: ModuleName = ModuleName("frame");
-
-/// Every set of the conductor, as `t3dd_frame` declares them.
-pub const FRAME_SETS: &[&SettingSetDecl] = &[
-    FrameTimeSettings::DECL,
-    FrameTracksSettings::DECL,
-    FramePipelineSettings::DECL,
-    FrameSimSettings::DECL,
-    FrameVariableStepSettings::DECL,
-    FrameLockstepSettings::DECL,
-    FrameMailboxSettings::DECL,
-    FrameClockSourceSettings::DECL,
-    FrameOutputSettings::DECL,
-    FramePacingSettings::DECL,
-    FrameWaitSettings::DECL,
-];
 
 /// The sets `EngineCoreSettings` gathers: the crates of layer 0 and the engine.
 pub(crate) fn engine_core_sets() -> impl Iterator<Item = &'static SettingSetDecl> {
@@ -135,7 +116,7 @@ pub(crate) fn inscribe_every_set(
     for set in EcsSettings::SETS {
         inscribe(builder, ECS_MODULE, set)?;
     }
-    for set in FRAME_SETS {
+    for set in CONDUCTOR_SETS {
         inscribe(builder, FRAME_MODULE, set)?;
     }
     for set in host_sets {

@@ -16,7 +16,6 @@ use t3dd_base::{NS_PER_US, NanoDuration};
 use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
 use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
 use t3dd_command::{CallRequest, CallSource, CallTicket, Envelope, Grants, Status};
-use t3dd_engine::settings::FRAME_SETS;
 use t3dd_engine::settings::boundary::BOUNDARY_READER;
 use t3dd_engine::settings::build::BUILD_SETS;
 use t3dd_engine::settings::command::COMMAND_SETS;
@@ -183,22 +182,24 @@ fn every_declared_set_inscribed_once() {
     let project = Project::new(None);
     let host = project.launch(&[], &PROBE_SETS);
     let registry = host.settings();
+    // Every list as its crate publishes it: a set added to one is a set this test looks for.
     let sets: Vec<&'static SettingSetDecl> = [
         MEMORY_SETS,
         FOUNDATION_SETS,
         BUILD_SETS,
         COMMAND_SETS,
-        FRAME_SETS,
+        t3dd_frame::settings::CONDUCTOR_SETS,
+        t3dd_tasks::TASK_SETS,
+        t3dd_ecs::settings::EcsSettings::SETS,
+        &PROBE_SETS,
+        &[
+            t3dd_settings::commands::FileSettings::DECL,
+            t3dd_settings::commands::UserSettings::DECL,
+        ],
     ]
     .into_iter()
     .flatten()
     .copied()
-    .chain(t3dd_ecs::settings::EcsSettings::SETS.iter().copied())
-    .chain(PROBE_SETS)
-    .chain([
-        t3dd_settings::commands::FileSettings::DECL,
-        t3dd_tasks::TaskSettings::DECL,
-    ])
     .collect();
     for set in sets {
         assert!(
