@@ -12,12 +12,18 @@
 //! command queues are safe between threads ("in general, command queues are thread-safe",
 //! Metal programming guide, read). The values the GPU reached are read from their shared
 //! events (`crate::event`).
+//!
+//! Under Metal 3, each native queue has one fence, owned with it by the device (§3.9, "Les
+//! coupures sous Metal"): every pass of every batch of the queue updates it as it ends, and a cut
+//! makes the pass after it wait for it, so that a cut orders everything encoded before it on the
+//! queue, in its batch and in the batches before. `objc2-metal` marks the fence `Send` and `Sync`
+//! (Apple declares it `Sendable`).
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::{MTL4CommandQueue, MTLCommandQueue, MTLDevice, MTLResidencySet};
+use objc2_metal::{MTL4CommandQueue, MTLCommandQueue, MTLDevice, MTLFence, MTLResidencySet};
 
 use crate::{BridgeError, keep_forever};
 
@@ -35,12 +41,18 @@ pub enum ApiPath {
 pub(crate) enum QueueObject {
     /// A command queue of Metal 4.
     Metal4(Retained<ProtocolObject<dyn MTL4CommandQueue>>),
-    /// A command queue of Metal 3.
-    Metal3(Retained<ProtocolObject<dyn MTLCommandQueue>>),
+    /// A command queue of Metal 3, and the fence its passes update and its cuts wait for.
+    Metal3 {
+        /// The command queue.
+        queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+        /// The fence of the queue (P139).
+        fence: Retained<ProtocolObject<dyn MTLFence>>,
+    },
 }
 
 impl QueueObject {
-    /// A native queue of the path `api`, with the residency set of the device set on it once.
+    /// A native queue of the path `api`, with the residency set of the device set on it once;
+    /// under Metal 3, its fence.
     pub(crate) fn new(
         device: &ProtocolObject<dyn MTLDevice>,
         api: ApiPath,
@@ -57,18 +69,27 @@ impl QueueObject {
             ApiPath::Metal3 => {
                 let queue = device.newCommandQueue().ok_or(BridgeError::NativeRefused)?;
                 queue.addResidencySet(residency);
-                Ok(Self::Metal3(queue))
+                let fence = device.newFence().ok_or(BridgeError::NativeRefused)?;
+                Ok(Self::Metal3 { queue, fence })
             }
         }
     }
 }
 
 impl QueueObject {
-    /// Keeps the queue until the end of the process (P4).
-    pub(crate) fn keep(&self) {
+    /// Keeps the queue, and its fence under Metal 3, until the end of the process (P4): the
+    /// objects kept.
+    pub(crate) fn keep(&self) -> usize {
         match self {
-            Self::Metal4(queue) => keep_forever(queue),
-            Self::Metal3(queue) => keep_forever(queue),
+            Self::Metal4(queue) => {
+                keep_forever(queue);
+                1
+            }
+            Self::Metal3 { queue, fence } => {
+                keep_forever(queue);
+                keep_forever(fence);
+                2
+            }
         }
     }
 }

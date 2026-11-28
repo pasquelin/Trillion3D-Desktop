@@ -774,8 +774,7 @@ impl Drop for BridgeDevice {
         kept += self.bind.keep();
         kept += self.events.keep();
         for queue in self.queues.iter() {
-            queue.keep();
-            kept += 1;
+            kept += queue.keep();
         }
         kept += self.watch.release_returned(true);
         KEPT_AT_CLOSE.fetch_add(u64::try_from(kept).unwrap_or(u64::MAX), Ordering::Relaxed);
@@ -1219,6 +1218,197 @@ mod tests {
             opened.device.retire(texture).must();
             settle(&mut opened);
             release_fully(&mut opened, texture);
+        }
+    }
+
+    /// The bytes of the readback slot `slot` once `queue` reached `value`: every texel `texel`.
+    fn assert_read(
+        opened: &OpenedDevice,
+        queue: NativeQueue,
+        value: u64,
+        slot: ReadSlot,
+        texel: [u8; 4],
+        api: ApiPath,
+    ) {
+        wait_done(opened, queue, value);
+        let ReadOutcome::Ready(borrow) = opened.device.try_take(slot).must() else {
+            panic!("{api:?}: the slot is written and its writer done");
+        };
+        assert!(
+            borrow.bytes().chunks(4).all(|read| read == texel),
+            "{api:?}: the read did not see the cleared target"
+        );
+    }
+
+    /// A cut from the render pass and the copies to the copies.
+    const RENDER_TO_COPY: Cut = Cut {
+        before: PassStages::RENDER.with(PassStages::COPY),
+        after: PassStages::COPY,
+    };
+
+    /// `cut_orders_every_pass_before_it` (F16j, P139; amendment 5, line 1): clear X, copy Y to Z,
+    /// cut, read X: the read sees X cleared, though the clear is not the pass just before the cut.
+    /// Metal 4: the clear in a render pass, the copy and the read in one pass of copy, ordered by
+    /// the barrier of the queue then the barrier of the encoder, the pass kept open (two
+    /// messages). Metal 3: every pass updates the fence of the queue as it ends, the read waits for
+    /// it (three messages: the updates of the clear and of the copy, the wait). A read that succeeds
+    /// does not prove the absence of a race; the messages counted show the cut is written. On each
+    /// path of the machine.
+    #[test]
+    fn cut_orders_every_pass_before_it() {
+        for api in paths() {
+            let mut opened = open_on(api);
+            let device = &opened.device;
+            let x = target(
+                device,
+                TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+            );
+            let y = buffer(device, MemoryKind::Device, BufferUsage::COPY_SOURCE);
+            let z = buffer(device, MemoryKind::Device, BufferUsage::COPY_DESTINATION);
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut pool = device.create_pool(queue).must();
+            let slot = device.readback_slot(0).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            batch.clear(device, x, [0.0, 0.0, 1.0, 1.0]).must();
+            batch
+                .copy_buffer(
+                    device,
+                    &BufferCopy {
+                        source: y,
+                        source_offset: 0,
+                        destination: z,
+                        destination_offset: 0,
+                        bytes: 256,
+                    },
+                )
+                .must();
+            let before = batch.watch_encoder().must().load().must();
+            batch.cut(device, &RENDER_TO_COPY).must();
+            batch
+                .read_back(device, ReadSource::Texture { texture: x }, slot)
+                .must();
+            let (written, same_pass) = match api {
+                ApiPath::Metal4 => (2, true),
+                ApiPath::Metal3 => (3, false),
+            };
+            assert_eq!(batch.cut_messages(), written, "{api:?}");
+            let after = batch.watch_encoder().must().load().must();
+            assert_eq!(core::ptr::eq(&*before, &*after), same_pass, "{api:?}");
+            drop((before, after));
+            let read = send(device, batch, &[]);
+            assert_read(&opened, queue, read.value, slot, [0, 0, 255, 255], api);
+            pool.recycle(read.spent).must();
+            for resource in [x, y, z] {
+                opened.device.retire(resource).must();
+            }
+            settle(&mut opened);
+            for resource in [x, y, z] {
+                release_fully(&mut opened, resource);
+            }
+        }
+    }
+
+    /// `cut_at_batch_start_orders_the_previous_batch` (F16j, P139; amendment 5, line 1): a batch
+    /// clears X; the next batch of the same queue, from another pool, cuts before its first pass
+    /// and reads X: the read sees X cleared. Metal 3: the clear updated the fence of the queue as
+    /// it ended, the read waits for it; Metal 4: the barrier of the queue at the start of the read.
+    /// One message each. On each path of the machine.
+    #[test]
+    fn cut_at_batch_start_orders_the_previous_batch() {
+        for api in paths() {
+            let mut opened = open_on(api);
+            let device = &opened.device;
+            let x = target(
+                device,
+                TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+            );
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut clearing = device.create_pool(queue).must();
+            let mut reading = device.create_pool(queue).must();
+            let slot = device.readback_slot(0).must();
+            let mut batch = device.open_batch(&mut clearing, BatchKind::Frame).must();
+            batch.clear(device, x, [1.0, 1.0, 0.0, 1.0]).must();
+            let cleared = send(device, batch, &[]);
+            let mut batch = device.open_batch(&mut reading, BatchKind::Frame).must();
+            batch.cut(device, &RENDER_TO_COPY).must();
+            assert_eq!(
+                batch.cut_messages(),
+                0,
+                "{api:?}: written at the first pass"
+            );
+            batch
+                .read_back(device, ReadSource::Texture { texture: x }, slot)
+                .must();
+            assert_eq!(batch.cut_messages(), 1, "{api:?}");
+            let read = send(device, batch, &[]);
+            assert_read(&opened, queue, read.value, slot, [255, 255, 0, 255], api);
+            clearing.recycle(cleared.spent).must();
+            reading.recycle(read.spent).must();
+            opened.device.retire(x).must();
+            settle(&mut opened);
+            release_fully(&mut opened, x);
+        }
+    }
+
+    /// `copy_cut_keeps_the_pass_open` (F16j, P139; amendment 5, line 1): under Metal 4, a cut
+    /// between two copies of one pass of copy writes the barrier of the queue then the barrier of
+    /// the encoder, and the pass stays open: one encoder, two messages; two cuts in a row are one.
+    /// Under Metal 3 the cut ends the pass (an encoder of copy has no barrier inside): skipped by
+    /// its name.
+    #[test]
+    fn copy_cut_keeps_the_pass_open() {
+        for api in paths() {
+            if api == ApiPath::Metal3 {
+                eprintln!("skipped on Metal3: a pass of copy of Metal 3 has no barrier inside");
+                continue;
+            }
+            let mut opened = open_on(api);
+            let device = &opened.device;
+            let x = target(
+                device,
+                TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+            );
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut pool = device.create_pool(queue).must();
+            let (first, second) = (
+                device.readback_slot(0).must(),
+                device.readback_slot(1).must(),
+            );
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            batch.clear(device, x, [1.0, 0.0, 1.0, 1.0]).must();
+            batch.cut(device, &RENDER_TO_COPY).must();
+            batch
+                .read_back(device, ReadSource::Texture { texture: x }, first)
+                .must();
+            assert_eq!(batch.cut_messages(), 1);
+            let open = batch.watch_encoder().must().load().must();
+            let copies = Cut {
+                before: PassStages::COPY,
+                after: PassStages::COPY,
+            };
+            batch.cut(device, &copies).must();
+            batch.cut(device, &copies).must();
+            batch
+                .read_back(device, ReadSource::Texture { texture: x }, second)
+                .must();
+            assert_eq!(batch.cut_messages(), 3);
+            let still = batch.watch_encoder().must().load().must();
+            assert!(core::ptr::eq(&*open, &*still), "the pass of copy was ended");
+            drop((open, still));
+            let read = send(device, batch, &[]);
+            for slot in [first, second] {
+                assert_read(&opened, queue, read.value, slot, [255, 0, 255, 255], api);
+            }
+            pool.recycle(read.spent).must();
+            opened.device.retire(x).must();
+            settle(&mut opened);
+            release_fully(&mut opened, x);
         }
     }
 
