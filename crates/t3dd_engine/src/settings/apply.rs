@@ -12,11 +12,15 @@ use t3dd_settings::{SettingSetDecl, SettingsRegistry};
 use t3dd_tasks::Scheduler;
 use t3dd_topology::CpuTopology;
 
-use crate::settings::command::{CommandPlaySettings, CommandSettings, JobSettings, changed_fields};
-use crate::settings::foundation::{
-    JournalSettings, NameSettings, ServiceOnlySettings, apply_channel_levels,
+use crate::settings::command::{
+    CommandEnvelopeSettings, CommandPlaySettings, CommandSettings, JobSettings, changed_fields,
 };
-use crate::settings::memory::{MEMORY_SETS, MemoryArenaSettings, MemoryPressureSettings};
+use crate::settings::foundation::{
+    JournalSettings, LevelChoice, NameSettings, ServiceOnlySettings, apply_channel_levels,
+};
+use crate::settings::memory::{
+    MEMORY_SETS, MemoryArenaSettings, MemoryPressureSettings, MemorySets,
+};
 use crate::settings::{command_core_sets, command_sets, is_one_of, memory_sets, resolved};
 use crate::tasks::scheduler_config;
 
@@ -68,7 +72,9 @@ impl ChangedParts {
         } else if is(ServiceOnlySettings::DECL) {
             self.service_loop = true;
         } else if command_core_sets().any(is) {
-            self.command = true;
+            // `command.play.*` feeds the boundary alone, `command.envelope.*` is fixed by the
+            // build: neither feeds the values of the registry of commands.
+            self.command |= !is(CommandPlaySettings::DECL) && !is(CommandEnvelopeSettings::DECL);
             self.scheduler |= is(JobSettings::DECL);
             self.service_loop |= is(CommandSettings::DECL) || is(CommandPlaySettings::DECL);
         } else if set.domain == t3dd_tasks::TASK_MODULE.0 || set.domain.starts_with(TASK_DOMAINS) {
@@ -76,8 +82,10 @@ impl ChangedParts {
         }
     }
 
-    /// Whether a part the foundation puts in force changed.
-    pub fn any(self) -> bool {
+    /// Whether a part the foundation puts in force changed: the memory, the journal, the
+    /// names, the commands, the scheduler; the loop's own settings and the reading of the
+    /// pressure are the loop's.
+    pub fn foundation_changed(self) -> bool {
         self.memory || self.journal || self.name || self.command || self.scheduler
     }
 }
@@ -107,15 +115,23 @@ pub struct SocleInForce {
     pub commands: CommandSettingsValues,
     /// The file of the journal in force.
     journal_file: String,
+    /// The levels of the channels of the journal in force, by the order of their keys.
+    channel_levels: Vec<LevelChoice>,
 }
 
+/// What a pass put in force of the memory: its values, for the watcher of the pressure and the
+/// interval of its reading.
+pub type MemoryInForce = Option<MemorySettingsValues>;
+
 impl SocleInForce {
-    /// The values the registry resolved, before any is in force.
-    pub fn resolved(registry: &SettingsRegistry, memory_facts: MemoryRuleFacts) -> Self {
+    /// The values the registry resolved, before any is in force: `commands`, the values of
+    /// `t3dd_command` the start computed already.
+    pub fn resolved(memory_facts: MemoryRuleFacts, commands: CommandSettingsValues) -> Self {
         Self {
             memory_facts,
-            commands: command_sets(registry).values(),
+            commands,
             journal_file: String::new(),
+            channel_levels: Vec::new(),
         }
     }
 
@@ -124,27 +140,30 @@ impl SocleInForce {
         !self.journal_file.is_empty()
     }
 
-    /// The plain values of the memory, on the facts in force.
-    pub fn memory_values(&self, registry: &SettingsRegistry) -> MemorySettingsValues {
-        memory_sets(registry).values(&self.memory_facts)
-    }
-
     /// Puts in force the memory, the journal and the names: the crates of layer 0, before the
-    /// scheduler and the commands are made. Returns the values of the memory put in force,
-    /// when `parts.memory`.
+    /// scheduler and the commands are made. `memory`: the sets `memory.*` resolved, when
+    /// `parts.memory`. Returns the values of the memory put in force.
     pub fn apply_layer_zero(
         &mut self,
         registry: &SettingsRegistry,
+        memory: Option<&MemorySets>,
         parts: ChangedParts,
-    ) -> Option<MemorySettingsValues> {
-        let memory = parts.memory.then(|| self.memory_values(registry));
+    ) -> MemoryInForce {
+        let memory = memory
+            .filter(|_| parts.memory)
+            .map(|sets| sets.values(&self.memory_facts));
         if let Some(values) = &memory {
             apply_memory_settings(values);
         }
         if parts.journal {
             let journal = resolved::<JournalSettings>(registry, JournalSettings::DECL);
             t3dd_journal::apply_journal_settings(&journal.values());
-            apply_channel_levels(&journal);
+            // The levels of the channels only when one changed: a change of the file alone
+            // looks no channel up.
+            if journal.level.as_slice() != self.channel_levels.as_slice() {
+                apply_channel_levels(&journal);
+                self.channel_levels = journal.level.as_slice().to_vec();
+            }
             if journal.file != self.journal_file {
                 t3dd_journal::set_journal_file(
                     (!journal.file.is_empty()).then(|| Path::new(&journal.file)),
@@ -171,15 +190,18 @@ impl SocleInForce {
     }
 
     /// Puts in force what `parts` changed, the scheduler and the watcher of the pressure
-    /// included; the errors of the scheduler are returned, nothing else applied by it.
+    /// included; the values of the memory put in force are returned, and the errors of the
+    /// scheduler, nothing else applied by it. The sets of the memory are resolved once.
     pub fn apply_changed(
         &mut self,
         registry: &SettingsRegistry,
         targets: Targets<'_>,
         parts: ChangedParts,
-    ) -> Result<(), t3dd_tasks::TaskError> {
-        if let Some(memory) = self.apply_layer_zero(registry, parts)
-            && let Err(refused) = targets.pressure.apply_settings(&memory)
+    ) -> Result<MemoryInForce, t3dd_tasks::TaskError> {
+        let sets = (parts.memory || parts.scheduler).then(|| memory_sets(registry));
+        let memory = self.apply_layer_zero(registry, sets.as_ref(), parts);
+        if let Some(values) = &memory
+            && let Err(refused) = targets.pressure.apply_settings(values)
         {
             // The registry refuses at the write what the watcher refuses: should one still come,
             // the watcher keeps the values it had, and the journal says it.
@@ -193,16 +215,13 @@ impl SocleInForce {
         if parts.command {
             self.apply_commands(registry, targets.commands);
         }
-        if parts.scheduler {
-            let memory = memory_sets(registry);
-            let config = scheduler_config(
-                registry,
-                &memory,
-                &command_sets(registry),
-                targets.resolution_ns,
-            );
+        if parts.scheduler
+            && let Some(sets) = &sets
+        {
+            let running = resolved::<JobSettings>(registry, JobSettings::DECL).max_running;
+            let config = scheduler_config(registry, sets, running, targets.resolution_ns);
             targets.scheduler.apply(&config, targets.topology)?;
         }
-        Ok(())
+        Ok(memory)
     }
 }

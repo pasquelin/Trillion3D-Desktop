@@ -15,7 +15,6 @@ use t3dd_topology::{CpuTopology, EnergyState, ThermalLevel, read_topology};
 
 use crate::boot::error::{self, EngineError};
 use crate::boot::facts::{energy_of, power_of};
-use crate::settings::command::CommandCoreSettings;
 use crate::settings::memory::MemorySets;
 use crate::settings::{authored, task_sets};
 
@@ -24,7 +23,7 @@ use crate::settings::{authored, task_sets};
 pub fn scheduler_config(
     registry: &SettingsRegistry,
     memory: &MemorySets,
-    commands: &CommandCoreSettings,
+    max_running: u32,
     resolution_ns: u64,
 ) -> SchedulerConfig {
     let mut config = SchedulerConfig::default();
@@ -34,7 +33,7 @@ pub fn scheduler_config(
     config.arena_high_water_window = memory.arena_window();
     config.clock_resolution = NanoDuration(resolution_ns);
     config.initial_frame_period = None;
-    config.jobs.command_places = commands.job.max_running;
+    config.jobs.command_places = max_running;
     config
 }
 

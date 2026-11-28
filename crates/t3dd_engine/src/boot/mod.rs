@@ -707,15 +707,14 @@ pub(crate) fn start_on(
     let search = SettingsSearch::freeze(&registry, &catalog, &commands_values.search);
     steps.push(BootStep::CatalogFrozen);
     // The crates of layer 0 take their values before any thread of the scheduler.
-    let mut socle = SocleInForce::resolved(&registry, memory_facts);
-    socle.apply_layer_zero(&registry, ChangedParts::ALL);
+    let memory = memory_sets(&registry);
+    let max_running = commands_sets.job.max_running;
+    let mut socle = SocleInForce::resolved(memory_facts, commands_values.clone());
+    let memory_values = socle
+        .apply_layer_zero(&registry, Some(&memory), ChangedParts::ALL)
+        .unwrap_or_else(|| memory.values(&memory_facts));
     steps.push(BootStep::LayerZeroApplied);
-    let config = scheduler_config(
-        &registry,
-        &memory_sets(&registry),
-        &commands_sets,
-        machine.resolution_ns,
-    );
+    let config = scheduler_config(&registry, &memory, max_running, machine.resolution_ns);
     let scheduler = start_scheduler(&config, &machine.topology)?;
     steps.push(BootStep::SchedulerStarted);
     let base = foundation(&registry);
@@ -813,7 +812,6 @@ pub(crate) fn start_on(
     // is woken by its own registry and its dues only.
     let _first_host =
         t3dd_journal::set_idle_waker(Waker::from(Arc::new(JournalWaker(Arc::clone(&waker)))));
-    let memory_values = socle.memory_values(service.registry());
     let pressure = PressureWatcher::new(
         &memory_values,
         machine.memory.total_bytes,

@@ -48,10 +48,10 @@ use crate::boot::facts::{ALLOWED, energy_facts, topology_facts};
 use crate::host::{HostState, rank_of};
 use crate::settings::apply::{ChangedParts, SocleInForce, Targets};
 use crate::settings::boundary::BOUNDARY_READER;
-use crate::settings::command::{CommandPlaySettings, CommandSettings};
+use crate::settings::command::{CommandPlaySettings, CommandSettings, JobSettings};
 use crate::settings::foundation::{ServiceOnlySettings, US_PER_SECOND};
 use crate::settings::memory::PRESSURE_READING_OFF;
-use crate::settings::{command_sets, memory_sets, resolved, task_sets};
+use crate::settings::{memory_sets, resolved, task_sets};
 use crate::tasks::{EnergyFollower, SchedulerFacts, scheduler_config};
 
 /// Fixed (format): the number of the local source by which the service calls
@@ -358,8 +358,9 @@ impl ServiceOnlyLoop {
                 follower(values);
             }
         }
-        if parts.any()
-            && let Err(refused) = self.socle.apply_changed(
+        let mut memory = None;
+        if parts.foundation_changed() {
+            match self.socle.apply_changed(
                 registry,
                 Targets {
                     commands: &self.commands,
@@ -369,24 +370,25 @@ impl ServiceOnlyLoop {
                     resolution_ns: self.resolution_ns,
                 },
                 parts,
-            )
-        {
-            t3dd_journal::journal!(
-                warn,
-                "engine",
-                "the scheduler kept its configuration: {}",
-                refused.to_string()
-            );
+            ) {
+                Ok(applied) => memory = applied,
+                Err(refused) => t3dd_journal::journal!(
+                    warn,
+                    "engine",
+                    "the scheduler kept its configuration: {}",
+                    refused.to_string()
+                ),
+            }
         }
         if parts.service_loop {
             self.follow_loop_settings();
         }
-        if parts.pressure {
-            let interval = self
-                .socle
-                .memory_values(self.lent.service.registry())
-                .pressure_poll_interval_ms;
-            self.next_pressure = (interval != PRESSURE_READING_OFF).then(|| self.clock.now());
+        // The values of the memory the pass put in force: none computed again.
+        if parts.pressure
+            && let Some(values) = memory
+        {
+            self.next_pressure = (values.pressure_poll_interval_ms != PRESSURE_READING_OFF)
+                .then(|| self.clock.now());
         }
     }
 
@@ -522,7 +524,7 @@ impl ServiceOnlyLoop {
                 let config = scheduler_config(
                     registry,
                     &memory_sets(registry),
-                    &command_sets(registry),
+                    resolved::<JobSettings>(registry, JobSettings::DECL).max_running,
                     self.resolution_ns,
                 );
                 if let Err(refused) = self.scheduler.apply(&config, &topology) {
