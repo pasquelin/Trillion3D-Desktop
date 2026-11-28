@@ -104,3 +104,22 @@ fn s2_calls_written_to_the_global_ring() {
         assert_eq!(recorded(&registry, invocation).len(), 1);
     });
 }
+
+#[test]
+fn a_global_call_is_recorded_at_the_step_that_accepted_it() {
+    within(|| {
+        let (mut rig, registry, main) = global_rig();
+        let mut source = source();
+        let start = rig.conductor.time();
+        play(&mut rig, start, 0..3);
+        // The step whose boundary accepts the call: the next one the main track plays.
+        let accepting = rig.conductor.track_steps(main);
+        let invocation = add_global(&registry, &mut source, 4);
+        play(&mut rig, start, 3..5);
+        let ticks: Vec<u64> = recorded(&registry, invocation)
+            .iter()
+            .map(|call| call.tick)
+            .collect();
+        assert_eq!(accepting.map(|step| vec![step]), Some(ticks));
+    });
+}
