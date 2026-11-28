@@ -192,8 +192,11 @@ fn complete(
     }
     if let Some(limits) = boundary.play_limits() {
         let mut players = PlayerTable::new(&limits).map_err(|error| error.0)?;
-        // A table of no place has no player 0: its limits came checked, at least one player.
-        let _ = players.add(true);
+        // Player 0, local: a table without its place refuses the birth, never a track without
+        // its first player.
+        if players.add(true).is_none() {
+            return Err(errors::no_player_zero());
+        }
         world
             .insert_resource(players)
             .map_err(|error| errors::of_world(&error))?;
@@ -268,7 +271,7 @@ pub(crate) mod errors {
     /// lot whose node S2 makes tracks; the identity is consumed once.
     pub(crate) fn not_prepared() -> FrameError {
         EngineError::new(
-            codes::MAIN_SERVICE_MISSING,
+            codes::BIRTH_OUTSIDE_MAIN_SERVICE,
             message!("a track is born only in the lot of service of the main track, with a place reserved and the identity of its world";
                      hint = "hand the birth to the lot of service of the main track"),
         )
@@ -277,9 +280,18 @@ pub(crate) mod errors {
     /// A birth without one of its two graphs: a track never exists without them.
     pub(super) fn graphs_missing() -> FrameError {
         EngineError::new(
-            t3dd_tasks::graph_codes::UNKNOWN_GRAPH,
+            codes::BIRTH_WITHOUT_GRAPHS,
             message!("a track is born with its graph of steps and its graph of service, both compiled";
                      hint = "compile both graphs for the identity reserved before the birth"),
+        )
+    }
+
+    /// The table of the players of a track being born had no place for its player 0.
+    pub(super) fn no_player_zero() -> FrameError {
+        EngineError::new(
+            t3dd_command::codes::TOO_MANY_PLAYERS,
+            message!("the table of the players of a track being born has no place for its player 0";
+                     hint = "give `command.play.max_players` at least one player for the track"),
         )
     }
 
