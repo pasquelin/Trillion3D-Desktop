@@ -9,6 +9,7 @@
 
 use std::io::{self, BufReader};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_engine::{HostLaunch, ServedBy, ServerCounters, error_text, start};
@@ -60,7 +61,9 @@ fn serve(served: ServedBy) -> io::Result<()> {
         &settings,
         &threads,
     )?;
-    let _counted = served.count_server(Box::new(GateCounters(gate.clone())));
+    // Held here while the server serves: the host reads them through a weak reference.
+    let counters: Arc<dyn ServerCounters> = Arc::new(GateCounters(gate.clone()));
+    let _counted = served.count_server(&counters);
     let mut server = McpServer::new(Box::new(gate.clone()), settings);
     // A new copy of `mcp.*` the registry publishes reaches the server at its next request.
     let inbox = server.settings_inbox();
@@ -77,6 +80,7 @@ fn serve(served: ServedBy) -> io::Result<()> {
     let outcome = serve_lines_on(&mut server, input, &mut output, &threads);
     // The input ended: the calls still waiting hear the end, the router ends.
     gate.close();
+    drop(counters);
     outcome
 }
 

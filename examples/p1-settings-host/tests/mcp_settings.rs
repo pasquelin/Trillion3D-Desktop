@@ -419,6 +419,25 @@ fn host_stops_when_input_ends() {
     let project = Project::new(None);
     let mut host = project.launch(&[]);
     host.initialize();
+    // The folder of the checkpoints the registry holds, locked, while the program runs.
+    let (folder, _) = get(&mut host, "job.checkpoint_dir");
+    let checkpoints = match serde_json::from_str::<String>(&folder) {
+        Ok(folder) => PathBuf::from(folder),
+        Err(error) => panic!("job.checkpoint_dir is a text: {error}: {folder}"),
+    };
+    let entries = |folder: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(folder)
+            .map(|read| {
+                read.filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert!(
+        !entries(&checkpoints).is_empty(),
+        "the registry holds its folder of checkpoints: {}",
+        checkpoints.display()
+    );
     // A call on its way when the input ends: it is answered, then the program returns.
     host.send(&json!({
         "jsonrpc": "2.0",
@@ -432,4 +451,7 @@ fn host_stops_when_input_ends() {
         serde_json::from_str::<Value>(line).is_ok_and(|message| message["id"] == json!("last"))
     });
     assert!(answered, "the call on its way is answered: {lines:?}");
+    // Seen before the folder of the test is removed: the registry ended with the program.
+    let left = entries(&checkpoints);
+    assert!(left.is_empty(), "nothing is left of the registry: {left:?}");
 }

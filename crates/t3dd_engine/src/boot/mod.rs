@@ -722,7 +722,7 @@ pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
     let energy = EnergyFollower::started(&scheduler, service.registry().facts(), machine.energy);
     steps.push(BootStep::CommandValuesApplied);
     forget_posted_drain();
-    let waker = Arc::new(LoopWaker::new(Arc::clone(&state)));
+    let waker = Arc::new(LoopWaker::new(&state));
     commands.set_service_waker(Box::new(RegistryWaker(Arc::clone(&waker))));
     // The journal wakes the loop asleep. Once in a process: a second host of the same process
     // is woken by its own registry and its dues only.

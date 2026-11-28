@@ -14,12 +14,12 @@ pub struct HostStatus {
     pub changed_lots: u64,
     /// The times the loop fell asleep, nothing to do.
     pub sleeps: u64,
-    /// The times the registry woke it.
+    /// The times the registry called its wake, those that found it awake already included.
     pub wakes: u64,
     /// Whether the server of the host serves.
     pub serving: bool,
     /// The envelopes no call waited for (the end of a job already answered `pending`), left
-    /// with the registry; 0 before the server counts.
+    /// with the registry; 0 while no server is counted.
     pub unclaimed_envelopes: u64,
     /// The rounds of the router of the server.
     pub router_rounds: u64,
@@ -31,6 +31,7 @@ pub struct HostStatus {
 
 #[t3dd_command::command_set]
 mod set {
+    use std::sync::Weak;
     use std::sync::atomic::Ordering;
 
     use t3dd_command::{CommandError, NoArgs, ObserveCtx, published};
@@ -65,25 +66,27 @@ mod set {
             })?
             .0
             .as_ref();
-        let server = state.server.get();
+        let counted = state.server.get().and_then(Weak::upgrade);
+        let (unclaimed_envelopes, router_rounds, router_sleeps, calls_waiting_for_a_place) =
+            match counted.as_deref() {
+                Some(server) => (
+                    server.unclaimed_envelopes(),
+                    server.router_rounds(),
+                    server.router_sleeps(),
+                    server.calls_waiting_for_a_place(),
+                ),
+                None => Default::default(),
+            };
         Ok(HostStatus {
             lots: state.lots.load(Ordering::Acquire),
             changed_lots: state.changed_lots.load(Ordering::Acquire),
             sleeps: state.sleeps.load(Ordering::Acquire),
             wakes: state.wakes.load(Ordering::Acquire),
             serving: state.serving.load(Ordering::Acquire),
-            unclaimed_envelopes: server
-                .map(|server| server.unclaimed_envelopes())
-                .unwrap_or_default(),
-            router_rounds: server
-                .map(|server| server.router_rounds())
-                .unwrap_or_default(),
-            router_sleeps: server
-                .map(|server| server.router_sleeps())
-                .unwrap_or_default(),
-            calls_waiting_for_a_place: server
-                .map(|server| server.calls_waiting_for_a_place())
-                .unwrap_or_default(),
+            unclaimed_envelopes,
+            router_rounds,
+            router_sleeps,
+            calls_waiting_for_a_place,
         })
     }
 }

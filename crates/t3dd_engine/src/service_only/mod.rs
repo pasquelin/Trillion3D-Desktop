@@ -20,7 +20,7 @@
 mod world;
 
 use core::any::{Any, TypeId};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::task::Wake;
 use std::thread::Thread;
@@ -67,17 +67,18 @@ pub struct LoopWaker {
     thread: OnceLock<Thread>,
     /// Woken since the loop last looked.
     woken: AtomicBool,
-    /// The state of the host, which counts the wakes.
-    state: Arc<HostState>,
+    /// The wakes of the registry, as the state of the host counts them: the one thing of that
+    /// state it holds, so that nothing the registry holds holds the registry.
+    wakes: Arc<AtomicU64>,
 }
 
 impl LoopWaker {
-    /// The waker of a loop not run yet.
-    pub fn new(state: Arc<HostState>) -> Self {
+    /// The waker of a loop not run yet, whose wakes by the registry `state` counts.
+    pub fn new(state: &HostState) -> Self {
         Self {
             thread: OnceLock::new(),
             woken: AtomicBool::new(false),
-            state,
+            wakes: Arc::clone(&state.wakes),
         }
     }
 
@@ -166,7 +167,7 @@ pub struct RegistryWaker(pub Arc<LoopWaker>);
 
 impl ServiceWaker for RegistryWaker {
     fn wake(&self) {
-        self.0.state.wakes.fetch_add(1, Ordering::Relaxed);
+        self.0.wakes.fetch_add(1, Ordering::Relaxed);
         self.0.wake();
     }
 }

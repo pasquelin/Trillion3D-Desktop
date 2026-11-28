@@ -35,7 +35,8 @@ pub trait ServerCounters: Send + Sync {
 pub type SetFollower = Box<dyn Fn(&dyn Reflect) + Send + Sync>;
 
 /// The state of the host, counted by its loop and read without a lock by `engine.host.status`;
-/// published with the registry of commands.
+/// published with the registry of commands. It holds nothing that holds the registry: the
+/// counters of the server by a weak reference, the wakes by their counter alone.
 pub struct HostState {
     /// The service lots run.
     pub(crate) lots: AtomicU64,
@@ -43,12 +44,14 @@ pub struct HostState {
     pub(crate) changed_lots: AtomicU64,
     /// The times the loop fell asleep.
     pub(crate) sleeps: AtomicU64,
-    /// The times the loop was woken by the registry.
-    pub(crate) wakes: AtomicU64,
+    /// The times the registry called the wake of the loop, those that found it awake already
+    /// included: shared with what wakes the loop, which holds nothing else of this state.
+    pub(crate) wakes: Arc<AtomicU64>,
     /// Whether the server of the host serves.
     pub(crate) serving: AtomicBool,
-    /// The counters of the server, once it gave them.
-    pub(crate) server: OnceLock<Box<dyn ServerCounters>>,
+    /// The counters of the server, once it gave them: a weak reference, the server holding
+    /// them while it serves (they hold the registry, which holds this state).
+    pub(crate) server: OnceLock<Weak<dyn ServerCounters>>,
     /// The followers of the sets the program passed, by their rank in the launch.
     pub(crate) followers: Box<[OnceLock<SetFollower>]>,
 }
@@ -60,7 +63,7 @@ impl HostState {
             lots: AtomicU64::new(0),
             changed_lots: AtomicU64::new(0),
             sleeps: AtomicU64::new(0),
-            wakes: AtomicU64::new(0),
+            wakes: Arc::new(AtomicU64::new(0)),
             serving: AtomicBool::new(false),
             server: OnceLock::new(),
             followers: (0..sets).map(|_| OnceLock::new()).collect(),
@@ -209,9 +212,10 @@ impl ServedBy {
             .is_some_and(|slot| slot.set(follower).is_ok())
     }
 
-    /// Gives the host the counters of its server, which `engine.host.status` reads. Once.
-    pub fn count_server(&self, counters: Box<dyn ServerCounters>) -> bool {
-        self.state.server.set(counters).is_ok()
+    /// Gives the host the counters of its server, which `engine.host.status` reads while the
+    /// server holds them: the host keeps a weak reference, never the counters themselves. Once.
+    pub fn count_server(&self, counters: &Arc<dyn ServerCounters>) -> bool {
+        self.state.server.set(Arc::downgrade(counters)).is_ok()
     }
 }
 

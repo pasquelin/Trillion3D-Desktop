@@ -888,6 +888,64 @@ fn registry_ends_on_facade_thread() {
     );
 }
 
+/// The counters of a server of the tests: they hold the registry, as those of a gate do.
+struct HeldCounters {
+    /// Held, never read: the hold is what the test is about.
+    _registry: Arc<t3dd_command::Registry>,
+}
+
+impl t3dd_engine::ServerCounters for HeldCounters {
+    fn unclaimed_envelopes(&self) -> u64 {
+        0
+    }
+    fn router_rounds(&self) -> u64 {
+        0
+    }
+    fn router_sleeps(&self) -> u64 {
+        0
+    }
+    fn calls_waiting_for_a_place(&self) -> u64 {
+        0
+    }
+}
+
+/// The entries of the folder of the checkpoints of `project`: none when it does not exist.
+fn checkpoint_entries(project: &Project) -> Vec<PathBuf> {
+    let folder = project
+        .root
+        .join("data")
+        .join(t3dd_command::settings::defaults::CHECKPOINT_SUBDIR);
+    std::fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_counted_server_leaves_nothing_at_the_stop() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&[], &[]);
+    assert!(
+        !checkpoint_entries(&project).is_empty(),
+        "the registry holds its folder of checkpoints, locked, while it runs"
+    );
+    let (code, report) = host.serve_and_report(Box::new(|served| {
+        let counters: Arc<dyn t3dd_engine::ServerCounters> = Arc::new(HeldCounters {
+            _registry: served.commands(),
+        });
+        assert!(served.count_server(&counters));
+        Ok(())
+    }));
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    assert!(report.registry_ended_here, "{report:?}");
+    let left = checkpoint_entries(&project);
+    assert!(left.is_empty(), "nothing is left of the registry: {left:?}");
+}
+
 #[test]
 fn pending_user_files_written_at_stop() {
     let _alone = alone();
