@@ -749,6 +749,19 @@ fn a_sleep_without_deadline_keeps_game_time() {
         assert_eq!(rig.conductor.steps_slept(track), Some(SLEPT_STEPS - 1));
         let next = TickIndex(SLEPT_STEPS + 1);
         assert_eq!(clock_of(&rig, track).due_at(next), clock.due_at(next));
+        // Asleep again, then resumed by the host ten seconds on: the steps it skipped are
+        // counted by this way out of its sleep too.
+        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
+            sim.state = TrackState::Asleep {
+                since: sim.clock.next_tick(),
+                until: None,
+            };
+            sim.resume(within_step(&clock, 2 * SLEPT_STEPS));
+        }
+        assert_eq!(
+            rig.conductor.steps_slept(track),
+            Some(2 * (SLEPT_STEPS - 1))
+        );
     });
 }
 

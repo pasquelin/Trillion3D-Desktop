@@ -114,8 +114,6 @@ struct TrackEntry {
     lots: [u64; LotKind::TRACK_KINDS],
     refused: [u64; LotKind::TRACK_KINDS],
     steps: u64,
-    /// The steps it skipped asleep, as if they were played.
-    slept: u64,
     /// The sleeps it asked in a mode of its clock that does not jump over the steps slept.
     sleeps_held: u64,
     /// Whether its graph of service is the main one: only then may it be the main track.
@@ -710,7 +708,7 @@ impl FrameConductor {
 
     /// The steps `track` skipped asleep, as if they were played (`frame.status`).
     pub fn steps_slept(&self, track: TrackId) -> Option<u64> {
-        Some(self.entry(track)?.slept)
+        self.tracks.get(track).map(SimTrack::steps_slept)
     }
 
     /// The sleeps `track` asked in a mode of its clock without the jump over the steps slept
@@ -1003,7 +1001,6 @@ impl FrameConductor {
             lots: [0; LotKind::TRACK_KINDS],
             refused: [0; LotKind::TRACK_KINDS],
             steps: 0,
-            slept: 0,
             sleeps_held: 0,
             main_service,
         };
@@ -1290,7 +1287,7 @@ impl FrameConductor {
                 && core::mem::take(&mut entry.fell_back)
             {
                 // Woken first, in the mode it slept in: a mode never changes under a sleep.
-                entry.slept = entry.slept.saturating_add(self.rest.wake(track, now));
+                self.rest.wake(track, now);
                 track.clock.set_mode(ClockMode::External, now);
             }
         }
@@ -2022,7 +2019,7 @@ impl FrameConductor {
                     };
                     if core::mem::take(&mut entry.fell_back) {
                         // Woken first, in the mode it slept in.
-                        entry.slept = entry.slept.saturating_add(self.rest.wake(track, now));
+                        self.rest.wake(track, now);
                         track.clock.set_mode(ClockMode::External, now);
                     }
                 }
@@ -2047,11 +2044,10 @@ impl FrameConductor {
                 if track.clock.mode() != ClockMode::External {
                     continue;
                 }
-                let slept = self.rest.wake(track, now);
+                self.rest.wake(track, now);
                 track.clock.set_mode(ClockMode::Realtime, now);
                 if let Some(entry) = entry_in(&mut self.entries, id) {
                     entry.fell_back = true;
-                    entry.slept = entry.slept.saturating_add(slept);
                 }
             }
         }
@@ -2085,10 +2081,7 @@ impl FrameConductor {
                         {
                             // A value changed may change what its systems do: it wakes, past
                             // the steps it slept through.
-                            let slept = rest.wake(sim, now);
-                            if let Some(entry) = entry_in(entries, track) {
-                                entry.slept = entry.slept.saturating_add(slept);
-                            }
+                            rest.wake(sim, now);
                             status.woken_by_settings += 1;
                         }
                         None
@@ -2433,7 +2426,7 @@ impl FrameConductor {
                 }
                 // Out of its sleep: past the steps it slept through, its real anchor kept,
                 // without a burst; in lockstep, in its turn only.
-                entry.slept = entry.slept.saturating_add(self.rest.wake(sim, now));
+                self.rest.wake(sim, now);
                 if sim.clock.mode() == ClockMode::Lockstep && !in_turn {
                     return StepsLaunch::Nothing;
                 }

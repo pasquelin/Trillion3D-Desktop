@@ -176,14 +176,13 @@ impl Rest {
         }
     }
 
-    /// `track` leaves its sleep at real instant `now` (`wake_track`), the count following:
-    /// gives the steps it skipped.
+    /// `track` leaves its sleep at real instant `now` (`wake_track`), the count of the tracks
+    /// awake following.
     #[inline]
-    pub(crate) fn wake(&mut self, track: &mut SimTrack, now: Nanos) -> u64 {
+    pub(crate) fn wake(&mut self, track: &mut SimTrack, now: Nanos) {
         let before = track.state;
-        let slept = wake_track(track, now);
+        wake_track(track, now);
         self.moved(before, track.state);
-        slept
     }
 
     /// The states of the tracks may have changed from outside (a track added, the table lent):

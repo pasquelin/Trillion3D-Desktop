@@ -30,25 +30,25 @@ pub fn jumps_slept_steps(clock: &TrackClock) -> bool {
         )
 }
 
-/// `track` leaves its sleep at real instant `now`, as the table of the module says, and gives
-/// the steps it skipped. A track that is not asleep is left as it is. Asleep in a mode without
+/// `track` leaves its sleep at real instant `now`, as the table of the module says, and counts
+/// the steps it skipped (`SimTrack::steps_slept`). A track that is not asleep is left as it is. Asleep in a mode without
 /// the jump — a state set by hand: the conductor never puts a track to sleep there, and wakes
 /// it before its mode changes — it takes a new anchor, as after a pause. A few integer
 /// operations, no allocation.
-pub(crate) fn wake_track(track: &mut SimTrack, now: Nanos) -> u64 {
+pub(crate) fn wake_track(track: &mut SimTrack, now: Nanos) {
     let TrackState::Asleep { until, .. } = track.state else {
-        return 0;
+        return;
     };
     track.state = TrackState::Awake;
     let clock = &mut track.clock;
     if !jumps_slept_steps(clock) {
         clock.re_anchor(now);
-        return 0;
+        return;
     }
     let from = clock.next_tick();
     let to = step_to_wake_at(clock, until, now);
     skip_to(clock, to);
-    to.0.saturating_sub(from.0)
+    track.count_slept(to.0.saturating_sub(from.0));
 }
 
 /// The real instant a track asleep until `until` is to wake at, under its `clock`, seen at

@@ -36,6 +36,8 @@ pub struct SimTrack {
     pub queue: DatedQueue,
     /// The group the track pauses and resumes with, if any; set by the table.
     group: Option<GroupId>,
+    /// The steps it skipped asleep, as if they were played, by every way out of its sleep.
+    slept: u64,
 }
 
 impl SimTrack {
@@ -52,6 +54,7 @@ impl SimTrack {
             clock: TrackClock::new(spec.rate, spec.step_mode, settings, now),
             queue: DatedQueue::new(),
             group: None,
+            slept: 0,
         }
     }
 
@@ -69,6 +72,18 @@ impl SimTrack {
         self.group
     }
 
+    /// The steps the track skipped asleep, as if they were played (`frame.status`).
+    #[inline]
+    pub fn steps_slept(&self) -> u64 {
+        self.slept
+    }
+
+    /// The track left its sleep past `steps` steps it skipped.
+    #[inline]
+    pub(crate) fn count_slept(&mut self, steps: u64) {
+        self.slept = self.slept.saturating_add(steps);
+    }
+
     /// Pauses the track at its next step, the first not begun; gives that step back. A
     /// paused track plays no step and keeps its clock: its lots hold the boundary only.
     pub fn pause(&mut self) -> TickIndex {
@@ -84,9 +99,7 @@ impl SimTrack {
     pub fn resume(&mut self, now: Nanos) {
         match self.state {
             TrackState::Awake => {}
-            TrackState::Asleep { .. } => {
-                let _ = crate::idle::wake_track(self, now);
-            }
+            TrackState::Asleep { .. } => crate::idle::wake_track(self, now),
             TrackState::Paused { .. } => {
                 self.state = TrackState::Awake;
                 self.clock.re_anchor(now);
