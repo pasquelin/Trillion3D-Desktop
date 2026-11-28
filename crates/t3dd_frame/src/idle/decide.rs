@@ -13,34 +13,52 @@ use crate::settings::FrameIdleSettings;
 
 /// The systems of a graph of steps that keep its track awake: those that run at each step
 /// (they read the clock, or are declared `always`), and those that ask to be called back at a
-/// step (`WakeAt`), whose deadline the closing node cannot read yet, so that it is never
-/// slept past. Gathered when the graph is assembled, off the frame; a system of the core
-/// keeps the track awake for good, one of a module only while its module is present.
+/// step (`WakeAt`), since the closing node does not read their deadline: a track is never
+/// slept past one. Gathered when the graph is assembled, off the frame, with their names: a
+/// system of the core keeps the track awake for good, one of a module only while its module
+/// is present, read by one flag per module.
 #[derive(Default, Debug)]
 pub(crate) struct AwakeSystems {
     core: bool,
-    modules: Vec<ModulePresence>,
+    modules: Vec<(&'static str, ModulePresence)>,
+    names: Vec<&'static str>,
 }
 
 impl AwakeSystems {
     /// Notes `built`, placed in the graph with the flag of presence of its module, `presence`
     /// (`None` for a system of the core). A system the graph leaves out, or woken only by a
-    /// change, keeps nothing awake.
+    /// change, keeps nothing awake. A system placed in several passes, or a module of several
+    /// such systems, is noted once.
     pub(crate) fn note(&mut self, built: &BuiltSystem, presence: Option<&ModulePresence>) {
         if built.left_out() || built.activation == Activation::OnChange {
             return;
         }
+        if !self.names.contains(&built.name) {
+            self.names.push(built.name);
+        }
         match presence {
             None => self.core = true,
-            Some(_) if self.core => {}
-            Some(flag) => self.modules.push(flag.clone()),
+            Some(flag) => {
+                if !self
+                    .modules
+                    .iter()
+                    .any(|(module, _)| *module == built.module)
+                {
+                    self.modules.push((built.module, flag.clone()));
+                }
+            }
         }
+    }
+
+    /// The names of the systems that keep the track awake, in the order they were placed.
+    pub(crate) fn names(&self) -> &[&'static str] {
+        &self.names
     }
 
     /// Whether one of them is present now: no read for a system of the core, one atomic read
     /// per module otherwise.
     fn any_present(&self) -> bool {
-        self.core || self.modules.iter().any(ModulePresence::is_present)
+        self.core || self.modules.iter().any(|(_, flag)| flag.is_present())
     }
 }
 
@@ -52,6 +70,11 @@ const NOT_READ: u64 = u64::MAX;
 const SLEEP: u8 = 1;
 /// Fixed (structure): the bit of `frame.idle.verify` among the switches a rule keeps.
 const VERIFY: u8 = 1 << 1;
+
+/// Fixed (structure): no step would have been skipped: a step a track never plays.
+const NONE_SKIPPED: u64 = 0;
+/// Fixed (structure): every step on would have been skipped, the sleep having no deadline.
+const ALL_SKIPPED: u64 = u64::MAX;
 
 /// What the closing node of a graph of steps decides of the sleep of its track: chosen when
 /// the graph is assembled — whether its variant decides the sleep, the systems that keep the
@@ -66,9 +89,12 @@ pub(crate) struct SleepRule {
     seen: AtomicU64,
     /// `frame.idle.sleep` and `frame.idle.verify`, as bits.
     switches: AtomicU8,
-    /// Under `frame.idle.verify`: the steps played since the track would have fallen asleep
-    /// are those the sleep would have skipped.
-    would_sleep: AtomicBool,
+    /// Whether a refused read of the copy was said: once.
+    refusal_said: AtomicBool,
+    /// Under `frame.idle.verify`: the step the sleep would have played first, the steps from
+    /// the one after the decision up to it having been skipped; `NONE_SKIPPED` when the track
+    /// would not sleep, `ALL_SKIPPED` for a sleep without a deadline.
+    skipped_until: AtomicU64,
 }
 
 impl SleepRule {
@@ -82,17 +108,20 @@ impl SleepRule {
             awake,
             seen: AtomicU64::new(NOT_READ),
             switches: AtomicU8::new(switches_of(defaults.sleep, defaults.verify)),
-            would_sleep: AtomicBool::new(false),
+            refusal_said: AtomicBool::new(false),
+            skipped_until: AtomicU64::new(NONE_SKIPPED),
         }
     }
 
     /// After the step of `lot` closed, `wrote` saying whether it wrote: at the last step of
-    /// the lot, what the track does next — asleep when the step wrote nothing, no system that
-    /// keeps it awake is present, its mailbox is empty and `frame.idle.sleep` is on; until the
-    /// step of its next dated entry, if one waits past the next step. `None` at an earlier
+    /// the lot, what the track does next — asleep when `frame.idle.sleep` is on, the step
+    /// wrote nothing, its mailbox is empty and no system that keeps it awake is present; until
+    /// the step of its next dated entry, if one waits past the next step. `None` at an earlier
     /// step, and for a variant that does not decide the sleep. Under `frame.idle.verify`, the
-    /// track stays awake and each step the sleep would have skipped that wrote is said. One
-    /// atomic read per step, a few more at the last; no allocation.
+    /// track stays awake, and each step the sleep would have skipped that wrote is said; a
+    /// step where a version of its settings arrived, which wakes an asleep track, or from the
+    /// deadline on, is one the sleep plays. At each step, one atomic read and a comparison;
+    /// no allocation.
     pub(crate) fn after_step(
         &self,
         lot: &TrackLot,
@@ -102,9 +131,54 @@ impl SleepRule {
         if !self.decides {
             return None;
         }
-        let switches = self.switches_of(&lot.world);
+        let (switches, applied) = self.switches_of(&lot.world);
         let tick = lot.plan.first;
-        if switches & VERIFY != 0 && wrote && self.would_sleep.swap(false, Ordering::Relaxed) {
+        if switches & VERIFY != 0 {
+            self.verify(lot, tick, wrote, applied);
+        }
+        if !last {
+            return None;
+        }
+        let request = if switches & SLEEP == 0
+            || wrote
+            || !lot.mailbox.is_empty()
+            || self.awake.any_present()
+        {
+            SleepRequest::Awake
+        } else {
+            let next = TickIndex(tick.0.saturating_add(1));
+            match lot.queue.next_at() {
+                Some(at) if at <= next => SleepRequest::Awake,
+                Some(at) => SleepRequest::Until(at),
+                None => SleepRequest::Indefinitely,
+            }
+        };
+        if switches & VERIFY == 0 {
+            return Some(request);
+        }
+        let skipped_until = match request {
+            SleepRequest::Awake => NONE_SKIPPED,
+            SleepRequest::Until(at) => at.0,
+            SleepRequest::Indefinitely => ALL_SKIPPED,
+        };
+        self.skipped_until.store(skipped_until, Ordering::Relaxed);
+        Some(SleepRequest::Awake)
+    }
+
+    /// Under `frame.idle.verify`, at the step `tick` of `lot`: a step the sleep would have
+    /// skipped and that wrote is said, once; a step it would have played ends the skip — a
+    /// version of settings arrived (`applied`), or the deadline is reached.
+    fn verify(&self, lot: &TrackLot, tick: TickIndex, wrote: bool, applied: bool) {
+        let until = self.skipped_until.load(Ordering::Relaxed);
+        if until == NONE_SKIPPED {
+            return;
+        }
+        if applied || tick.0 >= until {
+            self.skipped_until.store(NONE_SKIPPED, Ordering::Relaxed);
+            return;
+        }
+        if wrote {
+            self.skipped_until.store(NONE_SKIPPED, Ordering::Relaxed);
             t3dd_journal::journal!(
                 warn,
                 "frame",
@@ -113,45 +187,44 @@ impl SleepRule {
                 lot.track()
             );
         }
-        if !last {
-            return None;
-        }
-        let quiet = !wrote && lot.mailbox.is_empty() && !self.awake.any_present();
-        if !quiet || switches & SLEEP == 0 {
-            self.would_sleep.store(false, Ordering::Relaxed);
-            return Some(SleepRequest::Awake);
-        }
-        if switches & VERIFY != 0 {
-            self.would_sleep.store(true, Ordering::Relaxed);
-            return Some(SleepRequest::Awake);
-        }
-        let next = TickIndex(tick.0.saturating_add(1));
-        Some(match lot.queue.next_at() {
-            Some(at) if at <= next => SleepRequest::Awake,
-            Some(at) => SleepRequest::Until(at),
-            None => SleepRequest::Indefinitely,
-        })
     }
 
     /// The switches, read again from the copy of `world` when a version of its settings was
-    /// applied since the last read: one atomic read otherwise.
-    fn switches_of(&self, world: &World) -> u8 {
+    /// applied since the last comparison, and whether one was: one atomic read and a
+    /// comparison otherwise. A world without the copy keeps the defaults; a refused read keeps
+    /// the switches, is said once, and is tried again at the next step.
+    fn switches_of(&self, world: &World) -> (u8, bool) {
         let applied = world.settings_changed_at().0;
-        if self.seen.swap(applied, Ordering::Relaxed) == applied {
-            return self.switches.load(Ordering::Relaxed);
+        let seen = self.seen.load(Ordering::Relaxed);
+        if seen != NOT_READ && applied <= seen {
+            return (self.switches.load(Ordering::Relaxed), false);
         }
         let mut read = None;
-        let _ = world.with_settings(FrameIdleSettings::DECL, &mut |copy, _| {
+        match world.with_settings(FrameIdleSettings::DECL, &mut |copy, _| {
             let sleep = copy.read(FrameIdleSettings::SLEEP.field);
             let verify = copy.read(FrameIdleSettings::VERIFY.field);
             if let (SettingValue::Bool(sleep), SettingValue::Bool(verify)) = (sleep, verify) {
                 read = Some(switches_of(sleep, verify));
             }
-        });
-        // A world without the copy keeps the defaults.
-        let switches = read.unwrap_or_else(|| self.switches.load(Ordering::Relaxed));
-        self.switches.store(switches, Ordering::Relaxed);
-        switches
+        }) {
+            Ok(_) => {
+                if let Some(switches) = read {
+                    self.switches.store(switches, Ordering::Relaxed);
+                }
+                self.seen.store(applied, Ordering::Relaxed);
+            }
+            Err(error) => {
+                if !self.refusal_said.swap(true, Ordering::Relaxed) {
+                    t3dd_journal::journal!(
+                        warn,
+                        "frame",
+                        "the closing node could not read frame.idle.* in the copy of its world ({}): the switches read before stay, read again at the next step",
+                        t3dd_base::HasErrorCode::code(&error).as_str()
+                    );
+                }
+            }
+        }
+        (self.switches.load(Ordering::Relaxed), seen != NOT_READ)
     }
 }
 
