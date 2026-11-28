@@ -2462,7 +2462,7 @@ impl FrameConductor {
                 self.status.slot_blocked += 1;
                 return StepsLaunch::Nothing;
             };
-            Some(slot)
+            Some(slot.anchored(sim.clock.real_anchor()))
         } else {
             if due && pending >= sim.clock.limits().max_pending_ticks {
                 if entry.blocked != Blocked::Room {

@@ -170,6 +170,15 @@ impl FrameSlot {
         self.restart_keeping(first, false);
     }
 
+    /// The same slot, its steps to come due under `real`, the real anchor of the lot of steps
+    /// that takes it: given by the conductor at the launch of each lot.
+    #[inline]
+    #[must_use]
+    pub fn anchored(mut self, real: RealAnchor) -> Self {
+        self.publication.set_real_anchor(real);
+        self
+    }
+
     /// `restart`, the copies of the settings of the render kept when `keep_settings`: a slot
     /// taken back from a stage that may skip, which still needs them.
     #[inline]
