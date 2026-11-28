@@ -6,28 +6,30 @@
 
 use t3dd_math::{AXES, QUAT_PARTS, Quat, Vec3, WorldPosition};
 
-/// The flags of a record: what the consumer does differently with it.
+/// The flags of a record: what the consumer does differently with it. Each is a bit of the
+/// format the graphics card reads (P3) and the processor too: a place fixed by the format, never
+/// a choice.
 pub mod flags {
-    /// The entity jumped (a respawn, a load): the consumer does not slide it from its former
+    /// Fixed (format): the entity jumped (a respawn, a load): the consumer does not slide it from its former
     /// place.
     pub const TELEPORT: u32 = 1 << 0;
-    /// Its placement is sheared: the record holds the nearest decomposition, counted.
+    /// Fixed (format): its placement is sheared: the record holds the nearest decomposition, counted.
     pub const SHEARED: u32 = 1 << 1;
-    /// The entity is published for the first time.
+    /// Fixed (format): the entity is published for the first time.
     pub const APPEARED: u32 = 1 << 2;
-    /// The entity is gone, or lost its placement: the consumer forgets it.
+    /// Fixed (format): the entity is gone, or lost its placement: the consumer forgets it.
     pub const VANISHED: u32 = 1 << 3;
-    /// The entity entered the set the output presents late (`LatePresented`).
+    /// Fixed (format): the entity entered the set the output presents late (`LatePresented`).
     pub const LATE_IN: u32 = 1 << 4;
-    /// The entity left the set the output presents late.
+    /// Fixed (format): the entity left the set the output presents late.
     pub const LATE_OUT: u32 = 1 << 5;
-    /// The entity entered the set the processor interpolates (`CpuInterpolated`).
+    /// Fixed (format): the entity entered the set the processor interpolates (`CpuInterpolated`).
     pub const CPU_IN: u32 = 1 << 6;
-    /// The entity left the set the processor interpolates.
+    /// Fixed (format): the entity left the set the processor interpolates.
     pub const CPU_OUT: u32 = 1 << 7;
-    /// The entity is in the set the output presents late, after this step.
+    /// Fixed (format): the entity is in the set the output presents late, after this step.
     pub const LATE_MEMBER: u32 = 1 << 8;
-    /// The entity is in the set the processor interpolates, after this step.
+    /// Fixed (format): the entity is in the set the processor interpolates, after this step.
     pub const CPU_MEMBER: u32 = 1 << 9;
 }
 
