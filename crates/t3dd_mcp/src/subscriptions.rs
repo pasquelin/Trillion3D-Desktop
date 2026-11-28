@@ -899,7 +899,7 @@ fn completed(id: &Value) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A stream of the identifier `id` that subscribes to `topics`.
@@ -915,15 +915,19 @@ mod tests {
         }
     }
 
-    /// A page of `event.read` of the events `events` (topic, number), its last `last`.
-    fn page(events: &[(&str, u64)], last: u64) -> Vec<u8> {
+    /// The envelope of a page of `event.read` of the events `events` (topic, number), its last
+    /// `last`.
+    pub(crate) fn events_page(events: &[(&str, u64)], last: u64) -> Value {
         let events: Vec<Value> = events
             .iter()
             .map(|(topic, seq)| json!({"topic": topic, "seq": seq}))
             .collect();
         json!({"status": "done", "result": {"events": events, "last": last, "gaps": []}})
-            .to_string()
-            .into_bytes()
+    }
+
+    /// [`events_page`], as the host gives it.
+    fn page(events: &[(&str, u64)], last: u64) -> Vec<u8> {
+        events_page(events, last).to_string().into_bytes()
     }
 
     /// The arguments of `read`.

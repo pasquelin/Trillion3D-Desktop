@@ -1641,6 +1641,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::settings::Exposure;
+    use crate::subscriptions::tests::events_page;
     use crate::subscriptions::uri_of;
 
     /// A zone that keeps the texts attached to it.
@@ -1999,15 +2000,6 @@ pub(crate) mod tests {
             server.answered(number);
         }
         Ok(())
-    }
-
-    /// A page of `event.read` of the events `events` (topic, number), its last `last`.
-    fn events_page(events: &[(&str, u64)], last: u64) -> Value {
-        let events: Vec<Value> = events
-            .iter()
-            .map(|(topic, seq)| json!({"topic": topic, "seq": seq}))
-            .collect();
-        json!({"status": "done", "result": {"events": events, "last": last, "gaps": []}})
     }
 
     #[test]
