@@ -633,9 +633,10 @@ impl NearestWait {
         self.0.store(nearest_of(waits), Ordering::Release);
     }
 
-    /// A wait of `deadline_ns` was registered.
-    fn lower(&self, deadline_ns: u64) {
-        self.0.fetch_min(deadline_ns, Ordering::Release);
+    /// A wait of `deadline_ns` was registered: whether it brought the nearest deadline earlier,
+    /// read from the word the exchange gives back.
+    fn lower(&self, deadline_ns: u64) -> bool {
+        self.0.fetch_min(deadline_ns, Ordering::Release) > deadline_ns
     }
 
     /// The time from now until the nearest deadline of the waits of its source, on the clock of
@@ -3094,8 +3095,10 @@ impl Registry {
             deadline_ns,
             on,
         });
-        if let Some(nearest) = &source.nearest {
-            nearest.lower(deadline_ns);
+        if let Some(nearest) = &source.nearest
+            && nearest.lower(deadline_ns)
+        {
+            source.nearest_advanced = true;
         }
         true
     }

@@ -747,6 +747,8 @@ impl McpHost for GateHost {
         // The mark of the gate: a `pending` that announces its answer of end; one read of a field.
         let answered_later =
             matches!(&ticket, CallTicket::Ready(envelope) if envelope.answer_follows);
+        // Whether its wait brought the nearest deadline earlier: read for a call held only.
+        let nearer = answered_later && source.take_nearest_advanced();
         let mut table = answers.table();
         deposit.over = true;
         // From here the place is the table's: given back by the end of the call, below.
@@ -755,9 +757,10 @@ impl McpHost for GateHost {
         // The source is free for the next call before this one waits.
         drop(source);
         answers.source_given_back(&mut table);
-        // A wait registered: the router reads the nearest deadline again, which it may have read
-        // before this wait came, and serves the waits, the source free now.
-        if answered_later && matches!(deposited, Deposited::Wait(_)) {
+        // A wait that brought the nearest deadline earlier: the router reads it again, which it
+        // may have read before this wait came. A later one wakes nothing: the router sleeps until
+        // an earlier deadline, or is awake and reads the word again before it sleeps.
+        if nearer && matches!(deposited, Deposited::Wait(_)) {
             answers.wake_router();
         }
         match deposited {

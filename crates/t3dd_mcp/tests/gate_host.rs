@@ -969,6 +969,57 @@ fn a_burst_of_calls_wakes_the_router_only_to_serve() -> Outcome {
 }
 
 #[test]
+fn a_burst_of_waits_wakes_the_router_for_the_nearest_deadline_only() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let gate = gate(&registry)?;
+    // One wait more than the table has places, each on a job never stepped: one of them waits
+    // for a place, once every other holds its own.
+    let places = McpSettings::default().call_threads();
+    let jobs = (0..=places)
+        .map(|_| launched(&gate))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (first, others) = jobs.split_first().ok_or("a job")?;
+    // The first wait brings the nearest deadline from none to its own: it wakes the router, which
+    // reads it and falls asleep until it. Its sleep is counted after its round: the count of the
+    // rounds, read once the sleep is seen, is that of a router asleep.
+    let asleep = asleep_at_rest(&gate)?;
+    let mut waits = vec![wait_on_a_thread(&gate, first, LONG_WAIT_MS)];
+    until("the router asleep until the first deadline", || {
+        gate.router_sleeps() > asleep
+    })?;
+    let rounds = gate.router_rounds();
+    // Every other wait at once, each later than the nearest: none wakes the router.
+    waits.extend(
+        others
+            .iter()
+            .map(|job| wait_on_a_thread(&gate, job, LONG_WAIT_MS)),
+    );
+    until(
+        "every place taken by a wait, one more waiting for a place",
+        || gate.calls_waiting_for_a_place() == 1,
+    )?;
+    // The close answers every wait and ends the router, its last round counted when it returns:
+    // the count is whole, and nothing but the close woke the router since the first wait.
+    gate.close();
+    for waiting in waits {
+        let answer = joined(waiting, "the answer of a wait at the close")?;
+        assert!(
+            interrupted(&answer)?,
+            "{}",
+            String::from_utf8_lossy(&answer)
+        );
+    }
+    let woken = gate.router_rounds() - rounds;
+    assert_eq!(
+        woken,
+        1,
+        "{woken} rounds for {} waits and the close",
+        jobs.len()
+    );
+    Ok(())
+}
+
+#[test]
 fn gate_host_router_takes_an_approved_call() -> Outcome {
     let (registry, mut boundary) = registry()?;
     // A change waits for a person: the agent reads, its changes are confirmed.

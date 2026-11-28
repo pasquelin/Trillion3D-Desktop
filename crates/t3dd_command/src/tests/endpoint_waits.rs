@@ -119,6 +119,28 @@ fn a_source_asked_late_reads_the_waits_it_holds() -> Outcome {
 }
 
 #[test]
+fn a_wait_says_whether_it_brought_the_nearest_deadline_earlier() -> Outcome {
+    let registry = registry()?;
+    // A source nobody watches: nothing to say.
+    let mut alone = linked_agent(9);
+    read_waiting(&registry, &mut alone, LONG_WAIT_MS)?;
+    assert!(!alone.take_nearest_advanced());
+    let mut source = linked_agent(10);
+    let _nearest = source.nearest_wait();
+    // From no deadline to its own: earlier; the ask clears it.
+    read_waiting(&registry, &mut source, LONG_WAIT_MS)?;
+    assert!(source.take_nearest_advanced());
+    assert!(!source.take_nearest_advanced());
+    // A wait as long, registered later: its deadline is not the nearest.
+    read_waiting(&registry, &mut source, LONG_WAIT_MS)?;
+    assert!(!source.take_nearest_advanced());
+    // A shorter one: the nearest now.
+    read_waiting(&registry, &mut source, SHORT_WAIT_MS)?;
+    assert!(source.take_nearest_advanced());
+    Ok(())
+}
+
+#[test]
 fn a_link_interrupted_envelope_reads_by_the_schema_of_the_envelopes() -> Outcome {
     let registry = registry()?;
     let mut source = linked_agent(3);

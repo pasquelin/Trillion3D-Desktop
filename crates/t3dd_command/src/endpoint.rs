@@ -202,6 +202,8 @@ pub struct CallSource {
     pub(crate) waits: Vec<crate::jobs::Waiting>,
     /// The nearest deadline of `waits`, for an endpoint that asked for it.
     pub(crate) nearest: Option<crate::jobs::NearestWait>,
+    /// A wait registered since the last ask brought `nearest` earlier.
+    pub(crate) nearest_advanced: bool,
 }
 
 impl CallSource {
@@ -239,6 +241,7 @@ impl CallSource {
             subscriptions: Vec::new(),
             waits: Vec::new(),
             nearest: None,
+            nearest_advanced: false,
         }
     }
 
@@ -347,6 +350,18 @@ impl CallSource {
         self.nearest
             .get_or_insert_with(|| crate::jobs::NearestWait::of(&self.waits))
             .clone()
+    }
+
+    /// Whether a wait registered since the last ask brought the nearest deadline of the waits of
+    /// this source earlier (`nearest_wait`); the ask clears it. An endpoint that sleeps until
+    /// that deadline is woken for a wait only then: a later wait finds it asleep until an
+    /// earlier one, or awake already.
+    pub fn take_nearest_advanced(&mut self) -> bool {
+        if self.nearest_advanced {
+            self.nearest_advanced = false;
+            return true;
+        }
+        false
     }
 
     /// Whether a wait of this source answers the call `invocation` later: the call answered
