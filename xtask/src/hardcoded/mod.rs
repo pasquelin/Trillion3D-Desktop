@@ -9,7 +9,8 @@
 //! read as « nothing found ».
 //!
 //! The files are read in waves along the tree of the modules, each wave in parallel on the
-//! cores of the machine, by threads of the standard library: the tool runs outside any frame.
+//! threads of `dev.hardcoded.threads` (one per core of the machine by default), threads of the
+//! standard library: the tool runs outside any frame.
 //! A module of tests declared in another file (`#[cfg(test)] mod tests;`) leaves that file out,
 //! and the folder of its own modules, never opened. Each file is read once, in one pass.
 
@@ -73,6 +74,8 @@ pub struct Options {
     /// Whether the constants the checks of the sets name are gathered, for the coverage of the
     /// settings, which alone reads them ([`Report::checked_bounds`]).
     pub bounds: bool,
+    /// How many threads read the files: one per core read on the machine when 0.
+    pub threads: usize,
 }
 
 /// One literal refused, in its file.
@@ -257,7 +260,12 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
             }
         }
         let wave_files: Vec<&Path> = wave.iter().filter_map(|&at| all.get(at).copied()).collect();
-        let read = read_all(&wave_files, &options.allowed_literals, options.bounds)?;
+        let read = read_all(
+            &wave_files,
+            &options.allowed_literals,
+            options.bounds,
+            options.threads,
+        )?;
         for ((&at, file), outcome) in wave.iter().zip(&wave_files).zip(read) {
             for module in &outcome.test_modules {
                 left_out.extend(module_places(file, module));
@@ -424,17 +432,29 @@ fn shown(root: &Path, file: &Path) -> String {
 /// place of the file that did not read and why.
 type WorkerOutcome = std::result::Result<Vec<(usize, reader::Read)>, (usize, Error)>;
 
-/// Reads every file of `files` against `allowed`, in parallel on the cores of the machine; the
-/// outcome of each in the order of `files`, the sets and the functions with it when `bounds`
-/// asks for them. A file that does not read stops the reading, and fails it with the first
+/// How many threads read `files` files when the setting asks `threads` on a machine of `cores`
+/// cores: one per core when 0, never more than the files.
+fn worker_count(threads: usize, cores: usize, files: usize) -> usize {
+    let asked = if threads == 0 { cores } else { threads };
+    asked.min(files)
+}
+
+/// Reads every file of `files` against `allowed`, in parallel on `threads` threads, one per core
+/// of the machine when 0; the outcome of each in the order of `files`, the sets and the
+/// functions with it when `bounds` asks for them. A file that does not read stops the reading, and fails it with the first
 /// such file in the order of `files`: the files are handed out in that order, so each file
 /// before it was read.
-fn read_all(files: &[&Path], allowed: &[i64], bounds: bool) -> Result<Vec<reader::Read>> {
+fn read_all(
+    files: &[&Path],
+    allowed: &[i64],
+    bounds: bool,
+    threads: usize,
+) -> Result<Vec<reader::Read>> {
     if files.is_empty() {
         return Ok(Vec::new());
     }
     let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    let workers = cores.min(files.len());
+    let workers = worker_count(threads, cores, files.len());
     let next = AtomicUsize::new(0);
     let stop = AtomicBool::new(false);
     let finished: Vec<WorkerOutcome> = std::thread::scope(|scope| {

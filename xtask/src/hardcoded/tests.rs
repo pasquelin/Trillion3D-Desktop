@@ -38,7 +38,22 @@ fn options(paths: &[&str]) -> Options {
             .iter()
             .collect(),
         bounds: false,
+        threads: crate::settings::HardcodedSettings::default()
+            .threads
+            .try_into()
+            .unwrap_or(usize::MAX),
     }
+}
+
+/// The setting of the threads sets how many read: one per core when 0, the number asked
+/// otherwise, never more than the files.
+#[test]
+fn the_threads_asked_are_the_threads_that_read() {
+    assert_eq!(super::worker_count(0, 8, 100), 8);
+    assert_eq!(super::worker_count(1, 8, 100), 1);
+    assert_eq!(super::worker_count(3, 8, 100), 3);
+    assert_eq!(super::worker_count(12, 8, 100), 12);
+    assert_eq!(super::worker_count(50, 8, 4), 4);
 }
 
 /// The check of the folder `root`, every file of it, with the list admitted by default.
@@ -328,9 +343,8 @@ fn the_list_admitted_is_the_one_given() -> Result<()> {
     let report = check(
         &root,
         &Options {
-            paths: vec!["refused.rs".to_owned()],
             allowed_literals: vec![-1, 2, 3, 16],
-            bounds: false,
+            ..options(&["refused.rs"])
         },
     )?;
     // A constant of one literal says what it is, whatever the list admits: its literal is

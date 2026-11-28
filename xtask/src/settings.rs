@@ -82,6 +82,14 @@ pub struct HardcodedSettings {
               origin = "reasoning: rule n°4 aims at the engine; the tests, the benches and the tooling have their own data (docs/design/reglages.md §9)",
               sources = "project, session", writer = author)]
     pub paths: SettingList<String>,
+
+    /// How many threads read the files: one per core the machine has when 0; 1 while a bench
+    /// holds the machine. Never more threads than files.
+    #[reflect(range(0..=u32::MAX), unit = "count(threads)")]
+    #[setting(default = 0, machine = none,
+              origin = "reasoning: 0 is the rule, one thread per core read on the machine, as for the conformity check (docs/design/workspace.md, amendment 19, point 1)",
+              sources = "project, session", writer = author)]
+    pub threads: u32,
 }
 
 /// The settings of `dev.settings_coverage.check`.

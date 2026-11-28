@@ -28,6 +28,11 @@ pub struct HardcodedArgs {
     /// folder, when absent. The paths read stay relative to it.
     #[reflect(path)]
     pub root: Option<String>,
+    /// How many threads read the files, one per core when 0 (the setting
+    /// `dev.hardcoded.threads`): the value of the project, or the default of the setting, when
+    /// absent.
+    #[reflect(unit = "count(threads)")]
+    pub threads: Option<u32>,
 }
 
 impl HardcodedArgs {
@@ -53,6 +58,7 @@ impl HardcodedArgs {
             HardcodedSettings::PATHS,
             self.paths.as_deref().map(t3dd_settings::SettingList::of),
         );
+        session.give(HardcodedSettings::THREADS, self.threads);
         session
     }
 }
@@ -64,6 +70,7 @@ pub fn options(resolved: &Resolved) -> Options {
         paths: settings::texts(&held.paths),
         allowed_literals: held.allowed_literals.iter().collect(),
         bounds: false,
+        threads: usize::try_from(held.threads).unwrap_or(usize::MAX),
     }
 }
 

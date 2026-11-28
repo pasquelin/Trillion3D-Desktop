@@ -112,6 +112,7 @@ format = "t3dd.settings.v1"
 |---------|--------------|---------|--------|---------|
 | `dev.hardcoded.allowed_literals` | the literals `dev.hardcoded.check` admits anywhere | `[0, 1]` | `0` to `16` items, each `-9007199254740991` to `9007199254740991` | project, session |
 | `dev.hardcoded.paths` | the code `dev.hardcoded.check` reads | `["crates/*/src"]` | `1` to `256` items | project, session |
+| `dev.hardcoded.threads` | the threads of `dev.hardcoded.check`, `0` for one per core | `0` | `0` to `4294967295` | project, session |
 | `dev.settings_coverage.report_dir` | the folder of the report of `dev.settings_coverage.check` | `bench/resultats/brut/settings-coverage/<date>/` | `1` to `4096` characters | project, session |
 | `dev.settings_coverage.write_report` | whether `dev.settings_coverage.check` writes its dated report; its result holds what the report holds, written or not | `true` | — | project, session |
 | `dev.crate_graph.game_workspaces` | the games whose graph `dev.crate_graph.check` reads, and the games of `dev.settings_coverage.check`; a merge never takes a value typed for one call | `["examples/p1-simulation"]` | `0` to `64` items | project |
@@ -930,8 +931,9 @@ No value of behaviour is written as a bare number in the code of the engine: a v
 setting, or a constant with a name and a reason. The check reads every file of Rust under the
 paths of `dev.hardcoded.paths` (by default the code of the crates of the engine, as the table
 of the settings of the tooling says; `*` stands for any text within one part of a path), in
-parallel on the cores of the machine, and refuses every numeric literal
-in the position of an expression, but:
+parallel on the threads of `dev.hardcoded.threads` (one per core the machine has by default,
+never more than the files; set it to `1` while a bench holds the machine, or give the argument
+`threads`), and refuses every numeric literal in the position of an expression, but:
 
 - in an attribute: `#[setting(default = 4)]`, `#[reflect(range(1..=8))]` are declarations.
   Every attribute is left out, not only those of a declaration: `#[repr(align(64))]` or
