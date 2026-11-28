@@ -1150,3 +1150,30 @@ fn a_count_past_32_bits_is_carried_as_the_greatest() {
     assert_eq!(super::saturated(u64::MAX), u32::MAX);
     assert_eq!(super::saturated(u128::from(u32::MAX) + 1), u32::MAX);
 }
+
+/// The table of the commands of the manual names every command of the tool once, and no other:
+/// a command added, removed or renamed without the manual fails.
+#[test]
+fn the_manual_names_every_command_of_the_tool() -> Result<()> {
+    let tool = tool()?;
+    // The domains of the commands: a row of another name is a program, not a command.
+    let domain = |name: &str| name.split_once('.').map(|(domain, _)| domain.to_owned());
+    let domains: std::collections::BTreeSet<String> = tool
+        .registry
+        .decls()
+        .filter_map(|decl| domain(decl.name))
+        .collect();
+    let rows = crate::test_support::manual_table("| Command | What it is for |")?;
+    let named: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| row.first())
+        .map(|name| name.trim_matches('`'))
+        .filter(|name| domain(name).is_some_and(|domain| domains.contains(&domain)))
+        .collect();
+    let once: std::collections::BTreeSet<&str> = named.iter().copied().collect();
+    assert_eq!(once.len(), named.len(), "a command named twice: {named:?}");
+    let ours: std::collections::BTreeSet<&str> =
+        tool.registry.decls().map(|decl| decl.name).collect();
+    assert_eq!(once, ours);
+    Ok(())
+}

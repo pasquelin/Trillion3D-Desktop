@@ -295,9 +295,12 @@ pub fn planned_steps(
 
 /// The default steps the text of the script lists, on its line [`DEFAULT_STEPS_LINE`].
 fn default_steps(script: &str) -> Option<Vec<String>> {
-    let listed = script
-        .lines()
-        .find_map(|line| line.strip_prefix(DEFAULT_STEPS_LINE))?;
+    listed_steps(script, DEFAULT_STEPS_LINE)
+}
+
+/// The steps the text of the script lists between quotes, on its line that starts with `start`.
+fn listed_steps(script: &str, start: &str) -> Option<Vec<String>> {
+    let listed = script.lines().find_map(|line| line.strip_prefix(start))?;
     let (listed, _) = listed.split_once('"')?;
     let steps: Vec<String> = listed.split_whitespace().map(str::to_owned).collect();
     (!steps.is_empty()).then_some(steps)
@@ -679,6 +682,38 @@ mod tests {
 
     /// The status the tool reads for a command line the script does not understand is the one
     /// the script writes.
+    /// What starts the line of the script that lists the steps run only when named.
+    const ON_DEMAND_STEPS_LINE: &str = "on_demand_steps=\"";
+
+    /// The two tables of the steps of the manual are the two lists of the script, in their
+    /// order: a step added, removed or renamed on one side alone fails.
+    #[test]
+    fn the_manual_lists_the_steps_of_the_script() -> Result<()> {
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join(CHECK_SCRIPT);
+        let text = std::fs::read_to_string(&script).map_err(Error::io("read", &script))?;
+        for (start, heading) in [
+            (DEFAULT_STEPS_LINE, "| Step | What it checks | Command |"),
+            (
+                ON_DEMAND_STEPS_LINE,
+                "| Step | What it checks | Why it is left out |",
+            ),
+        ] {
+            let written: Vec<String> = crate::test_support::manual_table(heading)?
+                .iter()
+                .filter_map(|row| row.first())
+                .map(|step| step.trim_matches('`').to_owned())
+                .collect();
+            assert_eq!(
+                Some(written),
+                super::listed_steps(&text, start),
+                "{heading}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn the_usage_status_is_the_one_the_script_writes() -> Result<()> {
         let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

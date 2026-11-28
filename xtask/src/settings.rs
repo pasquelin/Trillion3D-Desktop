@@ -847,9 +847,8 @@ mod tests {
         Ok(())
     }
 
-    /// The manual of the tooling, where a person reads the defaults and the bounds of the
-    /// settings `dev.*`: the file and the heading of its table.
-    const MANUAL: &str = "docs/manual/workspace-tools.md";
+    /// The heading of the table of the settings `dev.*` in the manual of the tooling, where a
+    /// person reads their defaults, bounds and sources.
     const TABLE_HEADING: &str = "| Setting | What it says | Default | Bounds | Sources |";
 
     /// The bounds of a setting as the table of the manual writes them, from its schema.
@@ -883,17 +882,7 @@ mod tests {
                 origin: "the schema of the settings".to_owned(),
                 source,
             })?;
-        let manual = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join(MANUAL);
-        let text = std::fs::read_to_string(&manual).map_err(Error::io("read", &manual))?;
-        let rows: Vec<Vec<&str>> = text
-            .lines()
-            .skip_while(|line| *line != TABLE_HEADING)
-            .skip(2)
-            .take_while(|line| line.starts_with('|'))
-            .map(|line| line.trim_matches('|').split(" | ").map(str::trim).collect())
-            .collect();
+        let rows = crate::test_support::manual_table(TABLE_HEADING)?;
         let entry_of = |name: &str| {
             schema
                 .get("$defs")
