@@ -952,27 +952,25 @@ impl fmt::Display for EcsError {
             ),
             Self::RekeyRefused { ty, reason } => {
                 f.write_str("the types of the world keep their keys, nothing changed: ")?;
-                match (reason, ty) {
-                    (RekeyRefusal::SharesAlive { shares }, _) => {
+                let ty = ty.unwrap_or_default();
+                match reason {
+                    RekeyRefusal::SharesAlive { shares } => {
                         write!(f, "{shares} shares of its storage live")?;
                     }
-                    (RekeyRefusal::DeferredPending, _) => f.write_str(
+                    RekeyRefusal::DeferredPending => f.write_str(
                         "deferred changes or commands wait, or an application is begun",
                     )?,
-                    (RekeyRefusal::LayoutChanged, ty) => write!(
+                    RekeyRefusal::LayoutChanged => write!(
                         f,
-                        "the type `{}` has another shape, version or type of value in the new types",
-                        ty.unwrap_or_default()
+                        "the type `{ty}` has another shape, version or type of value in the new types"
                     )?,
-                    (RekeyRefusal::DeclarationChanged, ty) => write!(
+                    RekeyRefusal::DeclarationChanged => write!(
                         f,
-                        "the type `{}` is declared otherwise in the new types",
-                        ty.unwrap_or_default()
+                        "the type `{ty}` is declared otherwise in the new types"
                     )?,
-                    (RekeyRefusal::TypeGone, ty) => write!(
+                    RekeyRefusal::TypeGone => write!(
                         f,
-                        "the type `{}` is absent from the new types and the world still holds it",
-                        ty.unwrap_or_default()
+                        "the type `{ty}` is absent from the new types and the world still holds it"
                     )?,
                 }
                 write!(f, "; {}", reason.remedy())
