@@ -2058,11 +2058,11 @@ impl FrameConductor {
         }
     }
 
-    /// Installs the graph of steps node S6 bound for the track `track` of `entry`: in its slot,
-    /// or, its graph before retired for a mode of authority, in a slot reserved now. No run of
-    /// the graph is in flight between two lots of the track; a refusal keeps the graph before
-    /// (or, retired, no lot of steps), counted as a refusal of a graph of steps and said in the
-    /// journal.
+    /// Installs the graph of steps node S6 bound for the track `track` of `entry` in its slot,
+    /// emptied or not for a mode of authority: the track never loses its place. No run of the
+    /// graph is in flight between two lots of the track; a refusal keeps the graph before (or,
+    /// the slot emptied, no lot of steps), counted as a refusal of a graph of steps and said in
+    /// the journal.
     fn install_step(
         scheduler: &Scheduler,
         track: TrackId,
@@ -2070,26 +2070,12 @@ impl FrameConductor {
         graph: BoundGraph,
         status: &mut ConductorStatus,
     ) {
-        let refused = if entry.step_retired {
-            match scheduler.reserve_graph_slot() {
-                Ok(slot) => match scheduler.install_graph(slot, graph) {
-                    Ok(()) => {
-                        entry.slots.step = slot;
-                        entry.step_retired = false;
-                        None
-                    }
-                    Err(refused) => {
-                        let _ = scheduler.release_graph_slot(slot);
-                        Some(t3dd_base::HasErrorCode::code(&refused.error))
-                    }
-                },
-                Err(error) => Some(t3dd_base::HasErrorCode::code(&error)),
+        let refused = match scheduler.install_graph(entry.slots.step, graph) {
+            Ok(()) => {
+                entry.step_retired = false;
+                None
             }
-        } else {
-            scheduler
-                .install_graph(entry.slots.step, graph)
-                .err()
-                .map(|refused| t3dd_base::HasErrorCode::code(&refused.error))
+            Err(refused) => Some(t3dd_base::HasErrorCode::code(&refused.error)),
         };
         if let Some(code) = refused {
             status.step_graphs_refused += 1;
@@ -2561,15 +2547,16 @@ impl FrameConductor {
             return;
         };
         let costs_due = costs.is_some() && entry.costs_seen != measure;
-        // Graphs compiled for a mode of authority the world waits for: the graph of steps
-        // installed is retired first, so that node S6 may set the mode (amendment 12 point
-        // 69). No lot of steps leaves until the new one is installed.
+        // Graphs compiled for a mode of authority the world waits for: the slot of the graph of
+        // steps is emptied first, its place kept, and the graph before let go, so that node S6
+        // may set the mode (amendment 12 point 69, amendment 13 point 98 (a)). No lot of steps
+        // leaves until the new one is installed in that same slot.
         let retires = !entry.step_retired
             && bundle
                 .graphs
                 .as_ref()
                 .is_some_and(|graphs| graphs.authority.is_some() && graphs.step.is_some());
-        if retires && scheduler.release_graph_slot(entry.slots.step).is_ok() {
+        if retires && scheduler.clear_graph(entry.slots.step).is_ok() {
             entry.step_retired = true;
         }
         let slot = entry.slots.service;
