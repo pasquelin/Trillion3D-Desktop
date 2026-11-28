@@ -51,8 +51,8 @@ use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSWindowOrderingMode};
 use objc2_foundation::{NSRunLoop, NSRunLoopCommonModes, NSSize};
 use objc2_metal::{MTL4CommandQueue, MTLDrawable, MTLTexture};
 use objc2_quartz_core::{
-    CAEDRMetadata, CAFrameRateRange, CAMetalDisplayLink, CAMetalDisplayLinkDelegate,
-    CAMetalDisplayLinkUpdate, CAMetalDrawable, CAMetalLayer,
+    CACurrentMediaTime, CAEDRMetadata, CAFrameRateRange, CAMetalDisplayLink,
+    CAMetalDisplayLinkDelegate, CAMetalDisplayLinkUpdate, CAMetalDrawable, CAMetalLayer,
 };
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 
@@ -200,6 +200,14 @@ pub struct LinkUpdate {
 pub struct SurfaceCounters {
     /// Acquisitions that found no image.
     pub missed: u64,
+    /// Acquisitions without a link whose `nextDrawable` gave no image within the bound of the
+    /// layer, one second (`allowsNextDrawableTimeout`, F21; amendment 5, line 8).
+    pub acquire_expired: u64,
+    /// The wait of the last acquisition without a link, in nanoseconds of the clock of Core
+    /// Animation: two reads of `CACurrentMediaTime` around `nextDrawable`.
+    pub last_acquire_wait_ns: u64,
+    /// Presentations aimed at a time already past, presented at once (P158).
+    pub past_times: u64,
     /// Images of the link let go without presentation: the sink's place taken, or a newer update
     /// taken by `link_update` (P157).
     pub link_refused: u64,
@@ -265,6 +273,8 @@ struct SurfaceShared {
     /// Calls of the delegate off the main thread: zero if the system calls it on the thread its
     /// link is posed on (P189, checked by the tests of allocation).
     delegate_off_main: AtomicU64,
+    /// Presentations aimed at a time already past, presented at once (P158).
+    past_times: AtomicU64,
 }
 
 /// An image the link gives, and its two times in the clock of Core Animation, in seconds.
@@ -671,6 +681,8 @@ pub struct BridgeSurface {
     /// The Metal 4 queues the residency set of the layer's images is set on (P180).
     queues: Box<[Retained<ProtocolObject<dyn MTL4CommandQueue>>]>,
     missed: u64,
+    acquire_expired: u64,
+    last_acquire_wait_ns: u64,
 }
 
 /// An image held by its surface: acquired, not presented.
@@ -703,6 +715,9 @@ pub fn create_surface(
         check_extent(extent, largest_side)?;
         let layer = CAMetalLayer::new();
         layer.setDevice(Some(device.native()));
+        // `nextDrawable` waits at most a second, then gives none: the bound of an acquisition
+        // without a link (amendment 5, line 8).
+        layer.setAllowsNextDrawableTimeout(true);
         apply_desc(&layer, desc);
         layer.setDrawableSize(size_of(extent));
         let host = attach(window, &layer, main)?;
@@ -748,8 +763,33 @@ pub fn create_surface(
             link_image: None,
             queues,
             missed: 0,
+            acquire_expired: 0,
+            last_acquire_wait_ns: 0,
         })
     })
+}
+
+/// Fixed (format): the nanoseconds of a second, to give a wait of the clock of Core Animation, in
+/// seconds, as a count.
+const NANOSECONDS_PER_SECOND: f64 = 1e9;
+
+/// A wait of the clock of Core Animation, in seconds, as whole nanoseconds: none if negative or not
+/// a number, the largest count past it (a conversion that saturates, named).
+fn nanoseconds(seconds: f64) -> u64 {
+    let counted = (seconds * NANOSECONDS_PER_SECOND).round();
+    if counted.is_nan() || counted <= 0.0 {
+        0
+    } else if counted >= u64::MAX as f64 {
+        u64::MAX
+    } else {
+        counted as u64
+    }
+}
+
+/// The clock of Core Animation now, in seconds: the clock of the times of a presentation (P158).
+#[inline]
+pub(crate) fn media_time() -> f64 {
+    CACurrentMediaTime()
 }
 
 /// The Metal 4 queues of `device`: none on the Metal 3 path.
@@ -824,6 +864,9 @@ impl BridgeSurface {
     pub fn counters(&self) -> SurfaceCounters {
         SurfaceCounters {
             missed: self.missed,
+            acquire_expired: self.acquire_expired,
+            last_acquire_wait_ns: self.last_acquire_wait_ns,
+            past_times: self.shared.past_times.load(Ordering::Relaxed),
             link_refused: self.shared.refused.load(Ordering::Relaxed),
             delegate_off_main: self.shared.delegate_off_main.load(Ordering::Relaxed),
         }
@@ -994,11 +1037,15 @@ impl BridgeSurface {
     /// surface first (acquired and not presented, of this chain); with a link, the image of the
     /// newest update `link_update` took, else the one waiting in the sink, never waiting; without
     /// a link, `nextDrawable` of the layer, which waits at most a second when every image is
-    /// taken, then gives none (fiche read, P177): no other bound can be given to it. `None` is
-    /// counted. In a pool of its own.
+    /// taken, then gives none: the layer is made with `allowsNextDrawableTimeout` true ("if true,
+    /// `nextDrawable()` returns nil if it can't provide a drawable in one second; if false, it
+    /// waits indefinitely", fiche read; amendment 5, line 8), and no other bound can be given to
+    /// it, so the delay of `t3dd_gpu` is not taken under Metal. The wait is measured by two reads
+    /// of the clock of Core Animation, and an image not given in the bound is counted
+    /// (`acquire_expired`). `None` is counted. In a pool of its own.
     ///
     /// Cost: one receive on the channel of the held images; under the link, one more receive at
-    /// most; without, one message. No allocation.
+    /// most; without, one message and two reads of the clock. No allocation.
     pub fn acquire(&mut self) -> Option<SurfaceImage> {
         crate::autorelease::per_call(|| {
             while let Ok(held) = self.held.try_recv() {
@@ -1011,7 +1058,15 @@ impl BridgeSurface {
                     .link_image
                     .take()
                     .or_else(|| sink.try_recv().ok().map(|newest| newest.image)),
-                None => self.layer.0.nextDrawable().map(LayerImage),
+                None => {
+                    let began = CACurrentMediaTime();
+                    let made = self.layer.0.nextDrawable().map(LayerImage);
+                    self.last_acquire_wait_ns = nanoseconds(CACurrentMediaTime() - began);
+                    if made.is_none() {
+                        self.acquire_expired += 1;
+                    }
+                    made
+                }
             };
             match taken {
                 Some(image) => Some(self.image(image)),
@@ -1162,6 +1217,17 @@ impl SurfaceImage {
     /// one meanwhile (`gpu.surface.target_time_with_link`); else no link is accepted until the
     /// image
     /// dies. Two operations in sequential consistency, and one more if refused.
+    /// Whether the surface of the image has a display link (P158): read before a time is aimed
+    /// at, so that a time with a link is refused even when past.
+    pub(crate) fn linked(&self) -> bool {
+        self.shared.linked.load(Ordering::SeqCst)
+    }
+
+    /// A presentation aimed at a time already past, presented at once: counted (P158).
+    pub(crate) fn count_past_time(&self) {
+        self.shared.past_times.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub(crate) fn aim_at_a_time(&mut self) -> Result<(), BridgeError> {
         if self.timed {
             return Ok(());

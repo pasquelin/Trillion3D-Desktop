@@ -1285,8 +1285,8 @@ impl NativeBatch {
     /// its
     /// commands: Metal 4, the queue waits for the drawable before the command buffer, signals it
     /// after, then the drawable is presented; Metal 3, the command buffer presents it. `at`, a
-    /// time of the clock of Core Animation in seconds, is when it is to show (P158: that a time
-    /// past shows it at once is not verified, and is not counted here).
+    /// time of the clock of Core Animation in seconds, is when it is to show; a time already past
+    /// presents at once, counted (`SurfaceCounters::past_times`, P158).
     ///
     /// Refused, nothing native is done and the image goes back to its surface, held (P150). A
     /// batch thrown away gives it back too; once submitted, it is the API's (P153).
@@ -1338,9 +1338,21 @@ impl NativeBatch {
             if source.width != extent.width || source.height != extent.height {
                 return Err(BridgeError::OutOfBounds);
             }
-            if at.is_some() {
-                image.aim_at_a_time()?;
-            }
+            // P158: a time with a link is refused; a time already past, in the clock of Metal's
+            // presentations, presents at once, counted; a time ahead keeps a link out until the
+            // image is given to the API. One read of the clock per presentation at a time.
+            let at = match at {
+                Some(_) if image.linked() => return Err(BridgeError::TargetTimeWithLink),
+                Some(time) if time <= crate::surface::media_time() => {
+                    image.count_past_time();
+                    None
+                }
+                Some(time) => {
+                    image.aim_at_a_time()?;
+                    Some(time)
+                }
+                None => None,
+            };
             self.parts
                 .native
                 .copy_into_drawable(&source.native.0, &drawn)?;

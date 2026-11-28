@@ -87,6 +87,10 @@ mod apple {
     /// A time already past in the clock of Core Animation: its start.
     const PAST: f64 = 0.0;
 
+    /// How far ahead of now a presentation at a time is aimed, in seconds of the clock of Core
+    /// Animation: a time not past when it is given.
+    const AHEAD: f64 = 0.05;
+
     /// The color the output image is cleared to.
     const CLEAR: ClearColor = [0.0, 0.5, 1.0, 1.0];
 
@@ -117,7 +121,7 @@ mod apple {
     }
 
     /// Every test of the binary.
-    const TESTS: [Test; 18] = [
+    const TESTS: [Test; 19] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -192,6 +196,11 @@ mod apple {
             name: "display_link_wakes_the_present_thread",
             allocation: false,
             body: display_link_wakes_the_present_thread,
+        },
+        Test {
+            name: "past_target_time_presents_at_once_and_is_counted",
+            allocation: false,
+            body: past_target_time_presents_at_once_and_is_counted,
         },
         Test {
             name: "display_link_image_is_never_presented_at_a_time",
@@ -1033,8 +1042,9 @@ mod apple {
         let device = &made.opened.device;
         let mut batch = presenter.open(device)?;
         let surface = some(made.surface.as_ref(), "the surface")?;
+        let ahead = objc2_quartz_core::CACurrentMediaTime() + AHEAD;
         must(
-            batch.present(device, surface, presenter.texture, image, Some(PAST)),
+            batch.present(device, surface, presenter.texture, image, Some(ahead)),
             "a presentation at a time, without a link",
         )?;
         let sink = DisplayLinkSink {
@@ -1050,6 +1060,46 @@ mod apple {
         let surface = some(made.surface.as_mut(), "the surface")?;
         let control = must(surface.display_link(&LINK, sink, main), "the link, after")?;
         must(control.set_paused(true, main), "the link pauses")?;
+        Ok(Outcome::Passed)
+    }
+
+    fn past_target_time_presents_at_once_and_is_counted(main: MainThreadMarker) -> Ran {
+        each_path(main, past_time_on)
+    }
+
+    /// `past_target_time_presents_at_once_and_is_counted` (P158; amendment 5, line 7): a
+    /// presentation aimed at a time already past is presented at once and counted; no time is
+    /// kept, so a link is taken at once after it.
+    fn past_time_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        let image = some(
+            made.surface.as_mut().and_then(BridgeSurface::acquire),
+            "an image",
+        )?;
+        let device = &made.opened.device;
+        let mut batch = presenter.open(device)?;
+        let surface = some(made.surface.as_ref(), "the surface")?;
+        must(
+            batch.present(device, surface, presenter.texture, image, Some(PAST)),
+            "a presentation at a time already past",
+        )?;
+        check(
+            surface.counters().past_times == 1,
+            "the time already past is counted",
+        )?;
+        let sink = DisplayLinkSink {
+            wake: std::thread::current(),
+        };
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let control = must(
+            surface.display_link(&LINK, sink, main),
+            "a link while the presentation waits: it keeps no time",
+        )?;
+        must(control.set_paused(true, main), "the link pauses")?;
+        presenter.submit(device, batch)?;
         Ok(Outcome::Passed)
     }
 

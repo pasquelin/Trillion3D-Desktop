@@ -229,7 +229,8 @@ arc-swap = "1.9.5"
 # The presentation layer of Metal only (docs/design/gpu.md §10): the layer, its device and
 # its drawables (`objc2-metal`), its size in pixels (`objc2-core-foundation`) and its metadata of
 # extended range (`CAEDRMetadata`, F21 `set_hdr_metadata`); its display link and the range of
-# its rates (amendment 3, line 1).
+# its rates (amendment 3, line 1); the clock of Core Animation (`CABase`, `CACurrentMediaTime`:
+# P158, and the wait of an acquisition; amendment 5, lines 7 and 8).
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
     "std",
     "CALayer",
@@ -237,6 +238,7 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
     "CAEDRMetadata",
     "CAMetalDisplayLink",
     "CAFrameRateRange",
+    "CABase",
     "objc2-metal",
     "objc2-core-foundation",
 ] }
