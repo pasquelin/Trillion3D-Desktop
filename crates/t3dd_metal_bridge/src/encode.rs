@@ -43,7 +43,7 @@ use crate::memory::{
 };
 use crate::queue::{NOTHING_SUBMITTED, NativeQueue, NativeWait, QueueObject};
 use crate::readback::{ReadChain, ReadSlot};
-use crate::surface::{BridgeSurface, FinalCopy, LayerImage, SurfaceImage};
+use crate::surface::{BridgeSurface, FinalCopy, PresentedImage, SurfaceImage};
 use crate::table::NativeSlot;
 use crate::{BridgeError, keep_forever};
 
@@ -219,8 +219,9 @@ struct BatchParts {
     /// with the batch thrown away, it goes back to its surface, held (P150).
     presenting: Option<(SurfaceImage, Option<f64>)>,
     /// The drawable the last submission of these parts presented: kept until the GPU reached
-    /// their value, never given back to its surface (P153).
-    shown: Option<LayerImage>,
+    /// their value, never given back to its surface as an image to present (P153); then sent
+    /// back to it, to be kept until its time (P149).
+    shown: Option<PresentedImage>,
 }
 
 impl BatchParts {
@@ -230,8 +231,10 @@ impl BatchParts {
     /// submission (P74).
     fn begin(&mut self) -> Result<(), BridgeError> {
         self.native.reset();
-        // The GPU reached the value of the submission that presented it.
-        self.shown = None;
+        // The GPU reached the value of the submission that presented it: back to its surface.
+        if let Some(shown) = self.shown.take() {
+            shown.done();
+        }
         match &mut self.native.parts {
             Parts::Metal4 {
                 allocator, buffer, ..
@@ -349,7 +352,7 @@ impl BatchParts {
         self.shown = self
             .presenting
             .take()
-            .and_then(|(mut image, _)| image.take_presented());
+            .and_then(|(mut image, at)| image.take_presented(at));
         self.open = false;
         self.value = value;
         self.readbacks.submitted(self.queue, value);
@@ -406,8 +409,11 @@ impl Drop for BatchParts {
                 }
             }
             if let Some(shown) = &self.shown {
-                keep_forever(&shown.0);
+                keep_forever(&shown.image.0);
             }
+        } else if let Some(shown) = self.shown.take() {
+            // The GPU reached their value: back to its surface.
+            shown.done();
         }
     }
 }
@@ -1298,7 +1304,7 @@ impl NativeBatch {
     pub fn present(
         &mut self,
         device: &BridgeDevice,
-        surface: &BridgeSurface,
+        surface: &mut BridgeSurface,
         output: NativeSlot,
         mut image: SurfaceImage,
         at: Option<f64>,
@@ -1308,6 +1314,8 @@ impl NativeBatch {
             if surface.device() != device.id() {
                 return Err(BridgeError::WrongDevice);
             }
+            // The images presented before, read on the thread of presentation (P149).
+            surface.read_presented();
             // An image of another surface, or of a generation of the chain passed (P87).
             if !surface.owns(&image) {
                 return Err(BridgeError::StaleHandle);
@@ -1356,7 +1364,9 @@ impl NativeBatch {
             self.parts
                 .native
                 .copy_into_drawable(&source.native.0, &drawn)?;
+            surface.estimate_presented(&image, at);
             self.parts.presenting = Some((image, at));
+
             Ok(())
         })
     }

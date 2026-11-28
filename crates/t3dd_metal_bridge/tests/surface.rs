@@ -24,6 +24,7 @@ mod common;
 #[cfg(target_os = "macos")]
 mod apple {
     use core::ffi::c_void;
+    use core::num::NonZeroUsize;
     use core::ptr::NonNull;
     use core::sync::atomic::{AtomicBool, Ordering};
     use std::panic::AssertUnwindSafe;
@@ -40,8 +41,9 @@ mod apple {
         AdapterInfo, ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, ClearColor,
         CommandPool, Cut, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FinalCopy,
         FrameRateRange, LayerDesc, LayerExtent, MainThreadMarker, MemoryKind, NativeBatch,
-        NativeSlot, OpenedDevice, PassStages, SpentBatch, SurfaceImage, TextureDesc, TextureFormat,
-        TextureUsage, create_surface, kept_at_close, main_thread, open, prime_this_thread,
+        NativeSlot, OpenedDevice, PassStages, PresentedKind, PresentedTimesMode, SpentBatch,
+        SurfaceImage, SurfaceTimes, TextureDesc, TextureFormat, TextureUsage, create_surface,
+        kept_at_close, main_thread, open, prime_this_thread,
     };
 
     use super::common::{FAULT_DELAY, allocations, floor_adapter, options};
@@ -66,6 +68,16 @@ mod apple {
     };
 
     /// The size of the images of the tests.
+    /// The times of the surfaces of the tests: a history of four places, the images presented
+    /// kept until their time.
+    const TIMES: SurfaceTimes = SurfaceTimes {
+        history_images: match NonZeroUsize::new(4) {
+            Some(places) => places,
+            None => NonZeroUsize::MIN,
+        },
+        mode: PresentedTimesMode::Keep,
+    };
+
     const EXTENT: LayerExtent = LayerExtent {
         width: PIXELS,
         height: PIXELS,
@@ -121,7 +133,7 @@ mod apple {
     }
 
     /// Every test of the binary.
-    const TESTS: [Test; 20] = [
+    const TESTS: [Test; 21] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -161,6 +173,11 @@ mod apple {
             name: "image_of_a_reformatted_layer_is_presented",
             allocation: false,
             body: image_of_a_reformatted_layer_is_presented,
+        },
+        Test {
+            name: "presented_image_is_kept_until_its_time",
+            allocation: false,
+            body: presented_image_is_kept_until_its_time,
         },
         Test {
             name: "no_link_while_a_presentation_at_a_time_waits",
@@ -438,6 +455,7 @@ mod apple {
                 &handle_of(&parent),
                 &COPY_LAYER,
                 EXTENT,
+                TIMES,
                 main,
             ),
             "the surface is made",
@@ -505,7 +523,7 @@ mod apple {
         fn present(
             &mut self,
             device: &BridgeDevice,
-            surface: &BridgeSurface,
+            surface: &mut BridgeSurface,
             image: SurfaceImage,
             at: Option<f64>,
         ) -> Result<Result<(), BridgeError>, String> {
@@ -575,7 +593,7 @@ mod apple {
         let web = RawWindowHandle::Web(WebWindowHandle::new(1));
         // SAFETY: P169 — a handle of the web holds no pointer, only a number.
         let web = unsafe { WindowHandle::borrow_raw(web) };
-        let refused = create_surface(&opened.device, &web, &COPY_LAYER, EXTENT, main).err();
+        let refused = create_surface(&opened.device, &web, &COPY_LAYER, EXTENT, TIMES, main).err();
         check(
             refused == Some(BridgeError::WindowKindUnsupported),
             "a handle of the web is refused",
@@ -586,6 +604,7 @@ mod apple {
             &handle_of(&object),
             &COPY_LAYER,
             EXTENT,
+            TIMES,
             main,
         )
         .err();
@@ -686,6 +705,7 @@ mod apple {
                 &handle_of(&parent),
                 &COPY_LAYER,
                 EXTENT,
+                TIMES,
                 main,
             ),
             "the surface is made",
@@ -938,7 +958,7 @@ mod apple {
         let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
         let image = some(surface.acquire(), "an image")?;
-        let surface = some(made.surface.as_ref(), "the surface")?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
         let presented = presenter.present(&made.opened.device, surface, image, None)?;
         check(presented == Ok(()), "the image is presented")
     }
@@ -1013,7 +1033,7 @@ mod apple {
         )?;
         surface.recreate();
         let device = &made.opened.device;
-        let surface = some(made.surface.as_ref(), "the surface")?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
         let stale = presenter.present(device, surface, again, None)?;
         check(
             stale == Err(BridgeError::StaleHandle),
@@ -1023,7 +1043,7 @@ mod apple {
             made.surface.as_mut().and_then(BridgeSurface::acquire),
             "an image of the new chain",
         )?;
-        let surface = some(made.surface.as_ref(), "the surface")?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
         let presented = presenter.present(device, surface, image, None)?;
         check(presented == Ok(()), "an image of this chain is presented")?;
         Ok(Outcome::Passed)
@@ -1045,6 +1065,84 @@ mod apple {
                 surface.configure(&WIDE_LAYER)
             })
         })
+    }
+
+    /// `presented_image_is_kept_until_its_time` (P149), on the layer: the bookkeeping itself is
+    /// shown by the test of the same name in `src/times.rs`, with times the test gives. Here, a
+    /// surface set to keep its images presents many more than its layer has: each comes back once
+    /// its batch is done and is kept until its time, at most as many as the layer has images, so
+    /// that its history fills, of times of the images presented only, and replaces its oldest,
+    /// counted. A surface set to estimate keeps none: its times are the ones aimed at, `Estimated`.
+    /// On each path.
+    fn presented_image_is_kept_until_its_time(main: MainThreadMarker) -> Ran {
+        each_path(main, kept_until_its_time_on)
+    }
+
+    fn kept_until_its_time_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        let device = &made.opened.device;
+        let mut presented = Vec::with_capacity(ROUNDS);
+        for _ in 0..ROUNDS {
+            let surface = some(made.surface.as_mut(), "the surface")?;
+            let image = some(surface.acquire(), "an image")?;
+            presented.push(some(image.drawable_id(), "its identity")?);
+            must(presenter.present(device, surface, image, None)?, "present")?;
+        }
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let times = surface.presented_times().concat();
+        check(
+            times.len() == TIMES.history_images.get(),
+            "the history fills with the images kept, at most as many as the layer has",
+        )?;
+        check(
+            times
+                .iter()
+                .all(|time| presented.contains(&time.drawable_id)),
+            "every time is of an image presented",
+        )?;
+        let counters = surface.counters();
+        check(
+            counters.times_overwritten > 0,
+            "the history full replaces its oldest, counted",
+        )?;
+        // Set to estimate: nothing kept, the time aimed at given as it is.
+        let parent = new_view(main, 0.0, 0.0, SIDE, SIDE);
+        let estimate = SurfaceTimes {
+            mode: PresentedTimesMode::Estimate,
+            ..TIMES
+        };
+        let mut surface = must(
+            create_surface(
+                device,
+                &handle_of(&parent),
+                &COPY_LAYER,
+                EXTENT,
+                estimate,
+                main,
+            ),
+            "the surface set to estimate",
+        )?;
+        let image = some(surface.acquire(), "an image")?;
+        let aimed = objc2_quartz_core::CACurrentMediaTime() + AHEAD;
+        must(
+            presenter.present(device, &mut surface, image, Some(aimed))?,
+            "present at a time",
+        )?;
+        let times = surface.presented_times().concat();
+        check(
+            times.len() == 1
+                && times[0].kind == PresentedKind::Estimated
+                && times[0].seconds == aimed,
+            "the time aimed at, estimated",
+        )?;
+        check(
+            surface.counters().without_time == 0,
+            "a surface set to estimate keeps no image",
+        )?;
+        Ok(Outcome::Passed)
     }
 
     /// With a live link whose sink holds an image of the layer as it was, the layer changes by
@@ -1086,7 +1184,7 @@ mod apple {
             "an image after the change",
         )?;
         let device = &made.opened.device;
-        let surface = some(made.surface.as_ref(), "the surface")?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
         let presented = presenter.present(device, surface, some(image, "the image")?, None)?;
         check(
             presented == Ok(()),
@@ -1113,7 +1211,7 @@ mod apple {
         )?;
         let device = &made.opened.device;
         let mut batch = presenter.open(device)?;
-        let surface = some(made.surface.as_ref(), "the surface")?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
         let ahead = objc2_quartz_core::CACurrentMediaTime() + AHEAD;
         must(
             batch.present(device, surface, presenter.texture, image, Some(ahead)),
@@ -1153,7 +1251,7 @@ mod apple {
         )?;
         let device = &made.opened.device;
         let mut batch = presenter.open(device)?;
-        let surface = some(made.surface.as_ref(), "the surface")?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
         must(
             batch.present(device, surface, presenter.texture, image, Some(PAST)),
             "a presentation at a time already past",
@@ -1204,7 +1302,7 @@ mod apple {
         let image = some(surface.acquire(), "the image of the link")?;
         let first = image.drawable_id();
         let device = &made.opened.device;
-        let surface = some(made.surface.as_ref(), "the surface")?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
         let at = some(update, "the update")?.target_display;
         let refused = presenter.present(device, surface, image, Some(at))?;
         check(
@@ -1219,7 +1317,7 @@ mod apple {
             held.drawable_id() == first,
             "the image refused is held, never lost",
         )?;
-        let surface = some(made.surface.as_ref(), "the surface")?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
         let presented = presenter.present(device, surface, held, None)?;
         check(presented == Ok(()), "without a time, it is presented")?;
         must(control.set_paused(true, main), "the link pauses")?;
@@ -1257,7 +1355,7 @@ mod apple {
             let surface = some(made.surface.as_mut(), "the surface")?;
             drop(some(surface.acquire(), "a new image of the layer")?);
             let held = some(surface.acquire(), "the image held")?;
-            let surface = some(made.surface.as_ref(), "the surface")?;
+            let surface = some(made.surface.as_mut(), "the surface")?;
             must(presenter.present(device, surface, held, None)?, "present")
         };
         without_link()?;
@@ -1267,6 +1365,14 @@ mod apple {
         });
         outcome?;
         check(counted == 0, "acquire or present allocated, without a link")?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        check(
+            surface
+                .presented_times()
+                .iter()
+                .any(|part| !part.is_empty()),
+            "the reading of the images presented was counted",
+        )?;
         let sink = DisplayLinkSink {
             wake: std::thread::current(),
         };
@@ -1285,7 +1391,7 @@ mod apple {
                     },
                     "an image waiting in the sink",
                 )?;
-                let surface = some(made.surface.as_ref(), "the surface")?;
+                let surface = some(made.surface.as_mut(), "the surface")?;
                 let waiting = some(waiting, "the image of the sink")?;
                 must(
                     presenter.present(device, surface, waiting, None)?,
@@ -1295,7 +1401,7 @@ mod apple {
         });
         outcome?;
         must(control.set_paused(true, main), "the link pauses")?;
-        let surface = some(made.surface.as_ref(), "the surface")?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
         check(
             surface.counters().delegate_off_main == 0,
             "the delegate ran off the counted thread",
@@ -1325,7 +1431,7 @@ mod apple {
             made.surface.as_mut().and_then(BridgeSurface::acquire),
             "an image",
         )?;
-        let surface = some(made.surface.as_ref(), "the surface")?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
         must(
             presenter.present(device, surface, first, None)?,
             "a first presentation",
@@ -1357,13 +1463,13 @@ mod apple {
                     made.surface.as_mut().and_then(BridgeSurface::acquire),
                     "the image of the update",
                 )?;
-                let surface = some(made.surface.as_ref(), "the surface")?;
+                let surface = some(made.surface.as_mut(), "the surface")?;
                 must(presenter.present(device, surface, image, None)?, "present")
             })();
         });
         outcome?;
         must(control.set_paused(true, main), "the link pauses")?;
-        let surface = some(made.surface.as_ref(), "the surface")?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
         check(
             deposits == 1,
             "the deposit counted was taken by link_update",

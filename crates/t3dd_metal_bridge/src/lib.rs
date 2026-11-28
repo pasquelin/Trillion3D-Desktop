@@ -123,6 +123,13 @@ mod surface;
     target_os = "visionos"
 ))]
 mod table;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+mod times;
 
 // The surface of the crate, the functions of F1 to F32 of the audit written so far, and the types
 // they take and
@@ -207,7 +214,7 @@ pub use residency::{ServiceError, ServicePoint};
 pub use surface::{
     APPLE_LINK_LATENCY_FRAMES, BridgeSurface, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink,
     FinalCopy, FrameRateRange, HdrMetadata, LayerDesc, LayerExtent, LinkUpdate, MainThreadMarker,
-    SurfaceCounters, SurfaceImage, create_surface, main_thread,
+    SurfaceCounters, SurfaceImage, SurfaceTimes, create_surface, main_thread,
 };
 #[cfg(any(
     target_os = "macos",
@@ -216,6 +223,13 @@ pub use surface::{
     target_os = "visionos"
 ))]
 pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub use times::{PresentedKind, PresentedTime, PresentedTimesMode};
 
 /// Keeps a native object until the end of the process: a count of it is taken and never given
 /// back. For what the GPU may still read or write when its owner dies (P4).

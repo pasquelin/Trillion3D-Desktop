@@ -40,12 +40,14 @@ use core::cell::RefCell;
 #[cfg(not(target_os = "macos"))]
 use core::ffi::CStr;
 use core::ffi::c_void;
+use core::num::NonZeroUsize;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::Thread;
 
+use crossbeam_queue::ArrayQueue;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 #[cfg(target_os = "macos")]
@@ -71,6 +73,7 @@ use crate::device::{BridgeDevice, DeviceId};
 use crate::memory::TextureFormat;
 use crate::queue::{NativeQueue, QueueObject};
 use crate::residency::ServiceHome;
+use crate::times::{PresentedTime, PresentedTimesMode, TimeKeeper};
 
 /// Fixed (standard): the latencies a display link admits, in images (`docs/design/gpu.md` §9,
 /// `APPLE_LINK_LATENCY_FRAMES`; fiche `preferredFrameLatency` of `CAMetalDisplayLink`: "the only
@@ -165,6 +168,17 @@ pub struct LayerExtent {
     pub height: u32,
 }
 
+/// What a surface keeps of the times of its presentations (F21 `create_surface`; P149): received
+/// at the making of the surface, which reads no setting; `recreate` does not change it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SurfaceTimes {
+    /// The places of the history of the times (`gpu.timing.history_images`): full, the oldest
+    /// time is replaced, counted.
+    pub history_images: NonZeroUsize,
+    /// Whether an image presented is kept until its time (`gpu.metal.presented_times`).
+    pub mode: PresentedTimesMode,
+}
+
 /// The range of rates a display link is asked for, in images per second (§4, P155).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameRateRange {
@@ -222,6 +236,13 @@ pub struct SurfaceCounters {
     pub link_refused: u64,
     /// Calls of the delegate of the link off the main thread (P189).
     pub delegate_off_main: u64,
+    /// Images presented and never shown, a later image shown first (P149, `Replaced`).
+    pub skipped: u64,
+    /// Times of the history replaced by newer ones, the history full (P149).
+    pub times_overwritten: u64,
+    /// Images presented let go without a time from Metal, more of them kept than the layer has
+    /// images (P149, `Estimated`).
+    pub without_time: u64,
 }
 
 /// The metadata of extended range given to a layer (F21 `set_hdr_metadata`, P112; the
@@ -328,9 +349,10 @@ pub(crate) struct LayerImage(pub(crate) Retained<ProtocolObject<dyn CAMetalDrawa
 // so no `Sync`.
 unsafe impl Send for LayerImage {}
 
-/// What a surface shares with its entry of the table and its delegate.
-#[derive(Debug, Default)]
-struct SurfaceShared {
+/// What a surface shares with its entry of the table, its delegate, its images and the batches
+/// that present them.
+#[derive(Debug)]
+pub(crate) struct SurfaceShared {
     /// Raised by the death of the surface (`Release`): the delegate delivers nothing more, and
     /// the next call of the boundary on the main thread ends the entry (`Acquire`).
     finished: AtomicBool,
@@ -348,6 +370,66 @@ struct SurfaceShared {
     delegate_off_main: AtomicU64,
     /// Presentations aimed at a time already past, presented at once (P158).
     past_times: AtomicU64,
+    /// Whether an image presented comes back once its batch is done, to be kept until its time
+    /// (P149, `PresentedTimesMode::Keep`).
+    keep_presented: bool,
+    /// The images presented whose batch is done, on their way back to the thread of presentation
+    /// (P149, P177): a queue without a lock of `maximumDrawableCount` places, reserved at the
+    /// making of the surface; one owner at a time.
+    returned: ArrayQueue<Returned>,
+    /// Images presented that found the way back full: the oldest on it let go without a time.
+    lost_returns: AtomicU64,
+}
+
+impl SurfaceShared {
+    fn new(returns: usize, keep_presented: bool) -> Self {
+        Self {
+            finished: AtomicBool::new(false),
+            refused: AtomicU64::new(0),
+            linked: AtomicBool::new(false),
+            timed: AtomicU64::new(0),
+            delegate_off_main: AtomicU64::new(0),
+            past_times: AtomicU64::new(0),
+            keep_presented,
+            // `ArrayQueue` takes no capacity of zero; a layer has at least two images.
+            returned: ArrayQueue::new(returns.max(1)),
+            lost_returns: AtomicU64::new(0),
+        }
+    }
+}
+
+/// An image presented whose batch is done, back at its surface, with the time it was aimed at, or
+/// the link's (P149).
+#[derive(Debug)]
+struct Returned {
+    image: LayerImage,
+    expected: Option<f64>,
+}
+
+/// An image given to the API by a batch, held by the parts of the batch until the GPU reached its
+/// value (P153), then sent back to its surface to be kept until its time (P149).
+#[derive(Debug)]
+pub(crate) struct PresentedImage {
+    pub(crate) image: LayerImage,
+    expected: Option<f64>,
+    shared: Arc<SurfaceShared>,
+}
+
+impl PresentedImage {
+    /// Its batch is done: back to its surface, if the surface keeps its images (one push without
+    /// a lock; the way back full, the oldest on it is let go without a time, counted); else let
+    /// go.
+    pub(crate) fn done(self) {
+        if self.shared.keep_presented {
+            let back = Returned {
+                image: self.image,
+                expected: self.expected,
+            };
+            if self.shared.returned.force_push(back).is_some() {
+                self.shared.lost_returns.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
 }
 
 /// An image the link gives, and its two times in the clock of Core Animation, in seconds.
@@ -749,8 +831,9 @@ pub struct BridgeSurface {
     /// The receiving side of the sink of its link, if it has one: a live link, as long as the
     /// surface lives (a second link ends the first one only).
     sink: Option<Receiver<LinkImage>>,
-    /// The image of the newest update taken by `link_update`, held for `acquire`.
-    link_image: Option<LayerImage>,
+    /// The image of the newest update taken by `link_update`, held for `acquire`, with the time
+    /// the system expects it to show.
+    link_image: Option<LinkImage>,
     /// The Metal 4 queues the residency set of the layer's images is set on (P180).
     queues: Box<[Retained<ProtocolObject<dyn MTL4CommandQueue>>]>,
     /// The core of the device it shares with the device (P194): its end, after the device's,
@@ -759,6 +842,10 @@ pub struct BridgeSurface {
     missed: u64,
     acquire_expired: u64,
     last_acquire_wait_ns: u64,
+    /// What it keeps of the times of its presentations.
+    mode: PresentedTimesMode,
+    /// The images presented kept until their time, and the history of the times (P149).
+    times: TimeKeeper<LayerImage>,
 }
 
 /// An image held by its surface: acquired, not presented.
@@ -766,6 +853,7 @@ pub struct BridgeSurface {
 pub(crate) struct HeldImage {
     image: LayerImage,
     generation: u64,
+    expected: Option<f64>,
 }
 
 /// The next identity of a surface, unique in the process: one atomic, `Relaxed`.
@@ -776,12 +864,15 @@ static NEXT_SURFACE: AtomicU64 = AtomicU64::new(0);
 /// another class, is refused by its name before any message
 /// (`gpu.surface.window_kind_unsupported`).
 /// The layer is made for `device`, at `extent`, with `desc` (P84, P111); its child view (AppKit) or
-/// the layer itself (UIKit) goes in the table of the main thread. Off the image: it allocates.
+/// the layer itself (UIKit) goes in the table of the main thread. `times` says what the surface
+/// keeps of the times of its presentations (P149): the places of their history, and whether an
+/// image presented is kept until its time. Off the image: it allocates.
 pub fn create_surface(
     device: &BridgeDevice,
     window: &WindowHandle<'_>,
     desc: &LayerDesc,
     extent: LayerExtent,
+    times: SurfaceTimes,
     main: MainThreadMarker,
 ) -> Result<BridgeSurface, BridgeError> {
     crate::autorelease::per_call(|| {
@@ -798,7 +889,11 @@ pub fn create_surface(
         layer.setDrawableSize(size_of(extent));
         let host = attach(window, &layer, main)?;
         host.fit(extent.width)?;
-        let shared = Arc::new(SurfaceShared::default());
+        let images = layer.maximumDrawableCount();
+        let shared = Arc::new(SurfaceShared::new(
+            images,
+            times.mode == PresentedTimesMode::Keep,
+        ));
         let placed = with_table(main, |table| {
             table.insert(Held {
                 host,
@@ -822,7 +917,7 @@ pub fn create_surface(
                 queue.addResidencySet(&images);
             }
         }
-        let (home, held) = sync_channel(layer.maximumDrawableCount());
+        let (home, held) = sync_channel(images);
         Ok(BridgeSurface {
             id: NEXT_SURFACE.fetch_add(1, Ordering::Relaxed),
             device: device.id(),
@@ -842,6 +937,8 @@ pub fn create_surface(
             missed: 0,
             acquire_expired: 0,
             last_acquire_wait_ns: 0,
+            mode: times.mode,
+            times: TimeKeeper::new(images, times.history_images.get()),
         })
     })
 }
@@ -946,7 +1043,51 @@ impl BridgeSurface {
             past_times: self.shared.past_times.load(Ordering::Relaxed),
             link_refused: self.shared.refused.load(Ordering::Relaxed),
             delegate_off_main: self.shared.delegate_off_main.load(Ordering::Relaxed),
+            skipped: self.times.counts().skipped,
+            times_overwritten: self.times.counts().overwritten,
+            without_time: self.times.counts().without_time
+                + self.shared.lost_returns.load(Ordering::Relaxed),
         }
+    }
+
+    /// The times of its presentations, oldest first, in two parts (F21 `presented_times`; P149):
+    /// the history already written, without any native call. Under Metal, a time is known once an
+    /// image kept has it, read at `acquire`, `link_update` and `present`; with
+    /// [`PresentedTimesMode::Estimate`], every time is `Estimated`. In seconds of the clock of Core
+    /// Animation.
+    pub fn presented_times(&self) -> [&[PresentedTime]; 2] {
+        self.times.history()
+    }
+
+    /// Reads the images presented (P149), on the thread of presentation: those back from their
+    /// batch are kept, the oldest kept let go without a time at the bound of the layer; then the
+    /// time of each kept image is read, and those settled enter the history. Nothing under
+    /// [`PresentedTimesMode::Estimate`].
+    ///
+    /// Cost: one pop per image back and one message for its identity; one message per image kept
+    /// (`presentedTime`); one read of the clock only when one is let go without a time. No
+    /// allocation, no lock.
+    pub(crate) fn read_presented(&mut self) {
+        if self.mode == PresentedTimesMode::Estimate {
+            return;
+        }
+        while let Some(back) = self.shared.returned.pop() {
+            let drawable_id = back.image.0.drawableID();
+            self.times
+                .keep(back.image, drawable_id, back.expected, media_time);
+        }
+        self.times.read(|image| image.0.presentedTime());
+    }
+
+    /// The time of an image presented by a surface set to estimate (P149): the time aimed at, or
+    /// the link's, or now. One message for its identity, and a read of the clock without either.
+    pub(crate) fn estimate_presented(&mut self, image: &SurfaceImage, aimed: Option<f64>) {
+        if self.mode != PresentedTimesMode::Estimate {
+            return;
+        }
+        let drawable_id = image.drawable_id().unwrap_or_default();
+        let seconds = aimed.or(image.expected).unwrap_or_else(media_time);
+        self.times.estimate(drawable_id, seconds);
     }
 
     /// Sets the layer to `desc` (F21 `configure`; P84, P111), from the thread that holds the
@@ -1101,13 +1242,16 @@ impl BridgeSurface {
     /// `acquire`, and replaces one held before, let go without presentation and counted (P157).
     /// `None` without a link, or with no update since the last.
     ///
-    /// Cost: one receive on the sink. No allocation.
+    /// Cost: the reading of the images presented (`read_presented`), one receive on the sink. No
+    /// allocation.
     pub fn link_update(&mut self) -> Option<LinkUpdate> {
+        self.read_presented();
         let newest = self.sink.as_ref()?.try_recv().ok()?;
-        if self.link_image.replace(newest.image).is_some() {
+        let update = newest.update;
+        if self.link_image.replace(newest).is_some() {
             self.shared.refused.fetch_add(1, Ordering::Relaxed);
         }
-        Some(newest.update)
+        Some(update)
     }
 
     /// Takes an image to present (F21 `acquire`; P86, P150, P157, P181): an image held by the
@@ -1121,20 +1265,24 @@ impl BridgeSurface {
     /// of the clock of Core Animation, and an image not given in the bound is counted
     /// (`acquire_expired`). `None` is counted. In a pool of its own.
     ///
-    /// Cost: one receive on the channel of the held images; under the link, one more receive at
-    /// most; without, one message and two reads of the clock. No allocation.
+    /// Cost: the reading of the images presented (`read_presented`); one receive on the channel of
+    /// the held images; under the link, one more receive at most; without, one message and two
+    /// reads of the clock. No allocation.
     pub fn acquire(&mut self) -> Option<SurfaceImage> {
         crate::autorelease::per_call(|| {
+            // Before `nextDrawable`: the images that have their time are let go first (P149).
+            self.read_presented();
             while let Ok(held) = self.held.try_recv() {
                 if held.generation == self.generation {
-                    return Some(self.image(held.image));
+                    return Some(self.image(held.image, held.expected));
                 }
             }
             let taken = match &self.sink {
                 Some(sink) => self
                     .link_image
                     .take()
-                    .or_else(|| sink.try_recv().ok().map(|newest| newest.image)),
+                    .or_else(|| sink.try_recv().ok())
+                    .map(|newest| (newest.image, Some(newest.update.target_display))),
                 None => {
                     let began = CACurrentMediaTime();
                     let made = self.layer.0.nextDrawable().map(LayerImage);
@@ -1142,11 +1290,11 @@ impl BridgeSurface {
                     if made.is_none() {
                         self.acquire_expired += 1;
                     }
-                    made
+                    made.map(|image| (image, None))
                 }
             };
             match taken {
-                Some(image) => Some(self.image(image)),
+                Some((image, expected)) => Some(self.image(image, expected)),
                 None => {
                     self.missed += 1;
                     None
@@ -1191,11 +1339,12 @@ impl BridgeSurface {
         })
     }
 
-    fn image(&self, image: LayerImage) -> SurfaceImage {
+    fn image(&self, image: LayerImage, expected: Option<f64>) -> SurfaceImage {
         SurfaceImage {
             surface: self.id,
             generation: self.generation,
             image: Some(image),
+            expected,
             home: self.home.clone(),
             shared: Arc::clone(&self.shared),
             timed: false,
@@ -1269,8 +1418,11 @@ pub struct SurfaceImage {
     surface: u64,
     generation: u64,
     image: Option<LayerImage>,
+    /// The time the system expects it to show, for an image of the link.
+    expected: Option<f64>,
     home: SyncSender<HeldImage>,
-    /// What its surface shares: its link, and the presentations at a time (P158).
+    /// What its surface shares: its link, the presentations at a time (P158), and the way back of
+    /// the images presented (P149).
     shared: Arc<SurfaceShared>,
     /// Whether it is accepted for a presentation at a time.
     timed: bool,
@@ -1327,10 +1479,15 @@ impl SurfaceImage {
         drop(self.image.take());
     }
 
-    /// Takes the drawable out for its presentation: once taken, nothing gives it back to the
-    /// surface (P153).
-    pub(crate) fn take_presented(&mut self) -> Option<LayerImage> {
-        self.image.take()
+    /// Takes the drawable out for its presentation, aimed at `aimed` if at a time: once taken,
+    /// nothing gives it back to its surface as an image to present (P153); once its batch is
+    /// done, it goes back to be kept until its time (P149). One count of what its surface shares.
+    pub(crate) fn take_presented(&mut self, aimed: Option<f64>) -> Option<PresentedImage> {
+        self.image.take().map(|image| PresentedImage {
+            image,
+            expected: aimed.or(self.expected),
+            shared: Arc::clone(&self.shared),
+        })
     }
 }
 
@@ -1345,6 +1502,7 @@ impl Drop for SurfaceImage {
             let _ = self.home.try_send(HeldImage {
                 image,
                 generation: self.generation,
+                expected: self.expected,
             });
         }
     }
