@@ -13,9 +13,10 @@ use crate::change::step::one_version;
 use crate::change::{NodeSet, WorldVersion};
 use crate::deferred::{ApplyReport, AuthorityCheck};
 use crate::entity::world::World;
+use crate::registry::RekeyReport;
 use crate::registry::decl::ComponentSet;
 use crate::registry::error::EcsError;
-use crate::registry::frozen::TypeRegistry;
+use crate::registry::frozen::{FrozenTypes, TypeRegistry};
 use crate::registry::rules::EcsRules;
 use crate::resource::ResourceSet;
 use crate::stage::decl::{BuiltSystem, SystemDecl, SystemSetup};
@@ -157,7 +158,7 @@ struct KeptSystem {
 /// A world of the types a test declares, and those of the socle: what a system is tested on
 /// alone. It is a `World` (`Deref`), with `run` to play a system and apply its changes. It
 /// keeps each system it ran, so that a run compares with the one before, as in a graph; when
-/// the mode of authority of the world changes, it builds them again for the new mode.
+/// the mode of authority of the world or its types change, it builds them again for them.
 pub struct TestWorld {
     world: World,
     /// The systems kept, gathered for the preparation of the world.
@@ -165,6 +166,8 @@ pub struct TestWorld {
     kept: Vec<KeptSystem>,
     /// The mode of authority the systems kept were built for.
     mode: AuthorityCheck,
+    /// The freeze of the types the systems kept were built for (`FrozenTypes::stamp`).
+    stamp: u64,
 }
 
 impl TestWorld {
@@ -187,6 +190,7 @@ impl TestWorld {
         Ok(Self {
             systems: GraphSystems::new(world.id(), &types),
             mode: world.authority_check(),
+            stamp: types.stamp(),
             world,
             kept: Vec::new(),
         })
@@ -210,8 +214,9 @@ impl TestWorld {
 
     /// Plays `system` alone at the rank `rank` of the graph of the test world
     /// (`GraphSlot::TESTS`), as `World::run_system_alone_at` does, its node kept: built at its
-    /// first run for the mode of authority of the world (every system kept built again when
-    /// that mode changed since: each then runs as at its first run), the systems kept checked
+    /// first run for the mode of authority and the types of the world (every system kept built
+    /// again when one of them changed since: each then runs as at its first run), the systems
+    /// kept checked
     /// as one graph (`GraphSystems::check`), the world prepared again for every system kept and
     /// the node bound at each. Its deferred changes wait for `write_queued_now`. A system of the
     /// authority in a world whose authority is elsewhere is left out: it does not run, and
@@ -224,7 +229,7 @@ impl TestWorld {
         if self.world.step.is_some() {
             return Err(EcsError::StepOpen);
         }
-        if self.world.authority_check() != self.mode {
+        if self.world.authority_check() != self.mode || self.world.types().stamp() != self.stamp {
             self.rebuild()?;
         }
         let at = match self.kept.iter().position(|kept| kept.rank == rank) {
@@ -280,7 +285,21 @@ impl TestWorld {
         self.systems = systems;
         self.kept = kept;
         self.mode = self.world.authority_check();
+        self.stamp = self.world.types().stamp();
         Ok(())
+    }
+
+    /// Gives the types of the world the keys of `types`, as a host does when the code of the
+    /// game is reloaded (`World::rekey`): the nodes of the systems kept, which hold shares of
+    /// the storage, are let go first, then every system kept is built again for the types the
+    /// world then has, so that it still runs; then the refusal, if any, is said.
+    pub fn rekey(&mut self, types: &FrozenTypes) -> Result<RekeyReport, EcsError> {
+        for kept in &mut self.kept {
+            kept.node = None;
+        }
+        let rekeyed = self.world.rekey(types);
+        self.rebuild()?;
+        rekeyed
     }
 
     /// Sets the mode of authority of the world as a host does (docs/design/ecs.md amendment 25

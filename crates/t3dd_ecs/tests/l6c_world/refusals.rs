@@ -436,3 +436,38 @@ fn a_rekey_to_the_same_freeze_changes_nothing() -> Outcome {
     assert_eq!(bind_refusal(nudge.into_node_spec(), &mut binding), None);
     Ok(())
 }
+
+#[test]
+fn a_test_world_runs_its_systems_after_rekey() -> Outcome {
+    let page = crate::machine::rules().facts.page_bytes;
+    let mut world = t3dd_ecs::TestWorld::new(
+        IN_ORDER.components,
+        IN_ORDER.resources,
+        &crate::machine::rules_with_chunk(page, 1),
+    )?;
+    let one = world.create_now(&mut crate::support::member(0))?;
+    let speed_of = |world: &World| -> Result<Option<Speed>, EcsError> {
+        let value = world.read_reflected(one, key::<Speed>(world)?)?;
+        Ok(t3dd_reflect::value_as::<Speed>(&*value).copied())
+    };
+    // New keys given to the world itself, before any system ran: the first run builds its
+    // system for them.
+    World::rekey(&mut world, &types(&REVERSED)?)?;
+    world.run(&NUDGE)?;
+    let mut speed = speed_of(&world)?.ok_or("a speed")?;
+    // New keys refused, then taken, through the test world: the system kept, built again,
+    // runs on as before after each.
+    let wide = Modules {
+        components: &[&FIRST_WIDE, &SECOND],
+        resources: IN_ORDER.resources,
+    };
+    assert!(world.rekey(&types(&wide)?).is_err());
+    world.run(&NUDGE)?;
+    speed.x += 1.0;
+    assert_eq!(speed_of(&world)?, Some(speed));
+    world.rekey(&types(&IN_ORDER)?)?;
+    world.run(&NUDGE)?;
+    speed.x += 1.0;
+    assert_eq!(speed_of(&world)?, Some(speed));
+    Ok(())
+}
