@@ -552,9 +552,12 @@ column keeps its chunks, its marks and its version, each entity its place, each 
 number; resources keep their values, queues of events their events and their readers, the
 structure log its records, written again at the new keys so that a reader of the log misses
 nothing. A type the new code no longer declares is forgotten if the world holds nothing of
-it; a type new comes with an empty store. The answer, a `RekeyReport`, says how many types
-were kept, added and forgotten, the archetypes renumbered and the records of the log
-rewritten.
+it; a type new comes with an empty store. A record of the log about a type forgotten (a keyed
+value or a link given, then taken back) is kept, and names no type: never the type that took
+its key. The answer, a `RekeyReport`, says how many types were kept, added and forgotten, the
+archetypes renumbered, the records of the log rewritten, and those of them left without a
+type (`log_records_without_type`): a reader of the log by stable name reads them as a change
+of a type it cannot name.
 
 Do it in the service batch, out of a step, once every graph of the world is let go:
 
@@ -563,13 +566,23 @@ Do it in the service batch, out of a step, once every graph of the world is let 
 2. `world.rekey(&types)`.
 3. Build every system again from `world.types()`, prepare the world for the new graphs and
    bind them, as above. What was built for the old keys is refused where it meets the world,
-   with `ecs.types_changed`: a `GraphSystems` at `prepare_systems`, the node of a system at
-   its binding, a query at `world.query`. A creation batch made for the old types is refused
-   with `ecs.wrong_type`.
+   with `ecs.types_changed`: a `GraphSystems` at `prepare_systems`, the node of a system, of a
+   point of application (`apply_nodes`) or of the step `trim` (`trim_nodes`) at its binding,
+   before it takes any share, a query at `world.query`. A creation batch made for the old types
+   is refused with `ecs.wrong_type`.
 
 An observer of the structure that keeps a key of a type from one call to the next reads its
 new key in the `KeyMap` it is given (`StructureObserver::rekeyed`); one that reads its keys in
 the types of the world at each call has nothing to do.
+
+What a tool took from the types before keeps the old keys: a `ComponentKey`, a `ResourceKey`
+or an `EventKey` names another type, or none, once the world has new ones. Read it again in
+`world.types()`, by the type (`key_of::<T>()`) or by its stable name. A reader of events added
+by hand (`world.add_event_reader::<E>(name)`) is kept, with its cursor and its losses, but its
+former `EventReaderId` is refused (`ecs.stale`, `ecs.wrong_type` or `ecs.unknown_type`, never a
+read of another type): find it again with `world.event_reader::<E>(name)`, out of a step. The
+readers of the inboxes of systems are found again when the world is prepared for the new
+graphs.
 
 A refusal (`ecs.rekey_refused`, the reason in `RekeyRefusal`) leaves the world exactly as it
 was: everything is checked, and every table at the new keys made beside the world, before
