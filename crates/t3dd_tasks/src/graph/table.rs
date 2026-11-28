@@ -568,9 +568,14 @@ impl GraphRuntime {
     /// Empties `slot` without giving it back (a track that changes its graph): no run may be in
     /// flight; its reservation and its generation stay, its version moves, the places of the
     /// inboxes its body kept are given back and its stacks of panics kept for the pump; the body
-    /// comes back, none for a slot already empty. A swap of pointer, no allocation. Off the
-    /// frame.
-    pub(crate) fn clear(&self, slot: GraphSlot) -> Result<Option<Arc<GraphBody>>, GraphError> {
+    /// comes back, none for a slot already empty. The body also goes to the retired ones, as a
+    /// body replaced does: the caches of the participants are cleaned of it, and its last
+    /// reference is never a participant's. A swap of pointer, no allocation. Off the frame.
+    pub(crate) fn clear(
+        &self,
+        shared: &Shared,
+        slot: GraphSlot,
+    ) -> Result<Option<Arc<GraphBody>>, GraphError> {
         let state = self.reserved(slot)?;
         if state
             .run
@@ -588,15 +593,22 @@ impl GraphRuntime {
             state.run.busy.store(false, Ordering::Release);
             return Err(GraphError::Busy);
         };
+        // A place among the retired ones first, never a body left to a participant's cache.
+        if cell.is_some() && !self.reserve_retirement() {
+            drop(cell);
+            state.run.busy.store(false, Ordering::Release);
+            return Err(GraphError::RetiredFull);
+        }
         let old = cell.take();
         drop(cell);
         if old.is_some() {
             state.version.fetch_add(1, Ordering::AcqRel);
         }
         state.run.busy.store(false, Ordering::Release);
-        if let Some(old) = old.as_deref() {
+        if let Some(old) = old.as_ref() {
             self.unkeep_inbox(old);
             self.keep_stacks(old);
+            self.retire(shared, Arc::clone(old));
         }
         Ok(old)
     }

@@ -144,12 +144,13 @@ impl Scheduler {
     ///
     /// # Errors
     ///
-    /// `task.graph_busy` (a run in flight: a fault named, never a wait), `task.unknown_graph`.
+    /// `task.graph_busy` (a run in flight: a fault named, never a wait), `task.unknown_graph`,
+    /// `task.graph_retired_full`.
     pub fn clear_graph(&self, slot: GraphSlot) -> Result<Option<BoundGraph>, GraphError> {
         Ok(self
             .shared
             .graphs
-            .clear(slot)?
+            .clear(&self.shared, slot)?
             .map(|body| BoundGraph { body }))
     }
 
