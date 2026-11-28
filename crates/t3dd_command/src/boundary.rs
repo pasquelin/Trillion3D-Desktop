@@ -407,11 +407,14 @@ pub struct BoundaryInput<'w> {
     pub world: &'w mut dyn WorldAccess,
     /// The history of the documents of the track.
     pub steps: &'w mut dyn StepSink,
-    /// The step that begins.
+    /// The step that begins; in a lot without a step, the step still to open.
     pub tick: TickIndex,
     /// Whether this lot opens the step `tick`. A lot without a step (a track paused, settings
     /// alone) applies the calls of the surfaces and plays no game action: those dated for
-    /// `tick` wait for the lot that opens it.
+    /// `tick` wait for the lot that opens it, and those without a date are given `tick`, not
+    /// the step after. It carries in `tick` the step still to open, the number the lot that
+    /// opens it will carry: the ranks of the calls go on from one boundary of a step to the
+    /// next, and another number would start them again at zero and double them.
     pub opens_step: bool,
     /// The track.
     pub track: TrackId,
@@ -635,7 +638,11 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     let Some(inbound) = registry.track(track) else {
         return report;
     };
-    inbound.next_tick.store(tick.0 + 1, Ordering::Release);
+    // The step given to the game actions without a date: the next one once this lot opens
+    // `tick`; a lot without a step leaves it at `tick`, the first step opened plays them.
+    if opens_step {
+        inbound.next_tick.store(tick.0 + 1, Ordering::Release);
+    }
     // The delay of `busy` the gate advises for this track: the budget of the version applied
     // to its world, published when it changes.
     if commands.published_retry != Some(budget) {

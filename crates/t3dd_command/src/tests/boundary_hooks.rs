@@ -593,6 +593,28 @@ fn a_lot_without_step_plays_no_dated_action() -> Outcome {
 }
 
 #[test]
+fn an_undated_action_in_a_pause_plays_at_the_first_step_opened() -> Outcome {
+    let registry = registry()?;
+    let mut track = track_of(&registry, 1)?;
+    let mut player = agent(60, 0);
+    let tick = track.tick;
+    // A pause: a lot without a step, then a game action without a date.
+    track.lot_without_step(&registry);
+    let action = moved(&registry, &mut player, 7)?;
+    // The lot that opens the step plays it there, not a step later.
+    let report = track.step(&registry);
+    assert_eq!(report.play_applied, 1);
+    assert_eq!(track.world.moves, [(0, 7)]);
+    let answered = drain(&registry);
+    assert!(
+        answered.iter().any(|envelope| envelope.invocation == action
+            && envelope.applied_at_tick == Some(TickIndex(tick))),
+        "{answered:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn same_ranks_and_identities_on_replay() -> Outcome {
     let played = PlayedStep::play()?.outcome();
     assert_eq!(played.0.len(), 4);
