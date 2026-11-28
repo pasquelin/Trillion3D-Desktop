@@ -2011,7 +2011,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_read_from_before_a_hot_reload_moves_no_watch() -> Result<(), String> {
+    fn a_read_prepared_before_a_new_generation_takes_nothing() -> Result<(), String> {
         let generation = Arc::new(std::sync::atomic::AtomicU64::new(1));
         let mut server = McpServer::new(
             Box::new(Moving(Arc::clone(&generation))),

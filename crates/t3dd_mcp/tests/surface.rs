@@ -3653,7 +3653,7 @@ fn watches_go_on_after_a_hot_reload() -> Outcome {
 }
 
 #[test]
-fn a_hot_reload_during_a_read_that_watches_loses_nothing() -> Outcome {
+fn a_read_from_before_a_hot_reload_moves_no_watch() -> Outcome {
     let settings = watching_settings()?;
     for served in BOTH {
         let (server, host) = EventHost::over(&[], &settings)?;
