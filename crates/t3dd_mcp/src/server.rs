@@ -2069,12 +2069,9 @@ pub(crate) mod tests {
     fn closed_subscriptions_leave_no_entry() -> Result<(), String> {
         let mut server = McpServer::new(Box::new(EmptyTopics), McpSettings::default());
         let uri = "t3dd://events/job.finished";
-        let meta = json!({
-            META_PROTOCOL_VERSION: PROTOCOL_LATEST,
-            META_CLIENT_CAPABILITIES: {},
-        });
         let id = Value::from(1);
-        let params = json!({"notifications": {"resourceSubscriptions": [uri]}, "_meta": meta});
+        let params =
+            json!({"notifications": {"resourceSubscriptions": [uri]}, "_meta": latest_meta()});
         let opened = server.prepare_listen(&id, &params);
         opened_through(&mut server, &EmptyTopics, opened)?;
         assert_eq!(server.open_subscriptions(), 1);

@@ -2479,7 +2479,8 @@ struct Published {
 /// The read after whose first answer the host of the tests does what the test asked.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Answered {
-    /// A read of the level of topics (`newest`): the first read of a subscription.
+    /// A read of the level of topics (`newest`): the first read of a subscription, or a
+    /// client's read of a resource without a number.
     Level,
     /// A read that watches all its topics at once, and brings events.
     Watch,

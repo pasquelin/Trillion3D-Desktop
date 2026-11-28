@@ -186,7 +186,7 @@ pub(crate) fn tools_list(
 ) {
     let latest = request_revision(params);
     let page = refreshed.and_then(|changed| {
-        changed_lines(changed, latest.as_ref().is_ok_and(|latest| *latest), lines);
+        changed_lines(changed, matches!(latest, Ok(true)), lines);
         let latest = latest?;
         let cursor = params["cursor"].as_str();
         Ok((server.tools_page(cursor)?, latest))

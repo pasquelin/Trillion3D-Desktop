@@ -4,10 +4,9 @@ An AI agent connected to the engine over MCP (on the standard input and output o
 or over HTTP, see below) reaches the commands of the engine as tools; in the mode `search` of
 `mcp.exposure`, the default, through three meta-tools, besides the tools of `mcp.pinned`:
 `command.search` finds a command, `command.describe` gives its schema, `command.call` calls it.
-It can also **follow what happens in the engine** without
-asking again and again: each topic of events is a resource the agent lists, reads, and
-subscribes to; the server tells the agent when the resource has something new, and the agent
-reads it again.
+It can also **follow what happens in the engine** without asking again and again: each topic
+of events is a resource the agent lists, reads, and subscribes to; the server tells the agent
+when the resource has something new, and the agent reads it again.
 
 Both revisions of MCP are served, `2026-07-28` and `2025-11-25`, by both servers (the one on
 `rmcp` and the minimal one of the engine), with the same messages. Each revision has its one
