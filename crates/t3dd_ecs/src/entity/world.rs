@@ -3911,4 +3911,26 @@ mod tests {
         assert!(!rewind.abandoned(Some(start)));
         Ok(())
     }
+
+    /// An application begun waits for its end before new keys: refused `DeferredPending`
+    /// while its plan waits for its node "entities and log", whatever the lanes hold.
+    #[test]
+    fn a_rekey_waits_for_an_application_begun() -> Result<(), EcsError> {
+        let mut world = move_world()?;
+        let mut registry = TypeRegistry::new();
+        registry.declare(&MOVE_TYPES);
+        let types = registry.freeze()?;
+        world.plan_application()?;
+        assert!(!world.cells.deferred.pending());
+        assert_eq!(
+            world.rekey(&types).err(),
+            Some(EcsError::RekeyRefused {
+                ty: None,
+                reason: crate::registry::error::RekeyRefusal::DeferredPending,
+            })
+        );
+        world.end_application(false)?;
+        world.rekey(&types)?;
+        Ok(())
+    }
 }

@@ -267,7 +267,54 @@ fn rekey_refused_in_a_step_or_while_changes_wait() -> Outcome {
     assert_eq!(whole(&world, since)?, in_step);
     world.abandon_step();
     world.rekey(&reversed)?;
+    // A command a system sent, applied, waiting for the next step to run.
+    let sender = world.add_writer(SystemId(NodeRank(2)))?;
+    world.begin_writes(sender, 1)?;
+    world.write_deferred(sender, 0, 0, &mut |deferred| {
+        deferred.send::<reload::WaitCommand>(WaitArgs { count: 1 });
+    })?;
+    world.write_queued_now()?;
+    let waiting = whole(&world, since)?;
+    assert_eq!(
+        world.rekey(&types(&IN_ORDER)?).err(),
+        Some(EcsError::RekeyRefused {
+            ty: None,
+            reason: RekeyRefusal::DeferredPending,
+        })
+    );
+    assert_eq!(whole(&world, since)?, waiting);
     Ok(())
+}
+
+/// What the command of the trial takes.
+#[t3dd_command::command_args]
+#[reflect(name = "reload.wait_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WaitArgs {
+    /// A count, read by no one.
+    #[reflect(range(0..=9))]
+    pub count: u32,
+}
+
+/// The command of the trial: one a system sends, which waits for the next step.
+#[t3dd_command::command_set(module = "reload")]
+pub mod reload {
+    use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx};
+
+    use super::WaitArgs;
+
+    /// Do nothing, at the next step.
+    #[command(name = "reload.wait", play = input, rate = 30 per second, alloc_free,
+              example(args = r#"{"count": 1}"#))]
+    pub fn wait(_args: WaitArgs, _ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
+        Ok(NoResult::default())
+    }
+
+    /// What `reload.wait` would change: nothing.
+    #[plan]
+    pub fn wait_plan(_args: &WaitArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
 }
 
 #[test]
