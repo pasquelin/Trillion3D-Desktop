@@ -606,6 +606,19 @@ fn switch_accesses_are_read_and_write() -> Outcome {
     Ok(())
 }
 
+/// What each access of a step of the walk that allocates nothing gave, counted apart.
+#[derive(Clone, Copy, Default, Debug)]
+struct Seen {
+    /// The lamps on or marked, read by runs.
+    lamps: usize,
+    /// The flags flipped by runs.
+    flags: usize,
+    /// The lamps flipped or marked, row by row.
+    rows: usize,
+    /// The lamps on, read by handle.
+    handles: usize,
+}
+
 #[test]
 fn switch_walk_allocates_nothing() -> Outcome {
     let mut world = world()?;
@@ -620,25 +633,23 @@ fn switch_walk_allocates_nothing() -> Outcome {
     let ran = NodeSet::with_capacity(NODES);
     // From the base of a step to the next: its nodes, then the version of the boundary.
     let stride = u64::from(NODES) + 1;
-    let mut frame = |world: &mut World, base: u64| -> Result<usize, EcsError> {
+    let mut frame = |world: &mut World, base: u64| -> Result<Seen, EcsError> {
         // The base of the last step: what it wrote is after it.
         let since = WorldVersion(base - stride);
         open(world, base)?;
-        // The rows the walk by runs keeps: those the last step flipped.
-        let mut kept = 0;
-        let mut seen = 0;
+        let mut seen = Seen::default();
+        // By runs: the rows the last step flipped, their lamps read, every other flag flipped.
         world.query(&mut runs, since)?.for_each_run(|view| {
             let len = view.len();
-            kept += len;
             let (lamps, mut flags) = view.split();
             if lamps.any_on() || lamps.any_marked_since(since) {
-                seen += (0..len).filter(|&at| lamps.is_on(at)).count();
-                seen += (0..len).filter(|&at| lamps.marked_since(at, since)).count();
+                seen.lamps += (0..len).filter(|&at| lamps.is_on(at)).count();
+                seen.lamps += (0..len).filter(|&at| lamps.marked_since(at, since)).count();
             }
             if flags.present() {
                 for at in (0..len).step_by(EVERY_OTHER) {
                     let on = flags.is_on(at);
-                    seen += usize::from(flags.set(at, !on));
+                    seen.flags += usize::from(flags.set(at, !on));
                 }
             }
         })?;
@@ -647,27 +658,31 @@ fn switch_walk_allocates_nothing() -> Outcome {
         world.query(&mut rows, since)?.for_each(|mut row| {
             let on = row.is_on();
             let flip = rank.is_multiple_of(FLIP_EVERY);
-            seen += usize::from(row.set(on != flip)) + usize::from(row.marked_since(since));
+            seen.rows += usize::from(row.set(on != flip)) + usize::from(row.marked_since(since));
             rank += 1;
         })?;
         {
             let query = world.query(&mut handles, since)?;
             for &body in &bodies {
-                seen += usize::from(query.get(body)?.is_on());
+                seen.handles += usize::from(query.get(body)?.is_on());
             }
         }
         world.written_in(steps(base), &ran);
-        Ok(kept.min(seen))
+        Ok(seen)
     };
     let mut base = FIRST_STEP;
     for _ in 0..WARM_STEPS {
         frame(&mut world, base)?;
         base += stride;
     }
-    let mut outcome = Ok(0);
+    let mut outcome = Ok(Seen::default());
     let allocations = allocation_counter::measure(|| outcome = frame(&mut world, base)).count_total;
-    // The walk by runs kept rows, and every access read them.
-    assert!(outcome? > 0);
+    // Every access ran on rows in the step measured.
+    let seen = outcome?;
+    assert!(seen.lamps > 0, "{seen:?}");
+    assert!(seen.flags > 0, "{seen:?}");
+    assert!(seen.rows > 0, "{seen:?}");
+    assert!(seen.handles > 0, "{seen:?}");
     assert_eq!(allocations, 0);
     Ok(())
 }
