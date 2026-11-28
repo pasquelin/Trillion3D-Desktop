@@ -37,25 +37,32 @@ use self::manifest::Package;
 use self::read::Declarations;
 pub use self::violation::Violation;
 
-/// The games of the workspace whose graph is checked, relative to the workspace root: the
-/// default of the setting `dev.crate_graph.game_workspaces`, the only game of the
-/// workspace in P1.
-pub const DEFAULT_GAME_WORKSPACES: [&str; 1] = ["examples/p1-simulation"];
-
-/// What the check is given beyond the workspace: the values of its settings. Until the
-/// settings registry reaches the tooling, they are their defaults
-/// (`docs/design/workspace.md`, §15.12).
+/// What the check is given beyond the workspace: the values of its settings, resolved by the
+/// registry of the settings of the tooling (`docs/design/workspace.md`, §15.12), or, for a
+/// test, their defaults.
 #[derive(Debug, Clone)]
 pub struct Settings {
     /// The games whose graph is checked, relative to the workspace root.
     pub game_workspaces: Vec<PathBuf>,
 }
 
-impl Default for Settings {
-    fn default() -> Self {
+impl Settings {
+    /// The settings of the check, from the values `held` of its settings.
+    pub fn of(held: &crate::settings::CrateGraphSettings) -> Self {
         Self {
-            game_workspaces: DEFAULT_GAME_WORKSPACES.map(PathBuf::from).to_vec(),
+            game_workspaces: crate::settings::texts(&held.game_workspaces)
+                .into_iter()
+                .map(PathBuf::from)
+                .collect(),
         }
+    }
+}
+
+impl Default for Settings {
+    /// The defaults of the settings, read from their declaration
+    /// (`crate::settings::CrateGraphSettings`).
+    fn default() -> Self {
+        Self::of(&crate::settings::CrateGraphSettings::default())
     }
 }
 

@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -93,7 +94,7 @@ const BUILD_SCRIPT_QUALIFIER: &str = "build script";
 
 /// Kinds of Cargo target that are a library other crates link: a unit of one is named by
 /// its crate alone, and the probe function of the incremental measure can be written in it.
-pub(super) const LIBRARY_KINDS: [&str; 5] = ["lib", "rlib", "dylib", "cdylib", "staticlib"];
+pub(super) const LIBRARY_KINDS: &[&str] = &["lib", "rlib", "dylib", "cdylib", "staticlib"];
 
 /// Kind of Cargo target of a procedural-macro crate: a library too, built for the machine
 /// that builds.
@@ -112,14 +113,6 @@ const PRIMING_STEP: &str = "priming";
 
 /// The extension of what a build wrote on its error stream.
 const LOG_EXTENSION: &str = "log";
-
-/// Number of lines of its log that the error of a failed build shows. The whole log stays
-/// on disk, and the error names it.
-const FAILED_BUILD_LOG_LINES: usize = 20;
-
-/// Size of the pieces in which the end of a log is read, from its end, until it holds
-/// enough lines.
-const LOG_READ_CHUNK: u64 = 8 * 1024;
 
 /// Runs the builds of a measure.
 pub(super) struct Builder<'a> {
@@ -206,7 +199,12 @@ impl Builder<'_> {
         if !status.success() {
             // The log explains the failure; when it cannot be read, its path and the
             // status still do.
-            let last_lines = last_lines(&log_path, FAILED_BUILD_LOG_LINES).unwrap_or_default();
+            let last_lines = last_lines(
+                &log_path,
+                self.options.failed_log_lines,
+                self.options.log_read_chunk_bytes,
+            )
+            .unwrap_or_default();
             return Err(process::failure(
                 &command,
                 status,
@@ -369,8 +367,9 @@ fn wait_within(mut child: Child, limit: Option<Duration>) -> io::Result<(ExitSta
     status.map(|status| (status, stopped))
 }
 
-/// The last `count` lines of a file, read from its end: a long log is not loaded whole.
-fn last_lines(path: &Path, count: usize) -> io::Result<String> {
+/// The last `count` lines of a file, read from its end in pieces of `chunk_bytes` bytes: a
+/// long log is not loaded whole.
+fn last_lines(path: &Path, count: usize, chunk_bytes: NonZeroU64) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut start = file.metadata()?.len();
     // The pieces read, the last of the file first, and the line breaks they hold.
@@ -379,7 +378,7 @@ fn last_lines(path: &Path, count: usize) -> io::Result<String> {
     // One line more than asked is enough to know where the first one asked starts; a
     // final line break does not start a line.
     while start > 0 && line_breaks <= count {
-        let chunk_start = start.saturating_sub(LOG_READ_CHUNK);
+        let chunk_start = start.saturating_sub(chunk_bytes.get());
         let length = usize::try_from(start - chunk_start).map_err(io::Error::other)?;
         let mut chunk = vec![0; length];
         file.seek(SeekFrom::Start(chunk_start))?;
@@ -721,7 +720,7 @@ mod tests {
         let directory = TemporaryDirectory::create("stop-tree")?;
         let group_file = directory.path().join("group");
         let child_file = directory.path().join("child");
-        let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold);
+        let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
         let outcome = builder_in(&directory, &options, |builder| {
             // A stand-in for Cargo: says its group, starts a long child, says its number, and
             // waits for it.
@@ -761,7 +760,7 @@ mod tests {
     fn the_measured_command_writes_the_temporary_folder_by_its_variable() -> Result<()> {
         let directory = TemporaryDirectory::create("measured-command")?;
         let elsewhere = TemporaryDirectory::create("measured-command-builds")?;
-        let mut options = crate::build_time::fixture::options(crate::build_time::Measure::Cold);
+        let mut options = crate::build_time::fixture::options(crate::build_time::Measure::Cold)?;
         options.build_directory = Some(elsewhere.path().join("b"));
         let line = builder_in(&directory, &options, |builder| builder.command_line(None))??;
         assert!(line.starts_with("cargo build "), "{line}");
@@ -902,21 +901,24 @@ mod tests {
         let lines: Vec<String> = (0..5_000).map(|line| format!("line {line}")).collect();
         directory.write("log", &format!("{}\n", lines.join("\n")))?;
         let path = directory.path().join("log");
-        let read = |count| last_lines(&path, count).map_err(Error::io("read", &path));
+        let settings = crate::settings::BuildTimeSettings::default();
+        let shown = settings.shown_log_lines();
+        let chunk = settings.log_chunk()?;
+        let read = |count| last_lines(&path, count, chunk).map_err(Error::io("read", &path));
         assert_eq!(read(2)?, "line 4998\nline 4999");
         assert_eq!(read(1)?, "line 4999");
         directory.write("log", "only\n")?;
-        assert_eq!(read(FAILED_BUILD_LOG_LINES)?, "only");
+        assert_eq!(read(shown)?, "only");
         // No line break at the end.
         directory.write("log", "first\nsecond")?;
         assert_eq!(read(1)?, "second");
         // A character of two bytes across the boundary of two pieces read.
-        let piece = usize::try_from(LOG_READ_CHUNK).unwrap_or_default();
+        let piece = usize::try_from(chunk.get()).unwrap_or_default();
         let before = "x".repeat(piece);
         directory.write("log", &format!("{before}\né{}\n", "y".repeat(piece - 2)))?;
         assert_eq!(read(1)?, format!("é{}", "y".repeat(piece - 2)));
         directory.write("log", "")?;
-        assert_eq!(read(FAILED_BUILD_LOG_LINES)?, "");
+        assert_eq!(read(shown)?, "");
         Ok(())
     }
 
