@@ -34,8 +34,8 @@ use t3dd_ecs::{
     EcsRules, Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, WakeAt, World,
     system,
 };
-use t3dd_frame::clock::{ClockMode, SimClock, TrackClock};
-use t3dd_frame::conductor::FrameSettings;
+use t3dd_frame::clock::{ClockMode, SimClock, StepMode, TrackClock};
+use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT};
 use t3dd_frame::settings::FrameIdleSettings;
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTemplate};
 use t3dd_frame::track::TrackState;
@@ -43,7 +43,10 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::SettingValue;
 
 use l2_common::facts::{TEST_L1D_BYTES, test_facts_with_l1d};
-use l2_common::{Probe, Rig, STEP_120, idle_service, locked, wait_for, within, world_of};
+use l2_common::{
+    ImageProbe, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, locked, wait_for,
+    within, world_of,
+};
 use trial::{TestSettings, add_track_in, core, idle};
 
 /// A level the systems of the tests raise.
@@ -84,6 +87,13 @@ const EARLY_UNTIL: u64 = 50;
 
 /// The step due when that track is woken sooner, by its mailbox.
 const EARLY_WAKE: u64 = 17;
+
+/// The steps a track whose steps write nothing plays, held awake, in a mode of its clock that
+/// does not jump over the steps slept.
+const HELD_STEPS: u64 = 4;
+
+/// The images per second of the output a track follows in lockstep, two steps each.
+const LOCKSTEP_IMAGES_HZ: u32 = 60;
 
 /// The steps a track sleeps through without a deadline in
 /// `a_sleep_without_deadline_keeps_game_time`: ten seconds at 120 steps a second.
@@ -247,6 +257,26 @@ fn asleep_until(rig: &mut Rig, track: TrackId, until: TickIndex) -> TrackClock {
 /// The instant halfway through the step `tick` of `clock`: that step is the last due then.
 fn within_step(clock: &TrackClock, tick: u64) -> Nanos {
     Nanos(clock.due_at(TickIndex(tick)).0 + STEP_120 / 2)
+}
+
+/// Cycles `rig` at `now` until `track` played `HELD_STEPS`, `beat` run before each cycle:
+/// its steps write nothing, it never falls asleep in `mode`, and the sleeps it asked are
+/// counted.
+fn held_awake(rig: &mut Rig, track: TrackId, now: Nanos, mode: &str, beat: impl Fn(&mut Rig)) {
+    wait_for(mode, || {
+        beat(rig);
+        rig.cycle(now);
+        assert!(
+            !matches!(state_of(rig, track), TrackState::Asleep { .. }),
+            "asleep in {mode}"
+        );
+        steps_of(rig, track) >= HELD_STEPS
+    });
+    assert!(
+        rig.conductor.sleeps_held(track) > Some(0),
+        "{mode}: {:?}",
+        rig.conductor.sleeps_held(track)
+    );
 }
 
 /// Cycles at the instant of each step from `from`, `steps` of them: each step due is played
@@ -518,6 +548,50 @@ fn an_early_wake_plays_the_last_step_due() {
             after.due_at(TickIndex(EARLY_WAKE + 1)),
             clock.due_at(TickIndex(EARLY_WAKE + 1))
         );
+    });
+}
+
+#[test]
+fn no_sleep_in_a_mode_without_the_jump() {
+    within(|| {
+        // At a variable step, one step per cycle.
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let start = rig.conductor.time();
+        let track = add_track(&mut rig, "l5.variable", &[core(&LEVEL_READER)]);
+        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
+            sim.clock.set_step_mode(StepMode::Variable, start);
+        }
+        held_awake(&mut rig, track, start, "a variable step", |_| {});
+        // Driven by the beats of a source, given here by hand, one per cycle.
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let start = rig.conductor.time();
+        let track = add_track(&mut rig, "l5.external", &[core(&LEVEL_READER)]);
+        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
+            sim.clock.set_external_source(Rate::whole(120));
+            sim.clock.set_mode(ClockMode::External, start);
+        }
+        let beat = |rig: &mut Rig| {
+            if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
+                sim.clock.external_beat(None);
+            }
+        };
+        held_awake(&mut rig, track, start, "external", beat);
+        // In lockstep, two steps per image of the output.
+        let lockstep = FrameSettings {
+            clock_mode: ClockMode::Lockstep,
+            lockstep_substeps: Some(2),
+            ..FrameSettings::default()
+        };
+        let mut rig = Rig::new(2, &lockstep);
+        let track = add_track(&mut rig, "l5.lockstep", &[core(&LEVEL_READER)]);
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        rig.add_stage(
+            MAIN_OUTPUT,
+            TestStage::new(graph, LOCKSTEP_IMAGES_HZ, start),
+        );
+        held_awake(&mut rig, track, start, "lockstep", |_| {});
     });
 }
 

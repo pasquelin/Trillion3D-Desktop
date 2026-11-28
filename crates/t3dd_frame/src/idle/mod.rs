@@ -13,6 +13,9 @@
 //!   them would have changed anything. The step number jumps and the simulated time moves on
 //!   as if they were played, the real anchor kept, with a deadline or without one: a sleep
 //!   never changes the time of the game in real time.
+//! - **Only where the jump is written.** A track falls asleep in `realtime` and
+//!   `as_fast_as_possible` at a fixed step; in `lockstep`, `external` and at a variable step it
+//!   stays awake, the sleeps it asked counted; a change of mode wakes an asleep track first.
 //! - **Nothing is lost at rest.** When no lot is in flight and no track is awake, the loop
 //!   arms the wake of the log before it sleeps: the first record written into an empty ring wakes
 //!   it, and a record written while it arms is either seen by the arming or wakes it.
@@ -29,4 +32,5 @@ mod wake;
 pub(crate) use decide::{AwakeSystems, SleepRule};
 pub(crate) use rest::Rest;
 pub use rest::{RestArming, arm_at_rest, drains_refused};
+pub use wake::jumps_slept_steps;
 pub(crate) use wake::{due_to_wake, wake_track};

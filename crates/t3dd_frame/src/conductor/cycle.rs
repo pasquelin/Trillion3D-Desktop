@@ -27,7 +27,7 @@ use super::service::{ServiceDemand, ServiceSource};
 use super::waiter::{ConductorWaiter, WaitPrecision, WakeCause, WakeHandle};
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
-use crate::idle::{Rest, due_to_wake};
+use crate::idle::{Rest, due_to_wake, jumps_slept_steps};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{ServiceGraph, ServiceHook};
@@ -116,6 +116,8 @@ struct TrackEntry {
     steps: u64,
     /// The steps it skipped asleep, as if they were played.
     slept: u64,
+    /// The sleeps it asked in a mode of its clock that does not jump over the steps slept.
+    sleeps_held: u64,
     /// Whether its graph of service is the main one: only then may it be the main track.
     main_service: bool,
 }
@@ -711,6 +713,13 @@ impl FrameConductor {
         Some(self.entry(track)?.slept)
     }
 
+    /// The sleeps `track` asked in a mode of its clock without the jump over the steps slept
+    /// (`lockstep`, `external`, a variable step), held awake: what `frame.status` says keeps it
+    /// awake, with the mode (`idle::jumps_slept_steps`).
+    pub fn sleeps_held(&self, track: TrackId) -> Option<u64> {
+        Some(self.entry(track)?.sleeps_held)
+    }
+
     /// Whether `track` has a lot in flight.
     pub fn in_flight_of(&self, track: TrackId) -> bool {
         self.entry(track)
@@ -995,6 +1004,7 @@ impl FrameConductor {
             refused: [0; LotKind::TRACK_KINDS],
             steps: 0,
             slept: 0,
+            sleeps_held: 0,
             main_service,
         };
         let place = usize::from(id.to_raw());
@@ -1279,6 +1289,8 @@ impl FrameConductor {
             if let Some(entry) = entry_in(&mut self.entries, id)
                 && core::mem::take(&mut entry.fell_back)
             {
+                // Woken first, in the mode it slept in: a mode never changes under a sleep.
+                entry.slept = entry.slept.saturating_add(self.rest.wake(track, now));
                 track.clock.set_mode(ClockMode::External, now);
             }
         }
@@ -1770,13 +1782,19 @@ impl FrameConductor {
             entry.lockstep_done = true;
         }
         let before = sim.state;
-        let sleep = core::mem::take(&mut lot.sleep);
-        // A track paused meanwhile stays paused: only an awake track falls asleep.
-        match if sim.state == TrackState::Awake {
-            sleep
-        } else {
-            SleepRequest::Awake
-        } {
+        // A track paused meanwhile stays paused: only an awake track falls asleep, and only in
+        // a mode of its clock that jumps over the steps it sleeps through; held awake in the
+        // others, counted.
+        let sleep = match core::mem::take(&mut lot.sleep) {
+            _ if sim.state != TrackState::Awake => SleepRequest::Awake,
+            SleepRequest::Awake => SleepRequest::Awake,
+            _ if !jumps_slept_steps(&sim.clock) => {
+                entry.sleeps_held = entry.sleeps_held.saturating_add(1);
+                SleepRequest::Awake
+            }
+            asked => asked,
+        };
+        match sleep {
             SleepRequest::Awake => {}
             SleepRequest::Indefinitely => {
                 sim.state = TrackState::Asleep {
@@ -2002,6 +2020,8 @@ impl FrameConductor {
                         continue;
                     };
                     if core::mem::take(&mut entry.fell_back) {
+                        // Woken first, in the mode it slept in.
+                        entry.slept = entry.slept.saturating_add(self.rest.wake(track, now));
                         track.clock.set_mode(ClockMode::External, now);
                     }
                 }
@@ -2026,9 +2046,11 @@ impl FrameConductor {
                 if track.clock.mode() != ClockMode::External {
                     continue;
                 }
+                let slept = self.rest.wake(track, now);
                 track.clock.set_mode(ClockMode::Realtime, now);
                 if let Some(entry) = entry_in(&mut self.entries, id) {
                     entry.fell_back = true;
+                    entry.slept = entry.slept.saturating_add(slept);
                 }
             }
         }
