@@ -250,6 +250,12 @@ pub struct MainServiceLoad {
     pub s2_ns: u64,
     /// The lots whose node S2 ended past the budget of the lot (read by `frame.status`).
     pub overran: u64,
+    /// The times node S1 read the budget of the lot again in the copies of the main track: at
+    /// the first lot, then only after a version was applied to them (read by `frame.status`).
+    pub budget_reads: u64,
+    /// The nominal step the budget was last read for, in nanoseconds: another step reads it
+    /// again.
+    pub(crate) budget_step_ns: u64,
     /// The values of the settings of the clock of each track that wait for the reload of its
     /// ring or of its clock, as node S2 read them after the series (amendment 13 point 98 (b)):
     /// the conductor keeps them for the next lot of service of the track. Empty in general.
@@ -293,6 +299,8 @@ impl MainServiceLoad {
             budget: LotBudget::default(),
             s2_ns: 0,
             overran: 0,
+            budget_reads: 0,
+            budget_step_ns: 0,
             clock_waits: Vec::new(),
         }
     }

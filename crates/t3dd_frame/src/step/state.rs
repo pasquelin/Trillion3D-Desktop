@@ -81,6 +81,10 @@ pub struct TrackBoundary {
     /// Whether node 1 wrote a deadline of the reads since it last saw their table empty: reads
     /// that deadline left may still wait.
     reads_left: bool,
+    /// Whether step 1c of node 1 applied a version since node S1 last read the budget of a
+    /// lot of service in the copies, in a lot of steps or of no step (amendment 13 point 101
+    /// (d)): true at first, so that the first lot reads it.
+    budget_moved: bool,
     /// The history of the documents of the track: `NoDocuments` until a module of documents
     /// gives its own; a box of a type of no size, made without allocation.
     pub steps: Box<dyn StepSink>,
@@ -140,6 +144,7 @@ impl TrackBoundary {
             clock_read: false,
             clock_reads: 0,
             reads_left: false,
+            budget_moved: true,
             steps: Box::new(NoDocuments),
             hook: None,
         }
@@ -152,6 +157,20 @@ impl TrackBoundary {
         self.clock = read_clock(world, self.clock);
         self.clock_read = true;
         self.clock_reads = self.clock_reads.saturating_add(1);
+    }
+
+    /// Step 1c of node 1 applied a version: the copies the budget of a lot of service is read
+    /// in may have changed.
+    #[inline]
+    pub(super) fn note_settings_applied(&mut self) {
+        self.budget_moved = true;
+    }
+
+    /// Whether a version was applied since the budget of a lot of service was last read, which
+    /// node S1 reads again then: one test of a flag per lot of service.
+    #[inline]
+    pub(crate) fn take_budget_moved(&mut self) -> bool {
+        core::mem::take(&mut self.budget_moved)
     }
 
     /// The settings of the clock node 1 read since they were last taken; `None` when it read

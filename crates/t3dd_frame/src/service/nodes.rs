@@ -45,6 +45,7 @@ impl ExclusiveTask for SettingsIntake {
         let TrackLot {
             returns,
             world,
+            boundary,
             service: served,
             ..
         } = lot;
@@ -58,6 +59,8 @@ impl ExclusiveTask for SettingsIntake {
             saves,
             entries,
             budget,
+            budget_reads,
+            budget_step_ns,
             ..
         } = load;
         let Some(service) = settings.as_deref_mut() else {
@@ -66,9 +69,18 @@ impl ExclusiveTask for SettingsIntake {
         // The instant the lot began, read only for the settings service: a lot without it reads
         // no clock.
         let now = self.clock.now();
+        // The budget is read again in the copies only after a version was applied to them, or
+        // for another nominal step (amendment 13 point 101 (d)): a lot where nothing changed
+        // takes no borrow for it.
+        let mut duration = budget.duration;
+        if boundary.take_budget_moved() || *budget_step_ns != step_ns {
+            duration = lot_budget(world, step_ns);
+            *budget_step_ns = step_ns;
+            *budget_reads = budget_reads.saturating_add(1);
+        }
         *budget = LotBudget {
             started: now,
-            duration: lot_budget(world, step_ns),
+            duration,
         };
         service.begin_lot(now, &self.commands);
         // The entries the facade gave, before the entries waiting are applied (amendment 7

@@ -226,6 +226,68 @@ fn service_respects_budget() {
 }
 
 #[test]
+fn the_lot_budget_is_read_again_on_a_change_only() {
+    within(|| {
+        let sets: [(&'static str, &'static SettingSetDecl); 2] = [
+            ("trial", &TRIAL_TRACK_SET),
+            ("frame", FrameServiceSettings::DECL),
+        ];
+        let write = |service: &mut SettingsService, value: u64, made: u64| {
+            let index = service.registry().decl_index();
+            let entry = project_write(
+                index,
+                "frame.service.budget_fraction",
+                SettingValue::Unsigned(value),
+                made,
+            );
+            assert!(service.push(entry).is_ok());
+        };
+        let (mut rig, main, _) = two_tracks_of(&sets, |service| write(service, 8, 1), None);
+        let read = |rig: &mut Rig| {
+            rig.conductor
+                .main_service_load()
+                .map(|load| (load.budget_reads, load.budget.duration.0))
+        };
+        let start = rig.conductor.time();
+        // The first lot reads the budget: the declared default; its version goes to the main
+        // track, which applies it at its next step.
+        rig.ask_service(main);
+        rig.settle(start);
+        assert_eq!(read(&mut rig), Some((1, STEP_120 / 4)));
+        for step in 1..4 {
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        // Read again once, after that version; then never while nothing changes.
+        for step in 4..10 {
+            rig.ask_service(main);
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        assert_eq!(read(&mut rig), Some((2, STEP_120 / 8)));
+        // A change made during a pause: the lot of no step that applies it marks the budget,
+        // and the next lot of service reads it again.
+        let played = rig.conductor.track_steps(main);
+        if let Some(sim) = rig.conductor.tracks_mut().get_mut(main) {
+            let _ = sim.pause();
+        }
+        if let Some(service) = rig
+            .conductor
+            .main_service_load()
+            .and_then(|load| load.settings.as_deref_mut())
+        {
+            write(service, 16, 2);
+        }
+        let at = Nanos(start.0 + 10 * STEP_120);
+        rig.ask_service(main);
+        rig.settle(at);
+        rig.settle(at);
+        rig.ask_service(main);
+        rig.settle(at);
+        assert_eq!(read(&mut rig), Some((3, STEP_120 / 16)));
+        assert_eq!(rig.conductor.track_steps(main), played, "no step in the pause");
+    });
+}
+
+#[test]
 fn propagation_costs_reach_each_world_once() {
     within(|| {
         let (mut rig, main, other) = two_tracks(|_| {}, None);

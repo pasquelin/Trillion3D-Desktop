@@ -141,8 +141,11 @@ impl ExclusiveTask for BoundaryNode {
                 }
             }
         }
-        if applied && opens_step {
-            lot.boundary.note_applied(lot.world.version());
+        if applied {
+            lot.boundary.note_settings_applied();
+            if opens_step {
+                lot.boundary.note_applied(lot.world.version());
+            }
         }
         // The nine settings of the clock, read again only when a version moved one of their
         // sets, in a lot without a step too: the conductor takes them when the lot is back
