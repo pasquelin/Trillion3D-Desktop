@@ -442,8 +442,11 @@ impl World {
     /// fraction of the nominal step. A group bigger than the bound is applied whole, alone in
     /// its call, and counted. The observers receive the origin and the range of the births.
     ///
-    /// The first call checks the batch before any row: `WrongType` for a batch made for other
-    /// types than the world's, for columns of a section of unequal lengths, or reserved
+    /// Each call with work left compares the types of the batch with the world's: a batch
+    /// applied in part, whose world took new keys since (`World::rekey`), is refused
+    /// `ecs.types_changed`, what it created staying; a batch done or cancelled gives an empty
+    /// progress. The first call checks the batch before any row: `WrongType` for a batch made
+    /// for other types than the world's, for columns of a section of unequal lengths, or reserved
     /// handles that are not one per row; `NoSuchRow` for a row in no group, or a group or a
     /// link past the rows of its section.
     pub fn apply_creation_batch(
@@ -567,8 +570,14 @@ impl World {
     /// rows fixed, its archetype and the order of its rows, and, for a batch that references
     /// its own rows, a handle reserved for each row.
     fn prepare_batch(&mut self, batch: &mut CreationBatch) -> Result<(), EcsError> {
-        // At each application: a batch split over several steps whose world took new keys
-        // between two of them refuses its rest (`ecs.types_changed`); what it created stays.
+        // A batch done or cancelled has nothing left to apply: an empty progress, new keys or
+        // not.
+        if batch.prepared && batch.groups_left() == 0 && batch.links.is_empty() {
+            return Ok(());
+        }
+        // At each application with work left: a batch split over several steps whose world
+        // took new keys between two of them refuses its rest (`ecs.types_changed`); what it
+        // created stays.
         if batch.types.stamp() != self.cells.types.stamp() {
             return Err(if batch.prepared {
                 EcsError::TypesChanged

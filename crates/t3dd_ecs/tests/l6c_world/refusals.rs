@@ -581,7 +581,43 @@ fn a_split_batch_is_refused_after_rekey() -> Outcome {
         Some(EcsError::TypesChanged)
     );
     assert_eq!(world.status()?.entities, 1);
-    assert_eq!(rows_of::<Speed>(&mut world)?, 1);
+    assert_eq!(speeds(&mut world)?, [1.0]);
+    // Cancelled, as any batch given up: its reserved handles given back, and called again after
+    // other new keys, an empty progress.
+    world.cancel_creation_batch(&mut batch)?;
+    world.rekey(&types(&IN_ORDER)?)?;
+    let after = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+    assert_eq!((after.groups_applied, after.rows_applied), (0, 0));
+    Ok(())
+}
+
+/// The speeds of the rows of `world`, read at the key of their type.
+fn speeds(world: &mut World) -> Result<Vec<f32>, EcsError> {
+    let mut state = QueryState::<&Speed>::new(world.types())?;
+    let mut found = Vec::new();
+    world
+        .query(&mut state, WorldVersion(0))?
+        .for_each(|speed| found.push(speed.x))?;
+    Ok(found)
+}
+
+#[test]
+fn a_done_batch_gives_an_empty_progress_after_rekey() -> Outcome {
+    let mut world = world()?;
+    let speed = key::<Speed>(&world)?;
+    let mut batch = CreationBatch::new(world.types());
+    let section = batch.section(&[speed])?;
+    batch
+        .column(section, speed)?
+        .push_reflected(&Speed { x: 3.0 })?;
+    batch.group(&[(section, 0, 1)])?;
+    let done = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+    assert_eq!(done.groups_left, 0);
+    // Nothing left to apply: called again after new keys, nothing to refuse.
+    world.rekey(&types(&REVERSED)?)?;
+    let again = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+    assert_eq!((again.groups_applied, again.rows_applied), (0, 0));
+    assert_eq!(speeds(&mut world)?, [3.0]);
     Ok(())
 }
 

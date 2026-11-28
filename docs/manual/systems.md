@@ -571,7 +571,9 @@ Do it in the service batch, out of a step, once every graph of the world is let 
    before it takes any share, a query at `world.query`. A creation batch made for the old types
    and never applied is refused with `ecs.wrong_type`; one split over several steps refuses
    its rest with `ecs.types_changed`: what it already created stays, counted by the progress
-   of the calls that made it, and the rest is built again for the new types.
+   of the calls that made it. Give it up as any batch: give back the handles reserved for its
+   rest with `world.cancel_creation_batch`, then build the rest again for the new types. A
+   batch done or cancelled gives an empty progress, new keys or not.
 
 A `TestWorld` takes new keys by its own `rekey`, which lets go of the nodes of the systems it
 keeps, gives the world the keys, then builds those systems again: they run on as before.

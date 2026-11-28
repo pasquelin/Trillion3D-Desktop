@@ -3181,8 +3181,10 @@ impl World {
     /// again from the types of the world and the world prepared for them: a graph, a node, a
     /// query or a creation batch made for the types before is refused (`ecs.types_changed`;
     /// `WrongType` for a batch never applied). A batch split over several steps refuses its
-    /// rest with `ecs.types_changed`, what it created staying: build the rest again for the new
-    /// types. Each observer of the structure is told (`StructureObserver::rekeyed`).
+    /// rest with `ecs.types_changed`, what it created staying; it is given up as any batch:
+    /// give back the handles reserved for its rest (`World::cancel_creation_batch`), then build
+    /// the rest again for the new types. A batch done or cancelled gives an empty progress. Each
+    /// observer of the structure is told (`StructureObserver::rekeyed`).
     ///
     /// Two phases: the first checks everything and makes every table at the new keys beside
     /// the world, without touching it; the second only exchanges the tables, nothing that can
