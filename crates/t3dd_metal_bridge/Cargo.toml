@@ -30,6 +30,10 @@ arc-swap = { workspace = true }
 # the reservoirs of command pools and the way back of a service point let go (P183). Its default
 # features are `std` alone, the one it needs.
 crossbeam-queue = { workspace = true }
+# The queue of the main thread, in safe Rust (docs/design/gpu.md §10, amendment 5, line 10): the end
+# of a surface let go off the main thread, asked of the main queue without waiting. `alloc` alone
+# (`exec_async` boxes its closure; `main` and `exec_async` are under no other feature).
+dispatch2 = { workspace = true, features = ["alloc"] }
 # The files of Foundation the surface names: the geometry of a view, the main run loop and its
 # modes (docs/design/gpu.md §3.20).
 objc2-foundation = { workspace = true, features = ["NSGeometry", "NSRunLoop", "NSString", "objc2-core-foundation"] }

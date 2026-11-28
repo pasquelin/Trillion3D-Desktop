@@ -117,7 +117,7 @@ mod apple {
     }
 
     /// Every test of the binary.
-    const TESTS: [Test; 17] = [
+    const TESTS: [Test; 18] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -182,6 +182,11 @@ mod apple {
             name: "surface_dropped_off_main_thread_is_swept",
             allocation: false,
             body: surface_dropped_off_main_thread_is_swept,
+        },
+        Test {
+            name: "surface_dropped_off_main_thread_ends_without_a_later_call",
+            allocation: false,
+            body: surface_dropped_off_main_thread_ends_without_a_later_call,
         },
         Test {
             name: "display_link_wakes_the_present_thread",
@@ -827,6 +832,35 @@ mod apple {
         check(
             subviews(&made.parent).is_empty(),
             "and takes the child view out",
+        )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `surface_dropped_off_main_thread_ends_without_a_later_call` (amendment 5, line 10): a surface
+    /// with a link, let go off the main thread, ends at a turn of the main queue, its child view
+    /// taken out, without any call of the boundary; its control is refused after.
+    fn surface_dropped_off_main_thread_ends_without_a_later_call(main: MainThreadMarker) -> Ran {
+        let Some(mut made) = made(main, ApiPath::Metal3)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let sink = DisplayLinkSink {
+            wake: std::thread::current(),
+        };
+        let mut surface = some(made.surface.take(), "the surface")?;
+        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
+        let off = std::thread::spawn(move || drop(surface));
+        must(
+            off.join().map_err(|_| "the thread panicked"),
+            "the drop off the main thread",
+        )?;
+        let parent = Retained::clone(&made.parent);
+        run_until(
+            || subviews(&parent).is_empty(),
+            "the child view taken out by the main queue",
+        )?;
+        check(
+            control.set_paused(true, main) == Err(BridgeError::LinkEnded),
+            "the link ended with its surface",
         )?;
         Ok(Outcome::Passed)
     }

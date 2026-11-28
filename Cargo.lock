@@ -1889,6 +1889,7 @@ dependencies = [
  "arc-swap",
  "block2",
  "crossbeam-queue",
+ "dispatch2",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",

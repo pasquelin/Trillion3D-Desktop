@@ -38,6 +38,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::Thread;
 
+use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 #[cfg(target_os = "macos")]
 use objc2::rc::Weak;
@@ -306,8 +307,8 @@ define_class!(
         // update received, which it does not keep: safe on any thread; the thread Apple calls it
         // on is not written (not verified).
         #[unsafe(method(metalDisplayLink:needsUpdate:))]
-        fn link_needs_update(&self, _link: &CAMetalDisplayLink, update: &CAMetalDisplayLinkUpdate) {
-            self.deliver(update);
+        fn link_needs_update(&self, link: &CAMetalDisplayLink, update: &CAMetalDisplayLinkUpdate) {
+            self.deliver(link, update);
         }
     }
 );
@@ -330,7 +331,7 @@ impl LinkDelegate {
     /// ever does here; `unpark` is an atomic swap, and a signal of a semaphore when the thread
     /// sleeps: read in the source of the standard library, not a contract), no wait (`try_send`),
     /// no touch of the table, no code of the caller.
-    fn deliver(&self, update: &CAMetalDisplayLinkUpdate) {
+    fn deliver(&self, link: &CAMetalDisplayLink, update: &CAMetalDisplayLinkUpdate) {
         crate::autorelease::per_call(|| {
             let ivars = self.ivars();
             if MainThreadMarker::new().is_none() {
@@ -339,8 +340,12 @@ impl LinkDelegate {
                     .delegate_off_main
                     .fetch_add(1, Ordering::Relaxed);
             }
-            // `Acquire`: pairs with the `Release` of the death of the surface.
+            // `Acquire`: pairs with the `Release` of the death of the surface. Its surface gone,
+            // the link is paused (one message, safe on the thread it calls on): it wakes nothing
+            // more until the end its surface asked of the main queue ends it (amendment 5, line
+            // 10).
             if ivars.shared.finished.load(Ordering::Acquire) {
+                link.setPaused(true);
                 return;
             }
             let image = LinkImage {
@@ -1065,8 +1070,12 @@ impl Drop for BridgeSurface {
     /// Destroys the surface. On the main thread: its link invalidated, then its delegate let go,
     /// its child view or its layer taken out of the view, its entry given back and the
     /// generation of its link moved on. Elsewhere (a fault of the caller): the flag "finished"
-    /// raised, and nothing else; the next call of the boundary on the main thread ends the entry.
-    /// The residency set of its images leaves the queues it was set on.
+    /// raised, then the end of the entry asked of the main queue (`DispatchQueue::main()
+    /// .exec_async` of `dispatch2`, safe, never waiting, its closure of no size boxed without an
+    /// allocation): the entry ends at the next turn of the main queue, without a later call, and
+    /// until then its delegate pauses its link (amendment 5, line 10). Until that turn, the child
+    /// view, its last image shown and the paused link stay alive. The residency set of its images
+    /// leaves the queues it was set on.
     fn drop(&mut self) {
         // `Release`: what the surface did happens before what the delegate and the sweep do next.
         self.shared.finished.store(true, Ordering::Release);
@@ -1078,11 +1087,24 @@ impl Drop for BridgeSurface {
         }
         // The table of the main thread may be gone already when the surface dies at the end of
         // that thread: then there is nothing left to end.
-        if MainThreadMarker::new().is_some()
-            && let Ok(Some(held)) = MAIN_TABLE.try_with(|table| table.borrow_mut().take(self.entry))
+        if MainThreadMarker::new().is_none() {
+            DispatchQueue::main().exec_async(sweep_on_the_main_queue);
+        } else if let Ok(Some(held)) =
+            MAIN_TABLE.try_with(|table| table.borrow_mut().take(self.entry))
         {
             held.end();
         }
+    }
+}
+
+/// The end of the surfaces let go off the main thread, run by the main queue (amendment 5, line
+/// 10): the main queue runs on the main thread, whose marker is taken; once the table of the main
+/// thread is gone (the end of the process), nothing is left to end.
+fn sweep_on_the_main_queue() {
+    if let Some(main) = MainThreadMarker::new()
+        && MAIN_TABLE.try_with(|_| ()).is_ok()
+    {
+        sweep(main);
     }
 }
 
