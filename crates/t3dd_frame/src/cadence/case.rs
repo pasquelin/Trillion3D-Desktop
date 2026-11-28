@@ -109,7 +109,11 @@ pub fn choose_cadence(inputs: &CadenceInputs) -> Result<CadenceChoice, FrameErro
 /// The case of the cadences of `inputs`.
 fn case_of(inputs: &CadenceInputs) -> CadenceCase {
     if inputs.display.variable_range.is_some() {
-        return if inputs.may_follow_sim && inputs.mode == InterpolationMode::Auto {
+        let follows = matches!(
+            inputs.mode,
+            InterpolationMode::Auto | InterpolationMode::FollowSim
+        );
+        return if inputs.may_follow_sim && follows {
             CadenceCase::FollowSim
         } else {
             CadenceCase::Measured
