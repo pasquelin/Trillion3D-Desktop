@@ -4,29 +4,34 @@
 //! settings of each track, and only when they change; the state of the boundary in the lot; a
 //! track without a table that pays nothing; the reads of node 2 after the writes of node 1, under
 //! the budget of the boundary; the calls of the surfaces played by a lot without a step, and the
-//! game actions dated for a step only by the lot that opens it.
+//! game actions dated for a step only by the lot that opens it; the hook of the boundary and the
+//! fan-out of the settings, called once for each action and each buffer when placed, and empty
+//! changing nothing that is played.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use t3dd_base::{Nanos, TickIndex, TrackId};
 use t3dd_command::{
-    BoundaryBudget, CallOrigin, CallRecordEntry, CallRequest, CallSource, CallTicket, DateTarget,
-    Envelope, InvocationId, PlayLimits, PlayerTable, Registry, Status,
+    BoundaryBudget, BoundaryHook, CallOrigin, CallRecordEntry, CallRequest, CallSource, CallTicket,
+    ChangeRoute, CommandError, CommandId, DateTarget, Envelope, InvocationId, PlayArgs, PlayLimits,
+    PlayStamp, PlayerChange, PlayerTable, Registry, Status,
 };
 use t3dd_ecs::{Component, EcsRules, ReflectedValues, World};
 use t3dd_frame::conductor::{FrameSettings, LotKind};
+use t3dd_frame::service::SettingsFanout;
 use t3dd_frame::step::{
     BoundaryDeadline, BoundarySettingsReader, StepSystem, StepTarget, StepTemplate, codes,
 };
-use t3dd_settings::{SettingSetDecl, SettingValue};
+use t3dd_settings::{SettingSetDecl, SettingValue, SettingsVersion};
 
+use super::global::served_tally_rig;
 use super::tally::{
     Row, SEND, SEND_BY_BLOCKS, SEND_TOO, TALLY_READER, Tally, TallyBoundarySettings,
     TallyPlaySettings, Total, read_boundary, tally_commands, tally_registry,
 };
 use super::trial::{TestSettings, add_track_in, core, idle};
-use crate::l2_common::facts::test_facts_with_l1d;
+use crate::l2_common::facts::{session_write, test_facts_with_l1d};
 use crate::l2_common::settings::TRIAL_TRACK_SET;
 use crate::l2_common::{Rig, STEP_120, within, world_of};
 
@@ -646,19 +651,23 @@ fn step_without_reads_touches_no_deadline() {
     });
 }
 
+/// A world of the tally with player 0, whose actions the calls of the tests stamp.
+fn played_world() -> World {
+    let mut world = tally_world();
+    let (_, limits) = read_boundary(&world, t3dd_base::Rate::whole(120));
+    let mut players = PlayerTable::new(&limits).unwrap_or_else(|error| panic!("{}", error.0));
+    assert!(players.add(true).is_some());
+    if let Err(error) = world.insert_resource(players) {
+        panic!("the players: {error}");
+    }
+    world
+}
+
 #[test]
 fn a_dated_action_waits_for_the_lot_that_opens_its_step() {
     within(|| {
         let mut bench = Bench::new(2);
-        let mut world = tally_world();
-        // Player 0, whose actions the calls of the bench stamp.
-        let (_, limits) = read_boundary(&world, t3dd_base::Rate::whole(120));
-        let mut players = PlayerTable::new(&limits).unwrap_or_else(|error| panic!("{}", error.0));
-        assert!(players.add(true).is_some());
-        if let Err(error) = world.insert_resource(players) {
-            panic!("the players: {error}");
-        }
-        let track = bench.track_in("l3b.dated", &[], true, Some(TALLY_READER), world);
+        let track = bench.track_in("l3b.dated", &[], true, Some(TALLY_READER), played_world());
         let mut settings = TestSettings::new(&SETS);
         settings.born(&mut bench.rig, track, "dated");
         // A call of a surface, and a game action dated for step 0, the step still to open.
@@ -689,5 +698,109 @@ fn a_dated_action_waits_for_the_lot_that_opens_its_step() {
         let answer = bench.answer(action);
         assert_eq!(answer.status, Status::Done);
         assert_eq!(answer.applied_at_tick, Some(TickIndex(0)));
+    });
+}
+
+/// What a hook of the boundary and a fan-out of the tests were called for, counted.
+#[derive(Default)]
+struct HookCalls {
+    before: AtomicU32,
+    after: AtomicU32,
+    told: AtomicU32,
+}
+
+/// A hook of the boundary that counts and lets every action and change through.
+struct CountingHook(Arc<HookCalls>);
+
+impl BoundaryHook for CountingHook {
+    fn before_input(&mut self, _: &PlayStamp, _: CommandId) -> Result<(), CommandError> {
+        self.0.before.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+
+    fn after_input(&mut self, _: &PlayStamp, _: CommandId, _: &dyn PlayArgs) {
+        self.0.after.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn player_change(&mut self, _: InvocationId, _: &PlayerChange) -> ChangeRoute {
+        ChangeRoute::Here
+    }
+}
+
+/// A fan-out of the settings that counts.
+struct CountingFanout(Arc<HookCalls>);
+
+impl SettingsFanout for CountingFanout {
+    fn deposited(&mut self, _: TrackId, _: &SettingsVersion, _: TickIndex) {
+        self.0.told.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// The rounds of the test of the hooks: one game action and one version a round.
+const HOOK_ROUNDS: u32 = 8;
+
+/// `HOOK_ROUNDS` steps of a main track that plays a game action at each and applies a version
+/// of its settings after each, its hook of the boundary and its fan-out the counting ones when
+/// `hooked`: the tally and the calls recorded.
+fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> (u64, Played) {
+    let fanout =
+        hooked.map(|calls| Box::new(CountingFanout(Arc::clone(calls))) as Box<dyn SettingsFanout>);
+    let (mut rig, registry, main) = served_tally_rig(played_world(), fanout);
+    if let Some(calls) = hooked {
+        rig.home_lot(main).boundary.hook = Some(Box::new(CountingHook(Arc::clone(calls))));
+    }
+    let mut source = CallSource::interface(9);
+    let start = rig.conductor.time();
+    for round in 0..HOOK_ROUNDS {
+        let args = format!(r#"{{"digit": {}}}"#, round % 10);
+        let request = CallRequest {
+            track: Some(main),
+            at: Some(DateTarget::Tick(TickIndex(u64::from(round)))),
+            ..CallRequest::json("tally.action.run", &args)
+        };
+        assert!(matches!(
+            registry.call(&mut source, request),
+            CallTicket::Queued(_)
+        ));
+        // A value the round before did not hold: a version each round.
+        let value = SettingValue::Unsigned(u64::from(round) + 1);
+        let write = session_write("trial.track.weight@main", value);
+        if let Some(service) = rig
+            .conductor
+            .main_service_load()
+            .and_then(|load| load.settings.as_deref_mut())
+        {
+            assert!(service.push(write).is_ok());
+        }
+        rig.ask_service(main);
+        rig.settle(Nanos(start.0 + u64::from(round) * STEP_120));
+    }
+    let tally = match rig.home_lot(main).world.resource::<Tally>() {
+        Ok(tally) => tally.digits,
+        Err(error) => panic!("the tally: {error}"),
+    };
+    let played = registry
+        .calls_page(main, 0, usize::MAX)
+        .calls
+        .iter()
+        .map(|call| (call.tick, call.rank, call.origin, call.command))
+        .collect();
+    (tally, played)
+}
+
+#[test]
+fn hooks_cost_nothing_when_empty() {
+    within(|| {
+        // Without a hook of the boundary nor a fan-out: the actions and the versions apply.
+        let empty = hooked_rounds(None);
+        // With the counting ones: called once per action and once per buffer of a version,
+        // and nothing else changes; empty, nothing is called and the same is played.
+        let calls = Arc::new(HookCalls::default());
+        let hooked = hooked_rounds(Some(&calls));
+        assert_eq!(hooked, empty);
+        assert_eq!(
+            [&calls.before, &calls.after, &calls.told].map(|count| count.load(Ordering::Acquire)),
+            [HOOK_ROUNDS; 3]
+        );
     });
 }

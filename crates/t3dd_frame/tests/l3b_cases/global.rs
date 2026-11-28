@@ -9,8 +9,9 @@ use t3dd_base::{Nanos, TrackId};
 use t3dd_command::{
     CallRecordEntry, CallRequest, CallSource, CallTicket, InvocationId, Registry, Status,
 };
+use t3dd_ecs::World;
 use t3dd_frame::conductor::FrameSettings;
-use t3dd_frame::service::ServiceTemplate;
+use t3dd_frame::service::{ServiceTemplate, SettingsFanout};
 use t3dd_frame::step::StepTemplate;
 
 use super::boundary::tally_world;
@@ -24,25 +25,35 @@ use crate::l2_common::{Rig, STEP_120, within};
 /// its boundary and carries the settings service: the rig, the registry of the commands, the
 /// track.
 fn global_rig() -> (Rig, Arc<Registry>, TrackId) {
+    served_tally_rig(tally_world(), None)
+}
+
+/// A conductor whose main track, the first, of the world `world`, plays the commands of the
+/// tally at its boundary and carries a settings service of the settings of the tests, in which
+/// it is born `main`, with the fan-out `fanout`: the rig, the registry of the commands, the
+/// track.
+pub(crate) fn served_tally_rig(
+    world: World,
+    fanout: Option<Box<dyn SettingsFanout>>,
+) -> (Rig, Arc<Registry>, TrackId) {
     let mut rig = Rig::new(2, &FrameSettings::default());
     let registry = Arc::new(tally_commands());
     let template = StepTemplate::ordinary().with_commands(Arc::clone(&registry), TALLY_READER);
     let service = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
     let service = service_graph(&rig, service);
-    let (main, _) = add_track_in(
-        &mut rig,
-        "l3b.global",
-        template,
-        &[],
-        false,
-        service,
-        tally_world(),
-    );
+    let (main, _) = add_track_in(&mut rig, "l3b.global", template, &[], false, service, world);
     if let Err(error) = rig.conductor.open_boundary(main) {
         panic!("the boundary opens: {error}");
     }
     let sets = [("trial", &TRIAL_TRACK_SET)];
-    serve_settings(&mut rig, &registry, &[(main, "main")], &sets, |_| {}, None);
+    serve_settings(
+        &mut rig,
+        &registry,
+        &[(main, "main")],
+        &sets,
+        |_| {},
+        fanout,
+    );
     (rig, registry, main)
 }
 
