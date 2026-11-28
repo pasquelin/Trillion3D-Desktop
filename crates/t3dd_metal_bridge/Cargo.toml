@@ -23,6 +23,10 @@ design = "docs/design/gpu.md"
 objc2 = { workspace = true }
 block2 = { workspace = true }
 arc-swap = { workspace = true }
+# The bounded queues without a lock of the boundary (docs/design/gpu.md §10, amendment 5, line 3):
+# the reservoirs of command pools and the way back of a service point let go (P183). Its default
+# features are `std` alone, the one it needs.
+crossbeam-queue = { workspace = true }
 # The files of Foundation the surface names: the geometry of a view, the main run loop and its
 # modes (docs/design/gpu.md §3.20).
 objc2-foundation = { workspace = true, features = ["NSGeometry", "NSRunLoop", "NSString", "objc2-core-foundation"] }

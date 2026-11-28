@@ -594,27 +594,40 @@ pub struct HeapCreator {
     pub(crate) heap: OwnedHeap,
     pub(crate) anchor: NativeSlot,
     pub(crate) desc: HeapDesc,
-    pub(crate) home: SyncSender<ReturnedHeap>,
+    /// The way back to the service point; `None` once the heap is given back by
+    /// `release_heap`, which sends nothing.
+    pub(crate) home: Option<SyncSender<ReturnedHeap>>,
 }
 
 impl Drop for HeapCreator {
-    /// Sends a count of the heap back to the service point, without waiting nor allocating: the
-    /// way back holds a place for every heap the device may have. With no service point left to
-    /// take it, the heap is kept until the end of the process (P4).
+    /// Sends a count of the heap back to the service point by `try_send`, without waiting nor
+    /// allocating: the way back holds a place for every heap the device may have, and a heap is
+    /// sent at most once, never once `release_heap` gave it back (P182). A way back full
+    /// (impossible by its places) or closed (the device destroyed): the heap is kept until the
+    /// end of the process (P4), and counted ([`crate::kept_at_close`]).
     fn drop(&mut self) {
+        let Some(home) = self.home.take() else {
+            return;
+        };
         let returned = ReturnedHeap {
             heap: OwnedHeap(Retained::clone(&self.heap.0)),
             anchor: self.anchor,
         };
         if let Err(TrySendError::Full(refused) | TrySendError::Disconnected(refused)) =
-            self.home.try_send(returned)
+            home.try_send(returned)
         {
             keep_forever(&refused.heap.0);
+            crate::device::count_kept(1);
         }
     }
 }
 
 impl HeapCreator {
+    /// The heap is given back by `release_heap`: its death sends nothing to the way back.
+    pub(crate) fn disarm(&mut self) {
+        self.home = None;
+    }
+
     /// A weak reference to the heap, for the tests that watch its life.
     #[cfg(test)]
     pub(crate) fn watch_heap(&self) -> objc2::rc::Weak<objc2::runtime::AnyObject> {

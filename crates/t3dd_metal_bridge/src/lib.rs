@@ -225,7 +225,7 @@ pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
     target_os = "visionos"
 ))]
 pub(crate) fn keep_forever<T: objc2::Message>(object: &objc2::rc::Retained<T>) {
-    let _kept: *mut T = objc2::rc::Retained::into_raw(objc2::rc::Retained::clone(object));
+    let _ = objc2::rc::Retained::into_raw(objc2::rc::Retained::clone(object));
 }
 
 /// A refusal of the boundary: the call was not made, nothing native was touched.

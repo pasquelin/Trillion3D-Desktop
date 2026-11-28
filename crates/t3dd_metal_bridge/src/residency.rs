@@ -10,8 +10,19 @@
 //! allocation out of the set; the next [`ServicePoint::service`] commits the set, once for every
 //! change since the last one; a release after that commit gives the object back (P82). The set
 //! never names an allocation given back, committed or not.
+//!
+//! **A service point let go** (P183, amendment 5, line 2): what it holds (the residency set, the
+//! way back of the heaps let go and the heaps still in it, the heaps it is giving back) goes back
+//! to its device by a bounded queue without a lock of one place; the next service point, taken by
+//! [`BridgeDevice::take_service_point`], finishes their release. At the destruction of the device
+//! (F3), what came back is given back if the one wait of the destruction was reached, else kept
+//! until the end of the process and counted. One rule for P182 and P183.
 
+use core::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
+
+use crossbeam_queue::ArrayQueue;
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -47,9 +58,18 @@ impl ResidencyKeeper {
 
 /// The service point of a device: it advances the epochs, makes resident what was created,
 /// frees the readback slots given up, and gives back what was retired. One thread holds it;
-/// `Send`, not `Sync`.
+/// `Send`, not `Sync`. Let go, what it holds goes back to its device (P183).
 #[derive(Debug)]
 pub struct ServicePoint {
+    /// What it holds; `None` only inside its `Drop`, which gives it back to its device.
+    core: Option<ServiceCore>,
+    /// The way back of what it holds to its device.
+    home: Arc<ServiceHome>,
+}
+
+/// What a service point holds, which outlives it (P183).
+#[derive(Debug)]
+pub(crate) struct ServiceCore {
     device: DeviceId,
     residency: ResidencyKeeper,
     /// The commits of the residency set made by the service points.
@@ -61,6 +81,77 @@ pub struct ServicePoint {
     /// The heaps back, until they are given back; room for every heap of the device, reserved at
     /// the opening.
     returning: Vec<Returning>,
+}
+
+/// Fixed (structure): the device is open; what comes back waits for the next service point.
+const HOME_OPEN: u8 = 0;
+
+/// Fixed (structure): the device was destroyed once the GPU reached every value: what comes back
+/// is given back.
+const HOME_CLOSED_DONE: u8 = 1;
+
+/// Fixed (structure): the device was destroyed while the GPU worked: what comes back is kept until
+/// the end of the process, and counted.
+const HOME_CLOSED_KEPT: u8 = 2;
+
+/// Fixed (structure): the places of the way back of a service point: one, a device having one
+/// service point at a time.
+const SERVICE_POINTS: usize = 1;
+
+/// The way back to its device of what a service point let go holds (P183): a bounded queue
+/// without a lock of one place, and the verdict of the destruction of the device. Shared by the
+/// device and its service point.
+#[derive(Debug)]
+pub(crate) struct ServiceHome {
+    core: ArrayQueue<ServiceCore>,
+    /// [`HOME_OPEN`], then the verdict of the destruction of the device. `SeqCst`, with the push
+    /// and the pop of the queue: a service point let go pushes then reads it, the destruction
+    /// writes it then pops; whichever pops what came back settles it by the verdict, so that it
+    /// is settled once.
+    closed: AtomicU8,
+}
+
+impl ServiceHome {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            core: ArrayQueue::new(SERVICE_POINTS),
+            closed: AtomicU8::new(HOME_OPEN),
+        })
+    }
+
+    /// What a service point let go held, for the next service point of the device: `None` while
+    /// a service point holds it.
+    pub(crate) fn take(self: &Arc<Self>) -> Option<ServicePoint> {
+        self.core.pop().map(|core| ServicePoint {
+            core: Some(core),
+            home: Arc::clone(self),
+        })
+    }
+
+    /// The destruction of the device (F3): its verdict is written, then what came back is given
+    /// back (`done`) or kept until the end of the process. The objects kept.
+    pub(crate) fn close(&self, done: bool) -> usize {
+        let verdict = if done {
+            HOME_CLOSED_DONE
+        } else {
+            HOME_CLOSED_KEPT
+        };
+        self.closed.store(verdict, Ordering::SeqCst);
+        self.core
+            .pop()
+            .map_or(0, |core| Self::settle(core, verdict))
+    }
+
+    /// Settles what a service point held once its device is destroyed: given back if the GPU
+    /// reached every value, else kept until the end of the process. The objects kept.
+    fn settle(core: ServiceCore, verdict: u8) -> usize {
+        if verdict == HOME_CLOSED_DONE {
+            drop(core);
+            0
+        } else {
+            core.keep()
+        }
+    }
 }
 
 /// A heap back at the service point (P182), and whether it left the residency set: given back
@@ -77,21 +168,150 @@ impl ServicePoint {
         residency: ResidencyKeeper,
         heaps_back: Receiver<ReturnedHeap>,
         heaps: usize,
+        home: Arc<ServiceHome>,
     ) -> Self {
         Self {
-            device,
-            residency,
-            commits: 0,
-            removed: false,
-            heaps_back,
-            returning: Vec::with_capacity(heaps),
+            core: Some(ServiceCore {
+                device,
+                residency,
+                commits: 0,
+                removed: false,
+                heaps_back,
+                returning: Vec::with_capacity(heaps),
+            }),
+            home,
         }
+    }
+
+    /// What it holds: refused only inside its own `Drop`, which no call reaches.
+    fn core(&mut self) -> Result<&mut ServiceCore, BridgeError> {
+        self.core.as_mut().ok_or(BridgeError::NotLive)
     }
 
     /// The heaps let go by their placers and not given back yet, for the tests.
     #[cfg(test)]
     pub(crate) fn returning_heaps(&self) -> usize {
-        self.returning.len()
+        self.core.as_ref().map_or(0, |core| core.returning.len())
+    }
+
+    /// The commits of the residency set made so far, for the tests.
+    #[cfg(test)]
+    pub(crate) fn commits(&self) -> u64 {
+        self.core.as_ref().map_or(0, |core| core.commits)
+    }
+
+    /// A weak reference to the residency set, for the tests that watch its life.
+    #[cfg(test)]
+    pub(crate) fn watch_set(&self) -> Option<objc2::rc::Weak<objc2::runtime::AnyObject>> {
+        self.core.as_ref().map(|core| {
+            let set: &objc2::runtime::AnyObject = (*core.residency.0).as_ref();
+            objc2::rc::Weak::new(set)
+        })
+    }
+
+    /// One service point (§3.12 point 3, §3.13 transition 5): advances the epochs, frees the
+    /// readback slots given up whose writer is done, takes the heaps let go (P182), puts into the
+    /// residency set the live resources of their own allocation published since the last call,
+    /// then commits the set once, if anything entered or left it since its last commit; then
+    /// says those resources may be named, and writes the cases of the views that waited for them
+    /// (P180).
+    ///
+    /// Cost: the epochs' service (a read per queue of its event), one read per readback slot,
+    /// and per resource published one message to the set, plus one commit if anything changed;
+    /// one swap for the waiting cases, and per waiting case two or three atomic reads and one
+    /// write, and for a case that still waits, one compare-and-swap and two writes to put it back
+    /// on the stack; one `try_recv` of the heaps back, and one pass over the heaps being given
+    /// back.
+    pub fn service(&mut self, device: &BridgeDevice) -> Result<ServiceReport, ServiceError> {
+        self.core().map_err(ServiceError::Refused)?.service(device)
+    }
+
+    /// Tries to give back the object of `slot` (F11 `release`, P27): refused, with nothing
+    /// freed, until the epoch of its retirement is closed and reached and no object names it.
+    ///
+    /// Two kinds go in two steps, the first made here and answered
+    /// [`NotYet::StepPoint`]. A view: its case first holds the empty descriptor, and the epoch
+    /// read just after that write is noted; the view goes once `K` reached that epoch (§3.12
+    /// point 6). A resource of its own allocation: its allocation leaves the residency set, and
+    /// the next commit is noted; the resource goes at a release after the service point that
+    /// made that commit, so that the set never names it once it is given back (P82). The commit
+    /// is the service point's, one for every change: none is made here.
+    pub fn release(
+        &mut self,
+        device: &BridgeDevice,
+        slot: NativeSlot,
+    ) -> Result<(), ReleaseRefusal> {
+        self.core()
+            .map_err(ReleaseRefusal::Refused)?
+            .release(device, slot)
+    }
+
+    /// Makes a new heap resident (P172: the heap passes from its maker to the service point,
+    /// then to its one placer): it enters the residency set, which is committed, and its
+    /// [`HeapCreator`] is given.
+    pub fn make_resident(
+        &mut self,
+        device: &BridgeDevice,
+        heap: NewHeap,
+    ) -> Result<HeapCreator, BridgeError> {
+        self.core()?.make_resident(device, heap)
+    }
+
+    /// Gives a heap back, once no resource is placed in it any more (P82): it leaves the
+    /// residency set, then its last count falls; nothing goes to the way back of the heaps
+    /// (P182). Refused, the heap given back to the caller, while a resource placed in it lives
+    /// or its anchor's epoch is not reached.
+    pub fn release_heap(
+        &mut self,
+        device: &BridgeDevice,
+        heap: HeapCreator,
+    ) -> Result<(), (ReleaseRefusal, HeapCreator)> {
+        match self.core() {
+            Ok(core) => core.release_heap(device, heap),
+            Err(error) => Err((ReleaseRefusal::Refused(error), heap)),
+        }
+    }
+}
+
+impl Drop for ServicePoint {
+    /// What it holds goes back to its device, for the next service point (P183): one push to the
+    /// way back, without a lock nor an allocation. Once the device is destroyed, it is settled by
+    /// the verdict of the destruction: given back if the GPU reached every value, else kept until
+    /// the end of the process and counted.
+    fn drop(&mut self) {
+        let Some(core) = self.core.take() else {
+            return;
+        };
+        if let Err(refused) = self.home.core.push(core) {
+            // One service point at a time: the place is free. Kept, never given back under the
+            // GPU.
+            crate::device::count_kept(refused.keep());
+            return;
+        }
+        let verdict = self.home.closed.load(Ordering::SeqCst);
+        if verdict != HOME_OPEN
+            && let Some(core) = self.home.core.pop()
+        {
+            crate::device::count_kept(ServiceHome::settle(core, verdict));
+        }
+    }
+}
+
+impl ServiceCore {
+    /// Keeps until the end of the process what may still be read by the GPU: the residency set,
+    /// the heaps back and those still in the way back (P4, P182). The objects kept.
+    fn keep(self) -> usize {
+        keep_forever(&self.residency.0);
+        let mut kept = 1;
+        for returning in &self.returning {
+            keep_forever(&returning.heap.heap.0);
+            kept += 1;
+        }
+        while let Ok(heap) = self.heaps_back.try_recv() {
+            keep_forever(&heap.heap.0);
+            kept += 1;
+        }
+        kept
     }
 
     /// Takes the heaps their placers let go since the last call (P182): the anchor of each is
@@ -128,12 +348,6 @@ impl ServicePoint {
         }
     }
 
-    /// The commits of the residency set made so far, for the tests.
-    #[cfg(test)]
-    pub(crate) fn commits(&self) -> u64 {
-        self.commits
-    }
-
     fn check(&self, device: &BridgeDevice) -> Result<(), BridgeError> {
         if device.id() == self.device {
             Ok(())
@@ -142,17 +356,7 @@ impl ServicePoint {
         }
     }
 
-    /// One service point (§3.12 point 3, §3.13 transition 5): advances the epochs, frees the
-    /// readback slots given up whose writer is done, puts into the residency set the live
-    /// resources of their own allocation published since the last call, then commits the set
-    /// once, if anything entered or left it since its last commit; then says those resources
-    /// may be named, and writes the cases of the views that waited for them (P180).
-    ///
-    /// Cost: the epochs' service (a read per queue of its event), one read per readback slot,
-    /// and per resource published one message to the set, plus one commit if anything changed;
-    /// one swap for the waiting cases, and per waiting case two or three atomic reads and one
-    /// write.
-    pub fn service(&mut self, device: &BridgeDevice) -> Result<ServiceReport, ServiceError> {
+    fn service(&mut self, device: &BridgeDevice) -> Result<ServiceReport, ServiceError> {
         self.check(device).map_err(ServiceError::Refused)?;
         let report = device
             .epochs()
@@ -200,21 +404,7 @@ impl ServicePoint {
         Ok(report)
     }
 
-    /// Tries to give back the object of `slot` (F11 `release`, P27): refused, with nothing
-    /// freed, until the epoch of its retirement is closed and reached and no object names it.
-    ///
-    /// Two kinds go in two steps, the first made here and answered
-    /// [`NotYet::StepPoint`]. A view: its case first holds the empty descriptor, and the epoch
-    /// read just after that write is noted; the view goes once `K` reached that epoch (§3.12
-    /// point 6). A resource of its own allocation: its allocation leaves the residency set, and
-    /// the next commit is noted; the resource goes at a release after the service point that
-    /// made that commit, so that the set never names it once it is given back (P82). The commit
-    /// is the service point's, one for every change: none is made here.
-    pub fn release(
-        &mut self,
-        device: &BridgeDevice,
-        slot: NativeSlot,
-    ) -> Result<(), ReleaseRefusal> {
+    fn release(&mut self, device: &BridgeDevice, slot: NativeSlot) -> Result<(), ReleaseRefusal> {
         self.check(device).map_err(ReleaseRefusal::Refused)?;
         let table = device.table();
         let epochs = device.epochs();
@@ -273,10 +463,7 @@ impl ServicePoint {
         }
     }
 
-    /// Makes a new heap resident (P172: the heap passes from its maker to the service point,
-    /// then to its one placer): it enters the residency set, which is committed, and its
-    /// [`HeapCreator`] is given.
-    pub fn make_resident(
+    fn make_resident(
         &mut self,
         device: &BridgeDevice,
         heap: NewHeap,
@@ -293,14 +480,11 @@ impl ServicePoint {
             heap: heap.heap,
             anchor: heap.anchor,
             desc: heap.desc,
-            home: heap.home,
+            home: Some(heap.home),
         })
     }
 
-    /// Gives a heap back, once no resource is placed in it any more (P82): it leaves the
-    /// residency set, then its last count falls. Refused, the heap given back to the caller,
-    /// while a resource placed in it lives or its anchor's epoch is not reached.
-    pub fn release_heap(
+    fn release_heap(
         &mut self,
         device: &BridgeDevice,
         heap: HeapCreator,
@@ -320,21 +504,15 @@ impl ServicePoint {
                     ProtocolObject::from_ref(&*heap.heap.0);
                 self.residency.0.removeAllocation(allocation);
                 self.residency.0.commit();
+                // Given back here: nothing goes to the way back, which keeps its places for the
+                // heaps let go (P182).
+                let mut heap = heap;
+                heap.disarm();
                 drop(heap);
                 device.object_counts().give(ObjectKind::Heap);
                 Ok(())
             }
             Err(refusal) => Err((refusal, heap)),
-        }
-    }
-}
-
-impl Drop for ServicePoint {
-    /// The heaps back and not given back yet may still be read by the GPU: they are kept until
-    /// the end of the process (P4, P182).
-    fn drop(&mut self) {
-        for returning in &self.returning {
-            keep_forever(&returning.heap.heap.0);
         }
     }
 }

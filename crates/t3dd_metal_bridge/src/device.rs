@@ -45,7 +45,7 @@ use crate::memory::{
 };
 use crate::queue::{ApiPath, NativeQueue, QueueObject, QueueTimelines, TimelineValues};
 use crate::readback::{READBACK_SLOT_ALIGNMENT, ReadOutcome, ReadSlot, ReadbackSlots, SlotMemory};
-use crate::residency::{ResidencyKeeper, ServicePoint};
+use crate::residency::{ResidencyKeeper, ServiceHome, ServicePoint};
 use crate::table::{NativeSlot, NativeTable};
 
 /// Fixed (standard): the largest side of a 2D texture, in pixels, by family, from the newest down
@@ -370,6 +370,7 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
     // The way back of the heaps their placers let go (P182): a place for every heap the device
     // may have, reserved here.
     let (heap_home, heaps_back) = std::sync::mpsc::sync_channel(options.max_heaps);
+    let service_home = ServiceHome::new();
     Ok(OpenedDevice {
         device: BridgeDevice {
             id,
@@ -387,8 +388,9 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
             close_wait: options.close_wait,
             watch,
             heap_home,
+            service_home: Arc::clone(&service_home),
         },
-        service: ServicePoint::new(id, residency, heaps_back, options.max_heaps),
+        service: ServicePoint::new(id, residency, heaps_back, options.max_heaps, service_home),
         watcher,
     })
 }
@@ -414,6 +416,8 @@ pub struct BridgeDevice {
     watch: WatchHold,
     /// The way back to the service point of the heaps their placers let go (P182).
     heap_home: SyncSender<ReturnedHeap>,
+    /// The way back of what a service point let go holds (P183).
+    service_home: Arc<ServiceHome>,
 }
 
 /// A kind of object counted against its limit.
@@ -484,14 +488,23 @@ impl ObjectCounts {
 /// those of `OpenOptions::readback_slots`.
 const OPENED_RING: usize = 0;
 
-/// Objects kept until the end of the process by destructions of devices while the GPU worked
-/// (F3): `gpu.device.closed` says it.
+/// Objects kept until the end of the process because the GPU may still use them (F3):
+/// `gpu.device.closed` says it.
 static KEPT_AT_CLOSE: AtomicU64 = AtomicU64::new(0);
 
-/// The native objects the destructions of devices kept until the end of the process, because
-/// the GPU had not reached every value submitted within `close_wait` (F3, P4).
+/// The native objects kept until the end of the process because the GPU may still use them: by
+/// destructions of devices whose GPU had not reached every value submitted within `close_wait`
+/// (F3, P4), with what their service points held (P183), and by heaps let go once their way back
+/// was closed (P182).
 pub fn kept_at_close() -> u64 {
     KEPT_AT_CLOSE.load(Ordering::Relaxed)
+}
+
+/// Counts `kept` objects kept until the end of the process.
+pub(crate) fn count_kept(kept: usize) {
+    if kept > 0 {
+        KEPT_AT_CLOSE.fetch_add(u64::try_from(kept).unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
 }
 
 impl BridgeDevice {
@@ -735,6 +748,13 @@ impl BridgeDevice {
         self.table.retire(slot)
     }
 
+    /// The service point of the device, once the one before was let go (F11
+    /// `take_service_point`, P183): it holds what that one held, and finishes the release of its
+    /// heaps. `None` while a service point lives. One pop of a queue without a lock.
+    pub fn take_service_point(&self) -> Option<ServicePoint> {
+        self.service_home.take()
+    }
+
     /// The readback slot of index `index`.
     pub fn readback_slot(&self, index: usize) -> Result<ReadSlot, BridgeError> {
         self.readback.slot(OPENED_RING, index)
@@ -765,11 +785,14 @@ impl Drop for BridgeDevice {
         self.watch.stop_arming();
         let deadline = Instant::now() + self.close_wait;
         let done = self.wait_all_done(deadline) && self.watch.notifications_done_by(deadline);
+        // What a service point let go held: given back, or kept and counted (P183).
+        let mut kept = self.service_home.close(done);
         if done {
             self.watch.release_returned(false);
+            count_kept(kept);
             return;
         }
-        let mut kept = self.table.keep_all();
+        kept += self.table.keep_all();
         kept += self.readback.keep_memory();
         kept += self.bind.keep();
         kept += self.events.keep();
@@ -777,7 +800,7 @@ impl Drop for BridgeDevice {
             kept += queue.keep();
         }
         kept += self.watch.release_returned(true);
-        KEPT_AT_CLOSE.fetch_add(u64::try_from(kept).unwrap_or(u64::MAX), Ordering::Relaxed);
+        count_kept(kept);
     }
 }
 
@@ -1975,6 +1998,147 @@ mod tests {
         pool.recycle(sent.spent).must();
         drop(pool);
         assert_gone(&watched, ApiPath::Metal3);
+    }
+
+    /// The heap of the tests of the way back of the heaps.
+    const WAY_BACK_HEAP: HeapDesc = HeapDesc {
+        bytes: 1 << 20,
+        kind: MemoryKind::Device,
+    };
+
+    /// `released_heap_never_fills_the_way_back` (P182; amendment 5, line 2): on a device of one
+    /// heap, a heap given back by `release_heap` sends nothing to the way back; the next heap,
+    /// let go before the next service point, comes back, is given back, and its count with it: a
+    /// third heap is made.
+    #[test]
+    fn released_heap_never_fills_the_way_back() {
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        let one_heap = OpenOptions {
+            max_heaps: 1,
+            ..options(ApiPath::Metal3)
+        };
+        let mut opened = open(adapter.registry_id, &one_heap).must();
+        let heap = opened.device.create_heap(&WAY_BACK_HEAP).must();
+        let first = opened.service.make_resident(&opened.device, heap).must();
+        // Its anchor retired at the first try, given back once its epoch is reached.
+        let Err((_, first)) = opened.service.release_heap(&opened.device, first) else {
+            panic!("a heap whose anchor was just retired is given back");
+        };
+        settle(&mut opened);
+        opened
+            .service
+            .release_heap(&opened.device, first)
+            .map_err(|(refusal, _)| refusal)
+            .must();
+        let heap = opened.device.create_heap(&WAY_BACK_HEAP).must();
+        let second = opened.service.make_resident(&opened.device, heap).must();
+        let watched = second.watch_heap();
+        drop(second);
+        settle(&mut opened);
+        assert_eq!(opened.service.returning_heaps(), 0);
+        assert_gone(&watched, ApiPath::Metal3);
+        opened.device.create_heap(&WAY_BACK_HEAP).must();
+    }
+
+    /// `service_point_dropped_keeps_its_heaps` (P182, P183; amendment 5, line 2): a heap let go
+    /// waits in the way back; the service point is let go: the heap and the residency set live
+    /// on, held by the device, which gives them to the next service point, one at a time; that
+    /// one gives the heap back.
+    #[test]
+    fn service_point_dropped_keeps_its_heaps() {
+        let Some(mut opened) = metal3() else {
+            return;
+        };
+        let heap = opened.device.create_heap(&WAY_BACK_HEAP).must();
+        let creator = opened.service.make_resident(&opened.device, heap).must();
+        let watched = creator.watch_heap();
+        drop(creator);
+        let set = opened.service.watch_set().must();
+        assert!(opened.device.take_service_point().is_none());
+        let OpenedDevice {
+            device,
+            service,
+            watcher,
+        } = opened;
+        drop(service);
+        assert!(
+            watched.load().is_some(),
+            "the heap went with its service point"
+        );
+        let service = device.take_service_point().must();
+        assert!(device.take_service_point().is_none());
+        let kept = service.watch_set().must().load().must();
+        assert!(core::ptr::eq(&*kept, &*set.load().must()));
+        drop(kept);
+        let mut opened = OpenedDevice {
+            device,
+            service,
+            watcher,
+        };
+        settle(&mut opened);
+        assert_eq!(opened.service.returning_heaps(), 0);
+        assert_gone(&watched, ApiPath::Metal3);
+    }
+
+    /// `service_point_dropped_in_flight_keeps_the_set` (P183): a batch that reads a buffer of
+    /// its own allocation is held on the GPU, and the service point is let go: its residency set
+    /// goes back to the device; the next service point holds the same set, and gives the buffer
+    /// back once the GPU is let go. On each path of the machine.
+    #[test]
+    fn service_point_dropped_in_flight_keeps_the_set() {
+        for api in paths() {
+            let mut opened = open_on(api);
+            let device = &opened.device;
+            let read = buffer(device, MemoryKind::Device, BufferUsage::COPY_SOURCE);
+            let into = buffer(device, MemoryKind::Device, BufferUsage::COPY_DESTINATION);
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut pool = device.create_pool(queue).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let held = batch.hold_on_gpu(device);
+            batch
+                .copy_buffer(
+                    device,
+                    &BufferCopy {
+                        source: read,
+                        source_offset: 0,
+                        destination: into,
+                        destination_offset: 0,
+                        bytes: 256,
+                    },
+                )
+                .must();
+            let sent = send(device, batch, &[]);
+            let set = opened.service.watch_set().must();
+            let OpenedDevice {
+                device,
+                service,
+                watcher,
+            } = opened;
+            drop(service);
+            let service = device.take_service_point().must();
+            let kept = service.watch_set().must().load().must();
+            assert!(core::ptr::eq(&*kept, &*set.load().must()), "{api:?}");
+            drop(kept);
+            let mut opened = OpenedDevice {
+                device,
+                service,
+                watcher,
+            };
+            held.setSignaledValue(1);
+            wait_done(&opened, queue, sent.value);
+            pool.recycle(sent.spent).must();
+            for slot in [read, into] {
+                opened.device.retire(slot).must();
+            }
+            settle(&mut opened);
+            for slot in [read, into] {
+                release_fully(&mut opened, slot);
+            }
+        }
     }
 
     /// A pool opens one batch at a time, and the next only once its last is done on the GPU; a
