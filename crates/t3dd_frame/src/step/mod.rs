@@ -2,8 +2,7 @@
 //! node, the state of the boundary of a track, the variants of the template, and the hook of end
 //! of the lots of steps.
 //!
-//! Written by the lots frame-L3 and frame-L3b (`docs/design/frame.md` §3.7, §3.15, §3.16 point
-//! 9, amendment 12 points 55 to 59 and 71).
+//! `docs/design/frame.md` §3.7, §3.15, §3.16 point 9, amendment 12 points 55 to 59 and 71.
 //!
 //! - **One graph per step, re-armed.** The template orders the phases `boundary`,
 //!   `simulate`, `react`, `publish` and `send`: node 1 (boundary and clock, exclusive), node 2
@@ -24,9 +23,10 @@
 //!   and the hook of its boundary travel in the lot too (`TrackBoundary`), never in the world.
 //! - **One order of ranks at the boundary.** Node 1 plays the commands the systems sent at the
 //!   step before, then the game actions and the calls of the surfaces, at the ranks that follow
-//!   theirs, the same on every machine. Two boundaries of one step (a lot without a step, then
-//!   the lot that opens it) each start their ranks again from zero, so `(track, step, rank)`
-//!   names one call only within one boundary.
+//!   theirs, the same on every machine. A lot without a step gives its boundary the step still
+//!   to open, and plays no game action: the ranks of two boundaries of one step (a lot without
+//!   a step, then the lot that opens it) follow each other, so `(track, step, rank)` names one
+//!   call.
 //! - **Out of a step between two steps.** Node 1 does its work at the version of the boundary,
 //!   then opens the step one version later (`World::open_step`); node 10 closes it
 //!   (`World::written_in`). A pause is decided before the step opens: a lot with no step left
