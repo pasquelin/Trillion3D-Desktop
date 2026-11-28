@@ -93,28 +93,39 @@ pub(crate) static JOURNAL_DRAIN: TaskKind = TaskKind {
 
 /// The body of `JOURNAL_DRAIN`.
 fn drain_at_rest(ctx: &TaskContext<'_>, payload: TaskPayload) {
-    if after_drain(t3dd_journal::drain().busy)
-        && ctx
-            .spawn_fixed(&JOURNAL_DRAIN, payload, Band::Service)
-            .is_err()
+    let busy = t3dd_journal::drain().busy;
+    if after_drain(
+        RESTING.load(Ordering::Acquire),
+        busy,
+        arm_at_rest,
+        t3dd_journal::arm_idle_wake,
+    ) && ctx
+        .spawn_fixed(&JOURNAL_DRAIN, payload, Band::Service)
+        .is_err()
     {
         refused();
     }
 }
 
 /// What a drain at rest does once it drained, or found another drain at work (`busy`): while
-/// the loop rests, it arms the wake again (without the check of the marks when another drain
-/// is at work), and says whether a ring found pending asks for the next drain. Nothing once
-/// the loop plays.
-fn after_drain(busy: bool) -> bool {
-    if !RESTING.load(Ordering::Acquire) {
+/// the loop rests (`resting`), it arms the wake again — by `arm`, which checks the marks, or
+/// by `arm_blind`, which does not, when another drain is at work — and says whether a ring
+/// found pending asks for the next drain. Nothing once the loop plays.
+#[inline]
+fn after_drain(
+    resting: bool,
+    busy: bool,
+    arm: impl FnOnce() -> RestArming,
+    arm_blind: impl FnOnce(),
+) -> bool {
+    if !resting {
         return false;
     }
     if busy {
-        t3dd_journal::arm_idle_wake();
+        arm_blind();
         return false;
     }
-    arm_at_rest() == RestArming::Pending
+    arm() == RestArming::Pending
 }
 
 /// A drain the queue refused: counted, and the wake left armed, so that a record into an empty
@@ -206,57 +217,54 @@ impl Rest {
 
 #[cfg(test)]
 mod tests {
-    use core::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::Arc;
-    use std::task::{Wake, Waker};
+    use core::cell::Cell;
 
-    use super::{RESTING, after_drain};
+    use super::{RestArming, after_drain};
 
-    /// Counts the wakes of the loop.
-    struct CountedWakes(AtomicU32);
-
-    impl Wake for CountedWakes {
-        fn wake(self: Arc<Self>) {
-            self.wake_by_ref();
-        }
-
-        fn wake_by_ref(self: &Arc<Self>) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
-    /// Drains the rings until none holds a record.
-    fn drained() {
-        while t3dd_journal::any_ring_pending() {
-            let _ = t3dd_journal::drain();
-        }
-    }
-
-    /// While the loop rests, a drain arms the wake again at its end: the next record into an
-    /// empty ring wakes the loop. Once it plays, a drain arms nothing: a record wakes no one.
-    /// The only test of this program that gives the log its waker, the process's.
+    /// While the loop rests, a drain arms the wake again at its end, and asks for the next
+    /// drain while a ring is still pending; with another drain at work, it arms without the
+    /// check of the marks. Once the loop plays, a drain arms nothing and asks for nothing.
+    /// The decision alone: the wake of the log, the process's, is proven in programs of their
+    /// own.
     #[test]
     fn rest_drain_rearms_and_stops_at_play() {
-        let wakes = Arc::new(CountedWakes(AtomicU32::new(0)));
-        assert!(t3dd_journal::set_idle_waker(Waker::from(Arc::clone(&wakes))).is_ok());
-        let woken = || wakes.0.load(Ordering::Relaxed);
-
-        // At rest, a ring pending: the drain takes it and arms; a record then wakes the loop.
-        RESTING.store(true, Ordering::Release);
-        t3dd_journal::journal!(info, "test.rest", "pending before the drain");
-        while after_drain(t3dd_journal::drain().busy) {}
-        let before = woken();
-        t3dd_journal::journal!(info, "test.rest", "after the drain, at rest");
-        assert!(woken() > before, "the drain at rest did not arm the wake");
-
-        // At play: the wake disarmed, a drain arms nothing.
-        RESTING.store(false, Ordering::Release);
-        t3dd_journal::disarm_idle_wake();
-        drained();
-        assert!(!after_drain(t3dd_journal::drain().busy));
-        let before = woken();
-        t3dd_journal::journal!(info, "test.rest", "after the drain, at play");
-        assert_eq!(woken(), before, "a drain at play armed the wake");
-        drained();
+        let armed = &Cell::new(0_u32);
+        let blind = &Cell::new(0_u32);
+        let arm = |found: RestArming| {
+            move || {
+                armed.set(armed.get() + 1);
+                found
+            }
+        };
+        let arm_blind = || blind.set(blind.get() + 1);
+        // At rest.
+        assert!(after_drain(
+            true,
+            false,
+            arm(RestArming::Pending),
+            arm_blind
+        ));
+        assert!(!after_drain(true, false, arm(RestArming::Armed), arm_blind));
+        assert!(!after_drain(
+            true,
+            true,
+            arm(RestArming::Pending),
+            arm_blind
+        ));
+        assert_eq!((armed.get(), blind.get()), (2, 1));
+        // At play.
+        assert!(!after_drain(
+            false,
+            false,
+            arm(RestArming::Pending),
+            arm_blind
+        ));
+        assert!(!after_drain(
+            false,
+            true,
+            arm(RestArming::Pending),
+            arm_blind
+        ));
+        assert_eq!((armed.get(), blind.get()), (2, 1));
     }
 }
