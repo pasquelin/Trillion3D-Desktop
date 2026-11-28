@@ -2,20 +2,23 @@
 //! amendment 13 point 81): the commands of the systems then those of the surfaces in one order
 //! of ranks, the same on every machine; the budget and the bounds read from the copies of the
 //! settings of each track, and only when they change; the state of the boundary in the lot; a
-//! track without a table that pays nothing; the reads of node 2 after the writes of node 1; the
-//! calls of the surfaces played by a lot without a step.
+//! track without a table that pays nothing; the reads of node 2 after the writes of node 1, under
+//! the budget of the boundary; the calls of the surfaces played by a lot without a step, and the
+//! game actions dated for a step only by the lot that opens it.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use t3dd_base::{Nanos, TickIndex, TrackId};
 use t3dd_command::{
-    CallOrigin, CallRecordEntry, CallRequest, CallSource, CallTicket, Envelope, InvocationId,
-    Registry, Status,
+    BoundaryBudget, CallOrigin, CallRecordEntry, CallRequest, CallSource, CallTicket, DateTarget,
+    Envelope, InvocationId, PlayLimits, PlayerTable, Registry, Status,
 };
 use t3dd_ecs::{Component, EcsRules, ReflectedValues, World};
 use t3dd_frame::conductor::FrameSettings;
-use t3dd_frame::step::{BoundarySettingsReader, StepSystem, StepTarget, StepTemplate, codes};
+use t3dd_frame::step::{
+    BoundaryDeadline, BoundarySettingsReader, StepSystem, StepTarget, StepTemplate, codes,
+};
 use t3dd_settings::{SettingSetDecl, SettingValue};
 
 use super::tally::{
@@ -130,8 +133,20 @@ impl Bench {
 
     /// Calls `name` with `args` on `track`: queued for its next boundary.
     fn call(&mut self, track: TrackId, name: &str, args: &str) -> InvocationId {
+        self.call_at(track, name, args, None)
+    }
+
+    /// Calls `name` with `args` on `track`, dated `at` for a game action.
+    fn call_at(
+        &mut self,
+        track: TrackId,
+        name: &str,
+        args: &str,
+        at: Option<DateTarget>,
+    ) -> InvocationId {
         let request = CallRequest {
             track: Some(track),
+            at,
             ..CallRequest::json(name, args)
         };
         match self.registry.call(&mut self.source, request) {
@@ -150,12 +165,31 @@ impl Bench {
 
     /// The answer to `invocation`, among those the boundary gave back.
     fn answer(&self, invocation: InvocationId) -> Box<Envelope> {
+        self.answer_if_any(invocation)
+            .unwrap_or_else(|| panic!("no answer to {invocation}"))
+    }
+
+    /// The answer to `invocation`, among those the boundary gave back, if it gave one.
+    fn answer_if_any(&self, invocation: InvocationId) -> Option<Box<Envelope>> {
         while let Some(envelope) = self.registry.take_outbound() {
             if envelope.invocation == invocation {
-                return envelope;
+                return Some(envelope);
             }
         }
-        panic!("no answer to {invocation}");
+        None
+    }
+
+    /// The deadline of the reads in the world of `track`, at home.
+    fn deadline(&mut self, track: TrackId) -> BoundaryDeadline {
+        match self
+            .rig
+            .home_lot(track)
+            .world
+            .resource::<BoundaryDeadline>()
+        {
+            Ok(deadline) => *deadline,
+            Err(error) => panic!("the deadline of the reads: {error}"),
+        }
     }
 
     /// The calls the boundary of `track` recorded, in their order.
@@ -505,5 +539,127 @@ fn open_boundary_refuses_a_track_without_commands() {
             "{refused:?}"
         );
         assert!(!bench.rig.home_lot(track).boundary.is_open());
+    });
+}
+
+/// The budget the tests set to have a boundary whose budget is spent as soon as it begins.
+const SPENT_PERMILLE: u32 = 1;
+
+/// `read_boundary`, but a budget of `SPENT_PERMILLE` is a thousandth of a step of one
+/// nanosecond: nothing, the deadline of the reads is the instant the boundary began.
+fn read_spent(world: &World, rate: t3dd_base::Rate) -> (BoundaryBudget, PlayLimits) {
+    let (budget, limits) = read_boundary(world, rate);
+    if budget.budget_permille != SPENT_PERMILLE {
+        return (budget, limits);
+    }
+    (
+        BoundaryBudget {
+            step_ns: 1,
+            ..budget
+        },
+        limits,
+    )
+}
+
+#[test]
+fn reads_over_budget_wait_next_step() {
+    within(|| {
+        let reader = BoundarySettingsReader {
+            read: read_spent,
+            ..TALLY_READER
+        };
+        let mut bench = Bench::new(2);
+        let track = bench.track("l3b.late", &[], false, Some(reader));
+        let mut settings = TestSettings::new(&SETS);
+        settings.born(&mut bench.rig, track, "late");
+        let budget = "tally.boundary.budget_permille";
+        settings.write(
+            &mut bench.rig,
+            track,
+            budget,
+            SettingValue::Unsigned(SPENT_PERMILLE.into()),
+        );
+        // Applied at step 0, read at the boundary of step 1: spent from there on.
+        bench.step();
+        let read = bench.call(track, "tally.total.get", "{}");
+        // Ranged at step 1, not begun at its deadline: it waits, in the table.
+        bench.step();
+        assert!(bench.answer_if_any(read).is_none());
+        // Step 2 ranges nothing new, and its deadline is spent too: still waiting.
+        bench.step();
+        assert!(bench.answer_if_any(read).is_none());
+        // A budget without limit, applied at step 3, read at the boundary of step 4: the read
+        // left in the table plays there, though that boundary ranged nothing.
+        settings.write(&mut bench.rig, track, budget, SettingValue::Unsigned(0));
+        bench.step();
+        assert!(bench.answer_if_any(read).is_none());
+        bench.step();
+        let answer = bench.answer(read);
+        assert_eq!(answer.status, Status::Done);
+    });
+}
+
+#[test]
+fn step_without_reads_touches_no_deadline() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let track = bench.track("l3b.no_deadline", &[], false, Some(TALLY_READER));
+        let read = bench.call(track, "tally.total.get", "{}");
+        bench.step();
+        assert_eq!(bench.answer(read).status, Status::Done);
+        // The deadline of the boundary that ranged the read, past which nothing waits.
+        let written = bench.deadline(track);
+        assert_ne!(written, BoundaryDeadline::default());
+        for _ in 0..5 {
+            bench.call(track, "tally.digit.add", r#"{"digit": 1}"#);
+            bench.step();
+            assert_eq!(bench.deadline(track), written);
+        }
+    });
+}
+
+#[test]
+fn a_dated_action_waits_for_the_lot_that_opens_its_step() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let mut world = tally_world();
+        // Player 0, whose actions the calls of the bench stamp.
+        let (_, limits) = read_boundary(&world, t3dd_base::Rate::whole(120));
+        let mut players = PlayerTable::new(&limits).unwrap_or_else(|error| panic!("{}", error.0));
+        assert!(players.add(true).is_some());
+        if let Err(error) = world.insert_resource(players) {
+            panic!("the players: {error}");
+        }
+        let track = bench.track_in("l3b.dated", &[], true, Some(TALLY_READER), world);
+        let mut settings = TestSettings::new(&SETS);
+        settings.born(&mut bench.rig, track, "dated");
+        // A call of a surface, and a game action dated for step 0, the step still to open.
+        bench.call(track, "tally.digit.add", r#"{"digit": 6}"#);
+        let action = bench.call_at(
+            track,
+            "tally.action.run",
+            r#"{"digit": 7}"#,
+            Some(DateTarget::Tick(TickIndex(0))),
+        );
+        // A version for the paused track: its lot of no step plays the call, not the action.
+        settings.write(
+            &mut bench.rig,
+            track,
+            "tally.boundary.budget_permille",
+            SettingValue::Unsigned(40),
+        );
+        bench.step();
+        assert_eq!(bench.rig.conductor.track_steps(track), Some(0));
+        assert_eq!(bench.tally(track), 6);
+        assert!(bench.answer_if_any(action).is_none());
+        // Running again: the lot that opens step 0 plays it there.
+        if let Some(sim) = bench.rig.conductor.tracks_mut().get_mut(track) {
+            sim.resume(Nanos(bench.now));
+        }
+        bench.step();
+        assert_eq!(bench.tally(track), 67);
+        let answer = bench.answer(action);
+        assert_eq!(answer.status, Status::Done);
+        assert_eq!(answer.applied_at_tick, Some(TickIndex(0)));
     });
 }

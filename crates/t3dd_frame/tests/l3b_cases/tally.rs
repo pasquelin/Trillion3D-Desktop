@@ -1,7 +1,8 @@
 //! The commands of the boundary of the tests, written once: read by the tests of frame-L3b and
 //! by the tests of the crate itself, which take this file by its path. A tally of digits in the
 //! world, a command that appends one (played at node 1, sent by a system or called by a
-//! surface), a read of the tally (played at node 2), a system that sends two digits at each
+//! surface), the same as a game action, a read of the tally (played at node 2), a system that
+//! sends two digits at each
 //! step, the two sets of the settings of the boundary and their reader. The module that takes
 //! this file names, for it, the reader of the crate (`BoundarySettingsReader`), its nominal
 //! step (`SimStep`) and the commands of the tests (`commands`), each by its own path.
@@ -68,7 +69,7 @@ pub struct Total {
 pub mod calls {
     use t3dd_command::{
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, NoResult, ObserveCtx, Plan,
-        with_resource, with_resource_mut,
+        PlayCtx, with_resource, with_resource_mut,
     };
 
     use super::{DigitArgs, Tally, Total};
@@ -93,6 +94,25 @@ pub mod calls {
     /// What `tally.digit.add` would change.
     #[plan]
     pub fn add_digit_plan(_args: &DigitArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
+
+    /// Append a digit to the tally of the world, as a game action of the player of its stamp.
+    #[command(name = "tally.action.run", play = input, alloc_free,
+              example(args = r#"{"digit": 1}"#))]
+    pub fn play_digit(args: &DigitArgs, ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
+        with_resource_mut::<Tally, _>(ctx.world(), |tally| {
+            tally.digits = tally
+                .digits
+                .wrapping_mul(10)
+                .wrapping_add(u64::from(args.digit));
+        })?;
+        Ok(NoResult::default())
+    }
+
+    /// What `tally.action.run` would change.
+    #[plan]
+    pub fn play_digit_plan(_args: &DigitArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         Ok(Plan::default())
     }
 

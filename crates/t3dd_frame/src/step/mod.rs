@@ -55,6 +55,7 @@ pub(crate) use close::place_step_hooks;
 pub use on_world::OnWorld;
 pub(crate) use on_world::lot_of;
 pub use phase::PhaseName;
+pub use reads::BoundaryDeadline;
 pub use resources::STEP_RESOURCES;
 pub use state::{BoundaryCommands, BoundarySettingsReader, TrackBoundary};
 pub(crate) use template::FRAME_MODULE;

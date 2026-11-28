@@ -1,7 +1,8 @@
 //! The resources the graph of a step writes in the world of its track (`docs/design/frame.md`
 //! §3.7, §3.16 point 9): the clock of the step, written by node 1 at the opening of each step,
 //! the state of the families of systems, written by node 1 before the systems run, and the
-//! commands the graph plays, placed when it is bound. A world
+//! commands the graph plays, placed when it is bound, and the deadline of the reads of the
+//! boundary, placed when the table of the commands opens. A world
 //! a track plays declares them (`TypeRegistry::declare_resources(&STEP_RESOURCES)`); a world
 //! that does not has no clock to read and no family to gate.
 
@@ -9,6 +10,7 @@ use t3dd_ecs::{Resource, ResourceDecl, ResourceSet};
 use t3dd_reflect::{TypeDesc, ValueKind};
 
 use super::FRAME_MODULE;
+use super::reads::BoundaryDeadline;
 use super::state::BoundaryCommands;
 use crate::clock::SimClock;
 use crate::family::FamilySteps;
@@ -23,6 +25,17 @@ static FAMILY_STEPS_DESC: TypeDesc =
 /// Fixed (format): the description of the commands a graph of steps plays, as a resource.
 static BOUNDARY_COMMANDS_DESC: TypeDesc =
     TypeDesc::opaque("frame.boundary_commands", ValueKind::Composite, None);
+
+/// Fixed (format): the description of the deadline of the reads of the boundary as a resource.
+static BOUNDARY_DEADLINE_DESC: TypeDesc =
+    TypeDesc::opaque("frame.boundary_deadline", ValueKind::Composite, None);
+
+/// The deadline of the reads of the boundary: written by node 1 when reads wait, read by node 2,
+/// never a write of the game.
+impl Resource for BoundaryDeadline {
+    const DECL: &'static ResourceDecl =
+        &ResourceDecl::opaque::<Self>(&BOUNDARY_DEADLINE_DESC).every_step();
+}
 
 /// The commands the graph of steps bound to the world plays: placed at the binding, read when
 /// the boundary opens, never in a step.
@@ -50,6 +63,7 @@ pub static STEP_RESOURCES: ResourceSet = ResourceSet {
         <SimClock as Resource>::DECL,
         <FamilySteps as Resource>::DECL,
         <BoundaryCommands as Resource>::DECL,
+        <BoundaryDeadline as Resource>::DECL,
     ],
     events: &[],
 };

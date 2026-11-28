@@ -15,7 +15,7 @@ use std::sync::Arc;
 use t3dd_base::{
     EngineError, ErrorCode, HasErrorCode, ModuleName, MonotonicClock, TrackId, message,
 };
-use t3dd_command::{BoundaryReads, Registry};
+use t3dd_command::Registry;
 use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::{
     ApplyPoint, AuthorityCheck, EcsError, FrozenTypes, GraphSystems, SystemDecl, SystemOrder,
@@ -32,7 +32,7 @@ use super::close::ClosingNode;
 use super::errors;
 use super::on_world::OnWorld;
 use super::phase::PhaseName;
-use super::reads::BoundaryReadsNode;
+use super::reads::{BoundaryReadsNode, ReadsKeys};
 use super::state::{BoundaryCommands, BoundarySettingsReader};
 use super::variant::{SideNodes, StepVariant};
 use crate::clock::SimClock;
@@ -258,20 +258,20 @@ impl StepTemplate {
         foreign.push(0);
         // Node 2, after node 1: the reads of the boundary, which the systems of `simulate`
         // follow.
-        let reads_node = commands.as_ref().and_then(|on| {
-            let reads = target.types.resources().key_of::<BoundaryReads>()?;
+        let reads_keys = commands.as_ref().and_then(|_| ReadsKeys::of(target.types));
+        let reads_node = commands.as_ref().zip(reads_keys).map(|(on, keys)| {
             let at = spec.nodes.len();
             spec.nodes.push(template_parallel(
                 READS_NODE,
                 Box::new(BoundaryReadsNode {
                     registry: Arc::clone(&on.registry),
                     world: id,
-                    reads,
+                    keys,
                     share: None,
                 }),
             ));
             foreign.push(at);
-            Some(at)
+            at
         });
         // Every phase but the boundary, which holds the template's nodes 1 and 2 alone.
         for phase in PhaseName::ALL
@@ -333,6 +333,7 @@ impl StepTemplate {
                     world: id,
                     commands,
                     actions,
+                    reads: reads_keys,
                     clock: target.types.resources().key_of::<SimClock>(),
                     families: has_members(&layout)
                         .then(|| target.types.resources().key_of::<FamilySteps>())

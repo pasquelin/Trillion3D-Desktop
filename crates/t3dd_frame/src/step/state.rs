@@ -18,6 +18,7 @@ use t3dd_settings::SettingSetDecl;
 
 use super::clock::read_clock;
 use super::errors;
+use super::reads::{BoundaryDeadline, ReadsKeys};
 use crate::conductor::{FrameConductor, TrackClockSettings};
 use crate::track::FrameError;
 
@@ -77,6 +78,9 @@ pub struct TrackBoundary {
     clock_read: bool,
     /// The times node 1 read them: what a test and `frame.status` count.
     clock_reads: u64,
+    /// Whether node 1 wrote a deadline of the reads since it last saw their table empty: reads
+    /// that deadline left may still wait.
+    reads_left: bool,
     /// The history of the documents of the track: `NoDocuments` until a module of documents
     /// gives its own; a box of a type of no size, made without allocation.
     pub steps: Box<dyn StepSink>,
@@ -133,6 +137,7 @@ impl TrackBoundary {
             clock,
             clock_read: false,
             clock_reads: 0,
+            reads_left: false,
             steps: Box::new(NoDocuments),
             hook: None,
         }
@@ -166,8 +171,8 @@ impl TrackBoundary {
     /// Opens the table of the commands of `track`, whose world is `world`, at `rate`, in the
     /// registry the graph of steps bound to the world plays (`StepTemplate::with_commands`):
     /// the budget and the bounds read in its copies by the reader of that graph, the table
-    /// opened with those bounds (`Registry::open_track`), and the table of its reads placed in
-    /// the world, sized by its inbound queue. Off the frame, the world out of a step. A table
+    /// opened with those bounds (`Registry::open_track`), and the table of its reads, made from
+    /// that table, placed in the world with their deadline. Off the frame, the world out of a step. A table
     /// opened again replaces the one before, whose calls left answer that the track closed.
     ///
     /// # Errors
@@ -193,9 +198,11 @@ impl TrackBoundary {
             .map_err(|error| error.0)?;
         world
             .insert_resource(BoundaryReads::new(&commands))
+            .and_then(|()| world.insert_resource(BoundaryDeadline::default()))
             .map_err(|error| {
                 errors::of_code(error.code(), "the table of the reads of the boundary")
             })?;
+        self.reads_left = false;
         self.open = Some(OpenBoundary {
             commands,
             budget,
@@ -330,6 +337,37 @@ impl TrackBoundary {
                 },
             },
         ))
+    }
+}
+
+impl TrackBoundary {
+    /// Node 1, after step (b): the deadline of the reads written for node 2
+    /// (`BoundaryReport::reads_deadline`) when step (b) ranged reads, or when reads a deadline
+    /// before left in the table still wait. A step without reads writes nothing: one test of a
+    /// flag, and one read of the length of the table on the step after one that wrote it.
+    #[inline]
+    pub(super) fn hand_deadline(
+        &mut self,
+        world: &mut World,
+        keys: ReadsKeys,
+        report: &BoundaryReport,
+    ) {
+        if report.reads == 0 {
+            if !self.reads_left {
+                return;
+            }
+            let waiting = world
+                .resource_at::<BoundaryReads>(keys.reads)
+                .map_or(0, |reads| reads.pending_len());
+            if waiting == 0 {
+                self.reads_left = false;
+                return;
+            }
+        }
+        if let Ok(mut held) = world.resource_mut_at::<BoundaryDeadline>(keys.deadline) {
+            held.at = report.reads_deadline;
+            self.reads_left = true;
+        }
     }
 }
 

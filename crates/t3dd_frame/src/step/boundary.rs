@@ -23,6 +23,7 @@ use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFau
 
 use super::codes;
 use super::on_world::lot_of;
+use super::reads::ReadsKeys;
 use super::state::BoundaryCommands;
 use super::variant::ActionSource;
 use crate::clock::{LotPlan, SimClock};
@@ -36,6 +37,8 @@ pub(crate) struct BoundaryNode {
     /// template plays the commands of its tracks.
     pub(crate) commands: Option<BoundaryCommands>,
     pub(crate) actions: ActionSource,
+    /// The keys of the table of the reads and of their deadline, when the graph holds node 2.
+    pub(crate) reads: Option<ReadsKeys>,
     /// The key of the clock of the step in the frozen types of the world, found at the
     /// assembly; none for a world that does not declare it.
     pub(crate) clock: Option<ResourceKey>,
@@ -102,9 +105,14 @@ impl ExclusiveTask for BoundaryNode {
             && let Some(report) =
                 lot.boundary
                     .play_surfaces(&on.registry, &mut lot.world, tick, opens_step, track)
-            && report.global > 0
         {
-            lot.wants_service = true;
+            if report.global > 0 {
+                lot.wants_service = true;
+            }
+            // The end of the budget of this boundary, for the reads node 2 plays.
+            if let Some(keys) = self.reads {
+                lot.boundary.hand_deadline(&mut lot.world, keys, &report);
+            }
         }
         // Step 1c: what is due at this step, in the order it was dated; each buffer applied
         // goes back with the lot. The list of returns holds twice the mailbox, so it has room:
