@@ -364,8 +364,8 @@ fn a_file_that_does_not_read_fails_the_check() -> Result<()> {
     Ok(())
 }
 
-/// Of several files that do not read, the check names the first in the order of the paths,
-/// at every run.
+/// Of several files that do not read, the check names the same at every run: the first, in the
+/// order of the paths, of the earliest wave that meets one (here they all are in one wave).
 #[test]
 fn the_first_file_that_does_not_read_is_the_one_named() -> Result<()> {
     let directory = TemporaryDirectory::create("hardcoded-unreadables")?;
@@ -407,13 +407,26 @@ fn a_folder_declared_tests_by_the_mod_file_above_is_left_out() -> Result<()> {
     directory.write("crates/t3dd_a/Cargo.toml", "[package]\nname = \"t3dd_a\"\n")?;
     directory.write("crates/t3dd_a/src/lib.rs", "mod foo;\n")?;
     directory.write("crates/t3dd_a/src/foo/mod.rs", "#[cfg(test)]\nmod bar;\n")?;
-    directory.write(
-        "crates/t3dd_a/src/foo/bar/x.rs",
-        "fn t() -> u32 {\n    6\n}\n",
-    )?;
+    // A file that does not read: opened, it would fail the check.
+    directory.write("crates/t3dd_a/src/foo/bar/x.rs", "fn broken( {\n")?;
     let report = checked(directory.path(), &["crates/t3dd_a/src/foo/bar"])?;
     assert!(report.findings.is_empty());
     assert_eq!((report.files, report.test_files), (0, 1));
+    Ok(())
+}
+
+/// A module of tests declared in a module written inline, whose folder has no file of its own,
+/// is left out unopened: its declarer is the file further up that writes the inline module.
+#[test]
+fn a_module_of_tests_declared_inline_is_never_opened() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-inline-tests")?;
+    directory.write(
+        "crates/t3dd_a/src/lib.rs",
+        "mod a {\n    mod b {\n        #[cfg(test)]\n        mod tests;\n    }\n}\n",
+    )?;
+    directory.write("crates/t3dd_a/src/a/b/tests.rs", "fn broken( {\n")?;
+    let report = checked(directory.path(), &["crates/*/src"])?;
+    assert_eq!((report.files, report.test_files), (1, 1));
     Ok(())
 }
 

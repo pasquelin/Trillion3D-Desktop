@@ -328,8 +328,11 @@ fn lies_in(places: &HashSet<PathBuf>, file: &Path) -> bool {
 /// The file that declares the module of `file`, as the compiler looks for it: for the root of
 /// a library or a program in `src`, or a program of `src/bin`, none; for a `mod.rs`, the file of
 /// the module of the folder above; for any other file, the file of the module of its folder
-/// (its `mod.rs`, `lib.rs` or `main.rs`, or the file beside the folder, of its name). The first
-/// that exists on the disk; [`check`] waits for it only when it is among the files read.
+/// (its `mod.rs`, `lib.rs` or `main.rs`, or the file beside the folder, of its name). When the
+/// folder has none, its module is written inline in a file further up (`mod a { mod tests; }`
+/// in `lib.rs` for `src/a/tests.rs`): the file of the module of each folder above, up to the
+/// `src` of the package or its manifest. The first that exists on the disk; [`check`] waits for
+/// it only when it is among the files read.
 fn declarer(file: &Path) -> Option<PathBuf> {
     let folder = file.parent()?;
     let name = file.file_name()?;
@@ -339,18 +342,31 @@ fn declarer(file: &Path) -> Option<PathBuf> {
     if programs(folder) || (in_source && CRATE_ROOT_FILES.iter().any(|root| name == *root)) {
         return None;
     }
-    let module_folder = if name == MODULE_FILE {
+    let mut module_folder = if name == MODULE_FILE {
         folder.parent()?
     } else {
         folder
     };
-    MODULE_FOLDER_FILES
-        .iter()
-        .map(|own| module_folder.join(own))
-        .chain(std::iter::once(
-            module_folder.with_extension(RUST_EXTENSION),
-        ))
-        .find(|candidate| candidate != file && candidate.is_file())
+    loop {
+        let found = MODULE_FOLDER_FILES
+            .iter()
+            .map(|own| module_folder.join(own))
+            .chain(std::iter::once(
+                module_folder.with_extension(RUST_EXTENSION),
+            ))
+            .find(|candidate| candidate != file && candidate.is_file());
+        if found.is_some() {
+            return found;
+        }
+        let top = module_folder
+            .file_name()
+            .is_none_or(|name| name == SOURCE_FOLDER)
+            || module_folder.join(PACKAGE_MANIFEST).is_file();
+        if top {
+            return None;
+        }
+        module_folder = module_folder.parent()?;
+    }
 }
 
 /// The files, not among `files`, that declare the modules of `files`: the root of a library or
