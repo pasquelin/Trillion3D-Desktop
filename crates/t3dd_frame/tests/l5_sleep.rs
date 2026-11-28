@@ -85,6 +85,10 @@ const EARLY_UNTIL: u64 = 50;
 /// The step due when that track is woken sooner, by its mailbox.
 const EARLY_WAKE: u64 = 17;
 
+/// The steps a track sleeps through without a deadline in
+/// `a_sleep_without_deadline_keeps_game_time`: ten seconds at 120 steps a second.
+const SLEPT_STEPS: u64 = 1_200;
+
 /// A sleep of 2⁴⁰ steps, some 290 years at 120 steps a second: its instants still fit the
 /// nanoseconds of a `u64`, and walking through its steps would never end.
 const LONG_UNTIL: u64 = 1 << 40;
@@ -514,6 +518,39 @@ fn an_early_wake_plays_the_last_step_due() {
             after.due_at(TickIndex(EARLY_WAKE + 1)),
             clock.due_at(TickIndex(EARLY_WAKE + 1))
         );
+    });
+}
+
+#[test]
+fn a_sleep_without_deadline_keeps_game_time() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let start = rig.conductor.time();
+        let track = add_track(&mut rig, "l5.game_time", &[core(&LEVEL_READER)]);
+        let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
+        settings.born(&mut rig, track, "game_time");
+        play_steps(&mut rig, start, 0, 1);
+        assert_eq!(
+            state_of(&rig, track),
+            TrackState::Asleep {
+                since: TickIndex(1),
+                until: None
+            }
+        );
+        // Woken ten seconds on, by its mailbox: it plays the step it would play awake then, at
+        // the same simulated instant, and its next step keeps its real instant.
+        let clock = clock_of(&rig, track);
+        settings.write(
+            &mut rig,
+            track,
+            "frame.idle.sleep",
+            SettingValue::Bool(false),
+        );
+        rig.settle(within_step(&clock, SLEPT_STEPS));
+        assert_eq!(tick_played(&mut rig, track), SLEPT_STEPS);
+        assert_eq!(rig.conductor.steps_slept(track), Some(SLEPT_STEPS - 1));
+        let next = TickIndex(SLEPT_STEPS + 1);
+        assert_eq!(clock_of(&rig, track).due_at(next), clock.due_at(next));
     });
 }
 

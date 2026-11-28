@@ -11,8 +11,8 @@
 //! - **Sleeping costs nothing.** An asleep track launches no lot; the conductor sleeps on its
 //!   deadline or without one. Skipping the steps up to a deadline is playing them: none of
 //!   them would have changed anything. The step number jumps and the simulated time moves on
-//!   as if they were played, the real anchor kept; a sleep without a deadline takes a new
-//!   anchor at its wake, as a pause does.
+//!   as if they were played, the real anchor kept, with a deadline or without one: a sleep
+//!   never changes the time of the game in real time.
 //! - **Nothing is lost at rest.** When no lot is in flight and no track is awake, the loop
 //!   arms the wake of the log before it sleeps: the first record written into an empty ring wakes
 //!   it, and a record written while it arms is either seen by the arming or wakes it.
@@ -29,4 +29,4 @@ mod wake;
 pub(crate) use decide::{AwakeSystems, SleepRule};
 pub(crate) use rest::Rest;
 pub use rest::{RestArming, arm_at_rest, drains_refused};
-pub(crate) use wake::due_to_wake;
+pub(crate) use wake::{due_to_wake, wake_track};

@@ -77,16 +77,21 @@ impl SimTrack {
         at
     }
 
-    /// The track runs again from real instant `now`, after a pause or a sleep without a
-    /// deadline: its next step is due at once, and no burst of the steps the pause covered
-    /// follows (CL-7). A track already awake is left as it is: its steps keep the time
-    /// they are due at.
+    /// The track runs again from real instant `now`, after a pause: its next step is due at
+    /// once, and no burst of the steps the pause covered follows (CL-7). An asleep track leaves
+    /// its sleep as a wake does (`crate::idle`): its game keeps its time. A track already awake
+    /// is left as it is: its steps keep the time they are due at.
     pub fn resume(&mut self, now: Nanos) {
-        if self.state == TrackState::Awake {
-            return;
+        match self.state {
+            TrackState::Awake => {}
+            TrackState::Asleep { .. } => {
+                let _ = crate::idle::wake_track(self, now);
+            }
+            TrackState::Paused { .. } => {
+                self.state = TrackState::Awake;
+                self.clock.re_anchor(now);
+            }
         }
-        self.state = TrackState::Awake;
-        self.clock.re_anchor(now);
     }
 
     /// Plans the next lot of an awake track at real instant `now`, with `pending` steps

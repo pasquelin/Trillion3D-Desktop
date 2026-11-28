@@ -1,49 +1,50 @@
 //! The wake of an asleep track (`docs/design/frame.md` §3.3, §3.10, amendments 8 point 12 and
-//! 13 point 92 (g)): the jump over the steps it slept through, mode by mode of the clock.
+//! 13 points 92 (g), 94 (a) and 96 (a)): the jump over the steps it slept through, mode by mode
+//! of the clock.
 //!
-//! | Mode of the clock | An asleep track until the step `d` |
-//! |-------------------|------------------------------------|
-//! | `realtime`, fixed step | plays `d` at the instant it would have been played awake: the real anchor is kept; woken sooner (its mailbox), it plays the last step due then |
-//! | `as_fast_as_possible`, fixed step | plays `d` at once: every step is due at once |
-//! | `lockstep`, `external`, variable step | the instant of a step is known only when the image, the beat or the step comes; the jump there is not written: the track takes a new anchor at its wake, as after a sleep without a deadline |
+//! | Mode of the clock | An asleep track |
+//! |-------------------|-----------------|
+//! | `realtime`, fixed step | keeps its real anchor: it plays the last step due at the instant it wakes, at the latest the step it slept until, and that step at the instant it would have been played awake; the steps before it are skipped and counted, never played (no burst) |
+//! | `as_fast_as_possible`, fixed step | plays at once the step it slept until; slept without a deadline, its next step: no step is due at an hour there, so a sleep stops the time of its game |
+//! | `lockstep`, `external`, variable step | the instant of a step is known only when the image, the beat or the step comes; the jump there is not written: the track takes a new anchor at its wake |
 //!
-//! A sleep without a deadline takes a new anchor at its wake in every mode: its next step is
-//! due at once, without a burst (§3.3, CL-7). The steps skipped are computed by the clock of
-//! the track, never walked through: a wake costs a few integer operations, however long the
-//! sleep.
+//! The steps skipped are computed by the clock of the track, never walked through: a wake costs
+//! a few integer operations, however long the sleep.
 
 use t3dd_base::{Nanos, TickIndex};
 
 use crate::clock::{ClockMode, LotPlan, SimInstant, StepMode, TrackClock, tick_at};
 use crate::track::{SimTrack, TrackState};
 
+/// Whether the jump over the steps slept is written for the mode of `clock`: `realtime` and
+/// `as_fast_as_possible`, at a fixed step.
+#[inline]
+pub(crate) fn jumps_slept_steps(clock: &TrackClock) -> bool {
+    clock.step_mode() == StepMode::Fixed
+        && matches!(
+            clock.mode(),
+            ClockMode::Realtime | ClockMode::AsFastAsPossible
+        )
+}
+
 /// `track` leaves its sleep at real instant `now`, as the table of the module says, and gives
-/// the steps it skipped. Asleep until a step `d` on a fixed step, in real time or as fast as
-/// possible: the steps it slept through were proven empty, so skipping them is playing them;
-/// the simulated time moves on as if they were played. Otherwise a new anchor, no step
-/// skipped. A track that is not asleep is resumed as before. A few integer operations, no
+/// the steps it skipped. A track that is not asleep is left as it is. Asleep in a mode without
+/// the jump, it takes a new anchor, as after a pause. A few integer operations, no
 /// allocation.
 pub(crate) fn wake_track(track: &mut SimTrack, now: Nanos) -> u64 {
-    let skips = track.clock.step_mode() == StepMode::Fixed
-        && matches!(
-            track.clock.mode(),
-            ClockMode::Realtime | ClockMode::AsFastAsPossible
-        );
-    match track.state {
-        TrackState::Asleep {
-            until: Some(until), ..
-        } if skips => {
-            let from = track.clock.next_tick();
-            let to = step_to_wake_at(&track.clock, Some(until), now);
-            skip_to(&mut track.clock, to);
-            track.state = TrackState::Awake;
-            to.0.saturating_sub(from.0)
-        }
-        _ => {
-            track.resume(now);
-            0
-        }
+    let TrackState::Asleep { until, .. } = track.state else {
+        return 0;
+    };
+    track.state = TrackState::Awake;
+    let clock = &mut track.clock;
+    if !jumps_slept_steps(clock) {
+        clock.re_anchor(now);
+        return 0;
     }
+    let from = clock.next_tick();
+    let to = step_to_wake_at(clock, until, now);
+    skip_to(clock, to);
+    to.0.saturating_sub(from.0)
 }
 
 /// The real instant a track asleep until `until` is to wake at, under its `clock`, seen at
