@@ -185,3 +185,14 @@ pub(crate) const CRATE_DEFAULT: u32 = 14; // refused: setting-constant-not-publi
 
 /// Setting bound (memory.parent_most): a bound seen by the module above only.
 pub(super) const PARENT_MOST: u32 = 15; // refused: setting-constant-not-public
+
+/// A call of `quote!`, whose `#` makes no expression, is read token by token: a number in it is
+/// refused.
+fn quoted(name: &proc_macro2::Ident) -> proc_macro2::TokenStream {
+    quote::quote! { let limit = #name + 64; } // refused: literal-in-expression
+}
+
+/// A message of a syntax of its own, its hint after a `;`, is read token by token.
+fn said() -> t3dd_base::Message {
+    t3dd_base::message!("{count} left", count = 3; hint = "wait") // refused: literal-in-expression
+}
