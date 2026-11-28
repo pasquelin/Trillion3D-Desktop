@@ -403,13 +403,31 @@ fn authority_switch_never_loses_the_track() {
         assert_eq!(rig.conductor.track_slots(track).cloned(), slots);
         // Freed, the world takes the mode at the next lot of service, and the graph of the mode
         // is installed in the same slot: the track plays again.
+        // The graph before frees the storage only when the scheduler frees its body: until
+        // then the mode is refused again, and the graphs that come back are brought again.
         drop(held);
         facade.graphs = Some((track, *back));
-        for step in 6..10 {
+        let started = Instant::now();
+        let mut step = 6;
+        while rig.conductor.track_steps(track) == before {
             settle_with(&mut rig, &mut facade, Nanos(start.0 + step * STEP_120));
+            step += 1;
+            if facade.graphs.is_none()
+                && let Some(again) = facade.back.iter_mut().find_map(|bundle| {
+                    bundle
+                        .graphs
+                        .take()
+                        .filter(|graphs| graphs.authority.is_some())
+                })
+            {
+                facade.graphs = Some((track, *again));
+            }
+            assert!(
+                started.elapsed() < INNER_LIMIT,
+                "the track never played again"
+            );
         }
         assert_eq!(rig.conductor.track_slots(track).cloned(), slots);
-        assert!(rig.conductor.track_steps(track) > before);
         assert_eq!(
             rig.home_lot(track).world.authority_check(),
             AuthorityCheck::Remote
