@@ -15,7 +15,7 @@ use t3dd_command::{
     Envelope, InvocationId, PlayLimits, PlayerTable, Registry, Status,
 };
 use t3dd_ecs::{Component, EcsRules, ReflectedValues, World};
-use t3dd_frame::conductor::FrameSettings;
+use t3dd_frame::conductor::{FrameSettings, LotKind};
 use t3dd_frame::step::{
     BoundaryDeadline, BoundarySettingsReader, StepSystem, StepTarget, StepTemplate, codes,
 };
@@ -494,6 +494,34 @@ fn lot_without_step_plays_the_surfaces() {
             SettingValue::Unsigned(40),
         );
         bench.step();
+        assert_eq!(bench.tally(track), 6);
+        assert_eq!(bench.rig.conductor.track_steps(track), Some(0));
+    });
+}
+
+#[test]
+fn a_paused_track_with_a_call_gets_its_lot() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let track = bench.track("l3b.paused_call", &[], true, Some(TALLY_READER));
+        bench.step();
+        let lots = |bench: &Bench| {
+            bench
+                .rig
+                .conductor
+                .track_lots(track)
+                .map_or(0, |(lots, _)| lots[LotKind::Step.rank()])
+        };
+        // Paused, with nothing that waits: no lot.
+        let before = lots(&bench);
+        bench.step();
+        assert_eq!(lots(&bench), before);
+        // A call, and nothing else: no version, no setting. The call alone gives the track its
+        // lot of no step, which plays it.
+        bench.call(track, "tally.digit.add", r#"{"digit": 6}"#);
+        assert!(bench.registry.calls_waiting(track));
+        bench.step();
+        assert_eq!(lots(&bench), before + 1);
         assert_eq!(bench.tally(track), 6);
         assert_eq!(bench.rig.conductor.track_steps(track), Some(0));
     });

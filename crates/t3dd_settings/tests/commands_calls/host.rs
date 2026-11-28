@@ -732,7 +732,7 @@ impl Host {
                 waiting: &mut self.waiting,
                 ids: &mut self.ids,
                 record: self.record.as_mut(),
-                deadline: Nanos(u64::MAX),
+                budget: None,
             },
         );
         self.tick += 1;

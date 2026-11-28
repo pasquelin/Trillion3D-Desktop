@@ -1588,6 +1588,18 @@ impl Registry {
         }
     }
 
+    /// Whether calls wait for the boundary of `track`: its mark of wake raised, or calls in its
+    /// queue (`frame.md` amendment 13 points 90 (b) and 92 (f)): what the conductor reads for
+    /// a track in pause or asleep, never for one that plays, to give it its lot. Two atomic
+    /// reads at most, no lock; `false` for a track whose place was never opened.
+    pub fn calls_waiting(&self, track: TrackId) -> bool {
+        self.tracks
+            .get(usize::from(track.to_raw()))
+            .is_some_and(|inbound| {
+                inbound.wake_asked.load(Ordering::Acquire) || !inbound.inbound.is_empty()
+            })
+    }
+
     /// Whether global work waits for node S2, for the conductor's look at the service of the
     /// main track: commands or ends of jobs in the global queue, ends applied in several
     /// slices going on, preparations due again past the last deadline, a start held whose

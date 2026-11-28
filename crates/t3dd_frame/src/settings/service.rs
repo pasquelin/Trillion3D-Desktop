@@ -81,9 +81,10 @@ pub const SERVICE_BUDGET_FRACTION_MOST: u32 = 64;
 #[reflect(name = "frame.service_settings", version = 1, default)]
 #[settings(domain = "frame.service", group = none)]
 pub struct FrameServiceSettings {
-    /// The budget of a lot of service: the nominal step of its track divided by this. What the
-    /// lot takes up to the end of its node S2 is measured against it, and a lot past it is
-    /// counted.
+    /// The budget of a lot of service: the nominal step of its track divided by this. The global
+    /// commands of its node S2 stop at the end of the budget: what is not begun by then waits
+    /// for the next lot, in its order (the first always begins). What the lot takes up to the
+    /// end of its node S2 is measured against it, and a lot past it is counted.
     #[reflect(range(SERVICE_BUDGET_FRACTION_LEAST..=SERVICE_BUDGET_FRACTION_MOST), unit = "none")]
     #[setting(default = 4, machine = none,
               origin = "to_measure: bench/frame-pipeline (frame.service.deferred_ticks); a lot of a quarter of the nominal step leaves three quarters to the step it delays: a track never takes more than a step of delay from one service, and its catching up absorbs it at the next lot",

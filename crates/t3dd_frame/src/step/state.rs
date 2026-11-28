@@ -92,6 +92,8 @@ pub struct TrackBoundary {
 /// An open table and what node 1 read for it.
 struct OpenBoundary {
     commands: TrackCommands,
+    /// The registry the table was opened in: what says whether calls wait for the track.
+    registry: Arc<Registry>,
     budget: BoundaryBudget,
     play_limits: PlayLimits,
     /// What node 1 last compared the copies with: the version of the world at the boundary of
@@ -205,6 +207,7 @@ impl TrackBoundary {
         self.reads_left = false;
         self.open = Some(OpenBoundary {
             commands,
+            registry,
             budget,
             play_limits,
             compared_at,
@@ -219,6 +222,16 @@ impl TrackBoundary {
     /// Whether the table of the commands of the track is open.
     pub fn is_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// Whether calls wait for the boundary of `track` (`Registry::calls_waiting`): what the
+    /// conductor reads for a track in pause, never for one that plays. Two atomic reads at
+    /// most; `false` for a table not opened.
+    #[inline]
+    pub(crate) fn calls_waiting(&self, track: TrackId) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| open.registry.calls_waiting(track))
     }
 
     /// The table of the commands of the track, once opened.

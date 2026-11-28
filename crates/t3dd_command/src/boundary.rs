@@ -13,7 +13,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
-use t3dd_base::{IdSource, NS_PER_MS, NS_PER_SECOND, Nanos, PlayerId, TickIndex, TrackId};
+use t3dd_base::{
+    IdSource, NS_PER_MS, NS_PER_SECOND, NanoDuration, Nanos, PlayerId, TickIndex, TrackId,
+};
 use t3dd_collections::{BoundedQueue, SequencedRing};
 use t3dd_reflect::{Reflect, Reflected};
 
@@ -1673,10 +1675,12 @@ pub struct GlobalInput<'w> {
     /// entry per call applied, its rank counted in the pass; none at
     /// `session.calls_capacity` 0, which records nothing.
     pub record: Option<&'w mut SequencedRing<CallRecordEntry>>,
-    /// The end of the budget of the lot, on the registry's clock. The first element of a pass
-    /// always begins, the budget spent or not, so that each pass moves on; what is not begun
-    /// by then after it stays for the next pass, in its order, nothing lost.
-    pub deadline: Nanos,
+    /// What remains of the budget of the lot when the pass begins; `None`: no limit. The pass
+    /// counts it from its own start, on the registry's clock, read once and only for a budget.
+    /// The first element of a pass always begins, the budget spent or not, so that each pass
+    /// moves on; what is not begun by its end after it stays for the next pass, in its order,
+    /// nothing lost.
+    pub budget: Option<NanoDuration>,
 }
 
 /// What node S2 holds of its own from one pass to the next: the table of the envelopes a
@@ -1704,14 +1708,14 @@ impl Registry {
 
 impl GlobalCommands {
     /// What one pass of node S2 receives: what the lot lends, the history, the step, the
-    /// record and the deadline given; the waiting table and the identities, its own.
+    /// record and the budget given; the waiting table and the identities, its own.
     pub fn input<'w>(
         &'w mut self,
         lent: &'w mut dyn WorldAccess,
         steps: &'w mut dyn StepSink,
         tick: TickIndex,
         record: Option<&'w mut SequencedRing<CallRecordEntry>>,
-        deadline: Nanos,
+        budget: Option<NanoDuration>,
     ) -> GlobalInput<'w> {
         GlobalInput {
             lent,
@@ -1720,7 +1724,7 @@ impl GlobalCommands {
             waiting: &mut self.waiting,
             ids: &mut self.ids,
             record,
-            deadline,
+            budget,
         }
     }
 
@@ -1737,8 +1741,8 @@ impl GlobalCommands {
 /// order of the main track whatever their class: the reads see what the lot lends, after
 /// every command before them; a dry run is planned here, on the same state, in its rank.
 /// Each call applied is written once to the global record. The first element of a pass
-/// always begins; past the deadline, what is not begun stays, in its order, for the next
-/// pass. A preparation due always comes before a newer prepared command.
+/// always begins; past the end of its budget, what is not begun stays, in its order, for the
+/// next pass. A preparation due always comes before a newer prepared command.
 pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> BoundaryReport {
     let GlobalInput {
         lent,
@@ -1747,7 +1751,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         waiting,
         ids,
         record,
-        deadline,
+        budget,
     } = input;
     let mut woke = false;
     // Room made for what waited for it is taken now: this pass serves it.
@@ -1772,7 +1776,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             waiting,
             ids,
             record,
-            deadline,
+            budget,
         },
         woke,
     );
@@ -2013,8 +2017,13 @@ impl<'w> ServicePass<'w> {
             waiting,
             ids,
             record,
-            deadline,
+            budget,
         } = input;
+        // The end of the budget from the start of the pass: one read of the clock of the
+        // registry, only for a budget.
+        let deadline = budget.map_or(Nanos(u64::MAX), |budget| {
+            Nanos(registry.clock.now().0.saturating_add(budget.0))
+        });
         Self {
             registry,
             lent,
@@ -2995,7 +3004,7 @@ mod tests {
                 waiting,
                 ids: &mut ids,
                 record: None,
-                deadline: Nanos(u64::MAX),
+                budget: None,
             },
             false,
         );

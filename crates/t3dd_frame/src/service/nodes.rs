@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::HasErrorCode;
-use t3dd_base::{MonotonicClock, NanoDuration, Nanos, TickIndex, TrackId};
+use t3dd_base::{MonotonicClock, NanoDuration, TickIndex, TrackId};
 use t3dd_command::{Registry, WorldAccess, WorldRead};
 use t3dd_ecs::World;
 use t3dd_settings::commands::SettingsService;
@@ -171,9 +171,10 @@ impl ExclusiveTask for SettingsPublication {
             // accepted the newest of these commands.
             let tick = TickIndex(planned(track).0.saturating_sub(1));
             let mut lent = ServiceLent { service, world };
-            // The pass is given no limit yet: it is to receive the duration of its budget
-            // (amendment 13 point 93 (c), `commandes.md` amendment 37 point 20 (b)); what it
-            // takes is measured against the budget of the lot below.
+            // The pass receives what remains of the budget of the lot (amendment 13 point 101
+            // (b), `commandes.md` amendment 37 point 20 (b)): what it does not begin by its end
+            // waits for the next pass.
+            let left = NanoDuration(budget.end().0.saturating_sub(self.clock.now().0));
             t3dd_command::apply_global_writes(
                 &self.commands,
                 global.input(
@@ -181,7 +182,7 @@ impl ExclusiveTask for SettingsPublication {
                     &mut *boundary.steps,
                     tick,
                     global_record.as_mut(),
-                    NO_DEADLINE,
+                    Some(left),
                 ),
             );
         }
@@ -238,10 +239,6 @@ impl ExclusiveTask for SettingsPublication {
         Ok(ExclusiveOutcome::Continue)
     }
 }
-
-/// Fixed (sentinel): no deadline for the global commands of S2: every element of the pass may
-/// begin, the clock of the registry the deadline is read on being its own.
-const NO_DEADLINE: Nanos = Nanos(u64::MAX);
 
 /// The notes of the series `service` closed in this lot in the journal, one line each: what a
 /// refusal said that no answer took.

@@ -2895,6 +2895,7 @@ impl FrameConductor {
             }
         }
         let mailbox = track_lot(&mut entry.carrier).is_some_and(|lot| !lot.mailbox.is_empty());
+        let mut calls = false;
         // In lockstep, a track plays in its turn only, never after the image of the turn left
         // (amendment 9, point 32).
         let in_turn = lockstep_phase == LockstepPhase::Steps && !entry.lockstep_done;
@@ -2907,7 +2908,16 @@ impl FrameConductor {
                 false
             }
             TrackState::Paused { .. } if mailbox => false,
-            TrackState::Paused { .. } => return StepsLaunch::Nothing,
+            TrackState::Paused { .. } => {
+                // Calls that wait for a track in pause: a lot of no step plays them at once
+                // (amendment 13 points 90 (b) and 93 (b)). Read for a track in pause only.
+                calls = track_lot(&mut entry.carrier)
+                    .is_some_and(|lot| lot.boundary.calls_waiting(track));
+                if !calls {
+                    return StepsLaunch::Nothing;
+                }
+                false
+            }
             TrackState::Asleep { until, .. } => {
                 let reached = until.is_some_and(|until| sim.clock.due_at(until) <= now);
                 // Buffers left in its mailbox wake it too: they apply at its next step.
@@ -3014,7 +3024,7 @@ impl FrameConductor {
                 }
                 entry.blocked = Blocked::Room;
             }
-            if !mailbox {
+            if !mailbox && !calls {
                 return StepsLaunch::Nothing;
             }
             None

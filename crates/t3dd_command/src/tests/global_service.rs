@@ -120,7 +120,7 @@ fn service_lot(
             waiting,
             ids: &mut main.commands.ids,
             record,
-            deadline: t3dd_base::Nanos(u64::MAX),
+            budget: None,
         },
     )
 }
@@ -226,7 +226,7 @@ fn global_observe_runs_at_service_with_lent_state() -> Outcome {
             waiting: &mut waiting,
             ids: &mut main.commands.ids,
             record: registry.open_global_record().as_mut(),
-            deadline: t3dd_base::Nanos(u64::MAX),
+            budget: None,
         },
     );
     assert_eq!(report.applied, 1);
@@ -286,6 +286,45 @@ fn global_dry_run_planned_at_service() -> Outcome {
         .ready()
         .ok_or("planned at once")?;
     assert!(at_once.result_as::<Plan>().is_some());
+    Ok(())
+}
+
+#[test]
+fn the_global_pass_stops_at_the_end_of_its_budget() -> Outcome {
+    let registry = gi_registry(None)?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let mut lent = TestWorld::lent(&main.limits);
+    let mut waiting = VecDeque::new();
+    let mut source = interface();
+    source.set_grants(crate::endpoint::Grants::interface().grant_all());
+    for value in 0..3 {
+        queued(registry.call(
+            &mut source,
+            CallRequest::json("gi.set", &format!("{{\"value\":{value}}}")),
+        ))?;
+    }
+    let played = TickIndex(main.tick);
+    main.step(&registry);
+    // A budget spent at once: the first element begins, as at every pass; the others wait,
+    // in their order, nothing lost.
+    let spent = crate::boundary::apply_global_writes(
+        &registry,
+        crate::boundary::GlobalInput {
+            lent: &mut lent,
+            steps: &mut main.history,
+            tick: played,
+            waiting: &mut waiting,
+            ids: &mut main.commands.ids,
+            record: None,
+            budget: Some(t3dd_base::NanoDuration(0)),
+        },
+    );
+    assert_eq!(spent.applied, 1);
+    assert!(registry.global_work());
+    // Without a limit, the next pass takes the rest.
+    let rest = service_lot(&registry, &mut main, &mut lent, &mut waiting, None);
+    assert_eq!(rest.applied, 2);
+    assert!(!registry.global_work());
     Ok(())
 }
 
@@ -807,16 +846,16 @@ impl Prepared3 {
     fn late_lot(&mut self) -> BoundaryReport {
         let played = TickIndex(self.main.tick);
         self.main.step(&self.registry);
-        let (registry, input) = self.input(played, t3dd_base::Nanos(0));
+        let (registry, input) = self.input(played, Some(t3dd_base::NanoDuration(0)));
         crate::boundary::apply_global_writes(registry, input)
     }
 
-    /// The registry, and what a pass of node S2 takes for the step `tick`, its budget ending
-    /// at `deadline`.
+    /// The registry, and what a pass of node S2 takes for the step `tick`, its budget
+    /// `budget`.
     fn input(
         &mut self,
         tick: TickIndex,
-        deadline: t3dd_base::Nanos,
+        budget: Option<t3dd_base::NanoDuration>,
     ) -> (&Registry, crate::boundary::GlobalInput<'_>) {
         (
             &self.registry,
@@ -827,7 +866,7 @@ impl Prepared3 {
                 waiting: &mut self.waiting,
                 ids: &mut self.main.commands.ids,
                 record: self.record.as_mut(),
-                deadline,
+                budget,
             },
         )
     }
@@ -3137,12 +3176,13 @@ fn newer_prepared_command_waits_for_a_retry_the_deadline_cut() -> Outcome {
     let newer = host.save(3, false)?;
     let played = TickIndex(host.main.tick);
     host.main.step(&host.registry);
-    let deadline = t3dd_base::Nanos(host.registry.clock.now().0 + SLOW_PASS_BUDGET_NS);
+    // The preparation lasts past the end of the budget, which the pass counts from its start.
     host.lent
         .resource::<ToolSlot>()
         .ok_or("the tool slot")?
-        .slow_until = deadline.0;
-    let (registry, input) = host.input(played, deadline);
+        .slow_until = host.registry.clock.now().0 + 2 * SLOW_PASS_BUDGET_NS;
+    let budget = t3dd_base::NanoDuration(SLOW_PASS_BUDGET_NS);
+    let (registry, input) = host.input(played, Some(budget));
     crate::boundary::apply_global_writes(registry, input);
     // The newer one waits at the head of the global queue, behind the retry.
     assert_eq!(host.prepares()?, [1, SLOW_TO_PREPARE, 2, SLOW_TO_PREPARE]);
@@ -3766,7 +3806,7 @@ fn start_held_again_is_counted_once() -> Outcome {
     }
     host.registry.take_outbound().ok_or("a place made")?;
     let played = TickIndex(host.main.tick);
-    let (registry, input) = host.input(played, t3dd_base::Nanos(u64::MAX));
+    let (registry, input) = host.input(played, None);
     let mut pass = crate::boundary::ServicePass::start(registry, input, false);
     pass.restart_held();
     pass.count_left();
@@ -3799,7 +3839,7 @@ fn start_left_then_served_in_one_pass_is_not_counted_again() -> Outcome {
     // A pass begins with the place out taken and leaves the start; a reader takes an answer,
     // and the same pass serves it: it waited no pass more, nothing more is counted.
     let played = TickIndex(host.main.tick);
-    let (registry, input) = host.input(played, t3dd_base::Nanos(u64::MAX));
+    let (registry, input) = host.input(played, None);
     let mut pass = crate::boundary::ServicePass::start(registry, input, false);
     pass.restart_held();
     registry.take_outbound().ok_or("a place made")?;
