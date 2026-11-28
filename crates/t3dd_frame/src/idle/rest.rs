@@ -251,6 +251,12 @@ impl Rest {
         self.play();
     }
 
+    /// Whether the conductor rests: its wake of the log armed, or `RESTING` set by it.
+    #[cfg(test)]
+    pub(crate) fn rests(&self) -> bool {
+        self.armed || self.quiet
+    }
+
     /// A track of the loop is awake again: the loop no longer rests, and a chain of drains
     /// stops at its next end.
     #[inline]

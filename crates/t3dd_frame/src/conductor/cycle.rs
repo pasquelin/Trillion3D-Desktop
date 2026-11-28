@@ -1331,17 +1331,31 @@ impl FrameConductor {
         if self.drive != ConductorDrive::Owned {
             return Err(errors::wrong_drive());
         }
+        let ended = self.cycles(scheduler, services);
+        if ended.is_ok() {
+            self.drain(scheduler, services);
+            // The stop is spent once the loop ended: a run after it starts again, and a stop
+            // asked before a run is kept (amendment 9, point 6).
+            self.stop.store(false, Ordering::Release);
+        }
+        // However the loop ended, it no longer rests.
+        self.rest.quit();
+        ended.map(|()| self.status)
+    }
+
+    /// The cycles of `run`, each followed by its sleep, until the stop is asked or a cycle
+    /// fails.
+    fn cycles(
+        &mut self,
+        scheduler: &Scheduler,
+        services: &mut dyn ServiceSource,
+    ) -> Result<(), FrameError> {
         while !self.stop.load(Ordering::Acquire) {
             let now = self.clock.now();
             let report = self.cycle(scheduler, services, now)?;
             self.sleep(report.deadline);
         }
-        self.drain(scheduler, services);
-        self.rest.quit();
-        // The stop is spent once the loop ended: a run after it starts again, and a stop asked
-        // before a run is kept (amendment 9, point 6).
-        self.stop.store(false, Ordering::Release);
-        Ok(self.status)
+        Ok(())
     }
 
     /// Takes back every lot in flight, sleeping until each comes back: what the end of the
@@ -3019,6 +3033,52 @@ impl Drop for FrameConductor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::conductor::{NoServices, ParkWaiter};
+    use crate::track::TrackRole;
+
+    /// A loop that ends on a failed cycle while it rests gives the rest back, as one that
+    /// stops does.
+    #[test]
+    fn a_failed_cycle_gives_the_rest_back() -> crate::step::tests::Outcome {
+        let (scheduler, attached, _, _) = crate::step::tests::scheduler()?;
+        let waiter = Box::new(ParkWaiter::new(
+            scheduler.clock(),
+            NanoDuration(0),
+            NonZeroUsize::MIN,
+        ));
+        let settings = FrameSettings::default();
+        let mut conductor = FrameConductor::new(
+            &settings,
+            waiter,
+            attached,
+            &scheduler,
+            ConductorDrive::Owned,
+        )?;
+        // A track in lockstep without an output: the next cycle fails.
+        let spec = TrackSpec {
+            name: t3dd_collections::intern("frame_test.lockstep")?,
+            rate: Rate::whole(120),
+            step_mode: StepMode::Fixed,
+            paused: false,
+            role: TrackRole::Authority,
+        };
+        let clock = settings.clock_settings(spec.rate, None);
+        let mut track = SimTrack::new(spec, clock, conductor.last_now);
+        track
+            .clock
+            .set_mode(ClockMode::Lockstep, conductor.last_now);
+        conductor.tracks.add(track)?;
+        // At rest first: no lot in flight, no track counted awake yet.
+        let _ = conductor
+            .rest
+            .before_wait(0, &conductor.tracks, &mut conductor.attached);
+        assert!(conductor.rest.rests());
+        let mut services = NoServices;
+        assert!(conductor.run(&scheduler, &mut services).is_err());
+        assert!(!conductor.rest.rests(), "the rest outlived the loop");
+        conductor.close(&scheduler, &mut services)?;
+        Ok(())
+    }
 
     /// Without a step nor a period, a refused lot waits for the next wake, by no deadline
     /// (amendment 9, points 21 and 26); with them, the shortest.
