@@ -301,7 +301,8 @@ impl TestWorld {
     /// then runs as at its first run, its own state started again, as after
     /// `set_authority_check`. New keys taken, a building of a system that fails gives its own
     /// error (a type the new freeze does not have, `ecs.unknown_type`, or a rule of the classes),
-    /// never one of those of a refusal: the world then holds the new types.
+    /// never one of those of a refusal: the world then holds the new types, and each run gives
+    /// that error again until new keys for which every system kept can be built.
     pub fn rekey(&mut self, types: &FrozenTypes) -> Result<RekeyReport, EcsError> {
         if types.stamp() == self.world.types().stamp() {
             return Ok(RekeyReport::default());

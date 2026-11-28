@@ -581,7 +581,8 @@ freeze the world has already changes nothing, and a step open is refused before 
 let go. New keys refused leave the world as it was, but its systems are built again all the
 same, each running next as at its first run. New keys taken and a system that cannot be built
 for them (a type the new code no longer declares) give the error of that building, never
-`ecs.rekey_refused`: the world then has the new types.
+`ecs.rekey_refused`: the world then has the new types, and each run gives that error again
+until new keys for which every system kept can be built.
 
 An observer of the structure that keeps a key of a type from one call to the next reads its
 new key in the `KeyMap` it is given (`StructureObserver::rekeyed`); one that reads its keys in
