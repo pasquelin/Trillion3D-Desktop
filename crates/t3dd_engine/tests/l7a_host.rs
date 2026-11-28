@@ -675,41 +675,57 @@ fn no_deposit_is_missed_by_the_loop_asleep() {
 fn service_only_lot_allocates_nothing_when_nothing_changes() {
     let _alone = alone();
     let project = Project::new(None);
-    // The pressure read at its shortest interval, which does not grow at rest: the lot that
-    // runs at rest is the one of its due.
-    let mut host = project.launch(
-        &[
-            "--set",
-            "memory.pressure.poll_interval_ms=50",
-            "--set",
-            "memory.pressure.idle_poll_max_ms=50",
-        ],
-        &[],
-    );
-    let lot = host.service_loop();
-    // The first rounds take what they keep: the readings, the drains of the journal.
-    let warm = lot.lots_run() + SETTLE_ROUNDS;
-    lot.run_until(&|lot| lot.lots_run() >= warm);
-    // A lot where nothing changes, between two readings.
+    // The pressure read at its longest interval: the lots measured first are far from its due,
+    // whatever the load of the machine.
+    let longest = t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_HIGHEST.to_string();
+    let interval = format!("memory.pressure.poll_interval_ms={longest}");
+    let ceiling = format!("memory.pressure.idle_poll_max_ms={longest}");
+    let mut host = project.launch(&["--set", &interval, "--set", &ceiling], &[]);
+    // The first lots take what they keep: the first reading, the drains of the journal.
+    for _ in 0..SETTLE_ROUNDS {
+        host.service_loop().lot();
+    }
     let between = allocation_counter::measure(|| {
-        lot.lot();
+        host.service_loop().lot();
     });
     assert_eq!(
         between.count_total, 0,
         "a lot where nothing changes allocates nothing"
     );
-    // A whole round of the loop at rest: a lot, the sleep until the due of the pressure, the
-    // lot of the due, nothing changed. The reading of the system is the allocator's own: the
-    // round adds nothing to it.
+    // Then at its shortest interval, which does not grow at rest: a whole round of the loop at
+    // rest is a lot, the sleep until the due of the pressure, and the lot of the due. The
+    // reading of the system is the allocator's own: the round adds nothing to it while the
+    // level of the pressure stays (a change gives a fact to push: the round is taken again)
+    // and the memory the process may use stays, as it does on a machine whose container is
+    // not resized during the test.
+    let shortest = t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_LOWEST.to_string();
+    // The interval first: the ceiling at rest is never under it.
+    for name in [
+        "memory.pressure.poll_interval_ms",
+        "memory.pressure.idle_poll_max_ms",
+    ] {
+        assert_eq!(set(&mut host, name, &shortest).status, Status::Done);
+    }
     let reading = probe_allocations();
-    let due = lot.next_pressure_reading();
-    let round = allocation_counter::measure(|| {
-        lot.run_until(&|lot| lot.next_pressure_reading() != due);
-    });
-    assert_eq!(
-        round.count_total, reading,
-        "a round of the loop where nothing changes allocates nothing but the reading of the system"
-    );
+    let lot = host.service_loop();
+    lot.run_until(&|lot| lot.next_pressure_reading().is_some());
+    let mut rounds = 0;
+    loop {
+        let level = t3dd_alloc::pressure();
+        let due = lot.next_pressure_reading();
+        let round = allocation_counter::measure(|| {
+            lot.run_until(&|lot| lot.next_pressure_reading() != due);
+        });
+        if t3dd_alloc::pressure() == level {
+            assert_eq!(
+                round.count_total, reading,
+                "a round of the loop where nothing changes allocates nothing but the reading of the system"
+            );
+            break;
+        }
+        rounds += 1;
+        assert!(rounds < SETTLE_ROUNDS, "the pressure never stays");
+    }
 }
 
 /// The allocations one reading of the pressure of the system makes, in the allocator.
