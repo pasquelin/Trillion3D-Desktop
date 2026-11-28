@@ -110,6 +110,13 @@ fn drain_at_rest(ctx: &TaskContext<'_>, payload: TaskPayload) {
     }
 }
 
+/// A drain the queue refused: counted, and the wake left armed, so that a record into an empty
+/// ring still wakes the loop, which drains at that wake.
+fn refused() {
+    DRAINS_REFUSED.fetch_add(1, Ordering::Relaxed);
+    t3dd_journal::arm_idle_wake();
+}
+
 /// What a drain at rest does once it drained, or found another drain at work (`busy`): while
 /// the loop rests (`resting`), it arms the wake again — by `arm`, which checks the marks, or
 /// by `arm_blind`, which does not, when another drain is at work — and says whether a ring
@@ -129,13 +136,6 @@ fn after_drain(
         return false;
     }
     arm() == RestArming::Pending
-}
-
-/// A drain the queue refused: counted, and the wake left armed, so that a record into an empty
-/// ring still wakes the loop, which drains at that wake.
-fn refused() {
-    DRAINS_REFUSED.fetch_add(1, Ordering::Relaxed);
-    t3dd_journal::arm_idle_wake();
 }
 
 /// The rest of the conductor: whether it armed the wake of the log, whether it set `RESTING`,
@@ -229,6 +229,14 @@ impl Rest {
         }
     }
 
+    /// The loop stops, or its conductor goes: it leaves the rest, the wake disarmed and
+    /// `RESTING` cleared, so that neither outlives it.
+    #[inline]
+    pub(crate) fn quit(&mut self) {
+        self.leave();
+        self.play();
+    }
+
     /// A track of the loop is awake again: the loop no longer rests, and a chain of drains
     /// stops at its next end.
     #[inline]
@@ -239,11 +247,19 @@ impl Rest {
     }
 }
 
+impl Drop for Rest {
+    /// A conductor closed or dropped at rest leaves it.
+    fn drop(&mut self) {
+        self.quit();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use core::cell::Cell;
+    use core::sync::atomic::Ordering;
 
-    use super::{RestArming, after_drain};
+    use super::{RESTING, Rest, RestArming, after_drain};
 
     /// While the loop rests, a drain arms the wake again at its end, and asks for the next
     /// drain while a ring is still pending; with another drain at work, it arms without the
@@ -290,5 +306,19 @@ mod tests {
             arm_blind
         ));
         assert_eq!((armed.get(), blind.get()), (2, 1));
+    }
+
+    /// A conductor that goes while it rests leaves the rest: the flag of the rest no longer
+    /// set, its wake of the log disarmed.
+    #[test]
+    fn a_conductor_gone_leaves_the_rest() {
+        let rest = Rest {
+            armed: true,
+            quiet: true,
+            ..Rest::default()
+        };
+        RESTING.store(true, Ordering::Release);
+        drop(rest);
+        assert!(!RESTING.load(Ordering::Acquire));
     }
 }

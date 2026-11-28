@@ -1340,6 +1340,7 @@ impl FrameConductor {
             self.sleep(report.deadline);
         }
         self.drain(scheduler, services);
+        self.rest.quit();
         // The stop is spent once the loop ended: a run after it starts again, and a stop asked
         // before a run is kept (amendment 9, point 6).
         self.stop.store(false, Ordering::Release);
