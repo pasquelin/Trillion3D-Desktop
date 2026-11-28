@@ -350,6 +350,32 @@ fn new_tool_needs_approval() -> Outcome {
 }
 
 #[test]
+fn a_refused_request_still_tells_the_list_change() -> Outcome {
+    for served in BOTH {
+        let (server, host) = mcp_over(&[], all_by(1_000)?)?;
+        let unknown_revision = json!({"_meta": {"io.modelcontextprotocol/protocolVersion":
+                                                "1999-01-01"}});
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Send(request(1, "tools/list", json!({}))),
+                reload(&host, &["weather"]),
+                // Refused for its revision: the change it took is told all the same.
+                Step::Send(request(2, "tools/list", unknown_revision)),
+            ],
+        )?;
+        assert!(
+            answer_of(&lines[2])?.get("error").is_some(),
+            "{served:?}: {:?}",
+            lines[2]
+        );
+        assert!(told_changed(&lines[2]), "{served:?}: {:?}", lines[2]);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_changed_list_is_told_even_when_the_call_fails() -> Outcome {
     for served in BOTH {
         let (server, host) = mcp_over(&[], all_by(1_000)?)?;

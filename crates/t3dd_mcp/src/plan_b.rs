@@ -172,8 +172,9 @@ pub(crate) fn changed_lines(changed: Changed, latest: bool, lines: &mut Vec<Line
     }
 }
 
-/// The answer of `tools/list` to `id`, and the notifications of a changed list before it;
-/// `refreshed` is what reading the catalogue again gave.
+/// The answer of `tools/list` to `id`, and the notifications of a changed list before it, even
+/// before a refusal of the request (a revision it does not serve, a cursor of a list before):
+/// what it took is never lost. `refreshed` is what reading the catalogue again gave.
 pub(crate) fn tools_list(
     server: &McpServer,
     id: &Value,
@@ -181,8 +182,10 @@ pub(crate) fn tools_list(
     refreshed: Result<Changed, RpcError>,
     lines: &mut Vec<Line>,
 ) {
-    let page = request_revision(params).and_then(|latest| {
-        changed_lines(refreshed?, latest, lines);
+    let latest = request_revision(params);
+    let page = refreshed.and_then(|changed| {
+        changed_lines(changed, latest.as_ref().is_ok_and(|latest| *latest), lines);
+        let latest = latest?;
         let cursor = params["cursor"].as_str();
         Ok((server.tools_page(cursor)?, latest))
     });
