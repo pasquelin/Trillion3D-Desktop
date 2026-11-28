@@ -374,9 +374,7 @@ fn declarer(file: &Path) -> Option<PathBuf> {
 /// Whether `folder` is the last a walk up the modules looks in: the `src` of a package, or a
 /// folder that holds a manifest.
 fn modules_top(folder: &Path) -> bool {
-    folder
-        .file_name()
-        .is_some_and(|name| name == SOURCE_FOLDER)
+    folder.file_name().is_some_and(|name| name == SOURCE_FOLDER)
         || folder.join(PACKAGE_MANIFEST).is_file()
 }
 
