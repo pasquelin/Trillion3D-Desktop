@@ -28,10 +28,12 @@
 //! drain already at work elsewhere makes this one arm without draining (no check of the
 //! marks): a record written after that arming reads it and wakes the loop, one written before
 //! is in a ring the drain at work takes, and a drain of this kind arms again at its own end. A
-//! drain the queue refuses is said back to the loop, which tries again at its next wake and by
-//! the retry of a refused lot, and counts it (`drains_refused`); the wake stays armed
-//! meanwhile, so that a record into an empty ring still wakes it. The flag `RESTING` and the
-//! wake of the log are the process's, as the log is: one loop rests on them.
+//! drain the queue refuses is counted (`drains_refused`). Refused to the loop, the loop tries
+//! again by the retry of a refused lot, the wake armed meanwhile, so that a record into an
+//! empty ring still wakes it. Refused to a drain that posts the next one, the drain wakes the
+//! loop (`RESTING_LOOP`), which goes through its arming again at once: no record stays
+//! unwritten for want of a wake. The flag `RESTING`, the wake of the loop and the wake of the
+//! log are the process's, as the log is: one loop rests on them.
 //!
 //! **What it costs.** At rest, each wait arms — one store, the fence, one relaxed load per
 //! ring —, and the cycle after it disarms — one store: two stores per image when an output
@@ -40,11 +42,13 @@
 //! drain, and nothing wakes. No allocation, no lock, no wait.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 use t3dd_base::Nanos;
 use t3dd_tasks::{AttachedThread, Band, TaskContext, TaskKind, TaskPayload};
 
 use super::wake::wake_track;
+use crate::conductor::WakeHandle;
 use crate::track::{SimTrack, TrackState, TrackTable};
 
 /// What the arming of the wake at rest found. Public, with `arm_at_rest`, so that the race of
@@ -78,11 +82,15 @@ pub fn arm_at_rest() -> RestArming {
 /// before it arms or posts itself again.
 static RESTING: AtomicBool = AtomicBool::new(false);
 
+/// The wake of the loop that rests: given by the first conductor made, as the wake of the log
+/// is given once; a drain whose next drain is refused calls it.
+static RESTING_LOOP: OnceLock<WakeHandle> = OnceLock::new();
+
 /// The drains posted at rest that the queue refused, the loop's and the chain's.
 static DRAINS_REFUSED: AtomicU64 = AtomicU64::new(0);
 
-/// The drains of the log posted at rest that the queue refused: tried again at the loop's next
-/// wake.
+/// The drains of the log posted at rest that the queue refused: tried again by the loop, at
+/// once when a drain's next was refused, by the retry of a refused lot when its own was.
 pub fn drains_refused() -> u64 {
     DRAINS_REFUSED.load(Ordering::Relaxed)
 }
@@ -106,15 +114,12 @@ fn drain_at_rest(ctx: &TaskContext<'_>, payload: TaskPayload) {
         .spawn_fixed(&JOURNAL_DRAIN, payload, Band::Service)
         .is_err()
     {
-        refused();
+        // The next drain refused: the loop drains at its next cycle, woken now.
+        DRAINS_REFUSED.fetch_add(1, Ordering::Relaxed);
+        if let Some(wake) = RESTING_LOOP.get() {
+            wake.wake();
+        }
     }
-}
-
-/// A drain the queue refused: counted, and the wake left armed, so that a record into an empty
-/// ring still wakes the loop, which drains at that wake.
-fn refused() {
-    DRAINS_REFUSED.fetch_add(1, Ordering::Relaxed);
-    t3dd_journal::arm_idle_wake();
 }
 
 /// What a drain at rest does once it drained, or found another drain at work (`busy`): while
@@ -150,6 +155,13 @@ pub(crate) struct Rest {
 }
 
 impl Rest {
+    /// The rest of a conductor woken by `wake`: the wake of the loop that rests, if none was
+    /// given before.
+    pub(crate) fn new(wake: WakeHandle) -> Self {
+        let _ = RESTING_LOOP.set(wake);
+        Self::default()
+    }
+
     /// A track went from `before` to `after`: the count of the tracks awake follows, and a
     /// track awake again ends the rest.
     #[inline]
@@ -213,7 +225,10 @@ impl Rest {
                 .spawn_fixed(&JOURNAL_DRAIN, TaskPayload::default(), Band::Service)
                 .is_err()
         {
-            refused();
+            // Refused: counted, and the wake left armed, so that a record into an empty ring
+            // still wakes the loop, which drains at that wake.
+            DRAINS_REFUSED.fetch_add(1, Ordering::Relaxed);
+            t3dd_journal::arm_idle_wake();
             return true;
         }
         false

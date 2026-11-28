@@ -544,7 +544,7 @@ impl FrameConductor {
             last_now: clock.now(),
             stop: Arc::new(AtomicBool::new(false)),
             status: ConductorStatus::default(),
-            rest: Rest::default(),
+            rest: Rest::new(wake),
         };
         // The hook of end of the lots of steps (frame-L3): a step a failed run leaves is closed
         // on the worker, before its world comes back. Placed here, so that no host forgets it;
