@@ -1,7 +1,9 @@
 //! The service loop of a host without a track (docs/design/core.md amendment 25 point 7): on
-//! the thread of the facade, it runs a lot when the registry wakes it, when an operation of
-//! storage was answered, or at its next due (the settings, the reading of the pressure), and
-//! sleeps otherwise: no wait that spins, no wake that serves nothing (D16).
+//! the thread of the facade, it runs a lot when the registry wakes it (a call deposited, the
+//! end of a job, room made for an answer, a boundary that left calls or reads to serve), when
+//! the journal receives its first record, when a task of the service gives back what it read,
+//! or at its next due (the settings, the reading of the pressure), and sleeps otherwise: no
+//! wait that spins, no wake that serves nothing, no timer to see a call (D16).
 //!
 //! A lot: S1 (`begin_lot`, `apply_waiting`, `start_due_saves`); the boundary « commands only »
 //! of the main track (`apply_surface_writes` on `MAIN_TRACK`, no simulation) and the reads of
@@ -56,7 +58,9 @@ use crate::tasks::{EnergyFollower, SchedulerFacts, scheduler_config};
 /// `setting.user.save`; the source of the agent of the server follows it.
 pub const SAVES_SOURCE: u32 = 1;
 
-/// What wakes the loop: the registry when global work comes, the end of the server, the stop.
+/// What wakes the loop: the registry, the journal, a task of the service, the end of the
+/// server, the stop. A wake is a mark the loop takes before it sleeps, and an unpark: one that
+/// comes while the loop decides to sleep is seen by its last look, or ends its park at once.
 pub struct LoopWaker {
     /// The thread that runs the loop, known at its first run: a host may be started on one
     /// thread and served on another.

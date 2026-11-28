@@ -624,6 +624,56 @@ fn service_only_loop_sleeps_at_rest() {
     }
 }
 
+/// The calls a test deposits one after the other while the loop goes to sleep: each one that
+/// came while the loop was deciding to sleep and was missed would never be answered.
+const DEPOSITS: u32 = 256;
+
+#[test]
+fn no_deposit_is_missed_by_the_loop_asleep() {
+    let _alone = alone();
+    let project = Project::new(None);
+    // No reading of the pressure, no due: only a deposit can wake the loop.
+    let host = project.launch(&["--set", "memory.pressure.poll_interval_ms=0"], &[]);
+    let commands = Arc::clone(host.commands());
+    let state = Arc::clone(host.state());
+    let waker = Arc::clone(host.service_loop_waker());
+    let done = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&done);
+    let serving = std::thread::spawn(move || {
+        let mut host = host;
+        host.service_loop()
+            .run_until(&|_| stop.load(Ordering::Acquire));
+    });
+    let mut source = person();
+    for _ in 0..DEPOSITS {
+        // Asleep before each deposit, or about to be: the deposit races the sleep.
+        let invocation = match commands.call(
+            &mut source,
+            CallRequest::json("setting.get", r#"{"names":["name.max_bytes"]}"#),
+        ) {
+            CallTicket::Queued(invocation) => invocation,
+            CallTicket::Ready(envelope) => panic!("a global read is queued: {envelope:?}"),
+        };
+        let answered = (0..SETTLE_LOTS * SETTLE_LOTS).any(|_| {
+            let mut found = false;
+            while let Some(envelope) = commands.take_outbound() {
+                found |= envelope.invocation == invocation && envelope.status != Status::Pending;
+            }
+            if !found {
+                std::thread::yield_now();
+            }
+            found
+        });
+        assert!(answered, "the deposit woke the loop asleep");
+    }
+    assert!(state.sleeps() >= 1, "the loop slept between the deposits");
+    done.store(true, Ordering::Release);
+    waker.wake();
+    if serving.join().is_err() {
+        panic!("the loop ends");
+    }
+}
+
 /// Waits for `fact`, the thread yielding between two looks; fails past a bound of looks.
 fn wait_for(fact: impl Fn() -> bool) {
     for _ in 0..SETTLE_LOTS * SETTLE_LOTS {
