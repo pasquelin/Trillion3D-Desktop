@@ -667,9 +667,11 @@ fn gate_host_router_sleeps_until_the_nearest_deadline() -> Outcome {
     // The router woke for the wait its call brought, slept until the deadline, and woke at it,
     // by nothing else: one round each (the first answers it already, on a machine slow enough
     // to let the deadline pass before it), then asleep without a wait, a sleep after each round;
-    // no round more for the time it slept. The router asleep after its last round is the fact.
+    // no round more for the time it slept. The router asleep after a round, one at least (the
+    // answer is handed in a round, counted once it is over), is the fact.
     until("the router asleep after its last round", || {
-        gate.router_sleeps() - asleep == gate.router_rounds() - rounds
+        let woken = gate.router_rounds() - rounds;
+        woken > 0 && gate.router_sleeps() - asleep == woken
     })?;
     let woken = gate.router_rounds() - rounds;
     assert!((1..=2).contains(&woken), "{woken} rounds for one wait");
