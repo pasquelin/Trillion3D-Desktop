@@ -812,11 +812,12 @@ fn boundary_reader_reads_the_declared_sets() {
         budget,
         t3dd_command::BoundaryBudget::with_defaults(t3dd_base::NS_PER_SECOND / 120)
     );
-    // Every value of the set reaches the rules of the commands, at a rate that is not whole.
+    // Every value of the set reaches the rules of the commands, at a rate that is not whole:
+    // each value is not its default, so that one left behind is seen.
     let given = CommandPlaySettings {
         max_per_second: 31,
         max_per_tick: Some(9),
-        max_lead_ms: 250,
+        max_lead_ms: 375,
         late_policy: t3dd_engine::settings::command::LateChoice::Drop,
         max_players: 3,
         pending_capacity: Some(100),
@@ -830,7 +831,7 @@ fn boundary_reader_reads_the_declared_sets() {
     let values = t3dd_command::PlayValues {
         max_per_second: 31,
         max_per_tick: Some(9),
-        max_lead_ms: 250,
+        max_lead_ms: 375,
         late_policy: t3dd_command::LatePolicy::Drop,
         max_players: 3,
         pending_capacity: Some(100),
