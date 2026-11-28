@@ -1596,6 +1596,7 @@ fn reads_over_budget_wait_next_step() -> Outcome {
             world: &mut track.world,
             steps: &mut track.history,
             tick: TickIndex(0),
+            opens_step: true,
             track: MAIN,
             budget: track.budget,
             play_limits: track.limits,
