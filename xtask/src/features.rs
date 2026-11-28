@@ -638,7 +638,10 @@ mod tests {
                 let path = entry.map_err(Error::io("read", &folder))?.path();
                 if path.is_dir() {
                     folders.push(path);
-                } else if path.extension().is_some_and(|extension| extension == "rs") {
+                } else if path
+                    .extension()
+                    .is_some_and(|extension| extension == crate::math_api::RUST_EXTENSION)
+                {
                     read.push(path);
                 }
             }
