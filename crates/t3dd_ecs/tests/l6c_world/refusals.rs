@@ -570,8 +570,12 @@ fn a_split_batch_is_refused_after_rekey() -> Outcome {
     }
     batch.group(&[(section, 0, 1)])?;
     batch.group(&[(section, 1, 1)])?;
+    // Its rows reference each other: a handle is reserved for each at its first application.
+    let leads = key::<crate::support::Leads>(&world)?;
+    batch.link(leads, (section, 0), (section, 1), &crate::support::Leads)?;
     let first = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
     assert_eq!((first.groups_applied, first.groups_left), (1, 1));
+    assert_eq!(world.status()?.reserved, 1);
     // The types take new keys between two steps of the loading: the rest of the batch is
     // refused, what it created stays.
     world.rekey(&types(&REVERSED)?)?;
@@ -585,7 +589,8 @@ fn a_split_batch_is_refused_after_rekey() -> Outcome {
     assert_eq!(speeds(&mut world)?, [1.0]);
     // Cancelled, as any batch given up: its reserved handles given back, and called again after
     // other new keys, an empty progress.
-    world.cancel_creation_batch(&mut batch)?;
+    assert_eq!(world.cancel_creation_batch(&mut batch)?, 1);
+    assert_eq!(world.status()?.reserved, 0);
     world.rekey(&types(&IN_ORDER)?)?;
     let after = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
     assert_eq!((after.groups_applied, after.rows_applied), (0, 0));
@@ -744,11 +749,38 @@ fn refused_rekeys_keep_the_edges_of_the_archetypes() -> Outcome {
     let refused = edges_followed(|world| {
         for modules in &refusing {
             if world.rekey(&types(modules)?).is_ok() {
-                return Err("a rekey refused".into());
+                return Err("a rekey accepted that should be refused".into());
             }
         }
         Ok(())
     })?;
     assert_eq!(refused, edges_followed(|_| Ok(()))?);
+    Ok(())
+}
+
+#[test]
+fn a_batch_cancelled_before_its_first_application_stays_done() -> Outcome {
+    let mut world = world()?;
+    let speed = key::<Speed>(&world)?;
+    let leads = key::<crate::support::Leads>(&world)?;
+    // A batch whose rows reference each other, cancelled before any application.
+    let mut batch = CreationBatch::new(world.types());
+    let section = batch.section(&[speed])?;
+    for x in [1.0, 2.0] {
+        batch.column(section, speed)?.push_reflected(&Speed { x })?;
+    }
+    batch.group(&[(section, 0, 2)])?;
+    batch.link(leads, (section, 0), (section, 1), &crate::support::Leads)?;
+    assert_eq!(world.cancel_creation_batch(&mut batch)?, 0);
+    // Called again, without new keys then with: an empty progress, no handle reserved.
+    for rekeyed in [false, true] {
+        if rekeyed {
+            world.rekey(&types(&REVERSED)?)?;
+        }
+        let progress = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+        assert_eq!((progress.groups_applied, progress.rows_applied), (0, 0));
+        assert_eq!(world.status()?.reserved, 0);
+        assert_eq!(world.status()?.entities, 0);
+    }
     Ok(())
 }

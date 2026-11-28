@@ -563,6 +563,9 @@ impl World {
         }
         batch.next_group = batch.groups.len();
         batch.links.clear();
+        // Done, even before its first application: called again, it gives an empty progress
+        // and is never prepared, so reserves nothing.
+        batch.prepared = true;
         Ok(given_back)
     }
 
