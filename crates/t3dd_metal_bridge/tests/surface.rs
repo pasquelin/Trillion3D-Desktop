@@ -32,11 +32,12 @@ mod apple {
     };
     use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WebWindowHandle, WindowHandle};
     use t3dd_metal_bridge::{
-        ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, ClearColor, Cut,
-        DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FinalCopy, FloorVerdict,
-        FrameRateRange, LayerDesc, LayerExtent, MainThreadMarker, MemoryKind, NativeSlot,
-        OpenOptions, OpenedDevice, PassStages, TextureDesc, TextureFormat, TextureUsage, adapters,
-        create_surface, main_thread, open, prime_this_thread,
+        AdapterInfo, ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, ClearColor,
+        CommandPool, Cut, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FinalCopy,
+        FloorVerdict, FrameRateRange, LayerDesc, LayerExtent, MainThreadMarker, MemoryKind,
+        NativeBatch, NativeSlot, OpenOptions, OpenedDevice, PassStages, SpentBatch, SurfaceImage,
+        TextureDesc, TextureFormat, TextureUsage, adapters, create_surface, main_thread, open,
+        prime_this_thread,
     };
 
     /// The bound of every wait: never a condition of success, only the bound of a fault.
@@ -67,6 +68,25 @@ mod apple {
         height: PIXELS,
     };
 
+    /// A larger size of the images, after a change of the layer.
+    const LARGER: LayerExtent = LayerExtent {
+        width: PIXELS * 2,
+        height: PIXELS * 2,
+    };
+
+    /// A description of a layer of another format.
+    const WIDE_LAYER: LayerDesc = LayerDesc {
+        format: TextureFormat::Rgba16Float,
+        final_copy: FinalCopy::Copy,
+        extended_range: false,
+    };
+
+    /// A time already past in the clock of Core Animation: its start.
+    const PAST: f64 = 0.0;
+
+    /// The color the output image is cleared to.
+    const CLEAR: ClearColor = [0.0, 0.5, 1.0, 1.0];
+
     /// A display link of the tests: two images in flight, any rate.
     const LINK: DisplayLinkDesc = DisplayLinkDesc {
         latency_frames: 2,
@@ -94,7 +114,7 @@ mod apple {
     }
 
     /// Every test of the binary.
-    const TESTS: [Test; 15] = [
+    const TESTS: [Test; 17] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -124,6 +144,21 @@ mod apple {
             name: "unpresented_image_is_held_and_reused",
             allocation: false,
             body: unpresented_image_is_held_and_reused,
+        },
+        Test {
+            name: "image_of_a_resized_layer_is_presented",
+            allocation: false,
+            body: image_of_a_resized_layer_is_presented,
+        },
+        Test {
+            name: "image_of_a_reformatted_layer_is_presented",
+            allocation: false,
+            body: image_of_a_reformatted_layer_is_presented,
+        },
+        Test {
+            name: "no_link_while_a_presentation_at_a_time_waits",
+            allocation: false,
+            body: no_link_while_a_presentation_at_a_time_waits,
         },
         Test {
             name: "display_link_control_refuses_values_out_of_bounds",
@@ -164,11 +199,6 @@ mod apple {
             name: "display_link_delegate_allocates_nothing",
             allocation: true,
             body: display_link_delegate_allocates_nothing,
-        },
-        Test {
-            name: "present_without_link_allocates_nothing",
-            allocation: true,
-            body: present_without_link_allocates_nothing,
         },
     ];
 
@@ -290,18 +320,18 @@ mod apple {
     /// The reason a test of a device is skipped on a machine without an adapter at the floor.
     const NO_ADAPTER: &str = "no adapter of this machine meets the floor";
 
-    /// A device of the machine's best path, or `None` without an adapter at the floor.
-    fn device() -> Result<Option<OpenedDevice>, String> {
-        let Some(adapter) = adapters()
+    /// The adapter of the machine that meets the floor, if any.
+    fn adapter() -> Option<AdapterInfo> {
+        adapters()
             .into_iter()
             .find(|adapter| adapter.floor == FloorVerdict::Meets)
+    }
+
+    /// A device of the path `api`, or `None` without an adapter at the floor that takes it.
+    fn device(api: ApiPath) -> Result<Option<OpenedDevice>, String> {
+        let Some(adapter) = adapter().filter(|adapter| adapter.metal4 || api == ApiPath::Metal3)
         else {
             return Ok(None);
-        };
-        let api = if adapter.metal4 {
-            ApiPath::Metal4
-        } else {
-            ApiPath::Metal3
         };
         let options = OpenOptions {
             api,
@@ -318,6 +348,26 @@ mod apple {
             readback_slot_bytes: 256,
         };
         must(open(adapter.registry_id, &options), "the device opens").map(Some)
+    }
+
+    /// Runs `body` on each path of Metal: a path the adapter does not take says "skipped", by its
+    /// name, on a line of its own; a failure on one fails the test, with the path's name.
+    fn each_path(main: MainThreadMarker, body: fn(MainThreadMarker, ApiPath) -> Ran) -> Ran {
+        let Some(adapter) = adapter() else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        for api in [ApiPath::Metal4, ApiPath::Metal3] {
+            if api == ApiPath::Metal4 && !adapter.metal4 {
+                println!("    {api:?}: skipped: the adapter does not take this path");
+                continue;
+            }
+            match body(main, api) {
+                Ok(Outcome::Passed) => println!("    {api:?}: ok"),
+                Ok(Outcome::Skipped(reason)) => println!("    {api:?}: skipped: {reason}"),
+                Err(message) => return Err(format!("{api:?}: {message}")),
+            }
+        }
+        Ok(Outcome::Passed)
     }
 
     /// The class `NSView`, AppKit loaded first if the binary does not link it: `classNamed:` of
@@ -386,9 +436,10 @@ mod apple {
         surface: Option<BridgeSurface>,
     }
 
-    /// A device, a parent view, and a surface on it, or `None` without an adapter at the floor.
-    fn made(main: MainThreadMarker) -> Result<Option<Made>, String> {
-        let Some(opened) = device()? else {
+    /// A device of the path `api`, a parent view, and a surface on it, or `None` without an
+    /// adapter at the floor that takes the path.
+    fn made(main: MainThreadMarker, api: ApiPath) -> Result<Option<Made>, String> {
+        let Some(opened) = device(api)? else {
             return Ok(None);
         };
         let parent = new_view(0.0, 0.0, SIDE, SIDE)?;
@@ -422,61 +473,95 @@ mod apple {
         Ok(())
     }
 
-    /// A texture of the device the output image of a presentation is: the format and size of the
-    /// layer, cleared and copied from; resident once the service point ran.
-    fn output(opened: &mut OpenedDevice) -> Result<NativeSlot, String> {
-        let texture = must(
-            opened.device.create_texture(&TextureDesc {
-                width: PIXELS,
-                height: PIXELS,
-                format: TextureFormat::Bgra8Unorm,
-                usage: TextureUsage::COPY_SOURCE.with(TextureUsage::RENDER_TARGET),
-                kind: MemoryKind::Device,
-            }),
-            "the output image",
-        )?;
-        must(opened.service.service(&opened.device), "the service point")?;
-        Ok(texture)
+    /// What presents images of a surface: a pool, the output image the presentations copy from
+    /// (of a format and a size, cleared before each copy), and the lists of a submission, made
+    /// once: a presentation then allocates nothing in the test either.
+    struct Presenter {
+        pool: CommandPool,
+        texture: NativeSlot,
+        batches: Vec<NativeBatch>,
+        spent: Vec<SpentBatch>,
     }
 
-    /// Clears `texture`, presents `image` copied from it, submits, and waits for the GPU. Gives
-    /// the refusal of `present`, if any.
-    fn present_once(
-        device: &BridgeDevice,
-        pool: &mut t3dd_metal_bridge::CommandPool,
-        surface: &BridgeSurface,
-        texture: NativeSlot,
-        image: t3dd_metal_bridge::SurfaceImage,
-        at: Option<f64>,
-    ) -> Result<Result<(), BridgeError>, String> {
-        let mut batch = must(device.open_batch(pool, BatchKind::Frame), "a batch opens")?;
-        let color: ClearColor = [0.0, 0.5, 1.0, 1.0];
-        must(batch.clear(device, texture, color), "the clear")?;
-        let cut = Cut {
-            before: PassStages::RENDER,
-            after: PassStages::COPY,
-        };
-        must(batch.cut(device, &cut), "the cut")?;
-        let presented = batch.present(device, surface, texture, image, at);
-        let mut batches = vec![batch];
-        let mut spent = Vec::with_capacity(1);
-        let value = must(
-            device.submit(&mut batches, &[], &mut spent),
-            "the submission",
-        )?;
-        let queue = must(device.queue(0), "the queue")?;
-        let start = Instant::now();
-        while device.completed(queue) < value {
-            check(
-                start.elapsed() < FAULT_DELAY,
-                "the GPU never reached the presentation",
+    impl Presenter {
+        /// The presenter of `opened` for images of `format` and `extent`; the output image is
+        /// resident once the service point ran.
+        fn new(
+            opened: &mut OpenedDevice,
+            format: TextureFormat,
+            extent: LayerExtent,
+        ) -> Result<Self, String> {
+            let texture = must(
+                opened.device.create_texture(&TextureDesc {
+                    width: extent.width,
+                    height: extent.height,
+                    format,
+                    usage: TextureUsage::COPY_SOURCE.with(TextureUsage::RENDER_TARGET),
+                    kind: MemoryKind::Device,
+                }),
+                "the output image",
             )?;
-            std::thread::yield_now();
+            must(opened.service.service(&opened.device), "the service point")?;
+            let queue = must(opened.device.queue(0), "the queue")?;
+            Ok(Self {
+                pool: must(opened.device.create_pool(queue), "a pool")?,
+                texture,
+                batches: Vec::with_capacity(1),
+                spent: Vec::with_capacity(1),
+            })
         }
-        for parts in spent {
-            must(pool.recycle(parts), "the parts back to their pool")?;
+
+        /// Clears the output image, presents `image` copied from it, submits, and waits for the
+        /// GPU. Gives the refusal of `present`, if any.
+        fn present(
+            &mut self,
+            device: &BridgeDevice,
+            surface: &BridgeSurface,
+            image: SurfaceImage,
+            at: Option<f64>,
+        ) -> Result<Result<(), BridgeError>, String> {
+            let mut batch = self.open(device)?;
+            let presented = batch.present(device, surface, self.texture, image, at);
+            self.submit(device, batch)?;
+            Ok(presented)
         }
-        Ok(presented)
+
+        /// A batch that clears the output image, then a cut before the copy.
+        fn open(&mut self, device: &BridgeDevice) -> Result<NativeBatch, String> {
+            let mut batch = must(
+                device.open_batch(&mut self.pool, BatchKind::Frame),
+                "a batch",
+            )?;
+            must(batch.clear(device, self.texture, CLEAR), "the clear")?;
+            let cut = Cut {
+                before: PassStages::RENDER,
+                after: PassStages::COPY,
+            };
+            must(batch.cut(device, &cut), "the cut")?;
+            Ok(batch)
+        }
+
+        /// Submits `batch`, waits for the GPU at most `FAULT_DELAY`, and takes its parts back.
+        fn submit(&mut self, device: &BridgeDevice, batch: NativeBatch) -> Result<(), String> {
+            self.batches.push(batch);
+            let value = must(
+                device.submit(&mut self.batches, &[], &mut self.spent),
+                "the submission",
+            )?;
+            let queue = must(device.queue(0), "the queue")?;
+            let start = Instant::now();
+            while device.completed(queue) < value {
+                check(
+                    start.elapsed() < FAULT_DELAY,
+                    "the GPU never reached the submission",
+                )?;
+                std::thread::yield_now();
+            }
+            while let Some(parts) = self.spent.pop() {
+                must(self.pool.recycle(parts), "the parts back to their pool")?;
+            }
+            Ok(())
+        }
     }
 
     fn apple_layer_calls_need_the_main_thread(_main: MainThreadMarker) -> Ran {
@@ -495,7 +580,7 @@ mod apple {
     }
 
     fn window_handle_of_another_kind_is_refused(main: MainThreadMarker) -> Ran {
-        let Some(opened) = device()? else {
+        let Some(opened) = device(ApiPath::Metal3)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
         let web = RawWindowHandle::Web(WebWindowHandle::new(1));
@@ -523,7 +608,7 @@ mod apple {
     }
 
     fn metal_child_view_hosts_the_layer(main: MainThreadMarker) -> Ran {
-        let Some(mut made) = made(main)? else {
+        let Some(mut made) = made(main, ApiPath::Metal3)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
         let children = subviews(&made.parent);
@@ -566,7 +651,7 @@ mod apple {
     }
 
     fn child_view_passes_events_to_its_parent(main: MainThreadMarker) -> Ran {
-        let Some(made) = made(main)? else {
+        let Some(made) = made(main, ApiPath::Metal3)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
         let children = subviews(&made.parent);
@@ -587,7 +672,7 @@ mod apple {
     }
 
     fn child_view_stays_under_existing_subviews(main: MainThreadMarker) -> Ran {
-        let Some(opened) = device()? else {
+        let Some(opened) = device(ApiPath::Metal3)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
         let parent = new_view(0.0, 0.0, SIDE, SIDE)?;
@@ -628,40 +713,8 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    fn unpresented_image_is_held_and_reused(main: MainThreadMarker) -> Ran {
-        let Some(mut made) = made(main)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
-        };
-        let texture = output(&mut made.opened)?;
-        let queue = must(made.opened.device.queue(0), "the queue")?;
-        let mut pool = must(made.opened.device.create_pool(queue), "a pool")?;
-        let surface = some(made.surface.as_mut(), "the surface")?;
-        let image = some(surface.acquire(), "an image")?;
-        let first = image.drawable_id();
-        drop(image);
-        let again = some(surface.acquire(), "the image held")?;
-        check(
-            again.drawable_id() == first,
-            "the image let go is held and taken again",
-        )?;
-        surface.recreate();
-        let device = &made.opened.device;
-        let surface = some(made.surface.as_ref(), "the surface")?;
-        let stale = present_once(device, &mut pool, surface, texture, again, None)?;
-        check(
-            stale == Err(BridgeError::SurfaceImageStale),
-            "an image of the chain before a recreation is refused",
-        )?;
-        let surface = some(made.surface.as_mut(), "the surface")?;
-        let image = some(surface.acquire(), "an image of the new chain")?;
-        let surface = some(made.surface.as_ref(), "the surface")?;
-        let presented = present_once(device, &mut pool, surface, texture, image, None)?;
-        check(presented == Ok(()), "an image of this chain is presented")?;
-        Ok(Outcome::Passed)
-    }
-
     fn display_link_control_refuses_values_out_of_bounds(main: MainThreadMarker) -> Ran {
-        let Some(mut made) = made(main)? else {
+        let Some(mut made) = made(main, ApiPath::Metal3)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
         let sink = DisplayLinkSink {
@@ -725,7 +778,7 @@ mod apple {
     }
 
     fn display_link_control_ends_with_its_surface(main: MainThreadMarker) -> Ran {
-        let Some(mut made) = made(main)? else {
+        let Some(mut made) = made(main, ApiPath::Metal3)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
         let sink = DisplayLinkSink {
@@ -756,7 +809,7 @@ mod apple {
     }
 
     fn display_link_control_survives_recreate(main: MainThreadMarker) -> Ran {
-        let Some(mut made) = made(main)? else {
+        let Some(mut made) = made(main, ApiPath::Metal3)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
         let sink = DisplayLinkSink {
@@ -776,7 +829,7 @@ mod apple {
     }
 
     fn surface_dropped_off_main_thread_is_swept(main: MainThreadMarker) -> Ran {
-        let Some(mut made) = made(main)? else {
+        let Some(mut made) = made(main, ApiPath::Metal3)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
         let sink = DisplayLinkSink {
@@ -807,7 +860,7 @@ mod apple {
     }
 
     fn display_link_wakes_the_present_thread(main: MainThreadMarker) -> Ran {
-        let Some(mut made) = made(main)? else {
+        let Some(mut made) = made(main, ApiPath::Metal3)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
         let mut surface = some(made.surface.take(), "the surface")?;
@@ -853,13 +906,156 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    fn display_link_image_is_never_presented_at_a_time(main: MainThreadMarker) -> Ran {
-        let Some(mut made) = made(main)? else {
+    fn unpresented_image_is_held_and_reused(main: MainThreadMarker) -> Ran {
+        each_path(main, held_and_reused_on)
+    }
+
+    fn held_and_reused_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
-        let texture = output(&mut made.opened)?;
-        let queue = must(made.opened.device.queue(0), "the queue")?;
-        let mut pool = must(made.opened.device.create_pool(queue), "a pool")?;
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let image = some(surface.acquire(), "an image")?;
+        let first = image.drawable_id();
+        drop(image);
+        let again = some(surface.acquire(), "the image held")?;
+        check(
+            again.drawable_id() == first,
+            "the image let go is held and taken again",
+        )?;
+        surface.recreate();
+        let device = &made.opened.device;
+        let surface = some(made.surface.as_ref(), "the surface")?;
+        let stale = presenter.present(device, surface, again, None)?;
+        check(
+            stale == Err(BridgeError::SurfaceImageStale),
+            "an image of the chain before a recreation is refused",
+        )?;
+        let image = some(
+            made.surface.as_mut().and_then(BridgeSurface::acquire),
+            "an image of the new chain",
+        )?;
+        let surface = some(made.surface.as_ref(), "the surface")?;
+        let presented = presenter.present(device, surface, image, None)?;
+        check(presented == Ok(()), "an image of this chain is presented")?;
+        Ok(Outcome::Passed)
+    }
+
+    fn image_of_a_resized_layer_is_presented(main: MainThreadMarker) -> Ran {
+        each_path(main, |main, api| {
+            changed_layer_on(main, api, LARGER, COPY_LAYER, |surface, main| {
+                surface.resize_layer(LARGER, main)?;
+                surface.recreate();
+                Ok(())
+            })
+        })
+    }
+
+    fn image_of_a_reformatted_layer_is_presented(main: MainThreadMarker) -> Ran {
+        each_path(main, |main, api| {
+            changed_layer_on(main, api, EXTENT, WIDE_LAYER, |surface, _| {
+                surface.configure(&WIDE_LAYER)
+            })
+        })
+    }
+
+    /// With a live link whose sink holds an image of the layer as it was, the layer changes by
+    /// `change`; the first image taken after it is of the chain now (`extent` and `desc`), and is
+    /// presented.
+    fn changed_layer_on(
+        main: MainThreadMarker,
+        api: ApiPath,
+        extent: LayerExtent,
+        desc: LayerDesc,
+        change: fn(&mut BridgeSurface, MainThreadMarker) -> Result<(), BridgeError>,
+    ) -> Ran {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let mut presenter = Presenter::new(&mut made.opened, desc.format, extent)?;
+        let sink = DisplayLinkSink {
+            wake: std::thread::current(),
+        };
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
+        // The sink full: an image of the layer as it was waits in it.
+        run_until(
+            || {
+                made.surface
+                    .as_ref()
+                    .is_some_and(|surface| surface.counters().link_refused > 0)
+            },
+            "an image waiting in the sink",
+        )?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        must(change(surface, main), "the change of the layer")?;
+        let mut image = None;
+        run_until(
+            || {
+                image = made.surface.as_mut().and_then(BridgeSurface::acquire);
+                image.is_some()
+            },
+            "an image after the change",
+        )?;
+        let device = &made.opened.device;
+        let surface = some(made.surface.as_ref(), "the surface")?;
+        let presented = presenter.present(device, surface, some(image, "the image")?, None)?;
+        check(
+            presented == Ok(()),
+            "the first image after the change is of the chain now",
+        )?;
+        must(control.set_paused(true, main), "the link pauses")?;
+        Ok(Outcome::Passed)
+    }
+
+    fn no_link_while_a_presentation_at_a_time_waits(main: MainThreadMarker) -> Ran {
+        each_path(main, no_link_while_timed_on)
+    }
+
+    /// A presentation at a time accepted in a batch keeps a link out until the batch is
+    /// submitted; then the link is made.
+    fn no_link_while_timed_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        let image = some(
+            made.surface.as_mut().and_then(BridgeSurface::acquire),
+            "an image",
+        )?;
+        let device = &made.opened.device;
+        let mut batch = presenter.open(device)?;
+        let surface = some(made.surface.as_ref(), "the surface")?;
+        must(
+            batch.present(device, surface, presenter.texture, image, Some(PAST)),
+            "a presentation at a time, without a link",
+        )?;
+        let sink = DisplayLinkSink {
+            wake: std::thread::current(),
+        };
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let refused = surface.display_link(&LINK, sink.clone(), main).err();
+        check(
+            refused == Some(BridgeError::TargetTimeWithLink),
+            "no link while a presentation at a time waits for its submission",
+        )?;
+        presenter.submit(device, batch)?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let control = must(surface.display_link(&LINK, sink, main), "the link, after")?;
+        must(control.set_paused(true, main), "the link pauses")?;
+        Ok(Outcome::Passed)
+    }
+
+    fn display_link_image_is_never_presented_at_a_time(main: MainThreadMarker) -> Ran {
+        each_path(main, never_at_a_time_on)
+    }
+
+    fn never_at_a_time_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let sink = DisplayLinkSink {
             wake: std::thread::current(),
         };
@@ -879,19 +1075,21 @@ mod apple {
         let device = &made.opened.device;
         let surface = some(made.surface.as_ref(), "the surface")?;
         let at = some(update, "the update")?.target_display;
-        let refused = present_once(device, &mut pool, surface, texture, image, Some(at))?;
+        let refused = presenter.present(device, surface, image, Some(at))?;
         check(
             refused == Err(BridgeError::TargetTimeWithLink),
             "a time is refused while the surface has a link",
         )?;
-        let surface = some(made.surface.as_mut(), "the surface")?;
-        let held = some(surface.acquire(), "the image held")?;
+        let held = some(
+            made.surface.as_mut().and_then(BridgeSurface::acquire),
+            "the image held",
+        )?;
         check(
             held.drawable_id() == first,
             "the image refused is held, never lost",
         )?;
         let surface = some(made.surface.as_ref(), "the surface")?;
-        let presented = present_once(device, &mut pool, surface, texture, held, None)?;
+        let presented = presenter.present(device, surface, held, None)?;
         check(presented == Ok(()), "without a time, it is presented")?;
         must(control.set_paused(true, main), "the link pauses")?;
         Ok(Outcome::Passed)
@@ -911,68 +1109,71 @@ mod apple {
         if cfg!(debug_assertions) {
             return Ok(Outcome::Skipped(UNDER_DEBUG_ASSERTIONS));
         }
-        let Some(mut made) = made(main)? else {
-            return Ok(Outcome::Skipped(NO_ADAPTER));
-        };
-        prime_this_thread();
-        let surface = some(made.surface.as_mut(), "the surface")?;
-        drop(surface.acquire());
-        let counted = allocations(|| {
-            for _ in 0..ROUNDS {
-                drop(surface.acquire());
-            }
-        });
-        check(counted == 0, &format!("acquire allocated {counted} times"))?;
-        Ok(Outcome::Passed)
+        each_path(main, acquire_allocates_nothing_on)
     }
 
-    fn present_without_link_allocates_nothing(main: MainThreadMarker) -> Ran {
-        if cfg!(debug_assertions) {
-            return Ok(Outcome::Skipped(UNDER_DEBUG_ASSERTIONS));
-        }
-        let Some(mut made) = made(main)? else {
+    /// Every branch of `acquire`, and a presentation after each, counted once primed: without a
+    /// link, a new image of the layer (`nextDrawable`), then the image held; with a link, the image
+    /// `link_update` took, then the one waiting in the sink. The delegate runs on the counted thread.
+    fn acquire_allocates_nothing_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        let Some(mut made) = made(main, api)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
         prime_this_thread();
-        let texture = output(&mut made.opened)?;
-        let queue = must(made.opened.device.queue(0), "the queue")?;
-        let mut pool = must(made.opened.device.create_pool(queue), "a pool")?;
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
         let device = &made.opened.device;
+        // Primed: one round of each branch before the count.
+        let mut without_link = || -> Result<(), String> {
+            let surface = some(made.surface.as_mut(), "the surface")?;
+            drop(some(surface.acquire(), "a new image of the layer")?);
+            let held = some(surface.acquire(), "the image held")?;
+            let surface = some(made.surface.as_ref(), "the surface")?;
+            must(presenter.present(device, surface, held, None)?, "present")
+        };
+        without_link()?;
+        let mut outcome = Ok(());
+        let counted = allocations(|| {
+            outcome = (0..ROUNDS).try_for_each(|_| without_link());
+        });
+        outcome?;
+        check(counted == 0, "acquire or present allocated, without a link")?;
+        let sink = DisplayLinkSink {
+            wake: std::thread::current(),
+        };
         let surface = some(made.surface.as_mut(), "the surface")?;
-        let image = some(surface.acquire(), "an image")?;
-        let surface = some(made.surface.as_ref(), "the surface")?;
-        must(
-            present_once(device, &mut pool, surface, texture, image, None)?,
-            "the first",
-        )?;
-        let mut batches = Vec::with_capacity(1);
-        let mut spent = Vec::with_capacity(1);
+        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
+        // A link serves images only while few of them are out: a fresh link, and one image of
+        // the sink, taken and presented, counted from the first update.
         let mut outcome: Result<(), String> = Ok(());
         let counted = allocations(|| {
             outcome = (|| {
-                let mut batch = must(device.open_batch(&mut pool, BatchKind::Frame), "a batch")?;
-                let surface = some(made.surface.as_mut(), "the surface")?;
-                let image = some(surface.acquire(), "an image")?;
-                let surface = some(made.surface.as_ref(), "the surface")?;
-                must(
-                    batch.present(device, surface, texture, image, None),
-                    "present",
+                let mut waiting = None;
+                run_until(
+                    || {
+                        waiting = made.surface.as_mut().and_then(BridgeSurface::acquire);
+                        waiting.is_some()
+                    },
+                    "an image waiting in the sink",
                 )?;
-                batches.push(batch);
-                let value = must(device.submit(&mut batches, &[], &mut spent), "submit")?;
-                let start = Instant::now();
-                while device.completed(queue) < value {
-                    check(start.elapsed() < FAULT_DELAY, "the GPU never reached it")?;
-                    std::thread::yield_now();
-                }
-                for parts in spent.drain(..) {
-                    must(pool.recycle(parts), "recycle")?;
-                }
-                Ok(())
+                let surface = some(made.surface.as_ref(), "the surface")?;
+                let waiting = some(waiting, "the image of the sink")?;
+                must(
+                    presenter.present(device, surface, waiting, None)?,
+                    "present",
+                )
             })();
         });
         outcome?;
-        check(counted == 0, &format!("present allocated {counted} times"))?;
+        must(control.set_paused(true, main), "the link pauses")?;
+        let surface = some(made.surface.as_ref(), "the surface")?;
+        check(
+            surface.counters().delegate_off_main == 0,
+            "the delegate ran off the counted thread",
+        )?;
+        check(
+            counted == 0,
+            "acquire, link_update or present allocated, with a link",
+        )?;
         Ok(Outcome::Passed)
     }
 
@@ -980,45 +1181,65 @@ mod apple {
         if cfg!(debug_assertions) {
             return Ok(Outcome::Skipped(UNDER_DEBUG_ASSERTIONS));
         }
-        let Some(mut made) = made(main)? else {
+        let Some(mut made) = made(main, ApiPath::Metal3)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
         prime_this_thread();
+        // The parts of the presenter's batches made by one presentation before the link.
+        let mut presenter = Presenter::new(&mut made.opened, COPY_LAYER.format, EXTENT)?;
+        let device = &made.opened.device;
+        let first = some(
+            made.surface.as_mut().and_then(BridgeSurface::acquire),
+            "an image",
+        )?;
+        let surface = some(made.surface.as_ref(), "the surface")?;
+        must(
+            presenter.present(device, surface, first, None)?,
+            "a first presentation",
+        )?;
         let sink = DisplayLinkSink {
             wake: std::thread::current(),
         };
         let surface = some(made.surface.as_mut(), "the surface")?;
         let control = must(surface.display_link(&LINK, sink, main), "the link")?;
-        // Primed: the first updates pass, and the sink's place is taken from then on.
-        run_until(
-            || {
-                made.surface
-                    .as_ref()
-                    .is_some_and(|surface| surface.counters().link_refused > 0)
-            },
-            "a refused update",
-        )?;
-        let before = made
-            .surface
-            .as_ref()
-            .map_or(0, |surface| surface.counters().link_refused);
-        let mut outcome = Ok(());
+        let refused_more = |surface: &Option<BridgeSurface>, before: u64| {
+            surface
+                .as_ref()
+                .is_some_and(|surface| surface.counters().link_refused > before)
+        };
+        // A link serves images only while few of them are out: counted from the first update of
+        // a fresh link, a deposit, then a refusal with the sink full, then the deposit taken by
+        // `link_update`, its image taken and presented.
+        let mut deposits = 0;
+        let mut outcome: Result<(), String> = Ok(());
         let counted = allocations(|| {
-            outcome = run_until(
-                || {
-                    made.surface
-                        .as_ref()
-                        .is_some_and(|surface| surface.counters().link_refused > before + 1)
-                },
-                "two updates more",
-            );
+            outcome = (|| {
+                run_until(
+                    || refused_more(&made.surface, 0),
+                    "an image refused, the sink full",
+                )?;
+                let update = made.surface.as_mut().and_then(BridgeSurface::link_update);
+                deposits += usize::from(update.is_some());
+                let image = some(
+                    made.surface.as_mut().and_then(BridgeSurface::acquire),
+                    "the image of the update",
+                )?;
+                let surface = some(made.surface.as_ref(), "the surface")?;
+                must(presenter.present(device, surface, image, None)?, "present")
+            })();
         });
         outcome?;
         must(control.set_paused(true, main), "the link pauses")?;
+        let surface = some(made.surface.as_ref(), "the surface")?;
         check(
-            counted == 0,
-            &format!("the delegate allocated {counted} times"),
+            deposits == 1,
+            "the deposit counted was taken by link_update",
         )?;
+        check(
+            surface.counters().delegate_off_main == 0,
+            "the delegate ran off the counted thread",
+        )?;
+        check(counted == 0, "the delegate or link_update allocated")?;
         Ok(Outcome::Passed)
     }
 }
