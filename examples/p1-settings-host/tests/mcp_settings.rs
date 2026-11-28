@@ -603,3 +603,42 @@ fn a_host_without_a_folder_of_configuration_has_no_file_of_the_player() {
         "nothing is said unreadable: {errors}"
     );
 }
+
+#[test]
+fn the_folder_of_the_player_written_in_a_file_of_the_session_takes_effect() {
+    let project = Project::new(None);
+    let _session = project.write(
+        "session.toml",
+        "format = \"t3dd.settings.v1\"\n[values]\n\"setting.dev_user_dir\" = \"elsewhere\"\n",
+    );
+    let mut host = project.launch_in(
+        &project.root,
+        &[
+            "--settings-file",
+            "./session.toml",
+            "--grant",
+            "persist,control",
+        ],
+    );
+    host.initialize();
+    assert_eq!(get(&mut host, "setting.dev_user_dir").0, "\"elsewhere\"");
+    let written = host.call(
+        "setting.user.set",
+        json!({"name": "setting.list_page_size", "value": "42"}),
+    );
+    assert_eq!(written["status"], json!("done"), "{written}");
+    let (status, errors, _) = host.finish();
+    assert!(status.success(), "{errors}");
+    let file = project
+        .root
+        .join("user")
+        .join("elsewhere")
+        .join("project")
+        .join(PLAYER_FILE_NAME);
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(
+        text.contains("setting.list_page_size"),
+        "{}: {text}",
+        file.display()
+    );
+}

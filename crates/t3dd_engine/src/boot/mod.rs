@@ -34,8 +34,9 @@ use t3dd_settings::commands::{
 };
 use t3dd_settings::file::{FileLimits, UserFilePlace};
 use t3dd_settings::{
-    DefaultContext, DefaultRule, FactSet, FactValue, FactView, RegistrySettings, SettingSetDecl,
-    SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, VersionOut,
+    DeclIndex, DefaultContext, DefaultRule, EntryValue, FactSet, FactValue, FactView, FileLayer,
+    Lookup, ParsedSettingsFile, RegistrySettings, SettingSetDecl, SettingValue, SettingsBatch,
+    SettingsBuilder, SettingsEntry, SettingsRegistry, VersionOut,
 };
 use t3dd_tasks::{Scheduler, SchedulerHandle, TASK_SET, TaskEvents, ThrottleEvents};
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
@@ -194,23 +195,51 @@ fn drawn_bits() -> u64 {
     std::hash::RandomState::new().build_hasher().finish()
 }
 
-/// The value a setting takes before the freeze: the last one the command line gives, else its
-/// declared default, its rule played on `facts`.
+/// The value a setting takes before the freeze: the one its strongest source written gives (the
+/// command line, its last value; then the files of the session, the last that writes it; then
+/// the file of the project), else its declared default, its rule played on `facts`; `auto`
+/// written is its rule. What the place of the file of the player reads, its settings coming
+/// from these sources alone (`setting.dev_user_dir`: the session; `setting.user_file`: the
+/// project and the session).
 fn early_value(
     decl: &'static SettingSetDecl,
     name: &str,
-    launched: &Launched,
+    written: &Written<'_>,
     facts: &FactSet,
     context: DefaultContext,
 ) -> Option<SettingValue> {
-    if let Some(given) = launched
+    let key = match written.index.lookup(name) {
+        Lookup::Found { key, .. } => Some(key),
+        Lookup::ModuleAbsent(_) | Lookup::Unknown => None,
+    };
+    let in_files = || {
+        let session = written
+            .files
+            .iter()
+            .rev()
+            .filter(|file| matches!(file.origin.layer, FileLayer::Session));
+        let project = written
+            .files
+            .iter()
+            .filter(|file| matches!(file.origin.layer, FileLayer::Project));
+        // In one file, the first entry of a key holds, as the registry reads it.
+        session.chain(project).find_map(|file| {
+            file.values
+                .iter()
+                .find(|entry| Some(entry.key) == key)
+                .map(|entry| &entry.value)
+        })
+    };
+    let strongest = written
+        .launched
         .read
         .settings
         .iter()
         .rev()
         .find(|setting| &*setting.target == name)
-        && let t3dd_settings::EntryValue::Value(value) = &given.value
-    {
+        .map(|setting| &setting.value)
+        .or_else(in_files);
+    if let Some(EntryValue::Value(value)) = strongest {
         return Some(value.clone());
     }
     let (rank, setting) = decl
@@ -226,17 +255,29 @@ fn early_value(
     })
 }
 
+/// What is written before the freeze: the command line, and the files read so far.
+struct Written<'a> {
+    /// The arguments of the launch.
+    launched: &'a Launched,
+    /// The files of the project and of the session, parsed.
+    files: &'a [ParsedSettingsFile],
+    /// The names of the settings.
+    index: &'a DeclIndex,
+}
+
 /// The place of the file of the player: the file `setting.user_file` names for a shipped game;
 /// one file per project under `setting.dev_user_dir` for every other host, the project named
-/// by its folder until the manifest of a project gives its identity.
+/// by its folder until the manifest of a project gives its identity. Computed once the files of
+/// the project and of the session are read, so that both settings take effect as they are
+/// declared.
 fn player_place(
     project: &Path,
-    launched: &Launched,
+    written: &Written<'_>,
     facts: &FactSet,
     context: DefaultContext,
 ) -> Option<UserFilePlace> {
     let text = |name| {
-        early_value(FileSettings::DECL, name, launched, facts, context)
+        early_value(FileSettings::DECL, name, written, facts, context)
             .and_then(|value| value.as_text().map(str::to_owned))
             .filter(|text| !text.is_empty())
     };
@@ -472,16 +513,8 @@ fn freeze(
         host: launch.kind,
         profile: launch.profile,
     };
-    let place = player_place(&project, &launched, &machine.facts, context);
-    if place.is_none() && context.profile != HostProfile::ShippedGame {
-        t3dd_journal::journal!(
-            warn,
-            "engine",
-            "this host has no place for the file of the player (setting.dev_user_dir empty, or a folder of the project without a name): its values are neither read nor written"
-        );
-    }
     let mut files = FilesRead::default();
-    {
+    let place = {
         let reader = Reader {
             storage: &*storage,
             working: &working,
@@ -491,11 +524,24 @@ fn freeze(
         };
         reader.check_project(&project)?;
         reader.project_files(&mut files);
-        if let Some(place) = &place {
-            reader.player_file(place, &mut files);
-        }
         reader.session_files(&launched.read.files, &mut files);
-    }
+        let written = Written {
+            launched: &launched,
+            files: &files.parsed,
+            index: builder.decl_index(),
+        };
+        let place = player_place(&project, &written, &machine.facts, context);
+        match &place {
+            Some(place) => reader.player_file(place, &mut files),
+            None if context.profile != HostProfile::ShippedGame => t3dd_journal::journal!(
+                warn,
+                "engine",
+                "this host has no place for the file of the player (setting.dev_user_dir empty, or a folder of the project without a name): its values are neither read nor written"
+            ),
+            None => {}
+        }
+        place
+    };
     for parsed in files.parsed {
         builder.add_source_file(parsed);
     }
