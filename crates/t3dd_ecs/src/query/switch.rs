@@ -8,9 +8,12 @@
 //!   `Switch`, exclusive for `SwitchMut`), and nothing else. A test of the filter on the same
 //!   type (`Enabled<T>`, `RowsChanged<T>`, `AnyRowsChanged<(…, T, …)>`) reads that chunk: no
 //!   store of its own, no second borrow.
-//! - **Cost**: per row, a word of switches read and a shift for `is_on`, the mark of the row
-//!   (4 bytes) read for `marked_since`; per run, one read for `any_on` (the count of rows on)
-//!   and for `any_marked_since` (the mark of the chunk). No allocation.
+//! - **Cost**: per row of a run, the bound of the run and the presence of the type tested
+//!   (two branches that do not change within a run), then, for `is_on`, a word of switches
+//!   read (its own bound checked) and a shift, as the filter `Enabled` reads it; for
+//!   `marked_since`, the mark of the row read (`row_version`: the mark of 4 bytes of a type
+//!   marked by row, and the mark of the whole chunk). Per run, one read for `any_on` (the count
+//!   of rows on) and for `any_marked_since` (the mark of the chunk). No allocation.
 //! - **Marks**: a set flips the bit and marks the row of `T` at the version of the run only
 //!   when the bit changes; the versions of the column and of the type are raised once, at the
 //!   end of the chunk and of the walk, as for `&mut T`.
@@ -28,9 +31,8 @@ use core::ops::Range;
 use crate::change::WorldVersion;
 use crate::change::marks::WORD_ROWS;
 use crate::entity::EntityHandle;
-use crate::query::access::{RowAccess, rank_bit};
+use crate::query::access::{RowAccess, absent_as_none, declare_one, first, rank_bit};
 use crate::query::fetch::{ChunkAt, DataKey, ExclusiveChunk, MetaView, SharedChunk, TypedStore};
-use crate::query::filter::key_of;
 use crate::registry::decl::{Component, ComponentDecl, refuse_write_in_place};
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
@@ -332,36 +334,6 @@ const fn refuse_without_switch(decl: &ComponentDecl) {
     );
 }
 
-/// The key of `T`, declared optional, read or written. A switch lives in a column of the
-/// archetype: the freeze refuses it on a keyed type or a link, so the type is never keyed.
-fn declare_switch<T: Component>(
-    types: &FrozenTypes,
-    out: &mut Vec<DataKey>,
-    write: bool,
-) -> Result<(), EcsError> {
-    out.push(DataKey {
-        key: key_of::<T>(types)?,
-        write,
-        optional: true,
-        keyed: false,
-    });
-    Ok(())
-}
-
-/// The store of the type of an access of a switch: its own, the first of `stores`.
-fn own_store<'s, 'w>(stores: &'s [TypedStore<'w>]) -> Result<&'s TypedStore<'w>, EcsError> {
-    stores.first().ok_or(EcsError::UnknownType)
-}
-
-/// What a chunk without a column of the type gives: `None`, any other error kept.
-fn absent_as_none<C>(borrowed: Result<C, EcsError>) -> Result<Option<C>, EcsError> {
-    match borrowed {
-        Ok(chunk) => Ok(Some(chunk)),
-        Err(EcsError::NoComponent) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
 /// The switch of the row `row` of the chunk `at`, read by its handle: what the chunk holds
 /// beside its rows, borrowed in shared mode with the row.
 fn read_switch<'q>(
@@ -369,7 +341,7 @@ fn read_switch<'q>(
     at: ChunkAt,
     row: usize,
 ) -> Result<SwitchRow<'q>, EcsError> {
-    let meta = match absent_as_none(own_store(stores)?.meta(at))? {
+    let meta = match absent_as_none(first(stores)?.meta(at))? {
         Some(meta) => RowMeta::Held(meta),
         None => RowMeta::Absent,
     };
@@ -387,11 +359,11 @@ impl<T: Component> RowAccess for Switch<T> {
 
     fn declare(types: &FrozenTypes, out: &mut Vec<DataKey>) -> Result<(), EcsError> {
         const { refuse_without_switch(T::DECL) }
-        declare_switch::<T>(types, out, false)
+        declare_one::<T>(types, out, false, true)
     }
 
     fn chunks<'s>(stores: &'s [TypedStore<'_>], at: ChunkAt) -> Result<Self::Chunks<'s>, EcsError> {
-        absent_as_none(SharedChunk::borrow(own_store(stores)?, at))
+        absent_as_none(SharedChunk::borrow(first(stores)?, at))
     }
 
     fn meta<'g>(chunks: &'g Self::Chunks<'_>, index: usize) -> Option<MetaView<'g>> {
@@ -474,11 +446,11 @@ impl<T: Component> RowAccess for SwitchMut<T> {
         // A flip marks the row of the type: a write in place, refused for a type that changes
         // only through an application, as for `&mut T`.
         const { refuse_write_in_place(T::DECL) }
-        declare_switch::<T>(types, out, true)
+        declare_one::<T>(types, out, true, true)
     }
 
     fn chunks<'s>(stores: &'s [TypedStore<'_>], at: ChunkAt) -> Result<Self::Chunks<'s>, EcsError> {
-        absent_as_none(ExclusiveChunk::borrow(own_store(stores)?, at))
+        absent_as_none(ExclusiveChunk::borrow(first(stores)?, at))
     }
 
     fn meta<'g>(chunks: &'g Self::Chunks<'_>, index: usize) -> Option<MetaView<'g>> {
