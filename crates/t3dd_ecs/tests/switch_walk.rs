@@ -94,10 +94,38 @@ const BODIES: usize = 100;
 /// The steps run before the one measured, so that every buffer has its room.
 const WARM_STEPS: usize = 40;
 
-/// The rules of the worlds of the trial: chunks of a page of the machine, from one row, so
-/// that a few hundred entities make several chunks.
+/// The rows of a word of switches.
+const WORD_ROWS: u32 = u64::BITS;
+
+/// The words of switches of a full chunk of the trial.
+const CHUNK_WORDS: u32 = 2;
+
+/// The most rows of a chunk of the trial: two words, so that a run of a whole chunk crosses a
+/// word, and a few hundred entities of one archetype fill several chunks.
+const CHUNK_ROWS: u32 = CHUNK_WORDS * WORD_ROWS;
+
+/// The rules of the worlds of the trial: chunks of a page of the machine, from one row, and of
+/// `CHUNK_ROWS` rows at most.
 fn page_rules() -> EcsRules {
-    machine::rules_with_chunk(machine::rules().facts.page_bytes, 1)
+    let mut rules = machine::rules_with_chunk(machine::rules().facts.page_bytes, 1);
+    rules.chunk_max_rows = CHUNK_ROWS;
+    rules
+}
+
+/// What the rows of `entities` cross: whether one archetype holds them in several chunks (a
+/// row whose rank in its archetype is not its row in its chunk: a chunk past the first), and
+/// whether a chunk holds them in several words (a row in it past the first word).
+fn crossed(
+    world: &World,
+    entities: impl IntoIterator<Item = EntityHandle>,
+) -> Result<(bool, bool), EcsError> {
+    let (mut chunks, mut words) = (false, false);
+    for entity in entities {
+        let place = world.place(entity)?;
+        chunks |= place.rank != place.row_in_block;
+        words |= place.row_in_block >= WORD_ROWS;
+    }
+    Ok((chunks, words))
 }
 
 /// A world of the types of the trial.
@@ -134,6 +162,14 @@ fn open(world: &mut World, base: u64) -> Result<(), EcsError> {
 /// Whether the rank `rank` holds a lamp.
 fn has_lamp(rank: u32) -> bool {
     !rank.is_multiple_of(WITHOUT_LAMP)
+}
+
+/// The entities of `entities`, made by `populate` from rank 0, that hold a lamp.
+fn with_lamps(entities: &[EntityHandle]) -> impl Iterator<Item = EntityHandle> + '_ {
+    (0_u32..)
+        .zip(entities)
+        .filter(|&(rank, _)| has_lamp(rank))
+        .map(|(_, &entity)| entity)
 }
 
 /// Creates an entity of each rank of `ranks`: a spot, a lamp of its rank but every
@@ -288,6 +324,8 @@ fn switch_reads_with_the_row() -> Outcome {
     let mut lamp_runs = QueryState::<Switch<Lamp>>::new(world.types())?;
     let runs = by_runs(&mut world, &mut lamp_runs, since)?;
     assert_eq!(runs.len(), entities.len());
+    // An archetype of lamps fills several chunks, and a run of a whole chunk crosses a word.
+    assert_eq!(crossed(&world, with_lamps(&entities))?, (true, true));
     for &(entity, on, marked) in &runs {
         assert_eq!(lamps.get(&entity), Some(&(on, marked)), "{entity:?}");
     }
@@ -297,6 +335,8 @@ fn switch_reads_with_the_row() -> Outcome {
     let flags_on = flags.values().filter(|&&(on, _)| on).count();
     assert!(flags_on > 0);
     assert_eq!(cut_runs.len(), flags_on);
+    // Runs cut inside their chunk, past its first word too.
+    assert!(crossed(&world, cut_runs.iter().map(|&(entity, _, _)| entity))?.1);
     for &(entity, on, marked) in &cut_runs {
         assert_eq!(lamps.get(&entity), Some(&(on, marked)), "{entity:?}");
     }
@@ -491,7 +531,9 @@ fn switch_mut_marks_once() -> Outcome {
         }
         past += usize::from(run.set(rows, false));
     })?;
-    assert!(chunks > 1, "the lamps fill several chunks");
+    assert!(chunks > 1);
+    // One archetype of lamps fills several chunks, each of several words.
+    assert_eq!(crossed(&world, with_lamps(&entities))?, (true, true));
     assert!(flipped > 0);
     assert_eq!((again, past), (0, 0));
     // One mark per row flipped, and the version of the type raised to the node's.
