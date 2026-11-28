@@ -15,12 +15,14 @@ use t3dd_alloc::{FrameBuffer, MemoryAccount, RetainedVec};
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_collections::{FastHash, FastMap};
 use t3dd_math::{Quat, Vec3, WorldPosition};
+use t3dd_settings::SettingSetValue;
 
 use super::errors;
 use super::mode::{DisplayInstant, InterpolationMode};
 use crate::clock::{SimClock, SimInstant};
 use crate::publish::{TransformRecord, flags};
 use crate::ring::FrameSlot;
+use crate::settings::FrameInterpolationSettings;
 use crate::track::FrameError;
 
 /// An entity followed, placed at the instant asked.
@@ -60,24 +62,13 @@ impl Pose {
     /// straight.
     #[inline]
     fn towards(&self, end: &Self, alpha: f64) -> Self {
-        let from = self.position.to_array();
-        let to = end.position.to_array();
-        let position = core::array::from_fn(|axis| from[axis] + (to[axis] - from[axis]) * alpha);
         // The fraction of a step, at most a few steps ahead: an `f32` keeps it.
         let fraction = alpha as f32;
         Self {
-            position: WorldPosition::from_array(position),
+            position: self.position.lerp(end.position, alpha),
             rotation: self.rotation.nlerp(end.rotation, fraction),
             scale: self.scale.lerp(end.scale, fraction),
         }
-    }
-
-    /// The square of the distance between the two positions, in square metres.
-    #[inline]
-    fn distance_squared(&self, other: &Self) -> f64 {
-        let a = self.position.to_array();
-        let b = other.position.to_array();
-        a.iter().zip(b).map(|(a, b)| (a - b) * (a - b)).sum()
     }
 }
 
@@ -156,6 +147,19 @@ impl CpuInterpolation {
         self.snap_distance_m = metres;
     }
 
+    /// Reads the distance that cuts from `copy`, the copy of `frame.interpolation.*` of the
+    /// track it follows: a setting of the scope of a track, never read from the copies of a
+    /// stage. A copy of another set gives nothing.
+    pub fn read_track_copy(&mut self, copy: &dyn SettingSetValue) {
+        if !core::ptr::eq(copy.decl(), FrameInterpolationSettings::DECL) {
+            return;
+        }
+        let field = FrameInterpolationSettings::SNAP_DISTANCE_M.field;
+        if let Some(metres) = copy.read(field).as_float() {
+            self.snap_distance_m = metres;
+        }
+    }
+
     /// The entities followed.
     pub fn members(&self) -> usize {
         self.ranks.len()
@@ -189,7 +193,7 @@ impl CpuInterpolation {
         if slot.track() != self.track {
             return;
         }
-        for step in slot.publication().steps() {
+        for step in slot.steps() {
             if self.last_queued.is_some_and(|seen| step.clock.tick <= seen) {
                 continue;
             }
@@ -262,7 +266,7 @@ impl CpuInterpolation {
     }
 
     /// The entities followed at each instant of `at`, in increasing order, one after the
-    /// other in `out`, emptied first: the instants of an obturator, of a depth of field by
+    /// other in `out`, emptied first: the instants of a shutter, of a depth of field by
     /// accumulation. In lockstep, the steps of an image are all kept, so every instant of the
     /// image has its two states.
     ///
@@ -355,7 +359,7 @@ impl CpuInterpolation {
                 return;
             };
             let snap = self.snap_distance_m;
-            let snaps = snap > 0.0 && last.distance_squared(&pose) > snap * snap;
+            let snaps = snap > 0.0 && last.position.distance_squared(pose.position) > snap * snap;
             *previous = if record.has(flags::TELEPORT) || snaps {
                 pose
             } else {
@@ -444,7 +448,8 @@ const PAIR: usize = 2;
 fn fraction_of(step: SimClock, tau: SimInstant, ahead: u32) -> f64 {
     let span = step.end.0.saturating_sub(step.start.0).max(1);
     let since = tau.0.saturating_sub(step.start.0);
-    // Nanoseconds of simulated time: exact in a double below 2⁵³, some hundred days.
+    // The time since the start of the step and the step itself, a few steps at most in
+    // nanoseconds: exact in an `f64`.
     let fraction = since as f64 / span as f64;
     fraction.min(1.0 + f64::from(ahead))
 }

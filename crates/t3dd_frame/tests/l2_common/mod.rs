@@ -355,7 +355,9 @@ pub fn step_graph(scheduler: &Scheduler, probe: &Arc<Probe>) -> BoundGraph {
         }
         let track = lot.track();
         if let Some(slot) = lot.slot.as_mut()
-            && slot.close_tick(done + 1).is_err()
+            && slot
+                .close_tick(t3dd_frame::clock::SimClock::default())
+                .is_err()
         {
             panic!("a slot holds every step of its lot");
         }

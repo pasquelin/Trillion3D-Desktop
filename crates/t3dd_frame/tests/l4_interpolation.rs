@@ -1,7 +1,7 @@
 //! The interpolation on the processor (`docs/design/frame.md` §3.9, §3.16 point 4, §12): what
 //! it shows against a truth computed from every state of every step, with steps without a
 //! move, bursts of steps in one slot, jumps, far positions and turns; an exact instant between
-//! two steps, the instants of an obturator, and the refusal of an instant not kept; and no
+//! two steps, the instants of a shutter, and the refusal of an instant not kept; and no
 //! allocation once its columns and its queue have their size.
 
 use t3dd_alloc::{FrameBuffer, MemoryAccount, declare_account};
@@ -61,7 +61,7 @@ fn slot_of(first: u64, steps: &[Vec<TransformRecord>]) -> FrameSlot {
         }
         let publication = slot.publication_mut();
         publication.sets_mut().exchange(&mut case);
-        let closed = publication.close_step(clock(first + at as u64));
+        let closed = slot.close_tick(clock(first + at as u64));
         assert!(closed.is_ok(), "the slot holds its steps");
     }
     slot
@@ -470,7 +470,7 @@ fn sample_at_instant_is_exact_between_steps() {
 
 #[test]
 fn shutter_instants_use_kept_steps() {
-    // Frame by frame, four steps per image: the obturator of an image takes four instants
+    // Frame by frame, four steps per image: the shutter of an image takes four instants
     // across its steps, each between two states kept.
     const PER_IMAGE: u64 = 4;
     const ENTITIES: usize = 5;
@@ -520,6 +520,7 @@ fn interpolation_allocates_nothing_once_warm() {
     const ENTITIES: usize = 64;
     let mut interpolation = CpuInterpolation::new(TRACK, account(), ENTITIES, SLOT_STEPS);
     let mut out = FrameBuffer::new(account(), ENTITIES);
+    let mut many = FrameBuffer::new(account(), 2 * ENTITIES);
     let mut slot = FrameSlot::new(TRACK, SLOT_STEPS);
     let mut case = FrameBuffer::new(account(), ENTITIES);
     let fill = |slot: &mut FrameSlot, case: &mut FrameBuffer<TransformRecord>, first: u64| {
@@ -533,7 +534,7 @@ fn interpolation_allocates_nothing_once_warm() {
             }
             let publication = slot.publication_mut();
             publication.sets_mut().exchange(case);
-            assert!(publication.close_step(clock(first + step)).is_ok());
+            assert!(slot.close_tick(clock(first + step)).is_ok());
         }
     };
     // Warm: every column, the queue and the lanes take their size.
@@ -559,9 +560,15 @@ fn interpolation_allocates_nothing_once_warm() {
                 };
                 interpolation.sample(at, InterpolationMode::Interpolate, &mut out);
             }
+            // An exact instant, then the instants of a shutter, in the steps kept.
+            let exact = SimInstant(first * STEP + STEP + STEP / 4);
+            assert!(interpolation.sample_at(exact, &mut many).is_ok());
+            let shutter = [exact, SimInstant(exact.0 + STEP / 4)];
+            assert!(interpolation.sample_many(&shutter, &mut many).is_ok());
             first += 2;
         }
     });
     assert_eq!(alloc.count_total, 0);
     assert_eq!(out.len(), ENTITIES);
+    assert_eq!(many.len(), 2 * ENTITIES);
 }

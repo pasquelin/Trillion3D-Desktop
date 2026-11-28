@@ -16,10 +16,10 @@ use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::{Component, ReflectedValues, TypeRegistry};
 use t3dd_frame::clock::{SimClock, SimInstant};
 use t3dd_frame::publish::{
-    CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, SettingsExtraction, SlotSettings,
-    TransformRecord, flags,
+    ChannelDecls, CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, SettingsExtraction,
+    SlotSettings, TransformRecord, flags,
 };
-use t3dd_frame::ring::FrameSlot;
+use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
 use t3dd_frame::settings::FrameCadenceSettings;
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_settings::{FieldIndex, PublishTarget, SettingValue};
@@ -30,7 +30,7 @@ use l2_common::settings::{TRIAL_OUTPUT_SET, TRIAL_TRACK_SET, TrialSettings};
 const TRACK: TrackId = TrackId::from_raw(0);
 
 /// The clock of step `tick`, of ten nanoseconds.
-fn clock(tick: u64) -> SimClock {
+fn step_of_ten_ns(tick: u64) -> SimClock {
     SimClock {
         tick: TickIndex(tick),
         start: SimInstant(tick * 10),
@@ -59,11 +59,7 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
                 }
                 slot.publication_mut().transforms_mut().exchange(case);
             }
-            assert!(
-                slot.publication_mut()
-                    .close_step(clock(first + step))
-                    .is_ok()
-            );
+            assert!(slot.close_tick(step_of_ten_ns(first + step)).is_ok());
         }
     };
     // The first lots make the lanes and their capacity.
@@ -82,13 +78,11 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
     assert_eq!(slot.publication().transforms().grown(), grown);
     // The steps of the last lot, in the order of their blocks.
     let steps: Vec<usize> = slot
-        .publication()
         .steps()
         .map(|step| step.transforms.iter().map(|lane| lane.len()).sum())
         .collect();
     assert_eq!(steps, [300, 300]);
     let first_rows: Vec<u32> = slot
-        .publication()
         .steps()
         .flat_map(|step| step.transforms.iter().filter_map(|lane| lane.first()))
         .map(|record| record.instance)
@@ -97,14 +91,16 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
     // At rest, the capacity above what is kept goes back; the lanes stay for the next lot.
     assert!(slot.release_capacity(10) > 0);
     assert_eq!(slot.release_capacity(10), 0);
-    assert_eq!(slot.publication().steps().len(), 0);
+    assert_eq!(slot.steps().len(), 0);
     fill(&mut slot, &mut case, 1_000);
     assert_eq!(slot.publication().transforms().grown(), grown);
 }
 
 /// The value of the set of the tests in a copy.
 fn weight(settings: &SlotSettings, rank: usize) -> Option<SettingValue> {
-    settings.advanced(rank).map(|copy| copy.read(FieldIndex(0)))
+    settings
+        .advanced(rank)
+        .map(|(_, copy)| copy.read(FieldIndex(0)))
 }
 
 #[test]
@@ -181,4 +177,101 @@ fn display_sets_are_switches_of_the_world() {
     assert_eq!(world.set_enabled_now(entity, cpu, false), Ok(true));
     assert_eq!(world.set_enabled_now(entity, cpu, false), Ok(false));
     assert_eq!(world.is_enabled(entity, cpu), Ok(false));
+}
+
+#[test]
+fn a_channel_reads_each_step_apart() {
+    let account =
+        declare_account("test.frame.l4.channels").unwrap_or_else(|_| panic!("an account"));
+    let mut decls = ChannelDecls::new();
+    let (Ok(lights), Ok(bones)) = (decls.declare::<u32>(account), decls.declare::<u64>(account))
+    else {
+        panic!("two channels");
+    };
+    let mut slot = FrameSlot::new(TRACK, 4);
+    let write = |slot: &mut FrameSlot, values: &[u32]| {
+        if let Some(lane) = slot.publication_mut().channels_mut().lane_mut(lights) {
+            for &value in values {
+                lane.push(value);
+            }
+        }
+    };
+    // Three steps in one slot, the second writing nothing; a channel made at the third.
+    write(&mut slot, &[1, 2]);
+    assert!(slot.close_tick(step_of_ten_ns(0)).is_ok());
+    assert!(slot.close_tick(step_of_ten_ns(1)).is_ok());
+    write(&mut slot, &[3]);
+    if let Some(lane) = slot.publication_mut().channels_mut().lane_mut(bones) {
+        lane.push(9);
+    }
+    assert!(slot.close_tick(step_of_ten_ns(2)).is_ok());
+    let channels = slot.publication().channels();
+    let by_step: Vec<(Vec<u32>, Vec<u64>)> = slot
+        .steps()
+        .map(|step| {
+            (
+                channels.of_step(lights, step.rank).to_vec(),
+                channels.of_step(bones, step.rank).to_vec(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        by_step,
+        [(vec![1, 2], vec![]), (vec![], vec![]), (vec![3], vec![9])]
+    );
+    assert_eq!(channels.lane(lights), [1, 2, 3]);
+    // Started again, nothing of the former steps is read; the lanes keep their capacity.
+    slot.restart(TickIndex(3));
+    let alloc = allocation_counter::measure(|| {
+        for round in 0..1_000_u32 {
+            write(&mut slot, &[round]);
+            assert!(slot.close_tick(step_of_ten_ns(3)).is_ok());
+            assert_eq!(slot.publication().channels().of_step(lights, 0), [round]);
+            slot.restart(TickIndex(3));
+        }
+    });
+    assert_eq!(alloc.count_total, 0);
+}
+
+#[test]
+fn a_skipped_slot_still_gives_its_settings() {
+    let mut registry = TrialSettings::new();
+    let mut world = l2_common::world();
+    let copies = registry.track_born(TRACK, "l4_skip");
+    assert!(world.install_settings(copies).is_ok());
+    let mut extraction = SettingsExtraction::new(&[&TRIAL_TRACK_SET]);
+    // The phase master, then a stage that may skip steps.
+    let Ok(mut ring) = FrameRing::new(TRACK, 4, 4, RingOrder::new(2, 1)) else {
+        panic!("a ring");
+    };
+    // Two lots: the first copies the set, the second has nothing new.
+    for first in 0..2_u64 {
+        let Some(mut slot) = ring.take_for_steps(TickIndex(first)) else {
+            panic!("a slot for steps");
+        };
+        let copied = extraction.extract(&world, slot.publication_mut().settings_mut());
+        assert_eq!(copied, usize::from(first == 0));
+        assert!(slot.close_tick(step_of_ten_ns(first)).is_ok());
+        ring.publish(slot);
+    }
+    // The master reads both; the stage that skips takes the newest only.
+    let mut read = Vec::new();
+    ring.take_for_image(0, |slot| {
+        read.push(slot);
+        Ok(())
+    });
+    for slot in read.drain(..) {
+        ring.read_by(slot, 0);
+    }
+    let skipped = ring.take_for_image(1, |slot| {
+        read.push(slot);
+        Ok(())
+    });
+    assert_eq!(skipped, 1);
+    let [newest] = read.as_slice() else {
+        panic!("the newest slot only");
+    };
+    assert_eq!(newest.first(), TickIndex(1));
+    // It gives the settings of the slot skipped, with their version.
+    assert!(weight(newest.publication().settings(), 0).is_some());
 }

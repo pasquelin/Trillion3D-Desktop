@@ -248,7 +248,10 @@ fn ring_passages_allocate_nothing() {
             let Some(mut slot) = slot else {
                 panic!("a slot for steps");
             };
-            assert!(slot.close_tick(slot.ticks()).is_ok());
+            assert!(
+                slot.close_tick(t3dd_frame::clock::SimClock::default())
+                    .is_ok()
+            );
             ring.publish(slot);
         }
         // The master takes them, now and then gives them back unread once, then reads them.

@@ -14,6 +14,7 @@ use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, RunOutcome, TaskCont
 use super::boundary::fault;
 use super::codes;
 use super::on_world::lot_of;
+use crate::clock::SimClock;
 use crate::conductor::{FrameConductor, LotKind, TrackLot};
 
 /// Node 10 of the graph of a step, which closes it: the nodes of the systems whose writes the
@@ -34,8 +35,8 @@ impl ExclusiveTask for ClosingNode {
         if let Some(slot) = lot.slot.as_mut() {
             // The end of the step's segment in the lanes: the lanes the publication fills. The
             // exchange of the block outputs against the lanes, before it, is frame-L4's.
-            let end = slot.segment_ends().last().copied().unwrap_or(0);
-            slot.close_tick(end).map_err(|_| TaskFault {
+            let clock = *lot.world.resource::<SimClock>().map_err(fault)?;
+            slot.close_tick(clock).map_err(|_| TaskFault {
                 code: codes::SEGMENT_INDEX_FULL,
             })?;
         }

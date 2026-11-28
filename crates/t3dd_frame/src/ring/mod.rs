@@ -33,8 +33,9 @@ use std::collections::VecDeque;
 
 use t3dd_base::{TickIndex, TrackId};
 
+use crate::clock::{RealAnchor, SimClock};
 use crate::conductor::{count_out_of_range, wide};
-use crate::publish::SlotPublication;
+use crate::publish::{PublishedStep, SegmentEnds, SlotPublication};
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
 
@@ -43,17 +44,31 @@ use crate::track::FrameError;
 /// lower bound of `frame.pipeline.slots` names it, in the type of that setting.
 pub const MIN_RING_SLOTS: u16 = 2;
 
+/// A step a slot holds, in its index: its clock, the real anchor of the lot that played it, and
+/// where its segments end in the lanes. The one index of the steps of a slot (`frame.md`
+/// amendment 13 point 97 (b)).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SlotStep {
+    /// The step and its instants.
+    pub clock: SimClock,
+    /// The real anchor of its lot, when the conductor gave one.
+    pub real: Option<RealAnchor>,
+    /// Where its segments end in the two families of lanes.
+    pub ends: SegmentEnds,
+}
+
 /// A slot of frame: the steps it holds, the index of their segments, and what they published.
 #[derive(Debug)]
 pub struct FrameSlot {
     track: TrackId,
     first: TickIndex,
-    segments: Vec<u32>,
+    steps: Vec<SlotStep>,
     capacity: usize,
     /// Whether its steps are in the count of pending ones of its ring.
     counted: bool,
-    /// Boxed: a slot moves from owner to owner at each lot and image, three words and a
-    /// pointer, never the lanes.
+    /// Boxed: what the steps published stays in place when the slot moves from owner to owner
+    /// at each lot and image; the slot itself moves in seven words (its track, its first step,
+    /// its index, its capacity, its mark, the box), never its lanes.
     publication: Box<SlotPublication>,
 }
 
@@ -64,7 +79,7 @@ impl FrameSlot {
         Self {
             track,
             first: TickIndex(0),
-            segments: Vec::with_capacity(capacity),
+            steps: Vec::with_capacity(capacity),
             capacity,
             counted: false,
             publication: Box::new(SlotPublication::new(capacity)),
@@ -86,7 +101,7 @@ impl FrameSlot {
     /// The steps it holds.
     #[inline]
     pub fn ticks(&self) -> u32 {
-        u32::try_from(self.segments.len()).unwrap_or(u32::MAX)
+        u32::try_from(self.steps.len()).unwrap_or(u32::MAX)
     }
 
     /// The steps it holds at most: its segment index, reserved once.
@@ -101,10 +116,31 @@ impl FrameSlot {
         TickIndex(self.first.0.saturating_add(u64::from(self.ticks())))
     }
 
-    /// The end of each step's segment in the lanes of the slot, by step.
+    /// The index of its steps, in their order: the clock of each, the anchor of its lot, and
+    /// the end of its segments in the lanes of the slot.
     #[inline]
-    pub fn segment_ends(&self) -> &[u32] {
-        &self.segments
+    pub fn segment_ends(&self) -> &[SlotStep] {
+        &self.steps
+    }
+
+    /// The steps it holds, in order, as their consumers read them: each with its lanes.
+    pub fn steps(&self) -> impl ExactSizeIterator<Item = PublishedStep<'_>> + '_ {
+        let publication = &*self.publication;
+        self.steps.iter().enumerate().map(move |(rank, step)| {
+            let before = rank
+                .checked_sub(1)
+                .and_then(|before| self.steps.get(before))
+                .map_or(SegmentEnds::default(), |before| before.ends);
+            PublishedStep {
+                clock: step.clock,
+                real: step.real,
+                rank,
+                transforms: publication
+                    .transforms()
+                    .segment(before.transforms..step.ends.transforms),
+                sets: publication.sets().segment(before.sets..step.ends.sets),
+            }
+        })
     }
 
     /// What its steps published.
@@ -123,27 +159,37 @@ impl FrameSlot {
     /// records each; returns the bytes given back. Off the frame, on a free slot (node S5):
     /// its lanes stay, for the next lot.
     pub fn release_capacity(&mut self, keep: usize) -> usize {
-        self.segments.clear();
+        self.steps.clear();
         self.publication.release_capacity(keep)
     }
 
     /// Starts the slot again from step `first`, empty: when a lot of steps takes a free slot.
-    /// Its lanes keep their capacity.
+    /// Its lanes keep their capacity; the anchor of its last lot goes.
     #[inline]
     pub fn restart(&mut self, first: TickIndex) {
-        self.first = first;
-        self.segments.clear();
-        self.publication.restart();
+        self.restart_keeping(first, false);
     }
 
-    /// Closes a step: the end of its segment in the lanes. Refused when the index is full,
-    /// which the back-pressure never lets happen: the index never grows.
+    /// `restart`, the copies of the settings of the render kept when `keep_settings`: a slot
+    /// taken back from a stage that may skip, which still needs them.
     #[inline]
-    pub fn close_tick(&mut self, segment_end: u32) -> Result<(), SegmentIndexFull> {
-        if self.segments.len() >= self.capacity {
+    fn restart_keeping(&mut self, first: TickIndex, keep_settings: bool) {
+        self.first = first;
+        self.steps.clear();
+        self.publication.restart(keep_settings);
+    }
+
+    /// Closes the step `clock`: its entry in the index, where its segments end in the lanes
+    /// and its values in the channels, under the anchor of its lot. Refused when the index is
+    /// full, which the back-pressure never lets happen: the index never grows.
+    #[inline]
+    pub fn close_tick(&mut self, clock: SimClock) -> Result<(), SegmentIndexFull> {
+        if self.steps.len() >= self.capacity {
             return Err(SegmentIndexFull);
         }
-        self.segments.push(segment_end);
+        let real = self.publication.real_anchor();
+        let ends = self.publication.close_step();
+        self.steps.push(SlotStep { clock, real, ends });
         Ok(())
     }
 }
@@ -407,8 +453,31 @@ impl FrameRing {
         let ticks = waiting.slot.ticks();
         Self::count(&mut self.pending_ticks, &mut waiting.slot, false);
         let mut slot = waiting.slot;
-        slot.restart(first);
-        Some((slot, waiting.stage, ticks))
+        // Its copies of the settings of the render go to the next slot that stage reads; with
+        // none, the slot keeps them for it (amendment 13 point 97 (d)).
+        let stage = waiting.stage;
+        let next = self
+            .waiting
+            .iter_mut()
+            .skip(at)
+            .find(|later| later.stage == stage);
+        let kept = match next {
+            Some(later) => Self::carry_settings(&slot, &mut later.slot),
+            None => true,
+        };
+        slot.restart_keeping(first, kept);
+        Some((slot, stage, ticks))
+    }
+
+    /// Gives the copies of the settings of the render of `skipped`, a slot a stage skips, to
+    /// `next`, the slot it reads after; `true` when some could not be written, so that
+    /// `skipped` keeps them. Costs nothing when `skipped` holds none.
+    #[inline]
+    fn carry_settings(skipped: &FrameSlot, next: &mut FrameSlot) -> bool {
+        next.publication
+            .settings_mut()
+            .carry_from(skipped.publication.settings())
+            .is_err()
     }
 
     /// A free slot, emptied for a lot from `first`.
@@ -562,8 +631,14 @@ impl FrameRing {
             };
             skipped = skipped.saturating_add(waiting.slot.ticks());
             Self::count(&mut self.pending_ticks, &mut waiting.slot, false);
-            self.free.push(waiting.slot);
             end -= 1;
+            // The newest gets its copies of the settings of the render (amendment 13 point 97
+            // (d)); one that cannot be written is lost with the slot, said by the extraction's
+            // own refusal of the same field.
+            if let Some(newest) = self.waiting.get_mut(end) {
+                let _lost = Self::carry_settings(&waiting.slot, &mut newest.slot);
+            }
+            self.free.push(waiting.slot);
         }
         skipped
     }
@@ -684,8 +759,8 @@ mod tests {
         let Some(mut slot) = ring.take_for_steps(TickIndex(first)) else {
             panic!("a slot for steps");
         };
-        for end in 0..ticks {
-            assert!(slot.close_tick(end).is_ok());
+        for _ in 0..ticks {
+            assert!(slot.close_tick(SimClock::default()).is_ok());
         }
         ring.publish(slot);
     }
@@ -741,7 +816,7 @@ mod tests {
         assert_eq!(slot.ticks(), 1);
         assert_eq!(ring.free_slots(), 1, "the reserve");
         assert_eq!(ring.pending_ticks(), 0);
-        assert!(slot.close_tick(2).is_ok());
+        assert!(slot.close_tick(SimClock::default()).is_ok());
         ring.publish(slot);
         assert_eq!(ring.pending_ticks(), 2);
         // Nothing to continue (a step that does not follow): the reserve is taken.
@@ -751,8 +826,8 @@ mod tests {
         assert_eq!(slot.first(), TickIndex(7));
         assert_eq!(ring.free_slots(), 0);
         let mut full = FrameSlot::new(TRACK, 1);
-        assert!(full.close_tick(0).is_ok());
-        assert_eq!(full.close_tick(1), Err(SegmentIndexFull));
+        assert!(full.close_tick(SimClock::default()).is_ok());
+        assert_eq!(full.close_tick(SimClock::default()), Err(SegmentIndexFull));
     }
 
     /// Two stages, no free slot: a slot the first stage read waits for the second behind the
@@ -801,7 +876,7 @@ mod tests {
             let Some(mut slot) = ring.take_for_steps(first) else {
                 panic!("a slot");
             };
-            assert!(slot.close_tick(slot.ticks() + 1).is_ok());
+            assert!(slot.close_tick(SimClock::default()).is_ok());
             first = TickIndex(first.0 + 1);
             ring.publish(slot);
         }
@@ -874,7 +949,7 @@ mod tests {
         assert_eq!((taken.clone(), skipped), (vec![TickIndex(10)], 1));
         assert_eq!(ring.free_slots(), 1, "the older one, free at once");
         // The lot published and read by the master; the next lot takes the free slot.
-        assert!(writing.close_tick(1).is_ok());
+        assert!(writing.close_tick(SimClock::default()).is_ok());
         ring.publish(writing);
         assert_eq!(image(&mut ring, 0), vec![30]);
         let Some(_next) = ring.take_for_steps(TickIndex(40)) else {

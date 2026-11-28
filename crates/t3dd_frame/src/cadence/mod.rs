@@ -112,16 +112,14 @@ impl OutputCadence {
     }
 
     /// Measures the delay of each step of `slot`, taken by an image at the real instant
-    /// `taken`: from the instant each was due, under the real anchor the slot carries, to
-    /// `taken`. A slot without its anchor measures nothing. One record per step.
+    /// `taken`: from the instant each was due, under the real anchor of the lot that played it,
+    /// to `taken`. A step without an anchor measures nothing. One record per step.
     pub fn take_slot(&mut self, slot: &FrameSlot, taken: Nanos) {
-        let publication = slot.publication();
-        let Some(real) = publication.real_anchor() else {
-            return;
-        };
-        for clock in publication.clocks() {
-            let due = due_at(real, clock.start);
-            self.meter.record(taken.0.saturating_sub(due.0));
+        for step in slot.segment_ends() {
+            if let Some(real) = step.real {
+                let due = due_at(real, step.clock.start);
+                self.meter.record(taken.0.saturating_sub(due.0));
+            }
         }
     }
 
@@ -220,7 +218,8 @@ fn fraction_in(newest: SimClock, tau: SimInstant) -> f32 {
 }
 
 /// What an output stage reads of its settings at the start of an image: the rules of D, the
-/// mode, the lock and its tolerance, the steps of an extrapolation and the distance that cuts.
+/// mode, the lock and its tolerance, and the steps of an extrapolation. The distance that cuts,
+/// of the scope of a track, is read from the copy of the track (`CpuInterpolation::read_track_copy`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct StageRules {
     /// The rules of the measure of D.
@@ -233,8 +232,6 @@ pub struct StageRules {
     pub tolerance_ppm: u32,
     /// `frame.interpolation.extrapolate_max_ticks`.
     pub extrapolate_max_ticks: u32,
-    /// `frame.interpolation.snap_distance_m`.
-    pub snap_distance_m: f64,
 }
 
 impl Default for StageRules {
@@ -262,7 +259,6 @@ impl StageRules {
             lock: cadence.lock,
             tolerance_ppm: cadence.lock_tolerance_ppm,
             extrapolate_max_ticks: interpolation.extrapolate_max_ticks,
-            snap_distance_m: interpolation.snap_distance_m,
         }
     }
 
@@ -302,9 +298,6 @@ impl StageRules {
             );
             rules.extrapolate_max_ticks =
                 whole(Set::EXTRAPOLATE_MAX_TICKS, rules.extrapolate_max_ticks);
-            rules.snap_distance_m = read(Set::SNAP_DISTANCE_M)
-                .as_float()
-                .unwrap_or(rules.snap_distance_m);
             if let Ok(mode) = InterpolationMode::from_value(&read(Set::MODE)) {
                 rules.mode = mode;
             }

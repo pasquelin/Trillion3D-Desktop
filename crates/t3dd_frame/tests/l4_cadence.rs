@@ -103,6 +103,10 @@ fn interpolation_follow_sim_when_allowed() {
     let choice = choose_cadence(&variable).unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(choice.case, CadenceCase::FollowSim);
     assert_eq!(choice.mode, InterpolationMode::FollowSim);
+    // Forced on that display, the same case as `auto` gives, as on a fixed display.
+    let mut forced_here = variable;
+    forced_here.mode = InterpolationMode::FollowSim;
+    assert_eq!(choose_cadence(&forced_here), Ok(choice));
     let mut cadence = OutputCadence::new(StageRules::default().delay, period(120.0));
     let chosen = cadence.choose(&variable, 8, period(120.0), Nanos(0));
     assert!(chosen.is_ok());
@@ -208,10 +212,18 @@ fn interpolation_delay_measures_without_allocation() {
             if step % 2 == 0 {
                 let _ = meter.image(step % 97 == 0);
             }
+            // New rules, a new window among them: taken without a new ring.
+            if step % 1_000 == 0 {
+                meter.set_rules(rules(64 + (step % 7) as u32));
+            }
         }
     });
     assert_eq!(alloc.count_total, 0);
     assert!(meter.centile().is_some());
+    // The window changes at its reload only, which forgets the delays measured.
+    assert_eq!(meter.rules().window_ticks, 256);
+    meter.reload_window(64);
+    assert_eq!((meter.rules().window_ticks, meter.measured()), (64, 0));
 }
 
 /// The real anchor of the tests: step 0 due at the real instant 0, at normal speed.
@@ -254,7 +266,7 @@ fn interpolation_instant_is_the_image_start_less_the_delay() {
             start: SimInstant(first * step),
             end: SimInstant((first + 1) * step),
         };
-        assert!(publication.close_step(clock).is_ok());
+        assert!(slot.close_tick(clock).is_ok());
         cadence.take_slot(&slot, Nanos(first * step + 1_500_000));
     }
     let Some(target) = cadence.meter().target() else {
@@ -303,6 +315,72 @@ fn interpolation_instant_is_the_image_start_less_the_delay() {
         cadence.instant(after, anchor(), newest, false).tau,
         newest.end
     );
+}
+
+/// The clock of step `tick` at 120 steps a second.
+fn step_clock(tick: u64) -> SimClock {
+    SimClock {
+        tick: TickIndex(tick),
+        start: SimInstant(tick * STEP_NS),
+        end: SimInstant((tick + 1) * STEP_NS),
+    }
+}
+
+#[test]
+fn each_step_keeps_the_anchor_of_its_lot() {
+    let mut slot = FrameSlot::new(TrackId::from_raw(0), 4);
+    slot.restart(TickIndex(0));
+    // A lot of one step under one anchor; a second lot adds its step under another.
+    let first = anchor();
+    let second = RealAnchor {
+        real: Nanos(5_000_000),
+        ..anchor()
+    };
+    slot.publication_mut().set_real_anchor(first);
+    assert!(slot.close_tick(step_clock(0)).is_ok());
+    slot.publication_mut().set_real_anchor(second);
+    assert!(slot.close_tick(step_clock(1)).is_ok());
+    let anchors: Vec<_> = slot.steps().map(|step| step.real).collect();
+    assert_eq!(anchors, [Some(first), Some(second)]);
+    // Taken again for a new lot, a slot has no anchor until the conductor gives one: its
+    // steps measure nothing.
+    slot.restart(TickIndex(2));
+    assert_eq!(slot.publication().real_anchor(), None);
+    assert!(slot.close_tick(step_clock(2)).is_ok());
+    let mut cadence = OutputCadence::new(rules(16), STEP_NS);
+    cadence.take_slot(&slot, Nanos(30_000_000));
+    assert_eq!(cadence.meter().measured(), 0);
+}
+
+#[test]
+fn cadence_allocates_nothing_once_warm() {
+    let mut cadence = OutputCadence::new(rules(256), STEP_NS);
+    let mut slot = FrameSlot::new(TrackId::from_raw(0), 4);
+    let displays = [
+        inputs(120.0, InterpolationMode::Auto),
+        inputs(144.0, InterpolationMode::Auto),
+    ];
+    let mut tick = 0_u64;
+    let alloc = allocation_counter::measure(|| {
+        for image in 0..1_000_u64 {
+            slot.restart(TickIndex(tick));
+            slot.publication_mut().set_real_anchor(anchor());
+            for _ in 0..2 {
+                assert!(slot.close_tick(step_clock(tick)).is_ok());
+                tick += 1;
+            }
+            let start = Nanos(tick * STEP_NS + 1_000_000);
+            cadence.take_slot(&slot, start);
+            // The display changes now and then: a new case and its blend.
+            let display = &displays[usize::from(image % 100 == 0)];
+            assert!(choose_cadence(display).is_ok());
+            assert!(cadence.choose(display, 8, STEP_NS, start).is_ok());
+            let shown = cadence.instant(start, anchor(), step_clock(tick - 1), image % 7 == 0);
+            assert!(shown.fraction >= 0.0);
+        }
+    });
+    assert_eq!(alloc.count_total, 0);
+    assert!(cadence.changes() > 0);
 }
 
 /// The levels of a machine whose fastest has `fast` units available.

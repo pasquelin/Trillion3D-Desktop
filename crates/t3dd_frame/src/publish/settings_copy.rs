@@ -1,67 +1,117 @@
 //! The copy, at extraction, of the sets of settings the preparation of the render reads
-//! (`docs/design/frame.md` §3.9, `reglages.md` §3.9 and §14): the preparation runs while the
-//! simulation plays the next step, so it never reads the copies of the world; at each step's
-//! extraction, the sets it declares whose version advanced are copied into the slot, and only
-//! those. It keeps its former copy of the others.
+//! (`docs/design/frame.md` §3.9, amendment 13 point 97 (d) and (e), `reglages.md` §3.9 and
+//! §14): the preparation runs while the simulation plays the next step, so it never reads the
+//! copies of the world; at each step's extraction, the sets it declares whose version advanced
+//! are copied into the slot, and only those, each with the version it holds. It keeps its
+//! former copy of the others.
 //!
 //! Nothing is read when no copy of the world changed: one atomic read of the world
 //! (`World::settings_changed_at`) per step. A set copied is written field by field into the
-//! slot's own copy, made once per slot and set: no allocation but for a text that changed.
+//! slot's own copy, made once per slot and set: no allocation but for a text that changed. A
+//! copy that fails is counted, said, and tried again at the next step. A slot a stage that may
+//! skip steps does not read gives its copies to the next slot that stage reads
+//! (`SlotSettings::carry_from`): a setting is never lost because an image skipped a step.
 
 use t3dd_ecs::World;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_settings::{FieldIndex, SettingSetDecl, SettingSetValue};
 
 /// The sets of settings a slot carries to the preparation of the render: one copy per set it
-/// declared, and whether the copy advanced in this slot.
+/// declared, and the version of the world's copy it holds when it advanced in this slot.
 #[derive(Default)]
 pub struct SlotSettings {
     copies: Vec<Option<Box<dyn SettingSetValue>>>,
-    advanced: Vec<bool>,
+    versions: Vec<Option<WorldVersion>>,
 }
 
 impl core::fmt::Debug for SlotSettings {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("SlotSettings")
             .field("sets", &self.copies.len())
-            .field("advanced", &self.advanced)
+            .field("versions", &self.versions)
             .finish()
     }
 }
 
+/// A copy of a set of settings that could not be written: the field of the set whose value
+/// the copy refused.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct CopyRefused {
+    /// The domain of the set.
+    pub set: &'static str,
+    /// The rank of the field among the settings of the set.
+    pub field: usize,
+}
+
 impl SlotSettings {
     /// The copy of the set of rank `rank` among those the preparation declared, when it
-    /// advanced in this slot; `None` otherwise: the preparation keeps its former copy.
-    pub fn advanced(&self, rank: usize) -> Option<&dyn SettingSetValue> {
-        if self.advanced.get(rank).copied().unwrap_or(false) {
-            self.copies.get(rank)?.as_deref()
-        } else {
-            None
-        }
+    /// advanced in this slot, and the version of the world's copy it holds; `None` otherwise:
+    /// the preparation keeps its former copy. A consumer takes it only past the version it
+    /// holds: a slot taken back for a stage that may skip keeps its copies, which a stage that
+    /// read a newer one already passed.
+    pub fn advanced(&self, rank: usize) -> Option<(WorldVersion, &dyn SettingSetValue)> {
+        let version = self.versions.get(rank).copied().flatten()?;
+        Some((version, self.copies.get(rank)?.as_deref()?))
     }
 
     /// Whether any set advanced in this slot.
     pub fn any_advanced(&self) -> bool {
-        self.advanced.iter().any(|advanced| *advanced)
+        self.versions.iter().any(Option::is_some)
+    }
+
+    /// Takes the copies of `skipped`, a slot the stage that reads this one skips, that are
+    /// newer than those of this slot: the steps are in order, so this slot's own copy wins
+    /// over an older one. Costs nothing when `skipped` holds no copy.
+    ///
+    /// # Errors
+    ///
+    /// `CopyRefused` when a field of a copy cannot be written: the copies before it are
+    /// taken.
+    pub fn carry_from(&mut self, skipped: &SlotSettings) -> Result<(), CopyRefused> {
+        if !skipped.any_advanced() {
+            return Ok(());
+        }
+        let wanted = skipped.copies.len();
+        self.make_room(wanted);
+        for (rank, version) in skipped.versions.iter().enumerate() {
+            let (Some(version), Some(Some(copy))) = (*version, skipped.copies.get(rank)) else {
+                continue;
+            };
+            if self.versions[rank].is_some_and(|held| held >= version) {
+                continue;
+            }
+            copy_into(copy.as_ref(), &mut self.copies[rank])
+                .inspect_err(|refused| say_refused(*refused))?;
+            self.versions[rank] = Some(version);
+        }
+        Ok(())
+    }
+
+    /// Room for `wanted` sets: made once per slot.
+    fn make_room(&mut self, wanted: usize) {
+        if self.copies.len() < wanted {
+            self.copies.resize_with(wanted, || None);
+            self.versions.resize(wanted, None);
+        }
     }
 
     /// Starts again with nothing advanced, the copies kept: when a lot of steps takes a free
     /// slot.
     #[inline]
     pub fn restart(&mut self) {
-        self.advanced
-            .iter_mut()
-            .for_each(|advanced| *advanced = false);
+        self.versions.iter_mut().for_each(|version| *version = None);
     }
 }
 
 /// What the extraction of a track remembers of the sets the preparation of the render reads:
 /// the sets, in the order the preparation declared them, the version of the world's copy last
-/// copied of each, and the version of the copies of the world last seen.
+/// copied of each, the version of the copies of the world last seen whole, and the copies that
+/// failed.
 pub struct SettingsExtraction {
     sets: Vec<&'static SettingSetDecl>,
     copied: Vec<Option<WorldVersion>>,
     seen: Option<WorldVersion>,
+    refused: u64,
 }
 
 impl SettingsExtraction {
@@ -72,6 +122,7 @@ impl SettingsExtraction {
             sets: sets.to_vec(),
             copied: vec![None; sets.len()],
             seen: None,
+            refused: 0,
         }
     }
 
@@ -80,51 +131,94 @@ impl SettingsExtraction {
         &self.sets
     }
 
+    /// The copies that could not be written since the extraction was made: each is tried
+    /// again at the next step.
+    pub fn refused(&self) -> u64 {
+        self.refused
+    }
+
     /// At the extraction of a step, into `slot`: each set whose copy in `world` advanced since
-    /// it was last copied, written into the slot and marked advanced; nothing when no copy of
-    /// the world changed. A set the world does not read is never copied. Gives the count
-    /// copied. The first copy of a set in a slot makes its box: once per slot and set.
+    /// it was last copied, written into the slot with its version; nothing when no copy of the
+    /// world changed. A set the world does not read is never copied. Gives the count copied.
+    /// The first copy of a set in a slot makes its box: once per slot and set. The copies of
+    /// the world count as seen only once every copy wanted is written: a copy refused, counted
+    /// and said, is tried again at the next step.
     pub fn extract(&mut self, world: &World, slot: &mut SlotSettings) -> usize {
         let changed_at = world.settings_changed_at();
         if self.seen.is_some_and(|seen| changed_at <= seen) {
             return 0;
         }
-        self.seen = Some(changed_at);
-        let wanted = self.sets.len();
-        if slot.copies.len() < wanted {
-            slot.copies.resize_with(wanted, || None);
-            slot.advanced.resize(wanted, false);
-        }
+        slot.make_room(self.sets.len());
         let mut copied = 0;
+        let mut whole = true;
         for (rank, (set, last)) in self.sets.iter().zip(&mut self.copied).enumerate() {
-            let Ok(Some(version)) = world.settings_version(set) else {
+            let Ok(version) = world.settings_version(set) else {
+                // The copies are being written: seen at the next step.
+                whole = false;
+                continue;
+            };
+            let Some(version) = version else {
                 continue;
             };
             if last.is_some_and(|last| version <= last) {
                 continue;
             }
             let into = &mut slot.copies[rank];
-            let written = world.with_settings(set, &mut |copy, _| copy_into(copy, into));
-            if written.unwrap_or(false) {
-                *last = Some(version);
-                slot.advanced[rank] = true;
-                copied += 1;
+            let mut written = Ok(());
+            let read = world.with_settings(set, &mut |copy, _| written = copy_into(copy, into));
+            match (read, written) {
+                (Ok(true), Ok(())) => {
+                    *last = Some(version);
+                    slot.versions[rank] = Some(version);
+                    copied += 1;
+                }
+                (Ok(false), _) => {}
+                (Err(_), _) => whole = false,
+                (Ok(true), Err(refused)) => {
+                    whole = false;
+                    self.refused = self.refused.saturating_add(1);
+                    say_refused(refused);
+                }
             }
+        }
+        if whole {
+            self.seen = Some(changed_at);
         }
         copied
     }
 }
 
+/// Says a copy refused, off the common path: the extraction tries it again at the next step.
+#[cold]
+#[inline(never)]
+fn say_refused(refused: CopyRefused) {
+    t3dd_journal::journal!(
+        warn,
+        "frame",
+        "the copy of the set of settings {} for the render refused its field {}",
+        refused.set,
+        refused.field
+    );
+}
+
 /// Writes every field of `copy` into `into`, made from `copy` the first time.
-fn copy_into(copy: &dyn SettingSetValue, into: &mut Option<Box<dyn SettingSetValue>>) {
-    match into {
-        Some(into) => {
-            for field in 0..copy.decl().settings.len() {
-                let field = FieldIndex(u16::try_from(field).unwrap_or(u16::MAX));
-                // Both are copies of one set: a field always has the kind of the other's.
-                let _ = into.write(field, &copy.read(field));
-            }
-        }
-        None => *into = Some(copy.clone_set()),
+fn copy_into(
+    copy: &dyn SettingSetValue,
+    into: &mut Option<Box<dyn SettingSetValue>>,
+) -> Result<(), CopyRefused> {
+    let Some(into) = into else {
+        *into = Some(copy.clone_set());
+        return Ok(());
+    };
+    let decl = copy.decl();
+    for field in 0..decl.settings.len() {
+        let refused = CopyRefused {
+            set: decl.domain,
+            field,
+        };
+        let index = u16::try_from(field).map_err(|_| refused)?;
+        into.write(FieldIndex(index), &copy.read(FieldIndex(index)))
+            .map_err(|_| refused)?;
     }
+    Ok(())
 }
