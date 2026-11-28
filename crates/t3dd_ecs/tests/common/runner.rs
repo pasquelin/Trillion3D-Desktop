@@ -286,8 +286,9 @@ impl Runner {
     }
 }
 
-/// The node that opens the step: its versions run from its own to the node `last`.
-fn open_node(last: u32) -> NodeSpec {
+/// The node that opens the step: its versions run from its own to the node `last`; `opened`
+/// is called once the step is open.
+pub fn open_node(last: u32, opened: impl Fn() + Send + Sync + 'static) -> NodeSpec {
     exclusive_node("test.open", move |ctx, input| {
         let world = world_of(input)?;
         world
@@ -296,6 +297,7 @@ fn open_node(last: u32) -> NodeSpec {
                 end: WorldVersion(ctx.version() + u64::from(last)),
             })
             .map_err(fault)?;
+        opened();
         Ok(ExclusiveOutcome::Continue)
     })
 }
@@ -429,7 +431,7 @@ pub fn compile_shape(
     systems.check()?;
     // The rank of the node that closes the step: after the one that opens it and the phases.
     let last = to_u32(spec.nodes.len())? + 1;
-    spec.nodes.insert(0, open_node(last));
+    spec.nodes.insert(0, open_node(last, || {}));
     let played = Arc::new(AtomicU64::new(0));
     let until = Arc::new(AtomicU64::new(0));
     spec.nodes

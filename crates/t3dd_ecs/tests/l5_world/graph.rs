@@ -11,7 +11,6 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use t3dd_collections::ContentHash;
-use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::deferred::{ReduceInOrder, SystemId};
 use t3dd_ecs::{
     ApplyPoint, EcsError, EntityHandle, FingerprintForm, StorageBinding, StorageShare, World,
@@ -25,7 +24,7 @@ use t3dd_tasks::{
 use crate::apply::{Shape, deferred_world, deferred_world_of, item_of, write_step};
 use crate::script::{Census, Keys, Mix, act, drawn, record};
 use crate::support::{CHUNK_SIZES, Outcome, layout};
-use runner::{MODULE, Machine, Runner, close_node, exclusive_node, fault, world_back, world_of};
+use runner::{MODULE, Machine, Runner, close_node, exclusive_node, fault, world_back};
 
 #[path = "../common/runner.rs"]
 #[expect(
@@ -114,16 +113,8 @@ impl FrameTask for ScriptNode {
 /// The node that opens the step: its versions run from its own to the node `last`, the one
 /// that closes it; the rank of the step taken from `played`.
 fn open_node(last: u32, step: Arc<AtomicU64>, played: Arc<AtomicU64>) -> NodeSpec {
-    exclusive_node("test.open", move |ctx, input| {
-        let world = world_of(input)?;
-        world
-            .open_step(VersionRange {
-                start: WorldVersion(ctx.version()),
-                end: WorldVersion(ctx.version() + u64::from(last)),
-            })
-            .map_err(fault)?;
+    runner::open_node(last, move || {
         step.store(played.load(Ordering::Acquire), Ordering::Release);
-        Ok(ExclusiveOutcome::Continue)
     })
 }
 
