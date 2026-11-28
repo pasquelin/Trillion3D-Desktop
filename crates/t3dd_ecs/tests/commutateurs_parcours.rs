@@ -55,6 +55,45 @@ const WITH_FLAG: u32 = 3;
 /// One row in this many has its lamp flipped at each step of the walk that allocates nothing.
 const FLIP_EVERY: usize = 4;
 
+/// The base of the first step of the trial.
+const FIRST_STEP: u64 = 10;
+
+/// The base of the step after it.
+const NEXT_STEP: u64 = 20;
+
+/// The version a query without a filter of changes is given: the start of the world.
+const FROM_START: WorldVersion = WorldVersion(0);
+
+/// The entities made before the first step.
+const ENTITIES: u32 = 600;
+
+/// The entities born in the first step.
+const ARRIVALS: u32 = 100;
+
+/// In the first step, a walk that writes switches off one lamp of a value in this many.
+const SWITCHED_OFF_EVERY: u32 = 3;
+
+/// In the first step, the same walk writes the value of one lamp in this many.
+const WRITTEN_EVERY: u32 = 7;
+
+/// In the first step, the world flips one lamp in this many.
+const FLIPPED_BY_WORLD_EVERY: u32 = 11;
+
+/// In the first step, the world switches on the flag of one rank in this many.
+const FLAG_ON_EVERY: u32 = 4;
+
+/// The rows a walk sets: one in this many, every other row.
+const EVERY_OTHER: usize = 2;
+
+/// The entities of the walk that allocates nothing.
+const MANY_ENTITIES: u32 = 2000;
+
+/// The entities that walk reads by handle at each step.
+const BODIES: usize = 100;
+
+/// The steps run before the one measured, so that every buffer has its room.
+const WARM_STEPS: usize = 40;
+
 /// The rules of the worlds of the trial: chunks of a page of the machine, from one row, so
 /// that a few hundred entities make several chunks.
 fn page_rules() -> EcsRules {
@@ -81,10 +120,15 @@ fn steps(base: u64) -> VersionRange {
     }
 }
 
-/// Opens the step of base `base`, then enters its first node, at `base + 1`.
+/// The version of the node of rank `rank` of the step of base `base`.
+fn node(base: u64, rank: u64) -> WorldVersion {
+    WorldVersion(base + rank)
+}
+
+/// Opens the step of base `base`, then enters its first node.
 fn open(world: &mut World, base: u64) -> Result<(), EcsError> {
     world.open_step(steps(base))?;
-    world.enter_node(WorldVersion(base + 1))
+    world.enter_node(node(base, 1))
 }
 
 /// Whether the rank `rank` holds a lamp.
@@ -146,7 +190,7 @@ fn by_runs<T: Component, F: RowFilter>(
     since: WorldVersion,
 ) -> Result<Vec<(EntityHandle, bool, bool)>, EcsError> {
     let mut seen = Vec::new();
-    world.query(state, WorldVersion(0))?.for_each_run(|view| {
+    world.query(state, FROM_START)?.for_each_run(|view| {
         let entities = view.entities();
         let run = view.split();
         let rows = entities.len();
@@ -168,6 +212,15 @@ fn by_runs<T: Component, F: RowFilter>(
     Ok(seen)
 }
 
+/// The accesses `state` declares, in order.
+fn accesses_of<D: t3dd_ecs::query::RowAccess, F: RowFilter>(
+    state: &QueryState<D, F>,
+) -> Vec<(ComponentKey, AccessMode)> {
+    let mut seen = Vec::new();
+    state.accesses(&mut |key, mode| seen.push((key, mode)));
+    seen
+}
+
 /// The rows of the type of `key` changed after `since`, as `changed_rows` reads them.
 fn changed(world: &World, key: ComponentKey, since: WorldVersion) -> Result<u64, EcsError> {
     Ok(world
@@ -177,53 +230,51 @@ fn changed(world: &World, key: ComponentKey, since: WorldVersion) -> Result<u64,
 }
 
 /// A world, and its entities, whose lamps were flipped by a walk that writes them, as a system
-/// does (`set_toggle`), and by the world (`set_enabled_now`), written, and born, in the step of
-/// base 10; whose flags were switched on before it and in it, and born in it.
+/// does (`set_toggle`), and by the world (`set_enabled_now`), written, and born, in the first
+/// step (`FIRST_STEP`); whose flags were switched on before it and in it, and born in it.
 fn stepped_world() -> Result<(World, Vec<EntityHandle>), Box<dyn std::error::Error>> {
     let mut world = world()?;
     let (lamp, flag) = (key::<Lamp>(&world)?, key::<Flag>(&world)?);
-    let mut entities = populate(&mut world, 0..600)?;
+    let mut entities = populate(&mut world, 0..ENTITIES)?;
     // Flags switched on before the step: on, and unmarked after it opens.
     for (rank, &entity) in (0_u32..).zip(&entities) {
         if rank.is_multiple_of(WITH_FLAG) && rank.is_multiple_of(WITHOUT_LAMP) {
             world.set_enabled_now(entity, flag, true)?;
         }
     }
-    open(&mut world, 10)?;
-    // A walk that writes the lamps, as a system: every third switched off, every seventh
-    // written, one mark each.
+    open(&mut world, FIRST_STEP)?;
+    // A walk that writes the lamps, as a system: some switched off, some written, one mark
+    // each.
     let mut writer = QueryState::<&mut Lamp>::new(world.types())?;
-    world
-        .query(&mut writer, WorldVersion(0))?
-        .for_each(|mut row| {
-            let rank = row.0;
-            if rank.is_multiple_of(3) {
-                row.set_toggle(false);
-            }
-            if rank.is_multiple_of(7) {
-                row.0 = rank + 1;
-            }
-        })?;
-    // The world flips one lamp in eleven, and switches one flag in four on.
+    world.query(&mut writer, FROM_START)?.for_each(|mut row| {
+        let rank = row.0;
+        if rank.is_multiple_of(SWITCHED_OFF_EVERY) {
+            row.set_toggle(false);
+        }
+        if rank.is_multiple_of(WRITTEN_EVERY) {
+            row.0 = rank + 1;
+        }
+    })?;
+    // The world flips some lamps, and switches some flags on.
     for (rank, &entity) in (0_u32..).zip(&entities) {
-        if has_lamp(rank) && rank.is_multiple_of(11) {
+        if has_lamp(rank) && rank.is_multiple_of(FLIPPED_BY_WORLD_EVERY) {
             let on = world.is_enabled(entity, lamp)?;
             world.set_enabled_now(entity, lamp, !on)?;
         }
-        if rank.is_multiple_of(WITH_FLAG) && rank.is_multiple_of(4) {
+        if rank.is_multiple_of(WITH_FLAG) && rank.is_multiple_of(FLAG_ON_EVERY) {
             world.set_enabled_now(entity, flag, true)?;
         }
     }
     // Rows that arrive in the step: marked at their birth.
-    entities.extend(populate(&mut world, 600..700)?);
-    world.written_in(steps(10), &NodeSet::with_capacity(NODES));
+    entities.extend(populate(&mut world, ENTITIES..ENTITIES + ARRIVALS)?);
+    world.written_in(steps(FIRST_STEP), &NodeSet::with_capacity(NODES));
     Ok((world, entities))
 }
 
 #[test]
 fn switch_reads_with_the_row() -> Outcome {
     let (mut world, entities) = stepped_world()?;
-    let since = WorldVersion(10);
+    let since = WorldVersion(FIRST_STEP);
     let lamps = world_view::<Lamp>(&world, &entities, since)?;
     let flags = world_view::<Flag>(&world, &entities, since)?;
     // The trial holds every case: lamps on and off, marked and not, and so do the flags.
@@ -258,12 +309,12 @@ fn switch_reads_with_the_row() -> Outcome {
     // Row by row, in the order of the walk, through both accesses.
     let mut rows = Vec::new();
     world
-        .query(&mut lamp_runs, WorldVersion(0))?
+        .query(&mut lamp_runs, FROM_START)?
         .for_each(|row| rows.push((row.is_on(), row.marked_since(since))))?;
     let mut written = QueryState::<SwitchMut<Lamp>>::new(world.types())?;
     let mut rows_mut = Vec::new();
     world
-        .query(&mut written, WorldVersion(0))?
+        .query(&mut written, FROM_START)?
         .for_each(|row| rows_mut.push((row.is_on(), row.marked_since(since))))?;
     let expected: Vec<(bool, bool)> = runs.iter().map(|&(_, on, marked)| (on, marked)).collect();
     assert_eq!(rows, expected);
@@ -271,7 +322,7 @@ fn switch_reads_with_the_row() -> Outcome {
     // By runs through the access that sets.
     let mut runs_mut = Vec::new();
     world
-        .query(&mut written, WorldVersion(0))?
+        .query(&mut written, FROM_START)?
         .for_each_run(|view| {
             let rows = view.len();
             let run = view.split();
@@ -280,7 +331,7 @@ fn switch_reads_with_the_row() -> Outcome {
     assert_eq!(runs_mut, expected);
 
     // By handle, through both accesses.
-    let read = world.query(&mut lamp_runs, WorldVersion(0))?;
+    let read = world.query(&mut lamp_runs, FROM_START)?;
     for &entity in &entities {
         let row = read.get(entity)?;
         assert_eq!(
@@ -289,7 +340,7 @@ fn switch_reads_with_the_row() -> Outcome {
         );
     }
     drop(read);
-    let mut write = world.query(&mut written, WorldVersion(0))?;
+    let mut write = world.query(&mut written, FROM_START)?;
     for &entity in &entities {
         let row = write.get(entity)?;
         let by_get = (row.is_on(), row.marked_since(since));
@@ -307,7 +358,7 @@ fn switch_of_an_absent_type_is_off() -> Outcome {
     let lamp = key::<Lamp>(&world)?;
     let spot = key::<Spot>(&world)?;
     // The spots alone arrived in the step too: their rows are marked, their lamp is not.
-    let since = WorldVersion(10);
+    let since = WorldVersion(FIRST_STEP);
     let without: Vec<EntityHandle> = (0_u32..)
         .zip(&entities)
         .filter(|&(rank, _)| !has_lamp(rank))
@@ -317,57 +368,53 @@ fn switch_of_an_absent_type_is_off() -> Outcome {
     // The archetypes without a lamp match all the same: every spot is walked.
     let mut read = QueryState::<(Switch<Lamp>, &Spot)>::new(world.types())?;
     let (mut walked, mut absent) = (0, 0);
-    world
-        .query(&mut read, WorldVersion(0))?
-        .for_each_run(|view| {
-            let rows = view.len();
-            walked += rows;
-            let (lamps, _) = view.split();
-            if !lamps.present() {
-                absent += rows;
-                assert!(!lamps.any_on() && !lamps.any_marked_since(WorldVersion(0)));
-                assert!((0..rows).all(|at| !lamps.is_on(at) && !lamps.marked_since(at, since)));
-            }
-        })?;
+    world.query(&mut read, FROM_START)?.for_each_run(|view| {
+        let rows = view.len();
+        walked += rows;
+        let (lamps, _) = view.split();
+        if !lamps.present() {
+            absent += rows;
+            assert!(!lamps.any_on() && !lamps.any_marked_since(FROM_START));
+            assert!((0..rows).all(|at| !lamps.is_on(at) && !lamps.marked_since(at, since)));
+        }
+    })?;
     assert_eq!(walked, entities.len());
     assert_eq!(absent, without.len());
-    let query = world.query(&mut read, WorldVersion(0))?;
+    let query = world.query(&mut read, FROM_START)?;
     for &entity in &without {
         let (row, _) = query.get(entity)?;
-        assert!(!row.present() && !row.is_on() && !row.marked_since(WorldVersion(0)));
+        assert!(!row.present() && !row.is_on() && !row.marked_since(FROM_START));
     }
     drop(query);
     // A set there writes nothing, marks nothing, raises no version.
-    open(&mut world, 20)?;
+    open(&mut world, NEXT_STEP)?;
     let before = world.type_version(lamp)?;
     let mut write = QueryState::<(SwitchMut<Lamp>, &Spot)>::new(world.types())?;
     let mut set = 0;
+    world.query(&mut write, FROM_START)?.for_each_run(|view| {
+        let rows = view.len();
+        let (mut lamps, _) = view.split();
+        if !lamps.present() {
+            set += (0..rows).filter(|&at| lamps.set(at, true)).count();
+            assert!(!lamps.any_on() && (0..rows).all(|at| !lamps.is_on(at)));
+        }
+    })?;
     world
-        .query(&mut write, WorldVersion(0))?
-        .for_each_run(|view| {
-            let rows = view.len();
-            let (mut lamps, _) = view.split();
-            if !lamps.present() {
-                set += (0..rows).filter(|&at| lamps.set(at, true)).count();
-                assert!(!lamps.any_on() && (0..rows).all(|at| !lamps.is_on(at)));
-            }
-        })?;
-    world
-        .query(&mut write, WorldVersion(0))?
+        .query(&mut write, FROM_START)?
         .for_each(|(mut row, _)| {
             if !row.present() {
                 set += usize::from(row.set(true));
-                assert!(!row.is_on() && !row.marked_since(WorldVersion(0)));
+                assert!(!row.is_on() && !row.marked_since(FROM_START));
             }
         })?;
-    let mut query = world.query(&mut write, WorldVersion(0))?;
+    let mut query = world.query(&mut write, FROM_START)?;
     for &entity in &without {
         set += usize::from(query.get_mut(entity, |(mut row, _)| row.set(true))?);
     }
     drop(query);
     assert_eq!(set, 0);
     assert_eq!(world.type_version(lamp)?, before);
-    assert_eq!(changed(&world, lamp, WorldVersion(20))?, 0);
+    assert_eq!(changed(&world, lamp, WorldVersion(NEXT_STEP))?, 0);
     Ok(())
 }
 
@@ -375,51 +422,46 @@ fn switch_of_an_absent_type_is_off() -> Outcome {
 fn switch_shares_the_block_of_its_filter() -> Outcome {
     let (mut world, entities) = stepped_world()?;
     let (lamp, spot) = (key::<Lamp>(&world)?, key::<Spot>(&world)?);
-    let since = WorldVersion(10);
+    let since = WorldVersion(FIRST_STEP);
     let lamps = world_view::<Lamp>(&world, &entities, since)?;
     // A filter on the type the access sets: no store of its own, one access of the type.
     let mut lit = QueryState::<SwitchMut<Lamp>, Enabled<Lamp>>::new(world.types())?;
-    let mut accesses = Vec::new();
-    lit.accesses(&mut |key, mode| accesses.push((key, mode)));
-    assert_eq!(accesses, [(lamp, AccessMode::Write)]);
+    assert_eq!(accesses_of(&lit), [(lamp, AccessMode::Write)]);
     // Its walk reads the chunk the access holds to write: a second borrow would be refused.
-    open(&mut world, 20)?;
+    open(&mut world, NEXT_STEP)?;
     let mut switched_off = 0;
-    world
-        .query(&mut lit, WorldVersion(0))?
-        .for_each_run(|view| {
-            let rows = view.len();
-            let mut run = view.split();
-            assert!(run.present() && run.any_on());
-            for at in 0..rows {
-                assert!(run.is_on(at), "the filter keeps the rows on");
-                switched_off += usize::from(run.set(at, false));
-            }
-        })?;
+    world.query(&mut lit, FROM_START)?.for_each_run(|view| {
+        let rows = view.len();
+        let mut run = view.split();
+        assert!(run.present() && run.any_on());
+        for at in 0..rows {
+            assert!(run.is_on(at), "the filter keeps the rows on");
+            switched_off += usize::from(run.set(at, false));
+        }
+    })?;
     let on = lamps.values().filter(|&&(on, _)| on).count();
     assert!(on > 0);
     assert_eq!(switched_off, on);
-    assert_eq!(changed(&world, lamp, WorldVersion(20))?, u64::try_from(on)?);
+    assert_eq!(
+        changed(&world, lamp, WorldVersion(NEXT_STEP))?,
+        u64::try_from(on)?
+    );
     let mut left = 0;
-    world
-        .query(&mut lit, WorldVersion(0))?
-        .for_each(|_| left += 1)?;
+    world.query(&mut lit, FROM_START)?.for_each(|_| left += 1)?;
     assert_eq!(left, 0);
-    world.written_in(steps(20), &NodeSet::with_capacity(NODES));
+    world.written_in(steps(NEXT_STEP), &NodeSet::with_capacity(NODES));
     // A filter of changes on the types the query reads: their chunks, no store more.
     let mut moved =
         QueryState::<(Switch<Lamp>, &Spot), AnyRowsChanged<(Spot, Lamp)>>::new(world.types())?;
-    let mut accesses = Vec::new();
-    moved.accesses(&mut |key, mode| accesses.push((key, mode)));
     assert_eq!(
-        accesses,
+        accesses_of(&moved),
         [(lamp, AccessMode::Read), (spot, AccessMode::Read)]
     );
     let mut kept = 0;
     world
-        .query(&mut moved, WorldVersion(20))?
+        .query(&mut moved, WorldVersion(NEXT_STEP))?
         .for_each(|(row, _)| {
-            assert!(row.marked_since(WorldVersion(20)));
+            assert!(row.marked_since(WorldVersion(NEXT_STEP)));
             kept += 1;
         })?;
     assert_eq!(kept, on);
@@ -430,80 +472,68 @@ fn switch_shares_the_block_of_its_filter() -> Outcome {
 fn switch_mut_marks_once() -> Outcome {
     let mut world = world()?;
     let lamp = key::<Lamp>(&world)?;
-    let entities = populate(&mut world, 0..600)?;
+    let entities = populate(&mut world, 0..ENTITIES)?;
     let mut flip = QueryState::<SwitchMut<Lamp>>::new(world.types())?;
-    open(&mut world, 10)?;
-    // By runs: every second row of a run switched off, then set off again.
+    open(&mut world, FIRST_STEP)?;
+    // By runs: every other row of a run switched off, then set off again.
     let (mut flipped, mut again, mut past) = (0_u64, 0, 0);
     let mut chunks = 0;
-    world
-        .query(&mut flip, WorldVersion(0))?
-        .for_each_run(|view| {
-            let rows = view.len();
-            let mut run = view.split();
-            if run.present() {
-                chunks += 1;
-                for at in (0..rows).step_by(2) {
-                    flipped += u64::from(run.set(at, false));
-                    again += usize::from(run.set(at, false));
-                    assert!(!run.is_on(at) && run.marked_since(at, WorldVersion(10)));
-                }
+    world.query(&mut flip, FROM_START)?.for_each_run(|view| {
+        let rows = view.len();
+        let mut run = view.split();
+        if run.present() {
+            chunks += 1;
+            for at in (0..rows).step_by(EVERY_OTHER) {
+                flipped += u64::from(run.set(at, false));
+                again += usize::from(run.set(at, false));
+                assert!(!run.is_on(at) && run.marked_since(at, WorldVersion(FIRST_STEP)));
             }
-            past += usize::from(run.set(rows, false));
-        })?;
+        }
+        past += usize::from(run.set(rows, false));
+    })?;
     assert!(chunks > 1, "the lamps fill several chunks");
     assert!(flipped > 0);
     assert_eq!((again, past), (0, 0));
     // One mark per row flipped, and the version of the type raised to the node's.
-    assert_eq!(changed(&world, lamp, WorldVersion(10))?, flipped);
-    assert_eq!(world.type_version(lamp)?, WorldVersion(11));
+    assert_eq!(changed(&world, lamp, WorldVersion(FIRST_STEP))?, flipped);
+    assert_eq!(world.type_version(lamp)?, node(FIRST_STEP, 1));
     // In the next node, a set to the state each row has: nothing marked, no version raised.
-    world.enter_node(WorldVersion(12))?;
+    world.enter_node(node(FIRST_STEP, 2))?;
     let mut same = 0;
-    world
-        .query(&mut flip, WorldVersion(0))?
-        .for_each(|mut row| {
-            let on = row.is_on();
-            same += usize::from(row.set(on));
-        })?;
+    world.query(&mut flip, FROM_START)?.for_each(|mut row| {
+        let on = row.is_on();
+        same += usize::from(row.set(on));
+    })?;
     assert_eq!(same, 0);
-    assert_eq!(world.type_version(lamp)?, WorldVersion(11));
-    assert_eq!(changed(&world, lamp, WorldVersion(11))?, 0);
+    assert_eq!(world.type_version(lamp)?, node(FIRST_STEP, 1));
+    assert_eq!(changed(&world, lamp, node(FIRST_STEP, 1))?, 0);
     // Row by row: the lamps off switched on again, each marked once.
-    world.enter_node(WorldVersion(13))?;
+    world.enter_node(node(FIRST_STEP, 3))?;
     let mut on_again = 0_u64;
-    world
-        .query(&mut flip, WorldVersion(0))?
-        .for_each(|mut row| {
-            if row.present() && !row.is_on() {
-                on_again += u64::from(row.set(true));
-                assert!(!row.set(true));
-            }
-        })?;
+    world.query(&mut flip, FROM_START)?.for_each(|mut row| {
+        if row.present() && !row.is_on() {
+            on_again += u64::from(row.set(true));
+            assert!(!row.set(true));
+        }
+    })?;
     assert_eq!(on_again, flipped);
-    assert_eq!(changed(&world, lamp, WorldVersion(12))?, flipped);
-    assert_eq!(world.type_version(lamp)?, WorldVersion(13));
-    world.written_in(steps(10), &NodeSet::with_capacity(NODES));
+    assert_eq!(changed(&world, lamp, node(FIRST_STEP, 2))?, flipped);
+    assert_eq!(world.type_version(lamp)?, node(FIRST_STEP, 3));
+    world.written_in(steps(FIRST_STEP), &NodeSet::with_capacity(NODES));
     // By handle: one row, marked once, the version raised at the end of the call.
-    open(&mut world, 20)?;
-    let first = *entities.get(1).ok_or("a lamp")?;
-    let mut query = world.query(&mut flip, WorldVersion(0))?;
+    open(&mut world, NEXT_STEP)?;
+    let (_, &first) = (0_u32..)
+        .zip(&entities)
+        .find(|&(rank, _)| has_lamp(rank))
+        .ok_or("a lamp")?;
+    let mut query = world.query(&mut flip, FROM_START)?;
     assert!(query.get_mut(first, |mut row| row.set(false))?);
     assert!(!query.get_mut(first, |mut row| row.set(false))?);
     drop(query);
-    assert_eq!(changed(&world, lamp, WorldVersion(20))?, 1);
-    assert_eq!(world.type_version(lamp)?, WorldVersion(21));
+    assert_eq!(changed(&world, lamp, WorldVersion(NEXT_STEP))?, 1);
+    assert_eq!(world.type_version(lamp)?, node(NEXT_STEP, 1));
     assert!(!world.is_enabled(first, lamp)?);
     Ok(())
-}
-
-/// The accesses `state` declares, in order.
-fn accesses_of<D: t3dd_ecs::query::RowAccess, F: RowFilter>(
-    state: &QueryState<D, F>,
-) -> Vec<(ComponentKey, AccessMode)> {
-    let mut seen = Vec::new();
-    state.accesses(&mut |key, mode| seen.push((key, mode)));
-    seen
 }
 
 #[test]
@@ -537,8 +567,8 @@ fn switch_accesses_are_read_and_write() -> Outcome {
 #[test]
 fn switch_walk_allocates_nothing() -> Outcome {
     let mut world = world()?;
-    let entities = populate(&mut world, 0..2000)?;
-    let bodies: Vec<EntityHandle> = entities.iter().copied().take(100).collect();
+    let entities = populate(&mut world, 0..MANY_ENTITIES)?;
+    let bodies: Vec<EntityHandle> = entities.iter().copied().take(BODIES).collect();
     let mut runs =
         QueryState::<(Switch<Lamp>, SwitchMut<Flag>), AnyRowsChanged<(Lamp, Flag)>>::new(
             world.types(),
@@ -546,6 +576,7 @@ fn switch_walk_allocates_nothing() -> Outcome {
     let mut rows = QueryState::<SwitchMut<Lamp>>::new(world.types())?;
     let mut handles = QueryState::<Switch<Lamp>>::new(world.types())?;
     let ran = NodeSet::with_capacity(NODES);
+    // From the base of a step to the next: its nodes, then the version of the boundary.
     let stride = u64::from(NODES) + 1;
     let mut frame = |world: &mut World, base: u64| -> Result<usize, EcsError> {
         // The base of the last step: what it wrote is after it.
@@ -563,7 +594,7 @@ fn switch_walk_allocates_nothing() -> Outcome {
                 seen += (0..len).filter(|&at| lamps.marked_since(at, since)).count();
             }
             if flags.present() {
-                for at in (0..len).step_by(2) {
+                for at in (0..len).step_by(EVERY_OTHER) {
                     let on = flags.is_on(at);
                     seen += usize::from(flags.set(at, !on));
                 }
@@ -586,8 +617,8 @@ fn switch_walk_allocates_nothing() -> Outcome {
         world.written_in(steps(base), &ran);
         Ok(kept.min(seen))
     };
-    let mut base = 10;
-    for _ in 0..40 {
+    let mut base = FIRST_STEP;
+    for _ in 0..WARM_STEPS {
         frame(&mut world, base)?;
         base += stride;
     }
