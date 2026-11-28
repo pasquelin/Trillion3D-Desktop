@@ -1176,8 +1176,7 @@ impl McpServer {
             return Completion::Cancelled(answered.as_deref().and_then(launched_job));
         }
         Completion::Answer(match answered {
-            Some(_) if withdrawn => Ok(opened_outcome(None)),
-            Some(answered) => self.finish(call, &answered),
+            Some(answered) => self.finish(call, &answered, withdrawn),
             None => Err(call_failed()),
         })
     }
@@ -1187,12 +1186,19 @@ impl McpServer {
     /// a module the project does not take, is an error of JSON-RPC that carries the envelope);
     /// for a resource, its contents; for the opening of subscriptions, the subscriptions open;
     /// for the topics listed, the page of `resources/list`.
-    fn finish(&mut self, call: &PreparedCall, answered: &[u8]) -> Result<Outcome, RpcError> {
+    /// A `resources/subscribe` `withdrawn` while its first read was out opens nothing, its
+    /// refusal answered all the same.
+    fn finish(
+        &mut self,
+        call: &PreparedCall,
+        answered: &[u8],
+        withdrawn: bool,
+    ) -> Result<Outcome, RpcError> {
         let answered: Value = serde_json::from_slice(answered).map_err(|_| no_envelope())?;
         match &call.reply {
             Reply::Opening(opening) => {
                 let envelopes = answered.as_array().ok_or_else(no_envelope)?;
-                self.finish_opening(call, opening, envelopes)
+                self.finish_opening(call, opening, envelopes, withdrawn)
             }
             _ if !answered.is_object() => Err(no_envelope()),
             Reply::Tool => self.finish_tool(call, answered),
@@ -1243,6 +1249,7 @@ impl McpServer {
         call: &PreparedCall,
         opening: &Opening,
         envelopes: &[Value],
+        withdrawn: bool,
     ) -> Result<Outcome, RpcError> {
         let renumbered = call.epoch != self.subscriptions.epoch();
         let lasts: Vec<Option<u64>> = envelopes
@@ -1259,6 +1266,9 @@ impl McpServer {
             && envelope["status"] != "done"
         {
             return Err(refused_read(envelope, uri, false));
+        }
+        if withdrawn {
+            return Ok(opened_outcome(None));
         }
         let notice = self
             .subscriptions
@@ -2108,6 +2118,22 @@ pub(crate) mod tests {
             _ => return Err("the subscription answered".to_owned()),
         }
         assert_eq!(server.open_subscriptions(), 0, "a withdrawn subscription");
+        // Withdrawn while its first read was refused: the refusal is its answer.
+        let Opened::Read(mut call) = server
+            .prepare_subscribe(&Value::from(4), &subscribe)
+            .map_err(|error| error.message)?
+        else {
+            return Err("a first read to make".to_owned());
+        };
+        server.begin(&mut call);
+        server
+            .unsubscribe(&subscribe)
+            .map_err(|error| error.message)?;
+        let refused = json!([{"status": "failed", "error": {"code": codes::NOT_FOUND.as_str()}}]);
+        match server.complete(&call, Some(refused.to_string().into_bytes())) {
+            Completion::Answer(Err(error)) => assert_eq!(error.code, RESOURCE_NOT_FOUND),
+            _ => return Err("the refusal answered".to_owned()),
+        }
         Ok(())
     }
 
