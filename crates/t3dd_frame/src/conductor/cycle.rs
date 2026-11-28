@@ -2431,8 +2431,8 @@ impl FrameConductor {
                 if !reached && !mailbox {
                     return StepsLaunch::Nothing;
                 }
-                // Out of its sleep: past the steps it slept through, or due now without a
-                // burst after a sleep without a deadline; in lockstep, in its turn only.
+                // Out of its sleep: past the steps it slept through, its real anchor kept,
+                // without a burst; in lockstep, in its turn only.
                 entry.slept = entry.slept.saturating_add(self.rest.wake(sim, now));
                 if sim.clock.mode() == ClockMode::Lockstep && !in_turn {
                     return StepsLaunch::Nothing;
