@@ -4,7 +4,10 @@
 //! constant of the crate that compiles it: the option of a crate, or the variable of the build
 //! its crate reads.
 
-use t3dd_profiling::{ZONE_TEXT_MAX_BYTES_LEAST, ZONE_TEXT_MAX_BYTES_MOST};
+use t3dd_profiling::{
+    ZONE_CALL_STACK_DEPTH_LEAST, ZONE_CALL_STACK_DEPTH_MOST, ZONE_TEXT_MAX_BYTES_LEAST,
+    ZONE_TEXT_MAX_BYTES_MOST,
+};
 use t3dd_reflect::{
     PATTERN_INTERVAL_CAPACITY, PATTERN_INTERVAL_CAPACITY_MAX, PATTERN_INTERVAL_CAPACITY_MIN,
     PATTERN_KEPT_ON_STACK, PATTERN_KEPT_ON_STACK_MAX, PATTERN_KEPT_ON_STACK_MIN,
@@ -116,6 +119,15 @@ pub struct ProfilingSettings {
               writer = author,
               takes_effect = build(reason = "the length of a text of a zone is compiled into the profiler"))]
     pub zone_text_max_bytes: Option<u64>,
+
+    /// The frames of the call stack the client takes when a zone opens; empty where the
+    /// profiler is not built.
+    #[reflect(range(ZONE_CALL_STACK_DEPTH_LEAST..=ZONE_CALL_STACK_DEPTH_MOST), unit = "count(frames)")]
+    #[setting(default = t3dd_profiling::ZONE_CALL_STACK_DEPTH_BUILT.map(u64::from), machine = none,
+              origin = "reasoning: taking a call stack at the opening of a zone costs far more than the zone itself",
+              writer = author,
+              takes_effect = build(reason = "the depth of the call stack of a zone is compiled into the profiler"))]
+    pub zone_call_stack_depth: Option<u64>,
 }
 
 /// Every set fixed by the build that the facade declares.

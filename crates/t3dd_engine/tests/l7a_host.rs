@@ -490,20 +490,71 @@ fn kept_settings_resolve_without_their_reader() {
     }
 }
 
+/// A value of a build setting as `setting.get` writes it: a count, or empty where the build has
+/// none.
+fn built(value: Option<u64>) -> String {
+    value.map_or_else(|| String::from("null"), |value| value.to_string())
+}
+
 #[test]
 fn build_settings_read_and_refused_on_write() {
     let _alone = alone();
     let project = Project::new(None);
     let mut host = project.launch(&[], &[]);
-    let (value, _) = get(&mut host, "math.deterministic");
-    assert_eq!(value, t3dd_math::DETERMINISTIC_BUILT.to_string());
-    let (value, _) = get(&mut host, "reflect.descriptions");
-    assert_eq!(value, t3dd_reflect::DESCRIPTIONS_BUILT.to_string());
-    for (name, value) in [
-        ("math.deterministic", "true"),
-        ("memory.allocator", "system"),
-        ("profiling.instrumentation", "true"),
-    ] {
+    let wide = |value: usize| u64::try_from(value).ok();
+    // Each build setting reads the constant of the crate compiled with this build.
+    let expected = [
+        (
+            "math.deterministic",
+            t3dd_math::DETERMINISTIC_BUILT.to_string(),
+        ),
+        (
+            "reflect.descriptions",
+            t3dd_reflect::DESCRIPTIONS_BUILT.to_string(),
+        ),
+        (
+            "reflect.pattern.kept_on_stack",
+            built(wide(t3dd_reflect::PATTERN_KEPT_ON_STACK)),
+        ),
+        (
+            "reflect.pattern.stack_room_bytes",
+            built(wide(t3dd_reflect::PATTERN_STACK_ROOM_BYTES)),
+        ),
+        (
+            "reflect.pattern.program_capacity",
+            built(wide(t3dd_reflect::PATTERN_PROGRAM_CAPACITY)),
+        ),
+        (
+            "reflect.pattern.interval_capacity",
+            built(wide(t3dd_reflect::PATTERN_INTERVAL_CAPACITY)),
+        ),
+        (
+            "profiling.instrumentation",
+            t3dd_profiling::INSTRUMENTED.to_string(),
+        ),
+        (
+            "profiling.instrumentation_on_demand",
+            t3dd_profiling::INSTRUMENTATION_ON_DEMAND_BUILT.to_string(),
+        ),
+        (
+            "profiling.sink_platform",
+            t3dd_profiling::SINK_PLATFORM_BUILT.to_string(),
+        ),
+        (
+            "profiling.zone_text_max_bytes",
+            built(t3dd_profiling::ZONE_TEXT_MAX_BYTES_BUILT.and_then(wide)),
+        ),
+        (
+            "profiling.zone_call_stack_depth",
+            built(t3dd_profiling::ZONE_CALL_STACK_DEPTH_BUILT.map(u64::from)),
+        ),
+        (
+            "command.envelope.max_warnings",
+            t3dd_command::MAX_WARNINGS_SETTING.value().to_string(),
+        ),
+    ];
+    for (name, value) in &expected {
+        assert_eq!(&get(&mut host, name).0, value, "{name}");
         let refused = set(&mut host, name, value);
         assert_eq!(
             refused.error_code().map(|code| code.as_str()),
@@ -511,6 +562,11 @@ fn build_settings_read_and_refused_on_write() {
             "{name}"
         );
     }
+    let refused = set(&mut host, "memory.allocator", "system");
+    assert_eq!(
+        refused.error_code().map(|code| code.as_str()),
+        Some("setting.build_time")
+    );
 }
 
 #[test]
