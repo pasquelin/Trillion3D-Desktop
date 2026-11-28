@@ -89,7 +89,22 @@ pub mod demo {
     ) -> Result<JobStep, CommandError> {
         Ok(super::command_step(2))
     }
+
+    /// Watch, in the background band, until it is cancelled.
+    #[command(name = "demo.watch.run", effect = observe, phase = background,
+              priority = background, scope = global, example(args = "{}"))]
+    pub fn watch(
+        _args: &NoResult,
+        _result: &mut NoResult,
+        _ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        super::WATCH_STEPS.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
+        Ok(JobStep::Continue)
+    }
 }
+
+/// The steps the job of `demo.watch.run` ran.
+static WATCH_STEPS: AtomicU64 = AtomicU64::new(0);
 
 /// The directory of the modules of the tests.
 static DIRECTORY: &[KnownModule] = &[KnownModule {
@@ -635,6 +650,39 @@ fn a_job_paused_for_energy_is_reached_by_its_cancel() {
             "a job cancelled is still counted paused"
         );
         Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A job of a command paused for energy, then cancelled by its registry, gives its place
+/// back: the registry tells its runner, which queues it again so that its last step sees the
+/// cancel (docs/design/commandes.md, amendment 35 point 2).
+#[test]
+fn a_command_job_paused_for_energy_and_cancelled_by_its_registry_gives_its_place_back() {
+    within(|| {
+        let scheduler = Scheduler::start(&workers(2, 2), &one_level(4))?;
+        let registry = registry(&scheduler)?;
+        let mut source = source();
+        let envelope = registry
+            .call(&mut source, CallRequest::json("demo.watch.run", "{}"))
+            .ready()
+            .ok_or("the job answers pending at once")?;
+        assert_eq!(envelope.status, Status::Pending);
+        let job = envelope.job.ok_or("a job")?;
+        assert!(until(|| WATCH_STEPS.load(Ordering::Acquire) >= 3));
+        scheduler.set_energy_state(&energy(ThermalLevel::Hot));
+        assert!(
+            until(|| scheduler.status().jobs.paused == 1),
+            "the job never paused"
+        );
+        assert_eq!(scheduler.status().jobs.in_use, 1);
+        assert!(registry.cancel_job(job)?);
+        assert!(
+            until(|| scheduler.status().jobs.in_use == 0),
+            "the job cancelled while paused kept its place"
+        );
+        assert_eq!(scheduler.status().jobs.paused, 0);
+        Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
 }

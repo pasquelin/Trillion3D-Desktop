@@ -1001,7 +1001,12 @@ impl Registry {
             Some(inbound) => {
                 let invocation = envelope.invocation;
                 match inbound.inbound.push(envelope) {
-                    Ok(()) => return CallTicket::Queued(invocation),
+                    Ok(()) => {
+                        // A host at rest answers now, not at its next deadline; the call is
+                        // in the queue before the wake goes, one wake between two reads.
+                        self.wake_service_for(inbound);
+                        return CallTicket::Queued(invocation);
+                    }
                     Err(back) => {
                         envelope = back;
                         self.counters.busy_refusals.fetch_add(1, Ordering::Relaxed);

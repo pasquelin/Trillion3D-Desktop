@@ -522,6 +522,99 @@ fn second_sink_of_a_step_goes_on_with_its_ranks() -> Outcome {
 }
 
 #[test]
+fn two_boundaries_of_a_step_share_one_run_of_ranks() -> Outcome {
+    let registry = registry()?;
+    let mut track = track_of(&registry, 1)?;
+    let mut ui = interface();
+    let mut player = agent(60, 0);
+    let tick = track.tick;
+    // A lot without a step, at the step still to open: the calls of the interface; the game
+    // action dated for that step waits.
+    moved(&registry, &mut player, 1)?;
+    for value in 1..=2 {
+        let _ = registry.call(
+            &mut ui,
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
+        );
+    }
+    track.lot_without_step(&registry);
+    // Then the commands of the systems for that step, and the lot that opens it, which plays
+    // the game action, with one call more: their ranks go on from those of the lot without
+    // a step.
+    send_from_systems(&registry, &mut track);
+    let _ = registry.call(&mut ui, CallRequest::json("demo.set", "{\"value\":3}"));
+    track.step(&registry);
+    let ranks = ranks_at(&registry, tick);
+    let sources: Vec<(u32, SourceId)> = ranks
+        .iter()
+        .map(|(rank, source, ..)| (*rank, *source))
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            (0, ui.id()),
+            (1, ui.id()),
+            (2, SourceId::SYSTEM),
+            (3, SourceId::SYSTEM),
+            (4, player.id()),
+            (5, ui.id()),
+        ],
+        "one order for the step, no gap, no rank twice: {ranks:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_lot_without_step_plays_no_dated_action() -> Outcome {
+    let registry = registry()?;
+    let mut track = track_of(&registry, 1)?;
+    let mut player = agent(60, 0);
+    let tick = track.tick;
+    let action = moved(&registry, &mut player, 7)?;
+    // A lot without a step: nothing played, nothing answered, nothing lost.
+    let report = track.lot_without_step(&registry);
+    assert_eq!(report.play_applied, 0);
+    assert!(track.world.moves.is_empty());
+    assert_eq!(track.commands.dated(), 1);
+    assert!(drain(&registry).is_empty());
+    // The lot that opens its step plays it there.
+    let report = track.step(&registry);
+    assert_eq!(report.play_applied, 1);
+    assert_eq!(track.world.moves, [(0, 7)]);
+    assert_eq!(track.commands.dated(), 0);
+    let answered = drain(&registry);
+    assert!(
+        answered.iter().any(|envelope| envelope.invocation == action
+            && envelope.applied_at_tick == Some(TickIndex(tick))),
+        "{answered:?}"
+    );
+    assert_eq!(ranks_at(&registry, tick), [(0, player.id(), true, 0)]);
+    Ok(())
+}
+
+#[test]
+fn an_undated_action_in_a_pause_plays_at_the_first_step_opened() -> Outcome {
+    let registry = registry()?;
+    let mut track = track_of(&registry, 1)?;
+    let mut player = agent(60, 0);
+    let tick = track.tick;
+    // A pause: a lot without a step, then a game action without a date.
+    track.lot_without_step(&registry);
+    let action = moved(&registry, &mut player, 7)?;
+    // The lot that opens the step plays it there, not a step later.
+    let report = track.step(&registry);
+    assert_eq!(report.play_applied, 1);
+    assert_eq!(track.world.moves, [(0, 7)]);
+    let answered = drain(&registry);
+    assert!(
+        answered.iter().any(|envelope| envelope.invocation == action
+            && envelope.applied_at_tick == Some(TickIndex(tick))),
+        "{answered:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn same_ranks_and_identities_on_replay() -> Outcome {
     let played = PlayedStep::play()?.outcome();
     assert_eq!(played.0.len(), 4);
@@ -658,7 +751,7 @@ impl BoundedService {
             builder.add_set(&GLOBAL_SET_OF)
         })?;
         let mut main = Track::open(&registry, MAIN)?;
-        let mut lent = TestWorld::new(&main.limits, LEAST_INBOUND_PLACES);
+        let mut lent = TestWorld::lent(&main.limits);
         let mut global = registry.open_global().ok_or("a range of identities")?;
         counted_pass(&registry, &mut global, &mut main, &mut lent, TickIndex(0));
         Ok(Self {

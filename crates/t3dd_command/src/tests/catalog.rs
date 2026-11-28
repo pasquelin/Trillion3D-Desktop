@@ -336,7 +336,7 @@ fn commands_from_systems_run_on_the_world() -> Outcome {
     impl crate::decl::SystemSendable for Move {}
     let registry = registry()?;
     let limits = PlayLimits::with_rules(STEPS_NONZERO);
-    let mut world = TestWorld::new(&limits, LEAST_INBOUND_PLACES);
+    let mut world = TestWorld::lent(&limits);
     let mut sink = Sink {
         registry: &registry,
         history: HistoryStore::new(HistoryBounds {
@@ -389,7 +389,7 @@ fn play_log_replays_the_actions_of_a_step() -> Outcome {
         )
     );
     let limits = PlayLimits::with_rules(STEPS_NONZERO);
-    let mut world = TestWorld::new(&limits, LEAST_INBOUND_PLACES);
+    let mut world = TestWorld::lent(&limits);
     let report =
         crate::play_log::replay_logged_inputs(&registry, &mut log, TickIndex(3), &mut world);
     assert_eq!((report.replayed, world.value), (1, 2));
@@ -528,7 +528,7 @@ fn play_log_replays_by_declaration_after_a_reload() -> Outcome {
     })?;
     assert_ne!(after.find("demo.move"), Some(id));
     let limits = PlayLimits::with_rules(STEPS_NONZERO);
-    let mut world = TestWorld::new(&limits, LEAST_INBOUND_PLACES);
+    let mut world = TestWorld::lent(&limits);
     let report = crate::play_log::replay_logged_inputs(&after, &mut log, TickIndex(2), &mut world);
     assert_eq!((report.replayed, world.value), (1, 3));
     Ok(())
