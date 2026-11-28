@@ -21,6 +21,12 @@ pub const LOW_POWER: &str = "power.low_power_mode";
 pub const THERMAL: &str = "power.thermal_state";
 /// The fact of the memory the process may use.
 pub const ALLOWED: &str = "memory.allowed_bytes";
+/// The fact of the pressure on the memory of the machine.
+pub const PRESSURE: &str = "memory.pressure";
+/// The fact of the class of the device.
+pub const DEVICE_CLASS: &str = "device.class";
+/// The fact of the folder of configuration of the user: the root `user` of the storage.
+pub const USER_CONFIG: &str = "os.user_config_dir";
 
 /// The resolution of the monotonic clock: the smaller of two steps of the clock seen one
 /// after the other, each read from one change of its value to the next.
@@ -129,7 +135,7 @@ pub fn machine_facts(
     let mut facts = FactSet::new()
         .with("os", FactValue::Text(Box::from(std::env::consts::OS)))
         .with("arch", FactValue::Text(Box::from(std::env::consts::ARCH)))
-        .with("os.user_config_dir", folder(folders.config.as_deref()))
+        .with(USER_CONFIG, folder(folders.config.as_deref()))
         .with("os.user_data_dir", folder(folders.data.as_deref()))
         .with("os.user_cache_dir", folder(folders.cache.as_deref()))
         .with("os.user_runtime_dir", folder(folders.runtime.as_deref()))
@@ -150,10 +156,7 @@ pub fn machine_facts(
             memory.total_bytes.map_or(FactValue::Absent, count),
         )
         .with(ALLOWED, count(memory.allowed_bytes))
-        .with(
-            "memory.pressure",
-            FactValue::Text(Box::from(pressure().as_str())),
-        )
+        .with(PRESSURE, FactValue::Text(Box::from(pressure().as_str())))
         .with(
             "memory.returns_to_system",
             FactValue::Bool(memory_returns_to_system()),
@@ -169,7 +172,7 @@ pub fn machine_facts(
             FactValue::Bool(host.caller_may_wait),
         )
         .with(
-            "device.class",
+            DEVICE_CLASS,
             FactValue::Text(Box::from(UNREAD_DEVICE_CLASS.as_str())),
         );
     topology_facts(&mut facts, topology);

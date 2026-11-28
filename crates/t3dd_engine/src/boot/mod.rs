@@ -43,8 +43,8 @@ use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 use self::arguments::{Launched, project_given, read_arguments};
 use self::error::EngineError;
 use self::facts::{
-    HostFacts, LEVELS, UNREAD_DEVICE_CLASS, clock_resolution, given_topology, machine_facts,
-    topology_facts,
+    DEVICE_CLASS, HostFacts, LEVELS, UNREAD_DEVICE_CLASS, USER_CONFIG, clock_resolution,
+    given_topology, machine_facts, topology_facts,
 };
 use self::files::{FilesRead, Reader, host_storage, session_path};
 use self::folders::read_user_folders;
@@ -281,11 +281,17 @@ fn facts_of_text(
             refused.code, refused.message
         )));
     }
+    Ok(fact_set(&read.facts))
+}
+
+/// The facts a reading of a command line gives, as a set: a fact given twice keeps its last
+/// value.
+fn fact_set(given: &[(Box<str>, FactValue)]) -> FactSet {
     let mut facts = FactSet::new();
-    for (name, value) in read.facts {
-        facts.set(&name, value);
+    for (name, value) in given {
+        facts.set(name, value.clone());
     }
-    Ok(facts)
+    facts
 }
 
 /// The machine as the start reads it: once, and its readings counted.
@@ -366,11 +372,6 @@ fn rule_facts(facts: &FactSet, memory: &MachineMemoryFacts) -> MemoryRuleFacts {
     }
 }
 
-/// The fact of the class of the device.
-const DEVICE_CLASS: &str = "device.class";
-/// The fact of the folder of configuration of the user: the root `user` of the storage.
-const USER_CONFIG_FACT: &str = "os.user_config_dir";
-
 /// The working folder of the process: the root `local` of the storage. Empty where the system
 /// gives none: no path of the root `local` is then found.
 fn working_folder() -> PathBuf {
@@ -443,20 +444,17 @@ fn freeze(launch: &HostLaunch, steps: &mut Vec<BootStep>) -> Result<Frozen, Engi
     steps.push(BootStep::SetsInscribed);
     let own = RegistrySettings::default();
     let launched = read_arguments(&launch.arguments, builder.decl_index(), &own)?;
-    let mut given = FactSet::new();
-    for (name, value) in &launched.read.facts {
-        given.set(name, value.clone());
-    }
+    let given = fact_set(&launched.read.facts);
     let given_device_class = !matches!(given.get(DEVICE_CLASS), FactValue::Absent);
     machine.take_given(&given);
     builder.add_facts(machine.facts.clone());
     // The files: of the project, of the player, of the session, through the storage.
-    let project = project_given(&launched.read).map_or_else(working_folder, PathBuf::from);
-    let user = match machine.facts.get(USER_CONFIG_FACT) {
+    let working = working_folder();
+    let project = project_given(&launched.read).map_or_else(|| working.clone(), PathBuf::from);
+    let user = match machine.facts.get(USER_CONFIG) {
         FactValue::Text(folder) => Some(PathBuf::from(&**folder)),
         _ => None,
     };
-    let working = working_folder();
     let early = early_roots(&project, user.as_deref(), &working);
     let storage = host_storage(early.clone());
     let context = DefaultContext {
@@ -603,9 +601,12 @@ pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
         registry,
         given_device_class,
     } = freeze(&launch, &mut steps)?;
-    let allowed = rule_facts(registry.facts(), &machine.memory).allowed_bytes;
-    if allowed < BUDGET_BYTES_LOWEST {
-        return Err(error::memory_too_small(allowed, BUDGET_BYTES_LOWEST));
+    let memory_facts = rule_facts(registry.facts(), &machine.memory);
+    if memory_facts.allowed_bytes < BUDGET_BYTES_LOWEST {
+        return Err(error::memory_too_small(
+            memory_facts.allowed_bytes,
+            BUDGET_BYTES_LOWEST,
+        ));
     }
     if !given_device_class {
         t3dd_journal::journal!(
@@ -616,18 +617,18 @@ pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
         );
     }
     let catalog = SettingsCatalog::freeze(&registry);
-    let commands_values = command_sets(&registry).values();
+    let commands_sets = command_sets(&registry);
+    let commands_values = commands_sets.values();
     let search = SettingsSearch::freeze(&registry, &catalog, &commands_values.search);
     steps.push(BootStep::CatalogFrozen);
     // The crates of layer 0 take their values before any thread of the scheduler.
-    let mut socle =
-        SocleInForce::resolved(&registry, rule_facts(registry.facts(), &machine.memory));
+    let mut socle = SocleInForce::resolved(&registry, memory_facts);
     socle.apply_layer_zero(&registry, ChangedParts::ALL);
     steps.push(BootStep::LayerZeroApplied);
     let config = scheduler_config(
         &registry,
         &memory_sets(&registry),
-        &command_sets(&registry),
+        &commands_sets,
         machine.resolution_ns,
     );
     let scheduler = start_scheduler(&config, &machine.topology)?;
@@ -662,20 +663,18 @@ pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
             .map_err(|refused| error::freeze("commands", &refused))?;
     }
     builder.with_storage(host_storage(storage_roots(early, &commands_values)));
-    let published: Vec<Box<dyn core::any::Any + Send + Sync>> = vec![
+    let mut published: Vec<Box<dyn core::any::Any + Send + Sync>> = vec![
         Box::new(catalog),
         Box::new(search),
         Box::new(SchedulerHandle::new(&scheduler)),
         Box::new(HostStateHandle(Arc::clone(&state))),
     ];
+    if let Some(place) = place {
+        published.push(Box::new(place));
+    }
     for state in published {
         builder
             .publish(state)
-            .map_err(|refused| error::freeze("commands", &refused))?;
-    }
-    if let Some(place) = place {
-        builder
-            .publish(Box::new(place))
             .map_err(|refused| error::freeze("commands", &refused))?;
     }
     let commands = Arc::new(
