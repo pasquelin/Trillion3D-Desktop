@@ -296,11 +296,11 @@ fn open(world: &mut World) -> Result<(VersionRange, WorldVersion), EcsError> {
     Ok((step, step.start))
 }
 
-/// Closes the step `step`.
-fn close(world: &mut World, step: VersionRange) {
+/// Closes the step `step`, run by the node of rank 0; whether it wrote.
+fn close(world: &mut World, step: VersionRange) -> bool {
     let mut ran = NodeSet::with_capacity(1);
     ran.insert(NodeRank(0));
-    world.written_in(step, &ran);
+    world.written_in(step, &ran)
 }
 
 #[test]
@@ -1036,8 +1036,6 @@ fn a_rekey_to_the_same_freeze_keeps_what_each_graph_writes() -> Result<(), EcsEr
     let blocks = task.plan_at(version).blocks;
     assert!(blocks > 0);
     task.run_blocks(0, 0..blocks)?;
-    let mut ran = NodeSet::with_capacity(1);
-    ran.insert(NodeRank(0));
-    assert!(world.written_in(step, &ran));
+    assert!(close(&mut world, step));
     Ok(())
 }
