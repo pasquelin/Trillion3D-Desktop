@@ -2390,6 +2390,11 @@ fn a_track_job_end_left_by_a_full_queue_comes_back_at_rest() -> Outcome {
     Ok(())
 }
 
+/// What it keeps: the boundary of a track neither wakes nor keeps the ends of another, and
+/// the end of the boundary of their own track wakes them. It does not play the interleaving
+/// of two ends of boundaries on two threads, which only a hook inside that end could:
+/// what keeps that one is that a single place empties the list of a track, the end of its
+/// own boundary (`Registry::wake_ends_waiting_room`, and its proof).
 #[test]
 fn two_boundaries_at_once_lose_no_job_end() -> Outcome {
     let (registry, runner) = ends_registry()?;
