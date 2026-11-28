@@ -2522,16 +2522,27 @@ impl EventHost {
         settings: &McpSettings,
         waits: Waits,
     ) -> Result<(McpServer, Self), Box<dyn std::error::Error>> {
+        let host = Self::new(present, settings, waits)?;
+        Ok((
+            McpServer::new(Box::new(host.clone()), settings.clone()),
+            host,
+        ))
+    }
+
+    /// A host over a registry of the foundation and of `present`, under `settings`, which
+    /// answers a read that asks to wait as `waits` says.
+    fn new(
+        present: &[&str],
+        settings: &McpSettings,
+        waits: Waits,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let host = Self {
             inner: RegistryHost::new(registry(present, None)?, settings),
             published: Arc::default(),
             waits,
         };
         host.keep_topics()?;
-        Ok((
-            McpServer::new(Box::new(host.clone()), settings.clone()),
-            host,
-        ))
+        Ok(host)
     }
 
     /// Makes the topics of the tests that its registry has keep their events (another reader
@@ -4058,7 +4069,7 @@ fn the_watch_ends_with_its_connection() -> Outcome {
     // One place for the calls served at once: a listing held takes it.
     let settings =
         watching_settings()?.with_concurrent_calls(least_u32(McpSettings::CONCURRENT_CALLS)?)?;
-    let (_unused, host) = EventHost::over(&[], &settings)?;
+    let host = EventHost::new(&[], &settings, Waits::Held)?;
     let (gone, dropped) = std::sync::mpsc::channel();
     let hold = Arc::new(Hold::default());
     let dropping = Dropped {
