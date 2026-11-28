@@ -253,6 +253,94 @@ pub static SECOND_RESOURCES_SILENT: ResourceSet = ResourceSet {
     events: &[],
 };
 
+/// The shape of a speed under a new stable name, its former name kept: what a type renamed in a
+/// reload is declared with.
+#[derive(Clone, Copy, Default, Reflect)]
+#[reflect(name = "first.zeal", alias("first.speed"))]
+struct Zeal {
+    x: f32,
+}
+
+/// The speed renamed: `first.zeal`, formerly `first.speed`, a name that sorts after the other
+/// names of its module.
+pub static RENAMED_SPEED: ComponentDecl = {
+    let mut decl = *Speed::DECL;
+    decl.desc = <Zeal as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl
+};
+
+/// The shape of an anchor that claims the former name of the speed, its own name kept.
+#[derive(Clone, Copy, Default, Reflect)]
+#[reflect(name = "first.anchor", alias("first.speed"))]
+struct ClaimingAnchor(u32);
+
+/// The anchor, `first.speed` among its former names.
+pub static CLAIMING_ANCHOR: ComponentDecl = {
+    let mut decl = *Anchor::DECL;
+    decl.desc = <ClaimingAnchor as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl
+};
+
+/// The module `first`, its speed renamed.
+pub static FIRST_RENAMED: ComponentSet = ComponentSet {
+    module: "first",
+    components: &[
+        &RENAMED_SPEED,
+        Heat::DECL,
+        Anchor::DECL,
+        Spot::DECL,
+        Mark::DECL,
+        Leads::DECL,
+    ],
+};
+
+/// The module `first` without its speed, its anchor claiming the former name of the speed.
+pub static FIRST_CLAIMED: ComponentSet = ComponentSet {
+    module: "first",
+    components: &[
+        Heat::DECL,
+        &CLAIMING_ANCHOR,
+        Spot::DECL,
+        Mark::DECL,
+        Leads::DECL,
+    ],
+};
+
+/// The shape of a score under a new stable name, its former name kept.
+#[derive(Clone, Copy, Default, Reflect)]
+#[reflect(name = "first.tally", alias("first.score"))]
+struct Tally {
+    points: u64,
+}
+
+/// The shape of a ping under a new stable name, its former name kept.
+#[derive(Clone, Copy, Default, Reflect)]
+#[reflect(name = "first.chime", alias("first.ping"))]
+struct Chime {
+    value: u32,
+}
+
+/// The score renamed: `first.tally`, formerly `first.score`.
+pub static RENAMED_SCORE: ResourceDecl = {
+    let mut decl = *Score::DECL;
+    decl.desc = <Tally as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl
+};
+
+/// The ping renamed: `first.chime`, formerly `first.ping`.
+pub static RENAMED_PING: EventDecl = {
+    let mut decl = *Ping::DECL;
+    decl.desc = <Chime as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl
+};
+
+/// The resources and the events of the module `first`, renamed.
+pub static FIRST_RESOURCES_RENAMED: ResourceSet = ResourceSet {
+    module: "first",
+    resources: &[&RENAMED_SCORE],
+    events: &[&RENAMED_PING],
+};
+
 /// The modules of components a freeze declares, in their order, with their resources and
 /// events, in their order.
 pub struct Modules<'m> {
@@ -272,6 +360,12 @@ pub const REVERSED: Modules<'static> = Modules {
     resources: &[&SECOND_RESOURCES, &FIRST_RESOURCES],
 };
 
+/// The modules `second` then `first`, a component, a resource and an event of `first` renamed.
+pub const RENAMED: Modules<'static> = Modules {
+    components: &[&SECOND, &FIRST_RENAMED],
+    resources: &[&SECOND_RESOURCES, &FIRST_RESOURCES_RENAMED],
+};
+
 /// The types of `modules`, frozen after those of the socle.
 pub fn types(modules: &Modules<'_>) -> Result<FrozenTypes, EcsError> {
     let mut registry = TypeRegistry::new();
@@ -287,11 +381,13 @@ pub fn types(modules: &Modules<'_>) -> Result<FrozenTypes, EcsError> {
 /// A world of the modules `first` then `second`, its chunks of a page of the machine: many
 /// chunks for few rows.
 pub fn world() -> Result<World, EcsError> {
+    world_of(&IN_ORDER)
+}
+
+/// A world of the types of `modules`, its chunks of a page of the machine.
+pub fn world_of(modules: &Modules<'_>) -> Result<World, EcsError> {
     let page = crate::machine::rules().facts.page_bytes;
-    World::new(
-        &types(&IN_ORDER)?,
-        &crate::machine::rules_with_chunk(page, 1),
-    )
+    World::new(&types(modules)?, &crate::machine::rules_with_chunk(page, 1))
 }
 
 /// The rows of `T` a query of the world walks.
@@ -374,7 +470,15 @@ pub fn member(rank: u32) -> Bundle {
 /// A world of the modules `first` then `second` peopled with `count` members, a heat and a link
 /// on some of them, the two resources placed and an event of each type ranged.
 pub fn peopled(count: u32) -> Result<(World, Vec<EntityHandle>), Box<dyn std::error::Error>> {
-    let mut world = world()?;
+    peopled_of(&IN_ORDER, count)
+}
+
+/// A world of the types of `modules`, peopled as `peopled` does.
+pub fn peopled_of(
+    modules: &Modules<'_>,
+    count: u32,
+) -> Result<(World, Vec<EntityHandle>), Box<dyn std::error::Error>> {
+    let mut world = world_of(modules)?;
     let mut made = Vec::with_capacity(usize::try_from(count)?);
     for rank in 0..count {
         made.push(world.create_now(&mut member(rank))?);

@@ -8,10 +8,13 @@ use t3dd_ecs::deferred::SystemId;
 use t3dd_ecs::{Component, EcsError, EntityHandle, StructureKind, World};
 use t3dd_tasks::NodeRank;
 
+use t3dd_ecs::stage::RekeyRefusal;
+
 use crate::support::{
-    Anchor, Band, Bundle, Extra, FIRST, FIRST_RESOURCES, Heat, IN_ORDER, Keeper, Lamp, Leads,
-    MARK_AT_START, Mark, Modules, Outcome, REVERSED, SECOND, Speed, Spot, THIRD, Weight, key,
-    log_after, member, next_boundary, peopled, rows_of, sight, types, world,
+    Anchor, Band, Bundle, Extra, FIRST, FIRST_CLAIMED, FIRST_RESOURCES, Heat, IN_ORDER, Keeper,
+    Lamp, Leads, MARK_AT_START, Mark, Modules, Outcome, RENAMED, REVERSED, SECOND,
+    SECOND_RESOURCES, Speed, Spot, THIRD, Weight, key, log_after, member, next_boundary, peopled,
+    peopled_of, rows_of, sight, types, world,
 };
 
 /// The address of the first row of the chunk of `entity` in the column of `T`: the same
@@ -298,5 +301,41 @@ fn first_apply_after_rekey_allocates_nothing() -> Outcome {
         allocation_counter::measure(|| applied = world.write_queued_now()).count_total;
     assert_eq!(applied?.refused, 0);
     assert_eq!(allocations, 0);
+    Ok(())
+}
+
+#[test]
+fn rekey_finds_a_type_by_its_former_name() -> Outcome {
+    let population = 512;
+    let (mut world, made) = peopled(population)?;
+    // A former name of a type found by its own name is not taken: the anchor keeps its own, and
+    // the speed, whose name only the anchor claims, is gone while the world holds it.
+    let claimed = Modules {
+        components: &[&SECOND, &FIRST_CLAIMED],
+        resources: &[&SECOND_RESOURCES, &FIRST_RESOURCES],
+    };
+    assert_eq!(
+        world.rekey(&types(&claimed)?).err(),
+        Some(EcsError::RekeyRefused {
+            ty: Some("first.speed"),
+            reason: RekeyRefusal::TypeGone,
+        })
+    );
+    // A component, a resource and an event renamed, their former names kept: each found by
+    // it, with its values. The world is the one made at once of the renamed types, its
+    // fingerprints included, which read the types of each entity in the order of their new
+    // names.
+    let report = world.rekey(&types(&RENAMED)?)?;
+    assert_eq!((report.types_added, report.types_forgotten), (0, 0));
+    assert_eq!(world.types().name_of(key::<Speed>(&world)?), "first.zeal");
+    let (made_renamed, _) = peopled_of(&RENAMED, population)?;
+    assert_eq!(sight(&world)?, sight(&made_renamed)?);
+    assert_eq!(rows_of::<Speed>(&mut world)?, population);
+    let first = *made.first().ok_or("an entity")?;
+    let speed = world.read_reflected(first, key::<Speed>(&world)?)?;
+    assert_eq!(
+        t3dd_reflect::value_as::<Speed>(&*speed).copied(),
+        Some(member(0).speed.unwrap_or_default())
+    );
     Ok(())
 }
