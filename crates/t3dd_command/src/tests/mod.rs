@@ -59,11 +59,19 @@ pub(crate) struct TestWorld {
 }
 
 impl TestWorld {
-    /// A world of a solo player; limits out of their ranges leave it without a table of
-    /// players, which its tests find missing.
-    pub(crate) fn new(limits: &PlayLimits, inbound: core::num::NonZeroUsize) -> Self {
-        let mut resources: Vec<Box<dyn Any + Send + Sync>> =
-            vec![Box::new(BoundaryReads::new(inbound))];
+    /// The world of a solo player of the track `commands` serves, with its table of reads;
+    /// limits out of their ranges leave it without a table of players, which its tests find
+    /// missing.
+    pub(crate) fn new(limits: &PlayLimits, commands: &TrackCommands) -> Self {
+        let mut world = Self::lent(limits);
+        world.resources.push(Box::new(BoundaryReads::new(commands)));
+        world
+    }
+
+    /// A world of a solo player without a table of reads: a world lent to node S2, or given
+    /// to a handler, which plays no read of a track.
+    pub(crate) fn lent(limits: &PlayLimits) -> Self {
+        let mut resources: Vec<Box<dyn Any + Send + Sync>> = Vec::new();
         if let Ok(mut players) = PlayerTable::new(limits) {
             players.add(true);
             resources.push(Box::new(players));
@@ -580,13 +588,6 @@ pub(crate) static DIRECTORY: &[KnownModule] = &[
 
 pub(crate) const STEPS_PER_SECOND: u32 = 120;
 pub(crate) const STEP_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND as u64;
-/// The least places of the inbound queue of a track (`command.inbound_capacity`), in the type
-/// that excludes none: the worlds the tests make beside a track.
-pub(crate) const LEAST_INBOUND_PLACES: core::num::NonZeroUsize =
-    match core::num::NonZeroUsize::new(crate::settings::bounds::INBOUND_CAPACITY_LEAST as usize) {
-        Some(places) => places,
-        None => panic!("a queue holds at least one place"),
-    };
 
 /// The same rate, never zero.
 pub(crate) const STEPS_NONZERO: core::num::NonZeroU32 =
@@ -669,7 +670,7 @@ impl Track {
         let commands = registry.open_track(id, &limits)?;
         Ok(Self {
             id,
-            world: TestWorld::new(&limits, commands.inbound_places()),
+            world: TestWorld::new(&limits, &commands),
             commands,
             history: HistoryStore::new(HistoryBounds {
                 max_steps: 1000,
@@ -695,12 +696,52 @@ impl Track {
         registry: &Registry,
         hook: Option<&mut dyn crate::play::BoundaryHook>,
     ) -> BoundaryReport {
-        let report = crate::boundary::apply_surface_writes(
+        let report = self.lot(registry, hook, true);
+        self.tick += 1;
+        report
+    }
+
+    /// A lot that opens no step (a track paused): node 1, then node 2 with every read, at
+    /// the step still to open.
+    pub(crate) fn lot_without_step(&mut self, registry: &Registry) -> BoundaryReport {
+        self.lot(registry, None, false)
+    }
+
+    /// Node 1 with `hook`, opening the step or not, then node 2 with every read; the step
+    /// unchanged.
+    fn lot(
+        &mut self,
+        registry: &Registry,
+        hook: Option<&mut dyn crate::play::BoundaryHook>,
+        opens_step: bool,
+    ) -> BoundaryReport {
+        let report = self.node1(registry, hook, opens_step);
+        let reads = crate::boundary::boundary_read_count(&self.world);
+        crate::boundary::play_boundary_reads(registry, &self.world, 0..reads, Nanos(u64::MAX));
+        report
+    }
+
+    /// One step whose node 2 plays no read: they stay with it, holding their places.
+    pub(crate) fn step_leaving_reads(&mut self, registry: &Registry) -> BoundaryReport {
+        let report = self.node1(registry, None, true);
+        self.tick += 1;
+        report
+    }
+
+    /// Node 1 of the step, with `hook`, in a lot that opens the step or not.
+    fn node1(
+        &mut self,
+        registry: &Registry,
+        hook: Option<&mut dyn crate::play::BoundaryHook>,
+        opens_step: bool,
+    ) -> BoundaryReport {
+        crate::boundary::apply_surface_writes(
             registry,
             BoundaryInput {
                 world: &mut self.world,
                 steps: &mut self.history,
                 tick: TickIndex(self.tick),
+                opens_step,
                 track: self.id,
                 budget: self.budget,
                 play_limits: self.limits,
@@ -711,11 +752,7 @@ impl Track {
                     None => None,
                 },
             },
-        );
-        let reads = crate::boundary::boundary_read_count(&self.world);
-        crate::boundary::play_boundary_reads(registry, &self.world, 0..reads, Nanos(u64::MAX));
-        self.tick += 1;
-        report
+        )
     }
 }
 
