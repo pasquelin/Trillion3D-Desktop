@@ -445,14 +445,20 @@ pub fn rows_of<T: Component>(world: &mut World) -> Result<u32, EcsError> {
     Ok(rows)
 }
 
+/// The step of one node after the boundary of `world`.
+pub fn step_after(world: &World) -> VersionRange {
+    let before = world.version();
+    VersionRange {
+        start: WorldVersion(before.0 + 1),
+        end: WorldVersion(before.0 + 2),
+    }
+}
+
 /// Moves the boundary of `world` on by a step of one node, so that what changes after it is
 /// read in the structure log; returns the version before it.
 pub fn next_boundary(world: &mut World) -> Result<WorldVersion, EcsError> {
     let before = world.version();
-    let step = VersionRange {
-        start: WorldVersion(before.0 + 1),
-        end: WorldVersion(before.0 + 2),
-    };
+    let step = step_after(world);
     world.open_step(step)?;
     world.written_in(step, &NodeSet::with_capacity(0));
     Ok(before)

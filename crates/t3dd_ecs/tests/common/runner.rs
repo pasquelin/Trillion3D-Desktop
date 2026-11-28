@@ -6,8 +6,9 @@
 //! the systems that react and their own point when there are some; and the node that closes
 //! the step. The world is prepared for the systems of the graph (`World::prepare_systems`),
 //! then bound, as the binder of a track does. A graph built by hand is installed and run by
-//! the same scheduler (`Runner::install_spec`, `Runner::lot`), the order of its tasks mixed or
-//! not. One bench, read by the tests of the deferred changes and of the systems.
+//! the same scheduler (`Runner::install_in`, `Runner::lot`), the order of its tasks mixed or
+//! not. One bench, read by the tests of the deferred changes, of the systems and of the
+//! placement.
 
 use core::num::NonZeroUsize;
 use core::time::Duration;

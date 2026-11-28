@@ -30,7 +30,7 @@ use runner::{MODULE, Machine, Runner, close_node, exclusive_node, fault, world_b
 #[path = "../common/runner.rs"]
 #[expect(
     dead_code,
-    reason = "the bench of a step is shared by the tests of the deferred changes and of the systems; these build their graphs by hand and read only its scheduler, its lots and its nodes that open and close a step"
+    reason = "the bench of a step is shared by the tests of the deferred changes, of the systems and of the placement; these build their graphs by hand and read only its scheduler, its lots, its machine and its nodes that open and close a step"
 )]
 mod runner;
 

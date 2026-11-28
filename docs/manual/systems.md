@@ -576,11 +576,12 @@ new key in the `KeyMap` it is given (`StructureObserver::rekeyed`); one that rea
 the types of the world at each call has nothing to do.
 
 What a tool took from the types before keeps the old keys: a `ComponentKey`, a `ResourceKey`
-or an `EventKey` names another type, or none, once the world has new ones. Read it again in
+or an `EventKey` may name another type, or none, once the world has new ones. Read it again in
 `world.types()`, by the type (`key_of::<T>()`) or by its stable name. A reader of events added
-by hand (`world.add_event_reader::<E>(name)`) is kept, with its cursor and its losses, but its
-former `EventReaderId` is refused (`ecs.stale`, `ecs.wrong_type` or `ecs.unknown_type`, never a
-read of another type): find it again with `world.event_reader::<E>(name)`, out of a step. The
+by hand (`world.add_event_reader::<E>(name)`) is kept, with its cursor and its losses; once its
+type has another key, its former `EventReaderId` is refused (`ecs.stale`, `ecs.wrong_type` or
+`ecs.unknown_type`, never a read of another type): find it again with
+`world.event_reader::<E>(name)`, out of a step. The
 readers of the inboxes of systems are found again when the world is prepared for the new
 graphs.
 
@@ -593,7 +594,7 @@ anything of the world changes.
 | `SharesAlive` | a share of the storage lives: a graph still bound, or its nodes kept | release the graphs and drop their nodes |
 | `DeferredPending` | deferred changes or commands wait, or an application is begun | apply them first |
 | `LayoutChanged` | a type has another shape, version or type of value | carry the world by the migration of the scene |
-| `DeclarationChanged` | a type is declared otherwise: storage, marks, switch, role, classes, group key, link, `replace_recorded`, companion, `switched_off_at_birth` | declare it as it was, or carry the world by the migration |
+| `DeclarationChanged` | a type is declared otherwise: storage, marks, switch, role, classes, group key, link, `replace_recorded`, companion, `switched_off_at_birth`; for a resource, `every_step` or `predicted`; for an event, `presentation` | declare it as it was, or carry the world by the migration |
 | `TypeGone` | a type the new code forgets is still held: an archetype, even empty, keyed values, links, a resource, events | declare it again, or take it out of the world first |
 
 `world.rekey` is also refused during a step (`ecs.step_open`) and while a binding is open

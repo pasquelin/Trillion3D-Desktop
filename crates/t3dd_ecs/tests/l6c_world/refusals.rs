@@ -17,7 +17,7 @@ use crate::support::{
     FIRST_RESOURCES_PRESENTED, FIRST_RESOURCES_WIDE, FIRST_RESOURCES_WIDE_PING, FIRST_UNLINKED,
     FIRST_UNRECORDED, FIRST_WIDE, IN_ORDER, Modules, Outcome, REVERSED, SECOND, SECOND_DARK,
     SECOND_RESOURCES, SECOND_RESOURCES_SILENT, Seen, Sight, Speed, key, log_after, next_boundary,
-    peopled, sight, types, world,
+    peopled, sight, step_after, types, world,
 };
 
 /// Moves every speed on: a parallel system of the trial.
@@ -201,11 +201,7 @@ fn rekey_refused_in_a_step_or_while_changes_wait() -> Outcome {
     assert_eq!(whole(&world, since)?, before);
     world.write_queued_now()?;
     // A step open.
-    let step = t3dd_ecs::change::VersionRange {
-        start: WorldVersion(world.version().0 + 1),
-        end: WorldVersion(world.version().0 + 2),
-    };
-    world.open_step(step)?;
+    world.open_step(step_after(&world))?;
     let in_step = whole(&world, since)?;
     assert_eq!(world.rekey(&reversed).err(), Some(EcsError::StepOpen));
     assert_eq!(whole(&world, since)?, in_step);

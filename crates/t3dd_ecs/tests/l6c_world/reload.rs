@@ -13,7 +13,7 @@ use crate::support::{
     Anchor, Band, Bundle, Extra, FIRST, FIRST_CLAIMED, FIRST_RESOURCES, FIRST_UNHEATED, Heat,
     IN_ORDER, Keeper, LISTENER, Lamp, Leads, MARK_AT_START, Mark, Modules, Outcome, Pong, RENAMED,
     REVERSED, SECOND, SECOND_RESOURCES, Speed, Spot, THIRD, Weight, key, log_after, member,
-    next_boundary, peopled, peopled_of, rows_of, sight, types, world,
+    next_boundary, peopled, peopled_of, rows_of, sight, step_after, types, world,
 };
 
 /// The address of the first row of the chunk of `entity` in the column of `T`: the same
@@ -467,11 +467,7 @@ fn a_hand_held_reader_is_found_again_after_rekey() -> Outcome {
     assert_eq!(unread_pongs(&world, found)?, [3]);
     // A name no reader has, or a step open: none.
     assert_eq!(world.event_reader::<Pong>("test.reload.nobody"), None);
-    let step = t3dd_ecs::change::VersionRange {
-        start: t3dd_ecs::change::WorldVersion(world.version().0 + 1),
-        end: t3dd_ecs::change::WorldVersion(world.version().0 + 2),
-    };
-    world.open_step(step)?;
+    world.open_step(step_after(&world))?;
     assert_eq!(world.event_reader::<Pong>(LISTENER), None);
     world.abandon_step();
     Ok(())
