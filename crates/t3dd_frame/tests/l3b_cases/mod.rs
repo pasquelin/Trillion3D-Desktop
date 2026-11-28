@@ -18,6 +18,7 @@ mod trial;
 mod birth;
 mod boundary;
 mod clock;
+mod foundation;
 mod global;
 mod journal;
 mod passes;
