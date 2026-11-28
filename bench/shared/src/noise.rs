@@ -18,8 +18,9 @@
 
 use crate::clock::ONE_STEP_FACTOR;
 
-/// The factor of the rule: a gap is read only past this many times the larger interquartile
-/// range of the two (DEC-103).
+/// Fixed (standard): the factor of the rule DEC-103 sets for every verdict a bench publishes,
+/// so that the reports compare verdicts of one rule: a gap is read only past this many times
+/// the larger interquartile range of the two.
 pub const NOISE_IQRS: f64 = 2.0;
 
 /// The verdict of a gap within the noise ([`Gap::InTheNoise`]), as a result writes it.

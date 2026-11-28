@@ -13,8 +13,11 @@
 
 use serde_json::{Value, json};
 
-/// One core, in percent of a core: the unit of a load as `ps` gives it.
-pub const ONE_CORE_PERCENT: u64 = 100;
+/// Fixed (math): a whole, in percent.
+const WHOLE_PERCENT: u64 = 100;
+
+/// One core, in percent of a core, a whole: the unit of a load as `ps` gives it.
+pub const ONE_CORE_PERCENT: u64 = WHOLE_PERCENT;
 
 /// Setting bound (dev.bench.load_limit_percent): the least limit given, in percent of one core:
 /// a limit of none would never let a run start. The build-time tool reads it as the least of
@@ -100,10 +103,6 @@ pub fn machine_core_levels() -> CoreLevels {
 /// if the rest of the level were slower. The levels of a hybrid chip differ by far more (a
 /// fifth and over between its fast and its efficient cores).
 pub const SAME_LEVEL_PERCENT: u64 = 10;
-
-/// A whole, in percent.
-#[cfg(any(target_os = "linux", target_os = "android", test))]
-const WHOLE_PERCENT: u64 = 100;
 
 /// The logical cores of each level, the fastest first, from a value read for each logical core
 /// (its capacity, its highest frequency): the values sorted from the greatest, a level being
@@ -192,9 +191,9 @@ mod sysfs {
     /// Where the logical cores are listed, under the folder of devices.
     const CORES: &str = "devices/system/cpu";
     /// The lists of the cores of each type, the fast type first, under the folder of devices.
-    const CORE_TYPES: [&str; 2] = ["devices/cpu_core/cpus", "devices/cpu_atom/cpus"];
+    const CORE_TYPES: &[&str] = &["devices/cpu_core/cpus", "devices/cpu_atom/cpus"];
     /// What each core is read for, the first found for every online core.
-    const MEASURES: [&str; 2] = ["cpu_capacity", "cpufreq/cpuinfo_max_freq"];
+    const MEASURES: &[&str] = &["cpu_capacity", "cpufreq/cpuinfo_max_freq"];
     /// The file that says whether a core is online (`0` when it is not); a core without one
     /// (the first, often) is always online.
     const ONLINE: &str = "online";

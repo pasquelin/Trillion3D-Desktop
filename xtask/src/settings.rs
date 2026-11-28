@@ -742,7 +742,7 @@ mod tests {
         // The machine side takes the defaults of `bench_runner`, written once there: each of
         // its settings, a setting added later with them; one the tool does not hold is refused.
         let bench: BenchSettings = resolved.set();
-        for setting in &bench_runner::SETTINGS {
+        for setting in bench_runner::SETTINGS {
             assert_eq!(
                 super::machine_value(&resolved, &bench, setting)?,
                 setting.default,

@@ -146,11 +146,12 @@ pub enum Stop {
     Failed(String),
 }
 
-/// Exit status of a run that failed, or whose result was set aside.
+/// Fixed (format): the exit status of a run that failed, or whose result was set aside, the
+/// one set of the tooling (docs/design/commandes.md §3.12.1).
 pub const EXIT_FAILED: u8 = 1;
-/// Exit status of a command line or a setting not understood.
+/// Fixed (format): the exit status of a command line or a setting not understood.
 pub const EXIT_USAGE: u8 = 2;
-/// Exit status of a run refused.
+/// Fixed (format): the exit status of a run refused.
 pub const EXIT_REFUSED: u8 = 3;
 
 impl Stop {
@@ -366,7 +367,7 @@ pub const THERMAL_LIMIT: SettingName = SettingName {
 };
 
 /// Every setting of the machine side.
-pub const SETTINGS: [SettingName; 9] = [
+pub const SETTINGS: &[SettingName] = &[
     LOAD_LIMIT,
     WAIT_LIMIT,
     POLL,
