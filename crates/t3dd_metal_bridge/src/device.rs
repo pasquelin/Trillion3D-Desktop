@@ -2263,9 +2263,9 @@ mod tests {
 
     /// `the_path_of_an_image_never_allocates` (C-2): once a worker is primed and its pool's
     /// parts made, no function of the path of an image allocates: opening a batch, clearing,
-    /// copying, reading back a buffer or a texture, submitting, a refused submission, recycling,
-    /// throwing a batch away into its pool, reading the value reached, trying and dropping a
-    /// borrow. On each path of the machine; each function counted alone.
+    /// cutting, copying, reading back a buffer or a texture, submitting, a refused submission,
+    /// recycling, throwing a batch away into its pool, reading the value reached, trying and
+    /// dropping a borrow. On each path of the machine; each function counted alone.
     ///
     /// With debug assertions on, `objc2` checks the signature of every message it sends, and
     /// that check allocates (it reads the method's encoding into boxes, `src/verify.rs` of
@@ -2331,6 +2331,13 @@ mod tests {
                     allocations(|| batch.clear(device, texture, [0.0, 1.0, 0.0, 1.0]));
                 counted(count, "clear");
                 cleared.must();
+                let after_the_clear = Cut {
+                    before: PassStages::RENDER,
+                    after: PassStages::COPY,
+                };
+                let (count, cut) = allocations(|| batch.cut(device, &after_the_clear));
+                counted(count, "cut");
+                cut.must();
                 let (count, copied) = allocations(|| batch.copy_buffer(device, &copy));
                 counted(count, "copy_buffer");
                 copied.must();
