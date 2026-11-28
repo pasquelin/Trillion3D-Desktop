@@ -73,7 +73,10 @@ fn families() -> Families {
         let declared = families.declare(SystemFamily {
             name: key(name),
             cadence: FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(1)),
-            default_budget_permille: 100,
+            default_budget: t3dd_settings::key_default!(
+                t3dd_base::ModuleName("trial"),
+                t3dd_frame::family::FAMILY_BUDGET_DEFAULT_PERMILLE
+            ),
             passes: None,
         });
         assert!(declared.is_ok());

@@ -107,7 +107,10 @@ fn family(text: &str, cadence: FamilyCadence, passes: Option<FamilyPasses>) -> F
     if let Err(error) = families.declare(SystemFamily {
         name: key(text),
         cadence,
-        default_budget_permille: BUDGET_PERMILLE,
+        default_budget: t3dd_settings::key_default!(
+            t3dd_base::ModuleName("trial"),
+            BUDGET_PERMILLE
+        ),
         passes,
     }) {
         panic!("a family of the tests: {error}");
@@ -352,7 +355,10 @@ fn family_duplicate_refused() {
     let again = declared.declare(SystemFamily {
         name: key("trial_once"),
         cadence: FamilyCadence::OneIn(count(2)),
-        default_budget_permille: 10,
+        default_budget: t3dd_settings::key_default!(
+            t3dd_base::ModuleName("trial"),
+            BUDGET_PERMILLE
+        ),
         passes: None,
     });
     assert!(matches!(again, Err(error) if error.code == codes::FAMILY_DUPLICATE));
@@ -367,7 +373,7 @@ fn family_duplicate_refused() {
         let declared_now = declared.declare(SystemFamily {
             name: key(name),
             cadence: FamilyCadence::EveryStep,
-            default_budget_permille: budget,
+            default_budget: t3dd_settings::key_default!(t3dd_base::ModuleName("trial"), budget),
             passes: None,
         });
         match declared_now {

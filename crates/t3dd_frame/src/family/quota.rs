@@ -21,7 +21,10 @@ use t3dd_ecs::{
 };
 use t3dd_settings::{SettingSetDecl, SettingSetValue, SettingValue};
 
-use super::{FAMILY_BUDGET_PERMILLE, Families, FamilyCadence, FamilyPasses, SystemFamily};
+use super::{
+    FAMILY_BUDGET_DEFAULT_PERMILLE, FAMILY_BUDGET_PERMILLE, Families, FamilyCadence, FamilyPasses,
+    SystemFamily,
+};
 use crate::clock::SimClock;
 use crate::settings::{FrameFamilyBudgets, FrameFamilySettings};
 
@@ -325,13 +328,16 @@ impl FamilySteps {
                 .iter()
                 .zip(nodes)
                 .map(|(family, nodes)| FamilyState {
-                    family: *family,
+                    family: family.clone(),
                     members: nodes.members,
                     open: true,
                     passes: family.cadence.pass_bound(),
                     stale: true,
                     passes_seen: None,
-                    budget_permille: family.default_budget_permille,
+                    // Judged when the family was declared: never out of its range.
+                    budget_permille: family
+                        .default_budget_permille()
+                        .unwrap_or(FAMILY_BUDGET_DEFAULT_PERMILLE),
                     budget_ns: 0,
                     sub_step_ns: 0,
                     quota: 0,
@@ -874,7 +880,10 @@ mod tests {
         families.declare(SystemFamily {
             name: NameKey::new(name)?,
             cadence,
-            default_budget_permille: 100,
+            default_budget: t3dd_settings::key_default!(
+                t3dd_base::ModuleName("frame_test"),
+                crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
+            ),
             passes: None,
         })?;
         Ok(families)

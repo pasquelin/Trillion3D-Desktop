@@ -33,7 +33,7 @@ use core::num::NonZeroU32;
 use core::ops::RangeInclusive;
 
 use t3dd_base::{EngineError, NameKey, Rate, message};
-use t3dd_settings::{SettingSetDecl, SettingSetValue};
+use t3dd_settings::{KeyDefault, SettingSetDecl, SettingSetValue};
 
 use crate::track::FrameError;
 
@@ -121,16 +121,30 @@ impl core::fmt::Debug for FamilyPasses {
 /// A family of systems, declared by its module: its name, its cadence, the default of its
 /// budget, in thousandths of the nominal step, and, for a family of sub-steps, where its
 /// setting `n` is read.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct SystemFamily {
     /// Its name: one segment, the `<family>` of `frame.family.<family>.budget_permille`.
     pub name: NameKey,
     /// When its systems run.
     pub cadence: FamilyCadence,
-    /// Its budget by default, in thousandths of the nominal step.
-    pub default_budget_permille: u32,
+    /// Its budget by default, in thousandths of the nominal step: the default its module gives
+    /// the key of the family, its value, its module and the constant that gives it, written by
+    /// `t3dd_settings::key_default!` (amendment 13 point 75).
+    pub default_budget: KeyDefault,
     /// Where its setting `n` is read; `None`: the bound of its cadence at each step.
     pub passes: Option<FamilyPasses>,
+}
+
+impl SystemFamily {
+    /// Its budget by default, in thousandths of the nominal step: the value of its default,
+    /// which its declaration judged a whole number within `FAMILY_BUDGET_PERMILLE`.
+    pub fn default_budget_permille(&self) -> Option<u32> {
+        self.default_budget
+            .value
+            .as_unsigned()
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| FAMILY_BUDGET_PERMILLE.contains(value))
+    }
 }
 
 /// The families declared, in the order of their declarations.
@@ -150,7 +164,8 @@ impl Families {
     /// # Errors
     ///
     /// A family of the same name is declared (`frame.family_duplicate`); its budget by default
-    /// is out of `FAMILY_BUDGET_PERMILLE` (`setting.out_of_range`).
+    /// is not a whole number within `FAMILY_BUDGET_PERMILLE` (`setting.out_of_range`, the
+    /// constant that gives it named).
     pub fn declare(&mut self, family: SystemFamily) -> Result<(), FrameError> {
         if self.get(family.name.as_str()).is_some() {
             return Err(EngineError::new(
@@ -159,13 +174,13 @@ impl Families {
                          hint = "give the family of each module a name of its own"),
             ));
         }
-        if !FAMILY_BUDGET_PERMILLE.contains(&family.default_budget_permille) {
+        if family.default_budget_permille().is_none() {
             return Err(EngineError::new(
                 t3dd_settings::codes::OUT_OF_RANGE,
                 message!(
-                    "the budget of the family {name}, {budget} thousandths of a step, is out of {low} to {high}",
+                    "the budget of the family {name}, {budget} thousandths of a step, is not a whole number of {low} to {high}",
                     name = family.name.as_str(),
-                    budget = family.default_budget_permille,
+                    budget = family.default_budget.text,
                     low = *FAMILY_BUDGET_PERMILLE.start(),
                     high = *FAMILY_BUDGET_PERMILLE.end()
                 ),
