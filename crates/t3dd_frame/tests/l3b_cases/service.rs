@@ -3,6 +3,7 @@
 //! of each buffer of a track with the step it applies at, the settings given while the main
 //! service state is out placed when it comes back.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use t3dd_base::{Nanos, TickIndex, TrackId};
@@ -14,10 +15,14 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{SettingSetDecl, SettingValue, SettingsVersion};
 
 use super::commands::{project_write, test_commands, test_settings_service};
-use super::trial::{SECOND, add_served_track, core, install_copies, main_settings, service_graph};
+use super::trial::{
+    SECOND, add_served_track, add_track, core, install_copies, main_settings, service_graph,
+};
 use crate::l2_common::facts::{registry_of, session_write};
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
-use crate::l2_common::{Rig, STEP_120, locked, wait_for, within};
+use crate::l2_common::{
+    Rig, STEP_120, ServiceScript, locked, main_graph, main_service, wait_for, within,
+};
 use t3dd_frame::conductor::LotKind;
 
 /// What the fan-out of the tests was told: the track, the version, the step.
@@ -283,7 +288,41 @@ fn the_lot_budget_is_read_again_on_a_change_only() {
         rig.ask_service(main);
         rig.settle(at);
         assert_eq!(read(&mut rig), Some((3, STEP_120 / 16)));
-        assert_eq!(rig.conductor.track_steps(main), played, "no step in the pause");
+        assert_eq!(
+            rig.conductor.track_steps(main),
+            played,
+            "no step in the pause"
+        );
+    });
+}
+
+#[test]
+fn service_does_not_stop_other_tracks() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_graph(main_service(&rig.scheduler, &script));
+        let (served, _) = add_served_track(&mut rig, "l3b.served", &[], false, service);
+        let (other, _) = add_track(&mut rig, "l3b.playing", &[], false);
+        let start = rig.conductor.time();
+        rig.settle(start);
+        // A lot of service of the first track that does not end while it is held.
+        script.hold.store(true, Ordering::Release);
+        rig.ask_service(served);
+        let _ = rig.cycle(Nanos(start.0 + STEP_120));
+        assert!(rig.conductor.in_flight_of(served));
+        let before = rig.conductor.track_steps(other).unwrap_or(0);
+        let mut step = 2;
+        // The other track plays its steps meanwhile.
+        wait_for("the other track plays", || {
+            let _ = rig.cycle(Nanos(start.0 + step * STEP_120));
+            step += 1;
+            rig.conductor.track_steps(other).unwrap_or(0) > before + 2
+        });
+        assert!(rig.conductor.in_flight_of(served));
+        script.hold.store(false, Ordering::Release);
+        rig.settle(Nanos(start.0 + step * STEP_120));
+        assert!(!rig.conductor.in_flight_of(served));
     });
 }
 
