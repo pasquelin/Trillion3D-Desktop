@@ -110,17 +110,7 @@ impl GlobalPlacement {
     /// columns passes `tolerance` (`ecs.spatial.shear_tolerance`) in magnitude. A column of
     /// zero length shears nothing: it is orthogonal to every other.
     pub fn is_sheared(&self, tolerance: f64) -> bool {
-        let columns = [
-            self.linear.x_axis.try_normalize(),
-            self.linear.y_axis.try_normalize(),
-            self.linear.z_axis.try_normalize(),
-        ];
-        let passes = |a: Option<Vec3>, b: Option<Vec3>| match (a, b) {
-            (Some(a), Some(b)) => f64::from(a.dot(b).abs()) > tolerance,
-            _ => false,
-        };
-        let [x, y, z] = columns;
-        passes(x, y) | passes(y, z) | passes(z, x)
+        f64::from(self.linear.shear()) > tolerance
     }
 }
 
