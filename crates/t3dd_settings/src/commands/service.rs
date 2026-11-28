@@ -158,6 +158,7 @@ impl SettingsService {
     /// compared.
     pub fn begin_lot(&mut self, now: Nanos, commands: &Registry) {
         self.now = now;
+        self.release_former_notes();
         let topics = *self.topics.get_or_insert_with(|| Listened::of(commands));
         let heard = |topic: Option<TopicId>| topic.filter(|topic| commands.subscribers(*topic) > 0);
         self.listened = Listened {
@@ -367,11 +368,21 @@ impl SettingsService {
         &self.out.replies
     }
 
-    /// The notes of the last series applied (a refusal no answer took, a value brought back
-    /// within its bounds), which node S2 of the loop writes to the journal: empty when the
-    /// series left none. A read, nothing allocated; the next series to open replaces them.
+    /// The notes of a series closed since the start of the lot (a refusal no answer took, a
+    /// value brought back within its bounds), which node S2 of the loop writes to the journal
+    /// whenever there are some: empty when no series closed in this lot, or when the one that
+    /// closed left none. A read, nothing allocated; the start of the next lot releases them.
     pub fn notes(&self) -> &[Note] {
         &self.out.notes
+    }
+
+    /// The start of a lot: the notes of a series of a lot before go with what the lot frees
+    /// (the list node S5 empties), so that `notes` gives each note once. Nothing allocated
+    /// when there are none.
+    fn release_former_notes(&mut self) {
+        if !self.out.notes.is_empty() {
+            self.out.released_notes.append(&mut self.out.notes);
+        }
     }
 
     /// Node S3: the ranks of the sets whose common values the last pass changed: the modules'
@@ -929,8 +940,8 @@ mod tests {
         )
     }
 
-    /// `reglages.md` amendment 20 point 9: the notes a series leaves are read after it closes,
-    /// and the next series replaces them.
+    /// `reglages.md` amendment 20 points 9 and 10 (a): the notes a series leaves are read after
+    /// it closes, once: a lot without a series gives none, and the next series replaces them.
     #[test]
     fn the_notes_of_a_series_are_read_after_it() {
         let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
@@ -951,7 +962,17 @@ mod tests {
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].code, crate::codes::OUT_OF_RANGE);
         assert!(notes[0].message.contains("out of its bounds"));
-        // The next series opens: the notes of the one before leave.
+        // The next lot begins, as `begin_lot` begins it, and opens no series: nothing to read
+        // again, the note goes with what the lot frees.
+        service.release_former_notes();
+        assert!(service.notes().is_empty());
+        assert_eq!(service.out.released_notes.len(), 1);
+        // A series of that lot leaves a note: it is read; the next series opens: it leaves.
+        service.open_pass();
+        service.note_refused(&[refusal("out of its bounds")]);
+        let _ = service.registry.close_pass(&mut service.out);
+        service.open = false;
+        assert_eq!(service.notes().len(), 1);
         service.open_pass();
         assert!(service.notes().is_empty());
     }
