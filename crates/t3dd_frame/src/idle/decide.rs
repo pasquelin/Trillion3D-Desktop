@@ -1,7 +1,7 @@
 //! What the closing node of a step decides of the sleep of its track (`docs/design/frame.md`
 //! §3.7 node 10, §3.10).
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use t3dd_base::TickIndex;
 use t3dd_ecs::{Activation, BuiltSystem, World};
@@ -72,7 +72,8 @@ const SLEEP: u8 = 1;
 /// Fixed (structure): the bit of `frame.idle.verify` among the switches a rule keeps.
 const VERIFY: u8 = 1 << 1;
 
-/// Fixed (structure): no step would have been skipped: a step a track never plays.
+/// Fixed (structure): no step would have been skipped: no sleep ends at the step 0, since a
+/// sleep is decided after a step.
 const NONE_SKIPPED: u64 = 0;
 /// Fixed (structure): every step on would have been skipped, the sleep having no deadline.
 const ALL_SKIPPED: u64 = u64::MAX;
@@ -96,6 +97,10 @@ pub(crate) struct SleepRule {
     /// the one after the decision up to it having been skipped; `NONE_SKIPPED` when the track
     /// would not sleep, `ALL_SKIPPED` for a sleep without a deadline.
     skipped_until: AtomicU64,
+    /// Under `frame.idle.verify`: the entries of the dated queue at that decision. Until the
+    /// step the sleep would have played, none leaves it: one more is an entry its mailbox
+    /// received, which would have woken the track.
+    queued: AtomicUsize,
 }
 
 impl SleepRule {
@@ -111,6 +116,7 @@ impl SleepRule {
             switches: AtomicU8::new(switch_bits(defaults.sleep, defaults.verify)),
             refusal_said: AtomicBool::new(false),
             skipped_until: AtomicU64::new(NONE_SKIPPED),
+            queued: AtomicUsize::new(0),
         }
     }
 
@@ -120,9 +126,9 @@ impl SleepRule {
     /// the step of its next dated entry, if one waits past the next step. `None` at an earlier
     /// step, and for a variant that does not decide the sleep. Under `frame.idle.verify`, the
     /// track stays awake, and each step the sleep would have skipped that wrote is said; a
-    /// step where a version of its settings arrived, which wakes an asleep track, or from the
-    /// deadline on, is one the sleep plays. At each step, one atomic read and a comparison;
-    /// no allocation.
+    /// step where its mailbox received an entry or a version of its settings arrived, either of
+    /// which wakes an asleep track, or from the deadline on, is one the sleep plays. At each
+    /// step, one atomic read and a comparison; no allocation.
     pub(crate) fn after_step(
         &self,
         lot: &TrackLot,
@@ -163,18 +169,22 @@ impl SleepRule {
             SleepRequest::Indefinitely => ALL_SKIPPED,
         };
         self.skipped_until.store(skipped_until, Ordering::Relaxed);
+        self.queued.store(lot.queue.len(), Ordering::Relaxed);
         Some(SleepRequest::Awake)
     }
 
     /// Under `frame.idle.verify`, at the step `tick` of `lot`: a step the sleep would have
-    /// skipped and that wrote is said, once; a step it would have played ends the skip — a
-    /// version of settings arrived (`applied`), or the deadline is reached.
+    /// skipped and that wrote is said, once; a step it would have played ends the skip — its
+    /// mailbox received an entry, whether node 1 moved it into the dated queue or left it
+    /// there, a version of settings arrived (`applied`), or the deadline is reached.
     fn verify(&self, lot: &TrackLot, tick: TickIndex, wrote: bool, applied: bool) {
         let until = self.skipped_until.load(Ordering::Relaxed);
         if until == NONE_SKIPPED {
             return;
         }
-        if applied || tick.0 >= until {
+        let received =
+            !lot.mailbox.is_empty() || lot.queue.len() > self.queued.load(Ordering::Relaxed);
+        if received || applied || tick.0 >= until {
             self.skipped_until.store(NONE_SKIPPED, Ordering::Relaxed);
             return;
         }

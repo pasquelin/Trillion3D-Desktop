@@ -27,7 +27,6 @@ mod commands;
 mod trial;
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::{
@@ -37,12 +36,13 @@ use t3dd_ecs::{
 use t3dd_frame::clock::{ClockMode, SimClock, StepMode, TrackClock};
 use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT};
 use t3dd_frame::settings::FrameIdleSettings;
-use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTemplate};
+use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
 use t3dd_frame::track::TrackState;
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingValue;
 
 use l2_common::facts::{TEST_L1D_BYTES, test_facts_with_l1d};
+use l2_common::journal::journal_holds;
 use l2_common::{
     ImageProbe, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, locked, wait_for,
     within, world_of,
@@ -103,8 +103,9 @@ const SLEPT_STEPS: u64 = 1_200;
 /// nanoseconds of a `u64`, and walking through its steps would never end.
 const LONG_UNTIL: u64 = 1 << 40;
 
-/// The longest the test waits for the journal to give its records.
-const JOURNAL_LIMIT: Duration = Duration::from_secs(60);
+/// The steps ahead an entry of the mailbox is dated at, in
+/// `verify_says_a_skipped_step_that_wrote`.
+const DATED_AHEAD: u64 = 5;
 
 /// The text of a step said by `frame.idle.verify`.
 const VERIFY_SAID: &str = "frame.idle.verify: the step";
@@ -287,37 +288,22 @@ fn play_steps(rig: &mut Rig, start: Nanos, from: u64, steps: u64) {
     }
 }
 
-/// Whether the channel `frame` of the journal holds `text`, once every record written is
-/// drained into its history.
-fn said(text: &str) -> bool {
-    struct Search<'a> {
-        text: &'a str,
-        found: bool,
-    }
-    impl t3dd_journal::JournalSink for Search<'_> {
-        fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-            let mut message = String::new();
-            if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
-                self.found = true;
-            }
-        }
-
-        fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
-    }
-    let started = Instant::now();
-    while t3dd_journal::drain().busy || t3dd_journal::any_ring_pending() {
-        assert!(
-            started.elapsed() < JOURNAL_LIMIT,
-            "the journal was never drained"
-        );
-    }
-    let filter = t3dd_journal::JournalFilter {
-        channel: Some("frame"),
-        ..t3dd_journal::JournalFilter::ALL
+/// Writes `value` to `name` for `track`, at home, as `TestSettings::write` does, its buffer
+/// dated `ahead` steps past the next step of the track.
+fn write_dated(
+    settings: &mut TestSettings,
+    rig: &mut Rig,
+    track: TrackId,
+    name: &str,
+    value: SettingValue,
+    ahead: u64,
+) {
+    settings.write(rig, track, name, value);
+    let mailbox = &mut rig.home_lot(track).mailbox;
+    let Some((delta, at)) = mailbox.pop() else {
+        panic!("the buffer written");
     };
-    let mut search = Search { text, found: false };
-    let _ = t3dd_journal::read_after(0, &filter, &mut search);
-    search.found
+    assert!(mailbox.push(delta, TickIndex(at.0 + ahead)).is_ok());
 }
 
 #[test]
@@ -328,6 +314,17 @@ fn clock_reader_keeps_awake() {
         let reads_the_clock = add_track(&mut rig, "l5.clock", &[core(&CLOCK_READER)]);
         let reads_a_level = add_track(&mut rig, "l5.level", &[core(&LEVEL_READER)]);
         let kept = add_track(&mut rig, "l5.kept", &[core(&LEVEL_READER), core(&KEEPER)]);
+        // Named for the status: the systems that run at each step, those that read the clock
+        // or are declared `always`, not one that runs on a change.
+        let systems = [core(&CLOCK_READER), core(&LEVEL_READER), core(&KEEPER)];
+        let world = idle_world();
+        match StepTemplate::ordinary().assemble(&StepTarget::of(&world), &systems) {
+            Ok(graph) => assert_eq!(
+                graph.systems_keeping_awake(),
+                ["idle_test.clock_reader", "idle_test.keeper"]
+            ),
+            Err(error) => panic!("the graph of the steps: {error}"),
+        }
         play_steps(&mut rig, start, 0, 12);
         // The reader of the clock, and the system declared `always`, play every step.
         assert_eq!(state_of(&rig, reads_the_clock), TrackState::Awake);
@@ -433,8 +430,32 @@ fn verify_says_a_skipped_step_that_wrote() {
         );
         play_steps(&mut rig, start, at, LEVEL_TOP);
         at += LEVEL_TOP;
+        // A step that wrote, where its mailbox received an entry dated further on, which
+        // applies nothing yet: the sleep would have woken the track for it, nothing is said.
+        write_dated(
+            &mut settings,
+            &mut rig,
+            track,
+            "frame.idle.sleep",
+            SettingValue::Bool(false),
+            DATED_AHEAD,
+        );
+        poke_echo(&mut rig, track);
+        play_steps(&mut rig, start, at, 1);
+        at += 1;
+        // The entry applies at its step; then the sleep is on again.
+        play_steps(&mut rig, start, at, DATED_AHEAD);
+        at += DATED_AHEAD;
+        settings.write(
+            &mut rig,
+            track,
+            "frame.idle.sleep",
+            SettingValue::Bool(true),
+        );
+        play_steps(&mut rig, start, at, LEVEL_TOP);
+        at += LEVEL_TOP;
         assert!(
-            !said(VERIFY_SAID),
+            !journal_holds(VERIFY_SAID),
             "a step the sleep would have played was said"
         );
         // A step that wrote, from a change no system declared: the sleep would have skipped
@@ -442,9 +463,35 @@ fn verify_says_a_skipped_step_that_wrote() {
         poke_echo(&mut rig, track);
         play_steps(&mut rig, start, at, 1);
         assert!(
-            said(VERIFY_SAID),
+            journal_holds(VERIFY_SAID),
             "a step the sleep would have skipped wrote, unsaid"
         );
+    });
+}
+
+#[test]
+fn an_entry_dated_at_the_next_step_keeps_awake() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let start = rig.conductor.time();
+        let track = add_track(&mut rig, "l5.dated_next", &[core(&LEVEL_READER)]);
+        let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
+        settings.born(&mut rig, track, "dated_next");
+        // Its first step writes nothing, but an entry waits for the step after it: the track
+        // stays awake for that step, which plays at its instant and applies it.
+        write_dated(
+            &mut settings,
+            &mut rig,
+            track,
+            "frame.idle.sleep",
+            SettingValue::Bool(false),
+            1,
+        );
+        play_steps(&mut rig, start, 0, 1);
+        assert_eq!(state_of(&rig, track), TrackState::Awake);
+        play_steps(&mut rig, start, 1, 1);
+        assert_eq!(steps_of(&rig, track), 2);
+        assert_eq!(tick_played(&mut rig, track), 1);
     });
 }
 
