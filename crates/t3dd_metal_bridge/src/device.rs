@@ -1834,13 +1834,13 @@ mod tests {
         assert_eq!(batches.len(), 1);
     }
 
-    /// `recycle_refuses_another_pool`: two pools of one queue; B opens a batch, A opens one and
+    /// `batch_returned_to_another_pool_is_refused`: two pools of one queue; B opens a batch, A opens one and
     /// submits it; the parts of A's batch given to B are refused, so B never resets an allocator
     /// under its open batch, and A takes them back. The value of a pool's batch is noted at its
     /// submission: before it is recycled, the pool refuses to reuse its parts until the GPU
     /// reached that value, and a batch thrown away into its pool keeps its parts.
     #[test]
-    fn recycle_refuses_another_pool() {
+    fn batch_returned_to_another_pool_is_refused() {
         for api in paths() {
             let opened = open_on(api);
             let device = &opened.device;
