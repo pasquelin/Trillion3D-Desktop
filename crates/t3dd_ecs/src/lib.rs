@@ -57,6 +57,7 @@ pub mod deferred;
 mod entity;
 pub mod event;
 mod fingerprint;
+mod foundation;
 mod identity;
 pub mod query;
 mod registry;
@@ -85,6 +86,7 @@ pub use entity::world::{
 pub use entity::{BundleVisitor, ComponentBundle, EntityHandle, PendingEntity, ReflectedValues};
 pub use event::{Event, EventDecl, EventInbox, EventKey, EventOutbox, EventReaderId};
 pub use fingerprint::{ComponentFilter, FingerprintForm, FingerprintsWritten, IdentityKeys};
+pub use foundation::foundation_systems;
 pub use identity::{
     AssetHandle, AssetId, AssetRef, Authority, CellKey, CellKey64, CellKey128, CellKeyText,
     IDENTITY_MODULE, IDENTITY_TYPES, MachineId, Name, ObjectLink, Predicted, ReplicationGroup,
