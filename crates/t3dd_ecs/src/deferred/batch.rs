@@ -567,11 +567,17 @@ impl World {
     /// rows fixed, its archetype and the order of its rows, and, for a batch that references
     /// its own rows, a handle reserved for each row.
     fn prepare_batch(&mut self, batch: &mut CreationBatch) -> Result<(), EcsError> {
+        // At each application: a batch split over several steps whose world took new keys
+        // between two of them refuses its rest (`ecs.types_changed`); what it created stays.
+        if batch.types.stamp() != self.cells.types.stamp() {
+            return Err(if batch.prepared {
+                EcsError::TypesChanged
+            } else {
+                EcsError::WrongType
+            });
+        }
         if batch.prepared {
             return Ok(());
-        }
-        if batch.types.stamp() != self.cells.types.stamp() {
-            return Err(EcsError::WrongType);
         }
         // Every check first, before anything changes.
         for section in &mut batch.sections {

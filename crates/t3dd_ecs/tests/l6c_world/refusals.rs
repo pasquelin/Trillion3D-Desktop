@@ -17,7 +17,7 @@ use crate::support::{
     FIRST_RESOURCES_PRESENTED, FIRST_RESOURCES_WIDE, FIRST_RESOURCES_WIDE_PING, FIRST_UNLINKED,
     FIRST_UNRECORDED, FIRST_WIDE, IN_ORDER, Modules, Outcome, REVERSED, SECOND, SECOND_DARK,
     SECOND_RESOURCES, SECOND_RESOURCES_SILENT, Seen, Sight, Speed, key, log_after, next_boundary,
-    peopled, sight, step_after, types, world,
+    peopled, rows_of, sight, step_after, types, world,
 };
 
 /// Moves every speed on: a parallel system of the trial.
@@ -384,5 +384,36 @@ fn old_types_refused_after_rekey() -> Outcome {
         .for_each(|_| rows += 1)?;
     assert_eq!(rows, 1);
     world.run_system_alone(&NUDGE)?;
+    Ok(())
+}
+
+#[test]
+fn a_split_batch_is_refused_after_rekey() -> Outcome {
+    // A batch of the world cut into groups of one row per step, as a loading is.
+    let page = crate::machine::rules().facts.page_bytes;
+    let mut rules = crate::machine::rules_with_chunk(page, 1);
+    rules.world_batch_rows_per_step = 1;
+    let mut world = World::new(&types(&IN_ORDER)?, &rules)?;
+    let speed = key::<Speed>(&world)?;
+    let mut batch = CreationBatch::new(world.types());
+    let section = batch.section(&[speed])?;
+    for x in [1.0, 2.0] {
+        batch.column(section, speed)?.push_reflected(&Speed { x })?;
+    }
+    batch.group(&[(section, 0, 1)])?;
+    batch.group(&[(section, 1, 1)])?;
+    let first = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+    assert_eq!((first.groups_applied, first.groups_left), (1, 1));
+    // The types take new keys between two steps of the loading: the rest of the batch is
+    // refused, what it created stays.
+    world.rekey(&types(&REVERSED)?)?;
+    assert_eq!(
+        world
+            .apply_creation_batch(&mut batch, BatchOrigin::World)
+            .err(),
+        Some(EcsError::TypesChanged)
+    );
+    assert_eq!(world.status()?.entities, 1);
+    assert_eq!(rows_of::<Speed>(&mut world)?, 1);
     Ok(())
 }

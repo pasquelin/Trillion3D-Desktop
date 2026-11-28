@@ -569,7 +569,9 @@ Do it in the service batch, out of a step, once every graph of the world is let 
    with `ecs.types_changed`: a `GraphSystems` at `prepare_systems`, the node of a system, of a
    point of application (`apply_nodes`) or of the step `trim` (`trim_nodes`) at its binding,
    before it takes any share, a query at `world.query`. A creation batch made for the old types
-   is refused with `ecs.wrong_type`.
+   and never applied is refused with `ecs.wrong_type`; one split over several steps refuses
+   its rest with `ecs.types_changed`: what it already created stays, counted by the progress
+   of the calls that made it, and the rest is built again for the new types.
 
 An observer of the structure that keeps a key of a type from one call to the next reads its
 new key in the `KeyMap` it is given (`StructureObserver::rekeyed`); one that reads its keys in

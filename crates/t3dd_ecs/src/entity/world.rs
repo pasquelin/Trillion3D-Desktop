@@ -3181,9 +3181,10 @@ impl World {
     /// so that a reader reads them without a gap; a type `types` forgets, of which the world
     /// holds nothing, is forgotten; a type new gets an empty store. The graphs are then built
     /// again from the types of the world and the world prepared for them: a graph, a node, a
-    /// query or a creation batch made for the types before is refused (`ecs.types_changed`,
-    /// `WrongType` for a batch). Each observer of the structure is told
-    /// (`StructureObserver::rekeyed`).
+    /// query or a creation batch made for the types before is refused (`ecs.types_changed`;
+    /// `WrongType` for a batch never applied). A batch split over several steps refuses its
+    /// rest with `ecs.types_changed`, what it created staying: build the rest again for the new
+    /// types. Each observer of the structure is told (`StructureObserver::rekeyed`).
     ///
     /// Two phases: the first checks everything and makes every table at the new keys beside
     /// the world, without touching it; the second only exchanges the tables, nothing that can
