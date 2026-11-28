@@ -244,3 +244,50 @@ impl SleepRule {
 const fn switch_bits(sleep: bool, verify: bool) -> u8 {
     (if sleep { SLEEP } else { 0 }) | (if verify { VERIFY } else { 0 })
 }
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::Ordering;
+
+    use t3dd_base::{Rate, TickIndex, TrackId};
+
+    use super::{AwakeSystems, SLEEP, SleepRule, VERIFY};
+    use crate::clock::{RateAnchor, SimStep};
+    use crate::conductor::TrackLot;
+    use crate::step::tests::{Outcome, world};
+
+    /// The steps the rule decides in the window counted.
+    const ROUNDS: u64 = 1_000;
+
+    /// The rule of the closing node allocates nothing in a steady state, `frame.idle.verify`
+    /// on: the comparison of the version of the settings at each step, the decision at the
+    /// last step of a lot, the steps the sleep would skip watched, and the one that wrote said.
+    #[test]
+    fn the_closing_rule_allocates_nothing() -> Outcome {
+        let rate = Rate::whole(120);
+        let mut lot = TrackLot::new(
+            TrackId::from_raw(0),
+            world(0)?,
+            RateAnchor::at_birth(rate),
+            SimStep::of_rate(rate),
+            1,
+        );
+        let rule = SleepRule::new(true, AwakeSystems::default());
+        rule.switches.store(SLEEP | VERIFY, Ordering::Relaxed);
+        // Off the count: the first reading of the copy, and the first step said, whose record
+        // makes the ring of this thread.
+        let _ = rule.after_step(&lot, false, true);
+        lot.plan.first = TickIndex(1);
+        let _ = rule.after_step(&lot, true, true);
+        let counted = allocation_counter::measure(|| {
+            for tick in 2..ROUNDS {
+                lot.plan.first = TickIndex(tick);
+                // An earlier step of a lot, then its last: one in two writes, and is said.
+                let _ = rule.after_step(&lot, false, false);
+                let _ = rule.after_step(&lot, tick % 2 == 1, true);
+            }
+        });
+        assert_eq!(counted.count_total, 0, "{counted:?}");
+        Ok(())
+    }
+}
