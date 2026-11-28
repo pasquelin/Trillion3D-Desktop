@@ -273,9 +273,10 @@ impl World {
     /// compiled again leaves no dead one (an inbox of a reader retired reads `ecs.stale`); the
     /// tables of the types and resources each node of `graph` writes replaced. Every check is
     /// made before anything changes: a refusal leaves the world as it was. Refused: `StepOpen`
-    /// in a step, `BindingOpen` while a binding lives (prepare, then bind), `Busy`, and
-    /// `ecs.bind_wrong_value` for the systems of another world or other types, or a system
-    /// built prepared for another graph, or whose writer or reader was retired since, or whose
+    /// in a step, `BindingOpen` while a binding lives (prepare, then bind), `Busy`,
+    /// `ecs.types_changed` for systems built for the types of the world before they were given
+    /// new keys (`World::rekey`), and `ecs.bind_wrong_value` for the systems of another world,
+    /// or a system built prepared for another graph, or whose writer or reader was retired since, or whose
     /// systems were built for another mode of authority than the world's
     /// (`World::authority_check`: the graph is built again when the mode changes); a graph
     /// that breaks the rules of the classes (`GraphSystems::check`,
@@ -301,8 +302,12 @@ impl World {
         if self.cells.bindings.load(Ordering::Acquire) > 0 {
             return Err(EcsError::BindingOpen);
         }
-        if systems.world != self.id() || systems.stamp != self.cells.types.stamp() {
+        if systems.world != self.id() {
             return Err(EcsError::BindWrongValue);
+        }
+        // Systems built for the types of the world before they were given new keys.
+        if systems.stamp != self.cells.types.stamp() {
+            return Err(EcsError::TypesChanged);
         }
         if let Some(graph) = systems.authority {
             same_authority(graph, self.authority_check())?;

@@ -38,7 +38,7 @@ use crate::registry::archetype::ArchetypeGraph;
 use crate::registry::decl::{BundleValue, Tracking};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
-use crate::registry::{ArchetypeId, ComponentKey};
+use crate::registry::{ArchetypeId, ComponentKey, KeyMap};
 use column::{Chunk, DenseStore, ErasedColumns};
 use layout::{ArchetypeLayout, SlotTaken};
 
@@ -156,6 +156,37 @@ struct StoreSlot {
     version: AtomicU64,
 }
 
+impl StoreSlot {
+    /// The slot of the type of `key`: its store of columns, empty, nothing allocated before the
+    /// first row, if it has one; at the version 0.
+    fn made(
+        types: &FrozenTypes,
+        key: ComponentKey,
+        account: MemoryAccount,
+    ) -> Result<CacheAligned<Self>, EcsError> {
+        let decl = types.decl(key)?;
+        let cell = if decl.has_column() {
+            let by_row = matches!(types.tracking(key)?, Tracking::Rows);
+            let ColumnBox(columns) = (decl.ops().column)(decl.switches(), by_row, account);
+            Some(AtomicRefCell::new(columns))
+        } else {
+            None
+        };
+        Ok(CacheAligned(Self {
+            cell,
+            version: AtomicU64::new(0),
+        }))
+    }
+
+    /// A slot without a store, which the store of a type kept takes.
+    fn empty() -> CacheAligned<Self> {
+        CacheAligned(Self {
+            cell: None,
+            version: AtomicU64::new(0),
+        })
+    }
+}
+
 /// Every store of columns of a world, and where the rows of each archetype sit.
 pub(crate) struct Stores {
     /// One slot per type, a store of columns or not: every type has its version.
@@ -208,23 +239,12 @@ impl Stores {
     /// A store of columns for each dense type of `types` that has a column: empty, nothing
     /// allocated before the first row.
     pub(crate) fn new(types: &FrozenTypes, account: MemoryAccount) -> Result<Self, EcsError> {
-        let mut stores = Vec::with_capacity(types.len());
-        for key in types.keys() {
-            let decl = types.decl(key)?;
-            let cell = if decl.has_column() {
-                let by_row = matches!(types.tracking(key)?, Tracking::Rows);
-                let ColumnBox(columns) = (decl.ops().column)(decl.switches(), by_row, account);
-                Some(AtomicRefCell::new(columns))
-            } else {
-                None
-            };
-            stores.push(CacheAligned(StoreSlot {
-                cell,
-                version: AtomicU64::new(0),
-            }));
-        }
+        let stores = types
+            .keys()
+            .map(|key| StoreSlot::made(types, key, account))
+            .collect::<Result<_, _>>()?;
         Ok(Self {
-            stores: stores.into_boxed_slice(),
+            stores,
             layouts: CacheAligned(AtomicRefCell::new(Vec::new())),
             changing: CacheAligned(AtomicBool::new(false)),
             room: AtomicRefCell::new(Vec::new()),
@@ -236,6 +256,40 @@ impl Stores {
             #[cfg(test)]
             column_holds: AtomicU64::new(0),
         })
+    }
+
+    /// The slots of the stores of the types of `types`, made beside the world for its types
+    /// given new keys by `map` (`World::rekey`): its first phase, which changes nothing. A type
+    /// new has its store, empty, made now; a type kept has an empty slot, which its own takes.
+    pub(crate) fn rekeyed(
+        &self,
+        types: &FrozenTypes,
+        map: &KeyMap,
+    ) -> Result<RekeyedStores, EcsError> {
+        let slots = types
+            .keys()
+            .zip(map.components_from())
+            .map(|(key, from)| match from {
+                Some(_) => Ok(StoreSlot::empty()),
+                None => StoreSlot::made(types, key, self.account),
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(RekeyedStores(slots))
+    }
+
+    /// Takes the slots `rekeyed` made, each store of a type kept moved to its new key with its
+    /// chunks, its marks and the version of its type, never copied: the second phase of
+    /// `World::rekey`, only exchanges. The layouts do not move: the archetypes keep their
+    /// numbers.
+    pub(crate) fn take_rekeyed(&mut self, rekeyed: RekeyedStores, map: &KeyMap) {
+        let mut slots = rekeyed.0;
+        map.move_components(&mut slots, &mut self.stores);
+        self.stores = slots;
+    }
+
+    /// The memory account of the chunks of the stores.
+    pub(crate) fn account(&self) -> MemoryAccount {
+        self.account
     }
 
     /// Begins a change of structure: the flag set (a full barrier), then the layouts taken in
@@ -505,6 +559,10 @@ impl Stores {
         Ok(StoreGuard(guard))
     }
 }
+
+/// The slots of the stores at the new keys of a world, before they take the place of its own
+/// (`Stores::rekeyed`).
+pub(crate) struct RekeyedStores(Box<[CacheAligned<StoreSlot>]>);
 
 /// The bytes of the chunks that hold rows and of the rows they hold, summed over the
 /// archetypes of a world, never counted again by a walk: each change of structure adds what

@@ -20,7 +20,8 @@ use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 
 use crate::deferred::DeferredWriter;
 use crate::entity::world::{StorageShare, World};
-use crate::registry::error::EcsError;
+use crate::registry::error::{EcsError, RekeyRefusal};
+use crate::registry::{KeyMap, KeyTable};
 use crate::resource::table::{Declared, FrozenTable};
 
 /// A type of event: a reflected type with its declaration.
@@ -125,6 +126,10 @@ impl Declared for EventDecl {
     fn value_type(&self) -> TypeId {
         EventDecl::value_type(self)
     }
+
+    fn same_declaration(&self, other: &Self) -> bool {
+        self.presentation == other.presentation
+    }
 }
 
 impl FrozenEvents {
@@ -164,6 +169,12 @@ impl FrozenEvents {
     /// Every key, in order.
     pub fn keys(&self) -> impl Iterator<Item = EventKey> + '_ {
         self.table.ranks().map(EventKey)
+    }
+
+    /// The key in `new` of each type of event of `self`, by key, and the key in `self` of each
+    /// of `new` (`FrozenTypes::key_map_to`).
+    pub(crate) fn key_table_to(&self, new: &Self) -> Result<KeyTable<EventKey>, EcsError> {
+        self.table.ranks_in(&new.table)?.keyed(EventKey)
     }
 }
 
@@ -659,7 +670,50 @@ impl EventCells {
             .filter_map(|ring| ring.try_borrow().ok().map(|ring| ring.lost()))
             .fold(0, u64::saturating_add)
     }
+
+    /// The rings of the types of events of `new`, each of `steps` queues, made beside the world
+    /// for its types given new keys by `map` (`World::rekey`): its first phase, which changes
+    /// nothing. Refused (`TypeGone`) when a ring of a type of `old` that `new` forgets still
+    /// holds an event.
+    pub(crate) fn rekeyed(
+        &self,
+        old: &FrozenEvents,
+        new: &FrozenEvents,
+        map: &KeyMap,
+        steps: u32,
+    ) -> Result<RekeyedEvents, EcsError> {
+        for key in old.keys() {
+            if map.event(key).is_some() {
+                continue;
+            }
+            // A ring borrowed elsewhere, which an exclusive call never meets, counts as holding.
+            let mut held = 0_usize;
+            match self.ring(key) {
+                Ok(ring) => ring.lengths(&mut |length| held = held.saturating_add(length)),
+                Err(_) => held = 1,
+            }
+            if held > 0 {
+                return Err(EcsError::RekeyRefused {
+                    ty: old.decl(key).map(|decl| decl.desc.stable_name),
+                    reason: RekeyRefusal::TypeGone,
+                });
+            }
+        }
+        Ok(RekeyedEvents(Self::new(new, steps).rings))
+    }
+
+    /// Takes the rings `rekeyed` made, each ring of a type kept, its events and its readers,
+    /// moved to its new key: the second phase of `World::rekey`, only exchanges.
+    pub(crate) fn take_rekeyed(&mut self, rekeyed: RekeyedEvents, map: &KeyMap) {
+        let mut rings = rekeyed.0;
+        map.move_events(&mut rings, &mut self.rings);
+        self.rings = rings;
+    }
 }
+
+/// The rings of the events at the new keys of a world, before they take the place of its own
+/// (`EventCells::rekeyed`).
+pub(crate) struct RekeyedEvents(Box<[AtomicRefCell<Box<dyn EventRing>>]>);
 
 /// A reader of a type of event (`World::add_event_reader`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

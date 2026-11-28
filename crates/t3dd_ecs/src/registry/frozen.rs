@@ -8,13 +8,13 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_base::{NameKey, is_name_segment};
 use t3dd_collections::FastMap;
-use t3dd_reflect::{Reflect, TypeKind, check_bounds_keeping_infinities};
+use t3dd_reflect::{Reflect, TypeDesc, TypeKind, check_bounds_keeping_infinities};
 
 use crate::event::FrozenEvents;
 use crate::identity::IDENTITY_TYPES;
 use crate::registry::decl::{Component, ComponentDecl, ComponentSet, Role, Storage, Tracking};
-use crate::registry::error::EcsError;
-use crate::registry::{ComponentKey, REPLICATION_BUILT, ROLLBACK_BUILT};
+use crate::registry::error::{EcsError, RekeyRefusal};
+use crate::registry::{ComponentKey, KeyMap, KeyTable, REPLICATION_BUILT, ROLLBACK_BUILT};
 use crate::resource::{FOUNDATION_RESOURCES, FrozenResources, ResourceSet};
 
 /// The name of the module of the interface (docs/design/ecs.md §3.22.3): none of its types is
@@ -521,6 +521,122 @@ impl FrozenTypes {
     fn entry(&self, key: ComponentKey) -> Result<&TypeEntry, EcsError> {
         self.entries.get(key.index()).ok_or(EcsError::UnknownType)
     }
+}
+
+impl FrozenTypes {
+    /// How the keys of `self` become those of `new` (`World::rekey`): each type of component,
+    /// each resource and each type of event of `self` found in `new` by its stable name, then,
+    /// for those not found so, by a former name of a type of `new` not found already; `None` for
+    /// one `new` forgets. A type found of another shape, version or type of value is refused
+    /// (`LayoutChanged`), one declared otherwise too (`DeclarationChanged`): the first in the
+    /// order of the keys, components, then resources, then events. Reads the types alone: what
+    /// the world still holds of a type forgotten is judged by the world.
+    pub(crate) fn key_map_to(&self, new: &FrozenTypes) -> Result<KeyMap, EcsError> {
+        let old_names: Vec<&'static str> = self
+            .entries
+            .iter()
+            .map(|entry| entry.decl.desc.stable_name)
+            .collect();
+        let new_names: Vec<&'static str> = new
+            .entries
+            .iter()
+            .map(|entry| entry.decl.desc.stable_name)
+            .collect();
+        let components = match_by_name(
+            &old_names,
+            &new_names,
+            |name| new.names.get(name).map(|key| key.index()),
+            |old_at, new_at| {
+                let (Some(old), Some(new)) = (self.entries.get(old_at), new.entries.get(new_at))
+                else {
+                    return Err(EcsError::UnknownType);
+                };
+                same_component(old, new)
+            },
+        )?
+        .keyed(ComponentKey)?;
+        let resources = self.resources.key_table_to(&new.resources)?;
+        let events = self.events.key_table_to(&new.events)?;
+        Ok(KeyMap::new(components, resources, events))
+    }
+}
+
+/// Whether two descriptions of one type of value have the same shape and the same version:
+/// what its values were written with holds for the other.
+pub(crate) fn same_shape(was: &TypeDesc, is: &TypeDesc) -> bool {
+    was.shape_hash == is.shape_hash && was.version == is.version
+}
+
+/// Whether the type of `old` keeps its columns and its rules as the type of `new`: the same
+/// type of value, shape and version (`LayoutChanged` otherwise: its values would be read as
+/// another type), and the same declaration, its marks as the registry resolved them
+/// (`DeclarationChanged` otherwise: its stores were made for the old one).
+fn same_component(old: &TypeEntry, new: &TypeEntry) -> Result<(), EcsError> {
+    let refused = |reason| {
+        Err(EcsError::RekeyRefused {
+            ty: Some(old.decl.desc.stable_name),
+            reason,
+        })
+    };
+    let (was, is) = (old.decl, new.decl);
+    if (was.ops().type_id)() != (is.ops().type_id)() || !same_shape(was.desc, is.desc) {
+        return refused(RekeyRefusal::LayoutChanged);
+    }
+    let same_declaration = was.storage == is.storage
+        && old.tracking == new.tracking
+        && was.toggle == is.toggle
+        && was.switched_off_at_birth == is.switched_off_at_birth
+        && was.role == is.role
+        && was.replicated == is.replicated
+        && was.predicted == is.predicted
+        && was.cosmetic == is.cosmetic
+        && was.group_key == is.group_key
+        && was.relation == is.relation
+        && was.replace_recorded == is.replace_recorded
+        && was.companion.map(ComponentDecl::stable_name)
+            == is.companion.map(ComponentDecl::stable_name);
+    if !same_declaration {
+        return refused(RekeyRefusal::DeclarationChanged);
+    }
+    Ok(())
+}
+
+/// The rank in the new types of each type of the old ones, by its rank, and the old rank of
+/// each new one: `old_names` and `new_names` the stable names by rank, `find` the rank of a new
+/// type by its stable name or a former name. Found first by its own stable name, then, for the
+/// types left, by a former name of a new type not found already, in the order of the ranks:
+/// the same on every machine. `check` judges each pair found before it is kept.
+pub(crate) fn match_by_name(
+    old_names: &[&'static str],
+    new_names: &[&'static str],
+    find: impl Fn(&str) -> Option<usize>,
+    mut check: impl FnMut(usize, usize) -> Result<(), EcsError>,
+) -> Result<KeyTable<usize>, EcsError> {
+    let mut to: Box<[Option<usize>]> = vec![None; old_names.len()].into_boxed_slice();
+    let mut from: Box<[Option<usize>]> = vec![None; new_names.len()].into_boxed_slice();
+    for by_own_name in [true, false] {
+        for (old_at, &name) in old_names.iter().enumerate() {
+            if to.get(old_at).copied().flatten().is_some() {
+                continue;
+            }
+            let Some(new_at) = find(name) else {
+                continue;
+            };
+            let own = new_names.get(new_at) == Some(&name);
+            let free = from.get(new_at).is_some_and(Option::is_none);
+            if own != by_own_name || !free {
+                continue;
+            }
+            check(old_at, new_at)?;
+            if let Some(place) = to.get_mut(old_at) {
+                *place = Some(new_at);
+            }
+            if let Some(place) = from.get_mut(new_at) {
+                *place = Some(old_at);
+            }
+        }
+    }
+    Ok(KeyTable { to, from })
 }
 
 /// Checks the bounds of every field of `value`, nested composites included. An infinity a

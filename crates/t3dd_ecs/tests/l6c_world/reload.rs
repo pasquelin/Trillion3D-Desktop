@@ -1,0 +1,236 @@
+//! A reload whose types keep their shapes: the same types under new keys, nothing lost,
+//! nothing copied, nothing that reads at the old keys.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use t3dd_ecs::change::LogReaderId;
+use t3dd_ecs::deferred::SystemId;
+use t3dd_ecs::{Component, EcsError, EntityHandle, StructureKind, World};
+use t3dd_tasks::NodeRank;
+
+use crate::support::{
+    Anchor, Band, Bundle, Extra, FIRST, FIRST_RESOURCES, Heat, IN_ORDER, Keeper, Lamp, Leads,
+    MARK_AT_START, Mark, Modules, Outcome, REVERSED, SECOND, Speed, Spot, THIRD, Weight, key,
+    log_after, member, next_boundary, peopled, rows_of, sight, types, world,
+};
+
+/// The address of the first row of the chunk of `entity` in the column of `T`: the same
+/// address once the types are given new keys proves the column was not copied.
+fn column_address<T: Component>(world: &World, entity: EntityHandle) -> Result<usize, EcsError> {
+    let place = world.place(entity)?;
+    let mut binding = world.storage_binding()?;
+    let share = binding.share();
+    drop(binding);
+    let store = share.read_store(key::<T>(world)?)?;
+    let block = store.block::<T>(place.archetype, place.block)?;
+    Ok(block.as_ptr().addr())
+}
+
+#[test]
+fn reload_same_layout_loses_no_entity() -> Outcome {
+    let population = 100_000_u32;
+    let (mut world, made) = peopled(population)?;
+    let before = sight(&world)?;
+    let speed_before = key::<Speed>(&world)?;
+    let first = *made.first().ok_or("an entity")?;
+    let address = column_address::<Speed>(&world, first)?;
+    let places = made
+        .iter()
+        .map(|&entity| world.place(entity))
+        .collect::<Result<Vec<_>, _>>()?;
+    let reversed = types(&REVERSED)?;
+    let report = world.rekey(&reversed)?;
+    // Every key moved, the world holds the new types.
+    assert_ne!(key::<Speed>(&world)?, speed_before);
+    assert_eq!(world.types().stamp(), reversed.stamp());
+    assert_eq!(report.types_added, 0);
+    assert_eq!(report.types_forgotten, 0);
+    assert_eq!(report.archetypes, world.status()?.archetypes);
+    // The same world: its fingerprints, its entities, its resources and its events, each at
+    // its place.
+    assert_eq!(sight(&world)?, before);
+    for (entity, place) in made.iter().zip(&places) {
+        assert_eq!(world.place(*entity)?, *place);
+    }
+    // The column kept its chunks: never copied.
+    assert_eq!(column_address::<Speed>(&world, first)?, address);
+    // No query empty: each type is found with its rows at its new key.
+    assert_eq!(rows_of::<Speed>(&mut world)?, population);
+    assert_eq!(rows_of::<Weight>(&mut world)?, population);
+    assert_eq!(rows_of::<Anchor>(&mut world)?, population.div_ceil(3));
+    assert_eq!(rows_of::<Spot>(&mut world)?, population.div_ceil(5));
+    assert_eq!(rows_of::<Mark>(&mut world)?, population.div_ceil(5));
+    assert_eq!(rows_of::<Band>(&mut world)?, population.div_ceil(2));
+    assert_eq!(rows_of::<Lamp>(&mut world)?, population / 4);
+    // The keyed values and the links, at the new keys.
+    let (source, target) = (first, *made.get(1).ok_or("a second entity")?);
+    assert!(world.has(source, key::<Heat>(&world)?)?);
+    let mut targets = Vec::new();
+    world.for_each_target(key::<Leads>(&world)?, source, &mut |to, _| targets.push(to))?;
+    assert_eq!(targets, [target]);
+    Ok(())
+}
+
+#[test]
+fn rekey_keeps_log_readers_exact() -> Outcome {
+    let (mut world, made) = peopled(64)?;
+    // A reader of the log asks for a window wider than the rule.
+    let reader = LogReaderId("test.reload.reader");
+    let window = 8_u32;
+    world.require_log_window(reader, window)?;
+    let since = next_boundary(&mut world)?;
+    let (one, two) = (
+        *made.first().ok_or("an entity")?,
+        *made.get(1).ok_or("a second entity")?,
+    );
+    // Records of every kind that names a type: added, replaced, removed, linked, unlinked.
+    world.insert_now(two, Anchor(11))?;
+    world.insert_now(two, Anchor(12))?;
+    world.remove_now(one, key::<Heat>(&world)?)?;
+    world.unrelate_now(key::<Leads>(&world)?, one, two)?;
+    world.relate_now(key::<Leads>(&world)?, two, one, &Leads)?;
+    world.destroy_now(*made.get(2).ok_or("a third entity")?)?;
+    let (records, gap) = log_after(&world, since)?;
+    assert!(!gap);
+    assert!(
+        records
+            .iter()
+            .any(|seen| seen.kind == StructureKind::Replace)
+    );
+    world.rekey(&types(&REVERSED)?)?;
+    // The same records, at the same versions, each naming the same type at its new key.
+    assert_eq!(log_after(&world, since)?, (records.clone(), false));
+    // The window of the reader stays: the records are kept for its steps, past the rule's.
+    for _ in 1..window {
+        next_boundary(&mut world)?;
+    }
+    assert_eq!(log_after(&world, since)?, (records, false));
+    Ok(())
+}
+
+#[test]
+fn rekey_keeps_replace_and_companions() -> Outcome {
+    let mut world = world()?;
+    let records = Arc::new(Mutex::new(Vec::new()));
+    world.add_structure_observer(Box::new(Keeper {
+        records: Arc::clone(&records),
+        anchor: Arc::new(Mutex::new(None)),
+    }));
+    let held = world.create_now(&mut member(1))?;
+    world.insert_now(held, Anchor(1))?;
+    world.rekey(&types(&REVERSED)?)?;
+    let taken = |records: &Arc<Mutex<Vec<_>>>| {
+        core::mem::take(&mut *records.lock().unwrap_or_else(PoisonError::into_inner))
+    };
+    taken(&records);
+    // A replacement of other bits records `Replace` for the anchor, at its new key; one of the
+    // same bits records nothing.
+    world.insert_now(held, Anchor(2))?;
+    world.insert_now(held, Anchor(2))?;
+    assert_eq!(
+        taken(&records),
+        [(StructureKind::Replace, Some(key::<Anchor>(&world)?))]
+    );
+    // A birth with a spot receives the mark, its companion, at its new key, of its starting
+    // value.
+    let born = world.create_now(&mut Bundle {
+        spot: Some(Spot(5)),
+        ..Bundle::default()
+    })?;
+    assert!(world.has(born, key::<Mark>(&world)?)?);
+    let mark = world.read_reflected(born, key::<Mark>(&world)?)?;
+    assert_eq!(
+        t3dd_reflect::value_as::<Mark>(&*mark).copied(),
+        Some(Mark(MARK_AT_START))
+    );
+    // Given later, the spot brings its companion with it, in one move.
+    drop(mark);
+    let later = world.create_now(&mut Bundle::default())?;
+    world.insert_now(later, Spot(6))?;
+    assert_eq!(
+        taken(&records).last(),
+        Some(&(StructureKind::Add, Some(key::<Mark>(&world)?)))
+    );
+    Ok(())
+}
+
+#[test]
+fn an_observer_that_keeps_a_key_reads_its_new_one() -> Outcome {
+    let mut world = world()?;
+    let anchor = Arc::new(Mutex::new(Some(key::<Anchor>(&world)?)));
+    world.add_structure_observer(Box::new(Keeper {
+        records: Arc::new(Mutex::new(Vec::new())),
+        anchor: Arc::clone(&anchor),
+    }));
+    let before = key::<Anchor>(&world)?;
+    world.rekey(&types(&REVERSED)?)?;
+    let told = *anchor.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_ne!(told, Some(before));
+    assert_eq!(told, Some(key::<Anchor>(&world)?));
+    Ok(())
+}
+
+#[test]
+fn a_type_new_gets_an_empty_store_and_one_held_nowhere_is_forgotten() -> Outcome {
+    // The module `second` held nothing: no entity, no gauge, no pong.
+    let mut world = world()?;
+    let lone = world.create_now(&mut Bundle {
+        speed: Some(Speed { x: 1.0 }),
+        ..Bundle::default()
+    })?;
+    let without_second = Modules {
+        components: &[&FIRST, &THIRD],
+        resources: &[&FIRST_RESOURCES],
+    };
+    let report = world.rekey(&types(&without_second)?)?;
+    // Three types of components, a resource and an event forgotten; one type new.
+    assert_eq!((report.types_forgotten, report.types_added), (5, 1));
+    assert_eq!(world.types().key_of::<Weight>(), None);
+    world.insert_now(lone, Extra(3))?;
+    assert_eq!(rows_of::<Extra>(&mut world)?, 1);
+    assert_eq!(rows_of::<Speed>(&mut world)?, 1);
+    // The module `second` comes back, empty, beside the third.
+    let all = Modules {
+        components: &[&FIRST, &SECOND, &THIRD],
+        resources: IN_ORDER.resources,
+    };
+    let report = world.rekey(&types(&all)?)?;
+    assert_eq!((report.types_forgotten, report.types_added), (0, 5));
+    assert_eq!(rows_of::<Weight>(&mut world)?, 0);
+    assert_eq!(rows_of::<Extra>(&mut world)?, 1);
+    Ok(())
+}
+
+#[test]
+fn a_writer_kept_records_at_the_new_keys() -> Outcome {
+    let mut world = world()?;
+    let held = world.create_now(&mut member(4))?;
+    let writer = world.add_writer(SystemId(NodeRank(1)))?;
+    // A round recorded and applied: the queues of its lanes hold room for an anchor.
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.insert(held, Anchor(1));
+    })?;
+    world.write_queued_now()?;
+    world.rekey(&types(&REVERSED)?)?;
+    // The same writer, its queues moved to the new keys: what it records lands on its type.
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.insert(held, Anchor(2));
+        deferred.insert(held, Weight(9.0));
+    })?;
+    let report = world.write_queued_now()?;
+    assert_eq!(report.refused, 0);
+    let anchor = world.read_reflected(held, key::<Anchor>(&world)?)?;
+    assert_eq!(
+        t3dd_reflect::value_as::<Anchor>(&*anchor).copied(),
+        Some(Anchor(2))
+    );
+    drop(anchor);
+    let weight = world.read_reflected(held, key::<Weight>(&world)?)?;
+    assert_eq!(
+        t3dd_reflect::value_as::<Weight>(&*weight).copied(),
+        Some(Weight(9.0))
+    );
+    Ok(())
+}

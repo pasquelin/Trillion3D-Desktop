@@ -15,13 +15,14 @@ use t3dd_tasks::BlockOutput;
 
 use crate::deferred::hooks::SystemId;
 use crate::deferred::sent::SentQueue;
-use crate::deferred::values::ValueQueue;
+use crate::deferred::values::{ValueQueue, references_by_key};
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
 use crate::entity::world::World;
 use crate::event::{EventKey, EventValues};
-use crate::registry::ComponentKey;
 use crate::registry::error::EcsError;
+use crate::registry::frozen::FrozenTypes;
+use crate::registry::{ComponentKey, KeyMap};
 use crate::stage::GraphSlot;
 use crate::storage::StoreOp;
 
@@ -517,6 +518,101 @@ impl DeferredCells {
             }
         }
         given_back
+    }
+}
+
+/// What the deferred changes of a world hold by key, at the new keys of its types, before it
+/// takes the place of its own (`DeferredCells::rekeyed`).
+pub(crate) struct RekeyedDeferred {
+    store_ops: Box<[AtomicRefCell<Vec<StoreOp>>]>,
+    sinks: Box<[AtomicRefCell<Option<crate::storage::SinkSlot>>]>,
+    references: Box<[bool]>,
+    /// An empty lane for each lane of each writer, in the order of the table and of the lanes:
+    /// its cells of the values and of the events take the queues of that lane.
+    lanes: Vec<Lane>,
+}
+
+impl DeferredCells {
+    /// Whether a deferred change waits: a writer whose records wait for an application, or
+    /// whose commands wait for the boundary, or a store with steps a plan left it. A table
+    /// borrowed elsewhere, which an exclusive call never meets, counts as waiting.
+    pub(crate) fn pending(&self) -> bool {
+        let Ok(table) = self.writers.try_borrow() else {
+            return true;
+        };
+        let waits = table.writers.iter().any(|writer| {
+            let state = writer.state.load(Ordering::Acquire);
+            state == round::WRITTEN
+                || (state == round::APPLIED && writer.sent.load(Ordering::Acquire))
+        });
+        waits
+            || self
+                .store_ops
+                .iter()
+                .any(|ops| ops.try_borrow().map_or(true, |ops| !ops.is_empty()))
+    }
+
+    /// The tables by key of `types` (the steps of the stores, the sinks, whether a value holds
+    /// a reference) and the cells of the values and of the events of each lane, empty, made
+    /// beside the world for its types given new keys (`World::rekey`): its first phase, which
+    /// changes nothing. Out of a frame: one allocation per table and per lane.
+    pub(crate) fn rekeyed(&self, types: &FrozenTypes) -> Result<RekeyedDeferred, EcsError> {
+        let components = types.len();
+        let events = types.events().len();
+        let table = self.writers.try_borrow().map_err(|_| EcsError::Busy)?;
+        let lanes = table
+            .writers
+            .iter()
+            .flat_map(|writer| writer.lanes.iter())
+            .map(|_| Lane::new(components, events))
+            .collect();
+        Ok(RekeyedDeferred {
+            store_ops: (0..components)
+                .map(|_| AtomicRefCell::new(Vec::new()))
+                .collect(),
+            sinks: (0..components).map(|_| AtomicRefCell::new(None)).collect(),
+            references: references_by_key(types),
+            lanes,
+        })
+    }
+
+    /// Takes the tables `rekeyed` made: the steps of each store (empty, their room kept), the
+    /// sink of each store and the queues of the values and of the events of each lane (empty,
+    /// their room kept) moved to their new keys; whether a value holds a reference read of the
+    /// new types. The writers stay, with their places, generations and lanes: a graph prepared
+    /// again finds the writer of each of its nodes by (graph, rank). The second phase of
+    /// `World::rekey`, only exchanges.
+    pub(crate) fn take_rekeyed(&mut self, rekeyed: RekeyedDeferred, map: &KeyMap) {
+        let RekeyedDeferred {
+            mut store_ops,
+            mut sinks,
+            references,
+            lanes,
+        } = rekeyed;
+        map.move_components(&mut store_ops, &mut self.store_ops);
+        self.store_ops = store_ops;
+        map.move_components(&mut sinks, &mut self.sinks);
+        self.sinks = sinks;
+        self.any_references = references.iter().any(|&holds| holds);
+        self.references = references;
+        let table = self.writers.get_mut();
+        let old_lanes = table
+            .writers
+            .iter_mut()
+            .flat_map(|writer| writer.lanes.iter_mut());
+        for (lane, mut made) in old_lanes.zip(lanes) {
+            map.move_components(&mut made.values, &mut lane.values);
+            lane.values = made.values;
+            map.move_events(&mut made.events, &mut lane.events);
+            lane.events = made.events;
+        }
+    }
+
+    /// Whether any store has a sink of removed rows; a sink borrowed elsewhere counts.
+    pub(crate) fn any_sink(&self) -> bool {
+        self.sinks
+            .iter()
+            .any(|slot| slot.try_borrow().map_or(true, |slot| slot.is_some()))
     }
 }
 

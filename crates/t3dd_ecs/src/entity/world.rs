@@ -19,7 +19,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
-use t3dd_alloc::{CacheAligned, TrimReport, TrimScope, declare_account};
+use t3dd_alloc::{CacheAligned, MemoryAccount, TrimReport, TrimScope, declare_account};
 use t3dd_base::{HasErrorCode, NanoDuration, StableId};
 use t3dd_collections::{BitSet, ContentHash, ContentHasher};
 use t3dd_reflect::{Reflect, Reflected, value_as};
@@ -31,7 +31,7 @@ use crate::change::{VersionRange, WorldVersion};
 use crate::deferred::AuthorityCheck;
 use crate::deferred::batch::BatchCounters;
 use crate::deferred::hooks::Hooks;
-use crate::deferred::lanes::DeferredCells;
+use crate::deferred::lanes::{DeferredCells, RekeyedDeferred};
 use crate::deferred::plan::{ApplyState, MovedEntities};
 use crate::deferred::values::references_by_key;
 use crate::entity::EntityHandle;
@@ -40,7 +40,7 @@ use crate::entity::keyed::KeyedColumn;
 use crate::entity::observer::{AppliedFrom, StructureKind, StructureObserver, StructureRecord};
 use crate::entity::pairs::{Linked, PairColumn};
 use crate::entity::table::{EntityTable, Location};
-use crate::event::EventCells;
+use crate::event::{EventCells, RekeyedEvents};
 use crate::identity::WorldSeed;
 use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, Predicted, StableIdentity};
@@ -49,14 +49,16 @@ use crate::registry::decl::{
     BundleValue, COMPANION_IN_ARCHETYPE, Component, ComponentDecl, OnTargetDestroyed, Storage,
     refuse_write_in_place,
 };
-use crate::registry::error::{BorrowNow, EcsError, codes};
+use crate::registry::error::{BorrowNow, EcsError, RekeyRefusal, codes};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::rules::{EcsRules, RuleField, RuleFields, RulesApplied};
-use crate::registry::{ArchetypeId, ComponentKey};
-use crate::resource::{NodeResources, ResourceCells, SettingsCopies, first_draw_key};
+use crate::registry::{ArchetypeId, ComponentKey, KeyMap, RekeyReport};
+use crate::resource::{
+    NodeResources, RekeyedResources, ResourceCells, SettingsCopies, first_draw_key,
+};
 use crate::storage::{
-    BlockIndex, Change, ChunkExclusive, LayoutsGuard, RowAt, RowMove, RowTarget, StoreGuard,
-    Stores, TakeOutAll,
+    BlockIndex, Change, ChunkExclusive, LayoutsGuard, RekeyedStores, RowAt, RowMove, RowTarget,
+    StoreGuard, Stores, TakeOutAll,
 };
 
 /// The memory account of the data of the components: the chunks of the columns and the pages
@@ -485,57 +487,14 @@ impl World {
         let entities_account =
             declare_account(ENTITIES_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
         let log_account = declare_account(LOG_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
+        let tables = TypeTables::of(types)?;
         let mut keyed = Vec::with_capacity(types.len());
         let mut pairs = Vec::with_capacity(types.len());
-        let mut relations = Vec::new();
-        let mut keyed_keys = Vec::new();
-        let mut replayed = BitSet::with_capacity(types.len());
-        if let Some(stable) = types.key_of::<StableIdentity>() {
-            replayed.insert(stable.index());
-        }
-        let mut companions = Vec::with_capacity(types.len());
         for key in types.keys() {
             let decl = types.decl(key)?;
-            if decl.replace_recorded && decl.has_column() {
-                replayed.insert(key.index());
-            }
-            // A companion outside this build would never be given, nor one of a type kept out
-            // of the archetypes (a declaration written by hand that changes its storage after
-            // naming it): refused with its type.
-            let companion = match decl.companion {
-                Some(_) if !decl.in_archetype() => {
-                    return Err(EcsError::DeclarationRefused {
-                        ty: decl.desc.stable_name,
-                        reason: COMPANION_IN_ARCHETYPE,
-                    });
-                }
-                Some(companion) => Some(types.key_of_decl(companion).ok_or(
-                    EcsError::DeclarationRefused {
-                        ty: decl.desc.stable_name,
-                        reason: "its companion is not declared in this build: declare the module of the companion too",
-                    },
-                )?),
-                None => None,
-            };
-            companions.push(companion);
-            let is_relation = decl.relation.is_some();
-            keyed.push(
-                (matches!(decl.storage, Storage::Keyed) && !is_relation)
-                    .then(|| AtomicRefCell::new((decl.ops().keyed)(page_bytes, storage_account))),
-            );
-            pairs.push(
-                is_relation
-                    .then(|| AtomicRefCell::new((decl.ops().pairs)(page_bytes, storage_account))),
-            );
-            if is_relation {
-                relations.push(key);
-            } else if matches!(decl.storage, Storage::Keyed) {
-                keyed_keys.push(key);
-            }
+            keyed.push(keyed_cell(decl, page_bytes, storage_account));
+            pairs.push(pair_cell(decl, page_bytes, storage_account));
         }
-        relations.sort_unstable_by_key(|key| types.name_of(*key));
-        let mut outside: Vec<ComponentKey> = keyed_keys.iter().chain(&relations).copied().collect();
-        outside.sort_unstable_by_key(|key| types.name_of(*key));
         let references = references_by_key(types);
         let stores = Stores::new(types, storage_account)?;
         let archetypes = ArchetypeGraph::new(types, &rules)?;
@@ -561,13 +520,13 @@ impl World {
             ))),
             archetypes: AtomicRefCell::new(archetypes),
             stable_index: AtomicRefCell::new(StableIndex::default()),
-            stable_key: types.key_of::<StableIdentity>(),
-            relations_by_name: relations.into_boxed_slice(),
-            keyed_keys: keyed_keys.into_boxed_slice(),
-            replayed_remote: replayed_remote(&replayed, types),
-            replayed,
-            companions: companions.into_boxed_slice(),
-            outside_by_name: outside.into_boxed_slice(),
+            stable_key: tables.stable_key,
+            relations_by_name: tables.relations_by_name,
+            keyed_keys: tables.keyed_keys,
+            replayed_remote: tables.replayed_remote,
+            replayed: tables.replayed,
+            companions: tables.companions,
+            outside_by_name: tables.outside_by_name,
             identity_order: AtomicRefCell::new(Vec::new()),
             link_order: AtomicRefCell::new(Vec::new()),
             component_hashers: AtomicRefCell::new(Vec::new()),
@@ -3028,6 +2987,282 @@ fn replayed_remote(replayed: &BitSet, types: &FrozenTypes) -> BitSet {
     remote
 }
 
+/// What a world reads of its types by key, made of the types alone: when the world is made,
+/// and when its types are given new keys (`World::rekey`), so that nothing of it stays at the
+/// old keys.
+struct TypeTables {
+    stable_key: Option<ComponentKey>,
+    relations_by_name: Box<[ComponentKey]>,
+    keyed_keys: Box<[ComponentKey]>,
+    replayed: BitSet,
+    replayed_remote: BitSet,
+    companions: Box<[Option<ComponentKey>]>,
+    outside_by_name: Box<[ComponentKey]>,
+}
+
+impl TypeTables {
+    /// The tables of `types`. A companion outside this build would never be given, nor one of
+    /// a type kept out of the archetypes (a declaration written by hand that changes its
+    /// storage after naming it): refused with its type.
+    fn of(types: &FrozenTypes) -> Result<Self, EcsError> {
+        let mut relations = Vec::new();
+        let mut keyed_keys = Vec::new();
+        let mut replayed = BitSet::with_capacity(types.len());
+        let stable_key = types.key_of::<StableIdentity>();
+        if let Some(stable) = stable_key {
+            replayed.insert(stable.index());
+        }
+        let mut companions = Vec::with_capacity(types.len());
+        for key in types.keys() {
+            let decl = types.decl(key)?;
+            if decl.replace_recorded && decl.has_column() {
+                replayed.insert(key.index());
+            }
+            let companion = match decl.companion {
+                Some(_) if !decl.in_archetype() => {
+                    return Err(EcsError::DeclarationRefused {
+                        ty: decl.desc.stable_name,
+                        reason: COMPANION_IN_ARCHETYPE,
+                    });
+                }
+                Some(companion) => Some(types.key_of_decl(companion).ok_or(
+                    EcsError::DeclarationRefused {
+                        ty: decl.desc.stable_name,
+                        reason: "its companion is not declared in this build: declare the module of the companion too",
+                    },
+                )?),
+                None => None,
+            };
+            companions.push(companion);
+            if decl.relation.is_some() {
+                relations.push(key);
+            } else if matches!(decl.storage, Storage::Keyed) {
+                keyed_keys.push(key);
+            }
+        }
+        relations.sort_unstable_by_key(|key| types.name_of(*key));
+        let mut outside: Vec<ComponentKey> = keyed_keys.iter().chain(&relations).copied().collect();
+        outside.sort_unstable_by_key(|key| types.name_of(*key));
+        Ok(Self {
+            stable_key,
+            relations_by_name: relations.into_boxed_slice(),
+            keyed_keys: keyed_keys.into_boxed_slice(),
+            replayed_remote: replayed_remote(&replayed, types),
+            replayed,
+            companions: companions.into_boxed_slice(),
+            outside_by_name: outside.into_boxed_slice(),
+        })
+    }
+
+    /// Puts the tables in `cells`, those it had dropped.
+    fn put_in(self, cells: &mut WorldCells) {
+        cells.stable_key = self.stable_key;
+        cells.relations_by_name = self.relations_by_name;
+        cells.keyed_keys = self.keyed_keys;
+        cells.replayed = self.replayed;
+        cells.replayed_remote = self.replayed_remote;
+        cells.companions = self.companions;
+        cells.outside_by_name = self.outside_by_name;
+    }
+}
+
+/// The keyed store of the type of `decl`, empty, for a keyed type that is not a link; `None`
+/// for any other type.
+fn keyed_cell(decl: &ComponentDecl, page_bytes: u32, account: MemoryAccount) -> Option<KeyedCell> {
+    (matches!(decl.storage, Storage::Keyed) && decl.relation.is_none())
+        .then(|| AtomicRefCell::new((decl.ops().keyed)(page_bytes, account)))
+}
+
+/// The store of pairs of the type of `decl`, empty, for a link; `None` for any other type.
+fn pair_cell(decl: &ComponentDecl, page_bytes: u32, account: MemoryAccount) -> Option<PairCell> {
+    decl.relation
+        .is_some()
+        .then(|| AtomicRefCell::new((decl.ops().pairs)(page_bytes, account)))
+}
+
+/// The tables of a world at the new keys of its types, made beside it by the first phase of
+/// `World::rekey`, which changes nothing; the second phase takes them all, only by exchanges.
+struct Rekeyed {
+    types: FrozenTypes,
+    tables: TypeTables,
+    stores: RekeyedStores,
+    /// The keyed stores and the stores of pairs, by new key: empty for a type new, nothing for
+    /// a type kept, whose own takes the place.
+    keyed: Box<[Option<KeyedCell>]>,
+    pairs: Box<[Option<PairCell>]>,
+    archetypes: ArchetypeGraph,
+    deferred: RekeyedDeferred,
+    resources: RekeyedResources,
+    events: RekeyedEvents,
+    /// The room of the lists a creation or an insertion fills, for the count of the new types.
+    seen: BitSet,
+    staged: Vec<ComponentKey>,
+    wanting: Vec<(ComponentKey, &'static ComponentDecl)>,
+    inserting: Vec<Inserting>,
+}
+
+impl Rekeyed {
+    /// The first phase of `World::rekey` on `world`, to the types `types` by `map`: every table
+    /// of the new keys made, and what the world still holds of a type `types` forgets refused
+    /// (`TypeGone`), in the order of the keys of the world: archetypes, keyed stores and stores
+    /// of pairs, resources, events. Reads the world, writes nothing in it.
+    fn made(world: &World, types: &FrozenTypes, map: &KeyMap) -> Result<Self, EcsError> {
+        let cells: &WorldCells = &world.cells;
+        let old = &cells.types;
+        let archetypes = cells.archetypes()?.rekeyed(old, types, map)?;
+        for key in old.keys().filter(|&key| map.component(key).is_none()) {
+            // A store borrowed elsewhere, which an exclusive call never meets, counts as holding.
+            let keyed = cells
+                .keyed(key)
+                .is_ok_and(|cell| cell.try_borrow().map_or(true, |store| store.len() > 0));
+            let linked = cells
+                .pairs(key)
+                .is_ok_and(|cell| cell.try_borrow().map_or(true, |store| store.len() > 0));
+            if keyed || linked {
+                return Err(EcsError::RekeyRefused {
+                    ty: Some(old.name_of(key)),
+                    reason: RekeyRefusal::TypeGone,
+                });
+            }
+        }
+        let resources = cells
+            .resources
+            .rekeyed(old.resources(), types.resources(), map)?;
+        let events = cells.events.rekeyed(
+            old.events(),
+            types.events(),
+            map,
+            world.rules.events_retention_steps,
+        )?;
+        let tables = TypeTables::of(types)?;
+        let page_bytes = world.rules.facts.page_bytes;
+        let account = cells.stores.account();
+        let mut keyed = Vec::with_capacity(types.len());
+        let mut pairs = Vec::with_capacity(types.len());
+        for (key, from) in types.keys().zip(map.components_from()) {
+            let decl = types.decl(key)?;
+            let new = from.is_none();
+            keyed.push(keyed_cell(decl, page_bytes, account).filter(|_| new));
+            pairs.push(pair_cell(decl, page_bytes, account).filter(|_| new));
+        }
+        Ok(Self {
+            types: types.clone(),
+            tables,
+            stores: cells.stores.rekeyed(types, map)?,
+            keyed: keyed.into_boxed_slice(),
+            pairs: pairs.into_boxed_slice(),
+            archetypes,
+            deferred: cells.deferred.rekeyed(types)?,
+            resources,
+            events,
+            seen: BitSet::with_capacity(types.len()),
+            staged: Vec::with_capacity(types.len()),
+            wanting: Vec::with_capacity(types.len()),
+            inserting: Vec::with_capacity(types.len()),
+        })
+    }
+}
+
+impl World {
+    /// Gives the types of the world the keys of `types`, a new freeze of the same types (a
+    /// reload of the code of the game in which they keep their shapes): out of a step, in the
+    /// service batch, exclusive. Each type of the world, its resources and its events included,
+    /// is found in `types` by its stable name or a former name; its rows keep their columns,
+    /// their chunks, their marks and the version of their type, never copied, and no system is
+    /// woken for it; the entities, their places, the numbers of the archetypes and their order
+    /// do not move. The records kept in the structure log are written again at the new keys,
+    /// so that a reader reads them without a gap; a type `types` forgets, of which the world
+    /// holds nothing, is forgotten; a type new gets an empty store. The graphs are then built
+    /// again from the types of the world and the world prepared for them: a graph, a node, a
+    /// query or a creation batch made for the types before is refused (`ecs.types_changed`,
+    /// `WrongType` for a batch). Each observer of the structure is told
+    /// (`StructureObserver::rekeyed`).
+    ///
+    /// Two phases: the first checks everything and makes every table at the new keys beside
+    /// the world, without touching it; the second only exchanges the tables, nothing that can
+    /// fail. A refusal therefore leaves the world as it was: `StepOpen`, `BindingOpen`, and
+    /// `ecs.rekey_refused` (`RekeyRefused`) while a share of its storage lives
+    /// (`SharesAlive`), while a deferred change or command waits (`DeferredPending`), for a
+    /// type of another shape, version or type of value (`LayoutChanged`), declared otherwise
+    /// (`DeclarationChanged`), or that `types` forgets while the world holds it (`TypeGone`).
+    /// Out of a frame: linear in the types, the archetypes, the lanes and the records of the
+    /// log, never in the entities.
+    pub fn rekey(&mut self, types: &FrozenTypes) -> Result<RekeyReport, EcsError> {
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
+        if self.cells.bindings.load(Ordering::Acquire) > 0 {
+            return Err(EcsError::BindingOpen);
+        }
+        let refused = |reason| EcsError::RekeyRefused { ty: None, reason };
+        let shares = self.cells.shares.load(Ordering::Acquire);
+        if shares > 0 || Arc::get_mut(&mut self.cells).is_none() {
+            // Every holder of the storage but the world is a share: the count says them.
+            let held = Arc::strong_count(&self.cells).saturating_sub(1);
+            let shares = shares.max(u32::try_from(held).unwrap_or(u32::MAX));
+            return Err(refused(RekeyRefusal::SharesAlive { shares }));
+        }
+        if self.apply.planned || self.cells.deferred.pending() {
+            return Err(refused(RekeyRefusal::DeferredPending));
+        }
+        let map = self.cells.types.key_map_to(types)?;
+        let made = Rekeyed::made(self, types, &map)?;
+        let Some(cells) = Arc::get_mut(&mut self.cells) else {
+            return Err(refused(RekeyRefusal::SharesAlive { shares: 0 }));
+        };
+        // From here, only exchanges: the world takes every table of the new keys at once.
+        let Rekeyed {
+            types,
+            tables,
+            stores,
+            mut keyed,
+            mut pairs,
+            archetypes,
+            deferred,
+            resources,
+            events,
+            seen,
+            staged,
+            wanting,
+            inserting,
+        } = made;
+        let archetype_count = u32::try_from(archetypes.len()).unwrap_or(u32::MAX);
+        cells.stores.take_rekeyed(stores, &map);
+        map.move_components(&mut keyed, &mut cells.keyed);
+        cells.keyed = keyed;
+        map.move_components(&mut pairs, &mut cells.pairs);
+        cells.pairs = pairs;
+        *cells.archetypes.get_mut() = archetypes;
+        let log_records = cells.log.get_mut().rekey(&map);
+        cells.deferred.take_rekeyed(deferred, &map);
+        cells.resources.take_rekeyed(resources, &map);
+        cells.events.take_rekeyed(events, &map);
+        cells.run_versions.forget_nodes();
+        tables.put_in(cells);
+        cells.types = types;
+        self.hooks.any_sink = cells.deferred.any_sink();
+        // The tables of the types written by each graph go with the graphs: each is prepared
+        // again for one built from the new types.
+        self.node_writes = NodeWrites::default();
+        self.node_resources = NodeResources::default();
+        self.seen = seen;
+        self.staged = staged;
+        self.wanting = wanting;
+        self.inserting = inserting;
+        for registered in &mut self.observers {
+            registered.observer.rekeyed(&map);
+        }
+        let (types_kept, types_added, types_forgotten) = map.counts();
+        Ok(RekeyReport {
+            types_kept,
+            types_added,
+            types_forgotten,
+            archetypes: archetype_count,
+            log_records,
+        })
+    }
+}
+
 /// The bytes of `capacity` values of `size` bytes.
 fn capacity_bytes(capacity: usize, size: usize) -> u64 {
     u64::try_from(capacity.saturating_mul(size)).unwrap_or(u64::MAX)
@@ -3184,6 +3419,24 @@ impl StorageBinding {
     /// graph was compiled for.
     pub fn world(&self) -> WorldId {
         self.cells.id
+    }
+
+    /// The number of the freeze of the types of the world of the binding
+    /// (`FrozenTypes::stamp`), which cannot change while it lives (`World::rekey` refuses a
+    /// binding open): a node compares it with the types it was built for.
+    pub fn types_stamp(&self) -> u64 {
+        self.cells.types.stamp()
+    }
+
+    /// Refuses this binding for a node built for the types of another freeze than `stamp`
+    /// (`ecs.types_changed`): types given new keys since (`World::rekey`). One comparison per
+    /// node, at its binding, never at a step.
+    pub(crate) fn refuse_other_types(&self, stamp: u64) -> Result<(), EcsError> {
+        if self.types_stamp() == stamp {
+            Ok(())
+        } else {
+            Err(EcsError::TypesChanged)
+        }
     }
 
     /// A share of the storage, for one node that reaches it.

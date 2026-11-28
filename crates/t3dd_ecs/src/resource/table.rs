@@ -8,7 +8,9 @@ use core::any::TypeId;
 use t3dd_collections::FastMap;
 use t3dd_reflect::TypeDesc;
 
-use crate::registry::error::EcsError;
+use crate::registry::KeyTable;
+use crate::registry::error::{EcsError, RekeyRefusal};
+use crate::registry::frozen::{match_by_name, same_shape};
 
 /// What a frozen table reads of a declaration.
 pub(crate) trait Declared: 'static {
@@ -16,6 +18,9 @@ pub(crate) trait Declared: 'static {
     fn desc(&self) -> &'static TypeDesc;
     /// The identity of the type in this binary.
     fn value_type(&self) -> TypeId;
+    /// Whether `other`, of the same type, is declared as `self`: what the world made for it
+    /// holds for `other` too.
+    fn same_declaration(&self, other: &Self) -> bool;
 }
 
 /// The declarations of one kind, in their order, found by their type.
@@ -100,5 +105,53 @@ impl<D: Declared> FrozenTable<D> {
     /// The rank of the declaration of the type `id`.
     pub(crate) fn rank_of(&self, id: TypeId) -> Option<u16> {
         self.by_type.get(&id).copied()
+    }
+
+    /// The rank in `new` of each declaration of `self`, by its rank, and the rank in `self` of
+    /// each of `new`: found by stable name, then by a former name (`World::rekey`). A type
+    /// found of another type of value, shape or version is refused (`LayoutChanged`), one
+    /// declared otherwise too (`DeclarationChanged`). Out of a frame: the table of the names of
+    /// `new` is made for the call.
+    pub(crate) fn ranks_in(&self, new: &Self) -> Result<KeyTable<usize>, EcsError> {
+        let names = |table: &Self| -> Vec<&'static str> {
+            table
+                .entries
+                .iter()
+                .map(|(decl, _)| decl.desc().stable_name)
+                .collect()
+        };
+        let mut found: FastMap<&'static str, usize> = FastMap::default();
+        for (at, (decl, _)) in new.entries.iter().enumerate() {
+            let desc = decl.desc();
+            found.insert(desc.stable_name, at);
+            for alias in desc.aliases {
+                found.entry(alias).or_insert(at);
+            }
+        }
+        match_by_name(
+            &names(self),
+            &names(new),
+            |name| found.get(name).copied(),
+            |old_at, new_at| {
+                let (Some(&(was, _)), Some(&(is, _))) =
+                    (self.entries.get(old_at), new.entries.get(new_at))
+                else {
+                    return Err(EcsError::UnknownType);
+                };
+                let refused = |reason| {
+                    Err(EcsError::RekeyRefused {
+                        ty: Some(was.desc().stable_name),
+                        reason,
+                    })
+                };
+                if was.value_type() != is.value_type() || !same_shape(was.desc(), is.desc()) {
+                    return refused(RekeyRefusal::LayoutChanged);
+                }
+                if !was.same_declaration(is) {
+                    return refused(RekeyRefusal::DeclarationChanged);
+                }
+                Ok(())
+            },
+        )
     }
 }

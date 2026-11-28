@@ -24,6 +24,7 @@ use t3dd_alloc::MemoryAccount;
 
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::observer::StructureRecord;
+use crate::registry::KeyMap;
 use crate::registry::error::EcsError;
 use crate::registry::rules::at_most;
 use crate::settings::EcsLogSettings;
@@ -529,6 +530,17 @@ impl StructureLog {
             }
         }
         read
+    }
+
+    /// Writes every record kept again at the new key of its type (`World::rekey`), in place:
+    /// the versions, the segments and the windows of the readers stay, so that a reader reads
+    /// after the new keys what it would have read before, at them, without a gap. Returns the
+    /// records written. Linear in the records kept; nothing allocated, nothing that can fail.
+    pub(crate) fn rekey(&mut self, map: &KeyMap) -> u64 {
+        for record in self.records.iter_mut() {
+            *record = record.rekeyed(map);
+        }
+        u64::try_from(self.records.len()).unwrap_or(u64::MAX)
     }
 
     /// The steps whose segment passed `ecs.log.max_bytes` alone.

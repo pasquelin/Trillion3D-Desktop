@@ -202,6 +202,9 @@ struct Seen {
 /// The node of a parallel system of body `B`.
 pub(crate) struct SystemNode<B: SystemBody> {
     world: WorldId,
+    /// The freeze of the types it was built for: a binding of a world whose types were given
+    /// new keys since is refused (`ecs.types_changed`).
+    stamp: u64,
     /// The mode of authority it was built for: a binding of a world of another mode is refused.
     authority: AuthorityCheck,
     rank: NodeRank,
@@ -452,8 +455,10 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
     }
 
     fn bind_to(&mut self, binding: &mut StorageBinding) -> Result<(), EcsError> {
-        // The mode of the world may have changed since the graph was prepared.
+        // The mode of the world may have changed since the graph was prepared, and its types
+        // taken new keys.
         binding.refuse_other(self.world, self.authority)?;
+        binding.refuse_other_types(self.stamp)?;
         let share = binding.share();
         // Told when a step is abandoned; registered before any field changes.
         share.cells.run_versions.register(&self.rewind)?;
@@ -567,6 +572,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
     let rewind = Arc::new(NodeRewind::new(deadline.clone(), kept));
     let node = SystemNode::<B> {
         world: setup.world,
+        stamp: setup.types.stamp(),
         authority: setup.authority,
         rank: setup.rank,
         activation,
@@ -764,6 +770,9 @@ pub type ExclusiveRun = fn(&mut World) -> Result<(), EcsError>;
 /// The node of an exclusive system: a barrier that receives the world.
 pub(crate) struct ExclusiveSystem {
     world: WorldId,
+    /// The freeze of the types it was built for: a binding of a world whose types were given
+    /// new keys since is refused (`ecs.types_changed`).
+    stamp: u64,
     /// The mode of authority it was built for: a binding of a world of another mode is refused.
     authority: AuthorityCheck,
     run: ExclusiveRun,
@@ -801,9 +810,13 @@ impl ExclusiveTask for ExclusiveSystem {
     }
 
     fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
-        // Another world, then another mode, as the other nodes refuse them: an exclusive system
-        // of the authority built for a world that was its own would run on a client.
-        StorageBinding::bind_exclusive(binding, self.world, self.authority).map(|_| ())
+        // Another world, then another mode, then other types, as the other nodes refuse them:
+        // an exclusive system of the authority built for a world that was its own would run on
+        // a client.
+        let binding = StorageBinding::bind_exclusive(binding, self.world, self.authority)?;
+        binding
+            .refuse_other_types(self.stamp)
+            .map_err(|error| BindError { code: error.code() })
     }
 }
 
@@ -843,6 +856,7 @@ pub fn build_exclusive(
         shared: Vec::new(),
         node: StageNode::Exclusive(ExclusiveSystem {
             world: setup.world,
+            stamp: setup.types.stamp(),
             authority: setup.authority,
             run,
         }),

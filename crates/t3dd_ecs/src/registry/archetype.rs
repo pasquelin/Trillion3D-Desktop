@@ -6,10 +6,10 @@
 
 use t3dd_collections::{BitSet, FastMap};
 
-use crate::registry::error::EcsError;
+use crate::registry::error::{EcsError, RekeyRefusal};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::rules::{EcsRules, rows_per_chunk_rule};
-use crate::registry::{ArchetypeId, ComponentKey};
+use crate::registry::{ArchetypeId, ComponentKey, KeyMap};
 
 /// One archetype: its types, and what follows from them.
 #[derive(Debug)]
@@ -171,6 +171,65 @@ impl ArchetypeGraph {
             source.edges.insert(edge, to);
         }
         Ok((to, created))
+    }
+
+    /// The same graph at the new keys of `map`, the types of `types` (`World::rekey`), made
+    /// beside the world, which takes it whole: each archetype keeps its number, its rows by
+    /// chunk and the bytes of its rows; its keys, its columns, its group key and the order of
+    /// its stable names are those of the new types, sorted again; its edges and the table that
+    /// finds it by its types follow. Refused (`TypeGone`) when an archetype, even empty,
+    /// holds a type `types` forgets. Linear in the types of the archetypes and their edges.
+    pub(crate) fn rekeyed(
+        &self,
+        old: &FrozenTypes,
+        types: &FrozenTypes,
+        map: &KeyMap,
+    ) -> Result<Self, EcsError> {
+        let renamed = |key: ComponentKey| {
+            map.component(key).ok_or(EcsError::RekeyRefused {
+                ty: Some(old.name_of(key)),
+                reason: RekeyRefusal::TypeGone,
+            })
+        };
+        let renamed_all = |keys: &[ComponentKey]| -> Result<Box<[ComponentKey]>, EcsError> {
+            keys.iter().map(|&key| renamed(key)).collect()
+        };
+        let mut archetypes = Vec::with_capacity(self.archetypes.len());
+        let mut by_keys = FastMap::default();
+        for (id, archetype) in self.iter() {
+            let mut keys = renamed_all(&archetype.keys)?;
+            keys.sort_unstable();
+            let mut columns = renamed_all(&archetype.columns)?;
+            columns.sort_unstable();
+            let mut bits = BitSet::with_capacity(types.len());
+            for key in keys.iter() {
+                bits.insert(key.index());
+            }
+            let mut edges = FastMap::default();
+            for (&edge, &to) in &archetype.edges {
+                let key = ComponentKey(u16::try_from(edge >> 1).map_err(|_| EcsError::Full)?);
+                edges.insert((u32::from(renamed(key)?.raw()) << 1) | (edge & 1), to);
+            }
+            // A type found by a former name has another stable name: sorted again.
+            let mut by_name = keys.clone();
+            by_name.sort_unstable_by_key(|key| types.name_of(*key));
+            by_keys.insert(keys.clone(), id);
+            archetypes.push(Archetype {
+                keys,
+                bits,
+                by_name,
+                columns,
+                rows_per_chunk: archetype.rows_per_chunk,
+                row_bytes: archetype.row_bytes,
+                group_key: archetype.group_key.map(renamed).transpose()?,
+                edges,
+            });
+        }
+        Ok(Self {
+            archetypes,
+            by_keys,
+            chunk_target: self.chunk_target,
+        })
     }
 
     /// Creates the archetype of `keys`, sorted.
