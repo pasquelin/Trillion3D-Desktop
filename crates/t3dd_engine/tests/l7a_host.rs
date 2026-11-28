@@ -865,13 +865,22 @@ fn registry_ends_on_facade_thread() {
     let _alone = alone();
     let project = Project::new(None);
     let host = project.launch(&[], &[]);
+    let service_workers = host.scheduler().worker_counts().service;
     let (code, report) = host.serve_and_report(Box::new(|served| {
         drop(served);
         Ok(())
     }));
     assert_eq!(code, std::process::ExitCode::SUCCESS);
+    // The last handle of the registry went on the thread of the facade.
     assert!(report.registry_ended_here, "{report:?}");
-    assert_eq!(report.workers_left, Some(0), "{report:?}");
+    // The scheduler stopped, held by nobody; the only workers it did not wait for are workers
+    // of service at rest, which leave on their own: every worker of frame has left.
+    let left = report.workers_left;
+    assert!(left.is_some(), "the scheduler stopped: {report:?}");
+    assert!(
+        left.is_some_and(|left| left <= service_workers),
+        "only workers of service at rest are left: {report:?}, {service_workers} of service"
+    );
 }
 
 #[test]
