@@ -118,7 +118,8 @@ at your next request or after a read that watches; it is never lost. At `2026-07
 only on a stream that asked it (`resourcesListChanged`, `toolsListChanged`), after its
 acknowledgment, never outside a stream; at `2025-11-25`, `notifications/tools/list_changed`
 and `notifications/resources/list_changed` go on the connection, before the answer of your
-next request.
+next request of the tools or the resources (`tools/list`, `tools/call`, `resources/…`; not
+`ping`, `initialize` nor `server/discover`).
 
 ## Settings
 
