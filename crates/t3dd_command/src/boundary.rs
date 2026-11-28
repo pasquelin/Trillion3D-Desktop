@@ -314,13 +314,6 @@ impl TrackCommands {
         self.deferred.len()
     }
 
-    /// The places of the inbound queue of the track, those its queue was made with at the
-    /// first opening of its place (kept by a track opened again): what its table of reads
-    /// (`BoundaryReads::new`) is sized by.
-    pub fn inbound_places(&self) -> NonZeroUsize {
-        self.capacity
-    }
-
     /// The number of game actions waiting for their date.
     pub fn dated(&self) -> usize {
         self.dated.len()

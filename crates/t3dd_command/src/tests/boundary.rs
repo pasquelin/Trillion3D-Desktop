@@ -258,10 +258,12 @@ fn track_opened_again_keeps_the_places_of_its_queue() -> Outcome {
     values.inbound_capacity = first;
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
     let mut track = Track::open(&registry, MAIN)?;
-    let places = track.commands.inbound_places();
+    let queue_places = || registry.track(MAIN).map(|main| main.places);
+    let places = queue_places().ok_or("the queue of the main track")?;
     assert_eq!(u32::try_from(places.get())?, first);
     // Closed, the setting changed smaller then larger, opened again: the queue it keeps is
-    // the one of its first opening, and so are the places its tables are sized by.
+    // the one of its first opening, and so are the places its tables are sized by (the
+    // full queue below is taken in one boundary).
     for changed in [INBOUND_CAPACITY_LEAST, 2 * first] {
         registry.close_track(MAIN);
         registry
@@ -269,7 +271,7 @@ fn track_opened_again_keeps_the_places_of_its_queue() -> Outcome {
             .inbound_capacity
             .store(changed, Ordering::Relaxed);
         track.commands = registry.open_track(MAIN, &track.limits)?;
-        assert_eq!(track.commands.inbound_places(), places, "after {changed}");
+        assert_eq!(queue_places(), Some(places), "after {changed}");
     }
     track.world = TestWorld::new(&track.limits, &track.commands);
     // A full queue: every call taken, none lost, none refused.
