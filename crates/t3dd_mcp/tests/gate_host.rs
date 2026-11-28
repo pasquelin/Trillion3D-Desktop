@@ -712,21 +712,14 @@ fn link_interrupted_reads_as_an_envelope() -> Outcome {
     let (registry, _boundary) = registry()?;
     let gate = gate(&registry)?;
     gate.close();
-    let answer = json_of(&gate.call(&HostCall::new("relay.value.get", &value_args(1))))?;
-    // The form of an envelope as `t3dd_command` describes it, for a command whose result is an
-    // object: every member it requires, each of its type.
-    let schema = t3dd_command::envelope_schema(json!({"type": "object"}));
-    let validator = jsonschema::validator_for(&schema).map_err(|error| error.to_string())?;
-    let faults: Vec<String> = validator
-        .iter_errors(&answer)
-        .map(|error| format!("{error} at {}", error.instance_path()))
-        .collect();
-    assert!(faults.is_empty(), "{faults:#?}\n{answer}");
-    // A code of the grammar of the codes of the foundation, retryable.
-    let code = answer["error"]["code"].as_str().ok_or("a code")?;
-    assert_eq!(code, "link.interrupted");
-    assert!(t3dd_base::is_valid_error_code(code));
-    assert_eq!(answer["error"]["retryable"], true);
+    // A call after the close hears `link.interrupted`, the envelope `t3dd_command` makes (its
+    // form is checked there).
+    let answer = gate.call(&HostCall::new("relay.value.get", &value_args(1)));
+    assert!(
+        interrupted(&answer)?,
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
     // Read by the server as any envelope: the result of a tool that failed.
     let mut server = McpServer::new(Box::new(gate.clone()), McpSettings::default());
     let mut written = Vec::new();
@@ -748,7 +741,10 @@ fn link_interrupted_reads_as_an_envelope() -> Outcome {
         .ok_or("the answer of the call")?;
     let result = &answer["result"];
     assert_eq!(result["isError"], true, "{result}");
-    assert_eq!(result["structuredContent"]["error"]["code"], code);
+    assert_eq!(
+        result["structuredContent"]["error"]["code"],
+        "link.interrupted"
+    );
     Ok(())
 }
 
