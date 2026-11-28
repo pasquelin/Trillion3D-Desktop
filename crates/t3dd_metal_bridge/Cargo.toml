@@ -5,6 +5,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+# The test binaries are those `[[test]]` names: `tests/common.rs` is the helpers they share,
+# included by `#[path]`, not a binary of its own.
+autotests = false
 
 # Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
 # tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».

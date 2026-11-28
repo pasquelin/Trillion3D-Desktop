@@ -127,7 +127,8 @@ pub fn main_thread() -> Result<MainThreadMarker, BridgeError> {
 pub enum FinalCopy {
     /// A render pass whose target is the layer's image: the layer stays a render target only
     /// (`framebufferOnly`, its fastest setting). Its pass needs a shader, which comes with
-    /// writing of pipelines: [`crate::NativeBatch::present`] refuses it until then (`gpu.path_blocked`).
+    /// writing of pipelines: [`crate::NativeBatch::present`] refuses it until then
+    /// (`gpu.path_blocked`).
     Compose,
     /// A copy of the output image into the layer's image: the layer is set with `framebufferOnly`
     /// false, as the copy requires (P84).
@@ -689,7 +690,8 @@ static NEXT_SURFACE: AtomicU64 = AtomicU64::new(0);
 
 /// Creates the surface of the view of `window`, on the main thread (F21 `create_surface`; P154,
 /// P169, P170): a handle of another kind than AppKit (macOS) or UIKit (iOS, iPadOS), or a view of
-/// another class, is refused by its name before any message (`gpu.surface.window_kind_unsupported`).
+/// another class, is refused by its name before any message
+/// (`gpu.surface.window_kind_unsupported`).
 /// The layer is made for `device`, at `extent`, with `desc` (P84, P111); its child view (AppKit) or
 /// the layer itself (UIKit) goes in the table of the main thread. Off the image: it allocates.
 pub fn create_surface(
@@ -846,7 +848,8 @@ impl BridgeSurface {
 
     /// Takes the size the layer has now, after `resize_layer` on the main thread (F21
     /// `recreate`; P89): the generation moves on, the images held of the chain before are let go,
-    /// and those still out are refused at their presentation. Never waits; the link, posed on the layer, is not touched.
+    /// and those still out are refused at their presentation. Never waits; the link, posed on the
+    /// layer, is not touched.
     pub fn recreate(&mut self) {
         let size = self.layer.0.drawableSize();
         self.extent = LayerExtent {
@@ -1127,7 +1130,8 @@ impl SurfaceImage {
     }
 
     /// Marks the image as presented at a time (P158): refused if its surface has a link, or gets
-    /// one meanwhile (`gpu.surface.target_time_with_link`); else no link is accepted until the image
+    /// one meanwhile (`gpu.surface.target_time_with_link`); else no link is accepted until the
+    /// image
     /// dies. Two operations in sequential consistency, and one more if refused.
     pub(crate) fn aim_at_a_time(&mut self) -> Result<(), BridgeError> {
         if self.timed {

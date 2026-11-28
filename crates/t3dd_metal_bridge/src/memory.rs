@@ -861,6 +861,18 @@ impl BindTable {
     /// that commits the residency set holding the resource writes `value` in it. The stack is
     /// chained in the cases: nothing is allocated. `Release` on the swap: the link, the value and
     /// the view are seen by the service point that takes the stack.
+    ///
+    /// **A case is on the stack at most once**, else its chain would loop and the service point
+    /// would never end: it is pushed by the creation of its view, once, or put back by the
+    /// service point that took the whole stack off; and its case cannot be taken again while it
+    /// is on the stack, because a view retired leaves the stack at the first service point after
+    /// its retirement (`ViewWait::Gone`), and its release, which gives its case back, waits for
+    /// `K` to reach the epoch read after its empty descriptor, so for a service point after that
+    /// one (§3.12, `K < E`).
+    ///
+    /// The case is one [`BindTable::take`] gave, so inside the three arrays of the stack, which
+    /// have the length of the cases, and below `u32::MAX`: a case outside them is never given,
+    /// said by an assertion of development, and pushes nothing.
     pub(crate) fn wait_for_residency(&self, case: usize, view: NativeSlot, value: u64) {
         let (Some(next), Some(written), Some(viewer), Ok(index)) = (
             self.waiting_next.get(case),
@@ -868,6 +880,7 @@ impl BindTable {
             self.waiting_view.get(case),
             u32::try_from(case),
         ) else {
+            debug_assert!(false, "the case {case} was not given by the table");
             return;
         };
         written.store(value, Ordering::Relaxed);
@@ -905,8 +918,10 @@ impl BindTable {
             match table.view_wait(view) {
                 ViewWait::Ready => {
                     let value = self.waiting_value[index].load(Ordering::Relaxed);
-                    // Inside the table: the index came from a case taken by its view.
-                    let _inside = self.write(index, value);
+                    // Inside the table: the index came from a case taken by its view, so the
+                    // write is never refused; said by an assertion of development.
+                    let written = self.write(index, value);
+                    debug_assert!(written.is_ok(), "a waiting case is inside the table");
                 }
                 ViewWait::NotYet => {
                     if let Some(slot) = table.slot_of_packed(view) {
@@ -935,7 +950,8 @@ impl BindTable {
             return Err(BridgeError::OutOfBounds);
         }
         // SAFETY: P15 — `case` is inside the table and the case aligned (both compared above),
-        // the buffer holding `taken.len()` cases of `CASE_BYTES` bytes; the buffer is in shared memory, its contents pointer valid
+        // the buffer holding `taken.len()` cases of `CASE_BYTES` bytes; the buffer is in shared
+        // memory, its contents pointer valid
         // while the table holds the buffer; the case is written by its holder alone, or at the
         // opening before any view exists. The GPU may read it meanwhile: a stale index reads the
         // old or the new identifier, never memory of the processor (P16, not held for a shader

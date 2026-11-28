@@ -162,7 +162,8 @@ pub(crate) fn metal4_barriers_in_copy_pass(
     queue + 1
 }
 
-/// Metal 3: the pass of copy `encoder` updates `fence` at its end (the producing side, P139). One message.
+/// Metal 3: the pass of copy `encoder` updates `fence` at its end (the producing side, P139). One
+/// message.
 pub(crate) fn metal3_copy_produces(
     encoder: &ProtocolObject<dyn MTLBlitCommandEncoder>,
     fence: &ProtocolObject<dyn MTLFence>,
@@ -181,7 +182,8 @@ pub(crate) fn metal3_copy_consumes(
     1
 }
 
-/// Metal 3: the render pass `encoder` updates `fence` after its stages (the producing side). One message.
+/// Metal 3: the render pass `encoder` updates `fence` after its stages (the producing side). One
+/// message.
 pub(crate) fn metal3_render_produces(
     encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
     fence: &ProtocolObject<dyn MTLFence>,
@@ -190,7 +192,8 @@ pub(crate) fn metal3_render_produces(
     1
 }
 
-/// Metal 3: the render pass `encoder` waits for `fence` before its stages (the consuming side). One message.
+/// Metal 3: the render pass `encoder` waits for `fence` before its stages (the consuming side). One
+/// message.
 pub(crate) fn metal3_render_consumes(
     encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
     fence: &ProtocolObject<dyn MTLFence>,

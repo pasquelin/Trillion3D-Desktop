@@ -13,13 +13,19 @@
 //! view and surface ends with its test; no process is started; every wait has its bound, and the
 //! bound is a failure.
 
+/// The names the shared helpers of the tests take from their parent module.
+#[cfg(target_os = "macos")]
+use t3dd_metal_bridge::{AdapterInfo, ApiPath, FloorVerdict, OpenOptions, adapters};
+
+/// The helpers the tests of the crate share (`tests/common.rs`).
+#[cfg(target_os = "macos")]
+mod common;
+
 #[cfg(target_os = "macos")]
 mod apple {
     use core::ffi::c_void;
-    use core::num::NonZeroUsize;
     use core::ptr::NonNull;
     use core::sync::atomic::{AtomicBool, Ordering};
-    use core::time::Duration;
     use std::panic::AssertUnwindSafe;
     use std::sync::Arc;
     use std::time::Instant;
@@ -34,14 +40,12 @@ mod apple {
     use t3dd_metal_bridge::{
         AdapterInfo, ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, ClearColor,
         CommandPool, Cut, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink, FinalCopy,
-        FloorVerdict, FrameRateRange, LayerDesc, LayerExtent, MainThreadMarker, MemoryKind,
-        NativeBatch, NativeSlot, OpenOptions, OpenedDevice, PassStages, SpentBatch, SurfaceImage,
-        TextureDesc, TextureFormat, TextureUsage, adapters, create_surface, main_thread, open,
-        prime_this_thread,
+        FrameRateRange, LayerDesc, LayerExtent, MainThreadMarker, MemoryKind, NativeBatch,
+        NativeSlot, OpenedDevice, PassStages, SpentBatch, SurfaceImage, TextureDesc, TextureFormat,
+        TextureUsage, create_surface, main_thread, open, prime_this_thread,
     };
 
-    /// The bound of every wait: never a condition of success, only the bound of a fault.
-    const FAULT_DELAY: Duration = Duration::from_secs(10);
+    use super::common::{FAULT_DELAY, allocations, floor_adapter, options};
 
     /// The slice of time the main run loop runs for, between two looks at a condition.
     const RUN_SLICE: f64 = 0.01;
@@ -322,9 +326,7 @@ mod apple {
 
     /// The adapter of the machine that meets the floor, if any.
     fn adapter() -> Option<AdapterInfo> {
-        adapters()
-            .into_iter()
-            .find(|adapter| adapter.floor == FloorVerdict::Meets)
+        floor_adapter()
     }
 
     /// A device of the path `api`, or `None` without an adapter at the floor that takes it.
@@ -333,21 +335,7 @@ mod apple {
         else {
             return Ok(None);
         };
-        let options = OpenOptions {
-            api,
-            queues: some(NonZeroUsize::new(1), "one queue")?,
-            max_buffers: 8,
-            max_textures: 8,
-            max_pipelines: 0,
-            max_accels: 0,
-            max_heaps: 1,
-            close_wait: FAULT_DELAY,
-            snapshots: some(NonZeroUsize::new(8), "eight snapshots")?,
-            table_cases: 8,
-            readback_slots: 1,
-            readback_slot_bytes: 256,
-        };
-        must(open(adapter.registry_id, &options), "the device opens").map(Some)
+        must(open(adapter.registry_id, &options(api)), "the device opens").map(Some)
     }
 
     /// Runs `body` on each path of Metal: a path the adapter does not take says "skipped", by its
@@ -1100,11 +1088,6 @@ mod apple {
     const UNDER_DEBUG_ASSERTIONS: &str =
         "objc2 checks every message under debug assertions, which allocates";
 
-    /// Counts what `act` allocates on this thread.
-    fn allocations(act: impl FnOnce()) -> u64 {
-        allocation_counter::measure(act).count_total
-    }
-
     fn acquire_allocates_nothing(main: MainThreadMarker) -> Ran {
         if cfg!(debug_assertions) {
             return Ok(Outcome::Skipped(UNDER_DEBUG_ASSERTIONS));
@@ -1114,7 +1097,8 @@ mod apple {
 
     /// Every branch of `acquire`, and a presentation after each, counted once primed: without a
     /// link, a new image of the layer (`nextDrawable`), then the image held; with a link, the image
-    /// `link_update` took, then the one waiting in the sink. The delegate runs on the counted thread.
+    /// `link_update` took, then the one waiting in the sink. The delegate runs on the counted
+    /// thread.
     fn acquire_allocates_nothing_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         let Some(mut made) = made(main, api)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
@@ -1132,7 +1116,7 @@ mod apple {
         };
         without_link()?;
         let mut outcome = Ok(());
-        let counted = allocations(|| {
+        let (counted, ()) = allocations(|| {
             outcome = (0..ROUNDS).try_for_each(|_| without_link());
         });
         outcome?;
@@ -1145,7 +1129,7 @@ mod apple {
         // A link serves images only while few of them are out: a fresh link, and one image of
         // the sink, taken and presented, counted from the first update.
         let mut outcome: Result<(), String> = Ok(());
-        let counted = allocations(|| {
+        let (counted, ()) = allocations(|| {
             outcome = (|| {
                 let mut waiting = None;
                 run_until(
@@ -1212,7 +1196,7 @@ mod apple {
         // `link_update`, its image taken and presented.
         let mut deposits = 0;
         let mut outcome: Result<(), String> = Ok(());
-        let counted = allocations(|| {
+        let (counted, ()) = allocations(|| {
             outcome = (|| {
                 run_until(
                     || refused_more(&made.surface, 0),

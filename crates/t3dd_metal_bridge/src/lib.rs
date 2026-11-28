@@ -124,7 +124,8 @@ mod surface;
 ))]
 mod table;
 
-// The surface of the crate, the functions of F1 to F32 of the audit written so far, and the types they take and
+// The surface of the crate, the functions of F1 to F32 of the audit written so far, and the types
+// they take and
 // give; nothing else is public.
 #[cfg(any(
     target_os = "macos",
@@ -365,6 +366,19 @@ impl core::fmt::Display for BridgeError {
 }
 
 impl std::error::Error for BridgeError {}
+
+/// The helpers the tests of the crate share with its test binary (`tests/common.rs`).
+#[cfg(all(
+    test,
+    any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "visionos"
+    )
+))]
+#[path = "../tests/common.rs"]
+pub(crate) mod common;
 
 /// What the tests share: a result taken whole, or the test fails with what it held; a flag
 /// raised when a thread of test ends, even by a failure, so that the threads waiting for it end

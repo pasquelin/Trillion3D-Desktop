@@ -361,8 +361,13 @@ mod tests {
                 .map(|_| {
                     scope.spawn(|| {
                         start.wait();
+                        let began = std::time::Instant::now();
                         let mut made = 0;
                         while made < ROUNDS {
+                            assert!(
+                                began.elapsed() < crate::common::FAULT_DELAY,
+                                "the token never came"
+                            );
                             let Ok(mut token) = timelines.take_token(queue) else {
                                 std::hint::spin_loop();
                                 continue;

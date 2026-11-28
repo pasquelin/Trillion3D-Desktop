@@ -1,0 +1,61 @@
+//! The helpers the tests of the crate share, in one source (`docs/design/gpu.md` §14, amendment 5,
+//! line 15): included by `#[path]` by the tests of `src/` (as `crate::common`) and by the test
+//! binary of the surface. Every name it uses is one its parent module has in scope, so that both
+//! includers compile it the same way.
+
+use core::num::NonZeroUsize;
+use core::time::Duration;
+
+use super::{AdapterInfo, ApiPath, FloorVerdict, OpenOptions, adapters};
+
+/// The bound of every wait of a test: never a condition of success, only the bound of a fault.
+pub(crate) const FAULT_DELAY: Duration = Duration::from_secs(10);
+
+/// The native queues of a device of the tests: two, so that a test may wait across queues.
+const QUEUES: NonZeroUsize = match NonZeroUsize::new(2) {
+    Some(queues) => queues,
+    None => NonZeroUsize::MIN,
+};
+
+/// The snapshots of the epochs of a device of the tests.
+const SNAPSHOTS: NonZeroUsize = match NonZeroUsize::new(8) {
+    Some(snapshots) => snapshots,
+    None => NonZeroUsize::MIN,
+};
+
+/// What a device of the tests reserves, on the path `api`.
+pub(crate) fn options(api: ApiPath) -> OpenOptions {
+    OpenOptions {
+        api,
+        queues: QUEUES,
+        max_buffers: 32,
+        max_textures: 16,
+        max_pipelines: 0,
+        max_accels: 0,
+        max_heaps: 16,
+        close_wait: FAULT_DELAY,
+        snapshots: SNAPSHOTS,
+        table_cases: 16,
+        readback_slots: 4,
+        readback_slot_bytes: 256,
+    }
+}
+
+/// The adapter of the machine that meets the floor, if any: on a machine without one (a virtual
+/// machine, a Mac below the floor), a test of a device is skipped, never failed.
+pub(crate) fn floor_adapter() -> Option<AdapterInfo> {
+    adapters()
+        .into_iter()
+        .find(|adapter| adapter.floor == FloorVerdict::Meets)
+}
+
+/// Counts what `act` allocates on this thread (`allocation-counter` sees the allocations of the
+/// thread that measures, and of it alone), and gives what `act` gave.
+pub(crate) fn allocations<R>(act: impl FnOnce() -> R) -> (u64, R) {
+    let mut result = None;
+    let counted = allocation_counter::measure(|| result = Some(act()));
+    match result {
+        Some(result) => (counted.count_total, result),
+        None => panic!("the measure runs what it measures"),
+    }
+}

@@ -9,7 +9,8 @@
 //! it), `WritingDropped` and `Dropped` (given up by its requester while a batch still writes it,
 //! before or after that batch's submission).
 //!
-//! 1. Encoding a command that writes the slot asks `Free → Writing` ([`ReadbackSlots::begin_write`]);
+//! 1. Encoding a command that writes the slot asks `Free → Writing`
+//!    ([`ReadbackSlots::begin_write`]);
 //!    a slot in any other state is refused at the encoding (`gpu.readback_in_use`).
 //! 2. Submitting that batch does `Writing → Written`; throwing it away does `Writing → Free`.
 //! 3. Borrowing asks `Written → Borrowed`, and only once the queue reached the value noted
@@ -48,6 +49,7 @@ use crate::encode::APPLE_TEXTURE_TO_BUFFER_ALIGNMENT;
 use crate::memory::SharedBuffer;
 use crate::memory::TextureFormat;
 use crate::queue::{NativeQueue, TimelineValues};
+use crate::table::{halves_of, two_halves};
 use crate::{BridgeError, keep_forever};
 
 /// The memory of the slots of a ring: one buffer, `slot_bytes` bytes per slot, one after the
@@ -73,9 +75,6 @@ pub(crate) const READBACK_SLOT_ALIGNMENT: u64 = {
 /// Fixed (format): the link that ends a chain of slots: no ring and no slot reach it, their counts
 /// staying below `u32::MAX`.
 const CHAIN_END: u64 = u64::MAX;
-
-/// Fixed (format): where the ring starts in a link: the high 32 bits.
-const RING_SHIFT: u32 = u32::BITS;
 
 /// The state of a readback slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,10 +179,10 @@ pub struct ReadSlot {
 }
 
 impl ReadSlot {
-    /// The link that names this slot in a chain.
+    /// The link that names this slot in a chain: its ring in the high half.
     #[inline]
     fn link(self) -> u64 {
-        (u64::from(self.ring) << RING_SHIFT) | u64::from(self.index)
+        two_halves(self.ring, self.index)
     }
 }
 
@@ -356,8 +355,7 @@ impl ReadbackSlots {
         if link == CHAIN_END {
             return None;
         }
-        // Two halves of 32 bits each.
-        let (ring, index) = ((link >> RING_SHIFT) as u32, link as u32);
+        let (ring, index) = halves_of(link);
         self.rings
             .get(ring as usize)
             .and_then(|named| named.slots.get(index as usize))
@@ -432,7 +430,8 @@ impl ReadbackSlots {
     /// Tries to read `slot` (transition 3), without ever waiting: [`ReadOutcome::Ready`] once its
     /// batch is submitted and done on the GPU, [`ReadOutcome::NotYet`] before. Refused if the
     /// slot is borrowed already (`gpu.readback_in_use`), free (`gpu.readback_not_requested`) or
-    /// given up (`gpu.readback_abandoned`). The loss of the device, which no slot survives, comes with
+    /// given up (`gpu.readback_abandoned`). The loss of the device, which no slot survives, comes
+    /// with
     /// its reading (F4, `metal-pont-L2`).
     pub(crate) fn try_take(
         &self,
@@ -740,12 +739,17 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 start.wait();
+                let began = std::time::Instant::now();
                 loop {
                     if let Ok(mark) = write(&slots, slot, &values) {
                         assert!(values.completed(first) >= 5);
                         slots.discard(mark);
                         return;
                     }
+                    assert!(
+                        began.elapsed() < crate::common::FAULT_DELAY,
+                        "the slot never came free"
+                    );
                     std::hint::spin_loop();
                 }
             });

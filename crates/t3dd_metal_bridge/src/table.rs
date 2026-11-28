@@ -159,15 +159,18 @@ fn two_steps(word: u64) -> bool {
     word & TWO_STEPS_BIT != 0
 }
 
-/// The word of the free stack: the rank on top and a tag that changes at every change of the
-/// top, so that a rank taken and given back between a read and a swap fails the swap.
+/// One word of two halves of 32 bits, `high` in the high half: the word of the free stack (a tag
+/// that changes at every change of the top, so that a rank taken and given back between a read
+/// and a swap fails the swap, and the rank on top), a packed slot (its generation and its rank),
+/// a link of a chain of readback slots (its ring and its slot).
 #[inline]
-fn stack_word(tag: u32, rank: u32) -> u64 {
-    (u64::from(tag) << HIGH_HALF) | u64::from(rank)
+pub(crate) fn two_halves(high: u32, low: u32) -> u64 {
+    (u64::from(high) << HIGH_HALF) | u64::from(low)
 }
 
+/// The two halves of a word made by [`two_halves`]: the high, then the low.
 #[inline]
-fn stack_parts(word: u64) -> (u32, u32) {
+pub(crate) fn halves_of(word: u64) -> (u32, u32) {
     // Two halves of 32 bits each.
     ((word >> HIGH_HALF) as u32, word as u32)
 }
@@ -203,7 +206,7 @@ impl NativeSlot {
     /// The rank and the generation in one word, the generation in the high half.
     #[inline]
     pub(crate) fn packed(self) -> u64 {
-        (u64::from(self.generation) << HIGH_HALF) | u64::from(self.rank)
+        two_halves(self.generation, self.rank)
     }
 }
 
@@ -316,7 +319,7 @@ impl<T> NativeTable<T> {
             slots,
             objects: (0..capacity).map(|_| ArcSwapOption::empty()).collect(),
             pending: AtomicU32::new(NO_RANK),
-            free: AtomicU64::new(stack_word(0, 0)),
+            free: AtomicU64::new(two_halves(0, 0)),
             exhausted: AtomicU64::new(0),
         })
     }
@@ -339,7 +342,8 @@ impl<T> NativeTable<T> {
     }
 
     /// Keeps every object of the table until the end of the process: a count of each is taken
-    /// and never given back. Gives how many. For the destruction of a device while the GPU works (P4); never on
+    /// and never given back. Gives how many. For the destruction of a device while the GPU works
+    /// (P4); never on
     /// the path of an image.
     pub(crate) fn keep_all(&self) -> usize {
         let mut kept = 0;
@@ -469,7 +473,7 @@ impl<T> NativeTable<T> {
 
     /// The slot of this table packed by [`NativeSlot::packed`], if its rank is inside the table.
     pub(crate) fn slot_of_packed(&self, packed: u64) -> Option<NativeSlot> {
-        let (generation, rank) = stack_parts(packed);
+        let (generation, rank) = halves_of(packed);
         self.slots.get(rank as usize).map(|_| NativeSlot {
             rank,
             generation,
@@ -482,7 +486,7 @@ impl<T> NativeTable<T> {
     /// Two atomic reads, three for a live view; `SeqCst` on the word, which orders after the
     /// `Release` of the publication (and so of the slot it names) and of `mark_ready`.
     pub(crate) fn view_wait(&self, view: u64) -> ViewWait {
-        let (generation, rank) = stack_parts(view);
+        let (generation, rank) = halves_of(view);
         let Some(slot) = self.slots.get(rank as usize) else {
             return ViewWait::Gone;
         };
@@ -775,14 +779,14 @@ impl<T> NativeTable<T> {
     fn pop(&self) -> Option<u32> {
         let mut top = self.free.load(Ordering::Acquire);
         loop {
-            let (tag, rank) = stack_parts(top);
+            let (tag, rank) = halves_of(top);
             if rank == NO_RANK {
                 return None;
             }
             let next = self.slots[rank as usize].next_free.load(Ordering::Relaxed);
             match self.free.compare_exchange_weak(
                 top,
-                stack_word(tag.wrapping_add(1), next),
+                two_halves(tag.wrapping_add(1), next),
                 Ordering::Acquire,
                 Ordering::Acquire,
             ) {
@@ -797,13 +801,13 @@ impl<T> NativeTable<T> {
     fn push(&self, rank: u32) {
         let mut top = self.free.load(Ordering::Relaxed);
         loop {
-            let (tag, below) = stack_parts(top);
+            let (tag, below) = halves_of(top);
             self.slots[rank as usize]
                 .next_free
                 .store(below, Ordering::Relaxed);
             match self.free.compare_exchange_weak(
                 top,
-                stack_word(tag.wrapping_add(1), rank),
+                two_halves(tag.wrapping_add(1), rank),
                 Ordering::Release,
                 Ordering::Relaxed,
             ) {
@@ -1417,8 +1421,6 @@ mod tests {
         let live: Vec<AtomicU64> = (0..CAPACITY).map(|_| AtomicU64::new(POISON)).collect();
         let stop = std::sync::atomic::AtomicBool::new(false);
         let start = Barrier::new(ENCODERS + 1);
-        let pack =
-            |slot: NativeSlot| (u64::from(slot.generation) << HIGH_HALF) | u64::from(slot.rank);
         std::thread::scope(|scope| {
             for _ in 0..ENCODERS {
                 scope.spawn(|| {
@@ -1457,9 +1459,9 @@ mod tests {
                 if let Ok(reservation) = table.reserve(None) {
                     let rank = reservation.rank();
                     let generation = generation_of(table.slots[rank].state.load(Ordering::Relaxed));
-                    let packed = (u64::from(generation) << HIGH_HALF) | rank as u64;
+                    let packed = two_halves(generation, rank_of(rank));
                     let slot = reservation.publish(probe(packed), false, false);
-                    assert_eq!(pack(slot), packed);
+                    assert_eq!(slot.packed(), packed);
                     live[rank].store(packed, Ordering::Release);
                     held.push(slot);
                 }

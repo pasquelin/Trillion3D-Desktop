@@ -866,6 +866,7 @@ fn identity_after(given: u64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::{FAULT_DELAY, allocations, floor_adapter, options};
     use crate::cut::{Cut, PassStages};
     use crate::encode::{BufferCopy, BufferToTexture, NativeBatch, ReadSource, SpentBatch};
     use crate::epoch::{BatchKind, KeptVerifyError};
@@ -877,36 +878,13 @@ mod tests {
     use core::time::Duration;
     use objc2_metal::MTLSharedEvent;
 
-    /// The delay after which a wait for the GPU says the test failed: never a condition of
-    /// success, only the bound of a fault.
-    const FAULT_DELAY: Duration = Duration::from_secs(10);
-
     const SIDE: u32 = 4;
-
-    fn options(api: ApiPath) -> OpenOptions {
-        OpenOptions {
-            api,
-            queues: NonZeroUsize::new(2).must(),
-            max_buffers: 32,
-            max_textures: 16,
-            max_pipelines: 0,
-            max_accels: 0,
-            max_heaps: 16,
-            close_wait: FAULT_DELAY,
-            snapshots: NonZeroUsize::new(8).must(),
-            table_cases: 16,
-            readback_slots: 4,
-            readback_slot_bytes: 256,
-        }
-    }
 
     /// The adapter of the machine that meets the floor, and whether it takes Metal 4. On a
     /// machine without one (a virtual machine, a Mac below the floor), `None`, said by the test:
     /// a test of a device is then skipped, never failed.
     fn adapter() -> Option<AdapterInfo> {
-        let found = adapters()
-            .into_iter()
-            .find(|adapter| adapter.floor == FloorVerdict::Meets);
+        let found = floor_adapter();
         if found.is_none() {
             eprintln!("skipped: no adapter of this machine meets the floor");
         }
@@ -1274,7 +1252,8 @@ mod tests {
     /// Metal 4: the clear in a render pass, the copy and the read in one pass of copy, ordered by
     /// the barrier of the queue then the barrier of the encoder, the pass kept open (two
     /// messages). Metal 3: every pass updates the fence of the queue as it ends, the read waits for
-    /// it (three messages: the updates of the clear and of the copy, the wait). A read that succeeds
+    /// it (three messages: the updates of the clear and of the copy, the wait). A read that
+    /// succeeds
     /// does not prove the absence of a race; the messages counted show the cut is written. On each
     /// path of the machine.
     #[test]
@@ -1918,7 +1897,12 @@ mod tests {
         settle(&mut opened);
         opened.service.release(&opened.device, placed).must();
         let mut creator = creator;
+        let began = std::time::Instant::now();
         loop {
+            assert!(
+                began.elapsed() < FAULT_DELAY,
+                "the heap is never given back"
+            );
             match opened.service.release_heap(&opened.device, creator) {
                 Ok(()) => break,
                 Err((ReleaseRefusal::NotYet(NotYet::Epoch), back)) => {
@@ -2188,7 +2172,8 @@ mod tests {
         assert_eq!(batches.len(), 1);
     }
 
-    /// `batch_returned_to_another_pool_is_refused`: two pools of one queue; B opens a batch, A opens one and
+    /// `batch_returned_to_another_pool_is_refused`: two pools of one queue; B opens a batch, A
+    /// opens one and
     /// submits it; the parts of A's batch given to B are refused, so B never resets an allocator
     /// under its open batch, and A takes them back. The value of a pool's batch is noted at its
     /// submission: before it is recycled, the pool refuses to reuse its parts until the GPU
@@ -2250,6 +2235,9 @@ mod tests {
     /// holds its command buffer). On each path of the machine.
     #[test]
     fn autoreleased_objects_end_with_their_call() {
+        // The batches of the test: more than the command buffers Metal 3 lets live at once on a
+        // queue (64 by default, `newCommandQueue`), so that objects left in the thread's pool would
+        // block the next making, and the watch of each batch would see them held.
         const BATCHES: usize = 256;
         for api in paths() {
             let mut opened = open_on(api);
@@ -2519,7 +2507,8 @@ mod tests {
         }
     }
 
-    /// `released_object_leaves_the_committed_set_first` (P82): a resource of its own allocation leaves the
+    /// `released_object_leaves_the_committed_set_first` (P82): a resource of its own allocation
+    /// leaves the
     /// residency set at the first try of its release, and is given back only once a service
     /// point committed the set without it; the service point commits once for every resource
     /// that left since its last commit, the release never.
@@ -2609,12 +2598,6 @@ mod tests {
     }
 
     /// Counts what `act` allocates on this thread, and gives back what it gives.
-    fn allocations<R>(act: impl FnOnce() -> R) -> (u64, R) {
-        let mut result = None;
-        let counted = allocation_counter::measure(|| result = Some(act()));
-        (counted.count_total, result.must())
-    }
-
     /// `the_path_of_an_image_never_allocates` (C-2): once a worker is primed and its pool's
     /// parts made, no function of the path of an image allocates: opening a batch, clearing,
     /// cutting, copying, reading back a buffer or a texture, submitting, a refused submission,

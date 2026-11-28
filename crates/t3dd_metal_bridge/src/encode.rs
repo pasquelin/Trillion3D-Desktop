@@ -357,7 +357,8 @@ impl BatchParts {
     }
 
     /// The batch is thrown away, never committed: its encoder and its command buffer are ended,
-    /// the slots of its chain are free, and its pool may open its next batch. `Release`: the end of the
+    /// the slots of its chain are free, and its pool may open its next batch. `Release`: the end of
+    /// the
     /// command buffer happens before the pool's next opening.
     fn discard(&mut self) {
         if !self.open {
@@ -445,7 +446,8 @@ impl CommandPool {
     }
 
     /// Throws away a batch of this pool, never submitted, and keeps its parts for the next
-    /// batch: its encoder and its command buffer are ended, the slots of its chain are free, its guard
+    /// batch: its encoder and its command buffer are ended, the slots of its chain are free, its
+    /// guard
     /// closes. Refused for a batch of another pool (`gpu.pool_mismatch`), which is then thrown away
     /// as a batch that dies is. No allocation.
     pub fn discard(&mut self, batch: NativeBatch) -> Result<(), BridgeError> {
@@ -775,10 +777,10 @@ impl BatchNative {
                 // SAFETY: P53 — both ranges are inside their buffers and aligned (checked by
                 // `copy_buffer` and `read_back`); P55 — in one buffer they do not overlap; P56 —
                 // the uses are present; P68 — both buffers are live slots of this device, read in
-                // the batch's open guard, so alive until the GPU is done (invariant 1). P139 — the order with the
-                // other commands of the batch on the same resources is the cuts' the caller gives
-                // (see `impl BatchNative`): without one, a wrong image, never an access outside
-                // these ranges.
+                // the batch's open guard, so alive until the GPU is done (invariant 1).
+                // P139 — the order with the other commands on the same resources is given by the
+                // cuts of the caller, which the boundary writes (see `impl BatchNative`): without
+                // one, a wrong image, never an access outside these ranges.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
                         source,
@@ -790,11 +792,8 @@ impl BatchNative {
                 }
             }
             CopyEncoder::Metal3(encoder) => {
-                // SAFETY: P53, P55, P56, P68 — held as for the copy of Metal 4 just above, by the
-                // same checks, on the blit encoder of Metal 3. P139 — the order with the
-                // other commands of the batch on the same resources is the cuts' the caller gives
-                // (see `impl BatchNative`): without one, a wrong image, never an access outside
-                // these ranges.
+                // SAFETY: P53, P55, P56, P68, P139 — held as for the copy of Metal 4 just above,
+                // by the same checks, on the blit encoder of Metal 3.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size(
                         source,
@@ -825,12 +824,12 @@ impl BatchNative {
             CopyEncoder::Metal4(encoder) => {
                 // SAFETY: P53 — the size is the texture's own, slice and level its only ones; the
                 // destination range holds the packed rows (checked by `read_back`); P56 — the
-                // texture has the use; P68 — the texture is a live slot read in the open guard, the
-                // destination buffer the device's readback ring, alive with its slots, which the
-                // batch holds. P139 — the order with the
-                // other commands of the batch on the same resources is the cuts' the caller gives
-                // (see `impl BatchNative`): without one, a wrong image, never an access outside
-                // these ranges.
+                // texture has the use; P68 — the texture is a live slot read in the open guard,
+                // the destination buffer the device's readback ring, alive with its slots, which
+                // the batch holds.
+                // P139 — the order with the other commands on the same resources is given by the
+                // cuts of the caller, which the boundary writes (see `impl BatchNative`): without
+                // one, a wrong image, never an access outside these ranges.
                 unsafe {
                     encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
                         source, ONLY_SLICE, ONLY_LEVEL, ORIGIN, size, destination,
@@ -839,11 +838,8 @@ impl BatchNative {
                 }
             }
             CopyEncoder::Metal3(encoder) => {
-                // SAFETY: P53, P56, P68 — held as for the copy of Metal 4 just above, by the same
-                // checks, on the blit encoder of Metal 3. P139 — the order with the
-                // other commands of the batch on the same resources is the cuts' the caller gives
-                // (see `impl BatchNative`): without one, a wrong image, never an access outside
-                // these ranges.
+                // SAFETY: P53, P56, P68, P139 — held as for the copy of Metal 4 just above, by the
+                // same checks, on the blit encoder of Metal 3.
                 unsafe {
                     encoder.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
                         source, ONLY_SLICE, ONLY_LEVEL, ORIGIN, size, destination,
@@ -869,12 +865,12 @@ impl BatchNative {
         let size = texture_size(texture);
         match self.copy_encoder()? {
             CopyEncoder::Metal4(encoder) => {
-                // SAFETY: P53 — the source range holds every row of the texture at the given pitch,
-                // and the size is the texture's own (checked by `copy_buffer_to_texture`); P56 —
-                // the uses are present; P68 — both are live slots read in the open guard. P139 — the order with the
-                // other commands of the batch on the same resources is the cuts' the caller gives
-                // (see `impl BatchNative`): without one, a wrong image, never an access outside
-                // these ranges.
+                // SAFETY: P53 — the source range holds every row of the texture at the given
+                // pitch, and the size is the texture's own (checked by `copy_buffer_to_texture`);
+                // P56 — the uses are present; P68 — both are live slots read in the open guard.
+                // P139 — the order with the other commands on the same resources is given by the
+                // cuts of the caller, which the boundary writes (see `impl BatchNative`): without
+                // one, a wrong image, never an access outside these ranges.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
                         source, source_offset, bytes_per_row, bytes_per_image, size,
@@ -883,11 +879,8 @@ impl BatchNative {
                 }
             }
             CopyEncoder::Metal3(encoder) => {
-                // SAFETY: P53, P56, P68 — held as for the copy of Metal 4 just above, by the same
-                // checks, on the blit encoder of Metal 3. P139 — the order with the
-                // other commands of the batch on the same resources is the cuts' the caller gives
-                // (see `impl BatchNative`): without one, a wrong image, never an access outside
-                // these ranges.
+                // SAFETY: P53, P56, P68, P139 — held as for the copy of Metal 4 just above, by the
+                // same checks, on the blit encoder of Metal 3.
                 unsafe {
                     encoder.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
                         source, source_offset, bytes_per_row, bytes_per_image, size,
@@ -910,12 +903,13 @@ impl BatchNative {
             CopyEncoder::Metal4(encoder) => {
                 // SAFETY: P84 — the layer is set with `framebufferOnly` false (the path `copy`);
                 // the drawable has the size and the format of the chain, read on its texture, and
-                // the source has them too, one sample (both checked by `present`); P87
-                // — the drawable is of this surface and of its chain now (checked); P68 — the
-                // source is a live slot of this device read in the open guard, the drawable held by
-                // the batch until the GPU reached its value. P139 — the order with the other
-                // commands of the batch on the output image is the cuts' the caller gives (see
-                // `impl BatchNative`): without one, a wrong image, never an access outside them.
+                // the source has them too, one sample (both checked by `present`); P87 — the
+                // drawable is of this surface and of its chain now (checked); P68 — the source is
+                // a live slot of this device read in the open guard, the drawable held by the
+                // batch until the GPU reached its value. P139 — the order with the other commands
+                // on the output image is given by the cuts of the caller, which the boundary
+                // writes (see `impl BatchNative`): without one, a wrong image, never an access
+                // outside the two images.
                 unsafe { encoder.copyFromTexture_toTexture(source, destination) };
             }
             CopyEncoder::Metal3(encoder) => {
@@ -1287,7 +1281,8 @@ impl NativeBatch {
     /// refused while the surface has a display link (`gpu.surface.target_time_with_link`: Apple
     /// asserts on a presentation at a time with the link); accepted, no link is accepted until the
     /// image is given to the API or its batch thrown away, so that no order of calls in safe code
-    /// presents at a time with a link. The image is presented by the submission of the batch, after its
+    /// presents at a time with a link. The image is presented by the submission of the batch, after
+    /// its
     /// commands: Metal 4, the queue waits for the drawable before the command buffer, signals it
     /// after, then the drawable is presented; Metal 3, the command buffer presents it. `at`, a
     /// time of the clock of Core Animation in seconds, is when it is to show (P158: that a time
@@ -1297,7 +1292,8 @@ impl NativeBatch {
     /// batch thrown away gives it back too; once submitted, it is the API's (P153).
     ///
     /// Cost: one read of the table; four messages (the texture of the drawable, its two sides and
-    /// its format); with a time, two atomic operations; the copy (one message, and one more if no pass of copy is open); at the
+    /// its format); with a time, two atomic operations; the copy (one message, and one more if no
+    /// pass of copy is open); at the
     /// submission, one message under Metal 3, three under Metal 4. No allocation.
     pub fn present(
         &mut self,
