@@ -17,8 +17,8 @@
 //! A call its client cancels gets nothing written: its place is given back when its envelope
 //! comes, at the next boundary of the host, or at the close, and the envelope is dropped by the
 //! server (amendment 33 point 11 (c)). A wait (`job.wait`, `event.read` with a duration) is
-//! held until its answer of end (amendment 33 point 11 (d)): the gate answers it `pending` now
-//! and a wait of the source gives that answer later; the call waits for it in its place, as a
+//! held until its answer of end (amendment 33 point 11 (d)): the gate answers it `pending` now,
+//! marked `answer_follows`, and a wait of the source gives that answer later; the call waits for it in its place, as a
 //! call queued for a boundary does, never holding the source. At each wake, and at the nearest
 //! deadline of the waits of the source (read without the lock of the source), the router
 //! serves those waits (amendment 33 point 12 (c)): a wait whose job ended, whose events came,
@@ -32,7 +32,7 @@ use std::thread::Thread;
 
 use t3dd_command::{
     CallRequest, CallSource, CallTicket, Envelope, InvocationId, NearestWait, OutboundWaker,
-    Registry, Status,
+    Registry,
 };
 
 use crate::host::{HostCall, McpHost};
@@ -211,8 +211,8 @@ impl Answers {
 
     /// The end of the deposit of the call in place `rank`, under the lock of the table: what the
     /// gate answered becomes where the call stands. A call answered `pending` now whose answer
-    /// of end a wait of the source gives (`answered_later`) waits for that answer in its place,
-    /// as a call queued for a boundary does. An envelope the router held meanwhile is this
+    /// announces a second one (`answered_later`, the mark `answer_follows`) waits for that answer
+    /// in its place, as a call queued for a boundary does. An envelope the router held meanwhile is this
     /// call's, or no call's (every other call took its place before its deposit ended): taken,
     /// or left with the registry and counted; the router, which stopped for it, is woken to go
     /// on.
@@ -734,9 +734,9 @@ impl McpHost for GateHost {
             .gate
             .commands
             .call(&mut source, CallRequest::json(call.name, call.args));
-        // Read of an answer `pending` now only: a call answered for good pays one comparison.
-        let answered_later = matches!(&ticket, CallTicket::Ready(envelope)
-            if envelope.status == Status::Pending && source.answers_later(envelope.invocation));
+        // The mark of the gate: a `pending` that announces its answer of end; one read of a field.
+        let answered_later =
+            matches!(&ticket, CallTicket::Ready(envelope) if envelope.answer_follows);
         let mut table = answers.table();
         deposit.over = true;
         // From here the place is the table's: given back by the end of the call, below.

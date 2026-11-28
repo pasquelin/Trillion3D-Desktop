@@ -161,6 +161,10 @@ pub struct Envelope {
     pub undo: Option<UndoRef>,
     /// The job started.
     pub job: Option<JobId>,
+    /// A `pending` that announces a second answer: a wait of its source gives the answer of
+    /// end of this invocation later (`CallSource::answers_later`). Set by the gate, written in
+    /// JSON only when true, so that a caller that does not know it reads the answer as before.
+    pub answer_follows: bool,
     /// Whether it was a dry run.
     pub dry_run: bool,
     /// The warnings.
@@ -313,6 +317,7 @@ impl Envelope {
             late_by: 0,
             undo: None,
             job: None,
+            answer_follows: false,
             dry_run: false,
             warnings: Warnings::default(),
             events_after: 0,
@@ -385,6 +390,7 @@ impl Envelope {
             late_by: 0,
             undo: None,
             job: None,
+            answer_follows: false,
             dry_run: self.dry_run,
             warnings: Warnings::default(),
             events_after: 0,
@@ -442,6 +448,7 @@ impl Envelope {
             late_by: self.late_by,
             undo: self.undo,
             job: self.job,
+            answer_follows: self.answer_follows,
             dry_run: self.dry_run,
             warnings: self.warnings.clone(),
             events_after: self.events_after,
@@ -564,6 +571,9 @@ impl Serialize for EnvelopeJson<'_> {
         // The warnings past `WARNINGS_MAX`: counted, so that none is lost unsaid.
         map.serialize_entry("warnings_dropped", &envelope.warnings.dropped())?;
         map.serialize_entry("events_after", &envelope.events_after)?;
+        if envelope.answer_follows {
+            map.serialize_entry("answer_follows", &true)?;
+        }
         map.end()
     }
 }

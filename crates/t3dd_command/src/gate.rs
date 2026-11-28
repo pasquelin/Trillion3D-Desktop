@@ -1165,17 +1165,27 @@ impl Registry {
         };
         // The caller of a job the handler starts, read back when the call goes on as a job.
         let mut spawned = None;
+        // Whether the handler left a wait that answers this call later (`job.wait`, `event.read`
+        // with a duration): its `pending` then announces a second answer.
+        let follows = |site: &CallSite<'_>| {
+            site.source
+                .as_deref()
+                .is_some_and(|source| source.answers_later(site.invocation))
+        };
+        let mut answer_follows = false;
         let outcome = match decl.entry {
             Entry::Observe(handler) => {
                 let mut ctx = ObserveCtx { site, world: None };
                 let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
                 spawned = ctx.site.spawned.take();
+                answer_follows = follows(&ctx.site);
                 outcome
             }
             Entry::Control(handler) => {
                 let mut ctx = ControlCtx { site, world: None };
                 let outcome = handler(args.as_ref(), result.as_mut(), &mut ctx);
                 spawned = ctx.site.spawned.take();
+                answer_follows = follows(&ctx.site);
                 outcome
             }
             _ => Err(built(
@@ -1197,6 +1207,7 @@ impl Registry {
         self.free_reserved(spawned);
         envelope.result = Some(result);
         finish(envelope, outcome);
+        envelope.answer_follows = answer_follows && envelope.status == Status::Pending;
     }
 }
 

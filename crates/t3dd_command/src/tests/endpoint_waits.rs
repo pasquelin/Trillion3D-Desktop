@@ -153,3 +153,51 @@ fn a_link_interrupted_envelope_reads_by_the_schema_of_the_envelopes() -> Outcome
     );
     Ok(())
 }
+
+#[test]
+fn a_pending_that_announces_its_answer_of_end_carries_the_mark() -> Outcome {
+    // One wait at most for the source: the second is refused.
+    let mut one = settings();
+    one.max_waiting_calls = crate::settings::bounds::MAX_WAITING_CALLS_LEAST;
+    let registry = registry_with(&one, host(true), |_| Ok(()))?;
+    let mut source = linked_agent(6);
+    let schema = crate::schema::envelope_schema(serde_json::json!({"type": "object"}));
+    let validator = jsonschema::validator_for(&schema).map_err(|error| error.to_string())?;
+    let written = |envelope: &Envelope| -> Result<serde_json::Value, serde_json::Error> {
+        serde_json::from_str(&envelope.to_json(&registry))
+    };
+    // A read that waits: `pending`, its answer of end to come, said by the mark.
+    let waiting = read_waiting(&registry, &mut source, SHORT_WAIT_MS)?;
+    assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
+    assert!(waiting.answer_follows);
+    let json = written(&waiting)?;
+    assert_eq!(json["answer_follows"], true, "{json}");
+    assert!(validator.is_valid(&json), "{json}");
+    // A wait refused, and a read that does not wait: no mark, and no member: read as before.
+    for answer in [
+        read_waiting(&registry, &mut source, SHORT_WAIT_MS)?,
+        read_waiting(&registry, &mut source, 0)?,
+    ] {
+        assert!(!answer.answer_follows, "{answer:?}");
+        let json = written(&answer)?;
+        assert!(json.get("answer_follows").is_none(), "{json}");
+        assert!(validator.is_valid(&json), "{json}");
+    }
+    // The answer of end itself announces nothing more.
+    let looked_until = std::time::Instant::now() + FACT_WAIT;
+    let answered = loop {
+        let answered = registry.service_waits(&mut source);
+        if !answered.is_empty() {
+            break answered;
+        }
+        assert!(
+            std::time::Instant::now() < looked_until,
+            "the deadline passed"
+        );
+        std::thread::yield_now();
+    };
+    assert_eq!(answered[0].invocation, waiting.invocation);
+    assert!(!answered[0].answer_follows);
+    assert!(written(&answered[0])?.get("answer_follows").is_none());
+    Ok(())
+}
