@@ -1,2 +1,154 @@
-//! The settings the publication of the steps and the interpolation read, declared by the
-//! lot frame-L4.
+//! The settings the publication of the steps, the interpolation and the cadence of the images
+//! read (`docs/design/frame.md` §9): those of an output stage are read from the copies of its
+//! scope at the start of each of its images, the boundary of a stage; `frame.publish.threads`
+//! by the publication, at its next step.
+
+use t3dd_reflect::Reflect;
+use t3dd_settings::{FactView, SettingValue, Settings};
+
+use crate::cadence::CadenceLock;
+use crate::interp::InterpolationMode;
+
+/// The settings `frame.interpolation.*` an output stage reads.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.interpolation_settings", version = 1, default)]
+#[settings(domain = "frame.interpolation", group = none)]
+pub struct FrameInterpolationSettings {
+    /// How an image places what moves: `auto` follows any display, by the case of its cadence
+    /// and of the steps.
+    #[setting(default = InterpolationMode::Auto, machine = none,
+              origin = "reasoning: follows any display; the rule reads the cadence of the display while it runs",
+              sources = "project, user, session", writer = player)]
+    pub mode: InterpolationMode,
+
+    /// The steps the delay of display is measured over.
+    #[reflect(range(16..=65536), unit = "ticks")]
+    #[setting(default = 256, machine = none,
+              origin = "to_measure: bench/frame-pipeline; 2.1 s at 120 steps a second",
+              sources = "project", writer = author,
+              takes_effect = reload(resource("delay_window"), reason = "the ring of the delays is reserved for it at the next image of the stage"))]
+    pub delay_window_ticks: u32,
+
+    /// The centile of the delays measured that the delay of display takes, in thousandths.
+    #[reflect(range(500..=1000), unit = "count(thousandths)")]
+    #[setting(default = 990, machine = none,
+              origin = "to_measure: bench/frame-pipeline; the 99th centile leaves at most one publication in a hundred after the delay, and the margin brings the images starved under one in a thousand",
+              sources = "project", writer = author)]
+    pub delay_quantile_permille: u32,
+
+    /// The most the delay moves per image: a step divided by this.
+    #[reflect(range(1..=4096), unit = "none")]
+    #[setting(default = 64, machine = none,
+              origin = "to_measure: bench/frame-pipeline (no jump of the instant shown); a whole step in 64 images, half a second at 120 images a second, too slow to be seen",
+              sources = "project", writer = author)]
+    pub delay_slew_fraction: u32,
+
+    /// What an image starved adds to the delay: a step divided by this.
+    #[reflect(range(1..=1024), unit = "none")]
+    #[setting(default = 16, machine = none,
+              origin = "to_measure: bench/frame-pipeline; an image starved raises the delay by a whole margin, the fraction of delay_margin_fraction",
+              sources = "project", writer = author)]
+    pub starved_raise_fraction: u32,
+
+    /// The most steps an extrapolation goes past the last state published; past them the
+    /// image keeps the state extrapolated.
+    #[reflect(range(0..=16), unit = "ticks")]
+    #[setting(default = 1, machine = none,
+              origin = "reasoning: the error of a straight extrapolation grows with its horizon; past one step the image keeps the state extrapolated rather than inventing further",
+              sources = "project", writer = author)]
+    pub extrapolate_max_ticks: u32,
+
+    /// The margin added to the centile of the delays: a step divided by this.
+    #[reflect(range(1..=1024), unit = "none")]
+    #[setting(default = 16, machine = none,
+              origin = "to_measure: bench/frame-pipeline; 0.52 ms at 120 steps a second, the delay itself being measured while it runs",
+              sources = "project, platform", writer = author)]
+    pub delay_margin_fraction: u32,
+
+    /// The distance past which a move is taken for a jump and not slid: 0 cuts only on a jump
+    /// marked.
+    #[reflect(range(0.0..=1_000_000.0), unit = "m")]
+    #[setting(default = 0.0, machine = none,
+              origin = "reasoning: only the jump marked cuts",
+              scope = track, sources = "project", writer = author)]
+    pub snap_distance_m: f64,
+}
+
+/// The settings `frame.cadence.*`: the lock of the phase of the steps on the images.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.cadence_settings", version = 1, default)]
+#[settings(domain = "frame.cadence", group = none)]
+pub struct FrameCadenceSettings {
+    /// Whether the phase of the steps locks on the images when the cadences agree.
+    #[setting(default = CadenceLock::Auto, machine = none,
+              origin = "reasoning: locked when the cadences agree",
+              sources = "project, user", writer = player)]
+    pub lock: CadenceLock,
+
+    /// How far two cadences may be apart and still agree, in millionths.
+    #[reflect(range(0..=50_000), unit = "count(millionths)")]
+    #[setting(default = 2000, machine = none,
+              origin = "reasoning: covers a display at 119.88 Hz against 120 steps a second, and one at 59.94 Hz against two steps an image (1 000 millionths)",
+              sources = "project", writer = author)]
+    pub lock_tolerance_ppm: u32,
+}
+
+/// The settings `frame.publish.*`: the publication of the steps.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.publish_settings", version = 1, default)]
+#[settings(domain = "frame.publish", group = none)]
+pub struct FramePublishSettings {
+    /// The threads the publication of a step runs on: the fewest of the frame workers and of
+    /// the threads past which the copies of the processor stop gaining
+    /// (`memory.copy_saturation_threads`, measured in the background); until that is
+    /// measured, the units of the fastest level of cores, bounded by the frame workers.
+    #[reflect(range(1..=PUBLISH_THREADS_MOST), unit = "count(threads)")]
+    #[setting(default = derived(publish_threads_rule, reads = ["task.frame_workers", "memory.copy_saturation_threads", "cpu.levels"]),
+              origin = "measure: bench/resultats/P1/prep-frame-attente.json, part D, on the machine of measure only (5 to 7 threads, a collapse at 11 and 12); the other platforms to measure",
+              sources = "platform, session", writer = author)]
+    pub threads: u32,
+}
+
+/// Setting bound (frame.publish.threads): the most participants of the scheduler, the bound of
+/// `task.max_participants`, read from its declaration.
+pub const PUBLISH_THREADS_MOST: u32 = *t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.end();
+
+/// The fact of the threads past which the copies of the processor stop gaining.
+pub const COPY_SATURATION_FACT: &str = "memory.copy_saturation_threads";
+
+/// The frame workers the scheduler resolved.
+const FRAME_WORKERS: &str = "task.frame_workers";
+
+/// The levels of cores, from the fastest.
+const LEVELS: &str = "cpu.levels";
+
+/// The rule of `frame.publish.threads` on what `view` reads.
+fn publish_threads_rule(view: &FactView<'_>) -> SettingValue {
+    let workers = view
+        .setting(FRAME_WORKERS)
+        .and_then(SettingValue::as_unsigned)
+        .and_then(|workers| u32::try_from(workers).ok());
+    let saturation = view
+        .unsigned(COPY_SATURATION_FACT)
+        .and_then(|threads| u32::try_from(threads).ok());
+    let fastest = view.levels(LEVELS).first().map(|level| level.available);
+    SettingValue::Unsigned(u64::from(publish_threads(workers, saturation, fastest)))
+}
+
+/// The threads of the publication: the fewest of the frame workers `workers` and of the
+/// threads `saturation` past which the copies stop gaining, when measured; otherwise the units
+/// `fastest` of the fastest level of cores, bounded by the frame workers. Never all the workers
+/// by principle; at least one, within the bounds of the setting. A fact or a setting absent is
+/// not a bound.
+pub fn publish_threads(workers: Option<u32>, saturation: Option<u32>, fastest: Option<u32>) -> u32 {
+    let bound = saturation.or(fastest);
+    let threads = match (workers, bound) {
+        (Some(workers), Some(bound)) => workers.min(bound),
+        (Some(one), None) | (None, Some(one)) => one,
+        (None, None) => *FramePublishSettings::THREADS_RANGE.start(),
+    };
+    threads.clamp(
+        *FramePublishSettings::THREADS_RANGE.start(),
+        PUBLISH_THREADS_MOST,
+    )
+}
