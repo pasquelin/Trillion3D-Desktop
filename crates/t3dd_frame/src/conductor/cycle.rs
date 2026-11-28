@@ -240,6 +240,8 @@ pub struct ConductorStatus {
     pub births: u64,
     /// The births refused: by the table, by node S2, or when added.
     pub births_refused: u64,
+    /// The graphs of steps a lot of service bound that the scheduler refused to install.
+    pub step_graphs_refused: u64,
 }
 
 /// What a track at home may play at a cycle (amendment 9, point 16): the one rule of the
@@ -1967,7 +1969,7 @@ impl FrameConductor {
         // The base a lot reached is the base of the next, of steps or of service (§3.6).
         entry.version_base = back.report.version_base_end;
         if let Some(step) = step_graph {
-            Self::install_step(scheduler, entry, step, &mut self.status);
+            Self::install_step(scheduler, track, entry, step, &mut self.status);
         }
         if let Some(graph) = graph {
             if !graph.main && self.main_track == Some(track) {
@@ -2056,33 +2058,49 @@ impl FrameConductor {
         }
     }
 
-    /// Installs the graph of steps node S6 bound for the track of `entry`: in its slot, or, its
-    /// graph before retired for a mode of authority, in a slot reserved now. No run of the
-    /// graph is in flight between two lots of the track; a refusal keeps the graph before (or,
-    /// retired, no lot of steps), counted.
+    /// Installs the graph of steps node S6 bound for the track `track` of `entry`: in its slot,
+    /// or, its graph before retired for a mode of authority, in a slot reserved now. No run of
+    /// the graph is in flight between two lots of the track; a refusal keeps the graph before
+    /// (or, retired, no lot of steps), counted as a refusal of a graph of steps and said in the
+    /// journal.
     fn install_step(
         scheduler: &Scheduler,
+        track: TrackId,
         entry: &mut TrackEntry,
         graph: BoundGraph,
         status: &mut ConductorStatus,
     ) {
-        if !entry.step_retired {
-            if scheduler.install_graph(entry.slots.step, graph).is_err() {
-                status.service_graphs_refused += 1;
+        let refused = if entry.step_retired {
+            match scheduler.reserve_graph_slot() {
+                Ok(slot) => match scheduler.install_graph(slot, graph) {
+                    Ok(()) => {
+                        entry.slots.step = slot;
+                        entry.step_retired = false;
+                        None
+                    }
+                    Err(refused) => {
+                        let _ = scheduler.release_graph_slot(slot);
+                        Some(t3dd_base::HasErrorCode::code(&refused.error))
+                    }
+                },
+                Err(error) => Some(t3dd_base::HasErrorCode::code(&error)),
             }
-            return;
-        }
-        let Ok(slot) = scheduler.reserve_graph_slot() else {
-            status.service_graphs_refused += 1;
-            return;
+        } else {
+            scheduler
+                .install_graph(entry.slots.step, graph)
+                .err()
+                .map(|refused| t3dd_base::HasErrorCode::code(&refused.error))
         };
-        if scheduler.install_graph(slot, graph).is_err() {
-            let _ = scheduler.release_graph_slot(slot);
-            status.service_graphs_refused += 1;
-            return;
+        if let Some(code) = refused {
+            status.step_graphs_refused += 1;
+            t3dd_journal::journal!(
+                warn,
+                "frame",
+                "the graph of steps a lot of service bound for the track {} was refused ({}): the graph before stays",
+                track.to_raw(),
+                code.as_str()
+            );
         }
-        entry.slots.step = slot;
-        entry.step_retired = false;
     }
 
     /// The reload of the clock of the track of `entry`, back from its lot of service: when
