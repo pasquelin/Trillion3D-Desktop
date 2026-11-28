@@ -151,6 +151,28 @@ fn rekey_keeps_replace_and_companions() -> Outcome {
         taken(&records).last(),
         Some(&(StructureKind::Add, Some(key::<Mark>(&world)?)))
     );
+    // The same through an application of deferred changes: its plan replays the anchor at
+    // once, so that the second of two equal values compares with the first and records
+    // nothing; and it gives a birth with a spot its mark.
+    let marks = rows_of::<Mark>(&mut world)?;
+    let writer = world.add_writer(SystemId(NodeRank(1)))?;
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.insert(held, Anchor(3));
+        deferred.insert(held, Anchor(3));
+        deferred.create(&mut Bundle {
+            spot: Some(Spot(7)),
+            ..Bundle::default()
+        });
+    })?;
+    world.write_queued_now()?;
+    let anchor = Some(key::<Anchor>(&world)?);
+    let replaced = taken(&records)
+        .iter()
+        .filter(|&&(kind, ty)| kind == StructureKind::Replace && ty == anchor)
+        .count();
+    assert_eq!(replaced, 1);
+    assert_eq!(rows_of::<Mark>(&mut world)?, marks + 1);
     Ok(())
 }
 
@@ -206,10 +228,12 @@ fn a_writer_kept_records_at_the_new_keys() -> Outcome {
     let mut world = world()?;
     let held = world.create_now(&mut member(4))?;
     let writer = world.add_writer(SystemId(NodeRank(1)))?;
-    // A round recorded and applied: the queues of its lanes hold room for an anchor.
+    // A round recorded and applied: the queues of its lanes hold a mark and an anchor, of the
+    // keys that the anchor and another type take after.
     world.begin_writes(writer, 1)?;
     world.write_deferred(writer, 0, 0, &mut |deferred| {
         deferred.insert(held, Anchor(1));
+        deferred.insert(held, Mark(1));
     })?;
     world.write_queued_now()?;
     world.rekey(&types(&REVERSED)?)?;

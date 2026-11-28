@@ -3674,7 +3674,10 @@ impl<T> core::ops::DerefMut for BlockWrite<'_, T> {
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::Ordering;
+    use std::sync::Arc;
 
+    use crate::change::step::NodeRewind;
+    use crate::change::{VersionRange, WorldVersion};
     use crate::{
         Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, GroupKey,
         ReflectedValues, TypeRegistry, World,
@@ -3864,6 +3867,28 @@ mod tests {
             world.destroy_now(second)?;
         }
         assert_eq!(world.apply.moved.room(), 0);
+        Ok(())
+    }
+
+    /// A node bound before the types took new keys, and kept, is forgotten by the world: a
+    /// step abandoned after tells it nothing (what it gives back is of the old keys), and it
+    /// cannot be bound again (`ecs.types_changed`).
+    #[test]
+    fn a_rekey_forgets_the_nodes_bound_before() -> Result<(), EcsError> {
+        let mut world = move_world()?;
+        let rewind = Arc::new(NodeRewind::new(None, Box::new([])));
+        world.cells.run_versions.register(&rewind)?;
+        let mut registry = TypeRegistry::new();
+        registry.declare(&MOVE_TYPES);
+        world.rekey(&registry.freeze()?)?;
+        let start = world.version().0 + 1;
+        let step = VersionRange {
+            start: WorldVersion(start),
+            end: WorldVersion(start + 1),
+        };
+        world.open_step(step)?;
+        world.abandon_step();
+        assert!(!rewind.abandoned(Some(start)));
         Ok(())
     }
 }

@@ -12,10 +12,10 @@ use t3dd_ecs::{
 use t3dd_tasks::{NodeKind, NodeRank};
 
 use crate::support::{
-    Anchor, FIRST, FIRST_LONE, FIRST_RESOURCES, FIRST_RESOURCES_WIDE, FIRST_UNRECORDED, FIRST_WIDE,
-    IN_ORDER, Modules, Outcome, REVERSED, SECOND, SECOND_DARK, SECOND_RESOURCES,
-    SECOND_RESOURCES_SILENT, Seen, Sight, Speed, key, log_after, next_boundary, peopled, sight,
-    types, world,
+    Anchor, FIRST, FIRST_DENSE, FIRST_LONE, FIRST_RESOURCES, FIRST_RESOURCES_WIDE,
+    FIRST_UNRECORDED, FIRST_WIDE, IN_ORDER, Modules, Outcome, REVERSED, SECOND, SECOND_DARK,
+    SECOND_RESOURCES, SECOND_RESOURCES_SILENT, Seen, Sight, Speed, key, log_after, next_boundary,
+    peopled, sight, types, world,
 };
 
 /// Moves every speed on: a parallel system of the trial.
@@ -83,6 +83,13 @@ fn rekey_refused_leaves_world_unchanged() -> Outcome {
                 resources: REVERSED.resources,
             },
             refused("first.anchor", RekeyRefusal::DeclarationChanged),
+        ),
+        (
+            Modules {
+                components: &[&FIRST_DENSE, &SECOND],
+                resources: IN_ORDER.resources,
+            },
+            refused("first.heat", RekeyRefusal::TypeGone),
         ),
         (
             Modules {

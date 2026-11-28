@@ -156,6 +156,9 @@ pub static FIRST_LONE: ComponentSet = ComponentSet {
     ],
 };
 
+/// The module `first` without its keyed type and its link.
+pub static FIRST_DENSE: ComponentSet = component_set!(first: Speed, Anchor, Spot, Mark);
+
 /// The types of the module `second`.
 pub static SECOND: ComponentSet = component_set!(second: Weight, Band, Lamp);
 
@@ -402,7 +405,7 @@ pub struct Sight {
     version: WorldVersion,
     score: Option<Score>,
     gauge: Option<Gauge>,
-    pings: Vec<u64>,
+    pings: Vec<(u64, Option<Ping>)>,
 }
 
 /// What `world` is.
@@ -414,7 +417,9 @@ pub fn sight(world: &World) -> Result<Sight, EcsError> {
         .events()
         .key_of::<Ping>()
         .ok_or(EcsError::UnknownType)?;
-    world.read_events(ping, 0, &mut |number, _| pings.push(number))?;
+    world.read_events(ping, 0, &mut |number, value| {
+        pings.push((number, t3dd_reflect::value_as::<Ping>(value).copied()));
+    })?;
     Ok(Sight {
         layout: world.fingerprint(FingerprintForm::Layout)?,
         content: world.fingerprint(FingerprintForm::Content)?,
