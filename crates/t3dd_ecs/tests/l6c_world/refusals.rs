@@ -1,6 +1,8 @@
 //! New keys refused, and what was built for the old keys refused after them: a refusal leaves
 //! the world as it was, whatever the check that refuses.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use t3dd_base::ErrorCode;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::deferred::{ApplyPoint, SystemId, apply_nodes, trim_nodes};
@@ -8,16 +10,18 @@ use t3dd_ecs::query::QueryState;
 use t3dd_ecs::stage::{RekeyRefusal, RekeyReport};
 use t3dd_ecs::{
     BatchOrigin, ComponentKey, CreationBatch, EcsError, GraphSlot, GraphSystems, Query,
-    StorageBinding, SystemSetup, World, codes, system,
+    StorageBinding, StructureKind, SystemSetup, World, codes, system,
 };
 use t3dd_tasks::{NodeKind, NodeRank, NodeSpec};
 
 use crate::support::{
-    Anchor, FIRST, FIRST_DENSE, FIRST_LONE, FIRST_RESOURCES, FIRST_RESOURCES_EVERY_STEP,
-    FIRST_RESOURCES_PRESENTED, FIRST_RESOURCES_WIDE, FIRST_RESOURCES_WIDE_PING, FIRST_UNLINKED,
-    FIRST_UNRECORDED, FIRST_WIDE, IN_ORDER, Modules, Outcome, REVERSED, SECOND, SECOND_DARK,
-    SECOND_RESOURCES, SECOND_RESOURCES_SILENT, Seen, Sight, Speed, key, log_after, next_boundary,
-    peopled, rows_of, sight, step_after, types, world,
+    Anchor, FIRST, FIRST_COSMETIC, FIRST_DENSE_HEAT, FIRST_DERIVED, FIRST_EVENTS_ONLY,
+    FIRST_HEAT_TAKEN, FIRST_LONE, FIRST_NEXT, FIRST_RESHAPED, FIRST_RESOURCES,
+    FIRST_RESOURCES_EVERY_STEP, FIRST_RESOURCES_PRESENTED, FIRST_RESOURCES_WIDE,
+    FIRST_RESOURCES_WIDE_PING, FIRST_RETRACKED, FIRST_SINGLE, FIRST_UNHEATED, FIRST_UNLINKED,
+    FIRST_UNRECORDED, FIRST_WIDE, IN_ORDER, Keeper, LISTENER, Modules, Outcome, Pong, REVERSED,
+    SECOND, SECOND_DARK, SECOND_RESOURCES, SECOND_RESOURCES_SILENT, SECOND_UNGROUPED, Seen, Sight,
+    Speed, Spot, key, log_after, next_boundary, peopled, rows_of, sight, step_after, types, world,
 };
 
 /// Moves every speed on: a parallel system of the trial.
@@ -78,9 +82,19 @@ fn rekey_refused_leaves_world_unchanged() -> Outcome {
     let since = next_boundary(&mut world)?;
     let one = *made.first().ok_or("an entity")?;
     world.insert_now(one, Anchor(77))?;
+    // An observer that keeps the key of the anchor, and the reader of the pongs held by hand:
+    // neither is told of new keys a refusal does not give.
+    let records = Arc::new(Mutex::new(Vec::new()));
+    let anchor = Arc::new(Mutex::new(Some(key::<Anchor>(&world)?)));
+    world.add_structure_observer(Box::new(Keeper {
+        records: Arc::clone(&records),
+        anchor: Arc::clone(&anchor),
+    }));
+    let reader = world.event_reader::<Pong>(LISTENER).ok_or("the reader")?;
     let before = whole(&world, since)?;
     // Each check refuses at its own place: a shape, a declaration, a keyed type held and gone,
-    // a link held and gone, a resource held and gone, an event held and gone.
+    // a link held and gone, a resource held and gone, an event held and gone, a type renamed to
+    // the name of a type taken away (met first by that name).
     let refusals = [
         (
             Modules {
@@ -98,7 +112,7 @@ fn rekey_refused_leaves_world_unchanged() -> Outcome {
         ),
         (
             Modules {
-                components: &[&FIRST_DENSE, &SECOND],
+                components: &[&FIRST_UNHEATED, &SECOND],
                 resources: IN_ORDER.resources,
             },
             refused("first.heat", RekeyRefusal::TypeGone),
@@ -113,9 +127,16 @@ fn rekey_refused_leaves_world_unchanged() -> Outcome {
         (
             Modules {
                 components: IN_ORDER.components,
-                resources: &[&SECOND_RESOURCES],
+                resources: &[&FIRST_EVENTS_ONLY, &SECOND_RESOURCES],
             },
             refused("first.score", RekeyRefusal::TypeGone),
+        ),
+        (
+            Modules {
+                components: &[&FIRST_HEAT_TAKEN, &SECOND],
+                resources: IN_ORDER.resources,
+            },
+            refused("first.heat", RekeyRefusal::LayoutChanged),
         ),
         (
             Modules {
@@ -146,9 +167,48 @@ fn rekey_refused_leaves_world_unchanged() -> Outcome {
         "{gone:?}"
     );
     assert_eq!(whole(&world, since)?, before);
+    // What the view of the world does not read, as it was: the observer told nothing, the
+    // anchor replayed at once by an application (one record of its replacement), a birth given
+    // its companion, the reader held by hand reading through its identifier.
+    let anchor_key = key::<Anchor>(&world)?;
+    assert_eq!(
+        *anchor.lock().unwrap_or_else(PoisonError::into_inner),
+        Some(anchor_key)
+    );
+    let marks = rows_of::<crate::support::Mark>(&mut world)?;
+    let writer = world.add_writer(SystemId(NodeRank(1)))?;
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.insert(one, Anchor(78));
+        deferred.insert(one, Anchor(78));
+        deferred.create(&mut crate::support::Bundle {
+            spot: Some(Spot(1)),
+            ..crate::support::Bundle::default()
+        });
+    })?;
+    records
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    world.write_queued_now()?;
+    let seen = core::mem::take(&mut *records.lock().unwrap_or_else(PoisonError::into_inner));
+    let replaced = seen
+        .iter()
+        .filter(|&&seen| seen == (StructureKind::Replace, Some(anchor_key)))
+        .count();
+    assert_eq!(replaced, 1);
+    assert_eq!(rows_of::<crate::support::Mark>(&mut world)?, marks + 1);
+    let pong = world.types().events().key_of::<Pong>().ok_or("pong")?;
+    world.add_event(pong, &Pong { value: 5 })?;
+    let mut pongs = Vec::new();
+    world
+        .event_inbox::<Pong>(reader)?
+        .for_each(|pong| pongs.push(pong.value));
+    assert_eq!(pongs, [5]);
     // Refused so many times, the world still takes new keys, whole.
+    let held = whole(&world, since)?;
     world.rekey(&types(&REVERSED)?)?;
-    assert_eq!(whole(&world, since)?.sight, before.sight);
+    assert_eq!(whole(&world, since)?.sight, held.sight);
     Ok(())
 }
 
@@ -217,7 +277,23 @@ fn rekey_layout_change_refused() -> Outcome {
     let before = whole(&world, since)?;
     // A component, an event, then a resource, of the same stable name and another shape: their
     // rows and their values cannot keep their places; the migration of the scene carries them.
+    // The component also of the same Rust type, its shape alone changed, then its version
+    // alone: what a reload of the code of its library gives.
     for (modules, ty) in [
+        (
+            Modules {
+                components: &[&FIRST_RESHAPED, &SECOND],
+                resources: IN_ORDER.resources,
+            },
+            "first.speed",
+        ),
+        (
+            Modules {
+                components: &[&FIRST_NEXT, &SECOND],
+                resources: IN_ORDER.resources,
+            },
+            "first.speed",
+        ),
         (
             Modules {
                 components: &[&FIRST_WIDE, &SECOND],
@@ -255,9 +331,51 @@ fn rekey_declaration_change_refused() -> Outcome {
     let since = next_boundary(&mut world)?;
     let before = whole(&world, since)?;
     // The record of the replacements, the companion, the switch off at birth, a resource that
-    // changes at each step, an event of presentation: each declared otherwise is refused, with
-    // its type.
+    // changes at each step, an event of presentation, the storage, the marks, the role, the
+    // class, the group key, the link: each declared otherwise is refused, with its type.
     for (modules, ty) in [
+        (
+            Modules {
+                components: &[&FIRST_DENSE_HEAT, &SECOND],
+                resources: IN_ORDER.resources,
+            },
+            "first.heat",
+        ),
+        (
+            Modules {
+                components: &[&FIRST_RETRACKED, &SECOND],
+                resources: IN_ORDER.resources,
+            },
+            "first.mark",
+        ),
+        (
+            Modules {
+                components: &[&FIRST_DERIVED, &SECOND],
+                resources: IN_ORDER.resources,
+            },
+            "first.mark",
+        ),
+        (
+            Modules {
+                components: &[&FIRST_COSMETIC, &SECOND],
+                resources: IN_ORDER.resources,
+            },
+            "first.mark",
+        ),
+        (
+            Modules {
+                components: &[&FIRST, &SECOND_UNGROUPED],
+                resources: IN_ORDER.resources,
+            },
+            "second.band",
+        ),
+        (
+            Modules {
+                components: &[&FIRST_SINGLE, &SECOND],
+                resources: IN_ORDER.resources,
+            },
+            "first.leads",
+        ),
         (
             Modules {
                 components: &[&FIRST_UNRECORDED, &SECOND],
@@ -372,10 +490,11 @@ fn old_types_refused_after_rekey() -> Outcome {
     systems.add(NodeRank(1), &NUDGE, &nudge)?;
     world.prepare_systems(GraphSlot(0), &systems)?;
     let mut binding = world.storage_binding()?;
-    if let NodeKind::Parallel(mut task) = nudge.into_node_spec().kind {
-        task.bind(&mut binding)
-            .map_err(|refused| format!("not bound: {}", refused.code))?;
-    }
+    let NodeKind::Parallel(mut task) = nudge.into_node_spec().kind else {
+        return Err("a parallel node".into());
+    };
+    task.bind(&mut binding)
+        .map_err(|refused| format!("not bound: {}", refused.code))?;
     drop(binding);
     let mut query = QueryState::<&Speed>::new(&new)?;
     let mut rows = 0;

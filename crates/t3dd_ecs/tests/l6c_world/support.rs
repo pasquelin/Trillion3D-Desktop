@@ -11,9 +11,9 @@ use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
     AppliedFrom, BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl,
     ComponentSet, EcsError, EntityHandle, Event, EventDecl, FingerprintForm, FrozenTypes, GroupKey,
-    OnTargetDestroyed, RelationDecl, RelationTargets, Resource, ResourceDecl, ResourceSet,
-    StableIdentity, StructureKind, StructureObserver, StructureRecord, TypeRegistry, World,
-    component_set,
+    OnTargetDestroyed, RelationDecl, RelationTargets, Resource, ResourceDecl, ResourceSet, Role,
+    StableIdentity, Storage, StructureKind, StructureObserver, StructureRecord, Tracking,
+    TypeRegistry, World, component_set,
 };
 use t3dd_reflect::Reflect;
 
@@ -156,9 +156,6 @@ pub static FIRST_LONE: ComponentSet = ComponentSet {
     ],
 };
 
-/// The module `first` without its keyed type and its link.
-pub static FIRST_DENSE: ComponentSet = component_set!(first: Speed, Anchor, Spot, Mark);
-
 /// The module `first` without its keyed type: the type after it takes its key.
 pub static FIRST_UNHEATED: ComponentSet = component_set!(first: Speed, Anchor, Spot, Mark, Leads);
 
@@ -260,6 +257,13 @@ pub static FIRST_RESOURCES: ResourceSet = ResourceSet {
 pub static FIRST_RESOURCES_WIDE: ResourceSet = ResourceSet {
     module: "first",
     resources: &[WideScore::DECL],
+    events: &[Ping::DECL],
+};
+
+/// The module `first` without its resource.
+pub static FIRST_EVENTS_ONLY: ResourceSet = ResourceSet {
+    module: "first",
+    resources: &[],
     events: &[Ping::DECL],
 };
 
@@ -384,6 +388,200 @@ pub static FIRST_RESOURCES_RENAMED: ResourceSet = ResourceSet {
     module: "first",
     resources: &[&RENAMED_SCORE],
     events: &[&RENAMED_PING],
+};
+
+/// The same Rust type as the speed, of another shape: the speed that gained a field in a reload
+/// of the code of its library.
+pub static RESHAPED_SPEED: ComponentDecl = {
+    let mut decl = *Speed::DECL;
+    decl.desc = <WideSpeed as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl
+};
+
+/// The shape of a speed, of its next version.
+#[derive(Clone, Copy, Default, Reflect)]
+#[reflect(name = "first.speed", version = 2)]
+struct SpeedNext {
+    x: f32,
+}
+
+/// The same Rust type and shape as the speed, of its next version.
+pub static NEXT_SPEED: ComponentDecl = {
+    let mut decl = *Speed::DECL;
+    decl.desc = <SpeedNext as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl
+};
+
+/// The shape of a speed under the name of the heat, its own former name kept.
+#[derive(Clone, Copy, Default, Reflect)]
+#[reflect(name = "first.heat", alias("first.speed"))]
+struct SpeedAsHeat {
+    x: f32,
+}
+
+/// The speed renamed to the name of the heat, which the same reload takes away.
+pub static SPEED_AS_HEAT: ComponentDecl = {
+    let mut decl = *Speed::DECL;
+    decl.desc = <SpeedAsHeat as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl
+};
+
+/// The heat, dense.
+pub static DENSE_HEAT: ComponentDecl = {
+    let mut decl = *Heat::DECL;
+    decl.storage = Storage::Dense;
+    decl
+};
+
+/// The mark, marked the other way than it is: by row for by chunk, by chunk for by row.
+pub static RETRACKED_MARK: ComponentDecl = {
+    let mut decl = *Mark::DECL;
+    decl.tracking = match decl.tracking {
+        Tracking::Rows => Tracking::Chunks,
+        Tracking::Chunks => Tracking::Rows,
+    };
+    decl
+};
+
+/// The mark, of the role `derived`.
+pub static DERIVED_MARK: ComponentDecl = {
+    let mut decl = *Mark::DECL;
+    decl.role = Role::Derived;
+    decl
+};
+
+/// The mark, local to each machine.
+pub static COSMETIC_MARK: ComponentDecl = {
+    let mut decl = *Mark::DECL;
+    decl.cosmetic = true;
+    decl
+};
+
+/// The band, no longer the key that groups the rows.
+pub static UNGROUPED_BAND: ComponentDecl = {
+    let mut decl = *Band::DECL;
+    decl.group_key = false;
+    decl
+};
+
+/// The link, to one entity rather than many.
+pub static SINGLE_LEADS: ComponentDecl = {
+    let mut decl = *Leads::DECL;
+    decl.relation = Some(RelationDecl {
+        targets: RelationTargets::One,
+        on_target_destroyed: OnTargetDestroyed::Remove,
+        ordered: false,
+    });
+    decl
+};
+
+/// The module `first`, its speed of another shape, of the same Rust type.
+pub static FIRST_RESHAPED: ComponentSet = ComponentSet {
+    module: "first",
+    components: &[
+        &RESHAPED_SPEED,
+        Heat::DECL,
+        Anchor::DECL,
+        Spot::DECL,
+        Mark::DECL,
+        Leads::DECL,
+    ],
+};
+
+/// The module `first`, its speed of its next version.
+pub static FIRST_NEXT: ComponentSet = ComponentSet {
+    module: "first",
+    components: &[
+        &NEXT_SPEED,
+        Heat::DECL,
+        Anchor::DECL,
+        Spot::DECL,
+        Mark::DECL,
+        Leads::DECL,
+    ],
+};
+
+/// The module `first`, its heat taken away and its speed renamed to the name of the heat.
+pub static FIRST_HEAT_TAKEN: ComponentSet = ComponentSet {
+    module: "first",
+    components: &[
+        &SPEED_AS_HEAT,
+        Anchor::DECL,
+        Spot::DECL,
+        Mark::DECL,
+        Leads::DECL,
+    ],
+};
+
+/// The module `first`, its heat dense.
+pub static FIRST_DENSE_HEAT: ComponentSet = ComponentSet {
+    module: "first",
+    components: &[
+        Speed::DECL,
+        &DENSE_HEAT,
+        Anchor::DECL,
+        Spot::DECL,
+        Mark::DECL,
+        Leads::DECL,
+    ],
+};
+
+/// The module `first`, its mark marked the other way.
+pub static FIRST_RETRACKED: ComponentSet = ComponentSet {
+    module: "first",
+    components: &[
+        Speed::DECL,
+        Heat::DECL,
+        Anchor::DECL,
+        Spot::DECL,
+        &RETRACKED_MARK,
+        Leads::DECL,
+    ],
+};
+
+/// The module `first`, its mark derived.
+pub static FIRST_DERIVED: ComponentSet = ComponentSet {
+    module: "first",
+    components: &[
+        Speed::DECL,
+        Heat::DECL,
+        Anchor::DECL,
+        Spot::DECL,
+        &DERIVED_MARK,
+        Leads::DECL,
+    ],
+};
+
+/// The module `first`, its mark cosmetic.
+pub static FIRST_COSMETIC: ComponentSet = ComponentSet {
+    module: "first",
+    components: &[
+        Speed::DECL,
+        Heat::DECL,
+        Anchor::DECL,
+        Spot::DECL,
+        &COSMETIC_MARK,
+        Leads::DECL,
+    ],
+};
+
+/// The module `first`, its link to one entity.
+pub static FIRST_SINGLE: ComponentSet = ComponentSet {
+    module: "first",
+    components: &[
+        Speed::DECL,
+        Heat::DECL,
+        Anchor::DECL,
+        Spot::DECL,
+        Mark::DECL,
+        &SINGLE_LEADS,
+    ],
+};
+
+/// The module `second`, its band no longer a group key.
+pub static SECOND_UNGROUPED: ComponentSet = ComponentSet {
+    module: "second",
+    components: &[Weight::DECL, &UNGROUPED_BAND, Lamp::DECL],
 };
 
 /// The modules of components a freeze declares, in their order, with their resources and
