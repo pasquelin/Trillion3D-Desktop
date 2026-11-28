@@ -1514,7 +1514,8 @@ impl Registry {
     /// meanwhile. Calls left in its queue because other things held the places of its tables
     /// (the reads still with node 2; the calls it held before reading its queue, slices of
     /// the step before or calls the budget cut, whatever became of them): the next lot goes
-    /// on with them, the boundary asks now. Nothing left, nothing held: no atomic read.
+    /// on with them, the boundary asks now. Nothing left, and nothing that held places (no
+    /// read still with node 2, no call held before the read): no atomic read.
     pub(crate) fn boundary_ended(&self, inbound: &TrackInbound, left: BoundaryLeft) {
         // One wake at most, whatever its reasons.
         let room_came = left.answers_wait && self.want_room_for_tracks();
