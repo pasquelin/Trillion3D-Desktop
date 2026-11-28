@@ -657,6 +657,8 @@ pub fn texts(list: &SettingList<String>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use t3dd_settings::commands::declaration_lacks;
     use t3dd_settings::{SettingKey, synthetic_machines};
 
@@ -871,21 +873,41 @@ mod tests {
             .take_while(|line| line.starts_with('|'))
             .map(|line| line.trim_matches('|').split(" | ").map(str::trim).collect())
             .collect();
-        let mut named = 0;
+        let entry_of = |name: &str| {
+            schema
+                .get("$defs")
+                .and_then(|defs| defs.get(name))
+                .unwrap_or_else(|| panic!("the manual names `{name}`, which no setting is"))
+        };
+        let sources_of = |entry: &Value| -> Vec<String> {
+            entry
+                .get("x-t3dd-sources")
+                .and_then(Value::as_array)
+                .map(|sources| {
+                    sources
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut named: BTreeSet<&str> = BTreeSet::new();
+        let mut grouped: Vec<(&str, Vec<String>)> = Vec::new();
         for row in &rows {
             let [setting, _, default, bounds, sources] = row.as_slice() else {
                 panic!("a row of the table has five cells: {row:?}");
             };
             let name = setting.trim_matches('`');
-            // The settings of the machine side are those of the benches, said there.
-            if name.ends_with(".*") {
+            let written_sources: Vec<String> = sources.split(", ").map(str::to_owned).collect();
+            // The other settings of the machine side are those of the benches, said there: only
+            // their sources are written in the row.
+            if let Some(prefix) = name.strip_suffix('*') {
+                grouped.push((prefix, written_sources));
                 continue;
             }
-            named += 1;
-            let entry = schema
-                .get("$defs")
-                .and_then(|defs| defs.get(name))
-                .unwrap_or_else(|| panic!("the manual names `{name}`, which no setting is"));
+            assert!(named.insert(name), "the manual names `{name}` twice");
+            let entry = entry_of(name);
             let plain = entry
                 .get("anyOf")
                 .and_then(|choices| choices.get(0))
@@ -896,22 +918,36 @@ mod tests {
                 serde_json::from_str(written).unwrap_or_else(|_| Value::String(written.to_owned()));
             assert_eq!(written, declared, "the default of `{name}`");
             assert_eq!(*bounds, bounds_text(plain), "the bounds of `{name}`");
-            let declared: Vec<&str> = entry
-                .get("x-t3dd-sources")
-                .and_then(Value::as_array)
-                .map(|sources| sources.iter().filter_map(Value::as_str).collect())
-                .unwrap_or_default();
-            let written: Vec<&str> = sources.split(", ").collect();
-            assert_eq!(written, declared, "the sources of `{name}`");
+            assert_eq!(
+                written_sources,
+                sources_of(entry),
+                "the sources of `{name}`"
+            );
         }
-        let ours = (0..resolved.registry().decl_index().len())
+        // Every setting of the tooling is in the table: named by a row, or in a group whose
+        // sources are its own.
+        let ours: BTreeSet<&str> = (0..resolved.registry().decl_index().len())
             .filter_map(|at| u32::try_from(at).ok().map(SettingKey))
-            .filter(|key| {
-                let name = resolved.registry().decl_index().name(*key);
-                name.starts_with("dev.") && !name.starts_with("dev.bench.")
-            })
-            .count();
-        assert_eq!(named, ours, "the table names every setting of the tooling");
+            .map(|key| resolved.registry().decl_index().name(key))
+            .filter(|name| name.starts_with("dev."))
+            .collect();
+        let mut in_table: BTreeSet<&str> = named.clone();
+        for name in ours.iter().copied().filter(|name| !named.contains(name)) {
+            let Some((_, sources)) = grouped.iter().find(|(prefix, _)| name.starts_with(prefix))
+            else {
+                continue;
+            };
+            assert_eq!(
+                *sources,
+                sources_of(entry_of(name)),
+                "the sources of `{name}`"
+            );
+            in_table.insert(name);
+        }
+        assert_eq!(
+            in_table, ours,
+            "the table names every setting of the tooling"
+        );
         Ok(())
     }
 
