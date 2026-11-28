@@ -1,7 +1,7 @@
 //! What a query reads and writes (docs/design/ecs.md §3.7, §3.9): `&T`, `&mut T`,
 //! `Option<&T>`, the switch of a type (`Switch<T>`, `SwitchMut<T>`), and their tuples up to
-//! eight. The accesses are read through a trait, when the
-//! query is built, never guessed from a text.
+//! eight. The accesses are read through a trait, when the query is built, never guessed from a
+//! text.
 //!
 //! The stores a query borrows are held by the query as a row of erased guards, one per type in
 //! order, never as a type the access projects: so a query is covariant in what it reads, and a
@@ -188,8 +188,8 @@ fn keyed_row<T: Reflected>(keyed: &dyn KeyedColumn, entity: EntityHandle) -> Res
 }
 
 /// Fixed (structure): the types one component of a query names, its own, whatever the access
-/// (read, write, or optional read).
-const ONE_TYPE: usize = 1;
+/// (read, write, optional read, or its switch).
+pub(crate) const ONE_TYPE: usize = 1;
 
 impl<T: Component> RowAccess for &T {
     type Run<'r> = &'r [T];

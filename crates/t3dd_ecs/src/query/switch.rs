@@ -31,7 +31,7 @@ use core::ops::Range;
 use crate::change::WorldVersion;
 use crate::change::marks::WORD_ROWS;
 use crate::entity::EntityHandle;
-use crate::query::access::{RowAccess, absent_as_none, declare_one, first, rank_bit};
+use crate::query::access::{ONE_TYPE, RowAccess, absent_as_none, declare_one, first, rank_bit};
 use crate::query::fetch::{ChunkAt, DataKey, ExclusiveChunk, MetaView, SharedChunk, TypedStore};
 use crate::registry::decl::{Component, ComponentDecl, refuse_write_in_place};
 use crate::registry::error::EcsError;
@@ -217,6 +217,15 @@ impl SwitchRun<'_> {
 }
 
 impl SwitchRunMut<'_> {
+    /// The same run, to read: each reading below is the one of `SwitchRun`.
+    fn shared(&self) -> SwitchRun<'_> {
+        SwitchRun {
+            meta: self.meta.as_deref(),
+            start: self.start,
+            len: self.len,
+        }
+    }
+
     /// Whether the archetype of the run has the type.
     pub fn present(&self) -> bool {
         self.meta.is_some()
@@ -224,35 +233,23 @@ impl SwitchRunMut<'_> {
 
     /// Whether a row of the chunk of the run is on, as `SwitchRun::any_on`.
     pub fn any_on(&self) -> bool {
-        self.meta
-            .as_deref()
-            .is_some_and(|meta| meta.switched_on() != 0)
+        self.shared().any_on()
     }
 
     /// Whether a row of the chunk of the run is marked after `since`, as
     /// `SwitchRun::any_marked_since`.
     pub fn any_marked_since(&self, since: WorldVersion) -> bool {
-        self.meta
-            .as_deref()
-            .is_some_and(|meta| meta.marks().changed_since(since.0))
+        self.shared().any_marked_since(since)
     }
 
     /// Whether the switch of the row `at` of the run is on.
     pub fn is_on(&self, at: usize) -> bool {
-        at < self.len
-            && self
-                .meta
-                .as_deref()
-                .is_some_and(|meta| row_on(meta, self.start + at))
+        self.shared().is_on(at)
     }
 
     /// Whether the row `at` of the run is marked after `since`, as `SwitchRun::marked_since`.
     pub fn marked_since(&self, at: usize, since: WorldVersion) -> bool {
-        at < self.len
-            && self
-                .meta
-                .as_deref()
-                .is_some_and(|meta| row_marked(meta, self.start + at, since))
+        self.shared().marked_since(at, since)
     }
 
     /// Sets the switch of the row `at` of the run; returns whether it changed. The row is
@@ -354,8 +351,7 @@ impl<T: Component> RowAccess for Switch<T> {
     type ReadItem<'q> = SwitchRow<'q>;
     type Chunks<'s> = Option<SharedChunk<'s, T>>;
     type RowChunks<'s> = Option<SharedChunk<'s, T>>;
-    // One type, its own, as a read of it names.
-    const TYPES: usize = <&'static T as RowAccess>::TYPES;
+    const TYPES: usize = ONE_TYPE;
 
     fn declare(types: &FrozenTypes, out: &mut Vec<DataKey>) -> Result<(), EcsError> {
         const { refuse_without_switch(T::DECL) }
@@ -438,8 +434,7 @@ impl<T: Component> RowAccess for SwitchMut<T> {
     type ReadItem<'q> = SwitchRow<'q>;
     type Chunks<'s> = Option<ExclusiveChunk<'s, T>>;
     type RowChunks<'s> = Option<ExclusiveChunk<'s, T>>;
-    // One type, its own, as a write of it names.
-    const TYPES: usize = <&'static mut T as RowAccess>::TYPES;
+    const TYPES: usize = ONE_TYPE;
 
     fn declare(types: &FrozenTypes, out: &mut Vec<DataKey>) -> Result<(), EcsError> {
         const { refuse_without_switch(T::DECL) }
