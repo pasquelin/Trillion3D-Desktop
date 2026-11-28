@@ -510,8 +510,9 @@ fn every_step_try(settings: &FrameSettings) -> ConductorStatus {
         "{pending:?}"
     );
     // Paused, the track publishes nothing more: the recording shows every step played.
+    let now = rig.conductor.time();
     if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
-        let _ = track.pause();
+        let _ = track.pause(now);
     }
     let played = probe.count_of(track) as u64;
     crate::l2_common::wait_for("every step recorded", || {

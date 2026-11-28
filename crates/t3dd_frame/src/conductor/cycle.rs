@@ -1809,7 +1809,7 @@ impl FrameConductor {
         }
         if failed {
             self.status.stage_failed[LotKind::Step.rank()] += 1;
-            sim.pause();
+            sim.pause(self.last_now);
         }
         self.rest.moved(before, sim.state);
         entry.carrier = Some(back.input);
@@ -1879,7 +1879,8 @@ impl FrameConductor {
             self.status.stage_failed[LotKind::Service.rank()] += 1;
             if let Some(sim) = self.tracks.get_mut(track) {
                 let before = sim.state;
-                sim.pause();
+                // At the instant of this cycle: an asleep track leaves its sleep first.
+                sim.pause(self.last_now);
                 self.rest.moved(before, sim.state);
             }
         }

@@ -84,9 +84,15 @@ impl SimTrack {
         self.slept = self.slept.saturating_add(steps);
     }
 
-    /// Pauses the track at its next step, the first not begun; gives that step back. A
-    /// paused track plays no step and keeps its clock: its lots hold the boundary only.
-    pub fn pause(&mut self) -> TickIndex {
+    /// Pauses the track at real instant `now`, at its next step, the first not begun; gives
+    /// that step back. A paused track plays no step and keeps its clock: its lots hold the
+    /// boundary only. An asleep track leaves its sleep first, as a wake does (`crate::idle`):
+    /// the steps it slept through before the pause are skipped and counted, so that its game
+    /// keeps the time it had until the pause.
+    pub fn pause(&mut self, now: Nanos) -> TickIndex {
+        if matches!(self.state, TrackState::Asleep { .. }) {
+            crate::idle::wake_track(self, now);
+        }
         let at = self.clock.next_tick();
         self.state = TrackState::Paused { at };
         at

@@ -205,7 +205,7 @@ fn every_step_in_simulated_time(settings: &FrameSettings) -> ConductorStatus {
     let status = rig.conductor.status();
     // Paused, the track publishes nothing more: the recording shows every step played.
     if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
-        let _ = track.pause();
+        let _ = track.pause(Nanos(now));
     }
     let played = probe.count_of(track) as u64;
     long.hold.store(false, Ordering::Release);

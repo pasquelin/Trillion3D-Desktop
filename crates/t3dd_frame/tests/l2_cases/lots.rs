@@ -573,7 +573,7 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
             rig.settle(Nanos(start.0 + step * STEP_120));
         }
         if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
-            let _ = track.pause();
+            let _ = track.pause(Nanos(start.0 + 30 * STEP_120));
         }
         for step in 31..=36 {
             rig.settle(Nanos(start.0 + step * STEP_120));

@@ -720,6 +720,37 @@ fn a_mode_change_wakes_the_track_first() {
 }
 
 #[test]
+fn a_pause_wakes_the_track_first() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let start = rig.conductor.time();
+        let track = add_track(&mut rig, "l5.pause", &[core(&LEVEL_READER)]);
+        play_steps(&mut rig, start, 0, 1);
+        assert!(matches!(state_of(&rig, track), TrackState::Asleep { .. }));
+        // Paused ten seconds on, while it sleeps: the steps it slept through are skipped first,
+        // and it pauses at the step it would pause at awake.
+        let clock = clock_of(&rig, track);
+        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
+            let _ = sim.pause(within_step(&clock, SLEPT_STEPS));
+        }
+        assert_eq!(
+            state_of(&rig, track),
+            TrackState::Paused {
+                at: TickIndex(SLEPT_STEPS)
+            }
+        );
+        assert_eq!(rig.conductor.steps_slept(track), Some(SLEPT_STEPS - 1));
+        // Resumed later: it plays that step, the time of the pause not counted.
+        let resumed = within_step(&clock, 2 * SLEPT_STEPS);
+        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
+            sim.resume(resumed);
+        }
+        rig.settle(resumed);
+        assert_eq!(tick_played(&mut rig, track), SLEPT_STEPS);
+    });
+}
+
+#[test]
 fn a_sleep_without_deadline_keeps_game_time() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
