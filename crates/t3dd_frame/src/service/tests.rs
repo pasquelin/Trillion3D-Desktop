@@ -161,7 +161,7 @@ fn user_settings_given_back_in_p1() -> Outcome {
             .as_deref_mut()
             .and_then(|load| load.settings.as_deref_mut())
             .ok_or("the settings service")?;
-        let entry = session_write(&address, SettingValue::Bool(round % 2 == 0));
+        let entry = session_write(&address, SettingValue::Bool(round.is_multiple_of(2)));
         if service.push(entry).is_err() {
             return Err("the service took the write".into());
         }
@@ -190,7 +190,7 @@ fn user_settings_given_back_in_p1() -> Outcome {
     // The last value written runs for the profile: written at the last round.
     assert_eq!(
         registry.effective(key, Address::User(profile)),
-        Some(&SettingValue::Bool((VERSIONS - 1) % 2 == 0))
+        Some(&SettingValue::Bool((VERSIONS - 1).is_multiple_of(2)))
     );
     Ok(())
 }
