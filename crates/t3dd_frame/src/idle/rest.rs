@@ -90,9 +90,11 @@ static RESTING_LOOP: OnceLock<WakeHandle> = OnceLock::new();
 static DRAINS_REFUSED: AtomicU64 = AtomicU64::new(0);
 
 /// The drains of the log posted at rest that the queue refused: tried again by the loop, at
-/// once when a drain's next was refused, by the retry of a refused lot when its own was.
+/// once when a drain's next was refused, by the retry of a refused lot when its own was. A
+/// refusal of the loop's own drain is counted once the wake of the log is armed again: who
+/// reads the count sees that wake armed.
 pub fn drains_refused() -> u64 {
-    DRAINS_REFUSED.load(Ordering::Relaxed)
+    DRAINS_REFUSED.load(Ordering::Acquire)
 }
 
 /// The drain of the rings of the log posted by the loop at rest, a task of the band of
@@ -224,10 +226,10 @@ impl Rest {
                 .spawn_fixed(&JOURNAL_DRAIN, TaskPayload::default(), Band::Service)
                 .is_err()
         {
-            // Refused: counted, and the wake left armed, so that a record into an empty ring
-            // still wakes the loop, which drains at that wake.
-            DRAINS_REFUSED.fetch_add(1, Ordering::Relaxed);
+            // Refused: the wake left armed, so that a record into an empty ring still wakes the
+            // loop, which drains at that wake; then counted.
             t3dd_journal::arm_idle_wake();
+            DRAINS_REFUSED.fetch_add(1, Ordering::Release);
             return true;
         }
         false

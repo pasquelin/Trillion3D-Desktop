@@ -47,6 +47,8 @@ static ENDED: AtomicU32 = AtomicU32::new(0);
 static ANSWERED: AtomicBool = AtomicBool::new(false);
 /// No ring held a record any more once a drain was refused.
 static DRAINED: AtomicBool = AtomicBool::new(false);
+/// The thread that wakes the loop, once its own drain was refused, was made.
+static HELPED: AtomicBool = AtomicBool::new(false);
 
 /// Holds its place in the reserve of tasks until a token or the release of all lets it end.
 fn hold(_: &TaskContext<'_>, _: TaskPayload) {
@@ -143,10 +145,11 @@ fn a_refused_rest_drain_wakes_the_loop() {
             }
             // The record the refused drain left is drained by the loop, which it woke. Woken
             // while the reserve was still full, the loop's own drain was refused too, and the
-            // loop waits for a wake: a thread made for it writes into its new ring, and wakes
-            // it as it ends.
+            // loop waits for a wake, the wake of the log armed before that refusal was counted:
+            // a thread made once for it writes into its new ring and wakes it; a look after
+            // sees the rings drained.
             _ => {
-                if drains_refused() > refused_before + 1 {
+                if drains_refused() > refused_before + 1 && !HELPED.swap(true, Ordering::AcqRel) {
                     let _ = std::thread::spawn(|| {
                         journal!(info, "test.rest", "a record of a thread of its own");
                     })
