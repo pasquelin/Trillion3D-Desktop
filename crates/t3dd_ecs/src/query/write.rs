@@ -26,11 +26,39 @@ pub struct TrackedMut<'r, T> {
 impl<T> TrackedMut<'_, T> {
     /// Marks the row, once.
     fn mark(&mut self) {
-        if !self.marked {
-            self.marked = true;
-            self.marks.marks_mut().mark(self.row, self.version);
-        }
+        mark_once(self.marks, self.row, self.version, &mut self.marked);
     }
+}
+
+/// Marks the row `row` of the chunk at `version`, once: `marked` says whether it is already.
+fn mark_once(meta: &mut ChunkMeta, row: usize, version: u64, marked: &mut bool) {
+    if !*marked {
+        *marked = true;
+        meta.marks_mut().mark(row, version);
+    }
+}
+
+/// The flip of a switch (docs/design/ecs.md amendment 27 point 7), the one rule of every access
+/// that sets one: the switch of the row `row` of the chunk set to `on`, the count of rows on
+/// kept, and the row marked at `version`, once (`marked`), only when the bit changes; whether
+/// it did.
+pub(crate) fn set_row_switch(
+    meta: &mut ChunkMeta,
+    row: usize,
+    on: bool,
+    version: u64,
+    marked: &mut bool,
+) -> bool {
+    // The fallback never happens: the row is an offset in its chunk, which a row of the
+    // storage holds in fewer than 32 bits, so it always fits. The row stays a `usize` as the
+    // query hands it, so that a switch costs no conversion where the row is made; and were it
+    // ever too large, `u32::MAX` names no word of the switches: nothing is written.
+    let offset = u32::try_from(row).unwrap_or(u32::MAX);
+    let changed = meta.set_switch(offset, on);
+    if changed {
+        mark_once(meta, row, version, marked);
+    }
+    changed
 }
 
 impl<T: Component> TrackedMut<'_, T> {
@@ -55,16 +83,7 @@ impl<T: Component> TrackedMut<'_, T> {
                 "`set_toggle` flips the switch of a row: the type is not `toggle`"
             );
         }
-        // The fallback never happens: the row is an offset in its chunk, which a row of the
-        // storage holds in fewer than 32 bits, so it always fits. The row stays a `usize` as
-        // the query hands it, so that a switch costs no conversion where the row is made; and
-        // were it ever too large, `u32::MAX` names no word of the switches: nothing is written.
-        let offset = u32::try_from(self.row).unwrap_or(u32::MAX);
-        let changed = self.marks.set_switch(offset, on);
-        if changed {
-            self.mark();
-        }
-        changed
+        set_row_switch(self.marks, self.row, on, self.version, &mut self.marked)
     }
 
     /// Whether the switch of the row is on; false for a type without one.

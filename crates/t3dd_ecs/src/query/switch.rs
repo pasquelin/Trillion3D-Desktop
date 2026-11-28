@@ -33,6 +33,7 @@ use crate::change::marks::WORD_ROWS;
 use crate::entity::EntityHandle;
 use crate::query::access::{ONE_TYPE, RowAccess, absent_as_none, declare_one, first, rank_bit};
 use crate::query::fetch::{ChunkAt, DataKey, ExclusiveChunk, MetaView, SharedChunk, TypedStore};
+use crate::query::write::set_row_switch;
 use crate::registry::decl::{Component, ComponentDecl, refuse_write_in_place};
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
@@ -171,21 +172,6 @@ fn row_marked(meta: &ChunkMeta, row: usize, since: WorldVersion) -> bool {
     meta.marks().row_version(row) > since.0
 }
 
-/// Sets the switch of the row `row` of the chunk, and marks the row at `version` only when
-/// the bit changes; whether it did.
-fn set_row(meta: &mut ChunkMeta, row: usize, on: bool, version: u64) -> bool {
-    // A row of a chunk is an offset the storage holds in fewer than 32 bits: the fallback
-    // never happens, and would write nothing.
-    let Ok(offset) = u32::try_from(row) else {
-        return false;
-    };
-    let changed = meta.set_switch(offset, on);
-    if changed {
-        meta.marks_mut().mark(row, version);
-    }
-    changed
-}
-
 impl SwitchRun<'_> {
     /// Whether the archetype of the run has the type.
     pub fn present(&self) -> bool {
@@ -265,9 +251,10 @@ impl SwitchRunMut<'_> {
             return false;
         }
         let (row, version) = (self.start + at, self.version);
+        // Each set is a write of its own: a flip marks its row, at the version of the run.
         self.meta
             .as_deref_mut()
-            .is_some_and(|meta| set_row(meta, row, on, version))
+            .is_some_and(|meta| set_row_switch(meta, row, on, version, &mut false))
     }
 }
 
@@ -324,7 +311,7 @@ impl SwitchRowMut<'_> {
         let (row, version) = (self.row, self.version);
         self.meta
             .as_deref_mut()
-            .is_some_and(|meta| set_row(meta, row, on, version))
+            .is_some_and(|meta| set_row_switch(meta, row, on, version, &mut false))
     }
 }
 
