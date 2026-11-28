@@ -393,8 +393,8 @@ impl SeriesArgs {
                 BenchSettings::LOAD_LIMIT_PERCENT,
                 Some(text.parse::<u32>().map_err(|_| {
                     Error::Usage(format!(
-                        "`{}` is `{}` or a whole number of percent, within the bounds of {}: \
-                         `{text}` is not",
+                        "`{}` is `{}` or a whole number of percent: `{text}` is not (the setting \
+                         {} then holds a number to its bounds)",
                         bench_runner::LOAD_LIMIT.key,
                         bench_runner::DERIVED,
                         BenchSettings::LOAD_LIMIT_PERCENT

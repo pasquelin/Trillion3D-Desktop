@@ -989,6 +989,11 @@ in the position of an expression, but:
   in tests, `all(test, …)`), and the files of a module of tests declared `#[cfg(test)] mod
   name;`, with the folder of its own modules.
 
+A number written between `::<…>` after a method or a function is in the position of an
+expression, and refused unless the list admits it: `v.as_chunks::<4>()` refuses the `4`, and
+`collect::<Vec<[u8; 16]>>()` the `16`, a length; name it with a constant
+(`v.as_chunks::<HEX_DIGITS_PER_BYTE>()`).
+
 A literal in a pattern (`3 =>`, `10..=20`, `Some(5)`) is not in the position of an expression
 and is not read: the patterns of the engine decode a format (the numbers of variants, widths of
 types, months, a control character). The shift of a literal by a literal (`1 << 20`) stays
@@ -1086,8 +1091,8 @@ synthetic machine. The command, in four points, each the event
    --workspace --exclude xtask <permitted features> --test commands_coverage -- --ignored
    --exact settings_coverage --show-output`, the permitted features those of
    `dev.features.list`): the workspace is selected as the step `test-all-features` of
-   `tools/check.sh` selects it, so that the test reuses the build of that step and compiles no
-   crate a second time; on a system that is none of the platforms of the features, the command
+   `tools/check.sh` selects it, so that the two share their build, whichever runs first, and no
+   crate is compiled a second time; on a system that is none of the platforms of the features, the command
    fails as `dev.features.list` does;
    the test is kept out of a plain `cargo test`, so that the step `test` does not run it a
    second time. It checks the declarations present by the one rule of `setting.coverage.check`,
