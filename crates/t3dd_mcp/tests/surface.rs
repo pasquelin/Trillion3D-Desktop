@@ -3134,7 +3134,7 @@ fn only_asked_notifications_are_sent() -> Outcome {
                 Step::Send(read_resource(3, &uri(FINISHED), true)),
                 // The catalogue frozen again: the list of resources may have changed, and so
                 // did that of the tools, which no stream asked.
-                reload(&host.inner, &["garden"]),
+                host.step_reload(&["garden"]),
                 Step::Await(1),
             ],
         )?;
