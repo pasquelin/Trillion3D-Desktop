@@ -5,6 +5,7 @@
 //! turned into the types of `t3dd_alloc` when the values are handed over.
 
 use core::time::Duration;
+use t3dd_settings::fact_names::{DEVICE_CLASS, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES, OS};
 
 use t3dd_alloc::rules::{
     self, BUDGET_BYTES_LOWEST, DEFAULT_ARENA_INITIAL_PAGES, DEFAULT_DIRECT_MIN_FLOOR_BYTES,
@@ -24,13 +25,6 @@ use t3dd_settings::{
     CombinationError, FactView, SettingChoice, SettingSetDecl, SettingSetValue, SettingType,
     SettingValue, Settings,
 };
-
-use crate::boot::facts::{ALLOWED, DEVICE_CLASS};
-
-/// The fact of the page read on the machine.
-const PAGE_FACT: &str = "memory.page_bytes";
-/// The fact of the system.
-const OS_FACT: &str = "os";
 
 /// Setting bound (memory.budget_bytes): 2⁴⁸ bytes, past any memory a process is given; that
 /// of `memory.unread_total_bytes`, `memory.pool.max_bytes`, `memory.budget.class_cap_bytes`,
@@ -388,7 +382,7 @@ impl AllocatorSetting {
 
 /// The page the facts give, or the most cautious page where they give none.
 fn page_of(view: &FactView<'_>) -> u32 {
-    view.unsigned(PAGE_FACT)
+    view.unsigned(MEMORY_PAGE_BYTES)
         .and_then(|page| u32::try_from(page).ok())
         .unwrap_or(FALLBACK_PAGE_BYTES)
 }
@@ -454,7 +448,8 @@ fn nudge_delay_ms(view: &FactView<'_>) -> SettingValue {
 /// The memory the process may use, as the facts give it; the lowest budget where they give
 /// none (the start refuses a host whose fact is missing or under it, before any rule runs).
 fn allowed_of(view: &FactView<'_>) -> u64 {
-    view.unsigned(ALLOWED).unwrap_or(BUDGET_BYTES_LOWEST)
+    view.unsigned(MEMORY_ALLOWED_BYTES)
+        .unwrap_or(BUDGET_BYTES_LOWEST)
 }
 
 /// `memory.pressure.available_warning_bytes`: the smaller of its ceiling and its share.
@@ -498,9 +493,10 @@ fn direct_min_bytes(view: &FactView<'_>) -> SettingValue {
     }
 }
 
-/// `memory.prefault`: by the rule on the system.
+/// `memory.prefault`: by the rule on the system the fact `os` names, its one source; a fact
+/// absent names no system.
 fn prefault(view: &FactView<'_>) -> SettingValue {
-    let os = view.text(OS_FACT).unwrap_or(std::env::consts::OS);
+    let os = view.text(OS).unwrap_or_default();
     PrefaultChoice::of(rules::prefault_rule(os)).to_value()
 }
 

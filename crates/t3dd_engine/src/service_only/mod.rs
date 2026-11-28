@@ -25,6 +25,7 @@ use std::sync::{Arc, OnceLock};
 use std::task::Wake;
 use std::thread::Thread;
 use std::time::Duration;
+use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
 
 use t3dd_alloc::{PressureWatcher, pressure};
 use t3dd_base::{MonotonicClock, NS_PER_MS, NS_PER_US, NanoDuration, Nanos, Rate, TickIndex};
@@ -44,7 +45,7 @@ use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 
 pub use world::ServiceOnlyWorld;
 
-use crate::boot::facts::{ALLOWED, energy_facts, topology_facts};
+use crate::boot::facts::{energy_facts, topology_facts};
 use crate::host::{HostState, rank_of};
 use crate::settings::apply::{ChangedParts, SocleInForce, Targets};
 use crate::settings::boundary::BOUNDARY_READER;
@@ -600,15 +601,16 @@ impl ServiceOnlyLoop {
         });
         if poll.changed {
             self.pending_facts.get_or_insert_with(FactSet::new).set(
-                "memory.pressure",
+                MEMORY_PRESSURE,
                 FactValue::Text(Box::from(pressure().as_str())),
             );
         }
         if poll.allowed_changed {
             self.socle.memory_facts.allowed_bytes = poll.allowed_bytes;
-            self.pending_facts
-                .get_or_insert_with(FactSet::new)
-                .set(ALLOWED, FactValue::Unsigned(poll.allowed_bytes));
+            self.pending_facts.get_or_insert_with(FactSet::new).set(
+                MEMORY_ALLOWED_BYTES,
+                FactValue::Unsigned(poll.allowed_bytes),
+            );
         }
     }
 

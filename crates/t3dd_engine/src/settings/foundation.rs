@@ -15,15 +15,11 @@ use t3dd_journal::rules::{
 use t3dd_journal::settings as journal;
 use t3dd_journal::{JournalLevel, JournalSettingsValues};
 use t3dd_reflect::Reflect;
+use t3dd_settings::fact_names::{CPU_AVAILABLE_TOTAL, MEMORY_ALLOWED_BYTES};
 use t3dd_settings::{
     CombinationError, DeclaredKey, FactView, KeyedSetting, SettingChoice, SettingSetDecl,
     SettingSetValue, SettingValue, Settings,
 };
-
-use crate::boot::facts::ALLOWED;
-
-/// The fact of the processing units the process may use.
-const UNITS_FACT: &str = "cpu.available_total";
 
 /// The set of keys of `journal.level.*`: the channels of the journal, known at the freeze.
 pub const JOURNAL_CHANNELS: &str = "journal_channels";
@@ -148,7 +144,7 @@ pub enum RoleChoice {
 /// `journal.rings_max_bytes`: its share of the allowed memory, between its floor and its cap.
 fn rings_max_bytes(view: &FactView<'_>) -> SettingValue {
     let allowed = view
-        .unsigned(ALLOWED)
+        .unsigned(MEMORY_ALLOWED_BYTES)
         .unwrap_or(DEFAULT_RINGS_DERIVED_FLOOR_BYTES);
     let fraction = view
         .setting("journal.rings_memory_fraction")
@@ -168,7 +164,7 @@ fn rings_max_bytes(view: &FactView<'_>) -> SettingValue {
 /// `name.intern_shards`: the power of two at or above the units the process may use.
 fn intern_shards(view: &FactView<'_>) -> SettingValue {
     let units = view
-        .unsigned(UNITS_FACT)
+        .unsigned(CPU_AVAILABLE_TOTAL)
         .and_then(|units| u32::try_from(units).ok())
         .unwrap_or(INTERN_SHARDS_MIN);
     SettingValue::Unsigned(u64::from(intern_shards_rule(units)))

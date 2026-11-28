@@ -18,6 +18,7 @@ use std::hash::{BuildHasher, Hasher as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::task::Waker;
+use t3dd_settings::fact_names::{CPU_LEVELS, DEVICE_CLASS, MEMORY_ALLOWED_BYTES, USER_CONFIG_DIR};
 
 use t3dd_alloc::rules::BUDGET_BYTES_LOWEST;
 use t3dd_alloc::{MachineMemoryFacts, MemoryRuleFacts, PressureWatcher, read_machine_memory_facts};
@@ -44,8 +45,7 @@ use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 use self::arguments::{Launched, project_given, read_arguments};
 use self::error::EngineError;
 use self::facts::{
-    DEVICE_CLASS, HostFacts, LEVELS, UNREAD_DEVICE_CLASS, USER_CONFIG, clock_resolution,
-    given_topology, machine_facts, topology_facts,
+    HostFacts, UNREAD_DEVICE_CLASS, clock_resolution, given_topology, machine_facts, topology_facts,
 };
 use self::files::{FilesRead, Reader, absolute_in, host_storage, out_of_the_session, session_path};
 use self::folders::read_user_folders;
@@ -386,7 +386,7 @@ impl Machine {
     /// `engine.fact_invalid`: levels given that the topology refuses.
     fn take_given(&mut self, given: &FactSet) -> Result<(), EngineError> {
         if let Some(topology) = given_topology(
-            given.get(LEVELS),
+            given.get(CPU_LEVELS),
             self.topology.line_bytes(),
             self.topology.page_bytes(),
         )
@@ -405,7 +405,7 @@ impl Machine {
 
 /// The memory a rule of the memory reads, from the facts.
 fn rule_facts(facts: &FactSet, memory: &MachineMemoryFacts) -> MemoryRuleFacts {
-    let allowed = match facts.get(facts::ALLOWED) {
+    let allowed = match facts.get(MEMORY_ALLOWED_BYTES) {
         FactValue::Unsigned(bytes) => *bytes,
         _ => memory.allowed_bytes,
     };
@@ -510,7 +510,7 @@ fn freeze(
         || working.clone(),
         |given| absolute_in(&working, Path::new(given)),
     );
-    let user = match machine.facts.get(USER_CONFIG) {
+    let user = match machine.facts.get(USER_CONFIG_DIR) {
         FactValue::Text(folder) => Some(PathBuf::from(&**folder)),
         _ => None,
     };
@@ -620,7 +620,7 @@ fn freeze(
         apply_facts(
             &mut registry,
             FactSet::new().with(
-                facts::ALLOWED,
+                MEMORY_ALLOWED_BYTES,
                 FactValue::Unsigned(machine.memory.allowed_bytes),
             ),
         );

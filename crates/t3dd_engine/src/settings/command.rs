@@ -5,6 +5,7 @@
 //! construction of the registry and at each change.
 
 use std::path::PathBuf;
+use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, USER_DATA_DIR};
 
 use t3dd_base::MIB;
 use t3dd_command::settings::bounds as b;
@@ -24,9 +25,6 @@ use t3dd_settings::{
 };
 
 use crate::settings::memory::MEMORY_BYTES_HIGHEST;
-
-/// The fact of the folder of data of the user.
-const DATA_DIR_FACT: &str = "os.user_data_dir";
 
 /// Setting bound (job.checkpoint_dir): empty, which says the folder is not given; the least
 /// of `session.calls_file`, `persist.backup_dir`, `command.search.synonyms` and
@@ -124,7 +122,7 @@ impl LateChoice {
 /// A folder under the folder of data of the user; empty where the system gives none.
 fn under_data_dir(view: &FactView<'_>, folder: &str) -> SettingValue {
     let path = view
-        .text(DATA_DIR_FACT)
+        .text(USER_DATA_DIR)
         .map(|data| PathBuf::from(data).join(folder))
         .and_then(|path| path.to_str().map(str::to_owned))
         .unwrap_or_default();
@@ -144,7 +142,7 @@ fn checkpoint_dir(view: &FactView<'_>) -> SettingValue {
 /// `history.max_total_bytes`: its share of the memory allowed to the process.
 fn history_total_bytes(view: &FactView<'_>) -> SettingValue {
     let allowed = view
-        .unsigned("memory.allowed_bytes")
+        .unsigned(MEMORY_ALLOWED_BYTES)
         .unwrap_or(b::HISTORY_MAX_TOTAL_BYTES_LEAST);
     let permille = view
         .setting("history.total_memory_permille")

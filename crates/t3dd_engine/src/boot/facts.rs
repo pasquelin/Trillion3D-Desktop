@@ -6,27 +6,19 @@
 
 use t3dd_alloc::{DeviceClass, MachineMemoryFacts, memory_returns_to_system, pressure};
 use t3dd_base::{HostKind, HostProfile, MonotonicClock, NameKey};
+use t3dd_settings::fact_names::{
+    ARCH, CLOCK_RESOLUTION_NS, CPU_ALLOWED_UNITS, CPU_AVAILABLE_TOTAL, CPU_CACHE_LINE_BYTES,
+    CPU_LEVELS, CPU_OCCUPIED_UNITS, CPU_QUOTA, DEVICE_CLASS, HOST_CALLER_MAY_WAIT, HOST_KIND,
+    HOST_PROFILE, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES, MEMORY_PRESSURE,
+    MEMORY_RETURNS_TO_SYSTEM, MEMORY_TOTAL_BYTES, OS, POWER_LOW_POWER_MODE, POWER_THERMAL_STATE,
+    USER_CACHE_DIR, USER_CONFIG_DIR, USER_DATA_DIR, USER_RUNTIME_DIR,
+};
 use t3dd_settings::{CpuLevel, FactSet, FactValue};
 use t3dd_topology::{
     CpuTopology, EnergyState, LevelDescription, ThermalLevel, TopologyDescription,
 };
 
 use super::folders::UserFolders;
-
-/// The fact of the levels of cores.
-pub const LEVELS: &str = "cpu.levels";
-/// The fact of the low power mode.
-pub const LOW_POWER: &str = "power.low_power_mode";
-/// The fact of the thermal state.
-pub const THERMAL: &str = "power.thermal_state";
-/// The fact of the memory the process may use.
-pub const ALLOWED: &str = "memory.allowed_bytes";
-/// The fact of the pressure on the memory of the machine.
-pub const PRESSURE: &str = "memory.pressure";
-/// The fact of the class of the device.
-pub const DEVICE_CLASS: &str = "device.class";
-/// The fact of the folder of configuration of the user: the root `user` of the storage.
-pub const USER_CONFIG: &str = "os.user_config_dir";
 
 /// The resolution of the monotonic clock: the smaller of two steps of the clock seen one
 /// after the other, each read from one change of its value to the next.
@@ -94,9 +86,9 @@ fn available_total(topology: &CpuTopology) -> u64 {
 /// function for the start, a topology given, and every rereading.
 pub fn topology_facts(facts: &mut FactSet, topology: &CpuTopology) {
     let units = count(available_total(topology));
-    facts.set(LEVELS, levels_of(topology));
-    facts.set("cpu.allowed_units", units.clone());
-    facts.set("cpu.available_total", units);
+    facts.set(CPU_LEVELS, levels_of(topology));
+    facts.set(CPU_ALLOWED_UNITS, units.clone());
+    facts.set(CPU_AVAILABLE_TOTAL, units);
 }
 
 /// What the host is, as facts.
@@ -112,11 +104,11 @@ pub struct HostFacts {
 /// The energy state as facts: each absent where the system does not give it.
 pub fn energy_facts(facts: &mut FactSet, energy: &EnergyState) {
     facts.set(
-        LOW_POWER,
+        POWER_LOW_POWER_MODE,
         energy.low_power.map_or(FactValue::Absent, FactValue::Bool),
     );
     facts.set(
-        THERMAL,
+        POWER_THERMAL_STATE,
         energy.thermal.map_or(FactValue::Absent, |thermal| {
             FactValue::Text(Box::from(thermal.name()))
         }),
@@ -133,44 +125,44 @@ pub fn machine_facts(
     host: &HostFacts,
 ) -> FactSet {
     let mut facts = FactSet::new()
-        .with("os", FactValue::Text(Box::from(std::env::consts::OS)))
-        .with("arch", FactValue::Text(Box::from(std::env::consts::ARCH)))
-        .with(USER_CONFIG, folder(folders.config.as_deref()))
-        .with("os.user_data_dir", folder(folders.data.as_deref()))
-        .with("os.user_cache_dir", folder(folders.cache.as_deref()))
-        .with("os.user_runtime_dir", folder(folders.runtime.as_deref()))
+        .with(OS, FactValue::Text(Box::from(std::env::consts::OS)))
+        .with(ARCH, FactValue::Text(Box::from(std::env::consts::ARCH)))
+        .with(USER_CONFIG_DIR, folder(folders.config.as_deref()))
+        .with(USER_DATA_DIR, folder(folders.data.as_deref()))
+        .with(USER_CACHE_DIR, folder(folders.cache.as_deref()))
+        .with(USER_RUNTIME_DIR, folder(folders.runtime.as_deref()))
         .with(
-            "cpu.quota",
+            CPU_QUOTA,
             topology.quota().map_or(FactValue::Absent, |quota| {
                 FactValue::Float(quota.processors())
             }),
         )
-        .with("cpu.occupied_units", count(UNITS_OCCUPIED_AT_START))
+        .with(CPU_OCCUPIED_UNITS, count(UNITS_OCCUPIED_AT_START))
         .with(
-            "cpu.cache_line_bytes",
+            CPU_CACHE_LINE_BYTES,
             memory.cache_line_bytes.map_or(FactValue::Absent, count),
         )
-        .with("memory.page_bytes", count(memory.page_bytes))
+        .with(MEMORY_PAGE_BYTES, count(memory.page_bytes))
         .with(
-            "memory.total_bytes",
+            MEMORY_TOTAL_BYTES,
             memory.total_bytes.map_or(FactValue::Absent, count),
         )
-        .with(ALLOWED, count(memory.allowed_bytes))
-        .with(PRESSURE, FactValue::Text(Box::from(pressure().as_str())))
+        .with(MEMORY_ALLOWED_BYTES, count(memory.allowed_bytes))
         .with(
-            "memory.returns_to_system",
+            MEMORY_PRESSURE,
+            FactValue::Text(Box::from(pressure().as_str())),
+        )
+        .with(
+            MEMORY_RETURNS_TO_SYSTEM,
             FactValue::Bool(memory_returns_to_system()),
         )
-        .with("clock.resolution_ns", count(resolution_ns))
-        .with("host.kind", FactValue::Text(Box::from(host.kind.as_str())))
+        .with(CLOCK_RESOLUTION_NS, count(resolution_ns))
+        .with(HOST_KIND, FactValue::Text(Box::from(host.kind.as_str())))
         .with(
-            "host.profile",
+            HOST_PROFILE,
             FactValue::Text(Box::from(host.profile.as_str())),
         )
-        .with(
-            "host.caller_may_wait",
-            FactValue::Bool(host.caller_may_wait),
-        )
+        .with(HOST_CALLER_MAY_WAIT, FactValue::Bool(host.caller_may_wait))
         .with(
             DEVICE_CLASS,
             FactValue::Text(Box::from(UNREAD_DEVICE_CLASS.as_str())),
@@ -211,17 +203,17 @@ pub fn given_topology(
         described, line_bytes, page_bytes,
     ))
     .map(Some)
-    .map_err(|refused| format!("the fact {LEVELS} given is refused by the topology: {refused}"))
+    .map_err(|refused| format!("the fact {CPU_LEVELS} given is refused by the topology: {refused}"))
 }
 
 /// The low power mode and the thermal state the facts give, without allocating: each absent
 /// where the facts do not say it.
 pub fn power_of(facts: &FactSet) -> (Option<bool>, Option<ThermalLevel>) {
-    let low_power = match facts.get(LOW_POWER) {
+    let low_power = match facts.get(POWER_LOW_POWER_MODE) {
         FactValue::Bool(on) => Some(*on),
         _ => None,
     };
-    let thermal = match facts.get(THERMAL) {
+    let thermal = match facts.get(POWER_THERMAL_STATE) {
         FactValue::Text(name) => [
             ThermalLevel::Cool,
             ThermalLevel::Warm,
@@ -247,7 +239,8 @@ pub fn energy_of(facts: &FactSet, read: &EnergyState) -> EnergyState {
             .iter()
             .filter(|absent| {
                 let name = absent.fact.name();
-                (name == LOW_POWER && low_power.is_none()) || (name == THERMAL && thermal.is_none())
+                (name == POWER_LOW_POWER_MODE && low_power.is_none())
+                    || (name == POWER_THERMAL_STATE && thermal.is_none())
             })
             .copied()
             .collect(),

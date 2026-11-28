@@ -5,6 +5,7 @@
 //! state, and the facts it gives back to the registry, written only when they change.
 
 use std::sync::Arc;
+use t3dd_settings::fact_names::{CPU_LEVEL_RATIO, CPU_THROTTLED};
 
 use t3dd_base::NanoDuration;
 use t3dd_settings::{FactSet, FactValue, SettingsRegistry};
@@ -91,11 +92,6 @@ pub struct SchedulerFacts {
     level_ratio: Option<f64>,
 }
 
-/// The fact of the speed probe.
-const THROTTLED: &str = "cpu.throttled";
-/// The fact of the ratio of the levels.
-const LEVEL_RATIO: &str = "cpu.level_ratio";
-
 impl SchedulerFacts {
     /// The facts of `reading` that changed since the last call, into `out`. Nothing allocates
     /// when nothing changed.
@@ -103,14 +99,14 @@ impl SchedulerFacts {
         if reading.throttled != self.throttled {
             self.throttled = reading.throttled;
             out.get_or_insert_with(FactSet::new).set(
-                THROTTLED,
+                CPU_THROTTLED,
                 reading.throttled.map_or(FactValue::Absent, FactValue::Bool),
             );
         }
         if reading.level_ratio != self.level_ratio {
             self.level_ratio = reading.level_ratio;
             out.get_or_insert_with(FactSet::new).set(
-                LEVEL_RATIO,
+                CPU_LEVEL_RATIO,
                 reading
                     .level_ratio
                     .map_or(FactValue::Absent, FactValue::Float),
