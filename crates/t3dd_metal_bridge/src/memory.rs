@@ -251,6 +251,12 @@ pub struct BufferDesc {
     pub kind: MemoryKind,
     /// Its uses.
     pub usage: BufferUsage,
+    /// The mark of an upload ring (F6; invariant 2, P17, P30): the processor writes the buffer by
+    /// slices, so the GPU never does, whatever its kind. Only the upload ring of the engine sets
+    /// it. A marked buffer is of a kind the processor sees (`Upload` or `DeviceVisible`, else
+    /// `gpu.invalid_description`), and is refused at its creation if it asks a use the GPU writes
+    /// by (the destination of a copy, a write by a shader: `gpu.usage_mismatch`).
+    pub upload_ring: bool,
 }
 
 /// The description of a 2D texture: one level, one layer, one sample in this lot.
@@ -340,6 +346,8 @@ pub(crate) struct BufferObject {
     pub(crate) usage: BufferUsage,
     /// Placed in a heap: its residency is the heap's.
     pub(crate) placed: bool,
+    /// Marked as an upload ring: no use the GPU writes by (F6).
+    pub(crate) upload_ring: bool,
 }
 
 /// A texture, with what the boundary checks against at each use.
@@ -416,11 +424,23 @@ pub(crate) struct MemoryLimits {
 }
 
 /// Checks a buffer description (P9): not empty, within the device's limit, of a kind the caller
-/// may ask.
+/// may ask; marked as an upload ring, of a kind the processor sees and without a use the GPU
+/// writes by (F6, P30). Off the image: the only comparison the mark costs, the encoding then
+/// refuses any write by the GPU to the buffer by the comparison of uses it makes already (P56).
 pub(crate) fn check_buffer(desc: &BufferDesc, limits: &MemoryLimits) -> Result<(), BridgeError> {
     if desc.bytes == 0 || desc.bytes > limits.max_buffer_bytes || desc.kind == MemoryKind::Readback
     {
         return Err(BridgeError::InvalidDescription);
+    }
+    if desc.upload_ring {
+        if !desc.kind.visible_to_processor() {
+            return Err(BridgeError::InvalidDescription);
+        }
+        if desc.usage.contains(BufferUsage::COPY_DESTINATION)
+            || desc.usage.contains(BufferUsage::SHADER_WRITE)
+        {
+            return Err(BridgeError::UsageMismatch);
+        }
     }
     Ok(())
 }
@@ -473,6 +493,7 @@ pub(crate) fn new_buffer(
         kind: desc.kind,
         usage: desc.usage,
         placed: false,
+        upload_ring: desc.upload_ring,
     })
 }
 
@@ -647,6 +668,7 @@ pub(crate) fn place_buffer(
         kind: desc.kind,
         usage: desc.usage,
         placed: true,
+        upload_ring: desc.upload_ring,
     })
 }
 
@@ -711,6 +733,7 @@ impl BindTable {
                 bytes,
                 kind: MemoryKind::DeviceVisible,
                 usage: BufferUsage::SHADER_READ,
+                upload_ring: false,
             },
             limits,
         )?;
@@ -809,8 +832,9 @@ impl BindTable {
 }
 
 /// Makes the view of `desc` on `object` (F7): refused if a shader would write memory the
-/// processor sees (P17, `gpu.view_not_allowed`), or if the resource lacks the use (P13). Writes
-/// its case.
+/// processor sees (P17, `gpu.view_not_allowed`), which every buffer marked as an upload ring is
+/// (its kind is checked at its creation), or if the resource lacks the use (P13). Writes its
+/// case.
 pub(crate) fn new_view(
     object: &NativeObject,
     desc: &ViewDesc,

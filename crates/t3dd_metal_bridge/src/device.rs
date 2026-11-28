@@ -961,6 +961,7 @@ mod tests {
                 bytes: 256,
                 kind,
                 usage,
+                upload_ring: false,
             })
             .must()
     }
@@ -1387,6 +1388,71 @@ mod tests {
         );
     }
 
+    /// `device_visible_upload_ring_refuses_gpu_writes` (F6, P17, P30; invariant 2 by region): a
+    /// buffer marked as an upload ring in `DeviceVisible` memory is refused at its creation with a
+    /// use the GPU writes by, and in memory the processor does not see; made with the uses the
+    /// GPU reads by, a copy into it and a view a shader writes through are refused, while an
+    /// unmarked `DeviceVisible` buffer takes the copy.
+    #[test]
+    fn device_visible_upload_ring_refuses_gpu_writes() {
+        let Some(mut opened) = metal3() else {
+            return;
+        };
+        let ring = |kind, usage| BufferDesc {
+            bytes: 256,
+            kind,
+            usage,
+            upload_ring: true,
+        };
+        let device = &opened.device;
+        let read = BufferUsage::COPY_SOURCE.with(BufferUsage::SHADER_READ);
+        for written in [BufferUsage::COPY_DESTINATION, BufferUsage::SHADER_WRITE] {
+            assert_eq!(
+                device
+                    .create_buffer(&ring(MemoryKind::DeviceVisible, read.with(written)))
+                    .err(),
+                Some(BridgeError::UsageMismatch)
+            );
+        }
+        assert_eq!(
+            device.create_buffer(&ring(MemoryKind::Device, read)).err(),
+            Some(BridgeError::InvalidDescription)
+        );
+        let marked = device
+            .create_buffer(&ring(MemoryKind::DeviceVisible, read))
+            .must();
+        let copied = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+        let source = buffer(device, MemoryKind::Device, copied);
+        let unmarked = buffer(device, MemoryKind::DeviceVisible, copied);
+        assert_eq!(
+            device
+                .create_view(&ViewDesc {
+                    resource: marked,
+                    case: 0,
+                    writable: true,
+                })
+                .err(),
+            Some(BridgeError::ViewNotAllowed)
+        );
+        opened.service.service(&opened.device).must();
+        let device = &opened.device;
+        let mut pool = device.create_pool(device.queue(0).must(), 1).must();
+        let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let copy_to = |destination| BufferCopy {
+            source,
+            source_offset: 0,
+            destination,
+            destination_offset: 0,
+            bytes: 256,
+        };
+        assert_eq!(
+            batch.copy_buffer(device, &copy_to(marked)),
+            Err(BridgeError::UsageMismatch)
+        );
+        assert!(batch.copy_buffer(device, &copy_to(unmarked)).is_ok());
+        pool.discard(batch).must();
+    }
+
     /// `view_keeps_its_resource` and `null_descriptor_before_destroy`, on the device: the
     /// resource of a view is not given back while the view lives; the view's case holds its
     /// identifier, then the neutral one before the view goes, which waits for the epoch noted
@@ -1466,6 +1532,7 @@ mod tests {
             bytes: 256,
             kind: MemoryKind::Device,
             usage: BufferUsage::COPY_SOURCE,
+            upload_ring: false,
         };
         assert_eq!(
             opened
@@ -1699,6 +1766,7 @@ mod tests {
             bytes: 256,
             kind: MemoryKind::Device,
             usage,
+            upload_ring: false,
         };
         assert_eq!(
             opened.device.create_buffer(&desc).err(),
@@ -1764,6 +1832,7 @@ mod tests {
                     bytes: 256,
                     kind: MemoryKind::Device,
                     usage,
+                    upload_ring: false,
                 };
                 let device = &opened.device;
                 let from = device.place_buffer(&mut creator, &desc, 0).must();
@@ -2147,6 +2216,7 @@ mod tests {
                 bytes: (longest + 4) * u64::from(SIDE),
                 kind: MemoryKind::Device,
                 usage: BufferUsage::COPY_SOURCE,
+                upload_ring: false,
             })
             .must();
         opened.service.service(&opened.device).must();
@@ -2257,6 +2327,7 @@ mod tests {
                     bytes: 256,
                     kind: MemoryKind::Device,
                     usage,
+                    upload_ring: false,
                 },
                 0,
             )

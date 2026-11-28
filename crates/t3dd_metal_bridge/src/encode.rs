@@ -1004,10 +1004,10 @@ impl NativeBatch {
 
     /// Copies between two buffers (F16h; P53 to P56): both live, of this device, with the uses,
     /// the ranges inside them and aligned, disjoint in one buffer, the destination never memory
-    /// the processor writes for upload (invariant 2). Memory of the GPU the processor writes
-    /// directly (`DeviceVisible`) is taken as a destination in this lot, where the processor
-    /// writes no memory yet; the rule for it comes with the writing by the processor (F12,
-    /// amendment 2). Two reads of the table, held for the native call.
+    /// the processor writes for upload (invariant 2): never `Upload`, and never a buffer marked as
+    /// an upload ring, which has no use of destination (F6). An unmarked `DeviceVisible` buffer
+    /// may be one: the processor writes no slice of it. Two reads of the table, held for the
+    /// native call.
     pub fn copy_buffer(
         &mut self,
         device: &BridgeDevice,
@@ -1052,8 +1052,8 @@ impl NativeBatch {
 
     /// Copies packed rows of a buffer into a whole 2D texture (F16h; P53, P56): the rows at least
     /// as long as the texture's, a multiple of a texel, every row inside the buffer; the texture
-    /// not a depth one, and never one the processor writes for upload (invariant 2;
-    /// `DeviceVisible`: as for [`NativeBatch::copy_buffer`]). Two reads of the table.
+    /// not a depth one, and never one the processor writes for upload (invariant 2). Two reads of
+    /// the table.
     pub fn copy_buffer_to_texture(
         &mut self,
         device: &BridgeDevice,
