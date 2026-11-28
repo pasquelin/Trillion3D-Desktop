@@ -722,3 +722,33 @@ fn a_test_world_keeps_its_systems_for_the_same_freeze_or_a_step() -> Outcome {
     assert_eq!(WATCHED.load(Ordering::Relaxed), first);
     Ok(())
 }
+
+#[test]
+fn refused_rekeys_keep_the_edges_of_the_archetypes() -> Outcome {
+    // A refusal at each place it may come from: a shape, a declaration, an archetype that holds
+    // a type gone. The moves of the second member then go through the same edges as without.
+    let refusing = [
+        Modules {
+            components: &[&FIRST_WIDE, &SECOND],
+            resources: IN_ORDER.resources,
+        },
+        Modules {
+            components: &[&FIRST_UNRECORDED, &SECOND],
+            resources: IN_ORDER.resources,
+        },
+        Modules {
+            components: &[&FIRST],
+            resources: IN_ORDER.resources,
+        },
+    ];
+    let refused = crate::support::edges_followed(|world| {
+        for modules in &refusing {
+            if world.rekey(&types(modules)?).is_ok() {
+                return Err("a rekey refused".into());
+            }
+        }
+        Ok(())
+    })?;
+    assert_eq!(refused, crate::support::edges_followed(|_| Ok(()))?);
+    Ok(())
+}

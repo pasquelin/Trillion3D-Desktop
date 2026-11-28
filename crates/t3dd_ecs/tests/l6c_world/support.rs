@@ -909,3 +909,69 @@ impl StructureObserver for Keeper {
         *anchor = anchor.and_then(|key| map.component(key));
     }
 }
+
+/// Gives `entity` an anchor, then a mark, then a band, each taken back before the next, and
+/// says after each which of the three it has: each move through the edges of its archetypes.
+pub fn give_each(world: &mut World, entity: EntityHandle) -> Result<[[bool; 3]; 3], EcsError> {
+    let keys = [
+        key::<Anchor>(world)?,
+        key::<Mark>(world)?,
+        key::<Band>(world)?,
+    ];
+    let has_each = |world: &World| -> Result<[bool; 3], EcsError> {
+        Ok([
+            world.has(entity, keys[0])?,
+            world.has(entity, keys[1])?,
+            world.has(entity, keys[2])?,
+        ])
+    };
+    world.insert_now(entity, Anchor(1))?;
+    let anchored = has_each(world)?;
+    world.remove_now(entity, keys[0])?;
+    world.insert_now(entity, Mark(1))?;
+    let marked = has_each(world)?;
+    world.remove_now(entity, keys[1])?;
+    world.insert_now(entity, Band(1))?;
+    let banded = has_each(world)?;
+    world.remove_now(entity, keys[2])?;
+    Ok([anchored, marked, banded])
+}
+
+/// What the moves of `give_each` on a second member did, after a first made them.
+#[derive(PartialEq, Debug)]
+pub struct Followed {
+    /// Which of the three types the second had after each move.
+    seen: [[bool; 3]; 3],
+    /// The allocations of its moves.
+    allocations: u64,
+    /// Whether it ended where the first did, without an archetype made.
+    pub same: bool,
+}
+
+/// The moves of `give_each` on a second member after a first made them, `between` done on the
+/// world between the two.
+pub fn edges_followed(
+    between: impl FnOnce(&mut World) -> Result<(), Box<dyn std::error::Error>>,
+) -> Result<Followed, Box<dyn std::error::Error>> {
+    let mut world = world()?;
+    // Two members of the same types (ranks 1 and 13: a speed, a weight and a lamp).
+    let (one, two) = (
+        world.create_now(&mut member(1))?,
+        world.create_now(&mut member(13))?,
+    );
+    let before = give_each(&mut world, one)?;
+    between(&mut world)?;
+    let archetypes = world.status()?.archetypes;
+    let mut after = Ok(before);
+    let allocations =
+        allocation_counter::measure(|| after = give_each(&mut world, two)).count_total;
+    let after = after?;
+    assert_eq!(after, before);
+    let same = world.status()?.archetypes == archetypes
+        && world.place(two)?.archetype == world.place(one)?.archetype;
+    Ok(Followed {
+        seen: after,
+        allocations,
+        same,
+    })
+}
