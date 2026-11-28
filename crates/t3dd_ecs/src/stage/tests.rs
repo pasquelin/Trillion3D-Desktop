@@ -931,3 +931,82 @@ fn a_graph_without_a_system_is_refused_by_a_world_of_another_mode() -> Result<()
     );
     Ok(())
 }
+
+/// Builds nothing: a declaration written by hand that is refused before it is built.
+fn never_built(_setup: &SystemSetup<'_>) -> Result<crate::stage::BuiltSystem, EcsError> {
+    Err(EcsError::Busy)
+}
+
+/// Runs nothing: the run of an exclusive system written by hand.
+fn idle(_world: &mut World) -> Result<(), EcsError> {
+    Ok(())
+}
+
+/// A declaration of the module `unit` written by hand: exclusive or not, in a family or not,
+/// in the passes of a setting or not.
+const fn by_hand(
+    exclusive: bool,
+    family: Option<&'static str>,
+    passes: Option<&'static str>,
+) -> SystemDecl {
+    SystemDecl {
+        name: "unit.by_hand",
+        module: "unit",
+        build: never_built,
+        exclusive,
+        always: false,
+        order: &[],
+        phase: None,
+        classes: crate::stage::SystemClasses {
+            predicted: false,
+            cosmetic: false,
+            derived: false,
+        },
+        family,
+        touches: None,
+        destroys_with: None,
+        passes,
+    }
+}
+
+static EXCLUSIVE_IN_PASSES: SystemDecl = by_hand(true, None, Some("unit.passes"));
+static MEMBER_IN_PASSES: SystemDecl = by_hand(false, Some("unit_team"), Some("unit.passes"));
+static KEY_REFUSED: SystemDecl = by_hand(false, None, Some("Unit Passes"));
+static EXCLUSIVE_IN_FAMILY: SystemDecl = by_hand(true, Some("unit_team"), None);
+
+#[test]
+fn a_refusal_by_hand_says_the_text_of_the_derivation() -> Result<(), EcsError> {
+    let world = world(0)?;
+    let types = world.types().clone();
+    let setup = SystemSetup::new(world.id(), &types, NodeRank(0));
+    // What the derivation refuses when it compiles, a declaration written by hand is refused
+    // when it is built, with the same text.
+    for (decl, text) in [
+        (
+            &EXCLUSIVE_IN_PASSES,
+            t3dd_ecs_macros::refusal_text!(passes_on_exclusive),
+        ),
+        (
+            &MEMBER_IN_PASSES,
+            t3dd_ecs_macros::refusal_text!(passes_in_family),
+        ),
+        (
+            &KEY_REFUSED,
+            t3dd_ecs_macros::refusal_text!(passes_key_invalid),
+        ),
+    ] {
+        let refused = decl.build_for(&setup).err();
+        assert!(
+            matches!(refused, Some(EcsError::PassesRefused { reason, .. }) if reason == text),
+            "{refused:?}"
+        );
+    }
+    let refused = super::node::build_exclusive(&setup, &EXCLUSIVE_IN_FAMILY, idle).err();
+    assert!(
+        refused.as_ref().is_some_and(|refused| refused
+            .to_string()
+            .ends_with(t3dd_ecs_macros::refusal_text!(family_on_exclusive))),
+        "{refused:?}"
+    );
+    Ok(())
+}

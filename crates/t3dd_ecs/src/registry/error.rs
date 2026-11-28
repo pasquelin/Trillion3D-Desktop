@@ -12,6 +12,9 @@ use crate::deferred::AuthorityCheck;
 use crate::entity::EntityHandle;
 use crate::registry::frozen::UI_MODULE;
 
+/// What `ecs.family_on_exclusive` says: the text the derivation says too.
+const FAMILY_ON_EXCLUSIVE: &str = t3dd_ecs_macros::refusal_text!(family_on_exclusive);
+
 /// The codes of the world: a closed list, and `ALL` holds it.
 pub mod codes {
     use t3dd_base::ErrorCode;
@@ -884,7 +887,7 @@ impl fmt::Display for EcsError {
             ),
             Self::FamilyOnExclusive { system } => write!(
                 f,
-                "the system `{system}` is exclusive and declared in a family: an exclusive node is a barrier, never cut by a quota; take it out of the family, or make it a parallel system"
+                "the system `{system}` is exclusive and declared in a family: {FAMILY_ON_EXCLUSIVE}"
             ),
             Self::CosmeticReadByPredicted { system, ty } => write!(
                 f,
