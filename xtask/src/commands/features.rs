@@ -178,9 +178,16 @@ pub mod commands {
                 )),
                 LIST_FAILED,
             )),
-            None => current_platform()
-                .map(str::to_owned)
-                .map_err(|error| command_error(&error, LIST_FAILED)),
+            None => current_platform().map(str::to_owned).map_err(|error| {
+                // This call takes a platform: it says so after the common text.
+                let error = match error {
+                    Error::Usage(message) => {
+                        Error::Usage(format!("{message}; name one with `platform`"))
+                    }
+                    other => other,
+                };
+                command_error(&error, LIST_FAILED)
+            }),
         }
     }
 
