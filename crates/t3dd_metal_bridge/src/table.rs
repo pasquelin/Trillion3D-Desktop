@@ -40,8 +40,6 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use arc_swap::{ArcSwapOption, Guard};
-use objc2::rc::Retained;
-use objc2::runtime::NSObject;
 
 use crate::BridgeError;
 use crate::device::{DeviceId, DeviceTag};
@@ -64,9 +62,7 @@ const ARC_SWAP_FAST_SLOTS: usize = 8;
 pub fn prime_this_thread() {
     static PRIMER: ArcSwapOption<()> = ArcSwapOption::const_empty();
     drop(PRIMER.load());
-    objc2::rc::autoreleasepool(|_| {
-        let _first_page: *mut NSObject = Retained::autorelease_ptr(NSObject::new());
-    });
+    crate::autorelease::prime_page();
 }
 
 /// Fixed (format): the bits of the slot word under the generation: the status, then the mark of

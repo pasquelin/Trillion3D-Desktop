@@ -45,6 +45,13 @@
     target_os = "tvos",
     target_os = "visionos"
 ))]
+mod autorelease;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 mod device;
 #[cfg(any(
     target_os = "macos",

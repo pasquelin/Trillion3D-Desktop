@@ -30,7 +30,7 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
-use objc2::rc::{Retained, autoreleasepool};
+use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
 use objc2_metal::{MTLCopyAllDevices, MTLDevice, MTLGPUFamily, MTLResidencySet};
@@ -201,9 +201,9 @@ pub struct AdapterInfo {
 
 /// Lists the adapters of the system and reads their capabilities (F1, P135: the list is held
 /// for the reading). Off the image: it allocates. What the system gives to be released later
-/// (the process's information, the names) goes in the call's own pool.
+/// (the process's information, the names) goes in the call's own pool (P181).
 pub fn adapters() -> Vec<AdapterInfo> {
-    autoreleasepool(|_| {
+    crate::autorelease::per_call(|| {
         let system = this_system();
         MTLCopyAllDevices()
             .iter()
@@ -296,9 +296,10 @@ pub struct OpenedDevice {
 
 /// Opens the adapter `adapter` (F2): refused if it is not found (P1), below the floor, or if the
 /// path asked is not taken by it (`gpu.path_blocked`); refused past 2³² openings (P3). What the
-/// system gives to be released later goes in the call's own pool.
+/// system gives to be released later (the error of a refused residency set among them) goes in
+/// the call's own pool (P181).
 pub fn open(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, BridgeError> {
-    autoreleasepool(|_| open_in_pool(adapter, options))
+    crate::autorelease::per_call(|| open_in_pool(adapter, options))
 }
 
 fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, BridgeError> {
@@ -1538,13 +1539,14 @@ mod tests {
         }
     }
 
-    /// `released_later_never_piles_up`: many batches (opened, cleared, copied, read back,
-    /// submitted, done, their pool destroyed) inside one pool of the test thread, never drained
-    /// meanwhile; every command buffer and allocator is gone once its pool is: no object Metal gives
-    /// to be released later waits in the thread's pool, which would hold them (an encoder holds
-    /// its command buffer). On each path of the machine.
+    /// `autoreleased_objects_end_with_their_call` (P181): many batches (opened, cleared, copied,
+    /// read back, submitted, done, their pool destroyed) inside one pool of the test thread, never
+    /// drained meanwhile; every copy encoder, command buffer and allocator of a batch is gone once
+    /// the calls that made it returned and its pool is gone, before the next batch: no object
+    /// Metal gives to be released later waits in the thread's pool, which would hold it (an encoder
+    /// holds its command buffer). On each path of the machine.
     #[test]
-    fn released_later_never_piles_up() {
+    fn autoreleased_objects_end_with_their_call() {
         const BATCHES: usize = 256;
         for api in paths() {
             let mut opened = open_on(api);
@@ -1563,8 +1565,8 @@ mod tests {
                 let device = &opened.device;
                 let queue = device.queue(0).must();
                 let slot = device.readback_slot(0).must();
-                let mut watched = Vec::new();
                 for _ in 0..BATCHES {
+                    let mut watched = Vec::new();
                     let mut pool = device.create_pool(queue, 1).must();
                     let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
                     batch.clear(device, texture, [0.0, 0.0, 1.0, 1.0]).must();
@@ -1580,6 +1582,7 @@ mod tests {
                             },
                         )
                         .must();
+                    watched.extend(batch.watch_encoder());
                     batch
                         .read_back(device, ReadSource::Texture { texture }, slot)
                         .must();
@@ -1592,11 +1595,13 @@ mod tests {
                         panic!("the slot is written and its writer done");
                     };
                     drop(read);
-                }
-                // Each object is awaited until it goes; were it in the thread's pool, it would
-                // be held for good.
-                for object in &watched {
-                    assert_gone(object, api);
+                    // Each object of the batch is awaited until it goes, before the next batch:
+                    // were it in the thread's pool, it would be held for good, and the test fails
+                    // at its bound rather than pile up command buffers until the queue refuses
+                    // more.
+                    for object in &watched {
+                        assert_gone(object, api);
+                    }
                 }
             });
         }
