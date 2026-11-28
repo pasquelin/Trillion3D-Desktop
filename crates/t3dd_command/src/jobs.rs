@@ -2814,10 +2814,12 @@ impl Registry {
     /// job asleep until a step (`sleep_until`) is not looked at here: the beginning of the
     /// boundary wakes it. All of them are woken, even when fewer places are left than ends:
     /// waking only as many as there are places would need another proof that no end sleeps
-    /// while its queue has room. What it costs, on the path of an overloaded queue only and
-    /// never on a frame: each end that finds the queue full again goes round once more on a
-    /// worker (a push refused, its mark, its entry, a barrier, a look) and sleeps again; at
-    /// most one round per job asleep, at each end of a boundary.
+    /// while its queue has room. What it costs, on the path of an overloaded queue only (a
+    /// queue full when an end came): nothing when no end sleeps; for each end asleep, at the
+    /// end of the boundary, a pop, an exchange and a wake; and on a worker, for each end that
+    /// finds the queue full again, one round more (a push refused, its mark, its entry, a
+    /// barrier, a look) before it sleeps again, at most one per job asleep and per end of a
+    /// boundary.
     ///
     /// Why no end is lost, two tracks at once included. Who adds to the list: the worker of
     /// the job, whose push to the queue failed: it pushes the job to the list, passes a
