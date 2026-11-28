@@ -812,7 +812,7 @@ impl ExclusiveTask for ExclusiveSystem {
         // Another world, then another mode, then other types, as the other nodes refuse them:
         // an exclusive system of the authority built for a world that was its own would run on
         // a client.
-        StorageBinding::bind_exclusive(binding, self.world, self.authority, self.stamp).map(drop)
+        StorageBinding::bind_exclusive(binding, self.world, self.authority, self.stamp).map(|_| ())
     }
 }
 
