@@ -1,15 +1,18 @@
 //! The facade (docs/design/core.md amendment 25): the start of a host
 //! without a track, the sets it inscribes, the files and the command line, the values of the
 //! foundation put in force, the scheduler, the service loop and the stop. Each test starts a
-//! host on a project of its own, in a folder of the temporary folder of the system, its folders
-//! of the user given as facts, so that nothing of the person running the tests is read or
-//! written. The hosts share the globals of the foundation: the tests run one at a time.
+//! host on a project of its own, in a folder of the temporary folder of the system, its three
+//! folders of the user given as facts (`common::Project`), so that nothing of the person running
+//! the tests is read or written. The hosts share the globals of the foundation: the tests run
+//! one at a time, and never two hosts live together.
+
+mod common;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use t3dd_base::{HostKind, HostProfile, NS_PER_US, NanoDuration};
+use t3dd_base::{NS_PER_US, NanoDuration};
 use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
 use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
 use t3dd_command::{CallRequest, CallSource, CallTicket, Envelope, Grants, Status};
@@ -21,11 +24,13 @@ use t3dd_engine::settings::command::{CommandPlaySettings, CommandSettings};
 use t3dd_engine::settings::foundation::FOUNDATION_SETS;
 use t3dd_engine::settings::foundation::{JournalSettings, LOT_BUDGET_US_UNTIL_RATE};
 use t3dd_engine::settings::memory::{MEMORY_SETS, MemoryPressureSettings};
-use t3dd_engine::{BootStep, HostLaunch, RunningHost, ServiceOnlyLoop, start};
+use t3dd_engine::{BootStep, RunningHost, ServiceOnlyLoop, start};
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::commands::DEV_USER_FOLDER;
 use t3dd_settings::file::PLAYER_FILE_NAME;
 use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
+
+use self::common::{Project, text, wait_for};
 
 /// The values of `set` the registry of `host` resolved.
 fn current<T: Reflect + Clone>(host: &RunningHost, set: &'static SettingSetDecl) -> T {
@@ -45,93 +50,6 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 /// The guard of the test that runs.
 fn alone() -> MutexGuard<'static, ()> {
     ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The rounds a test gives a host to settle: past them, something never calms, and the test
-/// fails.
-const SETTLE_LOTS: usize = 4096;
-
-/// Numbers the folders of the tests apart.
-static FOLDERS: AtomicU64 = AtomicU64::new(0);
-
-/// A project of a test, in a folder of its own, removed at the end.
-struct Project {
-    root: PathBuf,
-}
-
-impl Project {
-    /// A project whose file of settings holds `project_toml`, when given.
-    fn new(project_toml: Option<&str>) -> Self {
-        let root = std::env::temp_dir().join(format!(
-            "t3dd-l7a-{}-{}",
-            std::process::id(),
-            FOLDERS.fetch_add(1, Ordering::Relaxed)
-        ));
-        for folder in ["project/settings", "user", "data", "cache"] {
-            if let Err(error) = std::fs::create_dir_all(root.join(folder)) {
-                panic!("the folder of a test is made: {error}");
-            }
-        }
-        if let Some(text) = project_toml
-            && let Err(error) = std::fs::write(root.join("project/settings/project.toml"), text)
-        {
-            panic!("the file of the project is written: {error}");
-        }
-        Self { root }
-    }
-
-    /// The folder of the project.
-    fn folder(&self) -> PathBuf {
-        self.root.join("project")
-    }
-
-    /// The folder of configuration of the user, given as a fact.
-    fn user(&self) -> PathBuf {
-        self.root.join("user")
-    }
-
-    /// The arguments of a launch on this project, then `more`.
-    fn arguments(&self, more: &[&str]) -> Vec<String> {
-        let fact = |name: &str, folder: &Path| format!("--fact={name}={}", text(folder));
-        let mut arguments = vec![
-            String::from("--project"),
-            self.folder().display().to_string(),
-            fact("os.user_config_dir", &self.user()),
-            fact("os.user_data_dir", &self.root.join("data")),
-            fact("os.user_cache_dir", &self.root.join("cache")),
-        ];
-        arguments.extend(more.iter().map(|argument| (*argument).to_owned()));
-        arguments
-    }
-
-    /// A host started on this project with `more`, passing `sets`.
-    fn launch(&self, more: &[&str], sets: &'static [&'static SettingSetDecl]) -> RunningHost {
-        match start(self.launching(more, sets)) {
-            Ok(host) => host,
-            Err(error) => panic!("the host starts: {}", t3dd_engine::error_text(&error)),
-        }
-    }
-
-    /// What launches a host on this project.
-    fn launching(&self, more: &[&str], sets: &'static [&'static SettingSetDecl]) -> HostLaunch {
-        HostLaunch {
-            kind: HostKind::Tool,
-            profile: HostProfile::Headless,
-            arguments: self.arguments(more),
-            sets,
-        }
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.root);
-    }
-}
-
-/// A path as text, quoted as JSON: a value of `--fact` read as a text.
-fn text(path: &Path) -> String {
-    format!("{:?}", path.display().to_string())
 }
 
 /// A source of calls of a person at the interface.
@@ -739,20 +657,6 @@ fn no_deposit_is_missed_by_the_loop_asleep() {
     if serving.join().is_err() {
         panic!("the loop ends");
     }
-}
-
-/// The looks a test gives a fact before it fails: past them, the fact never comes.
-const LOOKS: usize = SETTLE_LOTS * SETTLE_LOTS;
-
-/// Waits for `fact`, the thread yielding between two looks; fails past a bound of looks.
-fn wait_for(what: &str, mut fact: impl FnMut() -> bool) {
-    for _ in 0..LOOKS {
-        if fact() {
-            return;
-        }
-        std::thread::yield_now();
-    }
-    panic!("{what} does not come");
 }
 
 #[test]
