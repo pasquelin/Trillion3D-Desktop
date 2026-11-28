@@ -20,7 +20,9 @@ pub struct FrameIdleSettings {
     pub sleep: bool,
 
     /// Whether the steps the sleep would skip are played instead, and each one that writes is
-    /// said in the journal: an activation declared wrong shows there. For development only.
+    /// said in the journal: an activation declared wrong shows there. For development only. A
+    /// resume after a pause may give one alert too many: a step it plays may be said as one
+    /// the sleep would have skipped.
     #[setting(default = false, machine = none,
               origin = "reasoning: for development only; the steps it plays are those the sleep would skip",
               scope = track, sources = "session", writer = author,
