@@ -79,6 +79,6 @@ pub use fixed::{
     QUAT_PARTS, SPHERE_TERMS, VEC4_AXES,
 };
 pub use lanes::SeriesLengthError;
-pub use stored::{Mat3, Mat4, Quat, Vec3, Vec4};
+pub use stored::{Mat3, Mat4, Quat, ScaleRotation, Vec3, Vec4};
 pub use volume::{Aabb, Frustum, Plane, Ray, Sphere};
 pub use world::{WorldAffine, WorldPosition, camera_relative};
