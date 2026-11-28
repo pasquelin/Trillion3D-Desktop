@@ -2,8 +2,8 @@
 //! closed and published once per lot, the global commands, the swap of game code between two
 //! steps, the trim and the end of the lot.
 //!
-//! Written by the lots frame-L3 and frame-L3b (`docs/design/frame.md` §3.8, amendment 7,
-//! amendment 13 points 82, 86 and 88 (b); `reglages.md` amendments 16 and 17).
+//! `docs/design/frame.md` §3.8, amendment 7, amendment 13 points 82, 86 and 88 (b);
+//! `reglages.md` amendments 16 and 17.
 //!
 //! - **The graph of service, in its order**, one node after the other so that the order is
 //!   the same at each run: S1 (the settings service takes the lot: `begin_lot`, the buffers the
