@@ -43,7 +43,7 @@ pub use catalog::{SchemaBytes, SettingsCatalog, settings_manual};
 pub(crate) use declared::follow_platform_decl;
 pub use declared::{DEV_USER_FOLDER, FileSettings, SETTING_MODULE, UserSettings, declare_sets};
 pub use search::{SettingsSearch, declaration_lacks};
-pub use service::{SettingsService, UserSave, invocation_of, invocation_word};
+pub use service::{PendingReload, SettingsService, UserSave, invocation_of, invocation_word};
 pub use set::{SETTING_COMMANDS, commands};
 pub use topics::{
     EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingChangedEvent, SETTING_CHANGED,

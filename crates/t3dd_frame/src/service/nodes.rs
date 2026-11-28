@@ -9,7 +9,7 @@ use t3dd_base::HasErrorCode;
 use t3dd_base::{MonotonicClock, NanoDuration, TickIndex, TrackId};
 use t3dd_command::{Registry, WorldAccess, WorldRead};
 use t3dd_ecs::World;
-use t3dd_settings::commands::SettingsService;
+use t3dd_settings::commands::{PendingReload, SettingsService};
 use t3dd_settings::{PublishTarget, SettingValue};
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
@@ -272,19 +272,19 @@ fn say_notes(service: &SettingsService) {
 fn take_clock_waits(service: &SettingsService, waits: &mut Vec<(TrackId, ClockWaits)>) {
     let index = service.registry().decl_index();
     for target in [FRAME_SLOTS, TRACK_CLOCK] {
-        for reload in service.pending_reloads(target) {
-            let Some(location) = index.location(reload.key) else {
+        for PendingReload { track, key, value } in service.pending_reloads(target) {
+            let Some(location) = index.location(*key) else {
                 continue;
             };
-            let at = match waits.iter().position(|(track, _)| *track == reload.track) {
+            let at = match waits.iter().position(|(held, _)| held == track) {
                 Some(at) => at,
                 None => {
-                    waits.push((reload.track, ClockWaits::default()));
+                    waits.push((*track, ClockWaits::default()));
                     waits.len() - 1
                 }
             };
             if let Some((_, held)) = waits.get_mut(at) {
-                held.take(location, &reload.value);
+                held.take(location, value);
             }
         }
     }
