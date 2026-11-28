@@ -66,6 +66,17 @@ pub const LOT_BUDGET_US_HIGHEST: u64 = US_PER_SECOND;
 /// declares `frame.sim.rate_hz`: the rule reads that setting once it is declared.
 pub const LOT_BUDGET_US_UNTIL_RATE: u64 = 8_333;
 
+/// Setting default (engine.stop.user_files_budget_ms): five seconds, the order of the time a
+/// system leaves a program to end before it says it is stuck (docs/design/core.md amendment 25
+/// point 21 (a)).
+pub const DEFAULT_STOP_USER_FILES_BUDGET_MS: u32 = 5_000;
+/// Setting bound (engine.stop.user_files_budget_ms): no wait, the files not written at once
+/// counted and named.
+pub const STOP_USER_FILES_BUDGET_MS_LOWEST: u32 = 0;
+/// Setting bound (engine.stop.user_files_budget_ms): ten minutes, past what a person waits for
+/// a program to end.
+pub const STOP_USER_FILES_BUDGET_MS_HIGHEST: u32 = 600_000;
+
 /// The setting of the rate of the steps the budget of the lot follows.
 const RATE_SETTING: &str = "frame.sim.rate_hz";
 
@@ -435,6 +446,22 @@ pub struct ServiceOnlySettings {
     pub lot_budget_us: u64,
 }
 
+/// The settings `engine.stop.*`: the stop of a host.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "engine.stop_settings", version = 1, default)]
+#[settings(domain = "engine.stop", group = none)]
+pub struct StopSettings {
+    /// How long the stop waits for the files of the player being written; past it, each file
+    /// not written is counted and named in the journal, its former file whole, and the stop
+    /// goes on. Read at the stop.
+    #[reflect(range(STOP_USER_FILES_BUDGET_MS_LOWEST..=STOP_USER_FILES_BUDGET_MS_HIGHEST),
+              unit = "ms")]
+    #[setting(default = DEFAULT_STOP_USER_FILES_BUDGET_MS, machine = none,
+              origin = "to_measure: the order of the time a system leaves a program to end before it says it is stuck",
+              sources = "project, platform, session", writer = author)]
+    pub user_files_budget_ms: u32,
+}
+
 /// Every set of the journal, the names, the identities, the modules and the engine.
 pub const FOUNDATION_SETS: &[&SettingSetDecl] = &[
     JournalSettings::DECL,
@@ -443,6 +470,7 @@ pub const FOUNDATION_SETS: &[&SettingSetDecl] = &[
     ModuleSettings::DECL,
     EngineSettings::DECL,
     ServiceOnlySettings::DECL,
+    StopSettings::DECL,
 ];
 
 /// The keys of `journal.level.*`: the channels the journal holds at the freeze.

@@ -259,6 +259,9 @@ pub struct ServiceOnlyLoop {
     /// Whether the files of the player that wait are written now, their delay ended: the
     /// stop.
     pub(crate) flush: bool,
+    /// The end of the wait of the stop for the files of the player
+    /// (`engine.stop.user_files_budget_ms`): a due of the loop, which sleeps until it.
+    pub(crate) stop_due: Option<Nanos>,
     /// Whether a lot applied a call or changed a set since the last reading of the pressure.
     pub(crate) active_since_poll: bool,
     /// The rereading of the topology posted and not taken yet.
@@ -572,10 +575,14 @@ impl ServiceOnlyLoop {
 
     /// When the loop has work next, `None` when it has none until a wake.
     pub fn next_due(&self) -> Option<Nanos> {
-        match (self.lent.service.next_due(), self.next_pressure) {
-            (Some(settings), Some(pressure)) => Some(settings.min(pressure)),
-            (settings, pressure) => settings.or(pressure),
-        }
+        [
+            self.lent.service.next_due(),
+            self.next_pressure,
+            self.stop_due,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// Whether work waits that a lot would serve now: a wake, the registry's global work, a
@@ -625,10 +632,22 @@ impl ServiceOnlyLoop {
         }
     }
 
-    /// From now on, the files of the player that wait are written at once: the stop.
-    pub fn flush_saves(&mut self) {
+    /// From now on, the files of the player that wait are written at once, and the loop has a
+    /// due at `deadline`, the end of the wait of the stop.
+    pub fn flush_saves(&mut self, deadline: Nanos) {
         self.flush = true;
+        self.stop_due = Some(deadline);
         self.waker.wake();
+    }
+
+    /// Whether the end of the wait of the stop has come.
+    pub fn stop_due_past(&self) -> bool {
+        self.stop_due.is_some_and(|due| due <= self.clock.now())
+    }
+
+    /// The clock of the loop.
+    pub fn now(&self) -> Nanos {
+        self.clock.now()
     }
 
     /// Whether no file of the player is being written, and none waits that a flush has not

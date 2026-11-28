@@ -25,7 +25,8 @@ use t3dd_base::{HostKind, HostProfile, MonotonicClock, SessionSeed, ThreadStopwa
 use t3dd_collections::{ContentHash, install_hash_seed};
 use t3dd_command::{
     BoundaryReads, CallSource, Capabilities, Effect, Grants, HostFacts as CommandHostFacts,
-    MAIN_TRACK, NoDocuments, PlayerTable, RegistryBuilder, ShippedOutput, StoragePath, StorageRoot,
+    MAIN_TRACK, NoDocuments, PlayerTable, RegistryBuilder, ShippedOutput, StorageBackend,
+    StoragePath, StorageRoot,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{
@@ -423,7 +424,11 @@ struct Frozen {
 
 /// The start up to the freeze of the registry of settings, and the facts given or read again
 /// after it.
-fn freeze(launch: &HostLaunch, steps: &mut Vec<BootStep>) -> Result<Frozen, EngineError> {
+fn freeze(
+    launch: &HostLaunch,
+    storage_of: StorageOf,
+    steps: &mut Vec<BootStep>,
+) -> Result<Frozen, EngineError> {
     let clock = MonotonicClock::start();
     ThreadStopwatch::calibrate();
     // The journal keeps the first clock given: a second host of the process shares it.
@@ -456,7 +461,7 @@ fn freeze(launch: &HostLaunch, steps: &mut Vec<BootStep>) -> Result<Frozen, Engi
         _ => None,
     };
     let early = early_roots(&project, user.as_deref(), &working);
-    let storage = host_storage(early.clone());
+    let storage = storage_of(early.clone());
     let context = DefaultContext {
         host: launch.kind,
         profile: launch.profile,
@@ -589,6 +594,19 @@ fn freeze(launch: &HostLaunch, steps: &mut Vec<BootStep>) -> Result<Frozen, Engi
 /// `setting.strict_files`, a fact given wrong, the folder of the project, the memory under the
 /// lowest budget, the scheduler; its code, its message and its hint.
 pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
+    start_on(launch, host_storage)
+}
+
+/// What makes the storage of a host on its roots: the one choice of its backend, made once and
+/// given to the reader of the files and to the registry of commands.
+pub(crate) type StorageOf = fn(Vec<(StorageRoot, PathBuf)>) -> Box<dyn StorageBackend>;
+
+/// [`start`] on the storage `storage_of` makes: the native files for every host, another
+/// backend for a test of the crate.
+pub(crate) fn start_on(
+    launch: HostLaunch,
+    storage_of: StorageOf,
+) -> Result<RunningHost, EngineError> {
     let mut steps = Vec::new();
     let Frozen {
         clock,
@@ -600,7 +618,7 @@ pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
         place,
         registry,
         given_device_class,
-    } = freeze(&launch, &mut steps)?;
+    } = freeze(&launch, storage_of, &mut steps)?;
     let memory_facts = rule_facts(registry.facts(), &machine.memory);
     if memory_facts.allowed_bytes < BUDGET_BYTES_LOWEST {
         return Err(error::memory_too_small(
@@ -662,7 +680,7 @@ pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
             .add_set(set)
             .map_err(|refused| error::freeze("commands", &refused))?;
     }
-    builder.with_storage(host_storage(storage_roots(early, &commands_values)));
+    builder.with_storage(storage_of(storage_roots(early, &commands_values)));
     let mut published: Vec<Box<dyn core::any::Any + Send + Sync>> = vec![
         Box::new(catalog),
         Box::new(search),
@@ -776,6 +794,7 @@ pub fn start(launch: HostLaunch) -> Result<RunningHost, EngineError> {
         host_sets: launch.sets,
         pending_facts: None,
         flush: false,
+        stop_due: None,
         active_since_poll: false,
         reread: None,
         drain_refused: false,
