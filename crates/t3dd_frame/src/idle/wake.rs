@@ -36,6 +36,20 @@ pub fn jumps_slept_steps(clock: &TrackClock) -> bool {
 /// track to sleep there, and wakes it before its mode changes — it takes a new anchor, as after
 /// a pause. A few integer operations, no allocation.
 pub(crate) fn wake_track(track: &mut SimTrack, now: Nanos) {
+    leave_sleep(track, now, false);
+}
+
+/// `track`, asleep, leaves its sleep at real instant `now` to be paused there, as
+/// `wake_track` does but for one step: it stops at the first step whose instant has not come,
+/// as an awake track would, which has played the step due at `now` already. In real time, the
+/// step due at `now`, past the steps slept, is skipped too, and counted with them, unless it
+/// is the step the track slept until, which is played.
+pub(crate) fn wake_to_pause(track: &mut SimTrack, now: Nanos) {
+    leave_sleep(track, now, true);
+}
+
+/// The way out of a sleep of `wake_track` and of `wake_to_pause` (`past_due`).
+fn leave_sleep(track: &mut SimTrack, now: Nanos, past_due: bool) {
     let TrackState::Asleep { until, .. } = track.state else {
         return;
     };
@@ -46,7 +60,14 @@ pub(crate) fn wake_track(track: &mut SimTrack, now: Nanos) {
         return;
     }
     let from = clock.next_tick();
-    let to = step_to_wake_at(clock, until, now);
+    let mut to = step_to_wake_at(clock, until, now);
+    if past_due
+        && clock.mode() == ClockMode::Realtime
+        && until.is_none_or(|until| to < until)
+        && clock.due_at(to) <= now
+    {
+        to = TickIndex(to.0.saturating_add(1));
+    }
     skip_to(clock, to);
     track.count_slept(to.0.saturating_sub(from.0));
 }

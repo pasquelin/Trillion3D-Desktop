@@ -711,33 +711,62 @@ fn a_mode_change_wakes_the_track_first() {
 
 #[test]
 fn a_pause_wakes_the_track_first() {
-    within(|| {
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let start = rig.conductor.time();
-        let track = add_track(&mut rig, "l5.pause", &[core(&LEVEL_READER)]);
-        play_steps(&mut rig, start, 0, 1);
-        assert!(matches!(state_of(&rig, track), TrackState::Asleep { .. }));
-        // Paused ten seconds on, while it sleeps: the steps it slept through are skipped first,
-        // and it pauses at the step it would pause at awake.
-        let clock = clock_of(&rig, track);
+    // Paused halfway through a step, and right at the start of one.
+    let halfway: fn(&TrackClock, u64) -> Nanos = within_step;
+    let at_its_start: fn(&TrackClock, u64) -> Nanos = |clock, tick| clock.due_at(TickIndex(tick));
+    for paused_at in [halfway, at_its_start] {
+        within(move || pause_beside_an_awake_track(paused_at));
+    }
+}
+
+/// A track asleep since its first step and a track kept awake, born together, both paused at
+/// the instant `paused_at` gives in the step `SLEPT_STEPS`, the awake one having played every
+/// step due by then, then resumed together: the asleep one pauses at the same step, the first
+/// whose instant has not come, the steps before it counted as slept, and its game goes on at
+/// the same step and the same instants.
+fn pause_beside_an_awake_track(paused_at: fn(&TrackClock, u64) -> Nanos) {
+    let mut rig = Rig::new(2, &FrameSettings::default());
+    let asleep = add_track(&mut rig, "l5.pause", &[core(&LEVEL_READER)]);
+    let awake = add_track(
+        &mut rig,
+        "l5.pause_awake",
+        &[core(&LEVEL_READER), core(&KEEPER)],
+    );
+    let clock = clock_of(&rig, awake);
+    assert_eq!(
+        clock_of(&rig, asleep).due_at(TickIndex(SLEPT_STEPS)),
+        clock.due_at(TickIndex(SLEPT_STEPS))
+    );
+    for tick in 0..=SLEPT_STEPS {
+        rig.settle(clock.due_at(TickIndex(tick)));
+    }
+    assert!(matches!(state_of(&rig, asleep), TrackState::Asleep { .. }));
+    let pause = paused_at(&clock, SLEPT_STEPS);
+    for track in [asleep, awake] {
         if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-            let _ = sim.pause(within_step(&clock, SLEPT_STEPS));
+            let _ = sim.pause(pause);
         }
-        assert_eq!(
-            state_of(&rig, track),
-            TrackState::Paused {
-                at: TickIndex(SLEPT_STEPS)
-            }
-        );
-        assert_eq!(rig.conductor.steps_slept(track), Some(SLEPT_STEPS - 1));
-        // Resumed later: it plays that step, the time of the pause not counted.
-        let resumed = within_step(&clock, 2 * SLEPT_STEPS);
+    }
+    let at = TickIndex(SLEPT_STEPS + 1);
+    for track in [asleep, awake] {
+        assert_eq!(state_of(&rig, track), TrackState::Paused { at });
+    }
+    assert_eq!(rig.conductor.steps_slept(asleep), Some(at.0 - 1));
+    // Resumed later, together: the time of the pause is not counted, and both play on alike.
+    let resumed = within_step(&clock, 2 * SLEPT_STEPS);
+    for track in [asleep, awake] {
         if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
             sim.resume(resumed);
         }
-        rig.settle(resumed);
-        assert_eq!(tick_played(&mut rig, track), SLEPT_STEPS);
-    });
+    }
+    rig.settle(resumed);
+    assert_eq!(tick_played(&mut rig, asleep), at.0);
+    assert_eq!(tick_played(&mut rig, awake), at.0);
+    let next = TickIndex(at.0 + 1);
+    assert_eq!(
+        clock_of(&rig, asleep).due_at(next),
+        clock_of(&rig, awake).due_at(next)
+    );
 }
 
 #[test]

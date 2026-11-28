@@ -33,4 +33,4 @@ pub(crate) use decide::{AwakeSystems, SleepRule};
 pub(crate) use rest::Rest;
 pub use rest::{RestArming, arm_at_rest, drains_refused};
 pub use wake::jumps_slept_steps;
-pub(crate) use wake::{due_to_wake, wake_track};
+pub(crate) use wake::{due_to_wake, wake_to_pause, wake_track};
