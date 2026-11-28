@@ -29,7 +29,7 @@ use objc2_metal::{
     MTL4CommandAllocator, MTL4CommandBuffer, MTL4CommandEncoder, MTL4CommandQueue,
     MTL4ComputeCommandEncoder, MTL4RenderCommandEncoder, MTL4RenderPassDescriptor,
     MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder,
-    MTLCommandQueue, MTLDevice, MTLEvent, MTLFence, MTLLoadAction, MTLOrigin,
+    MTLCommandQueue, MTLDevice, MTLDrawable, MTLEvent, MTLFence, MTLLoadAction, MTLOrigin,
     MTLRenderCommandEncoder, MTLRenderPassColorAttachmentDescriptor, MTLRenderPassDescriptor,
     MTLSharedEvent, MTLSize, MTLStoreAction, MTLTexture,
 };
@@ -43,6 +43,7 @@ use crate::memory::{
 };
 use crate::queue::{NOTHING_SUBMITTED, NativeQueue, NativeWait, QueueObject};
 use crate::readback::{ReadChain, ReadSlot};
+use crate::surface::{BridgeSurface, FinalCopy, LayerImage, SurfaceImage};
 use crate::table::NativeSlot;
 use crate::{BridgeError, keep_forever};
 
@@ -210,6 +211,12 @@ struct BatchParts {
     open: bool,
     /// The value the last submission of these parts signals, noted at that submission.
     value: u64,
+    /// The image of a surface the open batch presents, and the time aimed at, if any: let go
+    /// with the batch thrown away, it goes back to its surface, held (P150).
+    presenting: Option<(SurfaceImage, Option<f64>)>,
+    /// The drawable the last submission of these parts presented: kept until the GPU reached
+    /// their value, never given back to its surface (P153).
+    shown: Option<LayerImage>,
 }
 
 impl BatchParts {
@@ -219,6 +226,8 @@ impl BatchParts {
     /// submission (P74).
     fn begin(&mut self) -> Result<(), BridgeError> {
         self.native.reset();
+        // The GPU reached the value of the submission that presented it.
+        self.shown = None;
         match &mut self.native.parts {
             Parts::Metal4 {
                 allocator, buffer, ..
@@ -246,10 +255,12 @@ impl BatchParts {
     /// until their value. Each wait was checked against this device's queues. The caller holds
     /// the queue's token.
     ///
-    /// A command buffer of Metal 3 made without references does not retain the event it waits
-    /// on: every event awaited here is a queue's, owned by the device, which gives it back only
-    /// after the one wait of its destruction, and keeps it otherwise (F3); a batch let go in
-    /// flight lets no event go. No line of the audit says it yet (P74 speaks of the value).
+    /// The event a wait or a signal names lives until the end of that wait or signal (P184): that
+    /// a command buffer of Metal 3 made without references, a command buffer of Metal 4 or a queue
+    /// of Metal 4 retains it is not written, so the rule holds on both paths. Every event awaited
+    /// here, and every event a batch signals, is a queue's, owned by the device, which gives it
+    /// back only after the one wait of its destruction, and keeps it otherwise (F3); a batch let go
+    /// in flight lets no event go; no event comes from the caller.
     fn commit_waits(
         &mut self,
         waits: &[NativeWait],
@@ -289,17 +300,37 @@ impl BatchParts {
     fn commit(&mut self, signal: Option<u64>) {
         self.native.end_pass();
         let event: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&*self.lease.event);
+        let presented = self.presenting.as_ref().and_then(|(image, at)| {
+            image
+                .drawable()
+                .map(|drawable| (ProtocolObject::<dyn MTLDrawable>::from_ref(drawable), *at))
+        });
         match &self.native.parts {
             Parts::Metal4 { queue, buffer, .. } => {
                 buffer.endCommandBuffer();
+                if let Some((drawable, _)) = presented {
+                    queue.waitForDrawable(drawable);
+                }
                 commit_one(queue, buffer);
                 if let Some(value) = signal {
                     queue.signalEvent_value(event, value);
+                }
+                if let Some((drawable, at)) = presented {
+                    queue.signalDrawable(drawable);
+                    match at {
+                        Some(time) => drawable.presentAtTime(time),
+                        None => drawable.present(),
+                    }
                 }
             }
             Parts::Metal3 { buffer, .. } => {
                 if let Some(value) = signal {
                     buffer.encodeSignalEvent_value(event, value);
+                }
+                match presented {
+                    Some((drawable, Some(time))) => buffer.presentDrawable_atTime(drawable, time),
+                    Some((drawable, None)) => buffer.presentDrawable(drawable),
+                    None => {}
                 }
                 buffer.commit();
             }
@@ -310,6 +341,11 @@ impl BatchParts {
     /// and the pool may open its next batch once the GPU reached the value. `Release`:
     /// the submission happens before the pool's next opening, which reads the flag with `Acquire`.
     fn submitted(&mut self, value: u64) {
+        // Given to the API: never held nor presented again (P153).
+        self.shown = self
+            .presenting
+            .take()
+            .and_then(|(mut image, _)| image.take_presented());
         self.open = false;
         self.value = value;
         self.readbacks.submitted(self.queue, value);
@@ -328,6 +364,8 @@ impl BatchParts {
             buffer.endCommandBuffer();
         }
         self.readbacks.discard_all();
+        // The image it was to present goes back to its surface, held (P150).
+        self.presenting = None;
         self.open = false;
         self.lease.open.store(false, Ordering::Release);
     }
@@ -337,8 +375,8 @@ impl Drop for BatchParts {
     /// The parts of a batch thrown away: it is ended, never committed. The parts of a batch the
     /// GPU has not finished (a spent batch let go, or the pool that holds them destroyed, while
     /// it runs): its command buffer and, under Metal 4, its allocator, which holds its commands,
-    /// are kept until the end of the process (P4), never given back under the GPU. One message to
-    /// the queue's event.
+    /// are kept until the end of the process (P4), never given back under the GPU, and so is the
+    /// drawable they presented. One message to the queue's event.
     fn drop(&mut self) {
         if self.open {
             self.discard();
@@ -360,6 +398,9 @@ impl Drop for BatchParts {
                         keep_forever(waits);
                     }
                 }
+            }
+            if let Some(shown) = &self.shown {
+                keep_forever(&shown.0);
             }
         }
     }
@@ -827,6 +868,33 @@ impl BatchNative {
         Ok(())
     }
 
+    /// Copies the output image `source` into the image of a layer `destination`, every
+    /// precondition checked by the caller.
+    fn copy_into_drawable(
+        &mut self,
+        source: &ProtocolObject<dyn MTLTexture>,
+        destination: &ProtocolObject<dyn MTLTexture>,
+    ) -> Result<(), BridgeError> {
+        match self.copy_encoder()? {
+            CopyEncoder::Metal4(encoder) => {
+                // SAFETY: P84 — the layer is set with `framebufferOnly` false (the path `copy`),
+                // the source has its format, one sample and its size (checked by `present`); P87
+                // — the drawable is of this surface and of its chain now (checked); P68 — the
+                // source is a live slot of this device read in the open guard, the drawable held by
+                // the batch until the GPU reached its value. P139 — the order with the other
+                // commands of the batch on the output image is the cuts' the caller gives (see
+                // `impl BatchNative`): without one, a wrong image, never an access outside them.
+                unsafe { encoder.copyFromTexture_toTexture(source, destination) };
+            }
+            CopyEncoder::Metal3(encoder) => {
+                // SAFETY: P84, P87, P68, P139 — held as for the copy of Metal 4 just above, by the
+                // same checks, on the blit encoder of Metal 3.
+                unsafe { encoder.copyFromTexture_toTexture(source, destination) };
+            }
+        }
+        Ok(())
+    }
+
     /// A pass that clears `texture` to `color` and stores it (F16a, F16i), left open until the next
     /// command or cut; the cut given since the last pass ended is written at its start (P139).
     fn clear(&mut self, texture: &TextureObject, color: ClearColor) -> Result<(), BridgeError> {
@@ -1185,6 +1253,69 @@ impl NativeBatch {
             }
         })
     }
+
+    /// Makes the batch present `image` of `surface`, with the output image `output` copied into
+    /// it (F21 `present`, the path `copy`; P84, P87, P153, P158): the image of this surface and of
+    /// its chain now (`gpu.surface.image_stale`), the surface on the path `copy` (the path
+    /// `compose` needs the pass of a shader, of `metal-pont-L2`: `gpu.path_blocked`), the output a
+    /// live texture of this device with the use of copy source, the format of the layer
+    /// (`gpu.usage_mismatch`) and the size of the image (`gpu.out_of_bounds`); one image per batch
+    /// (`gpu.invalid_description`). The image is presented by the submission of the batch, after its
+    /// commands: Metal 4, the queue waits for the drawable before the command buffer, signals it
+    /// after, then the drawable is presented; Metal 3, the command buffer presents it. `at`, a
+    /// time of the clock of Core Animation in seconds, is when it is to show (P158: that a time
+    /// past shows it at once is not verified, and is not counted here).
+    ///
+    /// Refused, nothing native is done and the image goes back to its surface, held (P150). A
+    /// batch thrown away gives it back too; once submitted, it is the API's (P153).
+    ///
+    /// Cost: one read of the table; three messages (the texture of the drawable and its two
+    /// sides); the copy (one message, and one more if no pass of copy is open); at the
+    /// submission, one message under Metal 3, three under Metal 4. No allocation.
+    pub fn present(
+        &mut self,
+        device: &BridgeDevice,
+        surface: &BridgeSurface,
+        output: NativeSlot,
+        image: SurfaceImage,
+        at: Option<f64>,
+    ) -> Result<(), BridgeError> {
+        crate::autorelease::per_call(|| {
+            self.check(device)?;
+            if surface.device() != device.id() {
+                return Err(BridgeError::WrongDevice);
+            }
+            if !surface.owns(&image) {
+                return Err(BridgeError::SurfaceImageStale);
+            }
+            let desc = surface.desc();
+            if desc.final_copy != FinalCopy::Copy {
+                return Err(BridgeError::PathBlocked);
+            }
+            if self.parts.presenting.is_some() {
+                return Err(BridgeError::InvalidDescription);
+            }
+            let drawn = image.texture().ok_or(BridgeError::SurfaceImageStale)?;
+            let read = device.table().read(&self.guard, output)?;
+            let source = as_texture(&read)?;
+            if !source.usage.contains(TextureUsage::COPY_SOURCE) || source.format != desc.format {
+                return Err(BridgeError::UsageMismatch);
+            }
+            let extent = surface.extent();
+            if source.width != extent.width
+                || source.height != extent.height
+                || drawn.width() != source.width as usize
+                || drawn.height() != source.height as usize
+            {
+                return Err(BridgeError::OutOfBounds);
+            }
+            self.parts
+                .native
+                .copy_into_drawable(&source.native.0, &drawn)?;
+            self.parts.presenting = Some((image, at));
+            Ok(())
+        })
+    }
 }
 
 impl BridgeDevice {
@@ -1276,6 +1407,8 @@ impl BridgeDevice {
             epochs: Some(Arc::clone(self.epochs())),
             open: false,
             value: NOTHING_SUBMITTED,
+            presenting: None,
+            shown: None,
         }))
     }
 

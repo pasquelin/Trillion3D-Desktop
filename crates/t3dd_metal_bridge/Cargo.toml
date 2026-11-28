@@ -23,8 +23,12 @@ design = "docs/design/gpu.md"
 objc2 = { workspace = true }
 block2 = { workspace = true }
 arc-swap = { workspace = true }
-objc2-foundation = { workspace = true }
-objc2-metal = { workspace = true }
+# The files of Foundation the surface names: the geometry of a view (docs/design/gpu.md §3.20).
+objc2-foundation = { workspace = true, features = ["NSGeometry", "objc2-core-foundation"] }
+# The times of a presentation (`CFTimeInterval`, F21 `present`, P158).
+objc2-metal = { workspace = true, features = ["objc2-core-foundation"] }
+objc2-quartz-core = { workspace = true }
+raw-window-handle = { workspace = true }
 
 # For the tests only: the allocations counted on the path of an image
 # (docs/regles/07-conventions-rust.md, "Tout système chaud a un test d'allocation").

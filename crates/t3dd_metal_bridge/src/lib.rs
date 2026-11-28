@@ -115,6 +115,13 @@ mod residency;
     target_os = "tvos",
     target_os = "visionos"
 ))]
+mod surface;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 mod table;
 
 // The surface of the crate, F1 to F32 of the audit for this lot, and the types they take and
@@ -190,6 +197,16 @@ pub use readback::{MappedRead, ReadOutcome, ReadSlot};
     target_os = "visionos"
 ))]
 pub use residency::{ServiceError, ServicePoint};
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub use surface::{
+    BridgeSurface, FinalCopy, HdrMetadata, LayerDesc, LayerExtent, MainThreadMarker,
+    SurfaceCounters, SurfaceImage, create_surface, main_thread,
+};
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
@@ -280,6 +297,20 @@ pub enum BridgeError {
     NotResidentYet,
     /// A batch given back to another pool than its own (`gpu.pool_mismatch`).
     PoolMismatch,
+    /// A call of the presentation layer off the main thread (`gpu.not_main_thread`, P154).
+    NotMainThread,
+    /// A window handle of a kind the boundary does not attach, or a view of another class than
+    /// the one of the system (`gpu.surface.window_kind_unsupported`, P169, P170).
+    WindowKindUnsupported,
+    /// A setting of a display link whose link is ended: its surface destroyed, or its link
+    /// replaced by a second one (`gpu.surface.link_ended`, P185).
+    LinkEnded,
+    /// A latency of the display link other than 1 or 2 images, or a range of rates refused
+    /// (`gpu.surface.link_out_of_bounds`, P155).
+    LinkOutOfBounds,
+    /// An image of another surface, or of a chain recreated since it was taken
+    /// (`gpu.surface.image_stale`, P87).
+    SurfaceImageStale,
 }
 
 impl BridgeError {
@@ -313,6 +344,11 @@ impl BridgeError {
             Self::NotWatchThread => "gpu.not_watch_thread",
             Self::NotResidentYet => "gpu.not_resident_yet",
             Self::PoolMismatch => "gpu.pool_mismatch",
+            Self::NotMainThread => "gpu.not_main_thread",
+            Self::WindowKindUnsupported => "gpu.surface.window_kind_unsupported",
+            Self::LinkEnded => "gpu.surface.link_ended",
+            Self::LinkOutOfBounds => "gpu.surface.link_out_of_bounds",
+            Self::SurfaceImageStale => "gpu.surface.image_stale",
         }
     }
 }

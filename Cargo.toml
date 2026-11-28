@@ -228,14 +228,22 @@ block2 = { version = "0.6.2", default-features = false, features = ["std"] }
 # lock, read without touching the shared count in the common case. No feature.
 arc-swap = "1.9.5"
 # The presentation layer of Metal only (docs/design/gpu.md §10): the layer, its device and
-# its drawables (`objc2-metal`), and its size in pixels (`objc2-core-foundation`).
+# its drawables (`objc2-metal`), its size in pixels (`objc2-core-foundation`) and its metadata of
+# extended range (`CAEDRMetadata`, F21 `set_hdr_metadata`); its display link and the range of
+# its rates (amendment 3, line 1).
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
     "std",
     "CALayer",
     "CAMetalLayer",
+    "CAEDRMetadata",
+    "CAMetalDisplayLink",
+    "CAFrameRateRange",
     "objc2-metal",
     "objc2-core-foundation",
 ] }
+# The window handle a boundary crate borrows for the length of a call (docs/design/gpu.md
+# §3.20, P169; §10, amendment 1, point 20). No dependency; default features.
+raw-window-handle = "0.6.2"
 ash = "0.38"
 windows = "0.62"
 shader-slang = "0.1"
