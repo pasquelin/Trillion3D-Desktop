@@ -302,3 +302,26 @@ fn the_approved_calls_are_counted_until_their_source_takes_them() -> Outcome {
     assert_eq!(registry.approved_calls_to_take(), 0);
     Ok(())
 }
+
+#[test]
+fn a_marked_answer_replayed_by_its_key_carries_no_mark() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(11);
+    source.keep_request_keys(1);
+    let args = format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{LONG_WAIT_MS}}}");
+    let call = || CallRequest::json("event.read", &args).key("again");
+    let first = registry
+        .call(&mut source, call())
+        .ready()
+        .ok_or("at once")?;
+    assert!(first.answer_follows, "{first:?}");
+    source.remember(&first);
+    // Called again with the same key: the answer kept, which no wait answers again.
+    let again = registry
+        .call(&mut source, call())
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(again.invocation, first.invocation);
+    assert!(!again.answer_follows, "{again:?}");
+    Ok(())
+}

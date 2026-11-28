@@ -448,7 +448,9 @@ impl Envelope {
             late_by: self.late_by,
             undo: self.undo,
             job: self.job,
-            answer_follows: self.answer_follows,
+            // Only the gate marks a `pending` it answers: a copy kept for a key of request
+            // announces nothing, no wait answering it again.
+            answer_follows: false,
             dry_run: self.dry_run,
             warnings: self.warnings.clone(),
             events_after: self.events_after,
