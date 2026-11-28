@@ -5,7 +5,9 @@
 //!
 //! A slot carries what passes from the simulation to the output for some steps of a track:
 //! the index of their segments, one per step, reserved for `frame.pipeline.max_pending_ticks`
-//! steps when the ring is made, never grown. It moves, never copied, through four owners:
+//! steps when the ring is made, never grown, and what the steps published (`SlotPublication`:
+//! the lanes, the clock of each step, the channels, the settings of the render). It moves,
+//! never copied, through four owners:
 //!
 //! ```text
 //! free ──(lot of steps)──► written ──(lot back)──► published ──(taken by an image)──► read ──(image back)──► free
@@ -32,6 +34,7 @@ use std::collections::VecDeque;
 use t3dd_base::{TickIndex, TrackId};
 
 use crate::conductor::{count_out_of_range, wide};
+use crate::publish::SlotPublication;
 use crate::settings::FramePipelineSettings;
 use crate::track::FrameError;
 
@@ -40,7 +43,7 @@ use crate::track::FrameError;
 /// lower bound of `frame.pipeline.slots` names it, in the type of that setting.
 pub const MIN_RING_SLOTS: u16 = 2;
 
-/// A slot of frame: the steps it holds and the index of their segments.
+/// A slot of frame: the steps it holds, the index of their segments, and what they published.
 #[derive(Debug)]
 pub struct FrameSlot {
     track: TrackId,
@@ -49,6 +52,9 @@ pub struct FrameSlot {
     capacity: usize,
     /// Whether its steps are in the count of pending ones of its ring.
     counted: bool,
+    /// Boxed: a slot moves from owner to owner at each lot and image, three words and a
+    /// pointer, never the lanes.
+    publication: Box<SlotPublication>,
 }
 
 impl FrameSlot {
@@ -61,6 +67,7 @@ impl FrameSlot {
             segments: Vec::with_capacity(capacity),
             capacity,
             counted: false,
+            publication: Box::new(SlotPublication::new(capacity)),
         }
     }
 
@@ -100,11 +107,33 @@ impl FrameSlot {
         &self.segments
     }
 
+    /// What its steps published.
+    #[inline]
+    pub fn publication(&self) -> &SlotPublication {
+        &self.publication
+    }
+
+    /// The same, for the closing node of a step to fill.
+    #[inline]
+    pub fn publication_mut(&mut self) -> &mut SlotPublication {
+        &mut self.publication
+    }
+
+    /// Empties what its steps published and gives back the capacity of its lanes above `keep`
+    /// records each; returns the bytes given back. Off the frame, on a free slot (node S5):
+    /// its lanes stay, for the next lot.
+    pub fn release_capacity(&mut self, keep: usize) -> usize {
+        self.segments.clear();
+        self.publication.release_capacity(keep)
+    }
+
     /// Starts the slot again from step `first`, empty: when a lot of steps takes a free slot.
+    /// Its lanes keep their capacity.
     #[inline]
     pub fn restart(&mut self, first: TickIndex) {
         self.first = first;
         self.segments.clear();
+        self.publication.restart();
     }
 
     /// Closes a step: the end of its segment in the lanes. Refused when the index is full,
@@ -280,6 +309,16 @@ impl FrameRing {
     #[inline]
     pub fn pending_ticks(&self) -> u32 {
         self.pending_ticks
+    }
+
+    /// Gives back the capacity of the lanes of the free slots above `keep` records each;
+    /// returns the bytes given back. Off the frame (node S5, when the trim is asked): a slot in
+    /// a lot, an image or waiting for a stage keeps its lanes.
+    pub fn release_capacity(&mut self, keep: usize) -> usize {
+        self.free
+            .iter_mut()
+            .map(|slot| slot.release_capacity(keep))
+            .sum()
     }
 
     /// The slots free.

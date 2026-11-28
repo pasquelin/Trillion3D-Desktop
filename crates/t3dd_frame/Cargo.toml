@@ -24,7 +24,9 @@ web-target = true
 # the global ring of the record of calls that the main track's service lot carries;
 # t3dd_reflect through the sets of settings `frame.*`, each a reflected value (levee-frame,
 # frame.md amendment 11 points 38 and 49).
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_ecs", "t3dd_settings", "t3dd_tasks", "t3dd_command", "t3dd_reflect"]
+# t3dd_math through the positions, rotations and scales of the records a step publishes and of
+# the states the interpolation gives.
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_ecs", "t3dd_settings", "t3dd_tasks", "t3dd_command", "t3dd_reflect", "t3dd_math"]
 
 # The two options of the crate for multiplayer (docs/design/frame.md §3.2, §3.15; DEC-136),
 # off by default: a solo game does not take them, and without them their code is not
@@ -55,6 +57,9 @@ t3dd_collections = { path = "../t3dd_collections" }
 t3dd_command = { path = "../t3dd_command" }
 t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_journal = { path = "../t3dd_journal" }
+# The publication and the interpolation: positions, rotations and scales, from the common
+# maths and from there only.
+t3dd_math = { path = "../t3dd_math" }
 t3dd_profiling = { path = "../t3dd_profiling" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }

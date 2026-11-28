@@ -1,5 +1,29 @@
-//! Publication by step: the lanes of a frame slot, the 64-byte transform record, the typed
-//! publication channels, and the copy, at extraction, of the settings sets the render
-//! preparation reads.
+//! Publication by step (`docs/design/frame.md` §3.9): the lanes of a frame slot, the 64-byte
+//! record of a transform, the typed channels of the modules, and the copy, at extraction, of
+//! the sets of settings the preparation of the render reads.
 //!
-//! Written by the lot frame-L4.
+//! - **What a step publishes**: one record of 64 bytes per entity whose global placement, or
+//!   whose membership of a display set, changed in the step; nothing for an entity at rest.
+//!   The records of a block of the world go in a case of its own, the cases become the lanes of
+//!   the slot in the order of the blocks: the same order at each run, whatever the workers.
+//! - **Two families of lanes**: every entity changed (what the graphics card reads), and the
+//!   entities of the display sets (what the processor reads), so that the processor's cost
+//!   follows those sets and never the world.
+//! - **Both kinds of memory**: a lane is a buffer the slot owns. Where the processor and the
+//!   graphics card share their memory, the buffers are those the card sees (P2 allocates
+//!   them) and nothing is copied; where the card has its own, the lanes are copied once per
+//!   step, never per image (P2). Nothing here supposes either.
+//! - **Settings at extraction**: the sets the preparation of the render declares are copied
+//!   into the slot when their version advanced, and only then.
+
+mod channel;
+mod lanes;
+mod record;
+mod settings_copy;
+
+pub use channel::{ChannelDecls, ChannelsFull, PublishChannel, SlotChannels};
+pub use lanes::{Lanes, PublicationFull, PublishedStep, SlotPublication};
+pub use record::{
+    TRANSFORM_RECORD_ALIGN, TRANSFORM_RECORD_BYTES, TransformRecord, flags, split_position,
+};
+pub use settings_copy::{SettingsExtraction, SlotSettings};

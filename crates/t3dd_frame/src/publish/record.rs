@@ -1,0 +1,162 @@
+//! The record a step publishes for each entity it changed (`docs/design/frame.md` §3.9): 64
+//! bytes, aligned on 16, the layout the graphics card reads. The position travels in two
+//! `f32`, its high part and what is left of it, so that a consumer without `f64` (Metal)
+//! rebuilds a position relative to its camera exact to the millimetre far from the origin, by
+//! taking the high parts away first.
+
+use t3dd_math::{AXES, QUAT_PARTS, Quat, Vec3, WorldPosition};
+
+/// The flags of a record: what the consumer does differently with it.
+pub mod flags {
+    /// The entity jumped (a respawn, a load): the consumer does not slide it from its former
+    /// place.
+    pub const TELEPORT: u32 = 1 << 0;
+    /// Its placement is sheared: the record holds the nearest decomposition, counted.
+    pub const SHEARED: u32 = 1 << 1;
+    /// The entity is published for the first time.
+    pub const APPEARED: u32 = 1 << 2;
+    /// The entity is gone, or lost its placement: the consumer forgets it.
+    pub const VANISHED: u32 = 1 << 3;
+    /// The entity entered the set the output presents late (`LatePresented`).
+    pub const LATE_IN: u32 = 1 << 4;
+    /// The entity left the set the output presents late.
+    pub const LATE_OUT: u32 = 1 << 5;
+    /// The entity entered the set the processor interpolates (`CpuInterpolated`).
+    pub const CPU_IN: u32 = 1 << 6;
+    /// The entity left the set the processor interpolates.
+    pub const CPU_OUT: u32 = 1 << 7;
+    /// The entity is in the set the output presents late, after this step.
+    pub const LATE_MEMBER: u32 = 1 << 8;
+    /// The entity is in the set the processor interpolates, after this step.
+    pub const CPU_MEMBER: u32 = 1 << 9;
+}
+
+/// Fixed (format): the bytes of a record, read by the graphics card (§9, constants kept).
+pub const TRANSFORM_RECORD_BYTES: usize = 64;
+
+/// Fixed (format): the alignment of a record, that of a vector of four `f32` on the graphics
+/// card.
+pub const TRANSFORM_RECORD_ALIGN: usize = 16;
+
+/// What a step publishes for one entity it changed: its instance, its flags, its position in
+/// two parts, its rotation and its scale.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct TransformRecord {
+    /// The dense index of the instance: in P1, the index of the entity.
+    pub instance: u32,
+    /// The flags (`flags`).
+    pub flags: u32,
+    /// The position in `f32`.
+    pub position_high: [f32; AXES],
+    /// What the `f32` of the position leaves: the position less its high part.
+    pub position_low: [f32; AXES],
+    /// The rotation, a unit quaternion `x, y, z, w`.
+    pub rotation: [f32; QUAT_PARTS],
+    /// The scale on each axis.
+    pub scale: [f32; AXES],
+    _reserved: u32,
+}
+
+const _: () = assert!(size_of::<TransformRecord>() == TRANSFORM_RECORD_BYTES);
+const _: () = assert!(align_of::<TransformRecord>() == TRANSFORM_RECORD_ALIGN);
+
+impl TransformRecord {
+    /// The record of `instance` with `flags`, at `position`, turned by `rotation` and scaled
+    /// by `scale`: the position cut into its high and low parts.
+    #[inline]
+    pub fn new(
+        instance: u32,
+        flags: u32,
+        position: WorldPosition,
+        rotation: Quat,
+        scale: Vec3,
+    ) -> Self {
+        let (position_high, position_low) = split_position(position);
+        Self {
+            instance,
+            flags,
+            position_high,
+            position_low,
+            rotation: rotation.to_array(),
+            scale: scale.to_array(),
+            _reserved: 0,
+        }
+    }
+
+    /// Whether the record carries every flag of `mask`.
+    #[inline]
+    pub const fn has(&self, mask: u32) -> bool {
+        self.flags & mask == mask
+    }
+
+    /// The position, rebuilt in `f64` from its two parts.
+    #[inline]
+    pub fn position(&self) -> WorldPosition {
+        let [hx, hy, hz] = self.position_high.map(f64::from);
+        let [lx, ly, lz] = self.position_low.map(f64::from);
+        WorldPosition::from_array([hx + lx, hy + ly, hz + lz])
+    }
+
+    /// The rotation.
+    #[inline]
+    pub fn rotation(&self) -> Quat {
+        Quat::from_array(self.rotation)
+    }
+
+    /// The scale.
+    #[inline]
+    pub fn scale(&self) -> Vec3 {
+        Vec3::from_array(self.scale)
+    }
+}
+
+/// The high part of each coordinate, in `f32`, and what is left of it, in `f32`: their sum in
+/// `f64` gives the coordinate back to within the precision of the low part, a millimetre at
+/// 10⁷ m and far better nearer.
+#[inline]
+pub fn split_position(position: WorldPosition) -> ([f32; AXES], [f32; AXES]) {
+    let coordinates = position.to_array();
+    // The narrowing is the point: the high part is the `f32` nearest the coordinate, and the
+    // low part the `f32` nearest what it leaves.
+    let high = coordinates.map(|coordinate| coordinate as f32);
+    let mut low = [0.0_f32; AXES];
+    for ((low, coordinate), high) in low.iter_mut().zip(coordinates).zip(high) {
+        *low = (coordinate - f64::from(high)) as f32;
+    }
+    (high, low)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_is_64_bytes_its_fields_where_the_card_reads_them() {
+        let record = TransformRecord::default();
+        let base = core::ptr::from_ref(&record).addr();
+        let at = |field: usize| field - base;
+        assert_eq!(at(core::ptr::from_ref(&record.instance).addr()), 0);
+        assert_eq!(at(core::ptr::from_ref(&record.flags).addr()), 4);
+        assert_eq!(at(core::ptr::from_ref(&record.position_high).addr()), 8);
+        assert_eq!(at(core::ptr::from_ref(&record.position_low).addr()), 20);
+        assert_eq!(at(core::ptr::from_ref(&record.rotation).addr()), 32);
+        assert_eq!(at(core::ptr::from_ref(&record.scale).addr()), 48);
+        assert_eq!(at(core::ptr::from_ref(&record._reserved).addr()), 60);
+    }
+
+    #[test]
+    fn far_positions_come_back_within_a_millimetre() {
+        for far in [0.0, 1.5, -3.25e3, 1.0e7, -1.0e7 + 0.123_456, 9.999_999e6] {
+            let position = WorldPosition::from_array([far, -far * 0.5, far + 0.001]);
+            let record =
+                TransformRecord::new(7, flags::TELEPORT, position, Quat::IDENTITY, Vec3::ONE);
+            let back = record.position().to_array();
+            for (back, given) in back.into_iter().zip(position.to_array()) {
+                assert!((back - given).abs() <= 1.0e-3, "{back} against {given}");
+            }
+            assert!(record.has(flags::TELEPORT));
+            assert!(!record.has(flags::TELEPORT | flags::SHEARED));
+        }
+    }
+}
