@@ -27,7 +27,9 @@ mod apple {
     use objc2::msg_send;
     use objc2::rc::{Allocated, Retained};
     use objc2::runtime::{AnyClass, AnyObject, NSObject};
-    use objc2_foundation::{NSBundle, NSDate, NSPoint, NSRect, NSRunLoop, NSSize, ns_string};
+    use objc2_foundation::{
+        NSArray, NSBundle, NSDate, NSPoint, NSRect, NSRunLoop, NSSize, ns_string,
+    };
     use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WebWindowHandle, WindowHandle};
     use t3dd_metal_bridge::{
         ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, ClearColor, Cut,
@@ -351,18 +353,10 @@ mod apple {
 
     /// The subviews of `view`, from the lowest.
     fn subviews(view: &AnyObject) -> Vec<Retained<AnyObject>> {
-        // SAFETY: P170 — `view` is an `NSView`, on the main thread; `subviews` gives an array.
-        let array: Retained<AnyObject> = unsafe { msg_send![view, subviews] };
-        // SAFETY: the array of the subviews, an `NSArray`; `count` takes nothing.
-        let count: usize = unsafe { msg_send![&*array, count] };
-        (0..count)
-            .map(|index| {
-                // SAFETY: the index is below the count of the array.
-                let child: Retained<AnyObject> =
-                    unsafe { msg_send![&*array, objectAtIndex: index] };
-                child
-            })
-            .collect()
+        // SAFETY: P170 — `view` is an `NSView`, on the main thread; `subviews` gives an array of
+        // views, never nil.
+        let array: Retained<NSArray<AnyObject>> = unsafe { msg_send![view, subviews] };
+        array.to_vec()
     }
 
     /// The deepest view of `view` that holds the point, in the coordinates of its parent.

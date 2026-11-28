@@ -35,9 +35,9 @@ raw-window-handle = { workspace = true }
 # (docs/regles/07-conventions-rust.md, "Tout système chaud a un test d'allocation").
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
 allocation-counter = { workspace = true }
-# The dates the test binary of the surface runs the main run loop until, and the bundle of AppKit
-# it loads its views from.
-objc2-foundation = { workspace = true, features = ["NSBundle", "NSDate"] }
+# The dates the test binary of the surface runs the main run loop until, the bundle of AppKit it
+# loads its views from, and the arrays of their subviews.
+objc2-foundation = { workspace = true, features = ["NSArray", "NSBundle", "NSDate"] }
 
 # The tests of the surface, without the harness: the calls of the presentation layer need the
 # main thread, and the harness runs each test on a thread of its own (docs/design/gpu.md §12;
