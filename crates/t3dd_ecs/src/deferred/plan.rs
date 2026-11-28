@@ -207,13 +207,20 @@ impl ApplyState {
     /// Follows the new keys of `map`, in the second phase of `World::rekey`: the steps of each
     /// store, empty out of an application, take the place of their type at its new key in
     /// `room`, made by the first phase with an empty place per new key, and the set of the
-    /// stores touched takes `touched`, of room for every new key. The first application after
-    /// it finds for each store the room it had, and allocates nothing more than before. Only
-    /// exchanges: nothing that can fail, nothing allocated.
+    /// stores touched takes `touched`, of room for every new key, when its own has less. The
+    /// first application after it finds for each store the room it had, and allocates nothing
+    /// more than before. A world never applied keeps its lists as they are, without room: its
+    /// first plan makes them, as it would have. Only exchanges: nothing that can fail, nothing
+    /// allocated.
     pub(crate) fn rekey(&mut self, map: &KeyMap, mut room: Vec<Vec<StoreOp>>, touched: BitSet) {
+        if self.ops.is_empty() {
+            return;
+        }
         map.move_components(&mut room, &mut self.ops);
         self.ops = room;
-        self.touched_set = touched;
+        if self.touched_set.capacity() < touched.capacity() {
+            self.touched_set = touched;
+        }
     }
 
     /// Drops what waits: a step left after a fault.
