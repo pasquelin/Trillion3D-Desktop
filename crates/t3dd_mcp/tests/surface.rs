@@ -4250,30 +4250,40 @@ fn a_new_list_is_told_on_the_stream_that_asked_it() -> Outcome {
 
 #[test]
 fn the_manual_table_matches_the_declarations() -> Outcome {
+    use t3dd_settings::{FieldIndex, SettingSetValue, SettingValue};
     let manual = include_str!("../../../docs/manual/mcp.md");
     let defaults = McpSettings::default();
-    for (setting, default) in [
-        (McpSettings::EVENT_READ_TTL_MS, defaults.event_read_ttl_ms()),
-        (
-            McpSettings::EVENT_WATCH_MS,
-            u64::from(defaults.event_watch_ms()),
-        ),
-        (
-            McpSettings::OPEN_SUBSCRIPTIONS,
-            u64::from(defaults.open_subscriptions()),
-        ),
-        (
-            McpSettings::SUBSCRIPTION_URIS,
-            u64::from(defaults.subscription_uris()),
-        ),
-    ] {
-        let name = setting
-            .decl()
-            .map(|decl| decl.name)
-            .ok_or("a declaration")?;
+    let set = defaults.decl();
+    // The settings of the table: those of the events and of their subscriptions.
+    let of_the_table = |name: &str| name.starts_with("mcp.event_") || name.contains("subscription");
+    let mut expected = Vec::new();
+    for (rank, decl) in set.settings.iter().enumerate() {
+        if of_the_table(decl.name) {
+            let field = FieldIndex(u16::try_from(rank)?);
+            let SettingValue::Unsigned(default) = defaults.read(field) else {
+                return Err(format!("{}: a default without a sign", decl.name).into());
+            };
+            expected.push((decl.name, SettingRef { set, field }, default));
+        }
+    }
+    // Every row of the table is a setting expected, once.
+    let rows: Vec<&str> = manual
+        .lines()
+        .filter(|line| line.starts_with("| `mcp."))
+        .collect();
+    for row in &rows {
+        let named = row.split('`').nth(1).unwrap_or_default();
+        assert!(
+            expected.iter().any(|(name, _, _)| *name == named),
+            "a row of no setting of the table: {row}"
+        );
+    }
+    assert_eq!(rows.len(), expected.len(), "{rows:?}");
+    // Every setting expected has its row, its default and its bounds.
+    for (name, setting, default) in expected {
         let head = format!("| `{name}` |");
-        let row = manual
-            .lines()
+        let row = rows
+            .iter()
             .find(|line| line.starts_with(&head))
             .ok_or_else(|| format!("{name}: a row of the table of the manual"))?;
         let cells: Vec<&str> = row.split('|').map(str::trim).collect();
