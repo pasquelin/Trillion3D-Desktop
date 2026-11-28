@@ -28,8 +28,20 @@ pub(crate) struct Archetype {
     row_bytes: u64,
     /// The type that groups the rows, if the archetype carries one.
     group_key: Option<ComponentKey>,
-    /// The archetype reached by adding (`key << 1 | 1`) or removing (`key << 1`) a type.
+    /// The archetype reached by adding or removing a type, by its edge (`edge_of`).
     edges: FastMap<u32, ArchetypeId>,
+}
+
+/// The edge of the graph that adds (`add`) or removes the type `key`: `key << 1 | 1` to add,
+/// `key << 1` to remove.
+fn edge_of(key: ComponentKey, add: bool) -> u32 {
+    (u32::from(key.raw()) << 1) | u32::from(add)
+}
+
+/// The type of `edge` and whether it adds it (`edge_of`).
+fn edge_parts(edge: u32) -> Result<(ComponentKey, bool), EcsError> {
+    let key = u16::try_from(edge >> 1).map_err(|_| EcsError::Full)?;
+    Ok((ComponentKey(key), edge & 1 == 1))
 }
 
 impl Archetype {
@@ -139,7 +151,7 @@ impl ArchetypeGraph {
         rules: &EcsRules,
         before_create: &mut dyn FnMut(&[ComponentKey]) -> Result<(), EcsError>,
     ) -> Result<(ArchetypeId, bool), EcsError> {
-        let edge = (u32::from(key.raw()) << 1) | u32::from(add);
+        let edge = edge_of(key, add);
         let source = self.get(from)?;
         if let Some(&to) = source.edges.get(&edge) {
             return Ok((to, false));
@@ -207,8 +219,8 @@ impl ArchetypeGraph {
             }
             let mut edges = FastMap::default();
             for (&edge, &to) in &archetype.edges {
-                let key = ComponentKey(u16::try_from(edge >> 1).map_err(|_| EcsError::Full)?);
-                edges.insert((u32::from(renamed(key)?.raw()) << 1) | (edge & 1), to);
+                let (key, add) = edge_parts(edge)?;
+                edges.insert(edge_of(renamed(key)?, add), to);
             }
             // A type found by a former name has another stable name: sorted again.
             let mut by_name = keys.clone();

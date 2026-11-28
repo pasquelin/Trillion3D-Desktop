@@ -351,3 +351,51 @@ fn rekey_finds_a_type_by_its_former_name() -> Outcome {
     );
     Ok(())
 }
+
+/// Gives `entity` an anchor, then a mark, then a band, each taken back before the next, and
+/// says after each which of the three it has: each move through the edges of its archetypes.
+fn give_each(world: &mut World, entity: EntityHandle) -> Result<Vec<[bool; 3]>, EcsError> {
+    let keys = [
+        key::<Anchor>(world)?,
+        key::<Mark>(world)?,
+        key::<Band>(world)?,
+    ];
+    let has_each = |world: &World| -> Result<[bool; 3], EcsError> {
+        Ok([
+            world.has(entity, keys[0])?,
+            world.has(entity, keys[1])?,
+            world.has(entity, keys[2])?,
+        ])
+    };
+    let mut seen = Vec::with_capacity(keys.len());
+    world.insert_now(entity, Anchor(1))?;
+    seen.push(has_each(world)?);
+    world.remove_now(entity, keys[0])?;
+    world.insert_now(entity, Mark(1))?;
+    seen.push(has_each(world)?);
+    world.remove_now(entity, keys[1])?;
+    world.insert_now(entity, Band(1))?;
+    seen.push(has_each(world)?);
+    world.remove_now(entity, keys[2])?;
+    Ok(seen)
+}
+
+#[test]
+fn rekey_keeps_the_edges_of_the_archetypes() -> Outcome {
+    let mut world = world()?;
+    // Two members of the same types (ranks 1 and 13: a speed, a weight and a lamp).
+    let (one, two) = (
+        world.create_now(&mut member(1))?,
+        world.create_now(&mut member(13))?,
+    );
+    // The edges of the archetype of both taken by the first, before.
+    let before = give_each(&mut world, one)?;
+    world.rekey(&types(&REVERSED)?)?;
+    // The same moves after, for the second: each through an edge kept, to the archetype it led
+    // to, at the new keys; no archetype made.
+    let archetypes = world.status()?.archetypes;
+    assert_eq!(give_each(&mut world, two)?, before);
+    assert_eq!(world.status()?.archetypes, archetypes);
+    assert_eq!(world.place(two)?.archetype, world.place(one)?.archetype);
+    Ok(())
+}
