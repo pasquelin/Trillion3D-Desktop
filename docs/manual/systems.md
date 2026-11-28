@@ -541,3 +541,48 @@ A tool that builds its own graph follows the same order:
    the world's storage, given back when the graph is released. The nodes of each point of
    application come from `apply_nodes(world_id, types, point, mode)`, given the mode of
    authority the systems were built for: a world of another mode refuses the graph there.
+
+## Reloading the code of the game: new keys for the same types
+
+When the code of a game is loaded again and its types keep their shapes, the world keeps
+every entity: freeze the registry of the new code, then give the world its keys with
+`world.rekey(&types)`. Each type of the world, its resources and its events included, is
+found again by its stable name, or by a former name (an alias). Nothing is copied: each
+column keeps its chunks, its marks and its version, each entity its place, each archetype its
+number; resources keep their values, queues of events their events and their readers, the
+structure log its records, written again at the new keys so that a reader of the log misses
+nothing. A type the new code no longer declares is forgotten if the world holds nothing of
+it; a type new comes with an empty store. The answer, a `RekeyReport`, says how many types
+were kept, added and forgotten, the archetypes renumbered and the records of the log
+rewritten.
+
+Do it in the service batch, out of a step, once every graph of the world is let go:
+
+1. Release the graphs bound to the world and drop their nodes, and apply what waits
+   (`world.write_queued_now()`, or the boundary of the next step).
+2. `world.rekey(&types)`.
+3. Build every system again from `world.types()`, prepare the world for the new graphs and
+   bind them, as above. What was built for the old keys is refused where it meets the world,
+   with `ecs.types_changed`: a `GraphSystems` at `prepare_systems`, the node of a system at
+   its binding, a query at `world.query`. A creation batch made for the old types is refused
+   with `ecs.wrong_type`.
+
+An observer of the structure that keeps a key of a type from one call to the next reads its
+new key in the `KeyMap` it is given (`StructureObserver::rekeyed`); one that reads its keys in
+the types of the world at each call has nothing to do.
+
+A refusal (`ecs.rekey_refused`, the reason in `RekeyRefusal`) leaves the world exactly as it
+was: everything is checked, and every table at the new keys made beside the world, before
+anything of the world changes.
+
+| Reason | When | What to do |
+|--------|------|------------|
+| `SharesAlive` | a share of the storage lives: a graph still bound, or its nodes kept | release the graphs and drop their nodes |
+| `DeferredPending` | deferred changes or commands wait, or an application is begun | apply them first |
+| `LayoutChanged` | a type has another shape, version or type of value | carry the world by the migration of the scene |
+| `DeclarationChanged` | a type is declared otherwise: storage, marks, switch, role, classes, group key, link, `replace_recorded`, companion, `switched_off_at_birth` | declare it as it was, or carry the world by the migration |
+| `TypeGone` | a type the new code forgets is still held: an archetype, even empty, keyed values, links, a resource, events | declare it again, or take it out of the world first |
+
+`world.rekey` is also refused during a step (`ecs.step_open`) and while a binding is open
+(`ecs.binding_open`). It costs what it renumbers, never the entities: the types, the
+archetypes, the lanes of the writers and the records of the log.
