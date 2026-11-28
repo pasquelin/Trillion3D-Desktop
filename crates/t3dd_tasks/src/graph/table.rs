@@ -565,6 +565,42 @@ impl GraphRuntime {
         Ok(())
     }
 
+    /// Empties `slot` without giving it back (a track that changes its graph): no run may be in
+    /// flight; its reservation and its generation stay, its version moves, the places of the
+    /// inboxes its body kept are given back and its stacks of panics kept for the pump; the body
+    /// comes back, none for a slot already empty. A swap of pointer, no allocation. Off the
+    /// frame.
+    pub(crate) fn clear(&self, slot: GraphSlot) -> Result<Option<Arc<GraphBody>>, GraphError> {
+        let state = self.reserved(slot)?;
+        if state
+            .run
+            .busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Err(GraphError::Busy);
+        }
+        // A reader that holds the cell, or a signal of a milestone still to be played, read
+        // with the cell held: nothing is taken out by half (amendment 19 point 3).
+        let Some(mut cell) = hold_without_signals::<Hardware, _>(&state.run.signals, || {
+            state.body.try_borrow_mut().ok()
+        }) else {
+            state.run.busy.store(false, Ordering::Release);
+            return Err(GraphError::Busy);
+        };
+        let old = cell.take();
+        drop(cell);
+        if old.is_some() {
+            state.version.fetch_add(1, Ordering::AcqRel);
+        }
+        state.run.busy.store(false, Ordering::Release);
+        if let Some(old) = old.as_deref() {
+            self.unkeep_inbox(old);
+            self.keep_stacks(old);
+        }
+        Ok(old)
+    }
+
     /// Time 3 (§3.7): installs `body` in `slot`, no run of it in flight. An exclusive take of
     /// the cell and a swap of pointer, no allocation; the version moves; the old body goes to
     /// the retired ones. Refused, the body comes back.

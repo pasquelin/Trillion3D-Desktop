@@ -137,6 +137,22 @@ impl Scheduler {
         Ok(())
     }
 
+    /// Empties `slot` without giving it back: its reservation and its generation stay, so that
+    /// no other track takes it, and the graph it held comes back (`None` for a slot already
+    /// empty). A run of an empty slot is refused as for a slot without a graph. A swap of
+    /// pointer, no allocation, off the frame.
+    ///
+    /// # Errors
+    ///
+    /// `task.graph_busy` (a run in flight: a fault named, never a wait), `task.unknown_graph`.
+    pub fn clear_graph(&self, slot: GraphSlot) -> Result<Option<BoundGraph>, GraphError> {
+        Ok(self
+            .shared
+            .graphs
+            .clear(slot)?
+            .map(|body| BoundGraph { body }))
+    }
+
     /// Registers a port of end (§3.8): once, off the frame; each run carries only its id.
     ///
     /// # Errors
@@ -407,6 +423,63 @@ mod tests {
         ) -> Result<ExclusiveOutcome, TaskFault> {
             Ok(ExclusiveOutcome::Finish)
         }
+    }
+
+    /// `ordonnanceur.md` amendment 27 points 7 and 8: a slot emptied keeps its place; its run
+    /// is refused until a graph is installed in it again, and the graph comes back.
+    #[test]
+    fn a_cleared_slot_keeps_its_place() {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(0);
+        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+            panic!("no topology");
+        };
+        let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
+            panic!("no scheduler");
+        };
+        let Ok(mut me) = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+        else {
+            panic!("not attached");
+        };
+        let spec = GraphSpec::new(
+            "test",
+            vec![NodeSpec::new(
+                "finishes",
+                t3dd_base::ModuleName("test"),
+                NodeKind::Exclusive(Box::new(Finishes)),
+            )],
+        );
+        let (Ok(slot), Ok(compiled)) = (
+            scheduler.reserve_graph_slot(),
+            scheduler.compile_graph(spec),
+        ) else {
+            panic!("no slot or no graph");
+        };
+        let Ok(bound) = compiled.bind(&mut ()) else {
+            panic!("not bound");
+        };
+        assert!(scheduler.install_graph(slot, bound).is_ok());
+        let run = |me: &mut AttachedThread| {
+            me.run_graph(slot, Band::Frame, VersionBase(0))
+                .map(|ticket| me.wait(ticket))
+        };
+        assert_eq!(run(&mut me), Ok(Ok(RunWait::Finished(RunOutcome::Done))));
+        let Ok(Some(back)) = scheduler.clear_graph(slot) else {
+            panic!("the graph comes back");
+        };
+        // Empty: its run refused, its place kept, emptied again for nothing.
+        assert_eq!(run(&mut me).err(), Some(GraphError::UnknownGraph));
+        let Ok(other) = scheduler.reserve_graph_slot() else {
+            panic!("no other slot");
+        };
+        assert_ne!(other.index, slot.index);
+        assert!(matches!(scheduler.clear_graph(slot), Ok(None)));
+        // The same slot takes the graph again, and runs it.
+        assert!(scheduler.install_graph(slot, back).is_ok());
+        assert_eq!(run(&mut me), Ok(Ok(RunWait::Finished(RunOutcome::Done))));
     }
 
     /// The count of the shared ownership of a graph does not move in steady state: a
