@@ -12,6 +12,9 @@
 )]
 mod l2_common;
 
+#[path = "l2_common/asleep.rs"]
+mod asleep;
+
 #[path = "l3_cases/commands.rs"]
 #[expect(
     dead_code,
@@ -43,6 +46,7 @@ use t3dd_frame::track::TrackState;
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingValue;
 
+use asleep::put_to_sleep;
 use l2_common::facts::{TEST_L1D_BYTES, test_facts_with_l1d};
 use l2_common::journal::journal_holds;
 use l2_common::source::{TestSource, cycle_until, external};
@@ -247,20 +251,6 @@ fn tick_played(rig: &mut Rig, track: TrackId) -> u64 {
     match rig.home_lot(track).world.resource::<SimClock>() {
         Ok(clock) => clock.tick.0,
         Err(error) => panic!("the clock of the world: {error}"),
-    }
-}
-
-/// Puts `track`, at home, asleep from its next step until `until`, by hand: gives its clock.
-fn asleep_until(rig: &mut Rig, track: TrackId, until: TickIndex) -> TrackClock {
-    match rig.conductor.tracks_mut().get_mut(track) {
-        Some(sim) => {
-            sim.state = TrackState::Asleep {
-                since: sim.clock.next_tick(),
-                until: Some(until),
-            };
-            sim.clock
-        }
-        None => panic!("no track {track}"),
     }
 }
 
@@ -560,7 +550,7 @@ fn asleep_track_plays_its_deadline_step_on_time() {
         // probe's graph decides nothing.
         let until = TickIndex(9);
         let after = TickIndex(until.0 + 1);
-        let clock = asleep_until(&mut rig, track, until);
+        let clock = put_to_sleep(&mut rig, track, Some(until));
         let (due, due_after) = (clock.due_at(until), clock.due_at(after));
         // Up to its instant, nothing plays; at it, the step 9 plays: the steps between were
         // skipped, counted, and the simulated time moved on as if they were played.
@@ -594,7 +584,7 @@ fn asleep_track_jumps_at_once_as_fast_as_possible() {
         let start = rig.conductor.time();
         // Put asleep at home, before its first lot, until the step 50.
         let until = TickIndex(50);
-        let _ = asleep_until(&mut rig, track, until);
+        let _ = put_to_sleep(&mut rig, track, Some(until));
         // At the next cycle, whatever the real time, it plays from the step 50.
         rig.cycle(start);
         wait_for("the first lot back", || probe.count_of(track) > 0);
@@ -626,7 +616,7 @@ fn an_early_wake_plays_the_last_step_due() {
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, track, "early");
         play_steps(&mut rig, start, 0, 1);
-        let clock = asleep_until(&mut rig, track, TickIndex(EARLY_UNTIL));
+        let clock = put_to_sleep(&mut rig, track, Some(TickIndex(EARLY_UNTIL)));
         // Its mailbox wakes it halfway through a step it slept through: it plays that step,
         // the last due, the steps before it skipped, and its next step keeps its instant.
         let at = within_step(&clock, EARLY_WAKE);
@@ -782,11 +772,8 @@ fn a_sleep_without_deadline_keeps_game_time() {
         assert_eq!(clock_of(&rig, track).due_at(next), clock.due_at(next));
         // Asleep again, then resumed by the host ten seconds on: the steps it skipped are
         // counted by this way out of its sleep too.
+        let _ = put_to_sleep(&mut rig, track, None);
         if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-            sim.state = TrackState::Asleep {
-                since: sim.clock.next_tick(),
-                until: None,
-            };
             sim.resume(within_step(&clock, 2 * SLEPT_STEPS));
         }
         assert_eq!(
@@ -806,7 +793,7 @@ fn a_very_long_sleep_is_skipped_at_once() {
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, track, "long");
         play_steps(&mut rig, start, 0, 1);
-        let clock = asleep_until(&mut rig, track, TickIndex(LONG_UNTIL));
+        let clock = put_to_sleep(&mut rig, track, Some(TickIndex(LONG_UNTIL)));
         let half = LONG_UNTIL / 2;
         settings.write(
             &mut rig,
@@ -827,7 +814,7 @@ fn a_very_long_sleep_is_skipped_at_once() {
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l5.long_fast", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
-        let _ = asleep_until(&mut rig, track, TickIndex(LONG_UNTIL));
+        let _ = put_to_sleep(&mut rig, track, Some(TickIndex(LONG_UNTIL)));
         rig.cycle(start);
         wait_for("the first lot back", || probe.count_of(track) > 0);
         assert_eq!(probe.steps_of(track).first(), Some(&LONG_UNTIL));
@@ -850,7 +837,7 @@ fn sleep_and_wake_allocate_nothing() {
             for _ in 0..PLAYED_STEPS / 100 {
                 // Asleep until three steps on, then woken at that step's instant.
                 let until = TickIndex(clock_of(&rig, track).next_tick().0 + 3);
-                now = asleep_until(&mut rig, track, until).due_at(until);
+                now = put_to_sleep(&mut rig, track, Some(until)).due_at(until);
                 rig.cycle(now);
                 rig.settle(now);
                 rounds += 1;

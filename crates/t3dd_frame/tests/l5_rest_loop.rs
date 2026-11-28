@@ -11,6 +11,9 @@
     reason = "the helpers of the tests of the conductor, shared whole: this program uses the scheduler, the conductor and one test track"
 )]
 mod l2_common;
+
+#[path = "l2_common/asleep.rs"]
+mod asleep;
 mod l5_common;
 
 use std::sync::Arc;
@@ -18,9 +21,9 @@ use std::time::Instant;
 
 use t3dd_base::Rate;
 use t3dd_frame::conductor::FrameSettings;
-use t3dd_frame::track::TrackState;
 use t3dd_journal::{any_ring_pending, journal};
 
+use asleep::put_to_sleep;
 use l2_common::{INNER_LIMIT, Probe, Rig, idle_service, within};
 use l5_common::{CountedWakes, drain_everything, give_waker};
 
@@ -54,12 +57,7 @@ fn a_record_wakes_the_loop_at_rest() {
         );
         // The track asleep, the loop rests: a record into an empty ring, written again until
         // one lands while the wake is armed — a drain at work may take one first —, wakes it.
-        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-            sim.state = TrackState::Asleep {
-                since: sim.clock.next_tick(),
-                until: None,
-            };
-        }
+        let _ = put_to_sleep(&mut rig, track, None);
         let seen = Arc::clone(&wakes);
         rig.run_until(INNER_LIMIT, move || {
             if seen.count() > 0 {
