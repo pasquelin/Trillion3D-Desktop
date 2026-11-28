@@ -47,7 +47,7 @@ use self::facts::{
     DEVICE_CLASS, HostFacts, LEVELS, UNREAD_DEVICE_CLASS, USER_CONFIG, clock_resolution,
     given_topology, machine_facts, topology_facts,
 };
-use self::files::{FilesRead, Reader, host_storage, session_path};
+use self::files::{FilesRead, Reader, host_storage, out_of_the_session, session_path};
 use self::folders::read_user_folders;
 use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants};
 use crate::service_only::{
@@ -521,8 +521,9 @@ fn freeze(
     if !file_settings.facts_override.is_empty() {
         let path = session_path(&file_settings.facts_override, &working).ok_or_else(|| {
             error::fact(format!(
-                "{}: a file of given facts is a logical path, or a path of the working folder",
-                file_settings.facts_override
+                "{}: {}",
+                file_settings.facts_override,
+                out_of_the_session(&working)
             ))
         })?;
         let reader = Reader {

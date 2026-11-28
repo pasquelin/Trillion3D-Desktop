@@ -33,20 +33,35 @@ pub fn host_storage(roots: Vec<(StorageRoot, PathBuf)>) -> Box<dyn StorageBacken
     Box::new(NativeFiles::new(roots))
 }
 
+/// `path` made absolute on the working folder `working` and normalized by its text alone: `.`
+/// left out, `..` taken back, nothing read on the disk (a link is not followed).
+pub fn absolute_in(working: &Path, path: &Path) -> PathBuf {
+    let mut absolute = PathBuf::new();
+    for part in working.join(path).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // At the root, `..` stays at the root, as the systems read it.
+                let _up = absolute.pop();
+            }
+            other => absolute.push(other),
+        }
+    }
+    absolute
+}
+
 /// A path the launch gives for a file of the session (`--settings-file`,
 /// `setting.facts_override`), as a logical path: a logical path as it is written
 /// (`project:settings/a.toml`), else a path of the working folder of the process, the root
-/// `local`. A path out of the working folder has no place in the storage, and is refused.
+/// `local`: relative (`./a.toml` or `a.toml`), or absolute inside it, the two compared once made
+/// absolute and normalized by their text. A path out of the working folder has no place in the
+/// storage, and is refused.
 pub fn session_path(given: &str, working: &Path) -> Option<StoragePath> {
     if let Some(logical) = StoragePath::parse(given) {
         return Some(logical);
     }
-    let path = Path::new(given);
-    let relative = if path.is_absolute() {
-        path.strip_prefix(working).ok()?
-    } else {
-        path
-    };
+    let path = absolute_in(working, Path::new(given));
+    let relative = path.strip_prefix(absolute_in(working, Path::new(""))).ok()?;
     let parts: Vec<&str> = relative
         .components()
         .map(|part| match part {
@@ -55,6 +70,14 @@ pub fn session_path(given: &str, working: &Path) -> Option<StoragePath> {
         })
         .collect::<Option<_>>()?;
     StoragePath::new(StorageRoot::Local, &parts.join("/"))
+}
+
+/// Why a file of the session is refused: the working folder its path is compared to.
+pub fn out_of_the_session(working: &Path) -> String {
+    format!(
+        "a file of the session is a logical path, or a path inside the working folder `{}`",
+        working.display()
+    )
 }
 
 /// What the start read: the files parsed, and those it could not read, with why.
@@ -197,9 +220,7 @@ impl Reader<'_> {
                 Some(path) => self.read(FileLayer::Session, &path, file.format, out),
                 None => out.unreadable.push((
                     file.path.to_string(),
-                    String::from(
-                        "a file of the session is a logical path, or a path of the working folder",
-                    ),
+                    out_of_the_session(self.working),
                 )),
             }
         }

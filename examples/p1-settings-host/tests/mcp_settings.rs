@@ -70,10 +70,39 @@ impl Project {
         arguments
     }
 
+    /// The command of the program on this project with `more`.
+    fn command(&self, more: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_p1-settings-host"));
+        command.args(self.arguments(more));
+        command
+    }
+
     /// The program launched on this project with `more`.
     fn launch(&self, more: &[&str]) -> Host {
-        let spawned = Command::new(env!("CARGO_BIN_EXE_p1-settings-host"))
-            .args(self.arguments(more))
+        Host::spawn(self.command(more))
+    }
+
+    /// The program launched on this project with `more`, its working folder `working`.
+    fn launch_in(&self, working: &Path, more: &[&str]) -> Host {
+        let mut command = self.command(more);
+        command.current_dir(working);
+        Host::spawn(command)
+    }
+
+    /// Writes `text` into the file `name` of the folder of the test.
+    fn write(&self, name: &str, text: &str) -> PathBuf {
+        let path = self.root.join(name);
+        if let Err(error) = std::fs::write(&path, text) {
+            panic!("the file of the test is written: {error}");
+        }
+        path
+    }
+}
+
+impl Host {
+    /// Spawns `command`, its standard input, output and error piped to the test.
+    fn spawn(mut command: Command) -> Self {
+        let spawned = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -104,7 +133,7 @@ impl Project {
             let _read = errors.read_to_string(&mut text);
             text
         });
-        Host {
+        Self {
             child,
             input: Some(input),
             lines_in,
@@ -473,4 +502,52 @@ fn host_stops_when_input_ends() {
     // Seen before the folder of the test is removed: the registry ended with the program.
     let left = entries(&checkpoints);
     assert!(left.is_empty(), "nothing is left of the registry: {left:?}");
+}
+
+/// A file of settings of the session that sets `name.max_bytes` to `value`.
+fn session_file(value: u32) -> String {
+    format!("format = \"t3dd.settings.v1\"\n[values]\n\"name.max_bytes\" = {value}\n")
+}
+
+#[test]
+fn a_session_file_of_the_working_folder_is_read() {
+    let project = Project::new(None);
+    let _relative = project.write("relative.toml", &session_file(77));
+    let _absolute = project.write("absolute.toml", &session_file(78));
+    // The working folder as the program reads it: a link of the temporary folder followed.
+    let working = match std::fs::canonicalize(&project.root) {
+        Ok(working) => working,
+        Err(error) => panic!("the folder of the test is read: {error}"),
+    };
+    let launch = |working: &Path, file: &str| {
+        project.launch_in(
+            working,
+            &[
+                "--set",
+                "setting.strict_files=true",
+                "--settings-file",
+                file,
+            ],
+        )
+    };
+    let mut host = launch(&working, "./relative.toml");
+    host.initialize();
+    assert_eq!(
+        get(&mut host, "name.max_bytes"),
+        (String::from("77"), String::from("session"))
+    );
+    drop(host);
+    let inside = working.join("absolute.toml").display().to_string();
+    let mut host = launch(&working, &inside);
+    host.initialize();
+    assert_eq!(get(&mut host, "name.max_bytes").0, "78");
+    drop(host);
+    // Out of the working folder: refused, the folder it is compared to named.
+    let outside = working.join("project");
+    let (status, errors, _) = launch(&outside, &inside).finish();
+    assert!(!status.success(), "{errors}");
+    assert!(
+        errors.contains(&format!("working folder `{}`", outside.display())),
+        "{errors}"
+    );
 }
