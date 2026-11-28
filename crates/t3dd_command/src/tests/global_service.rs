@@ -2639,7 +2639,8 @@ fn a_boundary_that_held_nothing_looks_at_nothing_at_its_end() -> Outcome {
         done: false,
     };
     // It held nothing before its read and applies a call, a call left in its queue: its end
-    // looks at nothing.
+    // passes no barrier and reads no mark, which the count of wakes shows. It does not show
+    // that the end takes no look at the queue: only a count inside that end could.
     let report = main.step_with(&registry, Some(&mut hook));
     assert!(hook.done);
     assert_eq!(report.applied, 1);
