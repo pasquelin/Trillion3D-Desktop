@@ -114,6 +114,8 @@ struct TrackEntry {
     lots: [u64; LotKind::TRACK_KINDS],
     refused: [u64; LotKind::TRACK_KINDS],
     steps: u64,
+    /// The steps it skipped asleep, as if they were played.
+    slept: u64,
     /// Whether its graph of service is the main one: only then may it be the main track.
     main_service: bool,
 }
@@ -666,6 +668,7 @@ impl FrameConductor {
 
     /// The table of tracks, to change: pause, resume, groups.
     pub fn tracks_mut(&mut self) -> &mut TrackTable {
+        self.rest.recount();
         &mut self.tracks
     }
 
@@ -701,6 +704,11 @@ impl FrameConductor {
     /// The steps `track` played.
     pub fn track_steps(&self, track: TrackId) -> Option<u64> {
         Some(self.entry(track)?.steps)
+    }
+
+    /// The steps `track` skipped asleep, as if they were played (`frame.status`).
+    pub fn steps_slept(&self, track: TrackId) -> Option<u64> {
+        Some(self.entry(track)?.slept)
     }
 
     /// Whether `track` has a lot in flight.
@@ -986,6 +994,7 @@ impl FrameConductor {
             lots: [0; LotKind::TRACK_KINDS],
             refused: [0; LotKind::TRACK_KINDS],
             steps: 0,
+            slept: 0,
             main_service,
         };
         let place = usize::from(id.to_raw());
@@ -1006,6 +1015,7 @@ impl FrameConductor {
             // Off the frame, once the track exists: a command adds a track, never a step.
             journal_raise(asked, raised, true);
         }
+        self.rest.recount();
         Ok(id)
     }
 
@@ -1437,12 +1447,20 @@ impl FrameConductor {
             self.status.sleeps_skipped += 1;
             return;
         }
-        let resting = self.in_flight == 0
-            && self
-                .tracks
-                .iter()
-                .all(|(_, track)| track.state != TrackState::Awake);
-        self.rest.before_wait(resting, &mut self.attached);
+        let mut until = until;
+        if self
+            .rest
+            .before_wait(self.in_flight, &self.tracks, &mut self.attached)
+        {
+            // A drain refused: tried again by the retry of a refused lot, at the latest.
+            let step = self
+                .main_track
+                .and_then(|main| self.tracks.get(main))
+                .and_then(|sim| some_duration(sim.clock.step().duration_ns));
+            if let Retry::At(retry) = retry_at(self.last_now, step, self.target_period) {
+                until = earlier(until, retry);
+            }
+        }
         self.status.waits += 1;
         match self.waiter.wait_until(until) {
             WakeCause::Deadline => self.status.wakes_at_deadline += 1,
@@ -1587,6 +1605,8 @@ impl FrameConductor {
         let _zone = t3dd_profiling::cpu_zone!("frame conductor cycle");
         self.status.cycles += 1;
         self.last_now = now;
+        // Before any lot leaves: a conductor that rested disarms the wake of the log.
+        self.rest.leave();
         if self.stages.is_empty()
             && self
                 .tracks
@@ -1629,7 +1649,6 @@ impl FrameConductor {
             self.mark(PacingMarker::SimStart, image);
         }
         report.deadline = self.deadline(now, paced);
-        self.rest.after_cycle(report.launched);
         Ok(report)
     }
 
@@ -1750,6 +1769,7 @@ impl FrameConductor {
         if stepped && sim.clock.mode() == ClockMode::Lockstep {
             entry.lockstep_done = true;
         }
+        let before = sim.state;
         let sleep = core::mem::take(&mut lot.sleep);
         // A track paused meanwhile stays paused: only an awake track falls asleep.
         match if sim.state == TrackState::Awake {
@@ -1775,6 +1795,7 @@ impl FrameConductor {
             self.status.stage_failed[LotKind::Step.rank()] += 1;
             sim.pause();
         }
+        self.rest.moved(before, sim.state);
         entry.carrier = Some(back.input);
         // Every track that waited on this one is asked again.
         for other in self.entries.iter_mut().flatten() {
@@ -1841,7 +1862,9 @@ impl FrameConductor {
         if failed {
             self.status.stage_failed[LotKind::Service.rank()] += 1;
             if let Some(sim) = self.tracks.get_mut(track) {
+                let before = sim.state;
                 sim.pause();
+                self.rest.moved(before, sim.state);
             }
         }
         if let Some(bundle) = bundle {
@@ -2024,6 +2047,7 @@ impl FrameConductor {
         let entries = &mut self.entries;
         let stages = &mut self.stages;
         let status = &mut self.status;
+        let rest = &mut self.rest;
         load.route.deliver(|entry: RouteEntry| match entry.target {
             PublishTarget::Track(track) => {
                 let Some(lot) =
@@ -2036,9 +2060,14 @@ impl FrameConductor {
                         if let Some(sim) = tracks.get_mut(track)
                             && matches!(sim.state, TrackState::Asleep { .. })
                         {
-                            // A value changed may change what its systems do: it wakes, its
-                            // next step due now.
-                            sim.resume(now);
+                            // A value changed may change what its systems do: it wakes, past
+                            // the steps it slept through.
+                            let before = sim.state;
+                            let slept = wake_track(sim, now);
+                            rest.moved(before, sim.state);
+                            if let Some(entry) = entry_in(entries, track) {
+                                entry.slept = entry.slept.saturating_add(slept);
+                            }
                             status.woken_by_settings += 1;
                         }
                         None
@@ -2383,7 +2412,9 @@ impl FrameConductor {
                 }
                 // Out of its sleep: past the steps it slept through, or due now without a
                 // burst after a sleep without a deadline; in lockstep, in its turn only.
-                wake_track(sim, now);
+                let before = sim.state;
+                entry.slept = entry.slept.saturating_add(wake_track(sim, now));
+                self.rest.moved(before, sim.state);
                 if sim.clock.mode() == ClockMode::Lockstep && !in_turn {
                     return StepsLaunch::Nothing;
                 }
