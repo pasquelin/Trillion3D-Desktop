@@ -811,19 +811,41 @@ fn held_waits_keep_their_bound_and_give_their_places_back() -> Outcome {
     let answer = json_of(&joined(held, "the answer of the first wait")?)?;
     assert_eq!(answer["result"]["state"], "finished", "{answer}");
     // A wait whose time passes answers at its deadline, held until then, and gives its place
-    // back too: the next wait is held, not refused.
+    // back too.
     let third = launched(&gate)?;
     let answer = json_of(&joined(
         wait_on_a_thread(&gate, &third, SHORT_WAIT_MS),
         "the answer of the third wait, at its deadline",
     )?)?;
     assert_eq!(answer["result"]["state"], "running", "{answer}");
-    let fourth = launched(&gate)?;
-    let held = wait_on_a_thread(&gate, &fourth, LONG_WAIT_MS);
+    // Two waits at once, the one place free again: one is held, the other refused. The refusal
+    // comes once the one place is taken, so the wait held is registered by then, before any job
+    // runs: it is held, not answered at once for a job already over. Were the place of the third
+    // still taken, both would be refused.
+    let (fourth, fifth) = (launched(&gate)?, launched(&gate)?);
+    let mut both = vec![
+        (
+            fourth.clone(),
+            wait_on_a_thread(&gate, &fourth, LONG_WAIT_MS),
+        ),
+        (fifth.clone(), wait_on_a_thread(&gate, &fifth, LONG_WAIT_MS)),
+    ];
+    until("one of the two waits answered", || {
+        both.iter().any(|(_, waiting)| waiting.is_finished())
+    })?;
+    let refused = both
+        .iter()
+        .position(|(_, waiting)| waiting.is_finished())
+        .ok_or("a wait answered")?;
+    let (_, refused) = both.remove(refused);
+    let answer = json_of(&joined(refused, "the answer of the wait refused")?)?;
+    assert_eq!(answer["error"]["code"], busy, "{answer}");
+    let (job, held) = both.pop().ok_or("the other wait")?;
     boundary.run_jobs(&registry);
-    let answer = json_of(&joined(held, "the answer of the fourth wait")?)?;
+    let answer = json_of(&joined(held, "the answer of the wait held")?)?;
     assert_eq!(answer["status"], "done", "{answer}");
-    assert_eq!(answer["result"]["id"], fourth, "{answer}");
+    assert_eq!(answer["result"]["id"], job, "{answer}");
+    assert_eq!(answer["result"]["state"], "finished", "{answer}");
     Ok(())
 }
 
