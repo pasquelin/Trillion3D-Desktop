@@ -22,9 +22,10 @@
 //!
 //! A ring found pending: the loop disarms, posts the drain and sleeps all the same. The drain,
 //! at its end, arms again by the same steps and posts itself again while a ring is still
-//! pending, **only while the loop rests** (`RESTING`, which the conductor sets as it goes to
-//! rest and clears before it launches a lot): a chain of drains never runs on into the play.
-//! A drain already at work elsewhere makes this one arm without draining (no check of the
+//! pending, **only while the loop rests** (`RESTING`: no track of the loop awake, set by the
+//! conductor as it goes to rest after play, cleared as soon as one of its tracks is awake
+//! again, before any lot of steps leaves): a chain of drains never runs on into the play. A
+//! drain already at work elsewhere makes this one arm without draining (no check of the
 //! marks): a record written after that arming reads it and wakes the loop, one written before
 //! is in a ring the drain at work takes, and a drain of this kind arms again at its own end. A
 //! drain the queue refuses is said back to the loop, which tries again at its next wake and by
@@ -32,10 +33,11 @@
 //! meanwhile, so that a record into an empty ring still wakes it. The flag `RESTING` and the
 //! wake of the log are the process's, as the log is: one loop rests on them.
 //!
-//! **What it costs.** Arming is one store, one fence and one relaxed load per ring, paid only
-//! when the loop goes to wait at rest; leaving the rest is two stores. While it plays, the
-//! writers read "wake armed" once at the first record after a drain, and nothing wakes. No
-//! allocation, no lock, no wait.
+//! **What it costs.** At rest, each wait arms — one store, the fence, one relaxed load per
+//! ring —, and the cycle after it disarms — one store: two stores per image when an output
+//! stage keeps the loop busy at rest. `RESTING` is written only when the loop goes from play to
+//! rest or back. While it plays, the writers read "wake armed" once at the first record after a
+//! drain, and nothing wakes. No allocation, no lock, no wait.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -71,8 +73,9 @@ pub fn arm_at_rest() -> RestArming {
     }
 }
 
-/// Whether the loop rests: set by the conductor as it goes to wait at rest, cleared before it
-/// launches a lot; read by the drain before it arms or posts itself again.
+/// Whether the loop rests, no track of it awake: set by the conductor as it goes to wait at
+/// rest after play, cleared as soon as one of its tracks is awake again; read by the drain
+/// before it arms or posts itself again.
 static RESTING: AtomicBool = AtomicBool::new(false);
 
 /// The drains posted at rest that the queue refused, the loop's and the chain's.
@@ -135,22 +138,28 @@ fn refused() {
     t3dd_journal::arm_idle_wake();
 }
 
-/// The rest of the conductor: whether it rests, and how many tracks are awake, the count kept
-/// as their states change, and counted again once only after a change made from outside.
+/// The rest of the conductor: whether it armed the wake of the log, whether it set `RESTING`,
+/// and how many tracks are awake, the count kept as their states change, and counted again
+/// once only after a change made from outside.
 #[derive(Default, Debug)]
 pub(crate) struct Rest {
-    resting: bool,
+    armed: bool,
+    quiet: bool,
     awake: usize,
     recount: bool,
 }
 
 impl Rest {
-    /// A track went from `before` to `after`: the count of the tracks awake follows.
+    /// A track went from `before` to `after`: the count of the tracks awake follows, and a
+    /// track awake again ends the rest.
     #[inline]
     pub(crate) fn moved(&mut self, before: TrackState, after: TrackState) {
         match (before == TrackState::Awake, after == TrackState::Awake) {
             (true, false) => self.awake = self.awake.saturating_sub(1),
-            (false, true) => self.awake = self.awake.saturating_add(1),
+            (false, true) => {
+                self.awake = self.awake.saturating_add(1);
+                self.play();
+            }
             _ => {}
         }
     }
@@ -166,10 +175,12 @@ impl Rest {
     }
 
     /// The states of the tracks may have changed from outside (a track added, the table lent):
-    /// they are counted again at the next wait.
+    /// they are counted again at the next wait, and the rest ends until then, since one of
+    /// them may be awake.
     #[inline]
     pub(crate) fn recount(&mut self) {
         self.recount = true;
+        self.play();
     }
 
     /// Before the conductor waits, with `in_flight` lots out over `tracks`: with no lot in
@@ -191,8 +202,12 @@ impl Rest {
         if in_flight > 0 || self.awake > 0 {
             return false;
         }
-        self.resting = true;
-        RESTING.store(true, Ordering::Release);
+        if !self.quiet {
+            self.quiet = true;
+            RESTING.store(true, Ordering::Release);
+        }
+        // Armed, or a drain posted that arms at its end: disarmed at the next cycle either way.
+        self.armed = true;
         if arm_at_rest() == RestArming::Pending
             && attached
                 .spawn_fixed(&JOURNAL_DRAIN, TaskPayload::default(), Band::Service)
@@ -204,13 +219,22 @@ impl Rest {
         false
     }
 
-    /// The conductor wakes, before it may launch a lot: one that rested disarms the wake, so
-    /// that no record wakes it while its lots run, and stops the chain of drains.
+    /// The conductor wakes, before it may launch a lot: one that armed disarms the wake, so
+    /// that no record wakes it while its lots run. One store; the rest itself goes on while no
+    /// track is awake.
     #[inline]
     pub(crate) fn leave(&mut self) {
-        if core::mem::take(&mut self.resting) {
-            RESTING.store(false, Ordering::Release);
+        if core::mem::take(&mut self.armed) {
             t3dd_journal::disarm_idle_wake();
+        }
+    }
+
+    /// A track of the loop is awake again: the loop no longer rests, and a chain of drains
+    /// stops at its next end.
+    #[inline]
+    fn play(&mut self) {
+        if core::mem::take(&mut self.quiet) {
+            RESTING.store(false, Ordering::Release);
         }
     }
 }
