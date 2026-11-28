@@ -115,7 +115,6 @@ pub struct SwitchMut<T>(PhantomData<fn() -> T>);
 
 /// The switches of a run of rows of one chunk, to read; `at` counts from the first row of the
 /// run. A rank past the run reads as off and unmarked.
-#[derive(Clone, Copy)]
 pub struct SwitchRun<'r> {
     meta: Option<&'r ChunkMeta>,
     start: usize,
