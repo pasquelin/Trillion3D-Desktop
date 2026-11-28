@@ -789,8 +789,10 @@ fn plan_b_steps(
         }
     }
     drop(feed);
-    end.recv_timeout(FACT_WAIT)
-        .map_err(|_| "the server did not stop at the end of its input")?;
+    // A server that panicked drops what tells its end: its join says so.
+    if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = end.recv_timeout(FACT_WAIT) {
+        return Err("the server did not stop at the end of its input".into());
+    }
     serving.join().map_err(|_| "the server panicked")??;
     // What the server wrote once the input ended, as one more step.
     let mut last = Vec::new();
