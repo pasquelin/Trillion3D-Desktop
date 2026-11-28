@@ -81,15 +81,28 @@ impl DelayMeter {
         self.rules
     }
 
-    /// Takes `rules`: a new window reserves its ring again and forgets the delays measured,
-    /// off the steady state (`reload(resource("delay_window"))`); the other rules apply from
-    /// the next image.
+    /// Takes `rules`, from the next image, without allocating: the window stays the one its ring
+    /// was reserved for until the reload of the window (`reload_window`).
     pub fn set_rules(&mut self, rules: DelayRules) {
-        if rules.window_ticks != self.rules.window_ticks {
-            *self = Self::new(rules, self.step_ns);
+        let window_ticks = self.rules.window_ticks;
+        self.rules = DelayRules {
+            window_ticks,
+            ..rules
+        };
+    }
+
+    /// The reload of the window (`reload(resource("delay_window"))`, §9), off the image:
+    /// reserves the ring and the file again for `window_ticks` delays and forgets the delays
+    /// measured. Nothing when the window does not change.
+    pub fn reload_window(&mut self, window_ticks: u32) {
+        if window_ticks == self.rules.window_ticks {
             return;
         }
-        self.rules = rules;
+        let rules = DelayRules {
+            window_ticks,
+            ..self.rules
+        };
+        *self = Self::new(rules, self.step_ns);
     }
 
     /// Takes steps of `step_ns` nanoseconds: the classes are placed again and the delays kept
