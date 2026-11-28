@@ -13,7 +13,7 @@ use t3dd_tasks::Scheduler;
 use t3dd_topology::CpuTopology;
 
 use crate::settings::command::{
-    CommandEnvelopeSettings, CommandPlaySettings, CommandSettings, JobSettings, changed_fields,
+    CommandEnvelopeSettings, CommandPlaySettings, CommandSettings, JobSettings,
 };
 use crate::settings::foundation::{
     JournalSettings, LevelChoice, NameSettings, ServiceOnlySettings, apply_channel_levels,
@@ -182,7 +182,7 @@ impl SocleInForce {
     /// Puts in force the values of the commands that changed.
     pub fn apply_commands(&mut self, registry: &SettingsRegistry, commands: &Registry) {
         let values = command_sets(registry).values();
-        let changed = changed_fields(&self.commands, &values);
+        let changed = t3dd_command::CommandSettingsChanged::between(&self.commands, &values);
         if changed != t3dd_command::CommandSettingsChanged::default() {
             let _kept = commands.apply_settings(&values, &changed);
             self.commands = values;

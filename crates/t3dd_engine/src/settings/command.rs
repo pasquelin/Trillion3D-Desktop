@@ -7,12 +7,11 @@
 use std::path::PathBuf;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, USER_DATA_DIR};
 
-use t3dd_base::MIB;
 use t3dd_command::settings::bounds as b;
 use t3dd_command::settings::defaults as d;
 use t3dd_command::settings::{
-    CommandSettingsChanged, PATH_SETTING_MAX_BYTES, PersistSync, SearchSettings, SettingField,
-    Stemming, history_total_bytes_rule,
+    PATH_SETTING_MAX_BYTES, PersistSync, SearchSettings, Stemming, field_weights_refusal,
+    history_total_bytes_rule,
 };
 use t3dd_command::{
     CommandSettingsValues, FIELDS, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST, SHIPPED_SYNONYMS,
@@ -43,13 +42,6 @@ pub const PATH_BYTES_MOST: u32 = {
 pub const SEARCH_FIELDS: u32 = {
     assert!(FIELDS <= u32::MAX as usize);
     FIELDS as u32
-};
-
-/// Setting bound (command.search.synonyms): the longest table, in bytes: `SEARCH_SYNONYMS_MOST`
-/// lines of two names of the catalogue and their tab.
-pub const SYNONYMS_BYTES_MOST: u32 = {
-    assert!(MIB <= u32::MAX as u64);
-    MIB as u32
 };
 
 // ----- the closed choices -----------------------------------------------------------------
@@ -273,7 +265,7 @@ fn command_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 pub struct CommandSearchSettings {
     /// Pairs of common words and words of the catalogue, one pair per line, a tab between:
     /// they widen the query, never the index.
-    #[reflect(length(EMPTY_TEXT_BYTES..=SYNONYMS_BYTES_MOST))]
+    #[reflect(length(EMPTY_TEXT_BYTES..=b::SEARCH_SYNONYMS_BYTES_MOST))]
     #[setting(default = String::from(SHIPPED_SYNONYMS), machine = none,
               origin = "to_measure: prep-commandes-recherche",
               sources = "project", writer = author,
@@ -342,19 +334,21 @@ fn search_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
             reason: "the table of synonyms holds a line that is not two words and a tab between, or too many lines",
         });
     }
-    let weights = set.read(CommandSearchSettings::FIELD_WEIGHTS.field);
-    let weighs = match &weights {
-        SettingValue::List(items) => items
-            .iter()
-            .filter_map(SettingValue::as_float)
-            .any(|weight| weight > b::SEARCH_FIELD_WEIGHT_LEAST),
-        _ => true,
-    };
-    if !weighs {
-        return Err(CombinationError {
-            settings: &["command.search.field_weights"],
-            reason: "the search weighs no field: at least one weight is above zero",
-        });
+    // The rule of the weights is that of `t3dd_command`, called, never written again here.
+    if let SettingValue::List(items) = set.read(CommandSearchSettings::FIELD_WEIGHTS.field) {
+        let mut weights = [b::SEARCH_FIELD_WEIGHT_LEAST; FIELDS];
+        for (weight, given) in weights
+            .iter_mut()
+            .zip(items.iter().filter_map(SettingValue::as_float))
+        {
+            *weight = given;
+        }
+        if field_weights_refusal(&weights).is_some() {
+            return Err(CombinationError {
+                settings: &["command.search.field_weights"],
+                reason: "a weight of the search is out of its range, or none is above zero",
+            });
+        }
     }
     Ok(())
 }
@@ -782,141 +776,6 @@ impl CommandCoreSettings {
     }
 }
 
-/// The fields of `CommandSettingsValues` that differ between `before` and `after`.
-pub fn changed_fields(
-    before: &CommandSettingsValues,
-    after: &CommandSettingsValues,
-) -> CommandSettingsChanged {
-    use SettingField as F;
-    let mut changed = CommandSettingsChanged::default();
-    let mut mark = |differ: bool, field: SettingField| {
-        if differ {
-            changed = changed.with(field);
-        }
-    };
-    mark(
-        before.max_waiting_calls != after.max_waiting_calls,
-        F::MaxWaitingCalls,
-    );
-    mark(
-        before.inbound_capacity != after.inbound_capacity,
-        F::InboundCapacity,
-    );
-    mark(
-        before.outbound_capacity != after.outbound_capacity,
-        F::OutboundCapacity,
-    );
-    mark(before.suggestions != after.suggestions, F::Suggestions);
-    mark(
-        before.batch_max_steps != after.batch_max_steps,
-        F::BatchMaxSteps,
-    );
-    mark(before.list_limit != after.list_limit, F::ListLimit);
-    mark(
-        before.list_limit_max != after.list_limit_max,
-        F::ListLimitMax,
-    );
-    mark(
-        before.job_wait_max_ms != after.job_wait_max_ms,
-        F::JobWaitMaxMs,
-    );
-    mark(
-        before.job_finished_kept != after.job_finished_kept,
-        F::JobFinishedKept,
-    );
-    mark(
-        before.job_max_running != after.job_max_running,
-        F::JobMaxRunning,
-    );
-    mark(
-        before.job_checkpoint_kept != after.job_checkpoint_kept,
-        F::JobCheckpointKept,
-    );
-    mark(
-        before.event_ring_capacity != after.event_ring_capacity,
-        F::EventRingCapacity,
-    );
-    mark(
-        before.event_max_subscriptions != after.event_max_subscriptions,
-        F::EventMaxSubscriptions,
-    );
-    mark(
-        before.event_read_limit != after.event_read_limit,
-        F::EventReadLimit,
-    );
-    mark(
-        before.event_read_limit_max != after.event_read_limit_max,
-        F::EventReadLimitMax,
-    );
-    mark(
-        before.event_read_wait_max_ms != after.event_read_wait_max_ms,
-        F::EventReadWaitMaxMs,
-    );
-    mark(
-        before.confirmation_ttl_ms != after.confirmation_ttl_ms,
-        F::ConfirmationTtlMs,
-    );
-    mark(
-        before.confirmation_max_pending != after.confirmation_max_pending,
-        F::ConfirmationMaxPending,
-    );
-    mark(
-        before.gesture_max_duration_ms != after.gesture_max_duration_ms,
-        F::GestureMaxDurationMs,
-    );
-    mark(
-        before.gesture_max_open != after.gesture_max_open,
-        F::GestureMaxOpen,
-    );
-    mark(
-        before.history_max_steps != after.history_max_steps,
-        F::HistoryMaxSteps,
-    );
-    mark(
-        before.history_max_bytes != after.history_max_bytes,
-        F::HistoryMaxBytes,
-    );
-    mark(
-        before.history_max_total_bytes != after.history_max_total_bytes,
-        F::HistoryMaxTotalBytes,
-    );
-    mark(
-        before.session_calls_capacity != after.session_calls_capacity,
-        F::SessionCallsCapacity,
-    );
-    mark(
-        before.session_calls_file != after.session_calls_file,
-        F::SessionCallsFile,
-    );
-    mark(
-        before.session_args_log_bytes != after.session_args_log_bytes,
-        F::SessionArgsLogBytes,
-    );
-    mark(
-        before.persist_backups_kept != after.persist_backups_kept,
-        F::PersistBackupsKept,
-    );
-    mark(before.persist_sync != after.persist_sync, F::PersistSync);
-    mark(
-        before.persist_lock_attempts != after.persist_lock_attempts,
-        F::PersistLockAttempts,
-    );
-    mark(
-        before.persist_backup_dir != after.persist_backup_dir,
-        F::PersistBackupDir,
-    );
-    mark(
-        before.job_checkpoint_dir != after.job_checkpoint_dir,
-        F::JobCheckpointDir,
-    );
-    mark(
-        before.script_stop_on_error != after.script_stop_on_error,
-        F::ScriptStopOnError,
-    );
-    mark(before.search != after.search, F::Search);
-    changed
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -929,23 +788,6 @@ mod tests {
         sets.history.max_total_bytes = defaults.history_max_total_bytes;
         sets.job.max_running = defaults.job_max_running;
         assert_eq!(sets.values(), defaults);
-    }
-
-    #[test]
-    fn a_change_marks_its_field_alone() {
-        let before = CommandCoreSettings::default().values();
-        let mut after = before.clone();
-        assert_eq!(
-            changed_fields(&before, &after),
-            CommandSettingsChanged::default()
-        );
-        after.suggestions += 1;
-        let changed = changed_fields(&before, &after);
-        assert!(changed.has(SettingField::Suggestions));
-        assert_eq!(
-            changed,
-            CommandSettingsChanged::default().with(SettingField::Suggestions)
-        );
     }
 
     #[test]
