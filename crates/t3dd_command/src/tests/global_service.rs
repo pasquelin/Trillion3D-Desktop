@@ -843,7 +843,7 @@ impl Prepared3 {
 
     /// The jobs waiting in the runner.
     fn jobs(&self) -> usize {
-        self.runner.jobs.lock().map_or(0, |jobs| jobs.len())
+        jobs_held(&self.runner)
     }
 
     /// The preparations played so far, by value.

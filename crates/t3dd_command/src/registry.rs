@@ -349,9 +349,10 @@ pub trait OutboundWaker: Send + Sync {
 /// wake goes.
 /// The registry gathers the wakes itself: for each track, what enters the queues its
 /// boundary reads, and what its boundary and its node 2 leave, call `wake` once at most
-/// between two reads, however many deposits come between, so that a burst or a batch of commands costs one wake, never one per command; a
-/// take of an envelope wakes once at most, for every boundary and node 2 that asked for room
-/// before it (one flag for all the tracks: the lot that wake brings serves each).
+/// between two reads, however many deposits come between, so that a burst or a batch of
+/// commands costs one wake, never one per command; a take of an envelope wakes once at most,
+/// for every boundary and node 2 that asked for room before it (one flag for all the tracks:
+/// the lot that wake brings serves each).
 ///
 /// The contract of `wake`: it is called from any thread (the caller of the gate, the worker
 /// that ends a job, the service lot, the entry point that takes an envelope); it takes no
