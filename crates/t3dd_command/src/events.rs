@@ -838,31 +838,21 @@ impl Registry {
             let Some(reader) = self.events.reader_of(*topic) else {
                 continue;
             };
-            let end = ring_cursor(reader, level);
-            // Back from `end`, the number before the first record of a window of `limit`
-            // events; a record let go, or not written yet, ends the window.
-            let mut start = end;
+            // Back from the last record numbered up to the level, each record copied once,
+            // until `limit` events: a record let go, or not written yet, ends the window.
+            let mut number = ring_cursor(reader, level);
             let mut held = 0;
-            while held < limit && start > 0 {
-                match reader.get(start) {
-                    t3dd_collections::RingRead::Record(record) => {
-                        held += usize::from(!is_loss_mark(&record));
-                    }
-                    t3dd_collections::RingRead::Overwritten
-                    | t3dd_collections::RingRead::NotYet => break,
-                }
-                start -= 1;
-            }
-            reader.read_after_while(start, |number, record| {
-                if number > end {
-                    return core::ops::ControlFlow::Break(());
-                }
+            while held < limit && number > 0 {
+                let t3dd_collections::RingRead::Record(record) = reader.get(number) else {
+                    break;
+                };
                 last = last.max(record.seq);
                 if !is_loss_mark(&record) {
                     found.push(record);
+                    held += 1;
                 }
-                core::ops::ControlFlow::Continue(())
-            });
+                number -= 1;
+            }
         }
         found.sort_by_key(|record| record.seq);
         let older = found.len().saturating_sub(limit);
@@ -970,5 +960,45 @@ mod tests {
         let mut words = [0; EventRecord::WORDS];
         record.to_words(&mut words);
         assert_eq!(EventRecord::from_words(&words), record);
+    }
+
+    #[test]
+    fn a_newest_read_ends_at_the_level_the_sorter_published() -> Result<(), String> {
+        let registry = crate::tests::registry().map_err(|error| error.to_string())?;
+        let finished = registry.topic("job.finished").ok_or("a topic")?;
+        let rank = usize::from(finished.0);
+        registry
+            .subscribe(SourceId::live(1), &[finished])
+            .ok_or("subscribed")?;
+        let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+        registry.emit(
+            finished,
+            crate::gate::MAIN_TRACK,
+            TickIndex(1),
+            InvocationId::NONE,
+            [1; 6],
+        );
+        registry.sort_events(&mut sorter);
+        let level = registry.events_level();
+        // The sorter has written a record in the ring, and not yet published its level.
+        let ahead = EventRecord {
+            seq: level + 1,
+            topic: u16::try_from(rank).map_err(|error| error.to_string())?,
+            track: 0,
+            tick: 2,
+            invocation: (0, 0),
+            payload: [2; 6],
+        };
+        sorter
+            .rings
+            .get_mut(rank)
+            .and_then(Option::as_mut)
+            .ok_or("the ring of the topic")?
+            .push(ahead);
+        let read = registry.read_newest(&[finished], 1);
+        assert_eq!(read.last, level);
+        let seqs: Vec<u64> = read.events.iter().map(|event| event.seq).collect();
+        assert_eq!(seqs, [level]);
+        Ok(())
     }
 }
