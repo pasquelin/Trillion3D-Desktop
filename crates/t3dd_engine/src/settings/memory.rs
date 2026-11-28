@@ -553,7 +553,8 @@ pub struct MemoryArenaSettings {
               takes_effect = reload(resource("arenas"), reason = "an arena takes its first chunk when its worker is made"))]
     pub initial_bytes: u64,
 
-    /// The pages of the first chunk of a task arena: the factor of its rule.
+    /// The pages of the first chunk of a task arena: the factor of its rule. The size it gives
+    /// on the page read stops at the bounds of `memory.arena.initial_bytes`.
     #[reflect(range(PAGES_LOWEST..=PAGES_HIGHEST), unit = "count(pages)")]
     #[setting(default = DEFAULT_ARENA_INITIAL_PAGES, machine = none,
               origin = "to_measure: bench/alloc-frame, the arenas in a steady state on p1-simulation",
@@ -605,7 +606,8 @@ pub struct MemoryPoolSettings {
               takes_effect = reload(resource("pools"), reason = "a pool takes its blocks when it is made"))]
     pub default_block_bytes: u64,
 
-    /// The pages of a block of a pool: the factor of its rule.
+    /// The pages of a block of a pool: the factor of its rule. The size it gives on the page
+    /// read stops at the bounds of `memory.pool.default_block_bytes`.
     #[reflect(range(PAGES_LOWEST..=PAGES_HIGHEST), unit = "count(pages)")]
     #[setting(default = DEFAULT_POOL_DEFAULT_BLOCK_PAGES, machine = none,
               origin = "to_measure: bench/alloc-frame, blocks of 1, 4 and 16 pages",
@@ -902,7 +904,8 @@ pub struct MemoryBlockSettings {
               takes_effect = reload(resource("direct_buffers"), reason = "a buffer is placed when it is made"))]
     pub direct_min_bytes: Option<u64>,
 
-    /// The pages of the rule of `direct_min_bytes`.
+    /// The pages of the rule of `direct_min_bytes`. The size they give on the page read stops
+    /// at the bounds of `memory.block.direct_min_bytes`.
     #[reflect(range(PAGES_LOWEST..=DIRECT_MIN_PAGES_HIGHEST), unit = "count(pages)")]
     #[setting(default = DEFAULT_DIRECT_MIN_PAGES, machine = none,
               origin = "to_measure: B3 of core.md §6.7",

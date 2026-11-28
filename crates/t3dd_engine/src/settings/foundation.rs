@@ -344,7 +344,7 @@ impl JournalSettings {
 #[reflect(name = "name.settings", version = 1, default)]
 #[settings(domain = "name", group = none)]
 pub struct NameSettings {
-    /// The longest name, in bytes.
+    /// The longest name, in bytes; in force at once, for the names interned after it changes.
     #[reflect(range(NAME_MAX_BYTES_LOWEST..=NAME_MAX_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = DEFAULT_NAME_MAX_BYTES, machine = none,
               origin = "reasoning: a name is an identifier, never a path; the longest component of a file name the three desktop systems accept",
