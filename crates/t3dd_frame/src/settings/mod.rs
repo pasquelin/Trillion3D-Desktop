@@ -21,7 +21,7 @@ pub use conductor::{
     FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
 };
 pub use publish::{
-    COPY_SATURATION_FACT, FrameCadenceSettings, FrameInterpolationSettings, FramePublishSettings,
-    PUBLISH_THREADS_MOST, publish_threads,
+    COPY_SATURATION_FACT, FrameCadenceSettings, FrameInterpolationSettings,
+    FramePublishProbeSettings, FramePublishSettings, PUBLISH_THREADS_MOST, publish_threads,
 };
 pub use service::{FrameFamilySettings, FrameReloadSettings};

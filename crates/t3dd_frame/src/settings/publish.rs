@@ -109,6 +109,39 @@ pub struct FramePublishSettings {
     pub threads: u32,
 }
 
+/// The settings `frame.publish.probe.*`: the short series of copies that measures the threads
+/// past which the copies of the processor stop gaining (`memory.copy_saturation_threads`), run
+/// in the background, never in a frame (`frame.md` amendment 13 point 95 (e)).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.publish_probe_settings", version = 1, default)]
+#[settings(domain = "frame.publish.probe", group = none)]
+pub struct FramePublishProbeSettings {
+    /// The bytes one round copies, every thread together.
+    #[reflect(range(1_048_576..=1_073_741_824), unit = "bytes")]
+    #[setting(default = 67_108_864, machine = none,
+              origin = "to_measure: frame-pipeline; the case of 10⁶ records of 64 bytes of §12",
+              sources = "project, user", writer = author,
+              takes_effect = reload(resource("copy_saturation_probe"), reason = "the probe reads it when it runs: at start and when the topology of the machine changes"))]
+    pub bytes: u64,
+
+    /// The rounds run for each count of threads, the best throughput kept.
+    #[reflect(range(1..=100), unit = "count(rounds)")]
+    #[setting(default = 5, machine = none,
+              origin = "to_measure: frame-pipeline; the best of several rounds sets a preemption aside",
+              sources = "project, user", writer = author,
+              takes_effect = reload(resource("copy_saturation_probe"), reason = "the probe reads it when it runs: at start and when the topology of the machine changes"))]
+    pub rounds: u32,
+
+    /// The gain of throughput, in thousandths, under which one thread more no longer counts as
+    /// a gain.
+    #[reflect(range(0..=1000), unit = "count(thousandths)")]
+    #[setting(default = 50, machine = none,
+              origin = "to_measure: frame-pipeline; a gain of 5 % is past the noise of a series of copies",
+              sources = "project, user", writer = author,
+              takes_effect = reload(resource("copy_saturation_probe"), reason = "the probe reads it when it runs: at start and when the topology of the machine changes"))]
+    pub min_gain_permille: u32,
+}
+
 /// Setting bound (frame.publish.threads): the most participants of the scheduler, the bound of
 /// `task.max_participants`, read from its declaration.
 pub const PUBLISH_THREADS_MOST: u32 = *t3dd_tasks::TaskSettings::MAX_PARTICIPANTS_RANGE.end();

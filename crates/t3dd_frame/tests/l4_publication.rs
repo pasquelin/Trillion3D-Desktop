@@ -17,10 +17,10 @@ use t3dd_ecs::{Component, ReflectedValues, TypeRegistry};
 use t3dd_frame::clock::{SimClock, SimInstant};
 use t3dd_frame::publish::{
     ChannelDecls, CpuInterpolated, DISPLAY_SET_TYPES, LatePresented, SettingsExtraction,
-    SlotSettings, TransformRecord, flags,
+    SlotSettings, TransformRecord, copy_saturation_threads, flags,
 };
 use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
-use t3dd_frame::settings::FrameCadenceSettings;
+use t3dd_frame::settings::{FrameCadenceSettings, FramePublishProbeSettings};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_settings::{FieldIndex, PublishTarget, SettingValue};
 
@@ -274,4 +274,28 @@ fn a_skipped_slot_still_gives_its_settings() {
     assert_eq!(newest.first(), TickIndex(1));
     // It gives the settings of the slot skipped, with their version.
     assert!(weight(newest.publication().settings(), 0).is_some());
+}
+
+#[test]
+fn copy_saturation_is_the_first_count_without_gain() {
+    let probe = FramePublishProbeSettings::default();
+    let gain = probe.min_gain_permille;
+    // The throughputs of the part D of the measure: rising to five threads, flat to seven,
+    // falling at eleven and twelve.
+    let measured = [10, 19, 27, 34, 40, 41, 41, 40, 39, 38, 30, 22];
+    assert_eq!(copy_saturation_threads(&measured, gain), Some(5));
+    // A gain just at the threshold counts; just under, it does not.
+    assert_eq!(copy_saturation_threads(&[1_000, 1_050, 1_050], 50), Some(2));
+    assert_eq!(copy_saturation_threads(&[1_000, 1_049], 50), Some(1));
+    // Every thread gains: the last count; a threshold of zero, any rise is a gain.
+    assert_eq!(copy_saturation_threads(&[1, 2, 4, 8], gain), Some(4));
+    assert_eq!(copy_saturation_threads(&[5, 5], 0), Some(2));
+    // Nothing measured, or nothing copied: no fact.
+    assert_eq!(copy_saturation_threads(&[], gain), None);
+    assert_eq!(copy_saturation_threads(&[0, 3], gain), None);
+    // The three settings and their bounds, as declared.
+    assert_eq!(
+        (probe.bytes, probe.rounds, probe.min_gain_permille),
+        (64 << 20, 5, 50)
+    );
 }
