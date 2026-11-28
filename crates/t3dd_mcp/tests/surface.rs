@@ -2468,6 +2468,8 @@ struct Published {
     apart: Mutex<Vec<String>>,
     /// The calls of `event.list_topics`.
     topics_listed: AtomicUsize,
+    /// The reads of the level of topics ([`Answered::Level`]).
+    levels_read: AtomicUsize,
     /// Done once the first read of a kind is answered, before its answer goes back.
     after_first: Mutex<Option<(Answered, common::Work)>>,
     /// What that work gave, once it ran.
@@ -2641,6 +2643,12 @@ impl EventHost {
         self.published.topics_listed.load(Ordering::Acquire)
     }
 
+    /// How many reads of the level of topics came.
+    #[cfg(feature = "rmcp")]
+    fn levels_read(&self) -> usize {
+        self.published.levels_read.load(Ordering::Acquire)
+    }
+
     /// Does `work` once the first read of the kind `answered` is answered, before its answer
     /// goes back: the answer is of the registry before; its failure is kept
     /// ([`EventHost::after_first_failed`]).
@@ -2765,6 +2773,9 @@ impl McpHost for EventHost {
             ("event.read", Some(_)) => Some(Answered::Watch),
             _ => None,
         };
+        if kind == Some(Answered::Level) {
+            self.published.levels_read.fetch_add(1, Ordering::AcqRel);
+        }
         if call.name == "event.read" && kind.is_none() {
             let topics = args["topics"].as_array().into_iter().flatten();
             lock(&self.published.apart)
@@ -3883,8 +3894,8 @@ fn each_revision_has_its_one_way_to_subscribe() -> Outcome {
     Ok(())
 }
 
-/// A host of the tests that says when it is dropped (the server that held it is gone), holds
-/// a listing of the topics while the test says so, and counts its reads of the level.
+/// A host of the tests that says when it is dropped (the server that held it is gone), and holds
+/// a listing of the topics while the test says so.
 #[cfg(feature = "rmcp")]
 struct Dropped {
     host: EventHost,
@@ -3892,15 +3903,13 @@ struct Dropped {
     hold: Arc<Hold>,
 }
 
-/// What [`Dropped`] shares with its test: whether a listing of the topics is held, and came;
-/// the reads of the level made.
+/// What [`Dropped`] shares with its test: whether a listing of the topics is held, and came.
 #[cfg(feature = "rmcp")]
 #[derive(Default)]
 struct Hold {
     /// Held, and came.
     state: Mutex<(bool, bool)>,
     changed: Condvar,
-    level_reads: AtomicUsize,
 }
 
 #[cfg(feature = "rmcp")]
@@ -3945,9 +3954,6 @@ impl McpHost for Dropped {
                 .hold
                 .changed
                 .wait_timeout_while(state, FACT_WAIT, |state| state.0);
-        }
-        if call.name == "event.read" && call.args.contains("\"newest\":true") {
-            self.hold.level_reads.fetch_add(1, Ordering::AcqRel);
         }
         self.host.call(call)
     }
@@ -4057,7 +4063,7 @@ fn the_watch_ends_with_its_connection() -> Outcome {
     let (gone, dropped) = std::sync::mpsc::channel();
     let hold = Arc::new(Hold::default());
     let dropping = Dropped {
-        host,
+        host: host.clone(),
         gone,
         hold: Arc::clone(&hold),
     };
@@ -4091,7 +4097,7 @@ fn the_watch_ends_with_its_connection() -> Outcome {
             .await?;
         let listing = Arc::clone(&hold);
         tokio::task::spawn_blocking(move || listing.came()).await??;
-        let levels = hold.level_reads.load(Ordering::Acquire);
+        let levels = host.levels_read();
         to_server
             .write_all(&line_of(&read_resource(4, &uri(FINISHED), false)))
             .await?;
@@ -4113,7 +4119,7 @@ fn the_watch_ends_with_its_connection() -> Outcome {
         hold.set(false);
         // The tasks that watched and served held the server, and its host: all gone.
         tokio::task::spawn_blocking(move || dropped.recv_timeout(FACT_WAIT)).await??;
-        assert_eq!(hold.level_reads.load(Ordering::Acquire), levels);
+        assert_eq!(host.levels_read(), levels);
         Ok(())
     })
 }
