@@ -40,8 +40,7 @@ use self::command::{
     HistorySettings, JobSettings, PersistSettings, ScriptSettings, SessionSettings,
 };
 use self::foundation::{
-    FOUNDATION_SETS, IdSettings, JOURNAL_CHANNELS, JournalSettings, ServiceOnlySettings,
-    journal_channel_keys,
+    FOUNDATION_SETS, IdSettings, JOURNAL_CHANNELS, ServiceOnlySettings, journal_channel_keys,
 };
 use self::memory::{
     MEMORY_SETS, MemoryAllocatorSettings, MemoryArenaSettings, MemoryBlockSettings,
@@ -257,18 +256,15 @@ pub(crate) fn task_sets(registry: &SettingsRegistry) -> TaskSettingSets {
 
 /// The values of the foundation the facade reads apart from the sets it applies.
 pub(crate) struct Foundation {
-    /// `journal.*`.
-    pub journal: JournalSettings,
     /// `id.*`.
     pub id: IdSettings,
     /// `engine.service_only.*`.
     pub service_only: ServiceOnlySettings,
 }
 
-/// The resolved values of the journal, the names, the identities and the engine.
+/// The resolved values of the identities and of the service loop.
 pub(crate) fn foundation(registry: &SettingsRegistry) -> Foundation {
     Foundation {
-        journal: resolved::<JournalSettings>(registry, JournalSettings::DECL),
         id: resolved::<IdSettings>(registry, IdSettings::DECL),
         service_only: resolved::<ServiceOnlySettings>(registry, ServiceOnlySettings::DECL),
     }

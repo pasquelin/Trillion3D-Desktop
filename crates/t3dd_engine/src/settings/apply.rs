@@ -17,9 +17,7 @@ use crate::settings::foundation::{
     JournalSettings, NameSettings, ServiceOnlySettings, apply_channel_levels,
 };
 use crate::settings::memory::{MEMORY_SETS, MemoryArenaSettings, MemoryPressureSettings};
-use crate::settings::{
-    command_core_sets, command_sets, foundation, is_one_of, memory_sets, resolved,
-};
+use crate::settings::{command_core_sets, command_sets, is_one_of, memory_sets, resolved};
 use crate::tasks::scheduler_config;
 
 /// Which parts of the foundation a pass changed.
@@ -127,13 +125,19 @@ impl SocleInForce {
     }
 
     /// Puts in force the memory, the journal and the names: the crates of layer 0, before the
-    /// scheduler and the commands are made.
-    pub fn apply_layer_zero(&mut self, registry: &SettingsRegistry, parts: ChangedParts) {
-        if parts.memory {
-            apply_memory_settings(&self.memory_values(registry));
+    /// scheduler and the commands are made. Returns the values of the memory put in force,
+    /// when `parts.memory`.
+    pub fn apply_layer_zero(
+        &mut self,
+        registry: &SettingsRegistry,
+        parts: ChangedParts,
+    ) -> Option<MemorySettingsValues> {
+        let memory = parts.memory.then(|| self.memory_values(registry));
+        if let Some(values) = &memory {
+            apply_memory_settings(values);
         }
         if parts.journal {
-            let journal = foundation(registry).journal;
+            let journal = resolved::<JournalSettings>(registry, JournalSettings::DECL);
             t3dd_journal::apply_journal_settings(&journal.values());
             apply_channel_levels(&journal);
             if journal.file != self.journal_file {
@@ -148,6 +152,7 @@ impl SocleInForce {
             // The shards the table took: they change at the next start of the host only.
             let _shards = t3dd_collections::apply_name_settings(&names.values());
         }
+        memory
     }
 
     /// Puts in force the values of the commands that changed.
@@ -168,13 +173,10 @@ impl SocleInForce {
         targets: Targets<'_>,
         parts: ChangedParts,
     ) -> Result<(), t3dd_tasks::TaskError> {
-        self.apply_layer_zero(registry, parts);
-        if parts.memory {
+        if let Some(memory) = self.apply_layer_zero(registry, parts) {
             // A value refused keeps the watcher on the values it had: the registry checked
             // them already, a refusal here is the watcher's own bound.
-            let _kept = targets
-                .pressure
-                .apply_settings(&self.memory_values(registry));
+            let _kept = targets.pressure.apply_settings(&memory);
         }
         if parts.command {
             self.apply_commands(registry, targets.commands);
