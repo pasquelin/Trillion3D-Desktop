@@ -164,12 +164,22 @@ settings_no_default() {
 # The coverage of the settings, its dated report written in a folder of its own, outside the
 # repository, removed once the step ends, interrupted or not: a run leaves nothing on the disk
 # (DEC-131). The result the command prints holds what the report holds. A subshell of its own,
-# so that its traps hold for the step alone: an interruption ends it, and its end removes the
-# folder.
+# so that its traps hold for the step alone: its end removes the folder; an interruption
+# removes it too, then ends the subshell by the same signal, so that the script sees a step
+# killed and stops, as it does for every other step.
 settings_coverage() (
     folder=$(mktemp -d) || exit
+    # The number of this subshell: `$$` is that of the script, and `$BASHPID` is not in every
+    # bash (3.2, that of macOS, lacks it).
+    self=$(exec sh -c 'echo "$PPID"')
     trap 'rm -rf "$folder"' EXIT
-    trap 'exit' INT TERM HUP
+    # The program `kill` takes the place of the subshell and ends it by the signal: the `kill`
+    # of bash, sent to itself from its trap, may leave it ending by a status (bash 3.2), which
+    # the script would take for a step that failed, and go on.
+    for signal in INT TERM HUP; do
+        # shellcheck disable=SC2064 # the signal is written in now, the folder read then
+        trap "rm -rf \"\$folder\"; exec kill -s $signal \$self" "$signal"
+    done
     cargo xtask call dev.settings_coverage.check --arg report_dir "$folder/<date>/"
 )
 
