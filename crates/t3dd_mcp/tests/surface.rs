@@ -3357,6 +3357,42 @@ fn rereading_a_full_topic_notifies_nothing_new() -> Outcome {
 }
 
 #[test]
+fn a_gap_is_told_of_the_topic_the_engine_names() -> Outcome {
+    let settings = watching_settings()?;
+    let limit = u64::from(t3dd_command::settings::defaults::EVENT_READ_LIMIT);
+    for served in BOTH {
+        let (server, host) = EventHost::over(&[], &settings)?;
+        // Once the stream knows its level (0), before any read that watches: a page of events
+        // of one topic, then the ring of the other overflown, each sorted before its queue
+        // fills. The first read that watches holds only events of the first, and the gap of
+        // the other, as `event.read` writes it.
+        let publishing = host.clone();
+        host.after_first(Answered::Level, move || {
+            publishing.publish(PROGRESS, limit)?;
+            publishing.publish(FINISHED, ring_capacity())?;
+            publishing.publish(FINISHED, ring_capacity())
+        });
+        let counting = host.clone();
+        steps(
+            served,
+            server,
+            vec![
+                Step::Post(listen(json!(1), &[uri(FINISHED), uri(PROGRESS)], json!({}))),
+                Step::Await(1),
+                Step::Await(2),
+                // Both told by that one read: the gap is of the topic it names.
+                Step::Do(Box::new(move || match counting.reads_of(Some(FINISHED)) {
+                    1 => Ok(()),
+                    reads => Err(format!("{reads} reads before the gap was told")),
+                })),
+            ],
+        )?;
+        assert_eq!(host.after_first_failed(), None, "{served:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_gap_of_a_read_topic_notifies_nothing() -> Outcome {
     let settings = watching_settings()?;
     for served in BOTH {

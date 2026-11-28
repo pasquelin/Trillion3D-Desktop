@@ -1155,7 +1155,9 @@ mod declared {
         /// The number to read after next time.
         #[reflect(range(0..=COUNTER_MAX))]
         pub last: u64,
-        /// One line per gap: the topic and the events lost.
+        /// One line per gap: `<topic>: <events lost>`, the name of the topic first, then
+        /// `": "`. Read by the MCP server to know which topic a gap is of: change it with that
+        /// reader.
         #[reflect(trusted)]
         pub gaps: Vec<String>,
     }
