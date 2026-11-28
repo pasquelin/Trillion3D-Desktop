@@ -81,13 +81,16 @@ pub fn external() -> FrameSettings {
     }
 }
 
-/// Cycles at real time until `done`, a millisecond apart.
+/// The real time `cycle_until` leaves between two cycles.
+const CYCLE_GAP: Duration = Duration::from_micros(300);
+
+/// Cycles at real time until `done`, `CYCLE_GAP` apart.
 pub fn cycle_until(rig: &mut Rig, mut done: impl FnMut(&Rig) -> bool) {
     let started = Instant::now();
     while !done(rig) {
         let now = rig.scheduler.clock().now();
         rig.settle(now);
-        std::thread::sleep(Duration::from_micros(300));
+        std::thread::sleep(CYCLE_GAP);
         assert!(started.elapsed() < INNER_LIMIT, "the condition never came");
     }
 }
