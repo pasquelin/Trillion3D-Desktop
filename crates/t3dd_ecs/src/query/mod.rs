@@ -58,6 +58,7 @@ mod fetch;
 mod filter;
 mod same_bits;
 mod state;
+mod switch;
 mod walk;
 mod write;
 
@@ -66,5 +67,6 @@ pub use filter::{AnyRowsChanged, Enabled, RowFilter, RowsChanged, With, Without}
 pub use same_bits::SameBits;
 pub(crate) use same_bits::same_bits_by_parts;
 pub use state::QueryState;
+pub use switch::{Switch, SwitchMut, SwitchRow, SwitchRowMut, SwitchRun, SwitchRunMut};
 pub use walk::{ChunkView, GroupInfo, GroupIter, GroupView, Query, QueryRun};
 pub use write::{ChunkWrite, RowRef, TrackedMut};
