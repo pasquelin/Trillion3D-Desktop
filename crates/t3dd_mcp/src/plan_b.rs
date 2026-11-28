@@ -932,9 +932,10 @@ fn serve_loop(
                 }
             }
             Event::Watched(read, answered) => {
-                // A catalogue the host froze again meanwhile tells the streams that asked it.
-                let _unreadable = server.keep_fresh();
+                // The read taken first, then a catalogue the host froze again meanwhile, which
+                // tells the streams that asked it: the order of the server on `rmcp`.
                 server.watched(&read, answered.as_deref(), &mut notices);
+                let _unreadable = server.keep_fresh();
             }
             Event::TooLong => lines.push(too_long()),
             Event::End => ended_input = true,

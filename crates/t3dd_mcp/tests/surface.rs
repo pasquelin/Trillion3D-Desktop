@@ -3660,7 +3660,8 @@ fn a_read_from_before_a_hot_reload_moves_no_watch() -> Outcome {
         let (server, host) = EventHost::over(&[], &settings)?;
         // The first read that watches and brings events, from the start of the numbering, is
         // answered under the registry before, the reload done before its answer is taken: its
-        // last number, of the numbering before, is past the first of the new one.
+        // last number, of the numbering before, is past the first of the new one. Both servers
+        // take that read before they read the catalogue again.
         let reloading = host.clone();
         host.after_first(Answered::Watch, move || reloading.reload(&[]));
         let old = 5;
@@ -3672,21 +3673,17 @@ fn a_read_from_before_a_hot_reload_moves_no_watch() -> Outcome {
                 Step::Await(1),
                 host.step_publish(PROGRESS, old),
                 host.step_after_first(),
-                // The first event of the new numbering is told. The plan B learns the new
-                // generation before it takes the read, and tells nothing of it; `rmcp` takes it
-                // first, as the last of the numbering before (a true event), then starts again.
+                // The events of that read are told, as of the numbering before; then every
+                // watch starts again, and the first event of the new numbering is told.
                 host.step_publish(FINISHED, 1),
-                Step::Await(match served {
-                    Served::PlanB => 1,
-                    #[cfg(feature = "rmcp")]
-                    Served::Rmcp => 2,
-                }),
+                Step::Await(2),
             ],
         )?;
         assert_eq!(host.after_first_failed(), None, "{served:?}");
+        let told: Vec<&Value> = lines[5].iter().map(|line| &line["params"]["uri"]).collect();
         assert_eq!(
-            lines[5].last().map(|line| &line["params"]["uri"]),
-            Some(&json!(uri(FINISHED))),
+            told,
+            [&json!(uri(PROGRESS)), &json!(uri(FINISHED))],
             "{served:?}: {lines:?}"
         );
     }
