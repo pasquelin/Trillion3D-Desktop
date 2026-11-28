@@ -16,7 +16,8 @@ use crate::settings::{
     FrameVariableStepSettings,
 };
 
-/// The five sets the settings of the clock of a track live in.
+/// Fixed (structure): the five sets the settings of the clock of a track live in, by their
+/// declarations.
 const CLOCK_SETS: [&SettingSetDecl; 5] = [
     FrameTimeSettings::DECL,
     FrameSimSettings::DECL,

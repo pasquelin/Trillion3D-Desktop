@@ -56,7 +56,9 @@ source up on its own (the session after a save to the project, the starting valu
 profile), what it refuses is in its answer when the answer has a place for it, and a note of
 the change otherwise. The refusals of a fact of the device that changes, or of a value imposed,
 are notes of the change that applied them. A line that holds for every world but breaks the
-check in one of them leaves for all, and the refusal names that world.
+check in one of them leaves for all, and the refusal names that world. The notes of a change
+are written to the journal, one line each, under the domain `setting`, with the code of the
+refusal first.
 
 Each setting says which sources it accepts. In a shipped game, only the settings declared for
 the player can be changed, and only through the user and session sources.
