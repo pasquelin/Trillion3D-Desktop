@@ -719,7 +719,7 @@ fn quat_of_rotation(x: Vec3, y: Vec3, z: Vec3) -> Quat {
     Quat::from_array(row.map(|part| part * factor))
 }
 
-/// Fixed (algorithm): the sweeps of the cyclic Jacobi method that diagonalises `MᵀM` in the
+/// Fixed (math): the sweeps of the cyclic Jacobi method that diagonalises `MᵀM` in the
 /// polar decomposition. Its convergence is quadratic on a 3×3 matrix: on the 5 000 sheared
 /// matrices of `a_sheared_matrix_gives_its_nearest_rotation` (axes scaled up to a thousand
 /// apart), two sweeps miss, three reach the rounding of the `f32` result, the fourth is a
@@ -727,10 +727,10 @@ fn quat_of_rotation(x: Vec3, y: Vec3, z: Vec3) -> Quat {
 /// the test holds it under 2·10⁻⁶.
 const POLAR_SWEEPS: usize = 4;
 
-/// Fixed (algorithm): the pairs of axes a sweep of Jacobi rotates, in their order.
+/// Fixed (math): the pairs of axes a sweep of Jacobi rotates, in their order.
 const JACOBI_PAIRS: [(usize, usize); AXES] = [(0, 1), (0, 2), (1, 2)];
 
-/// Fixed (algorithm): the share of the largest singular value under which a direction is the
+/// Fixed (math): the share of the largest singular value under which a direction is the
 /// rounding of the `f32` input, and not a direction of the matrix: the epsilon of an `f32`.
 const DIRECTION_FLOOR: f64 = f32::EPSILON as f64;
 
@@ -791,7 +791,7 @@ fn polar_scale_rotation(m: Mat3, shear_tolerance: f64) -> ScaleRotation {
     let mut axes = [wide(m.x_axis), wide(m.y_axis), wide(m.z_axis)];
     let mirrored = wide_dot(axes[0], wide_cross(axes[1], axes[2])) < 0.0;
     if mirrored {
-        axes[0] = wide_scaled(axes[0], -1.0);
+        axes[0] = axes[0].map(|part| -part);
     }
     // `a = MᵀM`, by rows; `v`, its eigenvectors by columns.
     let mut a: [Wide; AXES] =
@@ -803,7 +803,7 @@ fn polar_scale_rotation(m: Mat3, shear_tolerance: f64) -> ScaleRotation {
             if apq == 0.0 {
                 continue;
             }
-            let theta = (a[q][q] - a[p][p]) / (2.0 * apq);
+            let theta = (a[q][q] - a[p][p]) / (apq + apq);
             let t = 1.0_f64.copysign(theta) / (theta.abs() + (theta * theta + 1.0).sqrt());
             let c = 1.0 / (t * t + 1.0).sqrt();
             let s = t * c;
@@ -826,7 +826,7 @@ fn polar_scale_rotation(m: Mat3, shear_tolerance: f64) -> ScaleRotation {
         }
     }
     // The eigenvectors, largest eigenvalue first; ties keep their order.
-    let mut order = [0, 1, 2];
+    let mut order: [usize; AXES] = core::array::from_fn(|axis| axis);
     order.sort_by(|&i, &j| a[j][j].total_cmp(&a[i][i]));
     let column = |k: usize| [v[0][k], v[1][k], v[2][k]];
     let image = |e: Wide| -> Wide {
