@@ -1,14 +1,18 @@
 //! The program `p1-settings-host` launched as a client of MCP launches it (docs/design/core.md
-//! amendment 25, lot `core-L7a`): a subprocess whose standard input takes the requests and whose
-//! standard output gives the answers, one message of JSON-RPC per line. Each test runs it on a
-//! project of its own, in the temporary folder of the system, its folders of the user given as
-//! facts so that nothing of the person running the tests is read or written; the program is
-//! always quit at the end of a test, and waited for.
+//! amendment 25): a subprocess whose standard input takes the requests and whose standard
+//! output gives the answers, one message of JSON-RPC per line. Each test runs it on a project of
+//! its own, in the temporary folder of the system, its folders of the user given as facts so
+//! that nothing of the person running the tests is read or written; the program is always quit
+//! at the end of a test, and waited for. A test waits for the messages of the program, never
+//! for a delay: the program answers a call as soon as its loop is woken by the deposit.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -17,6 +21,10 @@ static FOLDERS: AtomicU64 = AtomicU64::new(0);
 
 /// The version of the protocol the client asks.
 const PROTOCOL: &str = "2025-06-18";
+
+/// How long a test waits for a message before it says the program is stuck: a bound that only
+/// stops a test that would never end, far past any answer, never a wait a test needs.
+const STUCK: Duration = Duration::from_secs(120);
 
 /// A project of a test, removed at the end.
 struct Project {
@@ -54,6 +62,9 @@ impl Project {
             fact("os.user_config_dir", &self.root.join("user")),
             fact("os.user_data_dir", &self.root.join("data")),
             fact("os.user_cache_dir", &self.root.join("cache")),
+            // No reading of the pressure: no timer wakes the loop, only the calls deposited.
+            String::from("--set"),
+            String::from("memory.pressure.poll_interval_ms=0"),
         ];
         arguments.extend(more.iter().map(|argument| (*argument).to_owned()));
         arguments
@@ -71,13 +82,33 @@ impl Project {
             Ok(child) => child,
             Err(error) => panic!("the program starts: {error}"),
         };
-        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
-            panic!("the program has its standard input and output");
+        let (Some(input), Some(output), Some(mut errors)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            panic!("the program has its standard input, output and error");
         };
+        // Its output read as it comes, its error kept whole: neither pipe ever fills.
+        let (lines, lines_in) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                let Ok(line) = line else {
+                    return;
+                };
+                if lines.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        let errors_in = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _read = errors.read_to_string(&mut text);
+            text
+        });
         Host {
             child,
             input: Some(input),
-            output: BufReader::new(output),
+            lines_in,
+            errors_in: Some(errors_in),
             next_id: 0,
             lines: Vec::new(),
         }
@@ -94,7 +125,10 @@ impl Drop for Project {
 struct Host {
     child: Child,
     input: Option<ChildStdin>,
-    output: BufReader<ChildStdout>,
+    /// The lines of its standard output, as they come.
+    lines_in: Receiver<String>,
+    /// Its standard error, read whole when it ends.
+    errors_in: Option<JoinHandle<String>>,
     next_id: u64,
     /// Every line the program wrote on its standard output so far.
     lines: Vec<String>,
@@ -113,17 +147,16 @@ impl Host {
 
     /// The next line of the standard output, as JSON; `None` at its end.
     fn read(&mut self) -> Option<Value> {
-        let mut line = String::new();
-        match self.output.read_line(&mut line) {
-            Ok(0) => None,
-            Ok(_) => {
+        match self.lines_in.recv_timeout(STUCK) {
+            Ok(line) => {
                 self.lines.push(line.clone());
                 match serde_json::from_str(&line) {
                     Ok(value) => Some(value),
                     Err(error) => panic!("a line of the output is JSON: {error}: {line}"),
                 }
             }
-            Err(error) => panic!("the output of the program is read: {error}"),
+            Err(RecvTimeoutError::Disconnected) => None,
+            Err(RecvTimeoutError::Timeout) => panic!("the program says nothing: it is stuck"),
         }
     }
 
@@ -169,10 +202,11 @@ impl Host {
             Ok(status) => status,
             Err(error) => panic!("the program is waited for: {error}"),
         };
-        let mut errors = String::new();
-        if let Some(mut stderr) = self.child.stderr.take() {
-            let _read = stderr.read_to_string(&mut errors);
-        }
+        let errors = self
+            .errors_in
+            .take()
+            .and_then(|reading| reading.join().ok())
+            .unwrap_or_default();
         (status, errors, std::mem::take(&mut self.lines))
     }
 }
