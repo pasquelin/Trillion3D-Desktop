@@ -90,9 +90,10 @@ static RESTING_LOOP: OnceLock<WakeHandle> = OnceLock::new();
 static DRAINS_REFUSED: AtomicU64 = AtomicU64::new(0);
 
 /// The drains of the log posted at rest that the queue refused: tried again by the loop, at
-/// once when a drain's next was refused, by the retry of a refused lot when its own was. A
-/// refusal of the loop's own drain is counted once the wake of the log is armed again: who
-/// reads the count sees that wake armed.
+/// once when a drain's next was refused, by the retry of a refused lot when its own was. Only
+/// a refusal of the loop's own drain is counted once the wake of the log is armed again: who
+/// reads that count sees that wake armed; a refusal of a drain's next is counted before the
+/// drain wakes the loop.
 pub fn drains_refused() -> u64 {
     DRAINS_REFUSED.load(Ordering::Acquire)
 }
