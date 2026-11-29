@@ -34,6 +34,9 @@ pub(crate) const POOLS: PoolSizes = PoolSizes {
     },
 };
 
+/// The bytes of the neutral buffer of a device of the tests: the default of the setting.
+const NEUTRAL_BUFFER_BYTES: u64 = 1 << 16;
+
 /// What a device of the tests reserves, on the path `api`.
 pub(crate) fn options(api: ApiPath) -> OpenOptions {
     OpenOptions {
@@ -47,6 +50,7 @@ pub(crate) fn options(api: ApiPath) -> OpenOptions {
         close_wait: FAULT_DELAY,
         snapshots: SNAPSHOTS,
         table_cases: 16,
+        neutral_buffer_bytes: NEUTRAL_BUFFER_BYTES,
         readback_slots: 4,
         readback_slot_bytes: 256,
         pools: POOLS,

@@ -26,16 +26,24 @@ use crate::memory::{BufferDesc, MemoryKind, NativeObject, SharedBuffer, TextureF
 use crate::queue::NativeWait;
 use crate::table::NativeSlot;
 
-/// Fixed (standard): the multiple of bytes every slice starts at, so that a slice may be the source
-/// of any copy: a copy between buffers starts at a multiple of `APPLE_BUFFER_COPY_ALIGNMENT` (§9),
-/// a copy from a buffer to a texture at a multiple of the bytes of its pixel; the bytes of the
-/// largest pixel of the formats admitted are a multiple of both (checked when the crate compiles).
-const SLICE_ALIGNMENT: usize = TextureFormat::LARGEST_TEXEL as usize;
+/// Fixed (standard), computed: the multiple of bytes every slice starts at, so that a slice may be
+/// the source of any copy (§9): a copy between buffers starts at a multiple of
+/// `APPLE_BUFFER_COPY_ALIGNMENT`, a copy from a buffer to a texture at a multiple of the bytes of
+/// its pixel; the larger of the two and of the largest pixel of the formats admitted, which a
+/// wider format raises by itself.
+const UPLOAD_SLICE_ALIGNMENT: usize = {
+    let largest = if TextureFormat::LARGEST_TEXEL > APPLE_BUFFER_COPY_ALIGNMENT {
+        TextureFormat::LARGEST_TEXEL
+    } else {
+        APPLE_BUFFER_COPY_ALIGNMENT
+    };
+    largest as usize
+};
 
 // Every copy from a slice starts at a multiple of its own alignment.
 const _: () = assert!(
-    (SLICE_ALIGNMENT as u64).is_multiple_of(APPLE_BUFFER_COPY_ALIGNMENT)
-        && TextureFormat::every_texel_divides(SLICE_ALIGNMENT as u64)
+    (UPLOAD_SLICE_ALIGNMENT as u64).is_multiple_of(APPLE_BUFFER_COPY_ALIGNMENT)
+        && TextureFormat::every_texel_divides(UPLOAD_SLICE_ALIGNMENT as u64)
 );
 
 /// A region full (`gpu.upload_full`): the slice asked is not taken; nothing else changes.
@@ -92,7 +100,7 @@ pub struct UploadRing {
     _buffer: SharedBuffer,
     /// The memory of the buffer, read once by `contents()`.
     base: AtomicPtr<u8>,
-    /// The bytes of each region, a multiple of [`SLICE_ALIGNMENT`].
+    /// The bytes of each region, a multiple of [`UPLOAD_SLICE_ALIGNMENT`].
     region_bytes: usize,
     /// The bytes taken in each region in its turn.
     positions: Box<[AtomicUsize]>,
@@ -114,7 +122,7 @@ impl BridgeDevice {
             return Err(BridgeError::UsageMismatch);
         }
         let total = usize::try_from(desc.bytes).map_err(|_| BridgeError::OutOfBounds)?;
-        let region_bytes = (total / regions) / SLICE_ALIGNMENT * SLICE_ALIGNMENT;
+        let region_bytes = (total / regions) / UPLOAD_SLICE_ALIGNMENT * UPLOAD_SLICE_ALIGNMENT;
         if region_bytes == 0 {
             return Err(BridgeError::InvalidDescription);
         }
@@ -197,7 +205,7 @@ impl UploadRing {
         };
         let position = self.positions.get(region).ok_or(full(0))?;
         let step = bytes
-            .checked_next_multiple_of(SLICE_ALIGNMENT)
+            .checked_next_multiple_of(UPLOAD_SLICE_ALIGNMENT)
             .ok_or(full(0))?;
         let region_bytes = self.region_bytes;
         let start = position
@@ -310,7 +318,7 @@ mod tests {
             let mut ranges: Vec<_> = taken
                 .iter()
                 .map(|(offset, bytes)| {
-                    assert_eq!(*offset % SLICE_ALIGNMENT as u64, 0);
+                    assert_eq!(*offset % UPLOAD_SLICE_ALIGNMENT as u64, 0);
                     (*offset, *offset + *bytes as u64)
                 })
                 .collect();
@@ -333,11 +341,12 @@ mod tests {
         }
     }
 
-    /// A slice is the source of a copy to a texture of the widest pixel, whatever was taken before
+    /// `upload_slice_feeds_a_wide_texture_copy` (§3.8): a slice is the source of a copy to a
+    /// texture of the widest pixel, whatever was taken before
     /// it: a slice of three bytes, then one of a pixel of `Rgba32Float`, copied into a texture of
     /// one pixel. On each path.
     #[test]
-    fn an_upload_slice_feeds_a_copy_to_a_texture_of_any_format() {
+    fn upload_slice_feeds_a_wide_texture_copy() {
         for (adapter, api) in paths() {
             let mut opened = open(adapter, &options(api)).must();
             let device = &opened.device;

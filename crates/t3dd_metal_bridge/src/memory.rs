@@ -40,10 +40,6 @@ pub(crate) const CASE_BYTES: usize = size_of::<u64>();
 /// holds: the smallest texture there is.
 const NEUTRAL_TEXTURE_SIDE: u32 = 1;
 
-/// Fixed (structure): the bytes of the neutral buffer whose address an empty buffer case holds:
-/// the widest element a shader reads at once, a texel of the widest format admitted.
-const NEUTRAL_BUFFER_BYTES: u64 = TextureFormat::LARGEST_TEXEL;
-
 /// Fixed (structure): the native objects a table of resources keeps: its buffer, its neutral
 /// texture, its neutral buffer.
 const KEPT_BY_A_BIND_TABLE: usize = 3;
@@ -594,17 +590,20 @@ pub(crate) fn new_neutral_texture(
     )
 }
 
-/// The neutral buffer, whose address an empty buffer case holds (§3.7, §3.8: a shader that reads
-/// a buffer case not served yet, or emptied, reads it, never a resource given back or not
-/// resident). Private to the GPU: a view a shader writes through writes it, and nothing else.
+/// The neutral buffer of `bytes` bytes (`gpu.bind.neutral_buffer_bytes`), whose address the case
+/// of a view of a buffer holds once emptied (§3.7, §3.8: a shader that reads a stale index reads
+/// it, never a resource given back). Its creation fills it with zeros (fiche
+/// `makeBuffer(length:options:)`); nothing writes it after, but a view a shader writes through.
+/// Private to the GPU.
 fn new_neutral_buffer(
     device: &ProtocolObject<dyn MTLDevice>,
+    bytes: u64,
     limits: &MemoryLimits,
 ) -> Result<BufferObject, BridgeError> {
     new_buffer(
         device,
         &BufferDesc {
-            bytes: NEUTRAL_BUFFER_BYTES,
+            bytes,
             kind: MemoryKind::Device,
             usage: BufferUsage::SHADER_READ.with(BufferUsage::SHADER_WRITE),
             upload_ring: false,
@@ -831,10 +830,12 @@ pub(crate) struct BindTable {
 }
 
 impl BindTable {
-    /// A table of `cases` cases, all empty. Allocates once, at the opening.
+    /// A table of `cases` cases, all empty, and its neutral buffer of `neutral_buffer_bytes`
+    /// bytes. Allocates once, at the opening.
     pub(crate) fn new(
         device: &ProtocolObject<dyn MTLDevice>,
         cases: usize,
+        neutral_buffer_bytes: u64,
         limits: &MemoryLimits,
     ) -> Result<Self, BridgeError> {
         if u32::try_from(cases).is_err() || cases == NO_CASE as usize {
@@ -856,7 +857,7 @@ impl BindTable {
         )?;
         let neutral = new_neutral_texture(device, limits)?;
         let neutral_texture = neutral.native.0.gpuResourceID().to_raw();
-        let neutral_buffer = new_neutral_buffer(device, limits)?;
+        let neutral_buffer = new_neutral_buffer(device, neutral_buffer_bytes, limits)?;
         let table = Self {
             buffer: buffer.native,
             taken: (0..cases).map(|_| AtomicBool::new(false)).collect(),

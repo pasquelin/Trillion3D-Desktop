@@ -292,6 +292,9 @@ pub struct OpenOptions {
     pub snapshots: NonZeroUsize,
     /// The cases of the table of resources.
     pub table_cases: usize,
+    /// The bytes of the neutral buffer, whose address the case of a view of a buffer holds once
+    /// emptied (`gpu.bind.neutral_buffer_bytes`).
+    pub neutral_buffer_bytes: u64,
     /// The readback slots.
     pub readback_slots: usize,
     /// The bytes of each readback slot.
@@ -347,7 +350,12 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
     let counts = ObjectCounts::new(options);
     let capacity = counts.capacity()?;
     let table = NativeTable::new(Arc::clone(&epochs), capacity)?;
-    let bind = BindTable::new(&device, options.table_cases, &limits)?;
+    let bind = BindTable::new(
+        &device,
+        options.table_cases,
+        options.neutral_buffer_bytes,
+        &limits,
+    )?;
     let (slot_step, readback_bytes) =
         readback_ring_bytes(options.readback_slots, options.readback_slot_bytes)?;
     let readback_buffer = memory::new_readback_buffer(&device, readback_bytes, &limits)?;
@@ -762,9 +770,10 @@ impl BridgeDevice {
     /// holds its resource: the resource is not given back while the view lives. Released in two
     /// steps: its case holds the empty descriptor first.
     ///
-    /// A resource not yet resident (of its own allocation, before the service point after its
-    /// creation; P180): the case is taken and holds the neutral resource of its kind, so that a
-    /// shader that reads its index reads it, never a resource that is not resident; the service point
+    /// A buffer not yet resident (of its own allocation, before the service point after its
+    /// creation; P180) is refused (`gpu.not_resident_yet`), nothing taken. A texture not yet
+    /// resident: the case is taken and holds the neutral texture, so that a shader that reads its
+    /// index reads it, never a texture that is not resident; the service point
     /// that commits the residency set holding the resource writes it. The caller does nothing
     /// more.
     pub fn create_view(&self, desc: &ViewDesc) -> Result<NativeSlot, BridgeError> {
@@ -772,6 +781,11 @@ impl BridgeDevice {
         let resident = self.table.is_ready(desc.resource)?;
         let (view, case, value) = self.table.with_object(desc.resource.rank(), |resource| {
             let resource = resource.ok_or(BridgeError::NotLive)?;
+            // A shader reads a buffer by its address up to its own length, which no neutral
+            // buffer has: a view of a buffer waits for nothing, its buffer is ready first.
+            if !resident && matches!(resource, NativeObject::Buffer(_)) {
+                return Err(BridgeError::NotResidentYet);
+            }
             // A view counts with its resource.
             let kind = resource.kind().ok_or(BridgeError::UsageMismatch)?;
             self.counted(kind, || memory::new_view(resource, desc, &self.bind))
@@ -779,9 +793,10 @@ impl BridgeDevice {
         if resident {
             self.bind.write(case, value)?;
         } else {
-            // The case holds the neutral resource of the kind of the view until the service point
-            // writes it. On the stack before the publication: the case is this creation's until
-            // the view's release, which cannot come before it is published.
+            // A view of a texture: its case holds the neutral texture until the service point
+            // writes it (a view of a buffer emptied it last, maybe). On the stack before the
+            // publication: the case is this creation's until the view's release, which cannot
+            // come before it is published.
             self.bind.write_null(&view)?;
             self.bind
                 .wait_for_residency(case, reservation.slot(), value);
@@ -1479,11 +1494,12 @@ mod tests {
         }
     }
 
-    /// A cut given before the first pass but never written drops no wait towards the batch's own
+    /// `empty_batch_with_a_head_cut_keeps_its_wait` (§3.9): a cut given before the first pass but
+    /// never written drops no wait towards the batch's own
     /// queue: a batch without a pass, and a batch whose first pass is of other work than the cut
     /// holds back, keep it, counted (§3.9). On each path.
     #[test]
-    fn a_cut_never_written_keeps_the_own_queue_wait() {
+    fn empty_batch_with_a_head_cut_keeps_its_wait() {
         for (_, api) in paths() {
             let mut opened = open_on(api);
             let device = &opened.device;
@@ -1903,13 +1919,14 @@ mod tests {
         }
     }
 
-    /// A cut is written at the next command of the work it holds back, never at a command of
+    /// `pending_cut_waits_for_a_command_of_its_stages` (§3.9): a cut is written at the next
+    /// command of the work it holds back, never at a command of
     /// other work: copy, cut from the copies to the render passes, copy, clear: the second copy
     /// passes the cut, the clear waits for it. A cut that holds back both: under Metal 4 the
     /// barrier of the queue in the clear holds back the copy after it too; under Metal 3 the copy
     /// after the clear waits for the fence as well. On each path.
     #[test]
-    fn cut_waits_for_the_work_it_holds_back() {
+    fn pending_cut_waits_for_a_command_of_its_stages() {
         for (_, api) in paths() {
             let mut opened = open_on(api);
             let device = &opened.device;
@@ -2222,16 +2239,17 @@ mod tests {
     /// processor sees; a view that only reads is.
     #[test]
     fn upload_memory_refuses_writable_view() {
-        let Some(opened) = metal3() else {
+        let Some(mut opened) = metal3() else {
             return;
         };
-        let device = &opened.device;
         let usage = BufferUsage::SHADER_READ.with(BufferUsage::SHADER_WRITE);
-        for (case, kind) in [MemoryKind::Upload, MemoryKind::DeviceVisible]
-            .into_iter()
-            .enumerate()
-        {
-            let visible = buffer(device, kind, usage);
+        let kinds = [MemoryKind::Upload, MemoryKind::DeviceVisible];
+        let visible = kinds.map(|kind| buffer(&opened.device, kind, usage));
+        let private = buffer(&opened.device, MemoryKind::Device, usage);
+        // A view of a buffer is made once the buffer is resident.
+        opened.service.service(&opened.device).must();
+        let device = &opened.device;
+        for (case, visible) in visible.into_iter().enumerate() {
             let view = |writable| ViewDesc {
                 resource: visible,
                 case: u32::try_from(case).must(),
@@ -2243,7 +2261,6 @@ mod tests {
             );
             assert!(device.create_view(&view(false)).is_ok());
         }
-        let private = buffer(device, MemoryKind::Device, usage);
         assert!(
             device
                 .create_view(&ViewDesc {
@@ -2302,6 +2319,8 @@ mod tests {
         let copied = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
         let source = buffer(device, MemoryKind::Device, copied);
         let unmarked = buffer(device, MemoryKind::DeviceVisible, copied);
+        opened.service.service(&opened.device).must();
+        let device = &opened.device;
         assert_eq!(
             device
                 .create_view(&ViewDesc {
@@ -2312,8 +2331,6 @@ mod tests {
                 .err(),
             Some(BridgeError::ViewNotAllowed)
         );
-        opened.service.service(&opened.device).must();
-        let device = &opened.device;
         let mut pool = device.create_pool(device.queue(0).must()).must();
         let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
         assert_eq!(
@@ -2379,11 +2396,12 @@ mod tests {
         );
     }
 
-    /// A texture of its own allocation retired before its first service point, while a view that
+    /// `retired_before_service_resource_held_by_a_view_becomes_resident` (P180): a texture of its
+    /// own allocation retired before its first service point, while a view that
     /// stays alive holds it: that service point puts it into the residency set, and the view's
     /// case is written only then (P180).
     #[test]
-    fn a_resource_retired_before_its_service_point_enters_the_set_for_its_view() {
+    fn retired_before_service_resource_held_by_a_view_becomes_resident() {
         let Some(mut opened) = metal3() else {
             return;
         };
@@ -2406,26 +2424,47 @@ mod tests {
         assert_ne!(bind.read(4), Some(bind.neutral()));
     }
 
-    /// The case of a view of a buffer holds the address of the neutral buffer while its buffer
-    /// waits for residency, and again once the view is emptied before it goes; never the
-    /// identifier of a texture (§3.8).
+    /// `buffer_view_on_a_buffer_not_ready_is_refused` (P180): a view of a buffer of its own
+    /// allocation that waits for residency is refused, its case left free; from the service point
+    /// that made the buffer resident, it is made.
     #[test]
-    fn a_buffer_case_holds_the_neutral_buffer_while_empty() {
+    fn buffer_view_on_a_buffer_not_ready_is_refused() {
         let Some(mut opened) = metal3() else {
             return;
         };
         let device = &opened.device;
         let read = buffer(device, MemoryKind::Device, BufferUsage::SHADER_READ);
-        let view = device
+        let view = ViewDesc {
+            resource: read,
+            case: 8,
+            writable: false,
+        };
+        assert_eq!(
+            device.create_view(&view).err(),
+            Some(BridgeError::NotResidentYet)
+        );
+        opened.service.service(&opened.device).must();
+        assert!(opened.device.create_view(&view).is_ok(), "the case is free");
+    }
+
+    /// `buffer_view_case_holds_the_neutral_buffer` (§3.8): the case of a view of a buffer holds
+    /// the address of its buffer, then, emptied before the view goes, the address of the neutral
+    /// buffer, never the identifier of a texture.
+    #[test]
+    fn buffer_view_case_holds_the_neutral_buffer() {
+        let Some(mut opened) = metal3() else {
+            return;
+        };
+        let read = buffer(&opened.device, MemoryKind::Device, BufferUsage::SHADER_READ);
+        opened.service.service(&opened.device).must();
+        let view = opened
+            .device
             .create_view(&ViewDesc {
                 resource: read,
                 case: 8,
                 writable: false,
             })
             .must();
-        let bind = device.bind_table();
-        assert_eq!(bind.read(8), Some(bind.neutral_buffer()));
-        opened.service.service(&opened.device).must();
         let bind = opened.device.bind_table();
         assert_ne!(bind.read(8), Some(bind.neutral_buffer()));
         opened.device.retire(view).must();
