@@ -631,15 +631,25 @@ fn a_reload_said_leaves_with_the_first_main_lot_launched_after_a_refusal() {
             };
             (slot, graph)
         };
-        // The ring reloaded and put in place: the conductor says it reloaded, and the lot of the
-        // main track that would push it is refused.
+        // The ring reloaded and put in place: the conductor says it reloaded.
         let mut step = 0;
-        while !(five_pending(&rig, other) && refused(&rig) > 0) && step < CATCH_STEPS {
+        let mut before_place = refused(&rig);
+        while !five_pending(&rig, other) && step < CATCH_STEPS {
+            before_place = refused(&rig);
             step += 1;
             rig.settle(Nanos(start.0 + step * STEP_120));
         }
         assert!(five_pending(&rig, other), "the ring took its place");
-        assert!(refused(&rig) > 0, "the lot of the main track was refused");
+        // The lot of the main track that would push it is refused, once the ring is in place.
+        let placed = step;
+        while refused(&rig) == before_place && step < placed + CATCH_STEPS {
+            step += 1;
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        assert!(
+            refused(&rig) > before_place,
+            "the lot of the main track refused after the ring took its place"
+        );
         assert_ne!(running(&mut rig, other, name), five);
         // The graph back in its slot: the first lot of the main track launched pushes what was
         // said reloaded, and no lot follows it for that.
