@@ -26,7 +26,8 @@ pub struct TrackedMut<'r, T> {
 impl<T> TrackedMut<'_, T> {
     /// Marks the row, once.
     fn mark(&mut self) {
-        self.marks.mark_once(self.row, self.version, &mut self.marked);
+        self.marks
+            .mark_once(self.row, self.version, &mut self.marked);
     }
 }
 
