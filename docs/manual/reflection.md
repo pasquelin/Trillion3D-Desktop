@@ -111,11 +111,51 @@ editor and in the command schemas. A shipped game keeps them only if its project
 ## Mistakes caught when you build
 
 A name outside the grammar or given twice, a unit outside the list, a range that does not
-fit the field, a length or a pattern on a field that cannot take it, an unsupported pattern,
-a color without its space, a time code without its format or with an invalid one, a skipped
+fit the field, a length or a pattern on a field that cannot take it, a pattern outside the
+subset or too big (see below), a color without its space, a time code without its format or with an invalid one, a skipped
 field that is described: each stops the build with a message that names the field or the
 name. A type without a stable name, a type with a parameter and a union stop it too, with a
 message on the type.
+
+## Patterns of texts
+
+`pattern = "…"` is written in the syntax of JSON Schema patterns and keeps their meaning: the
+pattern is searched anywhere in the text, unless `^` and `$` anchor it. The subset the engine
+checks:
+
+- characters, `.` (any character but a line end), classes `[a-z_]` and `[^…]`, and `\d`, `\w`,
+  `\s` and their negations, inside or outside a class;
+- escapes of the characters of the syntax (`\.`, `\(`, `\/`…; `\-` inside a class), and `\n`,
+  `\r`, `\t`, `\f`, `\v`;
+- groups `(…)` and `(?:…)`, alternatives `|`, anchors `^` and `$`;
+- repetitions `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`, greedy or lazy (the same verdict).
+
+A pattern is compiled when your crate builds, into a small table placed in your program.
+Checking a text reads each of its bytes once, in a time that grows with the length of the text
+only, and prepares, allocates and keeps nothing.
+
+A description written by hand takes its pattern from `t3dd_reflect::text_pattern!`, compiled
+the same way:
+
+```rust
+use t3dd_reflect::{FieldDesc, text_pattern};
+
+const LABEL: FieldDesc = FieldDesc::of::<String>("label").with_pattern(text_pattern!("^[a-z]+$"));
+```
+
+A pattern stops the build, with a message on its text, when it is outside the subset, or when
+it is too big:
+
+- it needs more instructions, once its repetitions are unrolled (`a{3}` is three), than the
+  build setting `reflect.pattern.program_capacity` allows: 256 by default, from 16 to 65 536,
+  set by the variable `T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY` when the engine is built. The
+  message gives the value compiled. Write fewer repetitions, or raise the setting;
+- a loop or an alternative spans more than 32 767 instructions, or its classes hold more than
+  65 535 characters and ranges together, whatever the setting;
+- its table would pass 65 536 entries while it is built, whatever the setting. This comes
+  from many counted repetitions of a choice in a pattern searched anywhere in the text:
+  `a[ab]{16}$` must remember each of the last seventeen characters it has read. Anchor the
+  pattern at its start, or write fewer repetitions.
 
 ## Exporting the catalog
 
