@@ -13,7 +13,7 @@ Décision du mainteneur : **la fenêtre d'abord**. Ce chemin passe avant tout au
 | Ordre | Lot | Chantier | Ce qu'il attend | État |
 |---|---|---|---|---|
 | 1 | `frame-L3b` | P1 | — | troisième tour rendu (deux moyens) ; corrections en cours, puis un quatrième tour sur elles ; `ecs-pas-de-piste`, dont il appelle `open_step`, est fusionné |
-| 1 | `core-L7a` | P1 | — | toutes les retouches faites ; contrôle complet en cours, puis fusion |
+| 1 | `core-L7a` | P1 | — | **fusionné** le 2026-11-30 (`5e1afcf7`) |
 | 1 | `metal-pont-L1` | P2 | — | second tour de relecture rendu (aucun grave, aucun moyen) ; les trois points du design écrits et relus (conformes après retouches) ; l'auteur les code, puis troisième tour |
 | 2 | `core-L6` (la crate des modules) | P1 | `frame-L3b` | **écrit** (`f0ec379c`) ; neuf points du design chez un architecte ; premier tour de relecture en cours |
 | 2 | `frame-L4` | P1 | `frame-L3b` | écrit (`60b1971e`), auteur neuf après `frame-L3b` |
