@@ -22,13 +22,21 @@ use objc2_metal::MTLBuffer;
 use crate::BridgeError;
 use crate::device::{BridgeDevice, DeviceId};
 use crate::encode::APPLE_BUFFER_COPY_ALIGNMENT;
-use crate::memory::{BufferDesc, MemoryKind, NativeObject, SharedBuffer};
+use crate::memory::{BufferDesc, MemoryKind, NativeObject, SharedBuffer, TextureFormat};
 use crate::queue::NativeWait;
 use crate::table::NativeSlot;
 
-/// Fixed (standard): the multiple of bytes every slice starts at, the strictest alignment of a
-/// copy from a buffer (`APPLE_BUFFER_COPY_ALIGNMENT`, §9): a slice may be the source of any copy.
-const SLICE_ALIGNMENT: usize = APPLE_BUFFER_COPY_ALIGNMENT as usize;
+/// Fixed (standard): the multiple of bytes every slice starts at, so that a slice may be the source
+/// of any copy: a copy between buffers starts at a multiple of `APPLE_BUFFER_COPY_ALIGNMENT` (§9),
+/// a copy from a buffer to a texture at a multiple of the bytes of its pixel; the bytes of the
+/// largest pixel of the formats admitted are a multiple of both (checked when the crate compiles).
+const SLICE_ALIGNMENT: usize = TextureFormat::LARGEST_TEXEL as usize;
+
+// Every copy from a slice starts at a multiple of its own alignment.
+const _: () = assert!(
+    (SLICE_ALIGNMENT as u64).is_multiple_of(APPLE_BUFFER_COPY_ALIGNMENT)
+        && TextureFormat::every_texel_divides(SLICE_ALIGNMENT as u64)
+);
 
 /// A region full (`gpu.upload_full`): the slice asked is not taken; nothing else changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -222,9 +230,9 @@ mod tests {
     use super::*;
     use crate::common::{options, paths};
     use crate::device::open;
-    use crate::encode::NativeBatch;
+    use crate::encode::{BufferToTexture, NativeBatch};
     use crate::epoch::BatchKind;
-    use crate::memory::BufferUsage;
+    use crate::memory::{BufferUsage, TextureDesc, TextureUsage};
     use crate::test_support::Must;
     use objc2_metal::MTLSharedEvent;
 
@@ -322,6 +330,47 @@ mod tests {
                 "{api:?}: a refusal does not move the position"
             );
             assert!(ring.upload_slice(REGIONS.get(), 1).is_err());
+        }
+    }
+
+    /// A slice is the source of a copy to a texture of the widest pixel, whatever was taken before
+    /// it: a slice of three bytes, then one of a pixel of `Rgba32Float`, copied into a texture of
+    /// one pixel. On each path.
+    #[test]
+    fn an_upload_slice_feeds_a_copy_to_a_texture_of_any_format() {
+        for (adapter, api) in paths() {
+            let mut opened = open(adapter, &options(api)).must();
+            let device = &opened.device;
+            let ring = device.create_upload_ring(&ring_desc(), REGIONS).must();
+            let format = TextureFormat::Rgba32Float;
+            let texture = device
+                .create_texture(&TextureDesc {
+                    width: 1,
+                    height: 1,
+                    format,
+                    usage: TextureUsage::COPY_DESTINATION,
+                    kind: MemoryKind::Device,
+                })
+                .must();
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let texel = format.texel_bytes();
+            ring.upload_slice(0, 3).must();
+            let slice = ring.upload_slice(0, usize::try_from(texel).must()).must();
+            let mut pool = device.create_pool(device.queue(0).must()).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let copy = BufferToTexture {
+                source: ring.slot(),
+                source_offset: slice.offset(),
+                bytes_per_row: texel,
+                destination: texture,
+            };
+            assert_eq!(
+                batch.copy_buffer_to_texture(device, &copy),
+                Ok(()),
+                "{api:?}"
+            );
+            pool.discard(batch).must();
         }
     }
 

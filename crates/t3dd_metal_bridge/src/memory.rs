@@ -221,6 +221,19 @@ impl TextureFormat {
         largest
     };
 
+    /// Whether the bytes of a texel of every format admitted divide `bytes`: an offset that is a
+    /// multiple of `bytes` suits a copy from a buffer to a texture of any format.
+    pub(crate) const fn every_texel_divides(bytes: u64) -> bool {
+        let mut index = 0;
+        while index < Self::ALL.len() {
+            if !bytes.is_multiple_of(Self::ALL[index].texel_bytes()) {
+                return false;
+            }
+            index += 1;
+        }
+        true
+    }
+
     /// The bytes of one texel (each format's definition).
     pub(crate) const fn texel_bytes(self) -> u64 {
         const fn bytes_of<T>(channels: usize) -> u64 {
