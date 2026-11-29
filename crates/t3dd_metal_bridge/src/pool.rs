@@ -17,6 +17,9 @@
 //!   unwinds its stack) goes back by the way back; the service point puts every pool back once it
 //!   is free, and grows a reservoir by its refusals since the last service point, up to its
 //!   bound, off the image.
+//! - A pool enters its reservoir only once its queue owes no place in the array of its submission
+//!   token (§3.11): a pool made while a submission holds the token waits on the way back, and the
+//!   service point after takes the place, then puts it in. Nothing waits for the token.
 
 use core::num::NonZeroUsize;
 use core::ops::{Deref, DerefMut};
@@ -76,6 +79,16 @@ enum Origin {
     Background,
 }
 
+impl Origin {
+    /// The origin of a pool made for the reservoir `which`.
+    fn of(which: Reservoir) -> Self {
+        match which {
+            Reservoir::Spare => Self::Spare,
+            Reservoir::Background => Self::Background,
+        }
+    }
+}
+
 /// The two reservoirs of one family, its counts, and its bounds.
 #[derive(Debug)]
 struct Family {
@@ -87,6 +100,20 @@ struct Family {
     /// The refusals since the last service point, which grows the reservoir by them.
     spare_refused: AtomicUsize,
     background_refused: AtomicUsize,
+}
+
+impl Family {
+    /// The reservoir `which`, the pools it made and its refusals since the last service point.
+    fn reservoir(&self, which: Reservoir) -> (&ArrayQueue<CommandPool>, &AtomicUsize, &AtomicUsize) {
+        match which {
+            Reservoir::Spare => (&self.spare, &self.spare_made, &self.spare_refused),
+            Reservoir::Background => (
+                &self.background,
+                &self.background_made,
+                &self.background_refused,
+            ),
+        }
+    }
 }
 
 /// The reservoirs of a device, shared by the device and every pool taken from them.
@@ -161,24 +188,31 @@ impl PoolHome {
         for (index, family) in self.families.iter().enumerate() {
             let queue = NativeQueue::from_index(index);
             for _ in 0..self.spare_start {
-                Self::add(&family.spare, &family.spare_made, device, queue)?;
+                self.add(family, Reservoir::Spare, device, queue)?;
             }
             for _ in 0..self.background_start {
-                Self::add(&family.background, &family.background_made, device, queue)?;
+                self.add(family, Reservoir::Background, device, queue)?;
             }
         }
         Ok(())
     }
 
-    /// One more pool of `queue` in `reservoir`, counted; its parts made.
+    /// One more pool of `queue` for the reservoir `which` of `family`, counted; its parts made. It
+    /// enters the reservoir once its queue owes no place in the array of its token; until then, it
+    /// waits on the way back for the next service point, never for the token.
     fn add(
-        reservoir: &ArrayQueue<CommandPool>,
-        made: &AtomicUsize,
+        &self,
+        family: &Family,
+        which: Reservoir,
         device: &BridgeDevice,
         queue: NativeQueue,
     ) -> Result<(), BridgeError> {
+        let (reservoir, made, _) = family.reservoir(which);
         let pool = device.ready_pool(queue)?;
-        if reservoir.push(pool).is_ok() {
+        if !device.timelines().owes_nothing(queue) {
+            made.fetch_add(1, Ordering::Relaxed);
+            self.send_back(pool, Origin::of(which));
+        } else if reservoir.push(pool).is_ok() {
             made.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
@@ -208,17 +242,18 @@ impl PoolHome {
     }
 
     /// At a service point (§3.10): the places the arrays of the submission tokens owe are taken
-    /// where their token is home (§3.11); every pool on the way back that is free goes back to its
-    /// reservoir, the others wait for the next point; then each reservoir grows by its refusals
-    /// since the last point, up to its bound. The growths allocate (off the image); the rest does
-    /// not.
+    /// where their token is home (§3.11); every pool on the way back that is free, and whose queue
+    /// owes no place, goes back to its reservoir, the others wait for the next point; then each
+    /// reservoir grows by its refusals since the last point, up to its bound. The growths allocate
+    /// (off the image); the rest does not.
     pub(crate) fn serve(&self, device: &BridgeDevice) {
-        device.timelines().take_owed_places();
+        let timelines = device.timelines();
+        timelines.take_owed_places();
         for _ in 0..self.returning.len() {
             let Some((pool, origin)) = self.returning.pop() else {
                 break;
             };
-            if pool.is_free() {
+            if pool.is_free() && timelines.owes_nothing(pool.queue()) {
                 self.put_back(pool, origin);
             } else {
                 self.send_back(pool, origin);
@@ -226,39 +261,23 @@ impl PoolHome {
         }
         for (index, family) in self.families.iter().enumerate() {
             let queue = NativeQueue::from_index(index);
-            self.grow(
-                &family.spare,
-                &family.spare_made,
-                &family.spare_refused,
-                self.spare_bound,
-                device,
-                queue,
-            );
-            self.grow(
-                &family.background,
-                &family.background_made,
-                &family.background_refused,
-                self.background_bound,
-                device,
-                queue,
-            );
+            self.grow(family, Reservoir::Spare, device, queue);
+            self.grow(family, Reservoir::Background, device, queue);
         }
     }
 
-    /// Grows `reservoir` by its refusals since the last service point, up to `bound`.
-    fn grow(
-        &self,
-        reservoir: &ArrayQueue<CommandPool>,
-        made: &AtomicUsize,
-        refused: &AtomicUsize,
-        bound: usize,
-        device: &BridgeDevice,
-        queue: NativeQueue,
-    ) {
+    /// Grows the reservoir `which` of `family` by its refusals since the last service point, up
+    /// to its bound.
+    fn grow(&self, family: &Family, which: Reservoir, device: &BridgeDevice, queue: NativeQueue) {
+        let (_, made, refused) = family.reservoir(which);
+        let bound = match which {
+            Reservoir::Spare => self.spare_bound,
+            Reservoir::Background => self.background_bound,
+        };
         let asked = refused.swap(0, Ordering::Relaxed);
         let room = bound.saturating_sub(made.load(Ordering::Relaxed));
         for _ in 0..asked.min(room) {
-            if Self::add(reservoir, made, device, queue).is_err() {
+            if self.add(family, which, device, queue).is_err() {
                 return;
             }
             self.grown.fetch_add(1, Ordering::Relaxed);
@@ -505,6 +524,7 @@ mod tests {
     use crate::common::{FAULT_DELAY, allocations, options, paths};
     use crate::device::open;
     use crate::epoch::BatchKind;
+    use crate::queue::ApiPath;
     use crate::test_support::Must;
 
     /// `pools_are_reserved_without_allocation` (F15, P115): two workers whose
@@ -620,6 +640,46 @@ mod tests {
                 "{api:?}: back with the spares"
             );
         }
+    }
+
+    /// `pool_growth_during_a_submission_waits_for_nothing` (§3.10, §3.11): under Metal 4, a
+    /// reservoir grown while a submission holds the token of its queue waits for nothing: the pool
+    /// made stays out of its reservoir, its place owed, and stays out at a service point that
+    /// finds the token held again; the service point after, the token home, takes the place and
+    /// puts the pool in.
+    #[test]
+    fn pool_growth_during_a_submission_waits_for_nothing() {
+        let Some((adapter, api)) = paths().into_iter().find(|(_, api)| *api == ApiPath::Metal4)
+        else {
+            eprintln!("skipped: no adapter of this machine takes Metal 4");
+            return;
+        };
+        let mut opened = open(adapter, &options(api)).must();
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let _taken = device.take_background_pool(queue).must();
+        assert!(device.take_background_pool(queue).is_err(), "refused once");
+        let places = device.timelines().array_capacity(queue);
+        for _ in 0..2 {
+            let held = opened.device.timelines().take_token(queue).must();
+            opened.service.service(&opened.device).must();
+            drop(held);
+            let device = &opened.device;
+            assert_eq!(device.pool_counts().grown, 1);
+            assert_eq!(
+                device.pool_home().len(queue, Reservoir::Background),
+                0,
+                "the pool made waits out of its reservoir"
+            );
+            assert_eq!(device.timelines().array_capacity(queue), places, "its place owed");
+        }
+        opened.service.service(&opened.device).must();
+        let device = &opened.device;
+        assert_eq!(device.timelines().array_capacity(queue), places + 1);
+        assert!(
+            device.take_background_pool(queue).is_ok(),
+            "in its reservoir once its place is taken"
+        );
     }
 
     /// `pool_of_a_dead_thread_returns_to_its_reservoir` (§3.10): a thread that dies

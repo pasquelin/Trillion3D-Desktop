@@ -273,6 +273,13 @@ impl QueueTimelines {
         }
     }
 
+    /// Whether `queue` owes no place of its array: one atomic read.
+    pub(crate) fn owes_nothing(&self, queue: NativeQueue) -> bool {
+        self.queues
+            .get(queue.0)
+            .is_none_or(|timeline| timeline.owed.load(Ordering::Relaxed) == 0)
+    }
+
     /// The places `timeline` owes, taken if its box is home: one pop, one growth, one push.
     fn take_owed(timeline: &QueueTimeline) {
         if timeline.owed.load(Ordering::Relaxed) == 0 {
