@@ -6,8 +6,13 @@
 //! position, so the automaton takes up the start of the program at every byte while nothing is
 //! found; `^` passes only at the very start of the text, which makes the starting state one of
 //! its own; `$` passes only through the column of the end of the text.
+//!
+//! Building allocates nothing per step: a step works in lists taken once, emptied and used
+//! again, and only a state found for the first time takes lists of its own, at their exact
+//! length, its paths on two ranks of 32 bits.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 use super::PatternError;
 use super::syntax::{Inst, Program};
@@ -26,13 +31,19 @@ pub(crate) struct Tables {
     pub(crate) stride: u16,
 }
 
+/// A rank of 32 bits as an index; refused, as a program too big, on a target whose `usize` is
+/// narrower and does not reach it.
+fn index(rank: u32) -> Result<usize, PatternError> {
+    usize::try_from(rank).map_err(|_| PatternError::Program)
+}
+
 /// The next node of a tree of bytes, or the end of the character.
 #[derive(Clone, Copy)]
 struct Edge {
     low: u8,
     high: u8,
     /// The node the edge leads to; `None` once the character is read whole.
-    to: Option<usize>,
+    to: Option<u32>,
 }
 
 /// The bytes of the characters of one set, as a tree: from its root, the first byte of each
@@ -43,10 +54,16 @@ struct ByteTree {
 
 /// Fixed (structure): the root of a tree of bytes, its first node: an instruction about to read
 /// its character.
-const ROOT: usize = 0;
+const ROOT: u32 = 0;
+
+/// Fixed (structure): the first instruction of a program, where the search of a pattern starts,
+/// and starts again at every byte.
+const FIRST_INSTRUCTION: u32 = 0;
 
 impl ByteTree {
-    fn of(set: &[(u32, u32)]) -> Self {
+    /// The tree of `set`. A tree holds a few nodes per interval of its set: the rank of a node
+    /// fits 32 bits, or the set holds too many intervals.
+    fn of(set: &[(u32, u32)]) -> Result<Self, PatternError> {
         let mut tree = Self {
             nodes: vec![Vec::new()],
         };
@@ -56,56 +73,102 @@ impl ByteTree {
                 continue;
             };
             for &(low, high) in leading {
-                node = tree.child(node, low, high);
+                node = tree.child(node, low, high)?;
             }
-            tree.nodes[node].push(Edge {
+            tree.nodes[index(node)?].push(Edge {
                 low: last.0,
                 high: last.1,
                 to: None,
             });
         }
-        tree
+        Ok(tree)
     }
 
     /// The node `node` leads to through `low..=high`, made if none does yet.
-    fn child(&mut self, node: usize, low: u8, high: u8) -> usize {
+    fn child(&mut self, node: u32, low: u8, high: u8) -> Result<u32, PatternError> {
+        let node = index(node)?;
         let found = self.nodes[node]
             .iter()
             .find(|edge| edge.low == low && edge.high == high)
             .and_then(|edge| edge.to);
         if let Some(to) = found {
-            return to;
+            return Ok(to);
         }
-        let to = self.nodes.len();
+        let to = u32::try_from(self.nodes.len()).map_err(|_| PatternError::Intervals)?;
         self.nodes.push(Vec::new());
         self.nodes[node].push(Edge {
             low,
             high,
             to: Some(to),
         });
-        to
+        Ok(to)
     }
 }
 
-/// A state of the automaton being built: the paths still alive, each an instruction that reads
-/// a character and how far into its bytes (`ROOT` before the first); the `$` that wait for the
-/// end of the text; and whether this is the very start of the text.
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct Key {
-    paths: Vec<(usize, usize)>,
-    ends: Vec<usize>,
+/// A path alive in a state of the automaton being built: an instruction that reads a character,
+/// and the node of its tree of bytes it has reached (`ROOT` before the first byte). Two ranks
+/// of 32 bits: eight bytes, the least a pair takes once aligned, and the rank of an instruction
+/// does not hang on the most the build setting admits.
+type Path = (u32, u32);
+
+/// A state of the automaton being built, held once: the paths still alive, the `$` that wait
+/// for the end of the text, whether it is the very start of the text, each list at its exact
+/// length; and the state found before it with the same hash.
+struct State {
+    paths: Box<[Path]>,
+    ends: Box<[u32]>,
     at_start: bool,
+    same_hash_before: Option<usize>,
 }
 
-/// What a closure reaches without reading a byte.
+/// The states found so far, in the order of their rows, found again by a hash of what they
+/// hold: a new state takes its own lists, a step none.
 #[derive(Default)]
-struct Closure {
-    paths: Vec<(usize, usize)>,
-    ends: Vec<usize>,
-    found: bool,
+struct States {
+    states: Vec<State>,
+    /// The last state found of each hash.
+    last_of_hash: HashMap<u64, usize>,
+    hasher: BuildHasherDefault<DefaultHasher>,
 }
 
-/// The program and the trees of its instructions, while the automaton is built.
+impl States {
+    fn len(&self) -> usize {
+        self.states.len()
+    }
+
+    /// The paths, the `$` waiting and whether it is the start, of the state `state`.
+    fn get(&self, state: usize) -> (&[Path], &[u32], bool) {
+        let state = &self.states[state];
+        (&state.paths, &state.ends, state.at_start)
+    }
+
+    /// The state that holds `paths`, `ends` and `at_start`, of hash `hash`, if one does.
+    fn find(&self, hash: u64, paths: &[Path], ends: &[u32], at_start: bool) -> Option<usize> {
+        let mut candidate = self.last_of_hash.get(&hash).copied();
+        while let Some(state) = candidate {
+            if self.get(state) == (paths, ends, at_start) {
+                return Some(state);
+            }
+            candidate = self.states[state].same_hash_before;
+        }
+        None
+    }
+
+    /// Adds the state that holds `paths`, `ends` and `at_start`, of hash `hash`, last.
+    fn add(&mut self, hash: u64, paths: &[Path], ends: &[u32], at_start: bool) {
+        let state = self.states.len();
+        let same_hash_before = self.last_of_hash.insert(hash, state);
+        self.states.push(State {
+            paths: paths.into(),
+            ends: ends.into(),
+            at_start,
+            same_hash_before,
+        });
+    }
+}
+
+/// The program and the trees of its instructions, while the automaton is built, and the lists
+/// each step works in: taken once, emptied and used again at every step.
 struct Builder<'p> {
     program: &'p Program,
     /// The tree of bytes of each instruction that reads a character, by its rank in `trees`.
@@ -114,33 +177,45 @@ struct Builder<'p> {
     /// The round each instruction was last reached in, so that a closure takes it once.
     seen: Vec<u32>,
     round: u32,
-    pending: Vec<usize>,
+    /// The instructions a closure has still to follow.
+    pending: Vec<u32>,
+    /// What the last step reached: the paths, the `$` waiting, and whether the pattern is found.
+    paths: Vec<Path>,
+    ends: Vec<u32>,
+    found: bool,
 }
 
 impl<'p> Builder<'p> {
-    fn new(program: &'p Program) -> Self {
+    fn new(program: &'p Program) -> Result<Self, PatternError> {
         let mut trees = Vec::new();
         let mut known: HashMap<CharSet, usize> = HashMap::new();
-        let tree_of = program
-            .insts
-            .iter()
-            .map(|&inst| {
-                let set = char_set(inst, &program.intervals)?;
-                let rank = *known.entry(set).or_insert_with_key(|set| {
-                    trees.push(ByteTree::of(set));
+        let mut tree_of = Vec::with_capacity(program.insts.len());
+        for &inst in &program.insts {
+            let Some(set) = char_set(inst, &program.intervals) else {
+                tree_of.push(None);
+                continue;
+            };
+            let rank = match known.get(&set) {
+                Some(&rank) => rank,
+                None => {
+                    trees.push(ByteTree::of(&set)?);
+                    known.insert(set, trees.len() - 1);
                     trees.len() - 1
-                });
-                Some(rank)
-            })
-            .collect();
-        Self {
+                }
+            };
+            tree_of.push(Some(rank));
+        }
+        Ok(Self {
             program,
             tree_of,
             trees,
             seen: vec![0; program.insts.len()],
             round: 0,
             pending: Vec::new(),
-        }
+            paths: Vec::new(),
+            ends: Vec::new(),
+            found: false,
+        })
     }
 
     /// The classes of the bytes no edge of any tree tells apart, and a byte of each.
@@ -169,16 +244,24 @@ impl<'p> Builder<'p> {
         (classes, representatives)
     }
 
-    /// The paths, the `$` waiting and whether the pattern is found, from the instructions
-    /// `from`, without reading a byte; `^` passes when `at_start`, `$` when `at_end`.
-    fn close(&mut self, from: &[usize], at_start: bool, at_end: bool) -> Closure {
-        self.round += 1;
-        let round = self.round;
-        let mut closure = Closure::default();
+    /// Empties what a step reached, and starts it from `from`.
+    fn begin(&mut self, from: &[u32]) {
+        self.paths.clear();
+        self.ends.clear();
         self.pending.clear();
         self.pending.extend_from_slice(from);
+    }
+
+    /// Adds to what the step reached the paths, the `$` waiting and whether the pattern is
+    /// found, from the instructions pending, without reading a byte; `^` passes when
+    /// `at_start`, `$` when `at_end`.
+    fn close(&mut self, at_start: bool, at_end: bool) -> Result<(), PatternError> {
+        self.round += 1;
+        let round = self.round;
+        self.found = false;
         while let Some(pc) = self.pending.pop() {
-            let (Some(seen), Some(&inst)) = (self.seen.get_mut(pc), self.program.insts.get(pc))
+            let at = index(pc)?;
+            let (Some(seen), Some(&inst)) = (self.seen.get_mut(at), self.program.insts.get(at))
             else {
                 continue;
             };
@@ -186,7 +269,7 @@ impl<'p> Builder<'p> {
                 continue;
             }
             *seen = round;
-            let after = pc + 1;
+            let after = pc.checked_add(1);
             match inst {
                 Inst::Jump(relative) => self.pending.extend(target(pc, relative)),
                 Inst::Split(first, second) => {
@@ -194,83 +277,92 @@ impl<'p> Builder<'p> {
                     self.pending.extend(target(pc, second));
                     self.pending.extend(target(pc, first));
                 }
-                Inst::Start if at_start => self.pending.push(after),
-                Inst::End if at_end => self.pending.push(after),
-                Inst::End => closure.ends.push(pc),
+                Inst::Start if at_start => self.pending.extend(after),
+                Inst::End if at_end => self.pending.extend(after),
+                Inst::End => self.ends.push(pc),
                 Inst::Start => {}
-                Inst::Match => closure.found = true,
-                _ => closure.paths.push((pc, ROOT)),
+                Inst::Match => self.found = true,
+                _ => self.paths.push((pc, ROOT)),
             }
         }
-        closure
+        Ok(())
     }
 
-    /// The state the paths of `closure` and `partial` (paths inside a character) make, or the
-    /// dead or the found state.
-    fn state_of(closure: Closure, mut partial: Vec<(usize, usize)>, at_start: bool) -> Next {
-        if closure.found {
-            return Next::Found;
+    /// The row of the state the step reached, `at_start` or not: the dead or the found one, one
+    /// found before, or a new one, refused once the table of rows of `stride` would pass
+    /// `PATTERN_TABLE_ENTRIES_MOST` entries.
+    fn reached(
+        &mut self,
+        states: &mut States,
+        at_start: bool,
+        stride: usize,
+    ) -> Result<usize, PatternError> {
+        if self.found {
+            return Ok(FOUND_ROW);
         }
-        partial.extend(closure.paths);
-        partial.sort_unstable();
-        partial.dedup();
-        let mut ends = closure.ends;
-        ends.sort_unstable();
-        ends.dedup();
-        if partial.is_empty() && ends.is_empty() {
-            return Next::Dead;
+        self.paths.sort_unstable();
+        self.paths.dedup();
+        self.ends.sort_unstable();
+        self.ends.dedup();
+        if self.paths.is_empty() && self.ends.is_empty() {
+            return Ok(DEAD_ROW);
         }
-        Next::Key(Key {
-            paths: partial,
-            ends,
-            at_start,
-        })
+        // The dead and the found states come first.
+        let first = FOUND_ROW + 1;
+        let hash = states.hasher.hash_one((&self.paths, &self.ends, at_start));
+        if let Some(state) = states.find(hash, &self.paths, &self.ends, at_start) {
+            return Ok(state + first);
+        }
+        let row = states.len() + first;
+        let fits = (row + 1)
+            .checked_mul(stride)
+            .is_some_and(|entries| entries <= PATTERN_TABLE_ENTRIES_MOST);
+        if !fits {
+            return Err(PatternError::Table);
+        }
+        states.add(hash, &self.paths, &self.ends, at_start);
+        Ok(row)
     }
 
-    /// The state after `key` reads `byte`.
-    fn step(&mut self, key: &Key, byte: u8) -> Next {
+    /// Steps from the state `state` of `states` through `byte`.
+    fn step(&mut self, states: &States, state: usize, byte: u8) -> Result<(), PatternError> {
         // The search takes up the start of the program at every byte.
-        let mut whole = vec![0];
-        let mut partial = Vec::new();
-        for &(pc, node) in &key.paths {
+        self.begin(&[FIRST_INSTRUCTION]);
+        let (paths, _, _) = states.get(state);
+        for &(pc, node) in paths {
             let Some(tree) = self
                 .tree_of
-                .get(pc)
+                .get(index(pc)?)
                 .copied()
                 .flatten()
                 .and_then(|rank| self.trees.get(rank))
             else {
                 continue;
             };
-            for edge in &tree.nodes[node] {
+            for edge in &tree.nodes[index(node)?] {
                 if (edge.low..=edge.high).contains(&byte) {
                     match edge.to {
-                        Some(to) => partial.push((pc, to)),
-                        None => whole.push(pc + 1),
+                        Some(to) => self.paths.push((pc, to)),
+                        None => self.pending.extend(pc.checked_add(1)),
                     }
                 }
             }
         }
-        let closure = self.close(&whole, false, false);
-        Self::state_of(closure, partial, false)
+        self.close(false, false)
     }
 
-    /// Whether the pattern is found when the text ends in `key`.
-    fn found_at_end(&mut self, key: &Key) -> bool {
-        self.close(&key.ends, key.at_start, true).found
+    /// Whether the pattern is found when the text ends in the state `state` of `states`.
+    fn found_at_end(&mut self, states: &States, state: usize) -> Result<bool, PatternError> {
+        let (_, ends, at_start) = states.get(state);
+        self.begin(ends);
+        self.close(at_start, true)?;
+        Ok(self.found)
     }
 }
 
 /// The target of a relative jump at `at`.
-fn target(at: usize, relative: i16) -> Option<usize> {
-    at.checked_add_signed(isize::from(relative))
-}
-
-/// A state reached: the dead one, the found one, or one of the program.
-enum Next {
-    Dead,
-    Found,
-    Key(Key),
+fn target(at: u32, relative: i16) -> Option<u32> {
+    at.checked_add_signed(i32::from(relative))
 }
 
 /// The automaton as built, before it is made minimal: a row of `stride` states per state.
@@ -285,55 +377,30 @@ struct Raw {
 /// Builds the automaton of `program` by sets of states; refused once its table passes
 /// `PATTERN_TABLE_ENTRIES_MOST` entries, its row as wide as the bytes it tells apart.
 fn build(program: &Program) -> Result<Raw, PatternError> {
-    let mut builder = Builder::new(program);
+    let mut builder = Builder::new(program)?;
     let (classes, representatives) = builder.byte_classes();
     let stride = representatives.len() + END_COLUMNS;
-    let fits = |states: usize| {
-        states
-            .checked_mul(stride)
-            .is_some_and(|entries| entries <= PATTERN_TABLE_ENTRIES_MOST)
-    };
-    // The states ranked so far, and those whose row is still to write, in the order of their
-    // rank.
-    let mut known: HashMap<Key, usize> = HashMap::new();
-    let mut unwritten: VecDeque<Key> = VecDeque::new();
-    let mut rank_of = |next: Next, unwritten: &mut VecDeque<Key>| -> Result<usize, PatternError> {
-        let key = match next {
-            Next::Dead => return Ok(DEAD_ROW),
-            Next::Found => return Ok(FOUND_ROW),
-            Next::Key(key) => key,
-        };
-        if let Some(&rank) = known.get(&key) {
-            return Ok(rank);
-        }
-        // The dead and the found states come first.
-        let row = known.len() + FOUND_ROW + 1;
-        if !fits(row + 1) {
-            return Err(PatternError::Table);
-        }
-        known.insert(key.clone(), row);
-        unwritten.push_back(key);
-        Ok(row)
-    };
-    let starting = builder.close(&[0], true, false);
-    let start = rank_of(
-        Builder::state_of(starting, Vec::new(), true),
-        &mut unwritten,
-    )?;
+    let mut states = States::default();
+    builder.begin(&[FIRST_INSTRUCTION]);
+    builder.close(true, false)?;
+    let start = builder.reached(&mut states, true, stride)?;
     let mut next = Vec::new();
     for special in [DEAD_ROW, FOUND_ROW] {
         next.extend(std::iter::repeat_n(special, stride));
     }
-    while let Some(key) = unwritten.pop_front() {
+    // Each state writes its row, in the order the states are found; a row may find more.
+    let mut state = 0;
+    while state < states.len() {
         for &byte in &representatives {
-            let state = builder.step(&key, byte);
-            next.push(rank_of(state, &mut unwritten)?);
+            builder.step(&states, state, byte)?;
+            next.push(builder.reached(&mut states, false, stride)?);
         }
-        next.push(if builder.found_at_end(&key) {
+        next.push(if builder.found_at_end(&states, state)? {
             FOUND_ROW
         } else {
             DEAD_ROW
         });
+        state += 1;
     }
     Ok(Raw {
         states: next.len() / stride,
