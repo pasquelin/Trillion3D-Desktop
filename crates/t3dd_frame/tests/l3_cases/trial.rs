@@ -116,6 +116,24 @@ pub fn breaker(world: &mut World) -> Result<(), EcsError> {
     Ok(())
 }
 
+/// While set, the step of `trial.holder` waits: its lot of steps stays in flight.
+pub static HOLD: AtomicBool = AtomicBool::new(false);
+
+/// Set when `trial.holder` began a step held.
+pub static ENTERED: AtomicBool = AtomicBool::new(false);
+
+/// Holds its step while `HOLD` is set.
+#[system(module = "trial", exclusive)]
+pub fn holder(_world: &mut World) -> Result<(), EcsError> {
+    if HOLD.load(Ordering::Acquire) {
+        ENTERED.store(true, Ordering::Release);
+    }
+    while HOLD.load(Ordering::Acquire) {
+        std::thread::yield_now();
+    }
+    Ok(())
+}
+
 /// A system of the core of the engine: no flag of presence.
 pub fn core(decl: &'static t3dd_ecs::SystemDecl) -> StepSystem {
     StepSystem {

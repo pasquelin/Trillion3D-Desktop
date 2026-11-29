@@ -211,7 +211,7 @@ pub struct ImageOutcome {
     pub returned: u32,
 }
 
-/// The counts the conductor keeps, read by `frame.status`.
+/// The counts the conductor keeps (`FrameConductor::status`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct ConductorStatus {
     /// Its cycles.
@@ -776,14 +776,14 @@ impl FrameConductor {
         Some(self.entry(track)?.steps)
     }
 
-    /// The steps `track` skipped asleep, as if they were played (`frame.status`).
+    /// The steps `track` skipped asleep, as if they were played.
     pub fn steps_slept(&self, track: TrackId) -> Option<u64> {
         self.tracks.get(track).map(SimTrack::steps_slept)
     }
 
     /// The sleeps `track` asked in a mode of its clock without the jump over the steps slept
-    /// (`lockstep`, `external`, a variable step), held awake: what `frame.status` says keeps it
-    /// awake, with the mode (`idle::jumps_slept_steps`).
+    /// (`lockstep`, `external`, a variable step), held awake by that mode
+    /// (`idle::jumps_slept_steps`).
     pub fn sleeps_held(&self, track: TrackId) -> Option<u64> {
         Some(self.entry(track)?.sleeps_held)
     }
@@ -838,7 +838,7 @@ impl FrameConductor {
         Some((stage.images, stage.refused))
     }
 
-    /// The steps `output` skipped (`frame.output.steps_skipped`; `frame.status` shows it).
+    /// The steps `output` skipped (`frame.output.steps_skipped`).
     pub fn steps_skipped(&self, output: OutputId) -> Option<u64> {
         Some(self.stages.get(usize::from(output.0))?.skipped)
     }
@@ -1518,7 +1518,7 @@ impl FrameConductor {
     }
 
     /// The slots of the ring of `track`: the value of `frame.pipeline.slots` asked, and the
-    /// value in effect. `frame.status` shows both.
+    /// value in effect.
     pub fn pipeline_slots(&self, track: TrackId) -> Option<(usize, usize)> {
         let entry = self.entry(track)?;
         Some((self.settings.pipeline_slots, entry.ring.slots()))
@@ -1545,8 +1545,8 @@ impl FrameConductor {
     }
 
     /// Grows the ring of every track to the slots its cadence needs under the phase master,
-    /// off the frame: when a stage is added. A change of cadence in a reload grows them at the
-    /// reload.
+    /// off the frame: when a stage is added. The ring a raise holds and the ring a reload that
+    /// waits asks for grow with it; a ring a reload out brings back grows as it is put in place.
     fn grow_rings(&mut self) {
         let wanted: Vec<(TrackId, usize)> = self
             .tracks

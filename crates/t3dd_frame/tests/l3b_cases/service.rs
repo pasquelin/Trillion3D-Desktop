@@ -15,6 +15,7 @@ use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate, SettingsFanout};
 use t3dd_frame::settings::FrameServiceSettings;
 use t3dd_frame::step::StepSystem;
+use t3dd_frame::track::SimTrack;
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::{FileSettings, SETTING_MODULE, SettingsService};
 use t3dd_settings::{
@@ -148,10 +149,15 @@ pub(crate) fn served(
 /// Pauses `track` at the time of the conductor.
 pub(crate) fn pause(rig: &mut Rig, track: TrackId) {
     let now = rig.conductor.time();
-    let Some(sim) = rig.conductor.tracks_mut().get_mut(track) else {
-        panic!("the track {} to pause", track.to_raw());
-    };
-    let _ = sim.pause(now);
+    let _ = sim_of(rig, track).pause(now);
+}
+
+/// The track `track` of `rig`, which the test made: the test fails when it is missing.
+pub(crate) fn sim_of(rig: &mut Rig, track: TrackId) -> &mut SimTrack {
+    match rig.conductor.tracks_mut().get_mut(track) {
+        Some(sim) => sim,
+        None => panic!("no track {}", track.to_raw()),
+    }
 }
 
 #[test]

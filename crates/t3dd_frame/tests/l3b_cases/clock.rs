@@ -14,7 +14,6 @@ use std::sync::Arc;
 
 use t3dd_base::{HasErrorCode, NameKey, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::change::{VersionRange, WorldVersion};
-use t3dd_ecs::{EcsError, World, system};
 use t3dd_frame::clock::{CatchupLimits, ClockMode, SimSpeed};
 use t3dd_frame::conductor::{
     FrameSettings, MAIN_OUTPUT, ServiceBundle, ServiceDemand, ServiceSource, TrackClockSettings,
@@ -34,11 +33,11 @@ use super::STEPS_TO_SLEEP;
 use super::boundary::AWAKE;
 use super::commands::{project_write, project_writes};
 use super::service::{
-    home_service, pause, served, service_held, service_with_node, two_tracks_of, two_tracks_served,
-    two_tracks_with,
+    home_service, pause, served, service_held, service_with_node, sim_of, two_tracks_of,
+    two_tracks_served, two_tracks_with,
 };
 use super::trial::{
-    SECOND, TestSettings, add_served_track, core, play, service_graph, service_lots,
+    HOLD, HOLDER, SECOND, TestSettings, add_served_track, core, play, service_graph, service_lots,
 };
 use crate::l2_common::facts::session_write;
 use crate::l2_common::journal::journal_lines_after;
@@ -316,15 +315,12 @@ fn a_track_keeps_its_own_substeps_when_a_stage_is_added() {
         // In lockstep, a stage added: the steps per image follow the phase master, as the
         // track reads them.
         let now = rig.conductor.time();
-        if let Some(sim) = rig.conductor.tracks_mut().get_mut(other) {
-            sim.clock.set_mode(ClockMode::Lockstep, now);
-        }
+        sim_of(&mut rig, other)
+            .clock
+            .set_mode(ClockMode::Lockstep, now);
         let graph = rig.install(image_graph(&rig.scheduler, &images));
         rig.add_stage(key("side"), TestStage::new(graph, 30, start));
         assert_eq!(substeps_of(&rig, other), Some(3));
-        // A track that reads `auto` follows the new phase master, whatever waits or is out.
-        master_moved_with_a_reload_waiting();
-        master_moved_with_steps_out();
     });
 }
 
@@ -348,108 +344,101 @@ fn image_stage(rig: &mut Rig, name: NameKey, hz: u32, images: &Arc<ImageProbe>) 
 /// of 1/120 s, `auto`, are 2 per image.
 fn in_lockstep_at_60(rig: &mut Rig, track: TrackId, images: &Arc<ImageProbe>) {
     let start = rig.conductor.time();
-    if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-        sim.clock.set_mode(ClockMode::Lockstep, start);
-    }
+    sim_of(rig, track)
+        .clock
+        .set_mode(ClockMode::Lockstep, start);
     image_stage(rig, key("first"), 60, images);
     assert_eq!(substeps_of(rig, track), Some(2));
 }
 
-/// A track in lockstep whose reload, made under the first master, waits at home, refused by its
-/// world: the new master gives it 4 steps per image at once, and the reload that waited, made
-/// for 2, is never applied over them.
+/// A track in lockstep that reads `auto`, whose reload, made under the first master, waits at
+/// home, refused by its world: the new master gives it 4 steps per image at once, and the reload
+/// that waited, made for 2, is never applied over them.
+#[test]
 fn master_moved_with_a_reload_waiting() {
-    let open = Arc::new(AtomicBool::new(false));
-    let (mut rig, main, track) = two_tracks_with(
-        &SETS,
-        |service| {
-            let index = service.registry().decl_index();
-            let entry = project_write(
-                index,
-                "frame.sim.max_backlog_ticks",
-                SettingValue::Unsigned(30),
-                1,
-            );
-            assert!(service.push(entry).is_ok());
-        },
-        None,
-        &[core(&SECOND)],
-        |rig| service_opening_a_step(rig, &open),
-    );
-    // Paused: no lot of steps meets the step its lot of service leaves open.
-    pause(&mut rig, track);
-    let images = Arc::new(ImageProbe::default());
-    in_lockstep_at_60(&mut rig, track, &images);
-    open.store(true, Ordering::Release);
-    rig.ask_service(main);
-    // The track paused paces nothing: the master follows its cadence, and the conductor rests.
-    let at = rig.conductor.time();
-    rig.settle(at);
-    assert_eq!(rig.conductor.status().clock_reloads_refused, 1);
-    // The main output, 30 images a second, becomes the phase master.
-    image_stage(&mut rig, MAIN_OUTPUT, 30, &images);
-    assert_eq!(substeps_of(&rig, track), Some(4));
-    // The next lot of service of the track reloads its clock under the new master.
-    open.store(false, Ordering::Release);
-    rig.ask_service(track);
-    rig.settle(at);
-    assert_eq!(
-        limits(&rig, track).map(|limits| limits.max_backlog_ticks),
-        Some(30)
-    );
-    assert_eq!(substeps_of(&rig, track), Some(4));
-}
-
-/// While set, a step of a track that plays `held_step` waits before it ends: its lot of steps
-/// stays out.
-static STEP_HELD: AtomicBool = AtomicBool::new(false);
-
-/// Waits while `STEP_HELD` holds.
-#[system(module = "trial", exclusive)]
-fn held_step(_world: &mut World) -> Result<(), EcsError> {
-    while STEP_HELD.load(Ordering::Acquire) {
-        std::thread::yield_now();
-    }
-    Ok(())
-}
-
-/// A track in lockstep whose lot of steps is out when the new master comes: it takes its 4 steps
-/// per image when that lot comes back, before any lot of service.
-fn master_moved_with_steps_out() {
-    let (mut rig, _, track) = two_tracks_with(
-        &SETS,
-        |_| {},
-        None,
-        &[core(&SECOND), core(&HELD_STEP)],
-        |rig| service_graph(rig, ServiceTemplate::track()),
-    );
-    let images = Arc::new(ImageProbe::default());
-    in_lockstep_at_60(&mut rig, track, &images);
-    let start = rig.conductor.time();
-    let served_before = service_lots(&rig, track);
-    let mut step = 0;
-    {
-        let _held = Lift::holding(&STEP_HELD);
-        wait_for("a lot of steps of the track out", || {
-            step += 1;
-            rig.cycle(Nanos(start.0 + step * STEP_120));
-            // No lot of service launched: the lot out is a lot of steps.
-            assert_eq!(
-                service_lots(&rig, track),
-                served_before,
-                "a lot of service out"
-            );
-            rig.conductor.in_flight_of(track)
-        });
+    within(|| {
+        let open = Arc::new(AtomicBool::new(false));
+        let (mut rig, main, track) = two_tracks_with(
+            &SETS,
+            |service| {
+                let index = service.registry().decl_index();
+                let entry = project_write(
+                    index,
+                    "frame.sim.max_backlog_ticks",
+                    SettingValue::Unsigned(30),
+                    1,
+                );
+                assert!(service.push(entry).is_ok());
+            },
+            None,
+            &[core(&SECOND)],
+            |rig| service_opening_a_step(rig, &open),
+        );
+        // Paused: no lot of steps meets the step its lot of service leaves open.
+        pause(&mut rig, track);
+        let images = Arc::new(ImageProbe::default());
+        in_lockstep_at_60(&mut rig, track, &images);
+        open.store(true, Ordering::Release);
+        rig.ask_service(main);
+        // The track paused paces nothing: the master follows its cadence, and the conductor rests.
+        let at = rig.conductor.time();
+        rig.settle(at);
+        assert_eq!(rig.conductor.status().clock_reloads_refused, 1);
+        // The main output, 30 images a second, becomes the phase master.
         image_stage(&mut rig, MAIN_OUTPUT, 30, &images);
-        assert_eq!(substeps_of(&rig, track), Some(2), "out: followed when back");
-    }
-    let at = Nanos(start.0 + step * STEP_120);
-    wait_for("the lot of steps of the track back", || {
-        rig.cycle(at);
-        !rig.conductor.in_flight_of(track) || service_lots(&rig, track) > served_before
+        assert_eq!(substeps_of(&rig, track), Some(4));
+        // The next lot of service of the track reloads its clock under the new master.
+        open.store(false, Ordering::Release);
+        rig.ask_service(track);
+        rig.settle(at);
+        assert_eq!(
+            limits(&rig, track).map(|limits| limits.max_backlog_ticks),
+            Some(30)
+        );
+        assert_eq!(substeps_of(&rig, track), Some(4));
     });
-    assert_eq!(substeps_of(&rig, track), Some(4));
+}
+
+/// A track in lockstep that reads `auto`, whose lot of steps is out when the new master comes:
+/// it takes its 4 steps per image when that lot comes back, before any lot of service.
+#[test]
+fn master_moved_with_steps_out() {
+    within(|| {
+        let (mut rig, _, track) = two_tracks_with(
+            &SETS,
+            |_| {},
+            None,
+            &[core(&SECOND), core(&HOLDER)],
+            |rig| service_graph(rig, ServiceTemplate::track()),
+        );
+        let images = Arc::new(ImageProbe::default());
+        in_lockstep_at_60(&mut rig, track, &images);
+        let start = rig.conductor.time();
+        let served_before = service_lots(&rig, track);
+        let mut step = 0;
+        {
+            let _held = Lift::holding(&HOLD);
+            wait_for("a lot of steps of the track out", || {
+                step += 1;
+                rig.cycle(Nanos(start.0 + step * STEP_120));
+                // No lot of service launched: the lot out is a lot of steps.
+                assert_eq!(
+                    service_lots(&rig, track),
+                    served_before,
+                    "a lot of service out"
+                );
+                rig.conductor.in_flight_of(track)
+            });
+            image_stage(&mut rig, MAIN_OUTPUT, 30, &images);
+            assert_eq!(substeps_of(&rig, track), Some(2), "out: followed when back");
+        }
+        let at = Nanos(start.0 + step * STEP_120);
+        wait_for("the lot of steps of the track back", || {
+            rig.cycle(at);
+            !rig.conductor.in_flight_of(track) || service_lots(&rig, track) > served_before
+        });
+        assert_eq!(substeps_of(&rig, track), Some(4));
+    });
 }
 
 #[test]
@@ -486,9 +475,9 @@ const RELOADS_WARM: u64 = 2;
 /// The reloads of the ring a test counts.
 const RELOADS_COUNTED: u64 = 6;
 
-/// The steps a reload of the ring takes at most: the lot of service of the main track that reads
-/// the value, the lot of service of the track that reserves the ring, the step that puts it in
-/// place.
+/// The steps served for each reload of the ring: it takes three (the lot of service of the main
+/// track that reads the value, the lot of service of the track that reserves the ring, the step
+/// that puts it in place); the others are the margin of the test.
 const RELOAD_STEPS: u64 = 6;
 
 #[test]
@@ -713,9 +702,7 @@ fn stage_added_while_a_ring_reload_is_out() {
     };
     let before = [taken(&first), taken(&second)];
     let now = rig.conductor.time();
-    if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-        sim.resume(now);
-    }
+    sim_of(&mut rig, track).resume(now);
     play(&mut rig, start, step + 1..step + 1 + CATCH_STEPS);
     assert!(taken(&first) > before[0] && taken(&second) > before[1]);
 }
@@ -1144,9 +1131,7 @@ fn a_clock_setting_change_wakes_the_track_first() {
         let start = rig.conductor.time();
         // Its speed set apart from what its copies say, as a host sets it, while awake.
         let half = SimSpeed::new(0.5).unwrap_or_else(|| panic!("a speed of one half"));
-        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-            sim.clock.set_speed(half, start);
-        }
+        sim_of(&mut rig, track).clock.set_speed(half, start);
         play(&mut rig, start, 0..STEPS_TO_SLEEP);
         let state = |rig: &Rig| rig.conductor.tracks().get(track).map(|sim| sim.state);
         let Some(TrackState::Asleep { since, .. }) = state(&rig) else {

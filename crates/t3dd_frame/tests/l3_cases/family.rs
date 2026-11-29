@@ -360,24 +360,22 @@ fn family_duplicate_refused() {
     // A budget out of its bounds is refused, by its code; its two bounds are admitted.
     // Each default made by hand, the expression that gives it as its text: no constant holds
     // a value out of the bounds.
-    for (name, budget, text, admitted) in [
-        ("trial_none", 0, "0", false),
+    macro_rules! by_hand {
+        ($expression:expr) => {
+            ($expression, stringify!($expression))
+        };
+    }
+    for (name, (budget, text), admitted) in [
+        ("trial_none", by_hand!(0), false),
         (
             "trial_least",
-            *FAMILY_BUDGET_PERMILLE.start(),
-            "FAMILY_BUDGET_PERMILLE.start()",
+            by_hand!(*FAMILY_BUDGET_PERMILLE.start()),
             true,
         ),
-        (
-            "trial_most",
-            *FAMILY_BUDGET_PERMILLE.end(),
-            "FAMILY_BUDGET_PERMILLE.end()",
-            true,
-        ),
+        ("trial_most", by_hand!(*FAMILY_BUDGET_PERMILLE.end()), true),
         (
             "trial_past",
-            FAMILY_BUDGET_PERMILLE.end() + 1,
-            "FAMILY_BUDGET_PERMILLE.end() + 1",
+            by_hand!(FAMILY_BUDGET_PERMILLE.end() + 1),
             false,
         ),
     ] {

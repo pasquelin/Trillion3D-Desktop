@@ -27,7 +27,7 @@ use t3dd_settings::{SettingSetDecl, SettingValue, SettingsVersion};
 
 use super::STEPS_TO_SLEEP;
 use super::global::{calls_source, served_tally_rig};
-use super::service::home_service;
+use super::service::{home_service, sim_of};
 use super::tally::{
     Row, SEND, SEND_BY_BLOCKS, SEND_TOO, SPENT_PERMILLE, TALLY_READER, Tally,
     TallyBoundarySettings, TallyPlaySettings, Total, read_boundary, spent, tally_commands,
@@ -821,9 +821,7 @@ fn a_dated_action_waits_for_the_lot_that_opens_its_step() {
         assert_eq!(bench.tally(track), 6);
         assert!(bench.answer_if_any(action).is_none());
         // Running again: the lot that opens step 0 plays it there.
-        if let Some(sim) = bench.rig.conductor.tracks_mut().get_mut(track) {
-            sim.resume(Nanos(bench.now));
-        }
+        sim_of(&mut bench.rig, track).resume(Nanos(bench.now));
         bench.step();
         assert_eq!(bench.tally(track), 67);
         let answer = bench.answer(action);

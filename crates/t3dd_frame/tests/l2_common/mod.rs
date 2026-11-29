@@ -1,7 +1,7 @@
 //! What the tests of the conductor share: the bound of time, machines given rather than read,
 //! a scheduler and a conductor on the test's thread, worlds, the graphs of test tracks and
 //! stages made of one exclusive node each, a test stage at a cadence of its own, and the
-//! settings of the tests. The one test program of the lot uses all of it.
+//! settings of the tests. Each test program of the conductor takes the part it needs.
 
 pub mod facts;
 pub mod journal;
