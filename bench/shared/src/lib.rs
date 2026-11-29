@@ -482,7 +482,7 @@ pub fn noise_iqr_permille() -> Result<u64, String> {
     READ.get_or_init(|| {
         whole_setting(
             NOISE_IQR.variable,
-            const { whole_default(NOISE_IQR) },
+            DEFAULT_NOISE_IQR_PERMILLE,
             LEAST_NOISE_IQR_PERMILLE,
         )
         .map_err(|stop| stop.message().to_owned())

@@ -451,8 +451,7 @@ pub fn allocations() -> Option<Allocations> {
 }
 
 /// Pairs of readings by which [`describe`] finds the cost of reading the clock, a median. Not a
-/// setting: it describes the clock, as the changes by which [`describe`] finds its step do
-/// (`bench_runner::DEFAULT_CLOCK_STEP_CHANGES`).
+/// setting: it describes the clock.
 const CLOCK_READ_TRIES: u32 = 10_000;
 
 /// The extensions [`describe`] reports, a few of each architecture the engine targets: the
