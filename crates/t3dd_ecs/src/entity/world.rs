@@ -201,6 +201,10 @@ pub(crate) struct WorldCells {
     /// The bytes the nodes of the step `trim` gave back, summed by their shares, since the
     /// world last read them (`World::take_trimmed_by_nodes`).
     pub(crate) trimmed_by_nodes: AtomicU64,
+    /// "A trim is asked" (`World::set_trim_requested`): set by the exclusive node before the
+    /// nodes of the step `trim`, let down by the one after; the plan of each of them reads it
+    /// first, and without it walks nothing.
+    pub(crate) trim_requested: AtomicBool,
 }
 
 impl WorldCells {
@@ -561,6 +565,7 @@ impl World {
             settings: AtomicRefCell::new(SettingsCopies::default()),
             settings_version: AtomicU64::new(0),
             trimmed_by_nodes: AtomicU64::new(0),
+            trim_requested: AtomicBool::new(false),
         };
         let mut world = Self {
             cells: Arc::new(cells),

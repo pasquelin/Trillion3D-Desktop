@@ -489,7 +489,8 @@ fn emptied_world_of(rules: &t3dd_ecs::EcsRules, velocity: bool) -> Result<World,
 #[test]
 fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
     let mut runner = Runner::start(2)?;
-    let world = emptied_world_of(&crate::support::rules(CHUNK_SIZES[0]), true)?;
+    let mut world = emptied_world_of(&crate::support::rules(CHUNK_SIZES[0]), true)?;
+    world.set_trim_requested(true);
     let before = world.status()?.resident_bytes;
     let types = world.types().clone();
     let mut trim = trim_nodes(world.id(), &types);
@@ -522,7 +523,9 @@ fn trim_nodes_keep_everything_where_memory_never_returns() -> Outcome {
     let mut runner = Runner::start(2)?;
     let mut rules = crate::support::rules(CHUNK_SIZES[0]);
     rules.facts.returns_to_system = false;
-    let world = emptied_world_of(&rules, true)?;
+    let mut world = emptied_world_of(&rules, true)?;
+    // Asked, all the same: the memory that never returns is what keeps the chunks.
+    world.set_trim_requested(true);
     let types = world.types().clone();
     let mut trim = trim_nodes(world.id(), &types);
     let nodes = trim.take_nodes();
@@ -596,6 +599,7 @@ fn trimmed_after(
     let mut input;
     let (given, world): (u64, &mut World) = if by_nodes {
         let mut runner = Runner::start(2)?;
+        world.set_trim_requested(true);
         let types = world.types().clone();
         let mut trim = trim_nodes(world.id(), &types);
         let slot = install_spec(

@@ -1,17 +1,18 @@
 //! The upkeep of the storage of a world (docs/design/ecs.md §3.9): a share taken for the upkeep
 //! alone holds the storage but binds no graph, so the mode of authority stays free to change;
 //! the world takes no new keys while one lives; each share, at its end, gives back the count
-//! it was taken from.
+//! it was taken from. The nodes of the step `trim` plan nothing while no trim is asked.
 
 #[path = "common/machine.rs"]
 mod machine;
 
 use t3dd_ecs::stage::RekeyRefusal;
 use t3dd_ecs::{
-    AuthorityCheck, Component, ComponentSet, EcsError, FrozenTypes, TypeRegistry, World,
-    component_set,
+    AuthorityCheck, Component, ComponentDecl, ComponentSet, EcsError, EntityHandle, FrozenTypes,
+    ReflectedValues, TypeRegistry, World, component_set, trim_nodes,
 };
 use t3dd_reflect::Reflect;
+use t3dd_tasks::{FrameTask, NodeKind, PlanInput};
 
 /// The result of a test that may fail on an error of the world.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -34,6 +35,50 @@ fn types() -> Result<FrozenTypes, EcsError> {
 fn world() -> Result<World, EcsError> {
     let rules = machine::rules_with_chunk(machine::rules().facts.page_bytes, 1);
     World::new(&types()?, &rules)
+}
+
+/// The rows made, then destroyed, in a world: their chunks, emptied, pass the reserve of the
+/// column by many.
+const EMPTIED_ROWS: u32 = 10_000;
+
+/// A world of the types of the trial whose `EMPTIED_ROWS` rows were made, then destroyed.
+fn emptied_world() -> Result<World, EcsError> {
+    let mut world = world()?;
+    let made = (0..EMPTIED_ROWS)
+        .map(|at| {
+            let sand = Sand(at);
+            let values: [(&ComponentDecl, &dyn Reflect); 1] = [(Sand::DECL, &sand)];
+            world.create_now(&mut ReflectedValues(&values))
+        })
+        .collect::<Result<Vec<EntityHandle>, EcsError>>()?;
+    for entity in made {
+        world.destroy_now(entity)?;
+    }
+    Ok(world)
+}
+
+/// The tasks of the nodes of the step `trim` of `world`, bound to it.
+fn bound_trim_tasks(world: &World) -> Result<Vec<Box<dyn FrameTask>>, Box<dyn std::error::Error>> {
+    let mut binding = world.storage_binding()?;
+    let mut tasks = Vec::new();
+    for node in trim_nodes(world.id(), world.types()).take_nodes() {
+        let NodeKind::Parallel(mut task) = node.kind else {
+            return Err("a node of the step `trim` is parallel".into());
+        };
+        task.bind(&mut binding)
+            .map_err(|refused| format!("refused: {:?}", refused.code))?;
+        tasks.push(task);
+    }
+    Ok(tasks)
+}
+
+/// The blocks the plans of `tasks` give, summed.
+fn planned(tasks: &[Box<dyn FrameTask>]) -> u32 {
+    let input = PlanInput {
+        participants: 1,
+        version: 0,
+    };
+    tasks.iter().map(|task| task.plan(&input).blocks).sum()
 }
 
 /// The other mode of authority than `mode`.
@@ -116,5 +161,20 @@ fn each_share_ends_in_its_own_count() -> Outcome {
     world.set_authority_check(mode)?;
     drop(upkeep);
     assert_eq!(world.status()?.storage_shares, 0);
+    Ok(())
+}
+
+#[test]
+fn a_trim_node_plans_nothing_without_the_request() -> Outcome {
+    let mut world = emptied_world()?;
+    let tasks = bound_trim_tasks(&world)?;
+    assert!(!tasks.is_empty());
+    // Chunks to give back, no trim asked: nothing planned.
+    assert_eq!(planned(&tasks), 0);
+    // Asked: planned, as long as the request is up.
+    world.set_trim_requested(true);
+    assert!(planned(&tasks) > 0);
+    world.set_trim_requested(false);
+    assert_eq!(planned(&tasks), 0);
     Ok(())
 }

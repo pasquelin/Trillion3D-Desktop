@@ -135,8 +135,9 @@ pub fn apply_nodes(
 
 /// The nodes of the step `trim` (S5) of the service batch of the world `world`: one parallel
 /// node per store of columns, which gives back the emptied chunks of its store past the
-/// reserve (`ecs.chunk.spare_per_column`), by its share. The bytes they give back are summed
-/// in the world, read after the run by `World::take_trimmed_by_nodes`.
+/// reserve (`ecs.chunk.spare_per_column`), by its share, when a trim is asked
+/// (`World::set_trim_requested`). The bytes they give back are summed in the world, read after
+/// the run by `World::take_trimmed_by_nodes`.
 pub struct TrimNodes {
     /// The nodes, one per store.
     pub stores: Vec<NodeSpec>,
@@ -338,14 +339,18 @@ struct TrimNode {
 }
 
 impl TrimNode {
-    /// Whether the store has anything to give back. Where memory never returns to the
-    /// system, nothing: a chunk given back would be made again by a later step, and
-    /// `World::trim`, after these nodes, gives back what passes the budget of the memory.
+    /// Whether the store has anything to give back. Without a trim asked, nothing, and no
+    /// archetype walked: one read. Where memory never returns to the system, nothing: a chunk
+    /// given back would be made again by a later step, and `World::trim`, after these nodes,
+    /// gives back what passes the budget of the memory.
     fn has_work(&self) -> bool {
         self.share.as_ref().is_some_and(|share| {
-            // The two values of the rules a share reads, written by the world at the boundary.
+            // The request, then the two values of the rules a share reads, written by the
+            // world at the boundary: the barrier of the graph between the exclusive node that
+            // wrote them and these nodes orders the writes before the reads.
             let cells = &share.cells;
-            cells.returns_to_system.load(Ordering::Relaxed)
+            cells.trim_requested.load(Ordering::Relaxed)
+                && cells.returns_to_system.load(Ordering::Relaxed)
                 && cells
                     .stores
                     .has_spare(self.key, cells.spare_per_column.load(Ordering::Relaxed))
@@ -402,6 +407,15 @@ impl World {
     /// their run, set back to zero.
     pub fn take_trimmed_by_nodes(&mut self) -> u64 {
         self.cells.trimmed_by_nodes.swap(0, Ordering::AcqRel)
+    }
+
+    /// Asks the nodes of the step `trim` to give back what their stores hold past the reserve
+    /// (`true`), or lets the request down (`false`): the exclusive node before them sets it,
+    /// the one after lets it down. Without it, their plan walks nothing.
+    pub fn set_trim_requested(&mut self, requested: bool) {
+        self.cells
+            .trim_requested
+            .store(requested, Ordering::Relaxed);
     }
 
     /// The three nodes of a point of application, one after the other, on this thread: what a
