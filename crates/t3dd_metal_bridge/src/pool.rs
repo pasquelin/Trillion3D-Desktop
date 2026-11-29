@@ -246,11 +246,11 @@ impl PoolHome {
         }
     }
 
-    /// A pool replaced or let go, to the way back; whether it is on it. The way back holds every
-    /// pool the reservoirs may make, but not the own pools of the workers replaced: full, the pool
-    /// is let go, its parts keeping what the GPU may still use (P38).
-    fn send_back(&self, pool: CommandPool, origin: Origin) -> bool {
-        self.returning.push((pool, origin)).is_ok()
+    /// A pool replaced or let go, to the way back. The way back holds every pool the reservoirs
+    /// may make, but not the own pools of the workers replaced: full, the pool is let go, its
+    /// parts keeping what the GPU may still use (P38).
+    fn send_back(&self, pool: CommandPool, origin: Origin) {
+        let _ = self.returning.push((pool, origin));
     }
 
     /// At a service point (§3.10): every pool on the way back that is free goes back to its
@@ -741,8 +741,7 @@ mod tests {
     /// and a pool that goes back to its reservoir keeps it; another queue counts its own. A growth
     /// of a reservoir refused at the bound forgets the refusals it did not serve, and does not
     /// grow once a place is free; the count of the refusals of `gpu.status` keeps them. An opening
-    /// whose
-    /// reservoirs start past the bound is refused (`gpu.table_full`).
+    /// whose reservoirs start past the bound is refused (`gpu.table_full`).
     #[test]
     fn pools_past_their_bound_are_refused() {
         let Some((adapter, api)) = metal4() else {

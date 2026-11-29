@@ -218,8 +218,8 @@ pub struct DisplayLinkDesc {
     pub rate: FrameRateRange,
 }
 
-/// What the caller gives a display link (§4): the thread the delegate wakes
-/// after every update, which replaces the one not taken. No code of the caller runs on the main thread.
+/// What the caller gives a display link (§4): the thread the delegate wakes after every update,
+/// which replaces the one not taken. No code of the caller runs on the main thread.
 #[derive(Debug, Clone)]
 pub struct DisplayLinkSink {
     /// The thread to wake (`unpark`): the thread of presentation.
@@ -792,8 +792,8 @@ fn with_table<R>(_main: MainThreadMarker, act: impl FnOnce(&mut MainTable) -> R)
     MAIN_TABLE.with_borrow_mut(act)
 }
 
-/// Ends every entry whose surface died off the main thread (§3.20 demand 2, the end of
-/// the control), each out of the borrow of the table. One atomic read per live entry when none.
+/// Ends every entry whose surface died off the main thread (§3.20 demand 2, the end of the
+/// control), each out of the borrow of the table. One atomic read per live entry when none.
 fn sweep(main: MainThreadMarker) {
     while let Some(held) = with_table(main, MainTable::take_finished) {
         held.end();
@@ -1048,9 +1048,9 @@ impl AcquireCounts {
 }
 
 /// Whether the images presented were read in the turn of the thread of presentation (§3.20). A
-/// turn begins at
-/// `link_update`, which always reads, or at an `acquire` with no `link_update` since the last
-/// `acquire`; the `acquire` after a `link_update` and the presentation read nothing more.
+/// turn begins at `link_update`, which always reads, or at an `acquire` with no `link_update`
+/// since the last `acquire`; the `acquire` after a `link_update` and the presentation read nothing
+/// more.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct TurnReads {
     /// Raised by `link_update`, lowered by the `acquire` that ends its turn.
@@ -1341,10 +1341,9 @@ impl BridgeSurface {
 
     /// Sets the size of the layer's images to `extent`, the frame of its child view (AppKit) or
     /// its own frame (UIKit) to the bounds of the view, and its scale to `extent` across those
-    /// bounds, on the main thread (F21
-    /// `resize_layer`; P154). Refused, nothing changed, once the view received is gone
-    /// (`gpu.surface.window_unavailable`). The link is not touched. Then `recreate`, on the
-    /// thread of the surface.
+    /// bounds, on the main thread (F21 `resize_layer`; P154). Refused, nothing changed, once the
+    /// view received is gone (`gpu.surface.window_unavailable`). The link is not touched. Then
+    /// `recreate`, on the thread of the surface.
     pub fn resize_layer(
         &mut self,
         extent: LayerExtent,
@@ -1785,8 +1784,8 @@ fn link_range(range: &FrameRateRange) -> Result<CAFrameRateRange, BridgeError> {
     }
 }
 
-/// The settings of a display link, without the surface (F21; §3.20 demand 2, setting the
-/// link without lending the surface; P185): the rank of the entry of its link in the table of the main
+/// The settings of a display link, without the surface (F21; §3.20 demand 2, setting the link
+/// without lending the surface; P185): the rank of the entry of its link in the table of the main
 /// thread and the generation of the link, two integers, `Send` and `Sync` by its fields, no mark.
 ///
 /// `display_link_control_is_send_and_sync`:

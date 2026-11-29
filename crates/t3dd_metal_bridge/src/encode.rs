@@ -1716,10 +1716,10 @@ impl BridgeDevice {
     }
 
     /// The parts of the batches of `pool`, made at its first opening, or again once a batch open
-    /// was let go with them (a fault). Off the image: it allocates. What
-    /// Metal gives to be released later (the array of the attachments, the attachment) goes in
-    /// the pool of the opening that makes them (P181). The command buffer of Metal 3 is made at
-    /// each opening, not here.
+    /// was let go with them (a fault). Off the image: it allocates. What Metal gives to be
+    /// released later (the array of the attachments, the attachment) goes in the pool of the
+    /// opening that makes them (P181). The command buffer of Metal 3 is made at each opening, not
+    /// here.
     fn new_batch_parts(&self, pool: &CommandPool) -> Result<Box<BatchParts>, BridgeError> {
         let parts = self.new_parts(pool.queue)?;
         #[cfg(test)]
@@ -1802,8 +1802,9 @@ impl BridgeDevice {
     /// refused while another holds it (`gpu.queue_busy`); under Metal 4, no more batches than the
     /// array of the token has places (`gpu.invalid_description`), which every submission of
     /// batches of pools alive meets: a queue has at most as many pools alive as places, and a pool
-    /// one batch open at a time, so only a fault of the caller reaches this refusal. Then: the waits (Metal 4: the queue's; Metal 3: a command
-    /// buffer of them, committed first and kept by the first batch); each batch ended; Metal 4:
+    /// one batch open at a time, so only a fault of the caller reaches this refusal. Then: the
+    /// waits (Metal 4: the queue's; Metal 3: a command buffer of them, committed first and kept by
+    /// the first batch); each batch ended; Metal 4:
     /// the batches committed by one call per run, a batch that presents cutting the runs (the
     /// batches before it; the wait for its drawable, its own call, the signal of the drawable and
     /// its presentation; the batches after it), then the queue signals the value the boundary
@@ -1818,7 +1819,8 @@ impl BridgeDevice {
     /// batch that presents, with its wait, its signal and its presentation) and one signal;
     /// Metal 3: for a submission that waits, one command buffer more (its pool, one message per
     /// wait, one commit), then one commit per batch and the signal encoded; one store of the value,
-    /// one read of the link and one swap per readback slot of a chain, one closing per guard. No allocation when `spent` has room for the batches.
+    /// one read of the link and one swap per readback slot of a chain, one closing per guard. No
+    /// allocation when `spent` has room for the batches.
     pub fn submit(
         &self,
         batches: &mut Vec<NativeBatch>,
@@ -1910,8 +1912,8 @@ const _: () = assert!(
 /// a batch that presents cuts the runs, the queue waiting for its drawable before its own call,
 /// then signaling and presenting the drawable; after the last call, the queue signals `signal`.
 /// The array of the token, reserved at the opening at the bound of the pools of the queue, holds
-/// the run: no
-/// allocation. The caller holds the queue's token and checked that the batches fit in its array.
+/// the run: no allocation. The caller holds the queue's token and checked that the batches fit in
+/// its array.
 fn commit_metal4(
     queue: &ProtocolObject<dyn MTL4CommandQueue>,
     batches: &[NativeBatch],

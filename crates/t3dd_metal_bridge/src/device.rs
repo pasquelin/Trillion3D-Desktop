@@ -2033,12 +2033,13 @@ mod tests {
         after: PassStages::COPY,
     };
 
-    /// `metal3_fence_wait_covers_every_earlier_update` (P139, §13.3): under Metal 3, in one batch, a
-    /// long copy A, a cut from the copies to the copies, a short pass B of another kind (a clear),
-    /// then the pass C that reads what A wrote: C waits for the fence of the queue, which B updated
-    /// last; a thousand times, C never reads the data from before A (each round copies the other
-    /// of two patterns). It keeps the reading of Apple's page that a wait on a fence covers every
-    /// update before it; it runs under the validation of Metal by the script of the lot.
+    /// `metal3_fence_wait_covers_every_earlier_update` (P139, §13.3): under Metal 3, in one batch,
+    /// a long copy A, a cut from the copies to the copies, a short pass B of another kind (a
+    /// clear), then the pass C that reads what A wrote: C waits for the fence of the queue, which B
+    /// updated last; a thousand times, C never reads the data from before A (each round copies the
+    /// other of two patterns). It keeps the reading of Apple's page that a wait on a fence covers
+    /// every update before it. Run under the validation of Metal (`MTL_DEBUG_LAYER=1`, posed by the
+    /// command).
     #[test]
     fn metal3_fence_wait_covers_every_earlier_update() {
         /// The rounds of the test.
@@ -3386,8 +3387,9 @@ mod tests {
     /// the GPU runs a batch that copies its buffers waits once for the end: done before, or
     /// during the wait, the buffers are given back, and, done before, the heap they are placed in
     /// once its creator, which outlives the device, is let go; held past the wait, they and the
-    /// heap are kept until the end of the process, and counted. The thread that lets the GPU go does it once it sees the
-    /// watcher refused (step 1 of the destruction): no delay decides. On each path.
+    /// heap are kept until the end of the process, and counted. The thread that lets the GPU go
+    /// does it once it sees the watcher refused (step 1 of the destruction): no delay decides. On
+    /// each path.
     #[test]
     fn device_dropped_with_work_in_flight_frees_nothing_early() {
         for (_, api) in paths() {
@@ -3565,9 +3567,9 @@ mod tests {
         }
     }
 
-    /// `parts_coming_home_race_their_pool` (§3.10): a thousand rounds of a batch submitted, done on
-    /// the GPU, and its spent batch let go on another thread while the owner of its pool looks at
-    /// the pool and opens it: the pool waits for its parts and takes them from its box, never
+    /// `parts_coming_home_race_their_pool` (§3.10): a thousand rounds of a batch submitted, done
+    /// on the GPU, and its spent batch let go on another thread while the owner of its pool looks
+    /// at the pool and opens it: the pool waits for its parts and takes them from its box, never
     /// making a second set. On each path.
     #[test]
     fn parts_coming_home_race_their_pool() {
@@ -3723,12 +3725,12 @@ mod tests {
         }
     }
 
-    /// `close_waits_for_notification_blocks_by_steps` (§3.11, F3, P81): the wait of the destruction
-    /// for the blocks of the notifications reads their count once when none is in flight; with one
-    /// that never ends, it says so only at its deadline, never before, sleeping by steps, so
-    /// reading at most once per step and twice more; with one that another thread ends, it ends at
-    /// most one read, so one step, later. A step of zero, which would spin, is refused at the
-    /// opening.
+    /// `close_waits_for_notification_blocks_by_steps` (§3.11, F3, P81): the wait of the
+    /// destruction for the blocks of the notifications reads their count once when none is in
+    /// flight; with one that never ends, it says so only at its deadline, never before, sleeping by
+    /// steps, so reading at most once per step and twice more; with one that another thread ends,
+    /// it ends at most one read, so one step, later. A step of zero, which would spin, is refused
+    /// at the opening.
     #[test]
     fn close_waits_for_notification_blocks_by_steps() {
         /// The step of the test, and the deadline of the case that never ends.
@@ -4212,16 +4214,22 @@ mod tests {
         pool_a.recycle(spent.pop().must()).must();
     }
 
-    /// A device of the Metal 4 path, or `None`, said, on a machine whose adapter does not take it.
-    fn metal4() -> Option<OpenedDevice> {
-        let opened = paths()
+    /// The identity of the adapter that takes the Metal 4 path, or `None`, said, on a machine
+    /// whose adapter does not take it.
+    fn metal4_adapter() -> Option<u64> {
+        let found = paths()
             .into_iter()
             .find(|(_, api)| *api == ApiPath::Metal4)
-            .map(|(adapter, api)| open(adapter, &options(api)).must());
-        if opened.is_none() {
+            .map(|(adapter, _)| adapter);
+        if found.is_none() {
             eprintln!("skipped: no adapter of this machine takes Metal 4");
         }
-        opened
+        found
+    }
+
+    /// A device of the Metal 4 path, or `None`, said, on a machine whose adapter does not take it.
+    fn metal4() -> Option<OpenedDevice> {
+        metal4_adapter().map(|adapter| open(adapter, &options(ApiPath::Metal4)).must())
     }
 
     /// `single_commit_per_submission` (F18, §3.11): under Metal 4, the batches of a submission
@@ -4264,9 +4272,7 @@ mod tests {
     fn submission_array_never_grows_in_an_image() {
         /// The images of the test.
         const IMAGES: usize = 1000;
-        let Some((adapter, api)) = paths().into_iter().find(|(_, api)| *api == ApiPath::Metal4)
-        else {
-            eprintln!("skipped: no adapter of this machine takes Metal 4");
+        let Some(adapter) = metal4_adapter() else {
             return;
         };
         // Three pools per queue: the two the reservoirs start with, and one more.
@@ -4274,9 +4280,9 @@ mod tests {
         let three = OpenOptions {
             pools: PoolSizes {
                 max_per_queue: bound,
-                ..options(api).pools
+                ..options(ApiPath::Metal4).pools
             },
-            ..options(api)
+            ..options(ApiPath::Metal4)
         };
         let opened = open(adapter, &three).must();
         let device = &opened.device;

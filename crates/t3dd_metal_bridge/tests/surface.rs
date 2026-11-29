@@ -1621,9 +1621,8 @@ mod apple {
         let device = &made.opened.device;
         let mut batch = presenter.open(device)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
-        let ahead = ahead();
         must(
-            batch.present(device, surface, presenter.texture, image, Some(ahead)),
+            batch.present(device, surface, presenter.texture, image, Some(ahead())),
             "a presentation at a time, without a link",
         )?;
         let sink = DisplayLinkSink {
