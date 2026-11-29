@@ -151,7 +151,9 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   bancs de `commandes.md` (`prep-commandes-common/probe`, qui dépend de cette bibliothèque),
   celui de `prep-pistes` (`timed/`), `prep-frame-attente` (défaut de son réglage
   `T3DD_PREP_FRAME_TICK_CHANGES`) et `prep-reglages-lecture` (défaut de
-  `T3DD_PREP_REGLAGES_LECTURE_CLOCK_CHANGES`). La sonde de `prep-ordonnanceur` en lit 10 000, son
+  `T3DD_PREP_REGLAGES_LECTURE_CLOCK_CHANGES`) ; ces deux bancs lisent leur réglage par
+  `own_clock_step_changes`, dans les bornes du réglage commun, et refusent au départ (statut 2),
+  par son nom, une valeur qui en sort. La sonde de `prep-ordonnanceur` en lit 10 000, son
   propre choix, pour une moyenne au centième de nanoseconde.
 - **Les listes de variables, communes avec `xtask`** (`src/variables.rs`), une seule fois
   dans le dépôt : les variables qui changent un build (`BUILD_CHANGING_VARIABLES`, et les

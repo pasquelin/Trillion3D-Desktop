@@ -1,7 +1,7 @@
 //! The settings of the bench: each one a variable with a default, read and checked before the
 //! lock and the build. The machine side's own settings are `bench-runner`'s.
 
-use bench_runner::{Stop, setting_text, whole_setting};
+use bench_runner::{Lookup, Stop, setting_text, whole_setting};
 use serde_json::{Value, json};
 
 /// The forms of the read, in the order of the demand
@@ -43,6 +43,9 @@ const DEFAULT_SERIES_LIMIT_S: u64 = 60;
 /// the demand was written (2026-11-18), a number with no meaning of its own; another seed gives
 /// other values and another order, and names its result (`variant_parts`).
 const DEFAULT_SEED: u64 = 20_261_118;
+/// The variable of the changes of the clock whose mean step of one tick gives the step of the
+/// clock, read once per launch: the noise rule needs it (bench/shared, `clock_step_ns`).
+const CLOCK_CHANGES: &str = "T3DD_PREP_REGLAGES_LECTURE_CLOCK_CHANGES";
 
 /// "auto": a count read on the machine (DEC-148).
 const AUTO: &str = "auto";
@@ -307,6 +310,13 @@ fn rounds_within_passes(rounds: u64, passes: u64) -> Result<(), Stop> {
     Ok(())
 }
 
+/// [`CLOCK_CHANGES`] as `lookup` gives it: by default the setting every bench takes,
+/// `T3DD_BENCH_CLOCK_STEP_CHANGES`, so that the result publishes the count the bench read; within
+/// the bounds of that setting, or refused by its own name.
+fn clock_changes(lookup: Lookup) -> Result<u64, Stop> {
+    bench_runner::own_clock_step_changes(CLOCK_CHANGES, lookup)
+}
+
 pub fn read(trial: bool) -> Result<Settings, Stop> {
     let forms = names("T3DD_PREP_REGLAGES_LECTURE_FORMS", &FORMS, &FORMS)?;
     let writers = names("T3DD_PREP_REGLAGES_LECTURE_WRITERS", &WRITERS, &WRITERS)?;
@@ -353,15 +363,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
             1,
         )?,
         seed: whole_setting("T3DD_PREP_REGLAGES_LECTURE_SEED", DEFAULT_SEED, 0)?,
-        // The changes of the clock whose mean step of one tick gives the step of the clock, read
-        // once per launch: the noise rule needs it (bench/shared, `clock_step_ns`). By default,
-        // the setting every bench takes, `T3DD_BENCH_CLOCK_STEP_CHANGES`, so that the result
-        // publishes the count the bench read.
-        clock_changes: whole_setting(
-            "T3DD_PREP_REGLAGES_LECTURE_CLOCK_CHANGES",
-            bench_runner::clock_step_changes().map_err(Stop::Usage)?,
-            bench_runner::LEAST_CLOCK_STEP_CHANGES,
-        )?,
+        clock_changes: clock_changes(&setting_text)?,
     })
 }
 
@@ -555,6 +557,20 @@ mod tests {
         } else {
             assert_eq!(read.cache_line_read_with, CACHE_LINE_ELSEWHERE);
         }
+    }
+
+    /// The bench's own count of the changes of the clock is bounded as the setting every bench
+    /// takes, and a value past the bound is refused by the bench's own name.
+    #[test]
+    fn a_count_of_clock_changes_past_its_bound_is_refused_by_its_name() {
+        let past = (bench_runner::MOST_CLOCK_STEP_CHANGES + 1).to_string();
+        let table = |name: &str| Ok((name == CLOCK_CHANGES).then(|| past.clone()));
+        let refused =
+            clock_changes(&table).map_err(|stop| (stop.code(), stop.message().to_owned()));
+        assert!(
+            matches!(&refused, Err((bench_runner::EXIT_USAGE, m)) if m.starts_with(CLOCK_CHANGES)),
+            "{refused:?}"
+        );
     }
 
     #[test]

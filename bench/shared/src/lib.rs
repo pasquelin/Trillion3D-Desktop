@@ -422,9 +422,9 @@ pub const SAME_LEVEL: SettingName = SettingName {
 /// The changes of the clock a bench reads for the step of its clock ([`clock_step_ns`],
 /// [`DEFAULT_CLOCK_STEP_CHANGES`] by default), in every process of a run: read by `prep-ecs`, by
 /// the measured programs of `prep-memoire`, `prep-pistes` and `prep-temps-rationnel`, by the
-/// probe of the benches of the commands, and as the default of their own count by
-/// `prep-frame-attente` and `prep-reglages-lecture`; the probe of `prep-ordonnanceur` keeps its
-/// own count. Never read by a series, which reads no step.
+/// probe of the benches of the commands, and as the default of their own count, within the same
+/// bounds, by `prep-frame-attente` and `prep-reglages-lecture` ([`own_clock_step_changes`]); the
+/// probe of `prep-ordonnanceur` keeps its own count. Never read by a series, which reads no step.
 pub const CLOCK_STEP_CHANGES: SettingName = SettingName {
     variable: "T3DD_BENCH_CLOCK_STEP_CHANGES",
     key: "clock_step_changes",
@@ -495,7 +495,26 @@ fn clock_step_changes_in(lookup: Lookup) -> Result<u64, Stop> {
         DEFAULT_CLOCK_STEP_CHANGES,
         LEAST_CLOCK_STEP_CHANGES,
     )?;
-    at_most(CLOCK_STEP_CHANGES, changes, MOST_CLOCK_STEP_CHANGES)
+    at_most(
+        CLOCK_STEP_CHANGES.variable,
+        changes,
+        MOST_CLOCK_STEP_CHANGES,
+    )
+}
+
+/// The changes of the clock a bench that keeps its own count reads for its step: the variable
+/// `variable` that `lookup` gives, or by default the setting [`CLOCK_STEP_CHANGES`], within the
+/// bounds of that setting ([`LEAST_CLOCK_STEP_CHANGES`] to [`MOST_CLOCK_STEP_CHANGES`]). A value
+/// out of them is refused by the name `variable`, as a usage error, when the bench reads its
+/// settings.
+pub fn own_clock_step_changes(variable: &str, lookup: Lookup) -> Result<u64, Stop> {
+    let changes = whole_setting_in(
+        lookup,
+        variable,
+        clock_step_changes_in(lookup)?,
+        LEAST_CLOCK_STEP_CHANGES,
+    )?;
+    at_most(variable, changes, MOST_CLOCK_STEP_CHANGES)
 }
 
 /// The factor of the noise rule in thousandths: the setting [`NOISE_IQR`], from the variable
@@ -518,7 +537,7 @@ fn noise_iqr_permille_in(lookup: Lookup) -> Result<u64, Stop> {
         DEFAULT_NOISE_IQR_PERMILLE,
         LEAST_NOISE_IQR_PERMILLE,
     )?;
-    at_most(NOISE_IQR, permille, MOST_NOISE_IQR_PERMILLE)
+    at_most(NOISE_IQR.variable, permille, MOST_NOISE_IQR_PERMILLE)
 }
 
 /// The value of [`ALLOW_COMPILERS`] that allows them.
@@ -589,12 +608,11 @@ fn whole_setting_in(lookup: Lookup, name: &str, default: u64, least: u64) -> Res
     Ok(value)
 }
 
-/// The value `value` of the machine setting `setting`, at most `most`.
-fn at_most(setting: SettingName, value: u64, most: u64) -> Result<u64, Stop> {
+/// The value `value` of the setting `name`, at most `most`.
+fn at_most(name: &str, value: u64, most: u64) -> Result<u64, Stop> {
     if value > most {
         return Err(Stop::Usage(format!(
-            "{} must be at most {most}, not {value}",
-            setting.variable
+            "{name} must be at most {most}, not {value}"
         )));
     }
     Ok(value)
@@ -676,7 +694,7 @@ impl MachineSettings {
             }
         };
         let same_level = at_most(
-            SAME_LEVEL,
+            SAME_LEVEL.variable,
             whole_of!(SAME_LEVEL, 0)?,
             MOST_SAME_LEVEL_PERCENT,
         )?;
@@ -698,7 +716,7 @@ impl MachineSettings {
             listed: usize::try_from(whole_of!(LISTED, LEAST_LISTED_PROCESSES)?)
                 .map_err(|_| Stop::Usage(format!("{} is too large", LISTED.variable)))?,
             thermal_limit: at_most(
-                THERMAL_LIMIT,
+                THERMAL_LIMIT.variable,
                 whole_of!(THERMAL_LIMIT, 0)?,
                 MOST_THERMAL_PRESSURE_LIMIT,
             )?,
@@ -3186,6 +3204,40 @@ mod tests {
             whole_setting_in(&unset, "X", 4, 5),
             Err(Stop::Usage(_))
         ));
+    }
+
+    /// A bench's own count of the changes of the clock takes the setting every bench takes for
+    /// its default, and its bounds; a value out of them is refused by the bench's own name.
+    #[test]
+    fn a_count_of_its_own_has_the_default_and_the_bounds_of_the_shared_setting() {
+        const OWN: &str = "T3DD_OWN_CLOCK_CHANGES";
+        // The count read, or the status and the message of its refusal.
+        let read = |pairs: &[(&str, &str)]| {
+            own_clock_step_changes(OWN, &table(pairs))
+                .map_err(|stop| (stop.code(), stop.message().to_owned()))
+        };
+        assert_eq!(read(&[]), Ok(DEFAULT_CLOCK_STEP_CHANGES));
+        assert_eq!(read(&[(CLOCK_STEP_CHANGES.variable, "50")]), Ok(50));
+        let least = LEAST_CLOCK_STEP_CHANGES.to_string();
+        let most = MOST_CLOCK_STEP_CHANGES.to_string();
+        assert_eq!(read(&[(OWN, &least)]), Ok(LEAST_CLOCK_STEP_CHANGES));
+        assert_eq!(read(&[(OWN, &most)]), Ok(MOST_CLOCK_STEP_CHANGES));
+        let below = (LEAST_CLOCK_STEP_CHANGES - 1).to_string();
+        let past = (MOST_CLOCK_STEP_CHANGES + 1).to_string();
+        for value in [&below, &past] {
+            let refused = read(&[(OWN, value)]);
+            assert!(
+                matches!(&refused, Err((EXIT_USAGE, m)) if m.starts_with(OWN)),
+                "{value}: {refused:?}"
+            );
+        }
+        // The shared setting out of its bounds is refused by its name, though the bench's own
+        // variable is set.
+        let refused = read(&[(CLOCK_STEP_CHANGES.variable, &past), (OWN, &most)]);
+        assert!(
+            matches!(&refused, Err((EXIT_USAGE, m)) if m.starts_with(CLOCK_STEP_CHANGES.variable)),
+            "{refused:?}"
+        );
     }
 
     /// The levels of cores the rule of the load limit reads are read at the closeness of a level
