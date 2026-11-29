@@ -137,6 +137,13 @@ mod table;
     target_os = "visionos"
 ))]
 mod times;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+mod upload;
 
 // The surface of the crate, the functions of F1 to F32 of the audit written so far, and the types
 // they take and
@@ -244,6 +251,13 @@ pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
     target_os = "visionos"
 ))]
 pub use times::{PresentedKind, PresentedTime, PresentedTimesMode};
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub use upload::{RegionOutcome, UploadFull, UploadRing, UploadSlice};
 
 /// Keeps a native object until the end of the process: a count of it is taken and never given
 /// back. For what the GPU may still read or write when its owner dies (P4).

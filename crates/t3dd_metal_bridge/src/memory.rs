@@ -311,7 +311,8 @@ pub(crate) struct SharedBuffer(pub(crate) Retained<ProtocolObject<dyn MTLBuffer>
 
 // SAFETY: P171 — not verified (Apple's rule on a resource used from several threads is not read):
 // the mark covers every buffer the boundary holds: those of the table of the native objects, the
-// buffer of the readback slots, the buffer of the cases of the table of resources. Each moves to
+// buffer of the readback slots, the buffer of the cases of the table of resources, the buffer an
+// upload ring holds alive (its memory is written through the pointer of P190). Each moves to
 // another thread only as an object used there without being changed (the rule above);
 // `objc2-metal` leaves the mark to the caller.
 unsafe impl Send for SharedBuffer {}
