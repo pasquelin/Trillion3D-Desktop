@@ -26,7 +26,7 @@ use t3dd_frame::conductor::{
     TrackGraphs, TrackHook, TrackLot,
 };
 use t3dd_frame::service::ServiceGraph;
-use t3dd_frame::track::{TrackRole, TrackSpec};
+use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec};
 use t3dd_settings::PublishedCopies;
 use t3dd_tasks::{
     AttachedRole, BoundGraph, CoreOccupancy, Count, ExclusiveOutcome, ExclusiveTask, GraphSlot,
@@ -889,6 +889,14 @@ impl Rig {
         match self.conductor.track_lot(track) {
             Some(lot) => lot,
             None => panic!("the track {} is not home", track.to_raw()),
+        }
+    }
+
+    /// The track `track`, which the test made: the test fails here when it is missing.
+    pub fn sim_mut(&mut self, track: TrackId) -> &mut SimTrack {
+        match self.conductor.tracks_mut().get_mut(track) {
+            Some(sim) => sim,
+            None => panic!("no track {}", track.to_raw()),
         }
     }
 

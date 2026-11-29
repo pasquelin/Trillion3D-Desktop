@@ -989,9 +989,7 @@ fn a_paused_lockstep_track_does_not_pace_its_master() {
             }
         };
         let set_paused = |rig: &mut Rig, track: TrackId, at: Nanos, paused: bool| {
-            let Some(sim) = rig.conductor.tracks_mut().get_mut(track) else {
-                panic!("no track {track:?}");
-            };
+            let sim = rig.sim_mut(track);
             if paused {
                 sim.pause(at);
             } else {

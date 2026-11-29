@@ -20,7 +20,6 @@ use t3dd_settings::{SettingSetDecl, SettingValue};
 
 use super::boundary::AWAKE;
 use super::commands::test_settings_service;
-use super::service::sim_of;
 use super::tally::{
     TALLY_READER, TallyBoundarySettings, TallyPlaySettings, tally_commands, tally_registry,
 };
@@ -172,7 +171,7 @@ fn born_track_has_its_graphs_before_step_0() {
         // Born paused: it waits for its first step until it is resumed, then plays on the
         // graphs installed when it was added.
         let start = rig.conductor.time();
-        let sim = sim_of(&mut rig, track);
+        let sim = rig.sim_mut(track);
         assert!(matches!(
             sim.state,
             t3dd_frame::track::TrackState::Paused { .. }
