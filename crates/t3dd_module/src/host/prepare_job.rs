@@ -112,6 +112,7 @@ impl SteppedJob for PrepareJob {
             &self.inputs,
             (&self.opener, &self.facts_out),
             ctx,
+            self.clock,
         );
         let module = self.present.module;
         // What the panic left half built is dropped with the unwinding; nothing of it is read.

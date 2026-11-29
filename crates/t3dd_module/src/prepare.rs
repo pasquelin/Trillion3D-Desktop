@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use t3dd_alloc::TaskScratch;
-use t3dd_base::ModuleName;
+use t3dd_base::{ModuleName, MonotonicClock};
 use t3dd_command::Registry;
 use t3dd_settings::{FactSet, SettingSetDecl, SettingSetValue};
 use t3dd_tasks::TaskContext;
@@ -24,6 +24,8 @@ pub struct PrepareInputs {
     commands: Arc<Registry>,
     facts: FactSet,
     settings: Vec<Box<dyn SettingSetValue>>,
+    /// The clock of the engine, which the host poses; until then, the clock of the job.
+    clock: Option<MonotonicClock>,
 }
 
 impl PrepareInputs {
@@ -33,7 +35,16 @@ impl PrepareInputs {
             commands,
             facts,
             settings: Vec::new(),
+            clock: None,
         }
+    }
+
+    /// Poses the clock of the engine, the one the facade starts and gives the scheduler: the
+    /// instants a module reads compare with those of the frame, of the journal, of the events.
+    #[must_use]
+    pub fn with_clock(mut self, clock: MonotonicClock) -> Self {
+        self.clock = Some(clock);
+        self
     }
 
     /// Adds the copy of one of the module's sets of settings.
@@ -61,16 +72,18 @@ pub struct PrepareContext<'a> {
     opener: &'a ModuleOpener,
     facts_out: &'a FactOutbox,
     task: &'a TaskContext<'a>,
+    clock: MonotonicClock,
 }
 
 impl<'a> PrepareContext<'a> {
     /// The context of the preparation of `module`, from `inputs`, opening through `opener`,
-    /// publishing through `facts_out`, in the task `task`.
+    /// publishing through `facts_out`, in the task `task`; `clock`, when `inputs` poses none.
     pub(crate) fn new(
         module: ModuleName,
         inputs: &'a PrepareInputs,
         handles: (&'a ModuleOpener, &'a FactOutbox),
         task: &'a TaskContext<'a>,
+        clock: MonotonicClock,
     ) -> Self {
         let (opener, facts_out) = handles;
         Self {
@@ -79,7 +92,16 @@ impl<'a> PrepareContext<'a> {
             opener,
             facts_out,
             task,
+            clock: inputs.clock.unwrap_or(clock),
         }
+    }
+
+    /// The clock of the engine: a copy the module keeps — in its prepared value, its running
+    /// state, one of its threads — and reads where it needs an instant that compares with
+    /// those of the frame. Nothing for a module that does not read it; a read of the clock of
+    /// the system per read.
+    pub fn clock(&self) -> MonotonicClock {
+        self.clock
     }
 
     /// The module prepared.

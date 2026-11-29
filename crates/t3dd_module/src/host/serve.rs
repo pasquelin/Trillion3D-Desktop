@@ -413,7 +413,7 @@ impl ModuleHost {
         let job = PrepareJob::new(
             place,
             module.present,
-            inputs,
+            inputs.with_clock(self.clock),
             (
                 ModuleOpener::new(
                     opener.clone(),

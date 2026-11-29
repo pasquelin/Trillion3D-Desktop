@@ -3,17 +3,20 @@
 //! module's own threads.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::common::{
-    Outcome, TRACK, commands, prepared_host, present, scheduler, unbounded, world,
+    DIRECTORY, Outcome, TRACK, commands, prepared_host, present, scheduler, unbounded, values,
+    world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::EngineError;
+use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_module::{
-    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, Switch,
+    ChangeCause, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleOpener, PrepareContext,
+    PrepareInputs, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
+    StopContext, Switch,
 };
+use t3dd_settings::FactSet;
 use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, DedicatedThread, TaskError};
 
 /// The name of the thread the keeper opens at its installation.
@@ -353,6 +356,60 @@ fn a_request_during_preparation_is_not_lost() -> Outcome {
     }
     assert_eq!(report.served, 1, "{report:?}");
     assert_eq!(EARLY_SEEN.served(), 1);
+    scheduler.stop();
+    Ok(())
+}
+
+/// The clock the preparation of the timed module was given.
+static TIMED_CLOCK: Mutex<Option<MonotonicClock>> = Mutex::new(None);
+
+/// A module that keeps the clock of its preparation.
+struct Timed;
+
+impl ModuleDefinition for Timed {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        Ok(ModuleDeclarations::new())
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        *TIMED_CLOCK.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.clock());
+        Ok(Box::new(Serving {
+            seen: &AT_REST_SEEN,
+        }))
+    }
+}
+
+static TIMED: Timed = Timed;
+static P_TIMED: PresentModule = present("timed", &[], &TIMED);
+
+/// The clock a preparation keeps is the clock of the engine the host was given: an instant
+/// read on it falls between two read on the clock of the engine around it.
+#[test]
+fn a_module_clock_reads_the_engine_clock() -> Outcome {
+    let engine = MonotonicClock::start();
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = ModuleHost::declare(&[&P_TIMED], DIRECTORY, values(), engine)?;
+    host.prepare_all(
+        &scheduler.job_spawner(),
+        &scheduler.task_opener(),
+        &|_| true,
+        &mut |_| PrepareInputs::new(Arc::clone(&commands), FactSet::default()),
+    )?;
+    let kept = TIMED_CLOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .ok_or("the module kept no clock")?;
+    let before = engine.now();
+    let read = kept.now();
+    let after = engine.now();
+    assert!(
+        before <= read && read <= after,
+        "{before:?} {read:?} {after:?}"
+    );
     scheduler.stop();
     Ok(())
 }
