@@ -66,6 +66,10 @@ type Moved = AnyRowsChanged<(GlobalPlacement, LatePresented, CpuInterpolated)>;
 /// The query of the publication.
 type PublishQuery = QueryState<Walked, Moved>;
 
+/// Fixed (structure): the types whose versions say whether a row to publish moved: the three
+/// whose changes the walk keeps.
+const WATCHED_TYPES: usize = 3;
+
 /// Fixed (format): the value of the bit of the jump of a row that jumped, as the declaration of
 /// `Placement` says it: the value of its switch at birth is « no jump ».
 const JUMPED: bool = Placement::DECL.switched_off_at_birth;
@@ -254,7 +258,7 @@ struct PlanState {
 pub(crate) struct PublishNode {
     world: WorldId,
     feed: Arc<PublishFeed>,
-    watched: [ComponentKey; 3],
+    watched: [ComponentKey; WATCHED_TYPES],
     share: Option<StorageShare>,
     state: AtomicRefCell<PlanState>,
     /// Whether the last plan found its state borrowed: a fault of construction, given by the
