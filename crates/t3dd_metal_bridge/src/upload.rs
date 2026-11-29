@@ -9,7 +9,7 @@
 //! [`UploadRing::upload_slice`], from any thread, and writes it without sharing anything. The
 //! slices of one turn of a region never overlap, and none outlives the turn: they borrow the ring,
 //! which `begin_region` takes mutably. The bytes of a slice are not initialized (a buffer is not
-//! cleared, and the fiche of `contents()` says nothing of its first content): they are
+//! cleared, and the page of `contents()` says nothing of its first content): they are
 //! `MaybeUninit<u8>`, which safe Rust never reads unwritten.
 
 use core::mem::MaybeUninit;
@@ -214,7 +214,7 @@ impl UploadRing {
         // SAFETY: P190 — `at` is inside the memory of the buffer, which `contents()` gave once,
         // non-null for a buffer the processor sees (the kind is checked at the making), and valid
         // on its whole length while the buffer lives: the ring holds it (its validity past that is
-        // not written in the fiche: the cautious way). The range `offset..offset + bytes` is in
+        // not written in the page: the cautious way). The range `offset..offset + bytes` is in
         // the region, so in the buffer; the compare-and-swap gives each slice of the turn its own
         // range, and no slice outlives the turn (it borrows the ring, which `begin_region` takes
         // mutably): two live slices never overlap. The bytes may never have been written: the

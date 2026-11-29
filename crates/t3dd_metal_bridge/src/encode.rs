@@ -54,7 +54,7 @@ use crate::table::NativeSlot;
 use crate::{BridgeError, keep_forever};
 
 /// Fixed (standard): the multiple of bytes the offsets and the size of a copy between buffers keep
-/// (`docs/design/gpu.md` §9; fiche `copy(from:sourceOffset:to:destinationOffset:size:)`: "on
+/// (`docs/design/gpu.md` §9; page `copy(from:sourceOffset:to:destinationOffset:size:)`: "on
 /// macOS … a multiple of 4, but any value on iOS and tvOS", read on 2026-11-27). The strictest
 /// value holds everywhere: a binary built for iOS may run on macOS.
 pub(crate) const APPLE_BUFFER_COPY_ALIGNMENT: u64 = 4;
@@ -776,11 +776,11 @@ fn texture_size(texture: &TextureObject) -> MTLSize {
     }
 }
 
-/// P53 for a copy between a buffer and a whole 2D texture (fiches of the two copies, read on
+/// P53 for a copy between a buffer and a whole 2D texture (pages of the two copies, read on
 /// 2026-11-27): the offset in the buffer and the bytes of a row are multiples of the size of a
 /// pixel, the bytes of a row at most that size times the largest side of a texture; towards a
 /// buffer, the offset is a multiple of [`APPLE_TEXTURE_TO_BUFFER_ALIGNMENT`] too. The bytes of an
-/// image are given as zero, as the fiches ask of a 2D texture. Four comparisons.
+/// image are given as zero, as the pages ask of a 2D texture. Four comparisons.
 fn texture_copy_layout(
     texture: &TextureObject,
     offset: u64,
@@ -802,7 +802,7 @@ fn texture_copy_layout(
 }
 
 /// Fixed (format): the bytes of an image of a copy between a buffer and a 2D texture: none, as the
-/// fiches of the two copies ask (P53).
+/// pages of the two copies ask (P53).
 const BYTES_PER_IMAGE_2D: usize = 0;
 
 /// The bytes of the packed rows of a whole 2D texture, and of one row.

@@ -109,7 +109,7 @@ macro_rules! apple_system_floor {
 }
 
 /// Fixed (standard): the first version of each system that has residency sets, the floor of the
-/// systems (DEC-241, DEC-252, questions 5 and 10 of §13.4; `docs/design/gpu.md` §9; fiche
+/// systems (DEC-241, DEC-252, questions 5 and 10 of §13.4; `docs/design/gpu.md` §9; page
 /// `MTLResidencySet`, read on 2026-11-27 and 2026-11-29): macOS 15, iOS and iPadOS 18, tvOS 18,
 /// visionOS 2.
 const APPLE_SYSTEM_FLOOR: SystemFloor =

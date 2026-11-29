@@ -80,13 +80,13 @@ use crate::residency::ServiceHome;
 use crate::times::{HISTORY_PARTS, PresentedTime, PresentedTimesMode, TimeKeeper};
 
 /// Fixed (standard): the latencies a display link admits, in images (`docs/design/gpu.md` §9,
-/// `APPLE_LINK_LATENCY_FRAMES`; fiche `preferredFrameLatency` of `CAMetalDisplayLink`: "the only
+/// `APPLE_LINK_LATENCY_FRAMES`; page `preferredFrameLatency` of `CAMetalDisplayLink`: "the only
 /// acceptable values are 1.0 and 2.0", read on 2026-11-28). No message gives it: each setting is
 /// compared with it (P155).
 pub const APPLE_LINK_LATENCY_FRAMES: [u8; 2] = [1, 2];
 
 /// Fixed (standard): the formats of this crate a presentation layer takes: 8-bit BGRA,
-/// normalized, and 16-bit float RGBA, the two of the crate's formats the fiche `pixelFormat` of
+/// normalized, and 16-bit float RGBA, the two of the crate's formats the page `pixelFormat` of
 /// `CAMetalLayer` names (P111); any other is refused.
 const LAYER_FORMATS: [TextureFormat; 2] = [TextureFormat::Bgra8Unorm, TextureFormat::Rgba16Float];
 
@@ -227,7 +227,7 @@ pub struct DisplayLinkSink {
 }
 
 /// The newest update of a display link (§4): its two times, in the clock of
-/// Core Animation, in seconds (their base is not written in the fiche: brought to the monotonic
+/// Core Animation, in seconds (their base is not written in the page: brought to the monotonic
 /// clock of the engine by the backend).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LinkUpdate {
@@ -363,7 +363,7 @@ pub(crate) fn unshown_end(device: &BridgeDevice) -> SurfaceEnd {
 pub(crate) struct LayerImage(pub(crate) Retained<ProtocolObject<dyn CAMetalDrawable>>);
 
 // SAFETY: P177 — not verified: Apple writes no rule for a drawable used on another thread than
-// the one that took it (its fiche says nothing of threads). One owner at a time: taken by the
+// the one that took it (its page says nothing of threads). One owner at a time: taken by the
 // delegate of the link on the main thread or by `acquire`, it moves through the sink, the surface,
 // the surface image and the batch that presents it, each a move; nothing shares it by reference,
 // so no `Sync`.
@@ -527,7 +527,7 @@ define_class!(
     // SAFETY: P187 — `NSObjectProtocol` is realized by `NSObject`; nothing of it is overridden.
     unsafe impl NSObjectProtocol for LinkDelegate {}
 
-    // SAFETY: P187 — the protocol has one method, required (fiche `CAMetalDisplayLink`, read on
+    // SAFETY: P187 — the protocol has one method, required (page `CAMetalDisplayLink`, read on
     // 2026-11-28), realized below; it asks nothing more.
     unsafe impl CAMetalDisplayLinkDelegate for LinkDelegate {
         // SAFETY: P188 — the signature is the one of the method of the trait
@@ -550,7 +550,7 @@ impl LinkDelegate {
     fn made(main: MainThreadMarker, ivars: LinkIvars) -> Retained<Self> {
         let this = Self::alloc(main).set_ivars(ivars);
         // SAFETY: P186 — `init` of `NSObject`, called once on an object just allocated, its ivars
-        // set before, as the fiche of `define_class!` asks when the superclass's `init` is used.
+        // set before, as the page of `define_class!` asks when the superclass's `init` is used.
         unsafe { msg_send![super(this), init] }
     }
 
@@ -825,9 +825,9 @@ fn attach(
 /// AppKit (§3.20, steps 1 to 4; P170): the view is an `NSView` or a view under it, checked by
 /// its class before any message (`gpu.surface.window_kind_unsupported`); a child view of the
 /// boundary, at the bounds of the view, hosts the layer (`layer` first, then `wantsLayer`, on a
-/// new view whose `wantsLayer` is false: "the order is crucial", fiche `NSView.wantsLayer`),
+/// new view whose `wantsLayer` is false: "the order is crucial", page `NSView.wantsLayer`),
 /// resizes with its parent, and goes below every subview already there ("below" and no other
-/// view: below them all, fiche of `addSubview:positioned:relativeTo:` read); the parent becomes
+/// view: below them all, page of `addSubview:positioned:relativeTo:` read); the parent becomes
 /// the child's next responder. The view received is never changed but for the new subview, and
 /// never retained: the host keeps a weak reference to it. Every message is a safe method of
 /// `objc2-app-kit`, on the main thread (`main`, P154).
@@ -1469,7 +1469,7 @@ impl BridgeSurface {
     /// a link, `nextDrawable` of the layer, which waits at most a second when every image is
     /// taken, then gives none: the layer is made with `allowsNextDrawableTimeout` true ("if true,
     /// `nextDrawable()` returns nil if it can't provide a drawable in one second; if false, it
-    /// waits indefinitely", fiche read), and no other bound can be given to
+    /// waits indefinitely", page read), and no other bound can be given to
     /// it, so the delay of `t3dd_gpu` is not taken under Metal. The wait is measured by two reads
     /// of the clock of Core Animation, and an image not given in the bound is counted
     /// (`acquire_expired`). `None` is counted. In a pool of its own. Without a `link_update` since
@@ -1499,10 +1499,9 @@ impl BridgeSurface {
                     .or_else(|| sink.pop())
                     .map(|newest| (newest.image, Some(newest.update.target_display))),
                 None => {
-                    let began = CACurrentMediaTime();
+                    let began = media_time();
                     let made = self.layer.0.nextDrawable().map(LayerImage);
-                    self.acquisitions
-                        .note(made.is_some(), CACurrentMediaTime() - began);
+                    self.acquisitions.note(made.is_some(), media_time() - began);
                     made.map(|image| (image, None))
                 }
             };
@@ -1750,7 +1749,7 @@ fn link_latency(frames: u8) -> Result<f32, BridgeError> {
     }
 }
 
-/// The bounds of P155 on a range of rates, which no fiche writes (the cautious way, not
+/// The bounds of P155 on a range of rates, which no page writes (the cautious way, not
 /// verified): every value finite and positive, the minimum at most the maximum, the preferred
 /// rate inside. No preferred rate is given to the link as zero, the value of none (the initializer
 /// of `CAFrameRateRange` takes it as optional; not verified).
@@ -1938,7 +1937,7 @@ mod tests {
     /// `expired_acquisition_is_counted` (§12): an acquisition whose `nextDrawable`
     /// gave no image is counted, with its wait; one that gave an image sets the wait only; a wait
     /// below zero or not a number is none. The expiry itself, a bound of the layer, is kept by the
-    /// fiche, `examples/p2-fenetre` and `bench/pacing`.
+    /// page, `examples/p2-fenetre` and `bench/pacing`.
     #[test]
     fn expired_acquisition_is_counted() {
         let mut counts = AcquireCounts::default();

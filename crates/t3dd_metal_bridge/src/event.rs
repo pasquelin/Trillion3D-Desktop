@@ -338,7 +338,7 @@ impl Watcher {
         // SAFETY: P81 — the listener and the block live as long as a notification can call
         // them: the watcher owns them and counts each arming until its block ends; a watcher that
         // dies with one in flight gives them to the device, which gives them back only after its
-        // one wait saw none in flight, or keeps them until the end of the process. The fiche of
+        // one wait saw none in flight, or keeps them until the end of the process. The page of
         // `notify(_:atValue:block:)` says neither that Metal copies the block nor that it retains
         // the listener: nothing here rests on it. The pointer is the block's, of the type Metal
         // takes.
