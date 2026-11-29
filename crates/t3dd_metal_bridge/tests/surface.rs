@@ -102,9 +102,12 @@ mod apple {
     /// A time already past in the clock of Core Animation: its start.
     const PAST: f64 = 0.0;
 
-    /// How far ahead of now a presentation at a time is aimed, in seconds of the clock of Core
-    /// Animation: a time not past when it is given.
-    const AHEAD: f64 = 0.05;
+    /// A time of the clock of Core Animation a presentation at a time is aimed at: the bound of a
+    /// failure ahead of now, so that it is never past while the test runs, however loaded the
+    /// machine; the tests that aim at it wait for the GPU, never for the screen.
+    fn ahead() -> f64 {
+        objc2_quartz_core::CACurrentMediaTime() + FAULT_DELAY.as_secs_f64()
+    }
 
     /// The color the output image is cleared to.
     const CLEAR: ClearColor = [0.0, 0.5, 1.0, 1.0];
@@ -1530,7 +1533,7 @@ mod apple {
             surface.presented_times().concat().is_empty(),
             "an image never submitted has no time",
         )?;
-        let aimed = objc2_quartz_core::CACurrentMediaTime() + AHEAD;
+        let aimed = ahead();
         must(
             presenter.present(device, &mut surface, image, Some(aimed))?,
             "present at a time",
@@ -1618,7 +1621,7 @@ mod apple {
         let device = &made.opened.device;
         let mut batch = presenter.open(device)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
-        let ahead = objc2_quartz_core::CACurrentMediaTime() + AHEAD;
+        let ahead = ahead();
         must(
             batch.present(device, surface, presenter.texture, image, Some(ahead)),
             "a presentation at a time, without a link",
