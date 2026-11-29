@@ -339,14 +339,23 @@ impl NodeRewind {
     }
 
     /// Gives back, out of a run, what a run of the node in `step` changed outside it: the
-    /// deadline it had before, and the cursor of each reader it took (its losses stay
-    /// counted). Once: what is given back is forgotten.
-    pub(crate) fn give_back(&self, step: VersionRange, events: &EventCells) {
+    /// deadline it had before, its due step found again for the step mode and the anchor of
+    /// `versions` (never behind a change of either), and the cursor of each reader it took (its
+    /// losses stay counted). Once: what is given back is forgotten.
+    pub(crate) fn give_back(
+        &self,
+        step: VersionRange,
+        events: &EventCells,
+        versions: &RunVersions,
+    ) {
         if let Some(cell) = &self.deadline
             && step.contains(WorldVersion(self.planned.load(Ordering::Acquire)))
         {
             self.planned.store(u64::MAX, Ordering::Release);
             cell.store(self.deadline_before.load());
+            if let Some(mode) = versions.mode() {
+                cell.settle(mode);
+            }
         }
         for reader in &self.readers {
             reader.give_back(step, events);
@@ -354,14 +363,14 @@ impl NodeRewind {
     }
 
     /// The step `step` is abandoned: marked, the versions widened to it, and what a run in it
-    /// changed outside the node given back.
-    fn abandon(&self, step: VersionRange, events: &EventCells) {
+    /// changed outside the node given back, for the time of `versions`.
+    fn abandon(&self, step: VersionRange, events: &EventCells, versions: &RunVersions) {
         if !self.pending.load(Ordering::Acquire) {
             self.start.store(step.start.0, Ordering::Release);
         }
         self.end.store(step.end.0, Ordering::Release);
         self.pending.store(true, Ordering::Release);
-        self.give_back(step, events);
+        self.give_back(step, events, versions);
     }
 }
 
@@ -437,7 +446,7 @@ impl RunVersions {
             return;
         };
         for rewind in rewinds.iter().filter_map(Weak::upgrade) {
-            rewind.abandon(step, events);
+            rewind.abandon(step, events, self);
         }
     }
 
@@ -464,6 +473,17 @@ impl RunVersions {
             instant: SimInstant(self.anchor_instant.load(Ordering::Acquire)),
             rate,
         })
+    }
+
+    /// The step mode the deadlines are reached in now: by the anchor of a fixed step, or by the
+    /// instant of each step under a variable one; `None` for a world no track ever stepped.
+    /// Read when a deadline is given back.
+    pub(crate) fn mode(&self) -> Option<StepMode> {
+        match self.anchor() {
+            Some(anchor) => Some(StepMode::Fixed(anchor)),
+            None => (self.variable_tick.load(Ordering::Acquire) != NO_VARIABLE_STEP)
+                .then_some(StepMode::Variable),
+        }
     }
 
     /// The instant the step `tick` starts at, if it is the last step of variable length the
@@ -739,8 +759,9 @@ impl World {
     /// it; the rest of its changes are refused and counted (amendment 23 point 1), and its node
     /// is not taken back. The losses of a reader are never given back: its cursor
     /// comes back no further than the oldest event kept, and never past where it is. The
-    /// queues of the events do not turn (`close_dropped_step`). Out of a step, nothing
-    /// changes.
+    /// queues of the events do not turn (`close_dropped_step`). A deadline given back has its
+    /// due step found again for the step mode and the anchor of the world. Out of a step,
+    /// nothing changes.
     pub fn abandon_step(&mut self) {
         if let Some(step) = self.step {
             // The point is a version of the step: never before its start.
@@ -996,6 +1017,40 @@ mod tests {
         assert_eq!(writes.of(3), []);
         assert_eq!(writes.of(1), [key(4)]);
         assert_eq!(writes.keys.len(), 1);
+        Ok(())
+    }
+
+    /// The version of the plan of the test, in the last variable step.
+    const PLANNED: u64 = 7;
+
+    /// The duration the node of the test waits: 100 ms, the start of step 12 at the rate of the
+    /// tests.
+    const WAIT_NS: u64 = 100 * t3dd_base::NS_PER_MS;
+
+    /// The step 100 ms falls on at the rate of the tests.
+    const WAIT_STEP: u64 = 12;
+
+    /// A plan made at the last variable step keeps the deadline of its node, an instant
+    /// compared with the instant of each step; the first fixed step is abandoned with that plan
+    /// in the versions dropped. The deadline given back is the step its instant falls on at
+    /// the fixed step, which the next deadline reads, not the next step.
+    #[test]
+    fn an_abandoned_step_leaves_no_instant_behind_a_conversion() -> Result<(), EcsError> {
+        let versions = RunVersions::new();
+        let events = EventCells::new(&crate::event::FrozenEvents::new(Vec::new())?, 1);
+        let cell = Arc::new(DeadlineCell::new());
+        let rewind = Arc::new(NodeRewind::new(Some(Arc::clone(&cell)), Box::new([])));
+        versions.register(&rewind)?;
+        versions.set_time(StepTime {
+            variable_step: true,
+            ..test_time(0)
+        });
+        cell.ask_instant(SimInstant(WAIT_NS), StepMode::Variable);
+        rewind.planned_with_deadline(PLANNED, cell.load());
+        cell.store(DeadlineWords::NONE);
+        versions.set_time(test_time(1));
+        versions.rewind_in(one_version(PLANNED), &events);
+        assert_eq!(cell.earliest_tick(TickIndex(2)), Some(TickIndex(WAIT_STEP)));
         Ok(())
     }
 }

@@ -484,8 +484,11 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             && state.before.is_some()
         {
             // The run of the last plan, alone: what it changed outside the node comes back now.
-            self.rewind
-                .give_back(one_version(state.seen.version.0), &share.cells.events);
+            self.rewind.give_back(
+                one_version(state.seen.version.0),
+                &share.cells.events,
+                &share.cells.run_versions,
+            );
         }
         Self::take_back(&mut state);
         dropped

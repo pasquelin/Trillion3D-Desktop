@@ -713,7 +713,7 @@ impl DeadlineCell {
     }
 
     /// A run asks the step `tick`: kept as a step, whatever the rate or the step mode after.
-    fn ask_tick(&self, tick: TickIndex) {
+    pub(crate) fn ask_tick(&self, tick: TickIndex) {
         self.tick.fetch_min(tick.0, Ordering::AcqRel);
         self.due.fetch_min(tick.0, Ordering::AcqRel);
     }
@@ -721,7 +721,7 @@ impl DeadlineCell {
     /// A run asks the instant `at`, reached in the step mode `mode`: kept as an instant, its
     /// due step the one it falls on at a fixed step, or compared under a variable step. An
     /// instant no track reaches keeps nothing.
-    fn ask_instant(&self, at: SimInstant, mode: StepMode) {
+    pub(crate) fn ask_instant(&self, at: SimInstant, mode: StepMode) {
         if at.0 == NO_DEADLINE {
             return;
         }
