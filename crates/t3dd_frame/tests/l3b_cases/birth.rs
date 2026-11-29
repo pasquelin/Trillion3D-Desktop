@@ -1,9 +1,9 @@
-//! The typed part of the bundle of a lot of service (`docs/design/frame.md` §3.8): a
-//! track born at node S2 of the main track's lot, with its world, its copies, its table
-//! of commands and player 0, its two graphs bound there and installed by the conductor on the
-//! return of the lot, before its step 0, at the place reserved when the lot left; a refusal
-//! given back with the bundle, its place free again; the graphs a facade compiled for a track
-//! that plays, bound by S6 and installed between two of its lots.
+//! The typed part of the bundle of a lot of service (`docs/design/frame.md` §3.8): a track born
+//! at node S2 of the main track's lot, with its world, its copies, its table of commands and
+//! player 0, its two graphs bound there and installed by the conductor on the return of the lot,
+//! before its step 0, at the place reserved when the lot left; a refusal given back with the
+//! bundle, its place free again; the graphs a facade compiled for a track that plays, bound by
+//! S6 and installed between two of its lots.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -20,7 +20,6 @@ use t3dd_settings::{SettingSetDecl, SettingValue};
 
 use super::boundary::AWAKE;
 use super::commands::test_settings_service;
-
 use super::tally::{
     TALLY_READER, TallyBoundarySettings, TallyPlaySettings, tally_commands, tally_registry,
 };

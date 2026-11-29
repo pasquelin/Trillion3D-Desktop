@@ -1,12 +1,11 @@
 //! The boundary in the step (`docs/design/frame.md` §3.7): the commands of the systems then those
-//! of the surfaces in one order
-//! of ranks, the same on every machine; the budget and the bounds read from the copies of the
-//! settings of each track, and only when they change; the state of the boundary in the lot; a
-//! track without a table that pays nothing; the reads of node 2 after the writes of node 1, under
-//! the budget of the boundary; the calls of the surfaces played by a lot without a step, and the
-//! game actions dated for a step only by the lot that opens it; the hook of the boundary and the
-//! fan-out of the settings, called once for each action and each buffer when placed, and empty
-//! changing nothing that is played.
+//! of the surfaces in one order of ranks, the same on every machine; the budget and the bounds
+//! read from the copies of the settings of each track, and only when they change; the state of
+//! the boundary in the lot; a track without a table that pays nothing; the reads of node 2 after
+//! the writes of node 1, under the budget of the boundary; the calls of the surfaces played by a
+//! lot without a step, and the game actions dated for a step only by the lot that opens it; the
+//! hook of the boundary and the fan-out of the settings, called once for each action and each
+//! buffer when placed, and empty changing nothing that is played.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -28,6 +27,7 @@ use t3dd_settings::{SettingSetDecl, SettingValue, SettingsVersion};
 
 use super::STEPS_TO_SLEEP;
 use super::global::{calls_source, served_tally_rig};
+use super::service::home_service;
 use super::tally::{
     Row, SEND, SEND_BY_BLOCKS, SEND_TOO, TALLY_READER, Tally, TallyBoundarySettings,
     TallyPlaySettings, Total, read_boundary, tally_commands, tally_registry,
@@ -868,14 +868,26 @@ impl SettingsFanout for CountingFanout {
 /// The rounds of the test of the hooks: one game action and one version a round.
 const HOOK_ROUNDS: u32 = 8;
 
-/// The steps of the test of the hooks where nothing is called nor written: the first ones warm
-/// up, the others are counted.
+/// The steps of the test of the hooks where nothing is called nor written that warm up, not
+/// counted.
 const QUIET_WARM: u64 = 2;
+
+/// The steps of the test of the hooks where nothing is called nor written whose allocations are
+/// counted, after the warm ones.
 const QUIET_COUNTED: u64 = 8;
 
-/// What the test of the hooks sees of a run: the tally, the calls recorded, the lots of steps
-/// and of service of the main track, and the allocations of the loop over the quiet steps.
-type HookedRun = (u64, Played, Option<[u64; LotKind::TRACK_KINDS]>, u64);
+/// What the test of the hooks sees of a run.
+#[derive(Debug, PartialEq)]
+struct HookedRun {
+    /// The tally of the world of the main track.
+    tally: u64,
+    /// The calls recorded.
+    played: Played,
+    /// The lots of steps and of service of the main track.
+    lots: Option<[u64; LotKind::TRACK_KINDS]>,
+    /// The allocations of the loop over the quiet steps.
+    quiet_allocations: u64,
+}
 
 /// `HOOK_ROUNDS` steps of a main track that plays a game action at each and applies a version
 /// of its settings after each, its hook of the boundary and its fan-out the counting ones when
@@ -903,14 +915,7 @@ fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> HookedRun {
         // A value the round before did not hold: a version each round.
         let value = SettingValue::Unsigned(u64::from(round) + 1);
         let write = session_write("trial.track.weight@main", value);
-        match rig
-            .conductor
-            .main_service_load()
-            .and_then(|load| load.settings.as_deref_mut())
-        {
-            Some(service) => assert!(service.push(write).is_ok()),
-            None => panic!("the settings service of the main track is home"),
-        }
+        assert!(home_service(&mut rig).push(write).is_ok());
         rig.ask_service(main);
         rig.settle(Nanos(start.0 + u64::from(round) * STEP_120));
     }
@@ -924,13 +929,12 @@ fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> HookedRun {
             rig.settle(at(step));
         }
     });
-    let lots = rig.conductor.track_lots(main).map(|(lots, _)| lots);
-    (
-        tally_of(&mut rig, main),
-        played(&registry, main),
-        lots,
-        counted.count_total,
-    )
+    HookedRun {
+        tally: tally_of(&mut rig, main),
+        played: played(&registry, main),
+        lots: rig.conductor.track_lots(main).map(|(lots, _)| lots),
+        quiet_allocations: counted.count_total,
+    }
 }
 
 #[test]
@@ -939,7 +943,7 @@ fn hooks_cost_nothing_when_empty() {
         // Without a hook of the boundary nor a fan-out: the actions and the versions apply,
         // and a step whose boundary has nothing to play allocates nothing in the loop.
         let empty = hooked_rounds(None);
-        assert_eq!(empty.3, 0, "allocations of the quiet steps");
+        assert_eq!(empty.quiet_allocations, 0, "allocations of the quiet steps");
         // With the counting ones: called once per action and once per buffer of a version,
         // and nothing else changes — the same played, the same lots; empty, nothing is
         // called.

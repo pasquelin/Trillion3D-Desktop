@@ -1,13 +1,13 @@
-//! The settings of the clock read track by track (`docs/design/frame.md` §3.5):
-//! node 1 reads the nine settings of scope `track` in the
-//! copies of the world of its track, only at a boundary whose version moved one of their sets;
-//! on the return of the lot, the conductor sets at once the three that take effect at the next
-//! boundary. The six others wait for the reload of the ring or of the clock of the track: node
-//! S2 of the main track reads the values that wait, the conductor has the next lot of service
-//! of the track reload with them — node S6 reserves the ring that the steps pending need, put
-//! in place once the slots of the ring before are home — then says the target reloaded, and
-//! the value becomes the running one. A reload the world refuses at node S6 leaves the world,
-//! the clock and the ring as they were, and goes again with the next lot of service.
+//! The settings of the clock read track by track (`docs/design/frame.md` §3.5): node 1 reads the
+//! nine settings of scope `track` in the copies of the world of its track, only at a boundary
+//! whose version moved one of their sets; on the return of the lot, the conductor sets at once
+//! the three that take effect at the next boundary. The six others wait for the reload of the
+//! ring or of the clock of the track: node S2 of the main track reads the values that wait, the
+//! conductor has the next lot of service of the track reload with them — node S6 reserves the
+//! ring that the steps pending need, put in place once the slots of the ring before are home —
+//! then says the target reloaded, and the value becomes the running one. A reload the world
+//! refuses at node S6 leaves the world, the clock and the ring as they were, and goes again with
+//! the next lot of service.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -29,7 +29,7 @@ use t3dd_tasks::{ExclusiveOutcome, NodeKind, NodeSpec, RunInput, TaskContext, Ta
 use super::STEPS_TO_SLEEP;
 use super::boundary::AWAKE;
 use super::commands::project_write;
-use super::service::{pause, served, two_tracks_of, two_tracks_with};
+use super::service::{home_service, pause, served, two_tracks_of, two_tracks_with};
 use super::trial::{
     SECOND, TestSettings, add_served_track, core, play, service_graph, service_lots,
 };
@@ -74,6 +74,14 @@ fn speed(rig: &Rig, track: TrackId) -> Option<f64> {
         .tracks()
         .get(track)
         .map(|sim| sim.clock.real_anchor().speed.as_f64())
+}
+
+/// The bounds of catching up of the clock of `track`.
+fn limits(rig: &Rig, track: TrackId) -> Option<CatchupLimits> {
+    rig.conductor
+        .tracks()
+        .get(track)
+        .map(|sim| sim.clock.limits())
 }
 
 #[test]
@@ -511,15 +519,9 @@ fn written_while_out(values: [u32; 2]) -> Written {
         &[core(&SECOND)],
         |rig| service_held(rig, &hold),
     );
-    let limits = |rig: &Rig| {
-        rig.conductor
-            .tracks()
-            .get(other)
-            .map(|sim| sim.clock.limits())
-    };
     let start = rig.conductor.time();
     play(&mut rig, start, 0..2);
-    let before = limits(&rig);
+    let before = limits(&rig, other);
     let at = Nanos(start.0 + 2 * STEP_120);
     {
         let _held = Lift::holding(&hold);
@@ -530,21 +532,14 @@ fn written_while_out(values: [u32; 2]) -> Written {
         });
         for value in values {
             let write = session_write(LOTS, SettingValue::Unsigned(u64::from(value)));
-            match rig
-                .conductor
-                .main_service_load()
-                .and_then(|load| load.settings.as_deref_mut())
-            {
-                Some(service) => assert!(service.push(write).is_ok()),
-                None => panic!("the settings service of the main track is home"),
-            }
+            assert!(home_service(&mut rig).push(write).is_ok());
             serve_main(&mut rig, main, at);
             assert!(rig.conductor.in_flight_of(other), "still out");
         }
     }
     // Home: the lot of service that follows takes what waits, if anything does.
     rig.settle(at);
-    let first = limits(&rig);
+    let first = limits(&rig, other);
     served(&mut rig, &[main, other], start, 3..8);
     let running = running(&mut rig, other, "frame.sim.backlog_lots")
         .and_then(|value| value.as_unsigned())
@@ -552,7 +547,7 @@ fn written_while_out(values: [u32; 2]) -> Written {
     Written {
         before,
         first,
-        last: limits(&rig),
+        last: limits(&rig, other),
         running,
     }
 }
@@ -603,16 +598,10 @@ fn a_refused_reload_waits_for_the_next_lot_of_service() {
         );
         // Paused: no lot of steps meets the step its lot of service leaves open.
         pause(&mut rig, track);
-        let limits = |rig: &Rig| {
-            rig.conductor
-                .tracks()
-                .get(track)
-                .map(|sim| sim.clock.limits())
-        };
         let backlog = |rig: &mut Rig| rig.home_lot(track).world.rules().facts.max_backlog_ticks;
         let slots = |rig: &Rig| rig.conductor.ring(track).map(FrameRing::slots);
         let (limits_before, backlog_before, slots_before) =
-            (limits(&rig), backlog(&mut rig), slots(&rig));
+            (limits(&rig, track), backlog(&mut rig), slots(&rig));
         assert!(limits_before.is_some_and(|limits| limits.max_backlog_ticks != wanted));
         let refusal = "its world refused the facts of its step";
         let said = journal_lines_after(0, "frame", refusal);
@@ -625,7 +614,7 @@ fn a_refused_reload_waits_for_the_next_lot_of_service() {
         rig.settle(at);
         // Refused: the world, the clock and the ring as they were; counted and said.
         assert_eq!(rig.conductor.status().clock_reloads_refused, 1);
-        assert_eq!(limits(&rig), limits_before);
+        assert_eq!(limits(&rig, track), limits_before);
         assert_eq!(backlog(&mut rig), backlog_before);
         assert_eq!(slots(&rig), slots_before);
         assert_eq!(journal_lines_after(0, "frame", refusal), said + 1);
@@ -633,7 +622,7 @@ fn a_refused_reload_waits_for_the_next_lot_of_service() {
         open.store(false, Ordering::Release);
         rig.ask_service(track);
         rig.settle(at);
-        assert!(limits(&rig).is_some_and(|limits| limits.max_backlog_ticks == wanted));
+        assert!(limits(&rig, track).is_some_and(|limits| limits.max_backlog_ticks == wanted));
         assert_eq!(backlog(&mut rig), wanted);
         assert_eq!(rig.conductor.status().clock_reloads_refused, 1);
     });

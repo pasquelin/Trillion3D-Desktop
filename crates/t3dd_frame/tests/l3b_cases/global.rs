@@ -1,7 +1,7 @@
 //! The global commands at node S2 of the main track (`docs/design/frame.md` §3.8): a global
-//! command the boundary of the main track
-//! accepted runs at node S2 of the lot of service that follows, on what the lot lends, and is
-//! written to the global ring at the step whose boundary accepted it, never the next one.
+//! command the boundary of the main track accepted runs at node S2 of the lot of service that
+//! follows, on what the lot lends, and is written to the global ring at the step whose boundary
+//! accepted it, never the next one.
 
 use std::sync::Arc;
 
@@ -14,8 +14,7 @@ use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{ServiceTemplate, SettingsFanout};
 use t3dd_frame::step::StepTemplate;
 
-use super::boundary::AWAKE;
-use super::boundary::{tally_of, tally_world};
+use super::boundary::{AWAKE, tally_of, tally_world};
 use super::service::serve_settings;
 use super::tally::{TALLY_READER, tally_commands};
 use super::trial::{add_track_in, core, play, service_graph};

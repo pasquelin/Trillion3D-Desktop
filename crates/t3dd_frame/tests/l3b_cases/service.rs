@@ -205,7 +205,7 @@ fn user_save_never_spins_the_service() {
 }
 
 /// The settings service of the main track of `rig`, at home.
-fn home_service(rig: &mut Rig) -> &mut SettingsService {
+pub(crate) fn home_service(rig: &mut Rig) -> &mut SettingsService {
     match rig
         .conductor
         .main_service_load()
