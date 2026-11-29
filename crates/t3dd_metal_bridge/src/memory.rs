@@ -3,10 +3,10 @@
 //! and P172 of the `unsafe` of structure).
 //!
 //! **What a worker may do with a resource.** Metal lets an object be used from several threads
-//! *without being changed*; no page read today says it (P171, not verified, `metal-pont-L1`): the
+//! *without being changed*; no page read today says it (P171, not verified): the
 //! boundary keeps to that. From the workers, only messages that change nothing are sent to a
 //! resource held by the table (passed as an argument, its address or its length read). No
-//! message that changes one is sent once it is published: there is none in this lot, and a later
+//! message that changes one is sent once it is published: there is none today, and a later
 //! one would be refused by its name (`gpu.object_shared`) unless the object is not shared
 //! (`Arc::get_mut` before the publication, `Arc::try_unwrap` after the retirement).
 //!
@@ -175,7 +175,7 @@ const FOUR_CHANNELS: usize = 4;
 /// Fixed (format): the channels of a format of one channel (`R`, depth).
 const ONE_CHANNEL: usize = 1;
 
-/// The formats of textures this lot takes; any other is refused before any native call.
+/// The formats of textures the boundary takes; any other is refused before any native call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextureFormat {
     /// Four channels of 8 bits, normalized.
@@ -264,7 +264,7 @@ pub struct BufferDesc {
     pub upload_ring: bool,
 }
 
-/// The description of a 2D texture: one level, one layer, one sample in this lot.
+/// The description of a 2D texture: one level, one layer, one sample.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextureDesc {
     /// Its width in texels; not zero, at most what the device takes.
@@ -340,7 +340,7 @@ pub(crate) struct OwnedHeap(pub(crate) Retained<ProtocolObject<dyn MTLHeap>>);
 // SAFETY: P172 — the heap passes from hand to hand by moves: its maker, the service point that
 // makes it resident, its one `HeapCreator`, the service point that releases it. Two threads never
 // hold it at once, so no `Sync`; Apple's rule on a heap used from several threads is not read
-// (`metal-pont-L1`), and this design never does it.
+// (not verified), and the boundary never does it.
 unsafe impl Send for OwnedHeap {}
 
 /// A buffer, with what the boundary checks against at each use.

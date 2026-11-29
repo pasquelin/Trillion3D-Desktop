@@ -21,7 +21,7 @@
 //!   that point is reached ([`NativeTable::release`]). Only then does its storage give the object
 //!   back, its generation move, and the slot go back on the stack.
 //!
-//! **What a slot holds, without any `unsafe`** (invariant 5, amendment 1, line 25): an
+//! **What a slot holds, without any `unsafe`** (invariant 5): an
 //! `ArcSwapOption` of `arc-swap`, beside the words. The creation stores the object, then
 //! publishes the slot; the encoding reads it ([`NativeTable::read`]) through a [`NativeRead`]
 //! that borrows the batch's guard, is neither `Clone` nor `Send`, never gives an `Arc` and so
@@ -1523,7 +1523,7 @@ mod tests {
         assert!(objects.iter().all(|object| counted(object) == 2));
     }
 
-    /// `native_read_is_neither_send_nor_clone` (invariant 5 (c); amendment 2, line 13): a read of
+    /// `native_read_is_neither_send_nor_clone` (invariant 5 (c)): a read of
     /// the table cannot leave its thread nor be copied, so it dies with the call that holds it,
     /// before its guard. Checked when the test compiles: each line below is ambiguous, and so
     /// refused by the compiler, if the read has the trait.

@@ -1,4 +1,4 @@
-//! The tests of the surface, without the harness (`docs/design/gpu.md` §12; amendment 3, line 2).
+//! The tests of the surface, without the harness (`docs/design/gpu.md` §12).
 //!
 //! The calls of the presentation layer need the main thread, and the standard harness runs each
 //! test on a thread of its own: this binary's `main` runs on the main thread of the process. It
@@ -363,7 +363,7 @@ mod apple {
     const NO_ADAPTER: &str = "no adapter of this machine meets the floor";
 
     /// The reason a test of the updates of a display link is skipped on a machine where the
-    /// system sees no screen, which would pace the link (amendment 5, line 12): the other tests
+    /// system sees no screen, which would pace the link (§12): the other tests
     /// show no view in a window and need no graphic session.
     const NO_SCREEN: &str = "the system sees no screen to pace a display link";
 
@@ -650,7 +650,7 @@ mod apple {
             "the child view ends with its surface",
         )?;
         // The view received is never retained: once it is gone, a resize is refused by its name,
-        // nothing changed (amendment 5, line 9).
+        // nothing changed (§3.20).
         let Some(made) = self::made(main, ApiPath::Metal3)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };
@@ -887,7 +887,7 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    /// `surface_dropped_off_main_thread_ends_without_a_later_call` (amendment 5, line 10): a surface
+    /// `surface_dropped_off_main_thread_ends_without_a_later_call` (§3.20): a surface
     /// with a link, let go off the main thread, ends at a turn of the main queue, its child view
     /// taken out, without any call of the boundary; its control is refused after.
     fn surface_dropped_off_main_thread_ends_without_a_later_call(main: MainThreadMarker) -> Ran {
@@ -916,7 +916,7 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    /// `surface_outlives_its_device_without_waiting` (P194, amendment 5, line 6): a surface that
+    /// `surface_outlives_its_device_without_waiting` (P194): a surface that
     /// presented outlives its device, whose end waits for no surface; after it, the surface still
     /// takes an image of its layer, which holds the native device, and its own end waits for
     /// nothing and keeps nothing. The same surface let go with its device open keeps nothing
@@ -1066,7 +1066,7 @@ mod apple {
         })
     }
 
-    /// `layer_takes_its_color_space` (amendment 5, lines 14 and 18; P112, P191): `configure`
+    /// `layer_takes_its_color_space` (P112, P191): `configure`
     /// poses each of the six spaces on the layer, the two of BT.2100 with their transfer
     /// function, the others without, the extended ones of extended range; metadata of HDR10 or
     /// of HLG without the space they describe are refused (`gpu.path_blocked`), and taken with it
@@ -1343,7 +1343,7 @@ mod apple {
         each_path(main, past_time_on)
     }
 
-    /// `past_target_time_presents_at_once_and_is_counted` (P158; amendment 5, line 7): a
+    /// `past_target_time_presents_at_once_and_is_counted` (P158): a
     /// presentation aimed at a time already past is presented at once and counted; no time is
     /// kept, so a link is taken at once after it.
     fn past_time_on(main: MainThreadMarker, api: ApiPath) -> Ran {

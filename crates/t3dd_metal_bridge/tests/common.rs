@@ -1,7 +1,7 @@
-//! The helpers the tests of the crate share, in one source (`docs/design/gpu.md` §14, amendment 5,
-//! line 15): included by `#[path]` by the tests of `src/` (as `crate::common`) and by the test
-//! binary of the surface. Every name it uses is one its parent module has in scope, so that both
-//! includers compile it the same way.
+//! The helpers the tests of the crate share, in one source (`docs/design/gpu.md` §14): included
+//! by `#[path]` by the tests of `src/` (as `crate::common`) and by the test binary of the surface.
+//! Every name it uses is one its parent module has in scope, so that both includers compile it the
+//! same way.
 
 use core::num::NonZeroUsize;
 use core::time::Duration;

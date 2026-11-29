@@ -153,7 +153,7 @@ pub enum FinalCopy {
     Copy,
 }
 
-/// The color space of the images of a layer (F21 `configure`; amendment 5, lines 14 and 18).
+/// The color space of the images of a layer (F21 `configure`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayerColorSpace {
     /// sRGB.
@@ -223,7 +223,7 @@ pub struct DisplayLinkDesc {
     pub rate: FrameRateRange,
 }
 
-/// What the caller gives a display link (§4, amendment 4, line 1): the thread the delegate wakes
+/// What the caller gives a display link (§4): the thread the delegate wakes
 /// after every update, deposited or refused. No code of the caller runs on the main thread.
 #[derive(Debug, Clone)]
 pub struct DisplayLinkSink {
@@ -231,7 +231,7 @@ pub struct DisplayLinkSink {
     pub wake: Thread,
 }
 
-/// The newest update of a display link (§4, amendment 4, line 1): its two times, in the clock of
+/// The newest update of a display link (§4): its two times, in the clock of
 /// Core Animation, in seconds (their base is not written in the fiche: brought to the monotonic
 /// clock of the engine by the backend).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -248,7 +248,7 @@ pub struct SurfaceCounters {
     /// Acquisitions that found no image.
     pub missed: u64,
     /// Acquisitions without a link whose `nextDrawable` gave no image within the bound of the
-    /// layer, one second (`allowsNextDrawableTimeout`, F21; amendment 5, line 8).
+    /// layer, one second (`allowsNextDrawableTimeout`, F21).
     pub acquire_expired: u64,
     /// The wait of the last acquisition without a link, in nanoseconds of the clock of Core
     /// Animation: two reads of `CACurrentMediaTime` around `nextDrawable`.
@@ -482,7 +482,7 @@ struct LinkImage {
 struct LinkIvars {
     shared: Arc<SurfaceShared>,
     sink: SyncSender<LinkImage>,
-    /// The thread of presentation, woken after every update (amendment 4, line 1).
+    /// The thread of presentation, woken after every update (§3.20).
     wake: Thread,
 }
 
@@ -530,7 +530,7 @@ impl LinkDelegate {
     /// One update of the link (§3.20, "le délégué"): in a pool of its own (P181), the flag
     /// "finished" read (raised: nothing more); the image and its two times given to the sink, or
     /// the image counted and let go if its place is taken; then the thread of presentation woken,
-    /// in both cases (amendment 4, line 1). No allocation (the place of the channel is reserved at
+    /// in both cases (§3.20). No allocation (the place of the channel is reserved at
     /// its making), no lock (the channel takes one only while a thread waits on it, which none
     /// ever does here; `unpark` is an atomic swap, and a signal of a semaphore when the thread
     /// sleeps: read in the source of the standard library, not a contract), no wait (`try_send`),
@@ -546,8 +546,7 @@ impl LinkDelegate {
             }
             // `Acquire`: pairs with the `Release` of the death of the surface. Its surface gone,
             // the link is paused (one message, safe on the thread it calls on): it wakes nothing
-            // more until the end its surface asked of the main queue ends it (amendment 5, line
-            // 10).
+            // more until the end its surface asked of the main queue ends it (§3.20).
             if pause_if_finished(&ivars.shared, link) {
                 return;
             }
@@ -567,7 +566,7 @@ impl LinkDelegate {
     }
 }
 
-/// The part of the delegate that ends its work once its surface is dead (amendment 5, line 10):
+/// The part of the delegate that ends its work once its surface is dead (§3.20):
 /// the flag "finished" read (`Acquire`: pairs with the `Release` of the death of the surface);
 /// raised, the link is paused (one message, safe on the thread it calls on) and wakes nothing
 /// more until the end its surface asked of the main queue ends it. Whether it paused the link.
@@ -597,7 +596,7 @@ impl Link {
 /// What a view of the system holds of a surface.
 enum Host {
     /// AppKit: the child view the boundary made, which hosts the layer, and a weak reference to
-    /// the view received, its parent (amendment 5, line 9): the parent is never retained, and is
+    /// the view received, its parent (§3.20): the parent is never retained, and is
     /// read only while it lives.
     #[cfg(target_os = "macos")]
     ChildView {
@@ -934,7 +933,7 @@ pub fn create_surface(
         let layer = CAMetalLayer::new();
         layer.setDevice(Some(device.native()));
         // `nextDrawable` waits at most a second, then gives none: the bound of an acquisition
-        // without a link (amendment 5, line 8).
+        // without a link (§3.20).
         layer.setAllowsNextDrawableTimeout(true);
         apply_desc(&layer, desc)?;
         layer.setDrawableSize(size_of(extent));
@@ -993,8 +992,8 @@ pub fn create_surface(
     })
 }
 
-/// The counts of the acquisitions without a link (F21; amendment 5, line 8): the decision,
-/// apart from the native call, so that the tests try it by values (amendment 6, line 5).
+/// The counts of the acquisitions without a link (F21): the decision,
+/// apart from the native call, so that the tests try it by values (§12).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct AcquireCounts {
     /// Acquisitions whose `nextDrawable` gave no image within the bound of the layer.
@@ -1379,9 +1378,9 @@ impl BridgeSurface {
         Ok(DisplayLinkControl { rank, generation })
     }
 
-    /// The newest update of the link, on the thread of presentation (F21 `link_update`; amendment
-    /// 4, line 1): taken from the sink, never waiting; its image is held by the surface for
-    /// `acquire`, and replaces one held before, let go without presentation and counted (P157).
+    /// The newest update of the link, on the thread of presentation (F21 `link_update`; §3.20):
+    /// taken from the sink, never waiting; its image is held by the surface for `acquire`, and
+    /// replaces one held before, let go without presentation and counted (P157).
     /// `None` without a link, or with no update since the last.
     ///
     /// Cost: the reading of the images presented (`read_presented`), one receive on the sink. No
@@ -1402,7 +1401,7 @@ impl BridgeSurface {
     /// a link, `nextDrawable` of the layer, which waits at most a second when every image is
     /// taken, then gives none: the layer is made with `allowsNextDrawableTimeout` true ("if true,
     /// `nextDrawable()` returns nil if it can't provide a drawable in one second; if false, it
-    /// waits indefinitely", fiche read; amendment 5, line 8), and no other bound can be given to
+    /// waits indefinitely", fiche read), and no other bound can be given to
     /// it, so the delay of `t3dd_gpu` is not taken under Metal. The wait is measured by two reads
     /// of the clock of Core Animation, and an image not given in the bound is counted
     /// (`acquire_expired`). `None` is counted. In a pool of its own.
@@ -1454,7 +1453,7 @@ impl BridgeSurface {
             if !CAEDRMetadata::isAvailable() {
                 return Err(BridgeError::PathBlocked);
             }
-            // P112: metadata only with the space they describe (amendment 5, line 18).
+            // P112: metadata only with the space they describe (§3.20).
             let space = match metadata {
                 HdrMetadata::Hdr10 { .. } => LayerColorSpace::Pq,
                 HdrMetadata::Hlg => LayerColorSpace::Hlg,
@@ -1513,7 +1512,7 @@ impl Drop for BridgeSurface {
     /// raised, then the end of the entry asked of the main queue (`DispatchQueue::main()
     /// .exec_async` of `dispatch2`, safe, never waiting, its closure of no size boxed without an
     /// allocation): the entry ends at the next turn of the main queue, without a later call, and
-    /// until then its delegate pauses its link (amendment 5, line 10). Until that turn, the child
+    /// until then its delegate pauses its link (§3.20). Until that turn, the child
     /// view, its last image shown and the paused link stay alive. The residency set of its images
     /// leaves the queues it was set on.
     fn drop(&mut self) {
@@ -1548,9 +1547,9 @@ impl BridgeSurface {
     }
 }
 
-/// The end of the surfaces let go off the main thread, run by the main queue (amendment 5, line
-/// 10): the main queue runs on the main thread, whose marker is taken; once the table of the main
-/// thread is gone (the end of the process), nothing is left to end.
+/// The end of the surfaces let go off the main thread, run by the main queue (§3.20): the main
+/// queue runs on the main thread, whose marker is taken; once the table of the main thread is gone
+/// (the end of the process), nothing is left to end.
 fn sweep_on_the_main_queue() {
     if let Some(main) = MainThreadMarker::new()
         && MAIN_TABLE.try_with(|_| ()).is_ok()
@@ -1784,7 +1783,7 @@ impl DisplayLinkControl {
 mod tests {
     use super::*;
 
-    /// `dropped_surface_pauses_its_link_in_the_delegate` (amendment 6, line 5): the body of the
+    /// `dropped_surface_pauses_its_link_in_the_delegate` (§12): the body of the
     /// delegate, called by the test, leaves the link of a live surface running, and pauses the
     /// link of a surface dead; on the thread of the test, the body touching only what is safe on
     /// any thread (P189). The order between the system and the turn of the main queue is kept by
@@ -1802,7 +1801,7 @@ mod tests {
         link.invalidate();
     }
 
-    /// `expired_acquisition_is_counted` (amendment 6, line 5): an acquisition whose `nextDrawable`
+    /// `expired_acquisition_is_counted` (§12): an acquisition whose `nextDrawable`
     /// gave no image is counted, with its wait; one that gave an image sets the wait only; a wait
     /// below zero or not a number is none. The expiry itself, a bound of the layer, is kept by the
     /// fiche, `examples/p2-fenetre` and `bench/pacing`.

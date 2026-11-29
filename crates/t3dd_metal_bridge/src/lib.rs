@@ -2,7 +2,7 @@
 //! graphics API of the Apple systems and their presentation layer.
 //!
 //! Work package P2. Design: `docs/design/gpu.md` (§10 and its appendix, the audit of each
-//! native call; §14, lots `metal-pont-L1` and `metal-pont-L2`).
+//! native call; §14).
 //!
 //! A boundary crate wraps a library that is not Rust and offers a safe interface over it; no
 //! logic of the engine lives here, and the crate uses no crate of the engine. Its one user is
@@ -28,10 +28,10 @@
 //! The code exists only on the Apple systems that have Metal; on every other system the
 //! crate is empty.
 //!
-//! This lot (`metal-pont-L1`, first part) holds the device and its queues, the shared events and
-//! their notifications, buffers, textures, heaps and placement, views and the table of resources,
-//! the residency set, command pools and batches, the clearing pass and the copies, the readback
-//! slots, the submission; the presentation layer comes with its second part.
+//! It holds the device and its queues, the shared events and their notifications, buffers,
+//! textures, heaps and placement, views and the table of resources, the residency set, command
+//! pools and batches, the clearing pass and the copies, the upload ring, the readback slots, the
+//! submission, and the presentation layer of a window.
 //!
 //! **Every `unsafe` of the crate** is a native call of the audit (its `// SAFETY:` names the line
 //! P of the audit it rests on and what holds it), or a mark `Send` or `Sync` of the `unsafe` of

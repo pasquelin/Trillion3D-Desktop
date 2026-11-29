@@ -1,5 +1,5 @@
 //! The upload ring of the boundary (`docs/design/gpu.md` §3.8, "anneau d'envoi"; F12 of the
-//! audit: P30, P31, P32, P190; amendment 5, line 4).
+//! audit: P30, P31, P32, P190).
 //!
 //! An [`UploadRing`] is a buffer marked "upload ring" (F6), of a kind the processor sees, cut into
 //! regions, one per image in flight. The pointer to its memory is read once, at its making, by

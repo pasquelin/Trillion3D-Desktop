@@ -26,11 +26,11 @@ design = "docs/design/gpu.md"
 objc2 = { workspace = true }
 block2 = { workspace = true }
 arc-swap = { workspace = true }
-# The bounded queues without a lock of the boundary (docs/design/gpu.md §10, amendment 5, line 3):
+# The bounded queues without a lock of the boundary (docs/design/gpu.md §10):
 # the reservoirs of command pools and the way back of a service point let go (P183). Its default
 # features are `std` alone, the one it needs.
 crossbeam-queue = { workspace = true }
-# The queue of the main thread, in safe Rust (docs/design/gpu.md §10, amendment 5, line 10): the end
+# The queue of the main thread, in safe Rust (docs/design/gpu.md §10): the end
 # of a surface let go off the main thread, asked of the main queue without waiting. `alloc` alone
 # (`exec_async` boxes its closure; `main` and `exec_async` are under no other feature).
 dispatch2 = { workspace = true, features = ["alloc"] }
@@ -39,13 +39,13 @@ dispatch2 = { workspace = true, features = ["alloc"] }
 objc2-foundation = { workspace = true, features = ["NSGeometry", "NSRunLoop", "NSString", "objc2-core-foundation"] }
 # The times of a presentation (`CFTimeInterval`, F21 `present`, P158).
 objc2-metal = { workspace = true, features = ["objc2-core-foundation"] }
-# The color space of the layer (`setColorspace`, amendment 5, line 14).
+# The color space of the layer (`setColorspace`).
 objc2-quartz-core = { workspace = true, features = ["objc2-core-graphics"] }
-# The color spaces made from their names, and the names read (P191; amendment 5, line 14).
+# The color spaces made from their names, and the names read (P191).
 objc2-core-graphics = { workspace = true, features = ["CGColorSpace"] }
 raw-window-handle = { workspace = true }
 
-# The views of AppKit, in safe Rust (docs/design/gpu.md §10, amendment 5, line 9): the child view
+# The views of AppKit, in safe Rust (docs/design/gpu.md §10): the child view
 # that hosts the layer, the weak reference to the view received, the constants of the resizing and
 # of the order of the subviews; and the color spaces of the layer (line 14).
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -67,13 +67,13 @@ allocation-counter = { workspace = true }
 objc2-foundation = { workspace = true, features = ["NSDate"] }
 
 # The screens the tests of the display link look for: without one, they say "skipped"
-# (docs/design/gpu.md §12, amendment 5, line 12).
+# (docs/design/gpu.md §12).
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-app-kit = { workspace = true, features = ["NSScreen"] }
 
 # The tests of the surface, without the harness: the calls of the presentation layer need the
-# main thread, and the harness runs each test on a thread of its own (docs/design/gpu.md §12;
-# amendment 3, line 2). Its `main` runs on the main thread of the process.
+# main thread, and the harness runs each test on a thread of its own (docs/design/gpu.md §12).
+# Its `main` runs on the main thread of the process.
 [[test]]
 name = "surface"
 path = "tests/surface.rs"

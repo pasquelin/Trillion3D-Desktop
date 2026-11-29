@@ -4,7 +4,7 @@
 //!
 //! The slots of a device are in **rings**, each one buffer of its own; a slot is named by its
 //! ring, the generation of that ring, and its index ([`ReadSlot`]). The ring of the opening is the
-//! first; a ring made after it (F13 `create_readback_ring`, amendment 5, line 5) is an object of
+//! first; a ring made after it (F13 `create_readback_ring`) is an object of
 //! the table, its buffer counted, made resident and given back as any buffer, and it is let go
 //! only while no slot of it is written, borrowed or given up under a writer not done. Each slot has one state, changed by compare-and-swap on one
 //! word: `Free`, `Writing` (a batch encoded writes it), `Written` (that batch is submitted; its
@@ -28,7 +28,7 @@
 //!
 //! The three transitions go through the same word: a borrow and a writer cannot both succeed.
 //!
-//! **The slots a batch writes are chained in the slots themselves** (amendment 2, line 16): each
+//! **The slots a batch writes are chained in the slots themselves** (§3.13): each
 //! slot taken `Writing` holds a link to the next one, its ring and its index, or the end; the
 //! batch keeps only the head of the chain ([`ReadChain`]). No list, no capacity, no refusal, no
 //! memory per batch. While a slot is `Writing`, it is its writer's alone: writing or reading its
@@ -236,7 +236,7 @@ struct RingPlace {
     generation: AtomicU32,
 }
 
-/// The readback slots of one device, ring by ring (amendment 5, line 5): the ring of the opening
+/// The readback slots of one device, ring by ring (§3.13): the ring of the opening
 /// in the first place; the rings made after it in the place one past the rank of their buffer in
 /// the table, so that the rank of a ring fits a link. A ring is read through `arc-swap`, as the
 /// objects of the table are: a read is held for one call, never an `Arc` kept but by a borrow.
@@ -448,7 +448,7 @@ impl ReadbackSlots {
         Ok(generation)
     }
 
-    /// Takes the ring of `place` out (F13 `release_readback_ring`; amendment 5, line 5): refused
+    /// Takes the ring of `place` out (F13 `release_readback_ring`): refused
     /// while a slot of it is `Writing`, `Written`, `Borrowed` or given up with its writer not
     /// done (`gpu.readback_in_use`), nothing changed; else no link names it, and none will: the
     /// ring raises `closing` first, then reads every slot (`SeqCst`, against `begin_write`). A
@@ -527,7 +527,7 @@ impl ReadbackSlots {
         // while the borrow lives (one state word, transition 1), and its writer is done on the GPU
         // (transition 3), so nothing writes these bytes while the slice lives. That the bytes the
         // GPU wrote are visible to the processor once its value is reached, on shared memory, is
-        // not verified (P33, M; `metal-L1`): without it, the slice would hold old bytes, never
+        // not verified (P33, M): without it, the slice would hold old bytes, never
         // memory of another object.
         unsafe { core::slice::from_raw_parts(first, length) }
     }
@@ -619,7 +619,7 @@ impl ReadbackSlots {
     /// batch is submitted and done on the GPU, [`ReadOutcome::NotYet`] before. Refused if the
     /// slot is borrowed already (`gpu.readback_in_use`), free (`gpu.readback_not_requested`) or
     /// given up (`gpu.readback_abandoned`). The loss of the device, which no slot survives, comes
-    /// with its reading (F4, `metal-pont-L2`).
+    /// with its reading (F4, not read yet, §14).
     pub(crate) fn try_take(
         &self,
         slot: ReadSlot,
@@ -1048,7 +1048,7 @@ mod tests {
         )
     }
 
-    /// `readback_chain_across_two_rings_and_a_discarded_batch` (§3.13, amendment 2, line 16): a
+    /// `readback_chain_across_two_rings_and_a_discarded_batch` (§3.13): a
     /// batch writes three slots over two rings, one of them given up while it writes, and is
     /// submitted; another writes two more and is thrown away. Each slot ends in the state it
     /// should, none stays `Writing`, every link is back at its end, and the slots written are lent

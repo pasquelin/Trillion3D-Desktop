@@ -1,5 +1,5 @@
 //! The reservoirs of command pools (`docs/design/gpu.md` §3.10; F15 of the audit: P114, P115,
-//! P152; amendment 5, line 3).
+//! P152).
 //!
 //! - A worker of a frame holds a [`FramePool`]. At the start of each image,
 //!   [`crate::BridgeDevice::reserve_frame_pools`] looks at every one, without touching it: a pool
@@ -505,7 +505,7 @@ mod tests {
     use crate::epoch::BatchKind;
     use crate::test_support::Must;
 
-    /// `pools_are_reserved_without_allocation` (F15, P115; amendment 5, line 3): two workers whose
+    /// `pools_are_reserved_without_allocation` (F15, P115): two workers whose
     /// pools are busy take, at the start of an image, a spare pool, then a pool of the background
     /// reservoir of the family, without an allocation, and open their batches; the busy pools come
     /// back as spares once free. A reservation that fails half way undoes what it took, the array
@@ -576,7 +576,7 @@ mod tests {
         }
     }
 
-    /// `pool_of_a_dead_thread_returns_to_its_reservoir` (amendment 5, line 3): a thread that dies
+    /// `pool_of_a_dead_thread_returns_to_its_reservoir` (§3.10): a thread that dies
     /// holding a background pool, and a frame pool that took a spare one, lets them go as it
     /// unwinds; the service point after puts them back in their reservoirs, and the worker's own
     /// pool, replaced, with the spares. On each path.

@@ -209,7 +209,7 @@ impl QueueTimelines {
     /// Checks a wait before it is given to the native call (P74): its queue is one of this
     /// device's, and its value is already submitted on it (`gpu.wait_not_submitted`). Two
     /// comparisons. The limit of the distance between two values that Vulkan has (P74, V) has
-    /// no counterpart found for the shared events of Metal: not verified, read by `metal-L1`.
+    /// no counterpart found for the shared events of Metal: not verified (§13.3).
     #[inline]
     pub(crate) fn check_wait(&self, wait: NativeWait) -> Result<(), BridgeError> {
         self.queue(wait.queue.0)?;

@@ -269,9 +269,9 @@ pub struct OpenOptions {
     pub max_buffers: usize,
     /// See `max_buffers`.
     pub max_textures: usize,
-    /// See `max_buffers`; no pipeline is made in this lot.
+    /// See `max_buffers`; the boundary makes no pipeline yet.
     pub max_pipelines: usize,
-    /// See `max_buffers`; no acceleration structure is made in this lot.
+    /// See `max_buffers`; the boundary makes no acceleration structure yet.
     pub max_accels: usize,
     /// See `max_buffers`.
     pub max_heaps: usize,
@@ -363,7 +363,7 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
         .addAllocation(ProtocolObject::from_ref(&*readback_buffer.0));
     residency.0.commit();
     // The place of the ring of the opening, then one per slot of the table: a ring is an object
-    // of the table (amendment 5, line 5).
+    // of the table (§3.13).
     let places = counts
         .capacity()?
         .checked_add(ReadbackSlots::place_of_rank(0))
@@ -441,7 +441,7 @@ pub struct BridgeDevice {
     /// The reservoirs of command pools (§3.10, F15).
     pools: Arc<PoolHome>,
     /// Waits towards a batch's own queue kept as an event wait, the batch not begun with a cut
-    /// (amendment 5, line 18).
+    /// (§3.9).
     own_waits_kept: AtomicU64,
 }
 
@@ -458,15 +458,16 @@ pub(crate) enum ObjectKind {
 pub(crate) struct ObjectCounts {
     alive: [AtomicUsize; KINDS_COUNTED],
     limits: [usize; KINDS_COUNTED],
-    /// The limits of the kinds no object of this lot is made of, which the table holds room for.
+    /// The limits of the kinds the boundary makes no object of yet, which the table holds room
+    /// for.
     others: [usize; KINDS_ONLY_RESERVED],
 }
 
-/// Fixed (structure): the kinds this lot counts: buffers, textures, heaps.
+/// Fixed (structure): the kinds the boundary counts: buffers, textures, heaps.
 const KINDS_COUNTED: usize = 3;
 
-/// Fixed (structure): the kinds the table holds room for, made by `metal-pont-L2`: pipelines,
-/// acceleration structures.
+/// Fixed (structure): the kinds the table holds room for, of which the boundary makes no object
+/// yet (§14): pipelines, acceleration structures.
 const KINDS_ONLY_RESERVED: usize = 2;
 
 impl ObjectCounts {
@@ -607,8 +608,7 @@ impl BridgeDevice {
 
     /// Waits given to [`Self::submit`] towards the queue of the submission itself (a queue folded
     /// on another) kept as a wait of its event, slower than a cut, because the first batch did not
-    /// begin with a cut (amendment 5, line 18): `metal-L1` poses that cut; the count says when it
-    /// does not.
+    /// begin with a cut (§3.9): the backend poses that cut; the count says when it does not.
     pub fn own_queue_waits_kept(&self) -> u64 {
         self.own_waits_kept.load(Ordering::Relaxed)
     }
@@ -811,7 +811,7 @@ impl BridgeDevice {
     }
 
     /// Makes a ring of `slots` readback slots of `slot_bytes` bytes each (F13
-    /// `create_readback_ring`; amendment 5, line 5), off the image: its buffer is an object of the
+    /// `create_readback_ring`), off the image: its buffer is an object of the
     /// table, counted in `gpu.objects.max_buffers` (`gpu.table_full`), resident from the next
     /// service point (a copy into one of its slots before is refused, `gpu.not_resident_yet`);
     /// its rank in the table names the ring in the links of the chains. Refused for no slot, or
@@ -857,7 +857,7 @@ impl BridgeDevice {
         })
     }
 
-    /// Lets the ring `ring` go (F13 `release_readback_ring`; amendment 5, line 5): refused while
+    /// Lets the ring `ring` go (F13 `release_readback_ring`): refused while
     /// a slot of it is `Writing`, `Written` or `Borrowed`, or given up with its writer not done
     /// (`gpu.readback_in_use`), nothing changed; else no link will name it, and its buffer is
     /// retired: the service point gives it back once its epoch is reached
@@ -899,7 +899,7 @@ impl Drop for BridgeDevice {
     /// back after the rest of what this body touches. Not reached (a GPU that does not finish):
     /// what the GPU may still read or write, the listener and the blocks included, is kept until
     /// the end of the process, and counted ([`kept_at_close`]). The loss of the device, after
-    /// which nothing would be awaited, is read by `metal-pont-L2` (F4).
+    /// which nothing would be awaited, is not read yet (F4, §14).
     ///
     /// No surface is awaited (P194): a live surface holds what it uses of the core of the device
     /// (its layer holds the native device, the queues it set the residency set of its images on,
@@ -1266,7 +1266,7 @@ mod tests {
         }
     }
 
-    /// `readback_ring_is_created_and_released_after_its_cases` (F13; amendment 5, line 5): a ring
+    /// `readback_ring_is_created_and_released_after_its_cases` (F13): a ring
     /// made after the opening is named once resident; a copy into one of its slots is read back;
     /// the ring is not let go while a slot is written or borrowed, then is, and its buffer goes
     /// back through the epochs as any buffer; a slot of it, and the ring, are refused after,
@@ -1349,7 +1349,7 @@ mod tests {
         }
     }
 
-    /// `folded_queue_wait_becomes_a_cut` (amendment 5, line 18): a batch that begins with a cut
+    /// `folded_queue_wait_becomes_a_cut` (§3.9): a batch that begins with a cut
     /// and waits for its own queue (a queue folded on another) waits for no event, and reads what
     /// the batch before it wrote; the same batch without the cut keeps its wait, counted. On each
     /// path.
@@ -1424,7 +1424,7 @@ mod tests {
         }
     }
 
-    /// `metal3_command_buffers_retain_what_they_name` (amendment 6, line 1): under Metal 3, the
+    /// `metal3_command_buffers_retain_what_they_name` (§3.11): under Metal 3, the
     /// command buffer of a batch and the one of the waits of its submission hold what they name
     /// until they complete. Under Metal 4, "skipped", by its name: its command buffers retain
     /// nothing, by the API.
@@ -1583,7 +1583,7 @@ mod tests {
         }
     }
 
-    /// `encoder_refusal_leaves_the_batch_unchanged` (amendment 6, line 5; m2): an encoder Metal
+    /// `encoder_refusal_leaves_the_batch_unchanged` (§12): an encoder Metal
     /// refuses (injected before the native call) refuses the command, `gpu.native_refused`, and
     /// leaves the batch as it was: the cut given still waits for the next pass, the readback slot
     /// is free; the same commands then pass, and the copy reads what was cleared. On each path.
@@ -1747,7 +1747,7 @@ mod tests {
         after: PassStages::COPY,
     };
 
-    /// `cut_orders_every_pass_before_it` (F16j, P139; amendment 5, line 1): clear X, copy Y to Z,
+    /// `cut_orders_every_pass_before_it` (F16j, P139): clear X, copy Y to Z,
     /// cut, read X: the read sees X cleared, though the clear is not the pass just before the cut.
     /// Metal 4: the clear in a render pass, the copy and the read in one pass of copy, ordered by
     /// the barrier of the queue then the barrier of the encoder, the pass kept open (two
@@ -1812,7 +1812,7 @@ mod tests {
         }
     }
 
-    /// `cut_at_batch_start_orders_the_previous_batch` (F16j, P139; amendment 5, line 1): a batch
+    /// `cut_at_batch_start_orders_the_previous_batch` (F16j, P139): a batch
     /// clears X; the next batch of the same queue, from another pool, cuts before its first pass
     /// and reads X: the read sees X cleared. Metal 3: the clear updated the fence of the queue as
     /// it ended, the read waits for it; Metal 4: the barrier of the queue at the start of the read.
@@ -1856,7 +1856,7 @@ mod tests {
         }
     }
 
-    /// `copy_cut_keeps_the_pass_open` (F16j, P139; amendment 5, line 1): under Metal 4, a cut
+    /// `copy_cut_keeps_the_pass_open` (F16j, P139): under Metal 4, a cut
     /// between two copies of one pass of copy writes the barrier of the queue then the barrier of
     /// the encoder, and the pass stays open: one encoder, two messages; two cuts in a row are one.
     /// Under Metal 3 the cut ends the pass (an encoder of copy has no barrier inside): skipped by
@@ -2490,7 +2490,7 @@ mod tests {
         kind: MemoryKind::Device,
     };
 
-    /// `released_heap_never_fills_the_way_back` (P182; amendment 5, line 2): on a device of one
+    /// `released_heap_never_fills_the_way_back` (P182): on a device of one
     /// heap, a heap given back by `release_heap` sends nothing to the way back; the next heap,
     /// let go before the next service point, comes back, is given back, and its count with it: a
     /// third heap is made.
@@ -2526,7 +2526,7 @@ mod tests {
         opened.device.create_heap(&WAY_BACK_HEAP).must();
     }
 
-    /// `service_point_dropped_keeps_its_heaps` (P182, P183; amendment 5, line 2): a heap let go
+    /// `service_point_dropped_keeps_its_heaps` (P182, P183): a heap let go
     /// waits in the way back; the service point is let go: the heap and the residency set live
     /// on, held by the device, which gives them to the next service point, one at a time; that
     /// one gives the heap back.
@@ -2845,7 +2845,7 @@ mod tests {
         HeldPastTheWait,
     }
 
-    /// `surface_end_waits_for_its_epoch` (P180, P194, amendment 5, lines 6 and 11): under Metal 4,
+    /// `surface_end_waits_for_its_epoch` (P180, P194): under Metal 4,
     /// the end of a surface, its device open, waits while a batch opened before it lives and until
     /// a service point sees its epoch reached; then the residency set of its layer leaves the
     /// queues. The device destroyed once the GPU reached every value, an end waiting is settled by
@@ -3153,8 +3153,8 @@ mod tests {
     /// that check allocates (it reads the method's encoding into boxes, `src/verify.rs` of
     /// `objc2` 0.6.5): what is counted then is `objc2`'s, not the boundary's. The ordinary tests
     /// keep that check; this one runs in the step `bridge-alloc` of `tools/check.sh`, under the
-    /// profile `bridge-alloc`, without debug assertions, as in a game shipped (amendment 2,
-    /// line 23). Under debug assertions, run by hand, it says it is skipped.
+    /// profile `bridge-alloc`, without debug assertions, as in a game shipped (§12). Under debug
+    /// assertions, run by hand, it says it is skipped.
     #[test]
     #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
     fn the_path_of_an_image_never_allocates() {

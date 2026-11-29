@@ -11,7 +11,7 @@
 //! change since the last one; a release after that commit gives the object back (P82). The set
 //! never names an allocation given back, committed or not.
 //!
-//! **A service point let go** (P183, amendment 5, line 2): what it holds (the residency set, the
+//! **A service point let go** (P183): what it holds (the residency set, the
 //! way back of the heaps let go and the heaps still in it, the heaps it is giving back) goes back
 //! to its device by a bounded queue without a lock of one place; the next service point, taken by
 //! [`BridgeDevice::take_service_point`], finishes their release. At the destruction of the device

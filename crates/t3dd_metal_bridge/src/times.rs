@@ -1,5 +1,5 @@
 //! The times of presentation of a surface, by the safe way (`docs/design/gpu.md` §3.20, P149,
-//! P177; amendment 5, lines 13 and 18): the images presented come back to their surface once their
+//! P177): the images presented come back to their surface once their
 //! batch is done, and the thread of presentation keeps them until `presentedTime()` is no longer
 //! zero, or until a later image has a time; their times enter the history of the surface, which
 //! `BridgeSurface::presented_times` gives without any native call.

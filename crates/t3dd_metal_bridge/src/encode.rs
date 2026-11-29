@@ -167,7 +167,7 @@ struct BatchNative {
     cut: Option<Cut>,
     /// Whether a pass of the batch was opened: a cut given before is at the start of the batch.
     opened_a_pass: bool,
-    /// Whether the batch began with a cut, given before its first pass (amendment 5, line 18):
+    /// Whether the batch began with a cut, given before its first pass (§3.9):
     /// it orders every pass the queue ran before, so the submission drops a wait towards the
     /// batch's own queue.
     began_with_cut: bool,
@@ -176,7 +176,7 @@ struct BatchNative {
     #[cfg(test)]
     cut_messages: u32,
     /// The next encoder is refused as Metal refuses one, by giving none: the point the tests
-    /// inject that refusal at, before the native call (amendment 6, line 5).
+    /// inject that refusal at, before the native call (§12).
     #[cfg(test)]
     refuse_next_encoder: bool,
 }
@@ -286,7 +286,7 @@ impl BatchParts {
     ) -> Result<(), BridgeError> {
         // A wait towards the batch's own queue (a queue folded on another): dropped when the batch
         // began with a cut, which orders every pass the queue ran before; else kept, an event
-        // wait, right and slower, and counted (amendment 5, line 18).
+        // wait, right and slower, and counted (§3.9).
         let own = self.queue;
         let dropped = |wait: &NativeWait| wait.queue == own && self.native.began_with_cut;
         if waits.iter().any(|wait| wait.queue == own && !dropped(wait)) {
