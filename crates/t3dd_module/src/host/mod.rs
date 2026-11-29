@@ -456,7 +456,13 @@ fn check_stop_wait(
 /// Refuses a fact `module` declares it gives that the engine does not know, or whose provider
 /// is another.
 fn check_fact(fact: &str, module: ModuleName) -> Result<(), EngineError> {
-    let Some(known) = t3dd_settings::known_fact(fact) else {
+    let over_exact_lines = fact.ends_with(".*") && t3dd_settings::known_fact(fact).is_none();
+    let provider = if over_exact_lines {
+        family_provider(fact)
+    } else {
+        t3dd_settings::known_fact(fact).map(|known| known.provider)
+    };
+    let Some(provider) = provider else {
         return Err(EngineError::new(
             codes::FACT_UNKNOWN,
             t3dd_base::message!(
@@ -467,16 +473,34 @@ fn check_fact(fact: &str, module: ModuleName) -> Result<(), EngineError> {
             ),
         ));
     };
-    if known.provider != module.0 {
+    if provider != module.0 {
         return Err(EngineError::new(
             codes::FACT_NOT_ITS_OWN,
             t3dd_base::message!(
                 "the module {module} declares it gives the fact {fact}, whose provider is {provider}",
                 module = module.0,
                 fact = fact,
-                provider = known.provider
+                provider = provider
             ),
         ));
     }
     Ok(())
 }
+
+/// The provider of a family `prefix.*` that no line of its own declares: the one provider of
+/// every line under the prefix, when there is at least one and they all name the same;
+/// `SEVERAL_PROVIDERS` when they differ, which no module is.
+fn family_provider(family: &str) -> Option<&'static str> {
+    let mut lines = t3dd_settings::KNOWN_FACTS
+        .iter()
+        .filter(|known| t3dd_settings::name_matches(family, known.name));
+    let first = lines.next()?.provider;
+    if lines.all(|known| known.provider == first) {
+        Some(first)
+    } else {
+        Some(SEVERAL_PROVIDERS)
+    }
+}
+
+/// Fixed (text): what a refusal names as the provider of a family whose lines name several.
+const SEVERAL_PROVIDERS: &str = "several modules";

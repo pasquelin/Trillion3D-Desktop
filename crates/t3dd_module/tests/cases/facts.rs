@@ -159,6 +159,29 @@ fn a_fact_of_another_provider_is_refused() {
     assert!(text.contains("test.no_such_fact"), "{text}");
 }
 
+static OVER_EXACT: Giver = Giver { gives: &["host.*"] };
+static P_OVER_EXACT: PresentModule = present("facade", &[], &OVER_EXACT);
+static P_OVER_OTHERS: PresentModule = present("not_the_host", &[], &OVER_EXACT);
+static OVER_NOTHING: Giver = Giver {
+    gives: &["test_nothing_here.*"],
+};
+static P_OVER_NOTHING: PresentModule = present("facade", &[], &OVER_NOTHING);
+
+/// A family declared over exact lines of the facts the engine knows — no line of the family
+/// itself — is admitted when every line under its prefix names the module as provider;
+/// refused when they name another, or when no line falls under it.
+#[test]
+fn a_family_declared_over_exact_lines_is_admitted() {
+    let declare = |present: &'static PresentModule| {
+        ModuleHost::declare(&[present], DIRECTORY, values(), MonotonicClock::start())
+            .err()
+            .map(|error| error.code)
+    };
+    assert_eq!(declare(&P_OVER_EXACT), None);
+    assert_eq!(declare(&P_OVER_OTHERS), Some(codes::FACT_NOT_ITS_OWN));
+    assert_eq!(declare(&P_OVER_NOTHING), Some(codes::FACT_UNKNOWN));
+}
+
 /// What the keeper of the outbox kept from each of its preparations, in order.
 static KEPT_BY_LIFE: Mutex<Vec<FactOutbox>> = Mutex::new(Vec::new());
 
