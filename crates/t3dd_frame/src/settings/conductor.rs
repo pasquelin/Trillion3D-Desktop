@@ -1,13 +1,12 @@
-//! The settings the conductor reads (`docs/design/frame.md` §9, amendments 7 to 9 and 11
-//! points 38 to 41 and 49): each default and each bound is written once, here, and
-//! `FrameSettings::read` turns them into the plain values of the conductor. The nine settings
-//! of the clock of a track take effect as the §9 says: three at the
-//! next boundary of the track, the others when the loop reloads the ring or the clock of the
-//! track, at its next lot of service. A setting whose `auto` rule reads the rate of a track is
-//! optional, empty by default: empty is the rule, which the conductor applies track by track
-//! with the rate of the track, within the bounds declared here.
-//! Until a set declares `frame.sim.rate_hz` and makes them derived defaults, the word `auto` is
-//! refused for them: their empty value is written `{}` in a file and `null` in JSON.
+//! The settings the conductor reads (`docs/design/frame.md` §9): each default and each bound is
+//! written once, here, and `FrameSettings::read` turns them into the plain values of the conductor.
+//! The nine settings of the clock of a track take effect as the §9 says: three at the next boundary
+//! of the track, the others when the loop reloads the ring or the clock of the track, at its next
+//! lot of service. A setting whose `auto` rule reads the rate of a track is optional, empty by
+//! default: empty is the rule, which the conductor applies track by track with the rate of the
+//! track, within the bounds declared here. Until a set declares `frame.sim.rate_hz` and makes them
+//! derived defaults, the word `auto` is refused for them: their empty value is written `{}` in a
+//! file and `null` in JSON.
 
 use t3dd_base::NameKey;
 use t3dd_reflect::Reflect;

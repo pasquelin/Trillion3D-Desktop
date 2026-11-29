@@ -1,4 +1,4 @@
-//! The trim of the world at node S5 (`docs/design/frame.md` §3.8, amendment 12 point 70 (b)):
+//! The trim of the world at node S5 (`docs/design/frame.md` §3.8):
 //! asked by the demand of the lot of service, and only then. What the world still gives back
 //! after a lot is read by trimming it again from the test, never from the journal.
 

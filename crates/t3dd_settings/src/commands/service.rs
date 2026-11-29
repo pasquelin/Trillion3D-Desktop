@@ -101,8 +101,7 @@ pub struct SettingsService {
     compiler: Option<ProfileCompiler>,
     /// The identity of the local source by which the service calls `setting.user.save`: the
     /// facade keeps the source itself and lends it to `start_due_saves`, so that the service,
-    /// lent to S2 to every thread, holds nothing that cannot be shared
-    /// (`docs/design/reglages.md`, amendment 17, point 1).
+    /// lent to S2 to every thread, holds nothing that cannot be shared.
     saves: SourceId,
     users: Vec<UserSave>,
     /// The profiles the registry posed itself, taken from it at the end of each entry.
@@ -269,7 +268,7 @@ impl SettingsService {
     /// Node S2: applies the entry of the call `call` in the pass, as `apply` does with its word
     /// (`invocation_word`). A call replayed (its source derived for a replay) marks no file of
     /// the player to write, neither for its own write nor for what the registry posed because
-    /// of it: a replay writes no file (`docs/design/frame.md`, amendment 7, point 7).
+    /// of it: a replay writes no file.
     pub fn apply_call(&mut self, call: InvocationId, entry: SettingsEntry) -> ReplyOutcome {
         self.apply_entry(invocation_word(call), entry, !replayed(call))
     }
@@ -706,7 +705,7 @@ impl SettingsService {
     /// amendment 19, point 21).
     ///
     /// Said once in the life of the service, with its true cause, and only when a write did
-    /// stop (`docs/design/reglages.md`, amendment 19, point 41 (d)): a shipped game on a system
+    /// stop: a shipped game on a system
     /// without a folder of configuration keeps no setting of the player, whatever changes.
     pub fn stall_user_save(&mut self, profile: Option<UserProfileId>) {
         let Some(save) = self.users.iter_mut().find(|save| save.profile == profile) else {
@@ -947,7 +946,7 @@ fn place_word(last: &mut Option<(PublishTarget, u64)>, place: Option<PublishTarg
 const CALL_SOURCE_SHIFT: u32 = u32::BITS;
 
 /// Whether `call` is replayed (its source derived for a replay): a replay writes no file of
-/// the player (`docs/design/frame.md`, amendment 7, point 7).
+/// the player.
 pub(crate) fn replayed(call: InvocationId) -> bool {
     call.source.run != 0
 }
@@ -1011,8 +1010,7 @@ fn user_target(entry: &SettingsEntry) -> Option<UserTargets> {
 }
 
 /// The service is lent to node S2 as a resource of what the service batch lends
-/// (`GlobalInput::lent`), which threads share: checked when compiling
-/// (`docs/design/reglages.md`, amendment 17, point 1).
+/// (`GlobalInput::lent`), which threads share: checked when compiling.
 const _: fn() = || {
     fn assert_sync<T: Send + Sync>() {}
     assert_sync::<SettingsService>();

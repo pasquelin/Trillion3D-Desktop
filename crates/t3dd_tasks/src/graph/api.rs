@@ -184,7 +184,7 @@ impl Scheduler {
         let state = shared.graphs.reserved(milestone.slot)?;
         // The cell of the body held, shared, until the signal is posted or withdrawn: a release
         // or an installation, which reads the signals with the cell held exclusively, sees this
-        // one counted, or it finds the cell taken (amendment 19 point 3).
+        // one counted, or it finds the cell taken.
         let cell = state.body.try_borrow().map_err(|_| GraphError::Busy)?;
         let body = cell.as_ref().ok_or(GraphError::UnknownGraph)?;
         let index = milestone.node.0 as usize;
@@ -196,9 +196,9 @@ impl Scheduler {
         let node_state = body.state.get(index).ok_or(GraphError::UnknownGraph)?;
         // Only while a run is in flight, while the milestone still waits in the step in
         // flight, and once per step: the signal is taken in the word of the milestone by one
-        // exchange that checks the mark of the step (amendment 18 point 1); it carries that
+        // exchange that checks the mark of the step; it carries that
         // mark, and a signal of a step gone is dropped. Counted in flight until it is played
-        // or refused: no installation reads it with another body (amendment 18 point 2).
+        // or refused: no installation reads it with another body.
         let run = &state.run;
         let Some(mark) = accept_signal(
             &run.signals,
@@ -287,7 +287,7 @@ impl Scheduler {
             .collect())
     }
 
-    /// The systems suspended after a panic (§3.24 point 1), in every graph installed. Off
+    /// The systems suspended after a panic (§3.24), in every graph installed. Off
     /// the frame: it allocates.
     pub fn suspended_systems(&self) -> Vec<SuspendedSystem> {
         let mut found = Vec::new();
@@ -823,8 +823,8 @@ mod tests {
     };
 
     /// An attached thread that launches image after image and only reads `is_done` — neither
-    /// pump nor wait (amendment 14 points 1 and 4): what it launches goes on the global shelf,
-    /// a worker takes it, and no bit of its own queue is ever posed (amendment 25 point 16).
+    /// pump nor wait: what it launches goes on the global shelf,
+    /// a worker takes it, and no bit of its own queue is ever posed.
     /// Between two images, while a run of its own is open beside them, nothing of a frame
     /// waits, and a task of the background does not give the hand back.
     #[test]
@@ -981,11 +981,10 @@ mod tests {
         run: nothing,
     };
 
-    /// The global shelf small and full: the attached thread runs the start of its run here,
-    /// and the start posts its halves in its own queue, which a worker then empties. The
-    /// thread only reads `is_done`: at its next launch, the bit of its queue leaves the mask
-    /// (amendment 25 point 18). Its flag of a bit left rises with the halves posted, and falls
-    /// at that launch; a post then leaves it down (amendment 25 point 19).
+    /// The global shelf small and full: the attached thread runs the start of its run here, and the
+    /// start posts its halves in its own queue, which a worker then empties. The thread only reads
+    /// `is_done`: at its next launch, the bit of its queue leaves the mask. Its flag of a bit left
+    /// rises with the halves posted, and falls at that launch; a post then leaves it down.
     #[test]
     fn a_start_run_here_leaves_no_bit_after_the_next_launch() {
         let mut config = SchedulerConfig::default();
@@ -1089,8 +1088,8 @@ mod tests {
     }
 
     /// The flag of a bit left rises at the end of a wait and of a pump stopped on its budget
-    /// when a task stays in the thread's own queue (amendment 25 point 19), and falls at a
-    /// pump that ends at rest (amendment 25 point 20). The thread is alone: no worker takes
+    /// when a task stays in the thread's own queue, and falls at a
+    /// pump that ends at rest. The thread is alone: no worker takes
     /// what it posted.
     #[test]
     fn a_wait_and_a_pump_on_its_budget_raise_the_flag_and_a_pump_at_rest_lowers_it() {
@@ -1123,11 +1122,10 @@ mod tests {
         crate::participant::FRAME_BITS_READS.with(core::cell::Cell::get)
     }
 
-    /// A wait that answers "not yet" — the caller may not block — leaves on a search that
-    /// found nothing: it lowers the flag of a bit left without reading its queues again
-    /// (amendment 25 point 20), and leaves no bit posed. Another attached thread holds the
-    /// task waited for; the waiting thread first runs the task left in its own queue, its
-    /// flag up.
+    /// A wait that answers "not yet" — the caller may not block — leaves on a search that found
+    /// nothing: it lowers the flag of a bit left without reading its queues again, and leaves no
+    /// bit posed. Another attached thread holds the task waited for; the waiting thread first runs
+    /// the task left in its own queue, its flag up.
     #[test]
     fn a_wait_not_yet_lowers_the_flag_without_reading_its_queues() {
         let (scheduler, mut me) = started(0);
@@ -1248,7 +1246,7 @@ mod tests {
     }
 
     /// A wait where the caller may block leaves after its last search found nothing and no
-    /// task ran since, whatever the exit (amendment 25 point 20): refused because another
+    /// task ran since, whatever the exit: refused because another
     /// thread already waits for the task, or the task seen finished at the top of its loop
     /// once a worker ended it while this thread slept. Neither reads its queues again, and
     /// both lower the flag of a bit left, raised before each. The tasks waited for are of the

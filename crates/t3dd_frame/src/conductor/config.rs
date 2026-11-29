@@ -23,7 +23,7 @@ use crate::settings::{
 };
 use crate::track::FrameError;
 
-/// How the conductor is driven (§3.17 point 9).
+/// How the conductor is driven (§3.17).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ConductorDrive {
     /// It owns its loop and its wait: `FrameConductor::run`.

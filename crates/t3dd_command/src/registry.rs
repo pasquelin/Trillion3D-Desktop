@@ -1463,11 +1463,12 @@ impl Registry {
         !self.outbound.is_full() && self.tracks_want_room.swap(false, Ordering::Relaxed)
     }
 
-    /// Wakes the service for what the lot of the track of `inbound` reads or goes on with (a
-    /// call or an end of a job that entered its queue, what its boundary, its node 2 or, for
-    /// the main track, a pass of node S2 left), once between two reads of its queue. Without a waker set, one read. With one: a barrier, then one read of the
-    /// mark when a wake is asked already; otherwise one exchange that raises it, and the one
-    /// that raised it calls the waker. Lock-free, allocates nothing.
+    /// Wakes the service for what the lot of the track of `inbound` reads or goes on with (a call
+    /// or an end of a job that entered its queue, what its boundary, its node 2 or, for the main
+    /// track, a pass of node S2 left), once between two reads of its queue. Without a waker set,
+    /// one read. With one: a barrier, then one read of the mark when a wake is asked already;
+    /// otherwise one exchange that raises it, and the one that raised it calls the waker.
+    /// Lock-free, allocates nothing.
     ///
     /// Why no wake is lost (with `calls_about_to_be_read`). The invariant: a mark raised means
     /// a wake went after the last lowering, and a pass will lower the mark, then read the

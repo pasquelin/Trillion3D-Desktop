@@ -1,5 +1,5 @@
 //! The resources the graph of a step writes in the world of its track (`docs/design/frame.md`
-//! §3.7, §3.16 point 9): the clock of the step, written by node 1 at the opening of each step,
+//! §3.7, §3.16): the clock of the step, written by node 1 at the opening of each step,
 //! the state of the families of systems, written by node 1 before the systems run, and the
 //! commands the graph plays, placed when it is bound, and the deadline of the reads of the
 //! boundary, placed when the table of the commands opens. A world

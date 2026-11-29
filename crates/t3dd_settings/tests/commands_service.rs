@@ -1,8 +1,8 @@
-//! The pass of settings of a service batch and the state the batch lends
-//! (`docs/design/reglages.md`, amendment 16): one version per pass, the same as a batch, no
-//! allocation in a steady state; a world born in the pass takes only what changes after it;
-//! a dry run says what the write would; the profiles of the player follow the platform when
-//! asked; the service emits `setting.changed` and keeps the files of the player to write.
+//! The pass of settings of a service batch and the state the batch lends: one version per pass, the
+//! same as a batch, no allocation in a steady state; a world born in the pass takes only what
+//! changes after it; a dry run says what the write would; the profiles of the player follow the
+//! platform when asked; the service emits `setting.changed` and keeps the files of the player to
+//! write.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, Nanos, SessionSeed, TrackId};
 use t3dd_command::{
@@ -955,7 +955,7 @@ fn service_of(registry: SettingsRegistry) -> (SettingsService, Registry, CallSou
 }
 
 /// The local source the facade keeps for the writes of the player's files, lent to
-/// `start_due_saves` (amendment 17, point 1): one per test, made once and kept, whose identity
+/// `start_due_saves`: one per test, made once and kept, whose identity
 /// the service is given.
 fn saves_source() -> CallSource {
     CallSource::interface(6)

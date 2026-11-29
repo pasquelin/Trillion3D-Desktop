@@ -1,5 +1,5 @@
 //! What the commands `task.*` read of the scheduler (`docs/design/ordonnanceur.md` §9, §3.17,
-//! §3.23, §3.24, §3.25 point 3; lot L5), and the form they give it.
+//! §3.23, §3.24, §3.25; lot L5), and the form they give it.
 //!
 //! The commands reach the scheduler through the state the facade publishes with the registry
 //! of the commands (`RegistryBuilder::publish`): a `SchedulerHandle`, which holds the scheduler
@@ -122,7 +122,7 @@ struct SignalEntry {
 /// written where the change is born, never on the path of a task in steady state (a panic, the
 /// first overrun of a node in a run, a failure, an installation, a change of settings or of
 /// topology), read by the pump without a lock. And the request of a rereading of the topology,
-/// which the facade serves (`task.topology.reread`, amendment 25 point 2), and the count of
+/// which the facade serves, and the count of
 /// the stacks of panics captured, which the pump writes to the journal (amendment 25 point
 /// 13).
 pub(crate) struct TaskSignals {
@@ -237,7 +237,7 @@ impl Scheduler {
     /// Whether `task.topology.reread` asked a rereading of the topology since the last call,
     /// and forgets the request: the facade, which holds the reader of the topology and the
     /// registry of the settings, calls it at its service point, rereads, pushes the facts
-    /// changed and applies them (amendment 25 point 2).
+    /// changed and applies them.
     pub fn take_reread_request(&self) -> bool {
         self.shared
             .signals
@@ -409,7 +409,7 @@ fn counter_values(read: impl Fn(Counter) -> u64) -> Vec<CounterValue> {
         .collect()
 }
 
-/// A system suspended after a panic (§3.24 point 1).
+/// A system suspended after a panic (§3.24).
 #[t3dd_command::command_result]
 #[reflect(name = "task.suspended_system", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -813,7 +813,7 @@ fn preview(
     }
 }
 
-/// The speed probe and the ratio of the levels (§3.25 point 3).
+/// The speed probe and the ratio of the levels (§3.25).
 #[t3dd_command::command_result]
 #[reflect(name = "task.probe_reading", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -857,7 +857,7 @@ pub struct ProbeEntry {
     pub limits: Vec<String>,
 }
 
-/// The measure of the ratio of the levels (§3.25 point 3).
+/// The measure of the ratio of the levels (§3.25).
 #[t3dd_command::command_result]
 #[reflect(name = "task.level_measure", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -969,7 +969,7 @@ fn tri(value: Option<bool>, absent: &str) -> String {
     }
 }
 
-/// The limits of the probe on this system (§3.25 point 3, table by platform): what it cannot
+/// The limits of the probe on this system (§3.25, table by platform): what it cannot
 /// see. The class of the main thread is a sign only on the Apple systems (amendment 3 point
 /// 16), and only where the main thread is attached, with a service point of ours.
 fn probe_limits(main_attached: bool) -> Vec<String> {
@@ -1581,7 +1581,7 @@ pub(crate) fn graph_of(scheduler: &Scheduler, slot: GraphSlot) -> Result<GraphRe
         // Read from the times of the nodes this reading gives: a timed run gives every node
         // a time (0 for one that did not run), one not timed none, a body just installed none
         // either. The end of a run writes them one by one: a reading that falls in it may
-        // mix two runs, with no promise of a whole one (amendment 25 point 21).
+        // mix two runs, with no promise of a whole one.
         last_run_timed: nodes.iter().any(|node| node.last_run_ns.is_some()),
         nodes: nodes.iter().map(NodeEntry::of).collect(),
     })

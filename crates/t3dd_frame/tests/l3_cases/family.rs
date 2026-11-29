@@ -1,6 +1,6 @@
-//! The families of systems with a cadence and a budget (`docs/design/frame.md` §3.16): one step
-//! in n spread entity by entity, n passes per step in their order and read from the module's setting, the
-//! quota of the family shared among its nodes, its weight read at the boundary, a name taken
+//! The families of systems with a cadence and a budget (`docs/design/frame.md` §3.16): one step in
+//! n spread entity by entity, n passes per step in their order and read from the module's setting,
+//! the quota of the family shared among its nodes, its weight read at the boundary, a name taken
 //! twice refused.
 
 use core::num::NonZeroU32;

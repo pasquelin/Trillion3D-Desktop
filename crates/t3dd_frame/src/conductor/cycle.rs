@@ -175,7 +175,7 @@ struct StageEntry {
     skipped: u64,
 }
 
-/// Where the lockstep cycle is (§3.16 point 2): the steps of an image, then the image, then
+/// Where the lockstep cycle is (§3.16): the steps of an image, then the image, then
 /// the steps of the next.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum LockstepPhase {
@@ -211,7 +211,7 @@ pub struct ImageOutcome {
     pub returned: u32,
 }
 
-/// The counts the conductor keeps, read by `frame.status` (frame-L6).
+/// The counts the conductor keeps, read by `frame.status`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct ConductorStatus {
     /// Its cycles.
@@ -358,7 +358,7 @@ pub struct FrameConductor {
     in_flight: usize,
     source: Option<ExternalClockFeed>,
     /// The image of the last beat of the external source not yet launched: in `external`,
-    /// the phase master's image leaves at the beat (§3.16 point 3).
+    /// the phase master's image leaves at the beat (§3.16).
     beat_image: Option<ImageRequest>,
     markers: Option<Box<dyn PacingMarkers>>,
     presentation: Option<Box<dyn PresentationClock>>,
@@ -614,14 +614,14 @@ impl FrameConductor {
             reloaded: Vec::new(),
             rest: Rest::new(wake),
         };
-        // The hook of end of the lots of steps (frame-L3): a step a failed run leaves is closed
+        // The hook of end of the lots of steps: a step a failed run leaves is closed
         // on the worker, before its world comes back. Placed here, so that no host forgets it;
         // the port is new, so the placing holds.
         let _ = crate::step::place_step_hooks(&mut conductor);
         Ok(conductor)
     }
 
-    /// Places the hook of the service lot of the main track; none removes it (frame-L3).
+    /// Places the hook of the service lot of the main track; none removes it.
     /// Placed at once when the main service state is at home, otherwise kept and placed when
     /// it comes back: it follows the main track, never a world.
     pub fn set_service_hook(&mut self, hook: Option<ServiceHook>) {
@@ -652,8 +652,8 @@ impl FrameConductor {
         }
     }
 
-    /// Places the hook of end of the runs of `kind` (frame-L3 places the lots of steps'):
-    /// once only, `false` when one is already placed.
+    /// Places the hook of end of the runs of `kind`: once only, `false` when one is already
+    /// placed.
     pub fn set_run_end_hook(&mut self, kind: LotKind, hook: RunEndHook) -> bool {
         // A port replaced keeps lots in flight: they end through the same hook.
         for retired in &self.retired {
@@ -726,7 +726,7 @@ impl FrameConductor {
     }
 
     /// The state of the main track's settings service, at home between two of its lots:
-    /// what frame-L3 fills before `run` (the service, the global ring of the record).
+    /// what the host fills before `run` (the service, the global ring of the record).
     pub fn main_service_load(&mut self) -> Option<&mut MainServiceLoad> {
         self.main_load.as_deref_mut()
     }
@@ -838,8 +838,7 @@ impl FrameConductor {
         Some((stage.images, stage.refused))
     }
 
-    /// The steps `output` skipped (`frame.output.steps_skipped`, amendment 9 point 28;
-    /// `frame.status` shows it at frame-L6).
+    /// The steps `output` skipped (`frame.output.steps_skipped`; `frame.status` shows it).
     pub fn steps_skipped(&self, output: OutputId) -> Option<u64> {
         Some(self.stages.get(usize::from(output.0))?.skipped)
     }
@@ -847,8 +846,7 @@ impl FrameConductor {
     /// Orders the stages in the rings: the phase master first, then
     /// the stages that must show every step, then those that may skip, each in the order they
     /// were added. The slots waiting in the rings follow: each waits for the same stage at its
-    /// new rank. When a stage is added, off the frame; a change of the phase master in run is
-    /// frame-L6's.
+    /// new rank. When a stage is added, off the frame.
     fn order_stages(&mut self) {
         let master = self.master.map(|(master, _)| master.0);
         let ranks = || (0..self.stages.len()).filter_map(|rank| u16::try_from(rank).ok());
@@ -1519,7 +1517,7 @@ impl FrameConductor {
     }
 
     /// The slots of the ring of `track`: the value of `frame.pipeline.slots` asked, and the
-    /// value in effect. `frame.status` (frame-L6) shows both.
+    /// value in effect. `frame.status` shows both.
     pub fn pipeline_slots(&self, track: TrackId) -> Option<(usize, usize)> {
         let entry = self.entry(track)?;
         Some((self.settings.pipeline_slots, entry.ring.slots()))
@@ -1547,7 +1545,7 @@ impl FrameConductor {
 
     /// Grows the ring of every track to the slots its cadence needs under the phase master,
     /// off the frame: when a stage is added. A change of cadence in a reload grows them at the
-    /// reload (frame-L6).
+    /// reload.
     fn grow_rings(&mut self) {
         let wanted: Vec<(TrackId, usize)> = self
             .tracks
@@ -1706,7 +1704,7 @@ impl FrameConductor {
         (kinds, horizon)
     }
 
-    /// One image, at the time `host_time` the host gives (§3.17 point 9): the lots that came
+    /// One image, at the time `host_time` the host gives (§3.17): the lots that came
     /// back are taken, the steps due by then leave, the phase master's image leaves, and the
     /// call returns. It never waits.
     ///

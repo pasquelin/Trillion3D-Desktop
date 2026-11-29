@@ -176,8 +176,8 @@ impl StepTemplate {
     /// points of application after `simulate` and after `react`, the
     /// systems of `publish` and the nodes of the variant beside them, the systems of `send`,
     /// node 10. The publication of the template (node 9, its block outputs) and the exchange of
-    /// its cases against the lanes of the slot at node 10 are frame-L4's: their place is after
-    /// the systems of `publish` and at node 10. The rules of the classes are checked over the
+    /// its cases against the lanes of the slot at node 10 take their place after the systems of
+    /// `publish` and at node 10. The rules of the classes are checked over the
     /// graph here (`GraphSystems::check`).
     ///
     /// # Errors
@@ -302,7 +302,7 @@ impl StepTemplate {
                 PhaseName::Simulate => append_point(&mut spec, target, ApplyPoint::AfterSimulate),
                 PhaseName::React => append_point(&mut spec, target, ApplyPoint::AfterReact),
                 // The systems of `publish` are placed; the publication of the template goes
-                // after them (frame-L4), then the nodes of the variant.
+                // after them, then the nodes of the variant.
                 PhaseName::Publish => spec.nodes.append(&mut side_nodes),
                 PhaseName::Boundary | PhaseName::Send => {}
             }

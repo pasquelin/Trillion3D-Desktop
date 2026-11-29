@@ -540,13 +540,12 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         let graph = rig.install(image_graph(&rig.scheduler, &wall_images));
         let mut wall = TestStage::new(graph, 120, start);
-        // It must show every step: it never skips, and its steps count as pending
-        // (`frame.md` amendment 9, points 28 and 29).
+        // It must show every step: it never skips, and its steps count as pending.
         wall.every_step = true;
         let stalled = Arc::clone(&wall.stalled);
         stalled.store(true, Ordering::Release);
         rig.add_stage(key("wall"), wall);
-        // The port holds a lot per track and one per stage (amendment 9, point 4).
+        // The port holds a lot per track and one per stage.
         assert!(rig.conductor.port_capacity() >= settings.tracks_limit + 2);
         let pending = |rig: &Rig| {
             rig.conductor
@@ -604,8 +603,8 @@ fn journal_mark() -> u64 {
     last.0
 }
 
-/// Dropped without `close`, the conductor says in the journal what stays taken (`frame.md`
-/// amendment 9, point 11): the line is looked for after a mark taken just before.
+/// Dropped without `close`, the conductor says in the journal what stays taken: the line is
+/// looked for after a mark taken just before.
 #[test]
 fn conductor_dropped_without_close_says_so() {
     within(|| {
@@ -653,8 +652,7 @@ fn a_stop_asked_before_run_is_kept() {
 }
 
 /// A lot of no step of the main track refused by the scheduler, nothing in flight, no stage:
-/// the conductor tries it again at its deadline, and the main track and its service go on
-/// (`frame.md` amendment 9, point 24).
+/// the conductor tries it again at its deadline, and the main track and its service go on.
 #[test]
 fn refused_lot_of_no_step_is_tried_again() {
     within(|| {
@@ -702,10 +700,9 @@ fn refused_lot_of_no_step_is_tried_again() {
     });
 }
 
-/// In a cycle, the master's image leaves before the lots of steps (`frame.md` amendment 9,
-/// point 30): when steps and images fall at the same instant and a second stage holds the
-/// slots (stalled, it may skip), no lot continues the slot the master was about to read, and
-/// the master shows each step at its next image.
+/// In a cycle, the master's image leaves before the lots of steps: when steps and images fall at
+/// the same instant and a second stage holds the slots (stalled, it may skip), no lot continues the
+/// slot the master was about to read, and the master shows each step at its next image.
 #[test]
 fn the_master_sees_each_step_at_its_next_image() {
     within(|| {
@@ -745,14 +742,13 @@ fn the_master_sees_each_step_at_its_next_image() {
     });
 }
 
-/// A slow stage that may skip, with long images, never starves the master nor holds the track
-/// (`frame.md` amendment 9, point 31): its image takes only its newest slot. A master at 120
-/// Hz, a third of a step after the steps; a stage at 30 Hz, two thirds after them, so that it
-/// leaves while the lots and the master are home and every slot waits for it, its images
-/// 40 ms long, then 200 ms (5, then 24 steps): past the warm-up, each image of the master shows
-/// a new step, and the track is held neither for want of a slot nor by `max_pending_ticks`.
-/// Before the rule, the slow stage took every slot but one, and the master showed nothing for
-/// five images out of eight.
+/// A slow stage that may skip, with long images, never starves the master nor holds the track: its
+/// image takes only its newest slot. A master at 120 Hz, a third of a step after the steps; a stage
+/// at 30 Hz, two thirds after them, so that it leaves while the lots and the master are home and
+/// every slot waits for it, its images 40 ms long, then 200 ms (5, then 24 steps): past the
+/// warm-up, each image of the master shows a new step, and the track is held neither for want of a
+/// slot nor by `max_pending_ticks`. Before the rule, the slow stage took every slot but one, and
+/// the master showed nothing for five images out of eight.
 #[test]
 fn a_slow_skipping_stage_never_starves_the_master() {
     within(|| {
@@ -822,7 +818,7 @@ fn a_slow_skipping_stage_never_starves_the_master() {
     });
 }
 
-/// In lockstep, the master's image leaves no slot behind (`frame.md` amendment 9, point 32): a
+/// In lockstep, the master's image leaves no slot behind: a
 /// recording that must show every step holds its slots with long images, and still each image
 /// of the master shows the steps of its own turn, never two turns at once.
 #[test]
@@ -880,7 +876,7 @@ fn in_lockstep_each_image_shows_its_own_turn() {
     });
 }
 
-/// In lockstep, a track that wakes plays only in its turn (`frame.md` amendment 9, point 32):
+/// In lockstep, a track that wakes plays only in its turn:
 /// two tracks in lockstep; B falls asleep, and wakes at the cycle where A has done its turn and
 /// the image leaves. B's step waits for the next turn: each image shows one step of each
 /// track, never two of B.
@@ -950,9 +946,8 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
     });
 }
 
-/// In lockstep, an image of the master refused by a full queue is tried again by its deadline
-/// (amendment 9, points 21 and 26): with no lot out and no service due, nothing else would
-/// wake the conductor.
+/// In lockstep, an image of the master refused by a full queue is tried again by its deadline: with
+/// no lot out and no service due, nothing else would wake the conductor.
 #[test]
 fn in_lockstep_a_refused_image_gives_a_deadline() {
     within(|| {
@@ -1046,7 +1041,7 @@ fn in_lockstep_a_refused_image_of_a_master_without_cadence_gives_a_deadline() {
     });
 }
 
-/// After a lot of service, the steps due go first (`frame.md` amendment 9, point 33); refused by
+/// After a lot of service, the steps due go first; refused by
 /// a full queue, the track is done for the cycle: no lot of service is tried behind them, which
 /// the same queue would refuse (DEC-080).
 #[test]
@@ -1209,7 +1204,7 @@ fn a_service_refused_while_its_track_waits_for_a_slot_keeps_a_deadline() {
             "the turn waits for a slot"
         );
         // A lot of service, back, whose deadline is the next instant: the steps go first after
-        // it (point 33), and find no slot.
+        // it, and find no slot.
         locked(&script.dues).push_back(Some(Nanos(now + 1)));
         rig.ask_service(main);
         rig.settle(Nanos(now));

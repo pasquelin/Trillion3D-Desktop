@@ -241,7 +241,7 @@ fn segment_index_never_grows() {
     assert!(clock.dropped().events > 0);
 
     // The author raises the three limits while the track runs. That a raised value waits
-    // for the reload of the ring is the registry's, proved with the declarations (frame-L6);
+    // for the reload of the ring is the registry's, proved with the declarations;
     // what this proves is the clock's part: until it is given new limits, the running ones
     // hold, the slot never takes more steps, and nothing allocates.
     let raised = CatchupLimits {

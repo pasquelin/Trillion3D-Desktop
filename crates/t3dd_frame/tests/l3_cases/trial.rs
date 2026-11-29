@@ -1,4 +1,4 @@
-//! What the cases of frame-L3 share: the types and systems of the tests, worlds that declare
+//! What the cases of the step share: the types and systems of the tests, worlds that declare
 //! the resources of the step, and tracks whose graph of steps is the template's.
 
 use core::ops::Range;

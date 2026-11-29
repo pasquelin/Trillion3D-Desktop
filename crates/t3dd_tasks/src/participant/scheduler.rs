@@ -1,4 +1,4 @@
-//! The scheduler (§3.3, §3.9, §3.11 to §3.15, §3.23, §3.25 point 3; §4): it reads the rule
+//! The scheduler (§3.3, §3.9, §3.11 to §3.15, §3.23, §3.25; §4): it reads the rule
 //! of the numbers of workers on the topology, reserves its places for the most participants
 //! the process may ever have, starts its workers through the provider of threads, calibrates
 //! the spinning on the cost of a wake of this machine and then — never together — measures
@@ -132,7 +132,7 @@ pub struct SchedulerStatus {
     /// Whether the counters count.
     pub counters_on: bool,
     /// The lists of waiting tasks of the graphs grown during a run, every queue full and the
-    /// room reserved full too (amendment 18 point 6).
+    /// room reserved full too.
     pub graph_spill_growths: u64,
     /// The last batches of a node a slow helper gave back to the fast family (amendment 18
     /// point 6).
@@ -223,9 +223,9 @@ fn choose(choice: Choice, rule: bool) -> bool {
     }
 }
 
-/// The most searchers of a family of `size` workers: `ratio` of them, a part of a count of
-/// workers, rounded up as the workers of a part are (`whole_rounded_up`), and one at least
-/// (amendment 26 point 22 (f)). Not the rounding of a duration (`fraction_of`).
+/// The most searchers of a family of `size` workers: `ratio` of them, a part of a count of workers,
+/// rounded up as the workers of a part are (`whole_rounded_up`), and one at least. Not the rounding
+/// of a duration (`fraction_of`).
 fn searchers_of(size: u32, ratio: f64) -> u32 {
     t3dd_base::noise::whole_rounded_up(t3dd_base::noise::real(u64::from(size)) * ratio)
         .max(1)
@@ -259,7 +259,7 @@ fn resolve_all(
         (0, 0)
     } else {
         // The service workers retained, written or of the rule, which the rule of the frame
-        // workers leaves their places to (amendment 26 point 22 (g)).
+        // workers leaves their places to.
         let service = resolve(
             config.service_workers,
             crate::commands::service_workers_within(plan.service),
@@ -289,7 +289,7 @@ fn resolve_all(
             blocking_allowed: blocking,
         },
         service_class: config.service_class.unwrap_or_else(|| {
-            // One rule, written once with the settings (amendment 25 point 6).
+            // One rule, written once with the settings.
             crate::commands::service_class_rule(SystemKind::current(), topology.levels_in_use())
         }),
         spin_ratio_service: config
@@ -412,7 +412,7 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved) {
 }
 
 /// The workers of `family` applied, and the searchers they allow: written only once they
-/// run (amendment 6, point 6).
+/// run.
 fn set_wanted(tunables: &Tunables, family: Family, size: u32, config: &SchedulerConfig) {
     tunables.wanted[family.index()].store(size, Ordering::Relaxed);
     tunables.max_searching[family.index()].store(
@@ -439,7 +439,7 @@ fn perf_hint_wake_at(slots: NonZeroUsize, fraction: f64) -> usize {
 }
 
 /// What threads are made with, from `config`: each role of a dedicated thread with its own
-/// class and stack (amendment 26 point 10).
+/// class and stack.
 fn creation_rules(config: &SchedulerConfig) -> CreationRules {
     CreationRules {
         dedicated_classes: DedicatedRole::ALL.map(|role| match role {
@@ -584,7 +584,7 @@ impl Scheduler {
         Self::start_with(config, topology, Box::new(NativeThreads))
     }
 
-    /// Starts the scheduler with the threads `provider` gives (§3.24 point 6): off the
+    /// Starts the scheduler with the threads `provider` gives (§3.24): off the
     /// frame, it allocates every place now, starts the workers, calibrates the spinning,
     /// then measures the ratio of the levels where the system does not give it.
     ///
@@ -676,7 +676,7 @@ impl Scheduler {
                 batch_budget_ns: AtomicU64::new(0),
                 step_budget_ns: AtomicU64::new(0),
                 // No period given: unknown (0), and the budgets that are fractions of it do
-                // not apply until the conductor gives one (amendment 26 point 9).
+                // not apply until the conductor gives one.
                 frame_period_ns: AtomicU64::new(
                     config.initial_frame_period.map_or(0, |period| period.0),
                 ),
@@ -773,7 +773,7 @@ impl Scheduler {
         let shared = &self.shared;
         // The workers of frame only: they calibrate the spinning. A worker of service joins
         // the measure if it comes in time; the start never waits for a low class that a
-        // loaded machine keeps off the cores (amendment 17 point 1).
+        // loaded machine keeps off the cores.
         // Their places are taken before their threads are made: read once, here.
         let workers: Vec<usize> = (0..shared.worker_places)
             .filter(|place| shared.slots[*place].occupant() != Occupant::Free)
@@ -813,7 +813,7 @@ impl Scheduler {
             let wanted = level_ratio_participants(&lock(&shared.topology)).count;
             let joining = u32::try_from(workers.len() + 1).unwrap_or(u32::MAX);
             // This thread reads the measure itself: never a worker of a low class kept off the
-            // cores of a loaded machine, which would hold the start (amendment 17 point 1).
+            // cores of a loaded machine, which would hold the start.
             shared.throttle.start_reads(true);
             if shared.throttle.launch_measure(shared, wanted.min(joining))
                 && let Some(epoch) = shared.throttle.measure_epoch()
@@ -979,7 +979,7 @@ impl Scheduler {
             }
         }
         // What a sleeper of each family takes, before any setting changes: a family whose
-        // work changes is told (amendment 10 point 4), whether by a family gone to zero (its
+        // work changes is told, whether by a family gone to zero (its
         // shelf left to the attached threads) or by a setting (more places of blocking task,
         // the fast family helping the background).
         let work_before = Family::ALL.map(|family| sleeper_work(shared, family));
@@ -993,7 +993,7 @@ impl Scheduler {
         let epochs_before = epochs(&shared.tunables);
         tune(&shared.tunables, config, &resolved);
         if perf_hint_before != config.perf_hint {
-            // `task.perf_hint` at once (amendment 7 point 3): off closes the session, on
+            // `task.perf_hint` at once: off closes the session, on
             // reopens it, by its owner, woken for it.
             shared.perf_hint_switch.store(true, Ordering::Release);
             wake_one_after_write(shared, Family::Service, 0);
@@ -1152,7 +1152,7 @@ impl Scheduler {
         attach(&self.shared, role, occupancy)
     }
 
-    /// Starts a dedicated thread (§3.11, §3.23 point 6), through the provider.
+    /// Starts a dedicated thread (§3.11, §3.23), through the provider.
     ///
     /// # Errors
     ///
@@ -1263,18 +1263,18 @@ impl Scheduler {
         crate::timer::clear_service_deadline(&self.shared, None);
     }
 
-    /// The runner of the background jobs of the commands (amendment 21 point 2), given to
+    /// The runner of the background jobs of the commands, given to
     /// `Registry::set_runner`: it holds the registry weakly, never owns it.
     pub fn job_runner(&self, registry: Weak<t3dd_command::Registry>) -> JobRunner {
         JobRunner::new(Arc::clone(&self.shared), registry)
     }
 
-    /// What starts the jobs in steps of the engine (amendment 21 point 6).
+    /// What starts the jobs in steps of the engine.
     pub fn job_spawner(&self) -> JobSpawner {
         JobSpawner::new(Arc::clone(&self.shared))
     }
 
-    /// The state of energy (amendment 21 point 9): at start and at each change of the facts
+    /// The state of energy: at start and at each change of the facts
     /// `power.low_power_mode` and `power.thermal_state`. The jobs of priority `Background`
     /// pause while it asks so.
     pub fn set_energy_state(&self, state: &EnergyState) {
@@ -1325,7 +1325,7 @@ impl Scheduler {
         self.shared.clock
     }
 
-    /// Plugs the sink of the performance hint (§3.23 point 3): it goes to the owner of the
+    /// Plugs the sink of the performance hint (§3.23): it goes to the owner of the
     /// session, the keeper of time, which closes the old sink and opens the new one for the
     /// frame workers, with the period aimed at, at its next rest (this call wakes it);
     /// `task.perf_hint` off keeps it shut. Without a worker of service, the attached
@@ -1450,7 +1450,7 @@ impl Scheduler {
     /// it does not wait for a worker of service at rest — asleep, not begun, or woken and not
     /// at work yet — which a loaded machine may keep off the cores for long: it leaves at the
     /// first core it gets, having run nothing more — no task, no deadline it kept, no call to
-    /// the sink of the performance hint, no measure (amendment 26 point 17) — and
+    /// the sink of the performance hint, no measure — and
     /// `StopReport::workers_left` counts it. The tasks still queued are dropped with the last
     /// holder of the scheduler's state.
     pub fn stop(mut self) -> StopReport {
@@ -1494,7 +1494,7 @@ impl Scheduler {
     }
 }
 
-/// One look of the stop at its workers (amendment 26 point 17): `left` marks, by place, those
+/// One look of the stop at its workers: `left` marks, by place, those
 /// it no longer waits for — of service, seen at rest (not begun, asleep, woken and not at work
 /// yet, or back at rest, its task ended) — once and for all. Read after the stop and its
 /// barrier: a worker seen at rest takes its mark off, then reads the stop, in the same total
@@ -1544,7 +1544,7 @@ pub(crate) fn close_frame_run(shared: &Shared) {
             Some(open.saturating_sub(1))
         });
     // The run closed, then the look at the shelf: a barrier between, as the post on the shelf
-    // has between its write and its look (amendment 10 point 5).
+    // has between its write and its look.
     core::sync::atomic::fence(Ordering::SeqCst);
     if before == Ok(1) && !shared.globals.is_empty(Shelf::DeferredForFrame) {
         notify(shared, Family::Frame, 0);
@@ -2174,7 +2174,7 @@ mod tests {
         assert_eq!(searchers_of(0, ratio), 1);
     }
 
-    /// `task.perf_hint.wake_fill_fraction` (amendment 26 point 4): the owner of the session is
+    /// `task.perf_hint.wake_fill_fraction`: the owner of the session is
     /// woken at that share of its queue, one place at least.
     #[test]
     fn the_fill_that_wakes_the_owner_follows_its_fraction() {

@@ -211,7 +211,7 @@ pub(crate) type AroundLot<'a> = dyn FnMut(&mut TrackLot, u32) -> Outcome + 'a;
 /// Plays `rounds` lots of `graph` on `input`, the test thread taking part, and asserts that the
 /// lots after the first two allocate nothing; `before` runs before each lot and `after` after
 /// it, both off the count. The lot comes back. Written once for the lots of steps and of
-/// service (amendment 13 point 87).
+/// service.
 pub(crate) fn counted_rounds(
     test: &mut TestScheduler,
     graph: t3dd_tasks::BoundGraph,

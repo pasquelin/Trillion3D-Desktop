@@ -336,7 +336,7 @@ impl SettingsRegistry {
             self.drain(Cause::Imposed, 0, subscribed, out);
             self.dirty = false;
             // What the judgment refused for them: notes of this series, never the answer of
-            // the entry that follows (`docs/design/reglages.md`, amendment 19, point 47 (c)).
+            // the entry that follows.
             self.note_judged_refusals(out);
         }
     }
@@ -1011,7 +1011,7 @@ impl SettingsRegistry {
             .map_or(&[][..], |state| &state.members[..]);
         let any_named = members.iter().any(|&key| self.named_by(key, &error));
         // A name that is none of the settings of the set is a fault of its declaration, which
-        // the coverage says (`docs/design/reglages.md`, amendment 19, point 43 (b)).
+        // the coverage says.
         let misnamed = error
             .settings
             .iter()
@@ -1302,7 +1302,7 @@ impl SettingsRegistry {
     }
 
     /// The line of `selector`, read in `ctx`, when the change that arrives posed it: the cause
-    /// of a refusal its profile brings (`docs/design/reglages.md`, amendment 19, point 47 (a)).
+    /// of a refusal its profile brings.
     fn arriving_selector(&self, selector: SettingKey, ctx: Ctx) -> Option<(SettingKey, Ctx, Line)> {
         if !self.judging.arriving_keys.contains(&selector) {
             return None;
@@ -1342,7 +1342,7 @@ impl SettingsRegistry {
     }
 
     /// What a refusal says: the setting, the reason, and the others in cause with the source
-    /// of each (`docs/design/reglages.md`, amendment 19, point 40 (d)).
+    /// of each.
     fn refusal_message(
         &self,
         set: usize,
@@ -1630,9 +1630,8 @@ impl SettingsRegistry {
         Some(taken)
     }
 
-    /// Puts back the line `line` of `key` in `ctx`, taken out for an imposition that left
-    /// (`docs/design/reglages.md`, amendment 19, point 50); `file` is the file of a value of a
-    /// profile.
+    /// Puts back the line `line` of `key` in `ctx`, taken out for an imposition that left; `file`
+    /// is the file of a value of a profile.
     fn put_line(&mut self, key: SettingKey, ctx: Ctx, line: Line, entry: SourceEntry, file: usize) {
         let former = match line {
             Line::SessionCommon => self
@@ -1701,7 +1700,7 @@ impl SettingsRegistry {
     }
 
     /// The sets whose check, refusing, named a setting they do not hold: a fault of their
-    /// declaration (`docs/design/reglages.md`, amendment 19, point 43 (b)).
+    /// declaration.
     pub(crate) fn misnamed_checks(
         &self,
     ) -> impl Iterator<Item = &'static crate::decl::SettingSetDecl> + '_ {
@@ -2503,7 +2502,7 @@ impl SettingsRegistry {
         let read_errors = errors.len();
         self.validate_snapshot(layer, &mut snapshot, &mut errors);
         // A selector it poses or changes arrives: refused, its line leaves first and its former
-        // entry comes back (`docs/design/reglages.md`, amendment 19, point 47 (a)). An entry of a
+        // entry comes back. An entry of a
         // selector holds a scalar: kept without a heap.
         if self.judging.on && layer_arrives_by_its_changes(layer) {
             for &key in &prepared.changed {
@@ -4170,7 +4169,7 @@ impl SettingsRegistry {
             _ => None,
         };
         // Without a line of its own, its structure is the common one, judged already: nothing
-        // is judged (`docs/design/reglages.md`, amendment 19, point 47 (e)).
+        // is judged.
         let own_lines = self
             .context(ctx)
             .is_some_and(|context| !context.own.values.is_empty() || !context.session.is_empty());
@@ -4377,11 +4376,10 @@ impl SettingsRegistry {
             .map(|(key, _)| *key)
             .chain(values.iter().map(|(key, _)| key))
             .collect();
-        // What was imposed before this series comes back when a check refuses the imposition
-        // (`docs/design/reglages.md`, amendment 19, point 50): kept, moved, never copied; a
-        // second imposition in the same series keeps the first former one.
-        // Moved into the buffer the world keeps: `former`, emptied, is freed here, off the
-        // task, as before the series kept it.
+        // What was imposed before this series comes back when a check refuses the imposition: kept,
+        // moved, never copied; a second imposition in the same series keeps the first former one.
+        // Moved into the buffer the world keeps: `former`, emptied, is freed here, off the task, as
+        // before the series kept it.
         if !context.before_kept {
             context.before_kept = true;
             context.imposed_before.clear();
@@ -4401,7 +4399,7 @@ impl SettingsRegistry {
 
     /// The world `track` leaves its pair: its own sources decide again, and it keeps nothing
     /// of its authority, not even the imposition of before this series, which a refusal would
-    /// otherwise bring back (`docs/design/reglages.md`, amendment 19, point 55 (g)).
+    /// otherwise bring back.
     pub fn release_imposed(&mut self, track: TrackId) {
         let Some(ctx) = self.track_ctx(track) else {
             return;
@@ -4416,8 +4414,7 @@ impl SettingsRegistry {
         context.apply_at = None;
         // As at the end of a series.
         give_up_imposed_before(context, &mut leaving);
-        // The values of the imposition in force leave by the same way, off the frame
-        // (`docs/design/reglages.md`, amendment 19, point 58 (d)).
+        // The values of the imposition in force leave by the same way, off the frame.
         for (key, value) in former {
             self.mark(key, ctx);
             release_into(value, &mut leaving);

@@ -1,11 +1,11 @@
-//! The swap of the game code between two steps (`docs/design/frame.md` §3.17 point 5,
-//! amendment 12 points 65 and 66): a hook of the service lot of the main track,
+//! The swap of the game code between two steps (`docs/design/frame.md` §3.17): a hook of the
+//! service lot of the main track,
 //! `ServiceHook::CodeSwap`, called when no system runs. Its whole pause is capped by
 //! `frame.reload.max_pause_steps` nominal steps and its photo of reload by
 //! `frame.reload.snapshot_max_permille` of a nominal step, both read in the copies of the main
 //! world at the swap; past a cap, the steps start again late, the swap is counted and the
 //! journal says which part overran (`frame.reload_overran`). The pause is that of the swap
-//! alone, from just before it to its return (amendment 13 point 85). The reloader is P7's;
+//! alone, from just before it to its return. The reloader is P7's;
 //! without it the hook is empty, one test of an empty `Option` per lot of service; with it and
 //! nothing waiting, one look, the clock not read.
 //!

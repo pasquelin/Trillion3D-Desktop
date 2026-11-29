@@ -21,7 +21,7 @@
 //!   in a pass, one task each: never by an
 //!   atomic take of the parallel nodes, whose order of arrival would change the world. What
 //!   does not fit waits for the next step: the step never slows down. The quota of a step is
-//!   what the history records (frame-L6).
+//!   what the history records.
 
 mod quota;
 

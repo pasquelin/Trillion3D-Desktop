@@ -79,7 +79,7 @@ fn service_at_rest_allocates_nothing() -> Outcome {
     Ok(())
 }
 
-/// The size of the test: the versions the return of the buffers is counted over (amendment 7).
+/// The size of the test: the versions the return of the buffers is counted over.
 const VERSIONS: u32 = 1_000;
 
 #[test]
