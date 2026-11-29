@@ -617,12 +617,28 @@ const COMPARE_INSTANT: u64 = 0;
 /// (`after_duration`); and the step due, the one word a plan and `World::next_deadline` read at
 /// a fixed step: the earlier of the step asked and of the step the instant falls on, or
 /// `COMPARE_INSTANT` while an instant is compared under a variable step. `NO_DEADLINE` for none.
+/// Aligned on `DEADLINE_CELL_ALIGN_BYTES`, its three words never straddle two lines of cache.
 #[derive(Debug)]
+#[repr(align(32))]
 pub struct DeadlineCell {
     due: AtomicU64,
     tick: AtomicU64,
     instant: AtomicU64,
 }
+
+/// Fixed (structure): the alignment of `DeadlineCell`, in bytes: the least power of two that
+/// holds its three words of 8 bytes. A block of a power of two of bytes, aligned on its size,
+/// lies within one line of cache of any size from it up; every line of cache known is at least
+/// this long. The shared block of the cell of a system that asks to be called back grows from
+/// 40 to 64 bytes.
+const DEADLINE_CELL_ALIGN_BYTES: usize = 32;
+
+// The attribute above cannot name the constant: the two must agree, and the words must fit.
+const _: () = assert!(
+    core::mem::align_of::<DeadlineCell>() == DEADLINE_CELL_ALIGN_BYTES
+        && core::mem::size_of::<DeadlineCell>() <= DEADLINE_CELL_ALIGN_BYTES,
+    "a cell of deadline is aligned on DEADLINE_CELL_ALIGN_BYTES and holds within it"
+);
 
 /// What a cell of deadline holds, read at once: its three words.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
