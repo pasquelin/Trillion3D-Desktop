@@ -24,10 +24,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use t3dd_base::{NS_PER_MS, NS_PER_SECOND, Rate, RateAnchor, SimInstant, TickIndex, tick_start};
-use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::{EcsError, GraphSlot, GraphSystems, StepTime, TestWorld, WakeAt, World, system};
 
-use crate::track::{RATE, at, on, track_step};
+use crate::track::{RATE, at, on, open_only, track_step};
 
 /// The result of a test that may fail on an error of the world.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -527,12 +526,15 @@ const AFTER_FAILED_AT: u64 = 8;
 /// The steps `failed_wait` ran at.
 static FAILED_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
+/// The duration `failed_wait` asks for: 100 ms.
+const FAILED_WAIT_NS: u64 = 100 * NS_PER_MS;
+
 /// At its first run, asks to be called back 100 ms of simulated time on.
 #[system(module = "track_step")]
 fn failed_wait(mut wake: WakeAt<'_>) {
     locked(&FAILED_RUNS).push(wake.now().0);
     if wake.now() == TickIndex(0) {
-        wake.after_duration(TURNED_WAIT_NS);
+        wake.after_duration(FAILED_WAIT_NS);
     }
 }
 
@@ -542,12 +544,7 @@ const FIXED_AGAIN_AT: u64 = 6;
 
 /// Opens the step `time` of the track of `world`, then abandons it: a step whose run failed.
 fn fail_step(world: &mut World, time: StepTime) -> Result<(), EcsError> {
-    let start = world.version().0 + 1;
-    let step = VersionRange {
-        start: WorldVersion(start),
-        end: WorldVersion(start + 1),
-    };
-    world.open_step(step, time)?;
+    open_only(world, time)?;
     world.abandon_step();
     Ok(())
 }

@@ -768,14 +768,16 @@ impl DeadlineCell {
         }
     }
 
-    /// The step it asked to be called back at, if it is known: its due step; the step asked
-    /// alone while an instant is compared, whose step is known only when it comes.
+    /// The step it asked to be called back at, if it is known: its due step, as `earliest_tick`
+    /// reads it; the step asked alone while an instant is compared, whose step is known only
+    /// when it comes.
     pub(crate) fn tick(&self) -> Option<TickIndex> {
-        let due = match self.due.load(Ordering::Acquire) {
-            COMPARE_INSTANT => self.tick.load(Ordering::Acquire),
-            due => due,
-        };
-        (due != NO_DEADLINE).then_some(TickIndex(due))
+        match self.earliest_tick(TickIndex(COMPARE_INSTANT))? {
+            TickIndex(COMPARE_INSTANT) => Some(self.tick.load(Ordering::Acquire))
+                .filter(|&tick| tick != NO_DEADLINE)
+                .map(TickIndex),
+            due => Some(due),
+        }
     }
 
     /// Its due step found again for the step mode `mode`, after a change of the anchor or of
@@ -962,6 +964,28 @@ mod tests {
             cell.earliest_tick(TickIndex(now.0 + 1)),
             Some(TickIndex(DUE))
         );
+        assert_eq!(cell.tick(), Some(TickIndex(DUE)));
+    }
+
+    /// The next step of the test, and the step a cell that compares an instant asked.
+    const NEXT: u64 = 2;
+
+    /// While an instant is compared, the earliest step of a cell is the next step, and the step
+    /// it asked to be called back at is the step asked alone, or none.
+    #[test]
+    fn a_cell_that_compares_an_instant_gives_the_step_it_asked() {
+        let cell = DeadlineCell::new();
+        assert_eq!(cell.earliest_tick(TickIndex(NEXT)), None);
+        assert_eq!(cell.tick(), None);
+        cell.store(DeadlineWords {
+            due: COMPARE_INSTANT,
+            tick: NO_DEADLINE,
+            instant: 1,
+        });
+        assert_eq!(cell.earliest_tick(TickIndex(NEXT)), Some(TickIndex(NEXT)));
+        assert_eq!(cell.tick(), None);
+        cell.ask_tick(TickIndex(DUE));
+        assert_eq!(cell.earliest_tick(TickIndex(NEXT)), Some(TickIndex(NEXT)));
         assert_eq!(cell.tick(), Some(TickIndex(DUE)));
     }
 }

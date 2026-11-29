@@ -30,15 +30,22 @@ pub fn next(world: &World) -> StepTime {
     at(world.version().0 + 1)
 }
 
-/// The step `time` of the track of `world`, played by hand: opened at that time and closed, no
-/// node in it. The systems run alone after it read that step.
-pub fn track_step(world: &mut World, time: StepTime) -> Result<(), EcsError> {
+/// Opens the step `time` of the track of `world`, of one version past its boundary, no node in
+/// it; the versions of the step.
+pub fn open_only(world: &mut World, time: StepTime) -> Result<VersionRange, EcsError> {
     let start = world.version().0 + 1;
     let step = VersionRange {
         start: WorldVersion(start),
         end: WorldVersion(start + 1),
     };
     world.open_step(step, time)?;
+    Ok(step)
+}
+
+/// The step `time` of the track of `world`, played by hand: opened at that time and closed, no
+/// node in it. The systems run alone after it read that step.
+pub fn track_step(world: &mut World, time: StepTime) -> Result<(), EcsError> {
+    let step = open_only(world, time)?;
     world.written_in(step, &NodeSet::with_capacity(0));
     Ok(())
 }
