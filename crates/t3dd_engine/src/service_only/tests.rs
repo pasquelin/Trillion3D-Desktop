@@ -17,13 +17,13 @@ use crate::settings::task_sets;
 /// The level the tests give the machine: one of eight cores.
 const ONE_LEVEL: &str = r#"--fact=cpu.levels=[{"name":"p","available":8,"max":8,"l1d_bytes":65536,"l2_bytes":4194304,"cores_per_l2":4}]"#;
 
+/// The levels the tests give the machine: two of eight cores.
+const TWO_LEVELS: &str = r#"--fact=cpu.levels=[{"name":"p","available":8,"max":8,"l1d_bytes":65536,"l2_bytes":4194304,"cores_per_l2":4},{"name":"e","available":8,"max":8,"l1d_bytes":65536,"l2_bytes":4194304,"cores_per_l2":4}]"#;
+
 /// A machine read again of one level of eight cores.
 const ONE_LEVEL_READ: [(&str, u16); 1] = [("p", 8)];
 /// A machine read again of two levels of eight cores.
 const TWO_LEVELS_READ: [(&str, u16); 2] = [("p", 8), ("e", 8)];
-
-/// The levels the tests give the machine: two of eight cores.
-const TWO_LEVELS: &str = r#"--fact=cpu.levels=[{"name":"p","available":8,"max":8,"l1d_bytes":65536,"l2_bytes":4194304,"cores_per_l2":4},{"name":"e","available":8,"max":8,"l1d_bytes":65536,"l2_bytes":4194304,"cores_per_l2":4}]"#;
 
 /// The frame workers the tests write, fewer than the rule gives on the machine of the tests.
 const FRAME_WORKERS: u64 = 4;
@@ -41,11 +41,6 @@ const SERVICE_WORKERS: u64 = 6;
 /// the frame workers written in the places of participant written: the scheduler
 /// refuses a configuration on it.
 const MANY_SLOW_CORES: [(&str, u16); 2] = [("p", 4), ("e", 32)];
-
-/// A machine of many slower cores, of the lines and pages of `like`.
-fn many_slow_cores(like: &CpuTopology) -> CpuTopology {
-    machine_of(&MANY_SLOW_CORES, like)
-}
 
 /// A machine of the levels `levels` (a name, its cores), of the lines and pages of `like`.
 fn machine_of(levels: &[(&str, u16)], like: &CpuTopology) -> CpuTopology {
@@ -104,7 +99,7 @@ fn a_refusal_of_the_scheduler_keeps_the_reading_of_the_pressure() {
     assert_eq!(host.service_loop().next_pressure_reading(), None);
     // The scheduler is told of a machine of many slower cores: its service workers no longer
     // fit.
-    let many = many_slow_cores(&host.service_loop().topology);
+    let many = machine_of(&MANY_SLOW_CORES, &host.service_loop().topology);
     host.service_loop().topology = many;
     write_whole(&mut host, "task.frame_workers", FRAME_WORKERS - 1);
     write_whole(
@@ -129,7 +124,7 @@ fn a_topology_read_again_survives_a_refusal_of_the_scheduler() {
     let _alone = alone();
     let mut host = host_with_written_workers();
     // Read again, the machine has many slower cores: its service workers do not fit.
-    let many = many_slow_cores(&host.service_loop().topology);
+    let many = machine_of(&MANY_SLOW_CORES, &host.service_loop().topology);
     let service_loop = host.service_loop();
     service_loop.topology_read = Some(many.clone());
     service_loop.topology_waits = TopologyWait::Pass;

@@ -23,7 +23,7 @@ use t3dd_engine::settings::command::{CommandPlaySettings, CommandSettings, JobSe
 use t3dd_engine::settings::foundation::FOUNDATION_SETS;
 use t3dd_engine::settings::foundation::{JournalSettings, LOT_BUDGET_US_UNTIL_RATE};
 use t3dd_engine::settings::memory::{MEMORY_SETS, MemoryPressureSettings};
-use t3dd_engine::{BootStep, RunningHost, ServiceOnlyLoop, start};
+use t3dd_engine::{BootStep, RunningHost, ServiceOnlyLoop, StopReport, start};
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::commands::{DEV_USER_FOLDER, FileSettings};
 use t3dd_settings::file::{PLAYER_FILE_NAME, stamp_of_today};
@@ -65,15 +65,15 @@ fn call(host: &mut RunningHost, name: &str, args: &str) -> Envelope {
         CallTicket::Ready(envelope) => *envelope,
         CallTicket::Queued(invocation) => {
             // A job runs on a worker meanwhile: the lots go on until its answer comes.
-            let mut answer = None;
             wait_for_value(name, || {
                 host.service_loop().lot();
+                let mut answer = None;
                 while let Some(envelope) = commands.take_outbound() {
                     if envelope.invocation == invocation && envelope.status != Status::Pending {
                         answer = Some(*envelope);
                     }
                 }
-                answer.take()
+                answer
             })
         }
     }
@@ -982,22 +982,7 @@ fn the_last_records_of_the_stop_reach_the_file_of_the_journal() {
     if let Err(error) = written {
         panic!("the place of the player is blocked: {error}");
     }
-    let mut host = project.launch(
-        &[
-            "--set",
-            &journal,
-            "--set",
-            "setting.user_save_delay_ms=60000",
-        ],
-        &[],
-    );
-    let set = call(
-        &mut host,
-        "setting.user.set",
-        r#"{"name":"setting.list_page_size","value":"42"}"#,
-    );
-    assert_eq!(set.status, Status::Done, "{:?}", set.error);
-    let (_code, report) = host.serve_and_report(Box::new(|_served| Ok(())));
+    let report = stop_after_a_value_of_the_player(&project, &["--set", &journal]);
     assert_eq!(report.user_files_failed, 1, "{report:?}");
     let written = std::fs::read_to_string(&file).unwrap_or_default();
     assert!(written.contains("was not written at the stop"), "{written}");
@@ -1071,19 +1056,26 @@ fn folder_of_the_player_written(folder: &str) -> String {
     format!("format = \"t3dd.settings.v1\"\n[values]\n\"setting.dev_user_dir\" = \"{folder}\"\n")
 }
 
-/// Starts a host on `project` with `more`, writes a value of the player and stops: the file of
-/// the player is written at the stop, where the host placed it.
-fn write_a_value_of_the_player(project: &Project, more: &[&str]) {
+/// Starts a host on `project` with `more`, sets a value of the player and stops: the file of the
+/// player waits until the stop, which writes it where the host placed it. What the stop did.
+fn stop_after_a_value_of_the_player(project: &Project, more: &[&str]) -> StopReport {
     let mut arguments = vec!["--set", "setting.user_save_delay_ms=60000"];
     arguments.extend_from_slice(more);
     let mut host = project.launch(&arguments, &[]);
-    let written = call(
+    let set = call(
         &mut host,
         "setting.user.set",
         r#"{"name":"setting.list_page_size","value":"42"}"#,
     );
-    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    assert_eq!(set.status, Status::Done, "{:?}", set.error);
     let (_code, report) = host.serve_and_report(Box::new(|_served| Ok(())));
+    report
+}
+
+/// Starts a host on `project` with `more`, sets a value of the player and stops: the file of
+/// the player is written at the stop, where the host placed it.
+fn write_a_value_of_the_player(project: &Project, more: &[&str]) {
+    let report = stop_after_a_value_of_the_player(project, more);
     assert_eq!(report.user_files_written, 1, "{report:?}");
 }
 
@@ -1226,10 +1218,11 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
     let file = project.root.join("journal.log");
     let journal = format!("journal.file={}", text(&file));
     // 64 GiB allowed: both thresholds are at their ceilings.
+    let at_the_ceilings = 64 * t3dd_base::GIB;
     let mut host = project.launch(
         &[
             "--fact",
-            "memory.allowed_bytes=68719476736",
+            &format!("memory.allowed_bytes={at_the_ceilings}"),
             "--set",
             &journal,
         ],
@@ -1294,7 +1287,8 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
         &(critical + 1).to_string(),
     );
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
-    let grown = FactSet::new().with("memory.allowed_bytes", FactValue::Unsigned(68_719_476_736));
+    let allowed = FactValue::Unsigned(at_the_ceilings);
+    let grown = FactSet::new().with("memory.allowed_bytes", allowed.clone());
     assert!(
         host.settings_service()
             .push(SettingsEntry::Facts(grown))
@@ -1303,7 +1297,7 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
     host.service_loop().lot();
     assert_eq!(
         host.settings().facts().get("memory.allowed_bytes"),
-        &FactValue::Unsigned(68_719_476_736),
+        &allowed,
         "the fact is taken"
     );
     // The rule now puts the critical threshold past the warning written: the registry lets the
@@ -1396,7 +1390,6 @@ fn memory_rules_follow_each_of_their_factors() {
     };
     // Pages past the floor and past the default on the page read: a rule that forgot them
     // would give another size.
-    let (_, page) = memory_with("");
     let pages = u32::try_from(r::DEFAULT_DIRECT_MIN_FLOOR_BYTES / u64::from(page))
         .unwrap_or(u32::MAX)
         .saturating_add(r::DEFAULT_DIRECT_MIN_PAGES);
