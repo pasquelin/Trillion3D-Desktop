@@ -4,7 +4,7 @@
 //! of each buffer of a track with the step it applies at, the notes of a series written once,
 //! the settings given while the main service state is out placed when it comes back.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use t3dd_base::{Nanos, TickIndex, TrackId};
@@ -20,16 +20,19 @@ use t3dd_settings::{
     CombinationError, FactSet, FactValue, FactView, SettingSetDecl, SettingSetValue, SettingValue,
     Settings, SettingsEntry, SettingsVersion,
 };
+use t3dd_tasks::{ExclusiveOutcome, NodeKind, NodeSpec, RunInput, TaskContext};
 
+use super::boundary::AWAKE;
 use super::commands::{project_write, test_commands, test_settings_service};
-use super::journal::lines_with;
 use super::trial::{
-    SECOND, THIRD, add_served_track, add_track, core, install_copies, main_settings, service_graph,
+    SECOND, add_served_track, add_track, core, install_copies, main_settings, service_graph,
 };
 use crate::l2_common::facts::{registry_of, session_write};
+use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{
-    INNER_LIMIT, Rig, STEP_120, ServiceScript, locked, main_graph, main_service, wait_for, within,
+    Excl, INNER_LIMIT, MODULE, Rig, STEP_120, ServiceScript, locked, lot, main_graph, main_service,
+    wait_for, within,
 };
 
 /// What the fan-out of the tests was told: the track, the version, the step.
@@ -345,6 +348,46 @@ fn service_lot_without_graphs_allocates_nothing() {
     });
 }
 
+/// The main graph of service, with a node after its intake that, once `overrun` is set, waits
+/// until the clock of the lot passes the end of its budget: one lot that overruns, by a fact.
+fn main_service_overrunning(
+    rig: &Rig,
+    registry: &Arc<Registry>,
+    overrun: &Arc<AtomicBool>,
+) -> ServiceGraph {
+    let clock = rig.scheduler.clock();
+    let overrun = Arc::clone(overrun);
+    let mut spec = ServiceTemplate::main(Arc::clone(registry), clock).assemble();
+    let run = move |_: &TaskContext<'_>, input: &mut dyn RunInput| {
+        if overrun.swap(false, Ordering::AcqRel)
+            && let Some(end) = lot(input)
+                .service
+                .main
+                .as_ref()
+                .map(|load| load.budget.end())
+        {
+            while clock.now() <= end {
+                std::thread::yield_now();
+            }
+        }
+        Ok(ExclusiveOutcome::Continue)
+    };
+    let node = NodeSpec::new(
+        "test.overrun",
+        MODULE,
+        NodeKind::Exclusive(Box::new(Excl(Box::new(run)))),
+    );
+    spec.nodes.insert(1, node);
+    let compiled = match rig.scheduler.compile_graph(spec) {
+        Ok(compiled) => compiled,
+        Err(error) => panic!("the main graph of service compiles: {error}"),
+    };
+    match compiled.bind(&mut ()) {
+        Ok(graph) => ServiceGraph { graph, main: true },
+        Err(refused) => panic!("the main graph of service is bound: {}", refused.node),
+    }
+}
+
 #[test]
 fn service_respects_budget() {
     within(|| {
@@ -352,26 +395,25 @@ fn service_respects_budget() {
             ("trial", &TRIAL_TRACK_SET),
             ("frame", FrameServiceSettings::DECL),
         ];
-        let (mut rig, main, _) = two_tracks_of(
-            &sets,
-            |service| {
-                // Written in the file of the project, its only source.
-                let index = service.registry().decl_index();
-                let entry = project_write(
-                    index,
-                    "frame.service.budget_fraction",
-                    SettingValue::Unsigned(8),
-                    1,
-                );
-                assert!(service.push(entry).is_ok());
-            },
-            None,
-        );
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let registry = Arc::new(test_commands());
+        let overrun = Arc::new(AtomicBool::new(false));
+        let service = main_service_overrunning(&rig, &registry, &overrun);
+        let (main, _) = add_served_track(&mut rig, "l3b.main", &[core(&SECOND)], false, service);
+        let prepare = |service: &mut SettingsService| {
+            // Written in the file of the project, its only source.
+            let index = service.registry().decl_index();
+            let value = SettingValue::Unsigned(8);
+            let entry = project_write(index, "frame.service.budget_fraction", value, 1);
+            assert!(service.push(entry).is_ok());
+        };
+        serve_settings(&mut rig, &registry, &[(main, "main")], &sets, prepare, None);
         let budget = |rig: &mut Rig| {
             rig.conductor
                 .main_service_load()
                 .map(|load| load.budget.duration.0)
         };
+        let overran = |rig: &mut Rig| rig.conductor.main_service_load().map(|load| load.overran);
         let start = rig.conductor.time();
         // The first lot reads the declared default: a quarter of the nominal step; it makes the
         // version, which the main track applies at its next step.
@@ -379,12 +421,13 @@ fn service_respects_budget() {
         rig.settle(start);
         assert_eq!(budget(&mut rig), Some(STEP_120 / 4));
         play(&mut rig, start, 1..4);
-        // The next lot reads the value of the track: an eighth.
+        let before = overran(&mut rig).unwrap_or(0);
+        // The next lot reads the value of the track, an eighth, and runs past it: counted.
+        overrun.store(true, Ordering::Release);
         rig.ask_service(main);
         rig.settle(Nanos(start.0 + 4 * STEP_120));
         assert_eq!(budget(&mut rig), Some(STEP_120 / 8));
-        let load = rig.conductor.main_service_load();
-        assert!(load.is_some_and(|load| load.s2_ns > 0 || load.overran == 0));
+        assert_eq!(overran(&mut rig), Some(before + 1));
     });
 }
 
@@ -448,7 +491,7 @@ fn service_does_not_stop_other_tracks() {
         let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
         let service = main_graph(main_service(&rig.scheduler, &script));
         let (held, _) = add_served_track(&mut rig, "l3b.served", &[], false, service);
-        let (other, _) = add_track(&mut rig, "l3b.playing", &[core(&THIRD)], false);
+        let (other, _) = add_track(&mut rig, "l3b.playing", &[core(&AWAKE)], false);
         let start = rig.conductor.time();
         rig.settle(start);
         // A lot of service of the first track that does not end while it is held.
@@ -549,7 +592,7 @@ fn noted_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 fn a_note_is_written_once_per_series() {
     within(|| {
         let noted = "trial.noted_settings";
-        let said = lines_with("setting", noted);
+        let said = journal_lines_after(0, "setting", noted);
         // Less memory: the base its rule gives passes the top, and no line can leave; no answer
         // takes the refusal, so the series that takes the fact leaves a note.
         let sets: [(&'static str, &'static SettingSetDecl); 2] =
@@ -568,6 +611,6 @@ fn a_note_is_written_once_per_series() {
         let start = rig.conductor.time();
         // The lot that closes the series writes its note; the lots after it write none.
         served(&mut rig, &[main, other], start, 0..8);
-        assert_eq!(lines_with("setting", noted), said + 1);
+        assert_eq!(journal_lines_after(0, "setting", noted), said + 1);
     });
 }

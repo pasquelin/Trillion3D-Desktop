@@ -26,11 +26,12 @@ use t3dd_frame::track::TrackState;
 use t3dd_settings::{Address, SettingSetDecl, SettingValue, TrackName};
 use t3dd_tasks::{ExclusiveOutcome, NodeKind, NodeSpec, RunInput, TaskContext, TaskFault};
 
+use super::boundary::AWAKE;
 use super::commands::project_write;
-use super::journal::lines_with;
 use super::service::{pause, play, served, service_lots, two_tracks_of, two_tracks_with};
 use super::trial::{SECOND, TestSettings, add_served_track, core, service_graph};
 use crate::l2_common::facts::session_write;
+use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{
     Excl, ImageProbe, Lift, MODULE, Rig, STEP_120, TestStage, image_graph, lot, settle_but_held,
@@ -47,15 +48,15 @@ const SETS: [(&str, &SettingSetDecl); 6] = [
     ("trial", &TRIAL_TRACK_SET),
 ];
 
-/// A conductor of two tracks, `one` and `two`, born in the settings of `SETS`, whose graphs of
-/// service are the frame's; the settings of the tests, which give versions to the tracks
-/// without a lot of service.
-fn two_tracks() -> (Rig, TestSettings, TrackId, TrackId) {
+/// A conductor of two tracks, `one` and `two`, born in the settings of `SETS`, kept awake so
+/// that they play each step, whose graphs of service are the frame's; the settings of the
+/// tests, which give versions to the tracks without a lot of service.
+fn two_tracks_born() -> (Rig, TestSettings, TrackId, TrackId) {
     let mut rig = Rig::new(2, &FrameSettings::default());
     let mut settings = TestSettings::new(&SETS);
     let mut add = |rig: &mut Rig, name: &str| {
         let service = service_graph(rig, ServiceTemplate::track());
-        let (track, _) = add_served_track(rig, name, &[], false, service);
+        let (track, _) = add_served_track(rig, name, &[core(&AWAKE)], false, service);
         settings.born(rig, track, name);
         track
     };
@@ -75,7 +76,7 @@ fn speed(rig: &Rig, track: TrackId) -> Option<f64> {
 #[test]
 fn track_reads_its_own_clock_settings() {
     within(|| {
-        let (mut rig, mut settings, one, two) = two_tracks();
+        let (mut rig, mut settings, one, two) = two_tracks_born();
         let start = rig.conductor.time();
         play(&mut rig, start, 0..2);
         settings.write(
@@ -96,7 +97,7 @@ fn track_reads_its_own_clock_settings() {
 #[test]
 fn next_boundary_clock_settings_apply_at_lot_return() {
     within(|| {
-        let (mut rig, mut settings, one, _) = two_tracks();
+        let (mut rig, mut settings, one, _) = two_tracks_born();
         let start = rig.conductor.time();
         play(&mut rig, start, 0..2);
         let lots = service_lots(&rig, one);
@@ -118,7 +119,7 @@ fn next_boundary_clock_settings_apply_at_lot_return() {
 #[test]
 fn clock_settings_read_only_on_change() {
     within(|| {
-        let (mut rig, mut settings, one, _) = two_tracks();
+        let (mut rig, mut settings, one, _) = two_tracks_born();
         let start = rig.conductor.time();
         let reads = |rig: &mut Rig| rig.home_lot(one).boundary.clock_reads();
         play(&mut rig, start, 0..4);
@@ -611,7 +612,7 @@ fn a_refused_reload_waits_for_the_next_lot_of_service() {
             (limits(&rig), backlog(&mut rig), slots(&rig));
         assert!(limits_before.is_some_and(|limits| limits.max_backlog_ticks != wanted));
         let refusal = "its world refused the facts of its step";
-        let said = lines_with("frame", refusal);
+        let said = journal_lines_after(0, "frame", refusal);
         // The lot of service of the main track reads the steps tolerated late that wait for
         // the reload; the lot of service of the track that takes it finds its world inside a
         // step at node S6.
@@ -624,7 +625,7 @@ fn a_refused_reload_waits_for_the_next_lot_of_service() {
         assert_eq!(limits(&rig), limits_before);
         assert_eq!(backlog(&mut rig), backlog_before);
         assert_eq!(slots(&rig), slots_before);
-        assert_eq!(lines_with("frame", refusal), said + 1);
+        assert_eq!(journal_lines_after(0, "frame", refusal), said + 1);
         // The next lot of service takes it.
         open.store(false, Ordering::Release);
         rig.ask_service(track);

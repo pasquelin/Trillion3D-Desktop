@@ -17,7 +17,7 @@ use t3dd_command::{
     CommandError, CommandId, DateTarget, Envelope, InvocationId, PlayArgs, PlayLimits, PlayStamp,
     PlayerChange, PlayerTable, Registry, Status,
 };
-use t3dd_ecs::{Component, EcsRules, ReflectedValues, World};
+use t3dd_ecs::{Component, EcsRules, ReflectedValues, World, system};
 use t3dd_frame::conductor::{FrameSettings, LotKind};
 use t3dd_frame::service::SettingsFanout;
 use t3dd_frame::step::{
@@ -31,10 +31,15 @@ use super::tally::{
     Row, SEND, SEND_BY_BLOCKS, SEND_TOO, TALLY_READER, Tally, TallyBoundarySettings,
     TallyPlaySettings, Total, read_boundary, tally_commands, tally_registry,
 };
-use super::trial::{THIRD, TestSettings, add_track_in, core, idle};
+use super::trial::{TestSettings, add_track_in, core, idle};
 use crate::l2_common::facts::{session_write, test_facts_with_l1d};
 use crate::l2_common::settings::TRIAL_TRACK_SET;
 use crate::l2_common::{Rig, STEP_120, within, world_of};
+
+/// A system of no work that runs at each step: it keeps the track of a test awake, so that its
+/// steps are played, without a lock nor a trace.
+#[system(module = "tally", always)]
+pub(crate) fn awake() {}
 
 /// A world that holds a tally and declares the resources of the step.
 pub(crate) fn tally_world() -> World {
@@ -294,7 +299,7 @@ fn budget_of(bench: &mut Bench, track: TrackId) -> u32 {
 fn boundary_budget_follows_settings_version() {
     within(|| {
         let mut bench = Bench::new(2);
-        let track = bench.track("l3b.budget", &[core(&THIRD)], false, Some(TALLY_READER));
+        let track = bench.track("l3b.budget", &[core(&AWAKE)], false, Some(TALLY_READER));
         let mut settings = TestSettings::new(&SETS);
         settings.born(&mut bench.rig, track, "budget");
         bench.step();
@@ -329,8 +334,8 @@ fn per_tick_of(bench: &mut Bench, track: TrackId) -> u32 {
 fn play_limits_follow_track_settings() {
     within(|| {
         let mut bench = Bench::new(2);
-        let first = bench.track("l3b.limits_a", &[core(&THIRD)], false, Some(TALLY_READER));
-        let second = bench.track("l3b.limits_b", &[core(&THIRD)], false, Some(TALLY_READER));
+        let first = bench.track("l3b.limits_a", &[core(&AWAKE)], false, Some(TALLY_READER));
+        let second = bench.track("l3b.limits_b", &[core(&AWAKE)], false, Some(TALLY_READER));
         let mut settings = TestSettings::new(&SETS);
         settings.born(&mut bench.rig, first, "limits_a");
         settings.born(&mut bench.rig, second, "limits_b");
@@ -373,7 +378,7 @@ fn boundary_settings_read_only_on_change() {
             ..TALLY_READER
         };
         let mut bench = Bench::new(2);
-        let track = bench.track("l3b.reads", &[core(&THIRD)], false, Some(reader));
+        let track = bench.track("l3b.reads", &[core(&AWAKE)], false, Some(reader));
         // Read once, at the opening of the table.
         assert_eq!(READS.load(Ordering::Relaxed), 1);
         for _ in 0..20 {
@@ -451,7 +456,7 @@ fn track_without_commands_skips_the_boundary() {
         // A track whose table is not opened: its steps play, its calls are refused at the gate,
         // its world is never touched.
         let mut bench = Bench::new(2);
-        let track = bench.track("l3b.closed", &[core(&THIRD)], false, None);
+        let track = bench.track("l3b.closed", &[core(&AWAKE)], false, None);
         let request = CallRequest {
             track: Some(track),
             ..CallRequest::json("tally.digit.add", r#"{"digit": 1}"#)
@@ -657,7 +662,7 @@ fn reads_over_budget_wait_next_step() {
             ..TALLY_READER
         };
         let mut bench = Bench::new(2);
-        let track = bench.track("l3b.late", &[core(&THIRD)], false, Some(reader));
+        let track = bench.track("l3b.late", &[core(&AWAKE)], false, Some(reader));
         let mut settings = TestSettings::new(&SETS);
         settings.born(&mut bench.rig, track, "late");
         let budget = "tally.boundary.budget_permille";
@@ -866,10 +871,19 @@ impl SettingsFanout for CountingFanout {
 /// The rounds of the test of the hooks: one game action and one version a round.
 const HOOK_ROUNDS: u32 = 8;
 
+/// The steps of the test of the hooks where nothing is called nor written: the first ones warm
+/// up, the others are counted.
+const QUIET_WARM: u64 = 2;
+const QUIET_COUNTED: u64 = 8;
+
+/// What the test of the hooks sees of a run: the tally, the calls recorded, the lots of steps
+/// and of service of the main track, and the allocations of the loop over the quiet steps.
+type HookedRun = (u64, Played, Option<[u64; LotKind::TRACK_KINDS]>, u64);
+
 /// `HOOK_ROUNDS` steps of a main track that plays a game action at each and applies a version
 /// of its settings after each, its hook of the boundary and its fan-out the counting ones when
-/// `hooked`: the tally and the calls recorded.
-fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> (u64, Played) {
+/// `hooked`, then quiet steps whose boundary has nothing to play.
+fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> HookedRun {
     let fanout =
         hooked.map(|calls| Box::new(CountingFanout(Arc::clone(calls))) as Box<dyn SettingsFanout>);
     let (mut rig, registry, main) = served_tally_rig(played_world(), fanout);
@@ -902,16 +916,35 @@ fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> (u64, Played) {
         rig.ask_service(main);
         rig.settle(Nanos(start.0 + u64::from(round) * STEP_120));
     }
-    (tally_of(&mut rig, main), played(&registry, main))
+    let quiet = u64::from(HOOK_ROUNDS);
+    let at = |step: u64| Nanos(start.0 + step * STEP_120);
+    for step in quiet..quiet + QUIET_WARM {
+        rig.settle(at(step));
+    }
+    let counted = allocation_counter::measure(|| {
+        for step in quiet + QUIET_WARM..quiet + QUIET_WARM + QUIET_COUNTED {
+            rig.settle(at(step));
+        }
+    });
+    let lots = rig.conductor.track_lots(main).map(|(lots, _)| lots);
+    (
+        tally_of(&mut rig, main),
+        played(&registry, main),
+        lots,
+        counted.count_total,
+    )
 }
 
 #[test]
 fn hooks_cost_nothing_when_empty() {
     within(|| {
-        // Without a hook of the boundary nor a fan-out: the actions and the versions apply.
+        // Without a hook of the boundary nor a fan-out: the actions and the versions apply,
+        // and a step whose boundary has nothing to play allocates nothing in the loop.
         let empty = hooked_rounds(None);
+        assert_eq!(empty.3, 0, "allocations of the quiet steps");
         // With the counting ones: called once per action and once per buffer of a version,
-        // and nothing else changes; empty, nothing is called and the same is played.
+        // and nothing else changes — the same played, the same lots; empty, nothing is
+        // called.
         let calls = Arc::new(HookCalls::default());
         let hooked = hooked_rounds(Some(&calls));
         assert_eq!(hooked, empty);

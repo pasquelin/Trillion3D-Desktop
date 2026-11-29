@@ -11,11 +11,13 @@ use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{FrameSettings, TrackGraphs};
 use t3dd_frame::step::{StepGraph, StepSettings, StepTarget, StepTemplate};
 use t3dd_reflect::Reflect;
-use t3dd_settings::{Address, SettingKey, SettingValue, Settings, SettingsRegistry};
+use t3dd_settings::{
+    Address, SettingKey, SettingValue, Settings, SettingsBatch, SettingsRegistry, VersionOut,
+};
 use t3dd_tasks::OrderConstraint;
 
 use super::trial::{core, idle, trial_world};
-use crate::l2_common::facts::registry_of;
+use crate::l2_common::facts::{registry_of, session_write};
 use crate::l2_common::{Rig, STEP_120, spec, within};
 
 /// The count of passes of the tests.
@@ -67,11 +69,19 @@ fn assemble(world: &World, registry: &SettingsRegistry) -> StepGraph {
     }
 }
 
+/// The passes the test writes, another count than the declared one.
+const PASSES: u32 = 5;
+
 #[test]
 fn passes_system_runs_n_nodes_in_order() {
     within(|| {
-        let registry = passes_registry();
-        let declared = TallyPassesSettings::default().count;
+        // A count written in the session: the graph takes it, not the declared one.
+        let mut registry = passes_registry();
+        assert_ne!(PASSES, TallyPassesSettings::default().count);
+        let mut batch = SettingsBatch::new();
+        let value = SettingValue::Unsigned(u64::from(PASSES));
+        batch.push(1, session_write("tally.passes.count", value));
+        let _ = registry.apply_batch(&mut batch, &mut VersionOut::new());
         let mut world = trial_world();
         let graph = assemble(&world, &registry);
         let nodes = &graph.spec().nodes;
@@ -82,7 +92,7 @@ fn passes_system_runs_n_nodes_in_order() {
             .filter(|(_, node)| node.name == "tally.spread")
             .map(|(at, _)| at)
             .collect();
-        assert_eq!(places.len(), usize::try_from(declared).unwrap_or(0));
+        assert_eq!(places.len(), usize::try_from(PASSES).unwrap_or(0));
         for pair in places.windows(2) {
             assert_eq!(pair[1], pair[0] + 1);
             assert!(
@@ -134,7 +144,7 @@ fn passes_system_runs_n_nodes_in_order() {
         }
         assert_eq!(
             SPREAD_RUNS.load(Ordering::Relaxed),
-            steps * u64::from(declared)
+            steps * u64::from(PASSES)
         );
     });
 }

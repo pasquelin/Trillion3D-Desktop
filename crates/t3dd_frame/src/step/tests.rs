@@ -498,11 +498,30 @@ fn tally_world() -> Outcome<World> {
     Ok(world)
 }
 
+/// The budget and the bounds of the tally, the budget without limit: node 2 plays the reads
+/// of a step whatever the hour, the load of the machine left out.
+fn unlimited_boundary(
+    world: &World,
+    rate: Rate,
+) -> (t3dd_command::BoundaryBudget, t3dd_command::PlayLimits) {
+    let (budget, limits) = (tally::TALLY_READER.read)(world, rate);
+    (
+        t3dd_command::BoundaryBudget {
+            budget_permille: 0,
+            ..budget
+        },
+        limits,
+    )
+}
+
 #[test]
 fn boundary_steps_allocate_nothing() -> Outcome {
     let registry = Arc::new(tally::tally_commands());
-    let template =
-        StepTemplate::ordinary().with_commands(Arc::clone(&registry), tally::TALLY_READER);
+    let reader = crate::step::BoundarySettingsReader {
+        read: unlimited_boundary,
+        ..tally::TALLY_READER
+    };
+    let template = StepTemplate::ordinary().with_commands(Arc::clone(&registry), reader);
     let systems = [&tally::SEND, &tally::SEND_TOO, &tally::SEND_BY_BLOCKS].map(|decl| StepSystem {
         decl,
         presence: None,

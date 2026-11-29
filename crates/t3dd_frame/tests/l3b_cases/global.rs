@@ -14,10 +14,11 @@ use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{ServiceTemplate, SettingsFanout};
 use t3dd_frame::step::StepTemplate;
 
+use super::boundary::AWAKE;
 use super::boundary::{tally_of, tally_world};
 use super::service::{play, serve_settings};
 use super::tally::{TALLY_READER, tally_commands};
-use super::trial::{THIRD, add_track_in, core, service_graph};
+use super::trial::{add_track_in, core, service_graph};
 use crate::l2_common::settings::TRIAL_TRACK_SET;
 use crate::l2_common::{Rig, within};
 
@@ -45,7 +46,7 @@ pub(crate) fn served_tally_rig(
         &mut rig,
         "l3b.global",
         template,
-        &[core(&THIRD)],
+        &[core(&AWAKE)],
         false,
         service,
         world,

@@ -1,5 +1,5 @@
-//! The search of a text in the journal, which the tests of the conductor and of the sleep
-//! share.
+//! The search of a text in the journal, which the tests of the conductor, of the sleep and of
+//! the boundary share.
 
 use std::time::Instant;
 
@@ -10,27 +10,27 @@ use super::INNER_LIMIT;
 /// the cut of the first could equal.
 const DRAINS_BEFORE_SEARCH: u32 = 2;
 
-/// The search of a text among the messages of the journal.
+/// The count of the messages of the journal that hold a text.
 struct TextSearch<'a> {
     text: &'a str,
-    found: bool,
+    found: usize,
 }
 
 impl t3dd_journal::JournalSink for TextSearch<'_> {
     fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
         let mut message = String::new();
         if entry.write_message(&mut message).is_ok() && message.contains(self.text) {
-            self.found = true;
+            self.found += 1;
         }
     }
 
     fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
 }
 
-/// Whether the channel `frame` of the journal holds `text` in a record numbered past `after`,
+/// The records of the channel `channel` of the journal numbered past `after` that hold `text`,
 /// once every record written before this call is in its history: drains that each found no
 /// other at work moved them there. Waits for those drains, never for a time.
-pub fn journal_holds_after(after: u64, text: &str) -> bool {
+pub fn journal_lines_after(after: u64, channel: &str, text: &str) -> usize {
     let started = Instant::now();
     let mut drained = 0;
     while drained < DRAINS_BEFORE_SEARCH {
@@ -45,12 +45,18 @@ pub fn journal_holds_after(after: u64, text: &str) -> bool {
         }
     }
     let filter = t3dd_journal::JournalFilter {
-        channel: Some("frame"),
+        channel: Some(channel),
         ..t3dd_journal::JournalFilter::ALL
     };
-    let mut search = TextSearch { text, found: false };
+    let mut search = TextSearch { text, found: 0 };
     let _ = t3dd_journal::read_after(after, &filter, &mut search);
     search.found
+}
+
+/// Whether the channel `frame` of the journal holds `text` in a record numbered past `after`,
+/// as `journal_lines_after` finds it.
+pub fn journal_holds_after(after: u64, text: &str) -> bool {
+    journal_lines_after(after, "frame", text) > 0
 }
 
 /// Whether the channel `frame` of the journal holds `text`, as `journal_holds_after` finds it.

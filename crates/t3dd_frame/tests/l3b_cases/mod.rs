@@ -20,7 +20,6 @@ mod boundary;
 mod clock;
 mod foundation;
 mod global;
-mod journal;
 mod passes;
 mod service;
 mod tally;
