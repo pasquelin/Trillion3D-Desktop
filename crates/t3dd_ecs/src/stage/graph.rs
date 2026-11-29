@@ -1,5 +1,5 @@
 //! The systems of a graph, gathered when it is compiled, and the world prepared for them
-//! before the graph is bound (docs/design/ecs.md amendment 24 points 3, 11 and 12): a writer
+//! before the graph is bound (docs/design/ecs.md §3.9): a writer
 //! per node that records deferred changes and a reader per inbox, both by (graph, rank), and
 //! the tables of the types and resources each node writes, kept per graph, which the step's
 //! write summary reads, and the cells of the deadlines of its systems (`World::next_deadline`).

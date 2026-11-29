@@ -688,14 +688,16 @@ impl World {
         {
             return true;
         }
-        // The resources the nodes that ran write, other than the clock (lot L5).
+        // The resources the nodes that ran write, other than the clock (docs/design/ecs.md
+        // §3.6).
         if self.resources_written_in(step, executed) {
             return true;
         }
         if self.cells.log_unwritten_until.load(Ordering::Acquire) > step.start.0 {
             return true;
         }
-        // An event ranged in the step: its readers have something to read (lot L5).
+        // An event ranged in the step: its readers have something to read (docs/design/ecs.md
+        // §3.10).
         if step.contains(WorldVersion(self.cells.events.ranged())) {
             return true;
         }
