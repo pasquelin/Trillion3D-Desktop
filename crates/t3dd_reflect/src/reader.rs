@@ -41,8 +41,8 @@
 //! is read (`finish`).
 //!
 //! A loader that reads many values lends the same `ReaderStacks` to the reader of each
-//! (`ReflectReader::reusing`): the stacks are emptied, never given back, and the patterns
-//! compiled and the copies made stay for the next values. Past the first values, a reading
+//! (`ReflectReader::reusing`): the stacks are emptied, never given back, and the copies made
+//! stay for the next values. Past the first values, a reading
 //! allocates nothing of its own: what it allocates is what the value read owns (a text
 //! longer than the one it replaces, an item more in a list).
 
@@ -64,7 +64,7 @@ use crate::desc::{
 };
 use crate::error::ReflectError;
 use crate::path::{resolve, resolve_for_write, write_path_names};
-use crate::pattern::{PatternCache, PatternError, PatternTable};
+use crate::pattern::TextPattern;
 use crate::provided::{BITS_32, BITS_64};
 use crate::reflect::{Reflect, copy_value, timecode_format, value_as, value_as_mut};
 
@@ -336,7 +336,7 @@ impl Slot {
             .and_then(|field| field.length)
     }
 
-    fn pattern(&self) -> Option<&'static str> {
+    fn pattern(&self) -> Option<&'static TextPattern> {
         self.field.and_then(|field| field.pattern)
     }
 }
@@ -593,8 +593,8 @@ enum Progress {
     Done,
 }
 
-/// The memory of a reader, kept from one value to the next: its stacks, the patterns it has
-/// compiled and the copies it reuses. A loader that reads many values, the components of a
+/// The memory of a reader, kept from one value to the next: its stacks and the copies it
+/// reuses. A loader that reads many values, the components of a
 /// scene, lends the same stacks to the reader of each (`ReflectReader::reusing`): each
 /// reader starts from them emptied, their memory kept, so that once the first values have
 /// grown them, a reading allocates nothing of its own. A reader made by
@@ -609,10 +609,6 @@ pub struct ReaderStacks {
     held_names: Vec<HeldName>,
     /// The texts of the held names, one after the other.
     held_name_texts: String,
-    /// The patterns of the fields met, each compiled once, and kept for the next values;
-    /// made at the first text that has a pattern to match, so that a value without one pays
-    /// nothing for them.
-    patterns: Option<Box<PatternTable>>,
     /// Copies of variants and lists no longer needed, reused for the next of their type: as
     /// many copies per type as were open at once; none made again from one value to the
     /// next.
@@ -628,8 +624,7 @@ impl ReaderStacks {
         Self::default()
     }
 
-    /// Empties what one value left, its memory kept; the compiled patterns and the spare
-    /// copies stay for the next values, and so do the copies the frames of a value left in
+    /// Empties what one value left, its memory kept; the spare copies stay for the next values, and so do the copies the frames of a value left in
     /// the middle held to put their value back.
     fn clear(&mut self) {
         while let Some(frame) = self.frames.pop() {
@@ -722,17 +717,6 @@ impl core::ops::DerefMut for Stacks<'_> {
     }
 }
 
-/// The patterns of the stacks, made the first time a text has a pattern to match.
-struct LazyPatterns<'s>(&'s mut Option<Box<PatternTable>>);
-
-impl PatternCache for LazyPatterns<'_> {
-    fn matches(&mut self, pattern: &'static str, text: &str) -> Result<bool, PatternError> {
-        self.0
-            .get_or_insert_with(Box::default)
-            .matches(pattern, text)
-    }
-}
-
 /// The reader of one value. Its stacks grow as the value nests: its own (`new`), or stacks
 /// lent from one value to the next (`reusing`), which then cost no allocation per value.
 pub struct ReflectReader<'a> {
@@ -766,7 +750,7 @@ impl<'a> ReflectReader<'a> {
     }
 
     /// The same reader, in the stacks `stacks`, lent for this value and kept by the caller
-    /// for the next: emptied first, their memory and their compiled patterns kept. Whatever
+    /// for the next: emptied first, their memory kept. Whatever
     /// the reading leaves in them is emptied by the next reader they are lent to.
     pub fn reusing(
         target: &'a mut dyn Reflect,
@@ -2225,23 +2209,11 @@ impl<'a> ReflectReader<'a> {
             }
             (ValueKind::Float { bits }, _) => read_float(slot, bits, event),
             (ValueKind::Text | ValueKind::TextKey, ValueEvent::Text(text)) => {
-                check_text(
-                    slot.kind,
-                    slot.length(),
-                    slot.pattern(),
-                    text,
-                    &mut LazyPatterns(&mut self.stacks.patterns),
-                )?;
+                check_text(slot.kind, slot.length(), slot.pattern(), text)?;
                 Ok(Carrier::Text(text))
             }
             (ValueKind::Name, ValueEvent::Text(text)) => {
-                check_text(
-                    slot.kind,
-                    slot.length(),
-                    slot.pattern(),
-                    text,
-                    &mut LazyPatterns(&mut self.stacks.patterns),
-                )?;
+                check_text(slot.kind, slot.length(), slot.pattern(), text)?;
                 match self.names {
                     NameRule::Intern => Ok(Carrier::NameText(text)),
                     NameRule::LookupOnly => find_name(text).map(Carrier::Name).ok_or(Refusal::new(

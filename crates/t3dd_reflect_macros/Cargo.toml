@@ -17,8 +17,9 @@ couche = 1
 design = "docs/design/ecs.md"
 
 # The analysis of the syntax, and of the engine only `t3dd_base`, for the one reading of the
-# build settings of the patterns (`build_setting!`, docs/design/reglages.md amendment 19
-# point 34): the derivation reads them in the file it shares with `t3dd_reflect`. The
+# build setting of the patterns (`build_setting!`, docs/design/reglages.md amendment 19
+# point 34): the derivation reads it, with the form of the tables of a pattern, in the file
+# it shares with `t3dd_reflect`. The
 # expansion names `t3dd_reflect`, which re-exports the derivation (docs/design/ecs.md §3.1,
 # §6.6, amendment 6). No dependency for the tests either: `t3dd_reflect` depends on this
 # crate, and the graph of the workspace refuses any cycle; the tests of the derivation live in

@@ -4,8 +4,8 @@
 
 use serde_json::Value;
 use t3dd_reflect::{
-    CATALOG_FORMAT, CatalogFingerprint, FieldDesc, FieldFlags, NumericRange, Reflected, TypeDesc,
-    catalog_fingerprint, export_catalog,
+    CATALOG_FORMAT, CatalogFingerprint, FieldDesc, FieldFlags, NumericRange, Reflected,
+    TextPattern, TypeDesc, catalog_fingerprint, export_catalog,
 };
 
 use crate::Outcome;
@@ -115,7 +115,7 @@ fn same_fields(read: &[Value], fields: &[FieldDesc], owner: &str) -> Outcome {
         );
         assert_eq!(
             field.get("pattern").and_then(Value::as_str),
-            field_desc.pattern
+            field_desc.pattern.map(TextPattern::text)
         );
         assert_eq!(
             field
@@ -317,5 +317,15 @@ fn exported_catalog_ignores_keys() -> Outcome {
     assert_ne!(catalog_fingerprint(&first), catalog_fingerprint(&types));
     assert_ne!(catalog_fingerprint(&first), catalog_fingerprint(&second));
     assert_eq!(FIRST.shape_hash, SECOND.shape_hash);
+    Ok(())
+}
+
+#[test]
+fn a_catalog_writes_the_pattern_as_its_text() -> Outcome {
+    // The field `label` of `Everything` holds `pattern = "^[a-z_]+$"`, compiled into its
+    // tables: the catalog writes the text as written, and nothing of the tables.
+    let text = exported(&[Everything::TYPE_DESC])?;
+    assert!(text.contains("\"pattern\":\"^[a-z_]+$\""), "{text}");
+    assert_eq!(text.matches("\"pattern\"").count(), 1, "{text}");
     Ok(())
 }

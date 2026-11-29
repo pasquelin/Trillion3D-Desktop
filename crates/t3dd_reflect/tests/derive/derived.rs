@@ -1,8 +1,8 @@
 //! The twins of the types written by hand in the tests of `t3dd_reflect`
 //! (`crates/t3dd_reflect/tests/reflection/types.rs`), derived: same names, same fields, same
-//! attributes, said by `#[reflect(…)]` instead of the constructors. `Track` has no twin: its
-//! field `word` holds a pattern outside the subset, which the derivation refuses; and
-//! `TimecodePair`, a list written by hand, has no derived form.
+//! attributes, said by `#[reflect(…)]` instead of the constructors. `Track` has no twin: it
+//! serves the refusals of a value read, which a twin would not add to; and `TimecodePair`, a
+//! list written by hand, has no derived form.
 
 use core::num::NonZeroU32;
 

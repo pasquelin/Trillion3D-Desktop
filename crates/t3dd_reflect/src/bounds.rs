@@ -13,7 +13,7 @@ use crate::desc::{
     FieldDesc, LengthRange, NumericRange, TypeDesc, TypeKind, ValueKind, VariantDesc, narrow_to_f32,
 };
 use crate::error::ReflectError;
-use crate::pattern::{LazyKeptPatterns, PatternCache, PatternError};
+use crate::pattern::TextPattern;
 use crate::provided::{BITS_32, BITS_64};
 use crate::reflect::Reflect;
 use crate::text_form::is_text_key;
@@ -187,15 +187,13 @@ pub(crate) fn check_count(length: Option<LengthRange>, count: usize) -> Result<(
     Err(Refusal::new(error, Admitted::Length(length)))
 }
 
-/// Checks a text: its length when it is the whole value, its pattern, and the form of a
-/// key of text when its kind is one. A pattern outside the subset refuses every text
-/// (`PatternUnsupported`), as does one too big for the checker (`PatternTooComplex`).
+/// Checks a text: the form of a key of text when its kind is one, its length when it is the
+/// whole value, then its pattern.
 pub(crate) fn check_text(
     kind: ValueKind,
     length: Option<LengthRange>,
-    pattern: Option<&'static str>,
+    pattern: Option<&'static TextPattern>,
     text: &str,
-    patterns: &mut dyn PatternCache,
 ) -> Result<(), Refusal> {
     if kind == ValueKind::TextKey && !is_text_key(text) {
         return Err(Refusal::new(
@@ -207,29 +205,18 @@ pub(crate) fn check_text(
     if length.is_some() {
         check_count(length, text.chars().count())?;
     }
-    let Some(pattern) = pattern else {
-        return Ok(());
-    };
-    match patterns.matches(pattern, text) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(Refusal::new(
+    match pattern {
+        Some(pattern) if !pattern.matches(text) => Err(Refusal::new(
             ReflectError::PatternMismatch,
-            Admitted::Pattern(pattern),
+            Admitted::Pattern(pattern.text()),
         )),
-        Err(PatternError::Unsupported) => Err(Refusal::new(
-            ReflectError::PatternUnsupported,
-            Admitted::Pattern(pattern),
-        )),
-        Err(PatternError::TooComplex) => Err(Refusal::new(
-            ReflectError::PatternTooComplex,
-            Admitted::Pattern(pattern),
-        )),
+        _ => Ok(()),
     }
 }
 
 /// Checks `value` against the bounds of `field`, and every field of a composite inside it
-/// against its own bounds. Allocates nothing: the walk recurses on the stack, and a
-/// pattern is compiled there once for the texts that follow it.
+/// against its own bounds. Allocates nothing: the walk recurses on the stack, and a pattern,
+/// compiled with the crate that writes it, reads one row of its table per byte of a text.
 ///
 /// A float that is not finite is refused: this is the check of a write by path and of a
 /// value given as JSON, which has no infinity.
@@ -253,19 +240,7 @@ fn check_bounds_of(
     value: &dyn Reflect,
     infinities: Infinities,
 ) -> Result<(), ReflectError> {
-    // The patterns are prepared at the first one met, not for a value that has none.
-    check_bounds_with(field, value, infinities, &mut LazyKeptPatterns::new())
-}
-
-/// `check_bounds_of`, with the patterns `patterns`.
-fn check_bounds_with(
-    field: &FieldDesc,
-    value: &dyn Reflect,
-    infinities: Infinities,
-    patterns: &mut LazyKeptPatterns,
-) -> Result<(), ReflectError> {
-    check_value(Bounds::of_field(field, None, infinities), value, patterns)
-        .map_err(|refusal| refusal.error)
+    check_value(Bounds::of_field(field, None, infinities), value).map_err(|refusal| refusal.error)
 }
 
 /// The bounds that apply to one value.
@@ -274,7 +249,7 @@ struct Bounds {
     ranges: Ranges,
     /// The length, for the whole value of the field only.
     length: Option<LengthRange>,
-    pattern: Option<&'static str>,
+    pattern: Option<&'static TextPattern>,
     /// The refinement of the scalars of the value (`text_key`).
     refinement: ValueKind,
     /// What an infinity given as such meets.
@@ -294,15 +269,11 @@ impl Bounds {
 }
 
 /// Checks one value, then what it holds.
-fn check_value(
-    bounds: Bounds,
-    value: &dyn Reflect,
-    patterns: &mut LazyKeptPatterns,
-) -> Result<(), Refusal> {
+fn check_value(bounds: Bounds, value: &dyn Reflect) -> Result<(), Refusal> {
     let desc = value.type_desc();
     match (desc.kind, desc.value_kind) {
         (TypeKind::Opaque, ValueKind::Optional) => match value.field(0) {
-            Some(inner) => check_value(bounds, inner, patterns),
+            Some(inner) => check_value(bounds, inner),
             None => Ok(()),
         },
         (TypeKind::Opaque, ValueKind::List { .. }) => {
@@ -320,49 +291,42 @@ fn check_value(
                     ValueKind::Optional | ValueKind::List { .. }
                 )
             {
-                return check_scalars(items, item.value_kind, value, patterns);
+                return check_scalars(items, item.value_kind, value);
             }
             for index in 0..count {
                 if let Some(item) = value.field(index) {
-                    check_value(items, item, patterns)?;
+                    check_value(items, item)?;
                 }
             }
             Ok(())
         }
-        (TypeKind::Opaque, kind) => check_scalars(bounds, kind, value, patterns),
+        (TypeKind::Opaque, kind) => check_scalars(bounds, kind, value),
         (TypeKind::Tuple, _) if desc.is_wrapper() => match (desc.fields.first(), value.field(0)) {
             (Some(field), Some(inner)) => check_value(
                 Bounds::of_field(field, bounds.ranges.entering_wrapper(), bounds.infinities),
                 inner,
-                patterns,
             ),
             _ => Ok(()),
         },
         (TypeKind::Struct | TypeKind::Tuple, _) => {
-            check_fields(desc.fields, value, bounds.infinities, patterns)
+            check_fields(desc.fields, value, bounds.infinities)
         }
         (TypeKind::Enum, _) => {
             let fields = value
                 .variant_rank()
                 .and_then(|rank| desc.variants.get(rank))
                 .map_or(&[][..], |variant| variant.fields);
-            check_fields(fields, value, bounds.infinities, patterns)
+            check_fields(fields, value, bounds.infinities)
         }
     }
 }
 
 /// Checks the scalars of kind `kind` a walk of `value` gives: one scalar, or the items of a
 /// list of them.
-fn check_scalars(
-    bounds: Bounds,
-    kind: ValueKind,
-    value: &dyn Reflect,
-    patterns: &mut LazyKeptPatterns,
-) -> Result<(), Refusal> {
+fn check_scalars(bounds: Bounds, kind: ValueKind, value: &dyn Reflect) -> Result<(), Refusal> {
     let mut scalar = ScalarCheck {
         bounds,
         kind: kind.refined_by(bounds.refinement),
-        patterns,
         result: Ok(()),
     };
     value.visit(&mut scalar);
@@ -374,25 +338,23 @@ fn check_fields(
     fields: &'static [FieldDesc],
     value: &dyn Reflect,
     infinities: Infinities,
-    patterns: &mut LazyKeptPatterns,
 ) -> Result<(), Refusal> {
     for (rank, field) in fields.iter().enumerate() {
         if let Some(child) = value.field(rank) {
-            check_value(Bounds::of_field(field, None, infinities), child, patterns)?;
+            check_value(Bounds::of_field(field, None, infinities), child)?;
         }
     }
     Ok(())
 }
 
 /// Checks the scalars a walk gives, until the first refused: past it, nothing is checked.
-struct ScalarCheck<'p> {
+struct ScalarCheck {
     bounds: Bounds,
     kind: ValueKind,
-    patterns: &'p mut dyn PatternCache,
     result: Result<(), Refusal>,
 }
 
-impl ScalarCheck<'_> {
+impl ScalarCheck {
     fn record(&mut self, result: Result<(), Refusal>) {
         if self.result.is_ok() {
             self.result = result;
@@ -408,13 +370,7 @@ impl ScalarCheck<'_> {
         if self.refused() {
             return;
         }
-        let checked = check_text(
-            self.kind,
-            self.bounds.length,
-            self.bounds.pattern,
-            text,
-            self.patterns,
-        );
+        let checked = check_text(self.kind, self.bounds.length, self.bounds.pattern, text);
         self.record(checked);
     }
 
@@ -427,7 +383,7 @@ impl ScalarCheck<'_> {
     }
 }
 
-impl ValueVisitor for ScalarCheck<'_> {
+impl ValueVisitor for ScalarCheck {
     fn begin_composite(&mut self, _desc: &'static TypeDesc) {}
     fn variant(&mut self, _variant: &'static VariantDesc, _rank: usize) {}
     fn field(&mut self, _field: &'static FieldDesc, _rank: usize) {}
@@ -475,20 +431,10 @@ impl ValueVisitor for ScalarCheck<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Counts the searches of a pattern, all found.
-    struct CountedSearches(usize);
-
-    impl PatternCache for CountedSearches {
-        fn matches(&mut self, _pattern: &'static str, _text: &str) -> Result<bool, PatternError> {
-            self.0 += 1;
-            Ok(true)
-        }
-    }
+    use crate::text_pattern;
 
     #[test]
     fn a_walk_checks_nothing_past_its_first_refusal() {
-        let mut searches = CountedSearches(0);
         let mut scalar = ScalarCheck {
             bounds: Bounds {
                 ranges: Ranges {
@@ -496,19 +442,19 @@ mod tests {
                     outer: None,
                 },
                 length: Some(LengthRange { min: 0, max: 3 }),
-                pattern: Some("^a"),
+                pattern: Some(text_pattern!("^a")),
                 refinement: ValueKind::Text,
                 infinities: Infinities::Refused,
             },
             kind: ValueKind::Text,
-            patterns: &mut searches,
             result: Ok(()),
         };
         scalar.text("abc");
-        // Too long: refused before its pattern; nothing after it is searched or checked.
-        scalar.text("abcd");
+        // Too long, and outside the pattern: refused for its length, checked before its
+        // pattern; nothing after it is checked.
+        scalar.text("bcde");
         for _ in 0..100 {
-            scalar.text("abc");
+            scalar.text("bc");
             scalar.unsigned(99, BITS_64);
             scalar.signed(-1, BITS_64);
             scalar.float(f64::NAN, BITS_64);
@@ -517,7 +463,6 @@ mod tests {
             scalar.result.map_err(|refusal| refusal.error),
             Err(ReflectError::TooLong)
         );
-        assert_eq!(searches.0, 1);
     }
 
     #[test]
@@ -532,19 +477,14 @@ mod tests {
             Err(ReflectError::TooLong)
         );
         assert!(check_count(length, 3).is_ok() && check_count(None, 99).is_ok());
-        let mut patterns = crate::pattern::KeptPatterns::default();
-        let mut text = |kind, pattern, value| {
-            check_text(kind, None, pattern, value, &mut patterns).map_err(|refusal| refusal.error)
+        let text = |kind, pattern, value| {
+            check_text(kind, None, pattern, value).map_err(|refusal| refusal.error)
         };
-        assert_eq!(text(ValueKind::Text, Some("^a"), "abc"), Ok(()));
+        let starts_with_a = Some(text_pattern!("^a"));
+        assert_eq!(text(ValueKind::Text, starts_with_a, "abc"), Ok(()));
         assert_eq!(
-            text(ValueKind::Text, Some("^a"), "bc"),
+            text(ValueKind::Text, starts_with_a, "bc"),
             Err(ReflectError::PatternMismatch)
-        );
-        // A pattern outside the subset refuses every text, and says why.
-        assert_eq!(
-            text(ValueKind::Text, Some("\\b"), "bc"),
-            Err(ReflectError::PatternUnsupported)
         );
         assert_eq!(
             text(ValueKind::TextKey, None, "Press start"),
@@ -616,61 +556,6 @@ mod tests {
         assert!(wrapped.check_unsigned(10).is_ok() && wrapped.check_unsigned(11).is_err());
     }
 
-    /// Two texts, each with its own pattern.
-    #[derive(Default, crate::Reflect)]
-    #[reflect(name = "test.two_patterns", crate = "crate")]
-    struct TwoPatterns {
-        #[reflect(pattern = "^a")]
-        first: String,
-        #[reflect(pattern = "^b")]
-        second: String,
-    }
-
-    /// Checks `value` as the whole value of `field`, with the patterns `patterns`.
-    fn checked(
-        field: &FieldDesc,
-        value: &dyn Reflect,
-        patterns: &mut LazyKeptPatterns,
-    ) -> Result<(), ReflectError> {
-        check_bounds_with(field, value, Infinities::Refused, patterns)
-    }
-
-    #[test]
-    fn a_check_prepares_its_patterns_only_at_the_first_one() {
-        let mut patterns = LazyKeptPatterns::new();
-        let plain = FieldDesc::of::<String>("plain");
-        assert_eq!(
-            checked(&plain, &String::from("any text"), &mut patterns),
-            Ok(())
-        );
-        let count = FieldDesc::of::<u32>("count");
-        assert_eq!(checked(&count, &7_u32, &mut patterns), Ok(()));
-        assert!(
-            !patterns.is_prepared(),
-            "a value without pattern prepares nothing"
-        );
-        // One walk that meets two patterns prepares once, and keeps both.
-        let two = TwoPatterns {
-            first: String::from("a1"),
-            second: String::from("b2"),
-        };
-        let field = FieldDesc::of::<TwoPatterns>("two");
-        assert_eq!(checked(&field, &two, &mut patterns), Ok(()));
-        assert!(patterns.is_prepared());
-        // Both, unless the build keeps fewer.
-        let both = 2.min(crate::PATTERN_KEPT_ON_STACK);
-        assert_eq!(patterns.kept_count(), both);
-        let wrong = TwoPatterns {
-            first: String::from("a1"),
-            second: String::from("c2"),
-        };
-        assert_eq!(
-            checked(&field, &wrong, &mut patterns),
-            Err(ReflectError::PatternMismatch)
-        );
-        assert_eq!(patterns.kept_count(), both);
-    }
-
     /// Fixed (standard): what the standard library keeps of the stack of every thread it starts
     /// on Windows, to handle a stack overflow: `SetThreadStackGuarantee(0x5000)`, in
     /// `reserve_stack` of `library/std/src/sys/pal/windows/stack_overflow.rs`, at the tag
@@ -695,56 +580,39 @@ mod tests {
     #[cfg(not(windows))]
     const STACK_KEPT_BY_PLATFORM: usize = 0;
 
-    /// A check at its worst fits the stack room of its build. The room is what a check may
-    /// take, not the whole stack of a thread: the thread is given the room and what the
-    /// platform keeps of a thread stack for itself, so that the test fails only when the check
-    /// takes more than its room.
-    #[test]
-    fn a_check_at_its_worst_fits_the_stack_room_of_its_build() {
-        use std::sync::LazyLock;
+    /// Fixed (structure): the stack a check of patterns is given, 32 KiB: half the least stack
+    /// a thread of the scheduler may have, 64 KiB, the least bound of `task.stack_bytes.*`.
+    const SMALL_STACK_BYTES: usize = 32 * 1024;
 
-        use crate::pattern::{
-            PATTERN_INTERVAL_CAPACITY, PATTERN_KEPT_ON_STACK, PATTERN_PROGRAM_CAPACITY,
-            PATTERN_STACK_ROOM_BYTES,
-        };
-        // The longest pattern the capacities admit: a class of every interval, then as many
-        // characters as the program holds beside the class and the end. As many copies as the
-        // check keeps, and one more, each its own text (a kept pattern is known by its text's
-        // place): the oldest goes, and is compiled again.
-        static LONGEST: LazyLock<Vec<String>> = LazyLock::new(|| {
-            (0..=PATTERN_KEPT_ON_STACK)
-                .map(|_| {
-                    format!(
-                        "[{}]a{{{}}}",
-                        "a".repeat(PATTERN_INTERVAL_CAPACITY),
-                        PATTERN_PROGRAM_CAPACITY - 2
-                    )
-                })
-                .collect()
-        });
-        for longest in LONGEST.iter() {
-            assert_eq!(crate::pattern_is_supported(longest), Ok(()));
-        }
-        let fields: Vec<FieldDesc> = LONGEST
-            .iter()
-            .map(|longest| FieldDesc::of::<String>("text").with_pattern(longest))
-            .collect();
-        let text = String::from("b");
+    /// A check at its worst, a long text against the patterns of the tests of the search,
+    /// fits a small stack: the thread is given that stack and what the platform keeps of a
+    /// thread stack for itself, so that the test fails only when the check takes more.
+    #[test]
+    fn a_check_fits_a_small_stack() {
+        let fields = [
+            FieldDesc::of::<String>("name")
+                .with_pattern(text_pattern!("^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$")),
+            FieldDesc::of::<String>("pairs").with_pattern(text_pattern!("^(a|aa)+$")),
+            FieldDesc::of::<String>("any").with_pattern(text_pattern!("^.+$")),
+            FieldDesc::of::<Vec<String>>("words").with_pattern(text_pattern!("^[\\w-]+$")),
+        ];
+        let text = "a".repeat(SMALL_STACK_BYTES);
+        let words = vec![text.clone(); 2];
         let checks = std::thread::Builder::new()
-            .stack_size(PATTERN_STACK_ROOM_BYTES + STACK_KEPT_BY_PLATFORM)
+            .stack_size(SMALL_STACK_BYTES + STACK_KEPT_BY_PLATFORM)
             .spawn(move || {
-                let mut patterns = LazyKeptPatterns::new();
-                for _ in 0..2 {
-                    for field in &fields {
-                        let checked = checked(field, &text, &mut patterns);
-                        if checked != Err(ReflectError::PatternMismatch) {
-                            return checked;
-                        }
-                    }
-                }
-                Ok(())
+                let [name, pairs, any, list] = &fields;
+                [
+                    check_bounds(name, &text),
+                    check_bounds(pairs, &text),
+                    check_bounds(any, &text),
+                    check_bounds(list, &words),
+                ]
             });
         let joined = checks.map(|thread| thread.join());
-        assert!(matches!(joined, Ok(Ok(Ok(())))), "{joined:?}");
+        assert!(
+            matches!(joined, Ok(Ok([Ok(()), Ok(()), Ok(()), Ok(())]))),
+            "{joined:?}"
+        );
     }
 }

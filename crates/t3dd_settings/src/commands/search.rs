@@ -398,11 +398,7 @@ fn default_lacks(
         Err(ReflectError::TooLong | ReflectError::TooShort) => {
             lacks.push("a default within its length");
         }
-        Err(
-            ReflectError::PatternMismatch
-            | ReflectError::PatternUnsupported
-            | ReflectError::PatternTooComplex,
-        ) => lacks.push("a default that matches its pattern"),
+        Err(ReflectError::PatternMismatch) => lacks.push("a default that matches its pattern"),
         Err(_) => lacks.push("a default of the kind of its setting"),
     }
     released.clear();

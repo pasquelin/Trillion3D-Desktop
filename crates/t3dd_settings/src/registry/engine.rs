@@ -4959,10 +4959,10 @@ fn bounds_refusal(
         ReflectError::TooShort => Refusal::OutOfRange {
             admitted: leaf.length.map_or(Admitted::Nothing, Admitted::Length),
         },
-        ReflectError::PatternMismatch
-        | ReflectError::PatternUnsupported
-        | ReflectError::PatternTooComplex => Refusal::OutOfRange {
-            admitted: leaf.pattern.map_or(Admitted::Nothing, Admitted::Pattern),
+        ReflectError::PatternMismatch => Refusal::OutOfRange {
+            admitted: leaf.pattern.map_or(Admitted::Nothing, |pattern| {
+                Admitted::Pattern(pattern.text())
+            }),
         },
         _ => Refusal::WrongType { expected: kind },
     }

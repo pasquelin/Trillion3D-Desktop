@@ -192,7 +192,7 @@ fn write_field(out: &mut dyn Write, field: &FieldDesc) -> fmt::Result {
     }
     if let Some(pattern) = field.pattern {
         out.write_str(",\"pattern\":")?;
-        write_string(out, pattern)?;
+        write_string(out, pattern.text())?;
     }
     if let Some(unit) = field.unit {
         out.write_str(",\"unit\":")?;

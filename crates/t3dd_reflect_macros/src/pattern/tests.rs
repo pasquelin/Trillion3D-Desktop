@@ -1,0 +1,493 @@
+//! The proofs of the compiler of patterns: the automaton gives the verdict of the search it
+//! replaces on every pattern of a corpus and every text of an alphabet up to a length, the
+//! subset and the limits are kept, and the tables have their form.
+
+use t3dd_base::{BuildSetting, BuildSettingFault, BuildSettingRefusal};
+
+use super::automaton::{Tables, tables};
+use super::syntax::{Inst, Program, Shorthand, compile};
+use super::tables::{
+    DEAD_ROW, END_COLUMNS, FOUND_ROW, PATTERN_INDEX_LIMIT, PATTERN_PROGRAM_CAPACITY,
+    PROGRAM_CAPACITY_SETTING,
+};
+use super::{PatternError, compiled, pattern_expression};
+
+/// Whether the tables find their pattern in `text`: a row read per byte, as the reflection
+/// reads them.
+fn found(tables: &Tables, text: &str) -> bool {
+    let stride = usize::from(tables.stride);
+    let found = FOUND_ROW * stride;
+    let mut state = usize::from(tables.start);
+    for &byte in text.as_bytes() {
+        let class = usize::from(tables.classes[usize::from(byte)]);
+        state = usize::from(tables.next[state + class]);
+        if state <= found {
+            return state == found;
+        }
+    }
+    usize::from(tables.next[state + stride - END_COLUMNS]) == found
+}
+
+/// The search the automaton replaces, kept here as its reference: every path of the program at
+/// once, one character at a time, each instruction once per position.
+mod reference {
+    use super::{Inst, Program, Shorthand};
+
+    /// The characters `.` does not match.
+    const LINE_TERMINATORS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
+
+    /// The white space of `\s`.
+    fn is_pattern_space(c: char) -> bool {
+        matches!(
+            c,
+            '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r' | ' ' | '\u{A0}' | '\u{1680}' | '\u{2000}'
+                ..='\u{200A}'
+                    | '\u{2028}'
+                    | '\u{2029}'
+                    | '\u{202F}'
+                    | '\u{205F}'
+                    | '\u{3000}'
+                    | '\u{FEFF}'
+        )
+    }
+
+    fn contains(class: Shorthand, c: char) -> bool {
+        match class {
+            Shorthand::Digit => c.is_ascii_digit(),
+            Shorthand::Word => c.is_ascii_alphanumeric() || c == '_',
+            Shorthand::Space => is_pattern_space(c),
+        }
+    }
+
+    /// Whether the instruction `inst` reads `c`.
+    fn reads(program: &Program, inst: Inst, c: char) -> bool {
+        match inst {
+            Inst::Char(expected) => expected == c,
+            Inst::Any => !LINE_TERMINATORS.contains(&c),
+            Inst::Shorthand { class, negated } => contains(class, c) != negated,
+            Inst::Class {
+                first,
+                count,
+                shorthands,
+                negated_shorthands,
+                negated,
+            } => {
+                let first = usize::from(first);
+                let intervals = &program.intervals[first..first + usize::from(count)];
+                let in_shorthands = Shorthand::ALL.iter().any(|&class| {
+                    (shorthands & class.bit() != 0 && contains(class, c))
+                        || (negated_shorthands & class.bit() != 0 && !contains(class, c))
+                });
+                let found = intervals
+                    .iter()
+                    .any(|&(low, high)| (low..=high).contains(&c))
+                    || in_shorthands;
+                found != negated
+            }
+            _ => false,
+        }
+    }
+
+    /// The instructions alive at one position of the text, each once.
+    struct Threads {
+        pcs: Vec<usize>,
+        seen: Vec<bool>,
+        matched: bool,
+    }
+
+    impl Threads {
+        fn new(len: usize) -> Self {
+            Self {
+                pcs: Vec::new(),
+                seen: vec![false; len],
+                matched: false,
+            }
+        }
+
+        fn clear(&mut self) {
+            self.pcs.clear();
+            self.seen.fill(false);
+            self.matched = false;
+        }
+
+        /// Adds `pc` and every instruction reached from it without reading a character.
+        fn add(&mut self, program: &Program, pc: usize, at_start: bool, at_end: bool) {
+            let mut pending = vec![pc];
+            while let Some(pc) = pending.pop() {
+                let Some(seen) = self.seen.get_mut(pc) else {
+                    continue;
+                };
+                if *seen {
+                    continue;
+                }
+                *seen = true;
+                let target = |relative: i16| pc.checked_add_signed(isize::from(relative));
+                match program.insts[pc] {
+                    Inst::Jump(relative) => pending.extend(target(relative)),
+                    Inst::Split(first, second) => {
+                        pending.extend(target(second));
+                        pending.extend(target(first));
+                    }
+                    Inst::Start => pending.extend(at_start.then_some(pc + 1)),
+                    Inst::End => pending.extend(at_end.then_some(pc + 1)),
+                    Inst::Match => self.matched = true,
+                    _ => self.pcs.push(pc),
+                }
+            }
+        }
+    }
+
+    /// Whether the program is found in `text`, searched from every position.
+    pub(super) fn searched(program: &Program, text: &str) -> bool {
+        let len = program.insts.len();
+        let (mut current, mut next) = (Threads::new(len), Threads::new(len));
+        let mut chars = text.chars();
+        let mut at_start = true;
+        loop {
+            let c = chars.next();
+            current.add(program, 0, at_start, c.is_none());
+            if current.matched {
+                return true;
+            }
+            let Some(c) = c else {
+                return false;
+            };
+            let following_is_end = chars.as_str().is_empty();
+            next.clear();
+            for &pc in &current.pcs {
+                if reads(program, program.insts[pc], c) {
+                    next.add(program, pc + 1, false, following_is_end);
+                }
+            }
+            core::mem::swap(&mut current, &mut next);
+            at_start = false;
+        }
+    }
+}
+
+/// The patterns of the corpus: those of the tests of the reflection and of the fields of the
+/// engine, and the corners of the meaning of a search.
+const CORPUS: &[&str] = &[
+    // The tests of the search.
+    "a",
+    "^a",
+    "^c",
+    "t$",
+    "^ca$",
+    "",
+    "^$",
+    "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$",
+    "^-?[0-9]{1,3}$",
+    "^\\d{2,}$",
+    "^a{3}$",
+    "^(a|cd)+$",
+    "^(?:x|y)?z$",
+    "^[^0-9]+$",
+    "^\\w+\\s\\w+$",
+    "^[\\w-]+$",
+    "^[\\D]+$",
+    "^.$",
+    "^a+?$",
+    "^[a-]$",
+    "^[-a]$",
+    "^[a\\-z]$",
+    "^a\\.b$",
+    "^\\/\\{\\}\\]$",
+    "^[}{[]+$",
+    "^(a*)*b$",
+    "^(a|aa)+$",
+    "^[a-c]{2}\\d$",
+    "^x$",
+    "^b",
+    // The fields of the engine and of its tests.
+    "^[a-z]+$",
+    "^[a-z_]+$",
+    "^[^/:]+$",
+    "^a$",
+    "^-?[0-9]{1,19}$",
+    // The corners: anchors out of place, an alternative ended by `$`, any character, classes
+    // negated, the shorthands and their negations, characters past ASCII.
+    "$^",
+    "^",
+    "$",
+    "a$|^b",
+    "(^a|b)c",
+    "x*$",
+    ".",
+    "^.+$",
+    "[^a]",
+    "^[^a]*$",
+    "\\s",
+    "\\S",
+    "^\\s*$",
+    "^\\S+$",
+    "\\d",
+    "\\D",
+    "\\w",
+    "\\W",
+    "[\\s\\S]",
+    "^[^\\s]$",
+    "^[\\S\\d]$",
+    "^[^\\W_]+$",
+    "é",
+    "^[é-ü]+$",
+    "^[^é]$",
+    "😀",
+    "^[😀-😂]$",
+    "^[a😀]+$",
+    "€+",
+    "\\n",
+    "\\r\\n",
+    "^[\\t-\\r]$",
+    "[.]",
+    "(?:)",
+    "()",
+    "a{0}",
+    "^a{0,2}b",
+    "a{2,}b",
+];
+
+/// The characters of the texts: ASCII, characters of two, three and four bytes in UTF-8, the
+/// four ends of line and spaces of `\s` past ASCII.
+const ALPHABET: &[char] = &[
+    'a', 'b', 'c', 'x', 'z', 'A', '0', '_', '-', '.', ' ', '/', '}', '\t', 'é', 'ü', '€', '😀',
+    '\n', '\r', '\u{2028}', '\u{2029}', '\u{A0}', '\u{3000}', '\u{FEFF}',
+];
+
+/// The longest text of the alphabet the corpus is searched in, every text up to it.
+const LONGEST_TEXT: u32 = 3;
+
+/// Texts past the alphabet's length: those of the tests of the search, and long ones.
+fn longer_texts() -> Vec<String> {
+    let mut texts: Vec<String> = [
+        "cat",
+        "menu",
+        "menu.start",
+        "a1.b_2.c",
+        "Menu",
+        "menu.",
+        ".menu",
+        "menu..a",
+        "a-b",
+        "-123",
+        "1234",
+        "acda",
+        "acdc",
+        "hello world",
+        "a-b_c",
+        "aaaa",
+        "a.b",
+        "/{}]",
+        "}{[",
+        "ab1",
+        "cc9",
+        "ad1",
+        "-9223372036854775808",
+        "18446744073709551615",
+        "ééé😀😀",
+        "a\r\nb",
+    ]
+    .map(String::from)
+    .to_vec();
+    texts.extend([
+        "a".repeat(64),
+        "é".repeat(32),
+        "😀".repeat(16),
+        format!("{}b", "a".repeat(40)),
+    ]);
+    texts
+}
+
+/// Every text of `ALPHABET` up to `LONGEST_TEXT` characters, the empty one first.
+fn alphabet_texts() -> Vec<String> {
+    let mut texts = vec![String::new()];
+    let mut last = vec![String::new()];
+    for _ in 0..LONGEST_TEXT {
+        let grown: Vec<String> = last
+            .iter()
+            .flat_map(|text| {
+                ALPHABET.iter().map(move |&c| {
+                    let mut grown = text.clone();
+                    grown.push(c);
+                    grown
+                })
+            })
+            .collect();
+        texts.extend(grown.iter().cloned());
+        last = grown;
+    }
+    texts
+}
+
+/// The program of `pattern`, at the capacity of the build.
+fn program(pattern: &str) -> Result<Program, PatternError> {
+    compile(pattern, PATTERN_PROGRAM_CAPACITY)
+}
+
+#[test]
+fn the_automaton_gives_every_verdict_of_the_search() -> Result<(), String> {
+    let mut texts = alphabet_texts();
+    texts.extend(longer_texts());
+    for &pattern in CORPUS {
+        let program = program(pattern).map_err(|error| format!("{pattern}: {error:?}"))?;
+        let tables = tables(&program).map_err(|error| format!("{pattern}: {error:?}"))?;
+        for text in &texts {
+            assert_eq!(
+                found(&tables, text),
+                reference::searched(&program, text),
+                "{pattern:?} in {text:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn unsupported_patterns_are_refused() {
+    for refused in [
+        "(", ")", "a)", "[a", "*a", "a**", "\\b", "\\p{L}", "(?=a)", "a{2,1}", "a{", "\\1",
+        "[z-a]", // The strict mode: a `]` or a `}` alone, the escape of a letter, of `_`,
+        // of `@`, of `-` outside a class; a shorthand that bounds a range.
+        "a]", "a}", "\\_", "\\@", "\\q", "\\-", "[\\w-z]", "[\\_]",
+    ] {
+        assert_eq!(
+            compiled(refused, PATTERN_PROGRAM_CAPACITY).err(),
+            Some(PatternError::Unsupported),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn a_pattern_fills_its_program_capacity() {
+    // Each optional repetition a split and its character, and one instruction to end: an
+    // automaton of a few states, whatever the count.
+    let most = (PATTERN_PROGRAM_CAPACITY - 1) / 2;
+    let fits = format!("a{{0,{most}}}");
+    let huge = format!("a{{0,{}}}", most + 1);
+    assert!(compiled(&fits, PATTERN_PROGRAM_CAPACITY).is_ok());
+    assert_eq!(
+        compiled(&huge, PATTERN_PROGRAM_CAPACITY).err(),
+        Some(PatternError::Program)
+    );
+}
+
+#[test]
+fn an_automaton_past_its_table_is_refused() -> Result<(), String> {
+    // An `a` some characters before the end of the text: even minimal, the automaton remembers
+    // each of the last characters, twice as many states for each one more.
+    let program_of = |count: usize| {
+        let capacity = usize::try_from(PATTERN_INDEX_LIMIT).map_err(|error| error.to_string())?;
+        compile(&format!("a[ab]{{{count}}}$"), capacity).map_err(|error| format!("{error:?}"))
+    };
+    assert!(tables(&program_of(4)?).is_ok());
+    assert_eq!(tables(&program_of(16)?).err(), Some(PatternError::Table));
+    Ok(())
+}
+
+#[test]
+fn special_states_come_first_and_the_automaton_is_minimal() -> Result<(), String> {
+    let tables_of = |pattern: &str| {
+        compiled(pattern, PATTERN_PROGRAM_CAPACITY).map_err(|error| format!("{error:?}"))
+    };
+    // A lowercase word, whole: the dead, the found, the start, and a word read.
+    let word = tables_of("^[a-z]+$")?;
+    let stride = usize::from(word.stride);
+    // Lowercase letters, any other byte, and the end of the text.
+    assert_eq!(stride, 2 + END_COLUMNS);
+    assert_eq!(word.next.len(), 4 * stride);
+    for (row, rank) in [
+        (DEAD_ROW, DEAD_ROW * stride),
+        (FOUND_ROW, FOUND_ROW * stride),
+    ] {
+        let rank = u16::try_from(rank).map_err(|error| error.to_string())?;
+        let row = &word.next[row * stride..(row + 1) * stride];
+        assert!(row.iter().all(|&next| next == rank), "{row:?}");
+    }
+    assert_eq!(usize::from(word.start), 2 * stride);
+    assert!(word.classes[usize::from(b'a')] == word.classes[usize::from(b'z')]);
+    assert!(word.classes[usize::from(b'a')] != word.classes[usize::from(b'A')]);
+    // One character searched anywhere: the start and the start taken up again are one state.
+    let one = tables_of("a")?;
+    assert_eq!(one.next.len(), 3 * usize::from(one.stride));
+    // Found before anything is read: the start is the found state.
+    let empty = tables_of("")?;
+    assert_eq!(
+        usize::from(empty.start),
+        FOUND_ROW * usize::from(empty.stride)
+    );
+    Ok(())
+}
+
+#[test]
+fn the_same_pattern_gives_the_same_tables() -> Result<(), String> {
+    let reflection = quote::quote!(::t3dd_reflect);
+    let pattern: syn::LitStr = syn::parse_quote!("^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$");
+    let written = || {
+        pattern_expression(&reflection, &pattern, "this pattern")
+            .map(|code| code.to_string())
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(written()?, written()?);
+    Ok(())
+}
+
+/// `setting` declared again, its variable giving `given`: what the build would read.
+fn declared(
+    setting: BuildSetting,
+    given: Option<&str>,
+) -> Result<BuildSetting, BuildSettingRefusal> {
+    BuildSetting::declare(
+        setting.key(),
+        setting.variable(),
+        given,
+        setting.default(),
+        setting.bounds(),
+    )
+}
+
+#[test]
+fn the_program_capacity_keeps_its_key_default_and_bounds() {
+    let program = PROGRAM_CAPACITY_SETTING;
+    assert_eq!(
+        (program.key(), program.variable()),
+        (
+            "reflect.pattern.program_capacity",
+            "T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY"
+        )
+    );
+    assert_eq!((program.default(), program.bounds()), (256, (16, 65_536)));
+    // The value this build was compiled with is the value read.
+    assert_eq!(u64::try_from(PATTERN_PROGRAM_CAPACITY), Ok(program.value()));
+}
+
+#[test]
+fn build_settings_refuse_a_value_outside_their_bounds() {
+    let setting = PROGRAM_CAPACITY_SETTING;
+    let (least, most) = setting.bounds();
+    for admitted in [least, most] {
+        let value = declared(setting, Some(&admitted.to_string())).map(|read| read.value());
+        assert_eq!(value, Ok(admitted));
+    }
+    for refused in [least - 1, most + 1] {
+        let fault = declared(setting, Some(&refused.to_string())).map_err(|no| no.fault());
+        assert_eq!(fault, Err(BuildSettingFault::Outside(refused)));
+    }
+    for text in ["", "+512", " 64", "0x40", "many"] {
+        let fault = declared(setting, Some(text)).map_err(|no| no.fault());
+        assert_eq!(fault, Err(BuildSettingFault::NotWhole), "{text:?}");
+    }
+}
+
+#[test]
+fn a_refused_build_setting_says_its_variable_and_bounds() {
+    let refusal = declared(PROGRAM_CAPACITY_SETTING, Some("70000")).map_err(|no| no.message());
+    let said = refusal.as_ref().map_err(|message| message.as_str());
+    assert!(
+        said.is_err_and(|said| said.starts_with(
+            "the build setting `reflect.pattern.program_capacity` \
+             (`T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`) takes a whole number from 16 to 65536"
+        )),
+        "{said:?}"
+    );
+}

@@ -8,8 +8,6 @@ use syn::parse::ParseStream;
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, Lit, LitBool, LitFloat, LitInt, LitStr, Token};
 
-use crate::pattern::{PATTERN_ROOM_TEXT, PATTERN_TOO_BIG_TEXT, PatternError, pattern_is_supported};
-
 /// The name of the attribute the derivation reads.
 const ATTRIBUTE: &str = "reflect";
 
@@ -329,27 +327,6 @@ fn length_value(meta: &ParseNestedMeta) -> syn::Result<(LengthBound, LengthBound
     Ok((min, max))
 }
 
-/// Reads `= "…"` and checks the pattern against the subset the reflection checks.
-fn pattern_value(meta: &ParseNestedMeta) -> syn::Result<LitStr> {
-    let pattern = text_value(meta)?;
-    match pattern_is_supported(&pattern.value()) {
-        Ok(()) => Ok(pattern),
-        Err(PatternError::Unsupported) => Err(syn::Error::new(
-            pattern.span(),
-            "this pattern is outside the subset the reflection checks: characters, `.`, classes, \
-             `\\d` `\\w` `\\s` and their negations, escapes of the syntax, groups, `|`, `^`, `$` \
-             and repetitions (ecs.reflect_pattern_unsupported)",
-        )),
-        Err(PatternError::TooComplex) => Err(syn::Error::new(
-            pattern.span(),
-            format!(
-                "this pattern {PATTERN_TOO_BIG_TEXT}{PATTERN_ROOM_TEXT} \
-                 (ecs.reflect_pattern_too_complex)"
-            ),
-        )),
-    }
-}
-
 /// Reads a rate, `120` or `24000/1001`: digits only, a fraction for a rate that is not
 /// whole. Whether the format is valid is checked at compile time, by
 /// `derive_support::checked_timecode_format`.
@@ -545,7 +522,7 @@ impl FieldAttrs {
         } else if path.is_ident("length") {
             set_once(&mut self.length, length_value(meta)?, meta)
         } else if path.is_ident("pattern") {
-            set_once(&mut self.pattern, pattern_value(meta)?, meta)
+            set_once(&mut self.pattern, text_value(meta)?, meta)
         } else if path.is_ident("unit") {
             set_once(&mut self.unit, text_value(meta)?, meta)
         } else if path.is_ident("color_space") {

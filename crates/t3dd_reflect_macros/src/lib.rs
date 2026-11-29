@@ -74,14 +74,11 @@
 
 mod attrs;
 mod expand;
-/// The syntax of the patterns of texts: the very file of `t3dd_reflect`, compiled here as
-/// well, so that a pattern is refused at the attribute against the one definition of the
-/// subset (docs/design/ecs.md, amendment 6, point 3). The search of a text stays in the
-/// reflection.
-#[path = "../../t3dd_reflect/src/pattern_syntax.rs"]
 mod pattern;
 
 use proc_macro::TokenStream;
+use syn::parse::{ParseStream, Parser};
+use syn::{LitStr, Token};
 
 /// Derives `t3dd_reflect::Reflected` and `t3dd_reflect::Reflect`: the static descriptor of
 /// the type and the reading and writing of its fields by rank. The attributes are those of
@@ -90,6 +87,29 @@ use proc_macro::TokenStream;
 pub fn derive_reflect(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
     expand::derive(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// What `t3dd_reflect::text_pattern!` expands to, not a macro to call by hand: given the path
+/// of the reflection and the text of a pattern, the pattern compiled, a `&'static TextPattern`
+/// placed in a `static` and usable in a constant; or its refusal, at the text of the pattern.
+#[doc(hidden)]
+#[proc_macro]
+pub fn compiled_text_pattern(input: TokenStream) -> TokenStream {
+    let read = |input: ParseStream| {
+        let mut reflection = proc_macro2::TokenStream::new();
+        while !input.peek(Token![,]) {
+            reflection.extend([input.parse::<proc_macro2::TokenTree>()?]);
+        }
+        input.parse::<Token![,]>()?;
+        let text: LitStr = input.parse()?;
+        Ok((reflection, text))
+    };
+    read.parse(input)
+        .and_then(|(reflection, text)| {
+            pattern::pattern_expression(&reflection, &text, "this pattern")
+        })
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

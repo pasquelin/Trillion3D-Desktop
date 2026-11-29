@@ -418,6 +418,8 @@ fn field_code(
                  do, not a wrapper"
             ),
         ));
+        let pattern =
+            crate::pattern::pattern_expression(r, pattern, &format!("the pattern of {label}"))?;
         desc.extend(quote!(.with_pattern(#pattern)));
     }
     if let Some(unit) = &attrs.unit {
