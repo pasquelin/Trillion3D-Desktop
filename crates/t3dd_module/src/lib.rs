@@ -51,7 +51,7 @@ pub use host::{
     ChangeCause, ModuleBoard, ModuleChange, ModuleHost, ModuleHostValues, RecordedState, ServeLent,
     ServeReport, Switch,
 };
-pub use opener::ModuleOpener;
+pub use opener::{ModuleOpener, ServiceRequester};
 pub use output::{HeldResource, LeftOver, StartOutput, StopContext};
 pub use prepare::{PrepareContext, PrepareInputs};
 pub use service::{ModuleServiceNode, ModuleTrimNode};

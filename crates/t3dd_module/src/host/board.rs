@@ -105,6 +105,9 @@ pub(crate) struct BoardEntry {
     asked_by: AtomicU64,
     /// The number of its living life, 0 for none: what its handles read.
     alive: AtomicU32,
+    /// Whether its service was asked: cleared by node S3 just before it serves the module, or
+    /// as it posts again the preparation of a module blocked.
+    service: AtomicBool,
 }
 
 impl BoardEntry {
@@ -130,7 +133,13 @@ impl BoardEntry {
             asked_on: AtomicBool::new(false),
             asked_by: AtomicU64::new(0),
             alive: AtomicU32::new(0),
+            service: AtomicBool::new(false),
         }
+    }
+
+    /// Takes the flag of its service: whether it was asked.
+    pub(crate) fn take_service(&self) -> bool {
+        self.service.swap(false, Ordering::AcqRel)
     }
 
     /// Whether the life `instance` is the living one: one atomic load.
@@ -214,6 +223,22 @@ impl ModuleBoard {
     /// Says node S3 has work.
     pub(crate) fn wake(&self) {
         self.waiting.store(true, Ordering::Release);
+    }
+
+    /// Asks the service of the life `instance` of the module at `place`: nothing for a life
+    /// that ended. One atomic load (the life), one atomic or (the flag of the module), one more
+    /// (the flag of work), and a wake of the conductor only when the flag of work was down.
+    pub(crate) fn request_service(&self, place: usize, instance: u32) {
+        let Some(entry) = self.entries.get(place) else {
+            return;
+        };
+        if !entry.lives(instance) {
+            return;
+        }
+        entry.service.fetch_or(true, Ordering::AcqRel);
+        if !self.waiting.fetch_or(true, Ordering::AcqRel) {
+            self.wake_conductor();
+        }
     }
 
     /// Takes the flag of work: whether node S3 had some.

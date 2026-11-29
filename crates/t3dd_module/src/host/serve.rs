@@ -30,6 +30,8 @@ pub struct ServeReport {
     pub failed: u32,
     /// The calls of `settings_changed` for a set that changed.
     pub settings_told: u32,
+    /// The calls of `serve` for a service asked.
+    pub served: u32,
     /// What the modules stopped left, which the host removed itself.
     pub left_over: LeftOver,
     /// Whether the share of the lot ran out with work left, which the next service takes.
@@ -141,7 +143,8 @@ impl ModuleHost {
     pub fn serve(&mut self, ctx: &mut ServiceContext<'_>, lent: ServeLent<'_>) -> ServeReport {
         let mut report = ServeReport::default();
         let ServeLent { settings, deadline } = lent;
-        if self.board.pending() && self.board.take_waiting() {
+        let had_work = self.board.pending() && self.board.take_waiting();
+        if had_work {
             while let Some(outcome) = self.outcomes.results.pop() {
                 if self.take_outcome(outcome).is_err() {
                     report.failed += 1;
@@ -172,7 +175,40 @@ impl ModuleHost {
                 }
             }
         }
+        if had_work {
+            self.serve_asked(ctx, deadline, &mut report);
+        }
         report
+    }
+
+    /// Calls `serve` on each module running whose service was asked, its flag cleared just
+    /// before: each call one unit of the share of the lot, at least one per pass; past
+    /// `deadline`, what is left waits for the next lot, its flag still up.
+    fn serve_asked(
+        &mut self,
+        ctx: &mut ServiceContext<'_>,
+        deadline: Option<Nanos>,
+        report: &mut ServeReport,
+    ) {
+        let mut served_one = false;
+        for place in 0..self.modules.len() {
+            let Some(entry) = self.board.entries.get(place) else {
+                continue;
+            };
+            let Phase::On(running) = &mut self.modules[place].phase else {
+                continue;
+            };
+            if served_one && deadline.is_some_and(|deadline| self.clock.now() > deadline) {
+                report.unfinished = true;
+                self.board.wake();
+                return;
+            }
+            if entry.take_service() {
+                running.serve(ctx);
+                report.served += 1;
+                served_one = true;
+            }
+        }
     }
 
     /// The modules asked off stop, then those asked on are prepared or installed.
@@ -384,6 +420,8 @@ impl ModuleHost {
                         module: name,
                         instance,
                     },
+                    Arc::clone(&self.board),
+                    place,
                 ),
                 self.board.outbox(place, name, instance),
             ),

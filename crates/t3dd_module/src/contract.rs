@@ -174,6 +174,13 @@ pub trait RunningModule: Send {
         let _ = (changed, facts, ctx);
     }
 
+    /// Its service was asked (`ModuleOpener::request_service`, `ServiceRequester::request`):
+    /// called at node S3 of the main track, after `facts_changed`, once per request gathered
+    /// since the last call. What a command asked it reads in its state in the world.
+    fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
+        let _ = ctx;
+    }
+
     /// Gives back everything `prepare` and `install` took: its resources, and it asks its own
     /// threads to stop and disarms its timers. What it leaves, the host closes itself and says
     /// (`module.stop_left_over`): a resource still in the world, a timer still armed, a thread

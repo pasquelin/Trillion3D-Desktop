@@ -117,6 +117,13 @@ impl ModuleBoard {
         let _ = self.facts.wake.set(wake);
     }
 
+    /// Wakes the conductor, by the wake the facade gave; nothing before it gave one.
+    pub(crate) fn wake_conductor(&self) {
+        if let Some(wake) = self.facts.wake.get() {
+            wake.wake();
+        }
+    }
+
     /// Whether a module published facts not taken yet: one atomic load.
     pub fn facts_pending(&self) -> bool {
         self.facts.pending.load(Ordering::Acquire)
@@ -218,9 +225,7 @@ impl FactOutbox {
             fact_box.pending.store(true, Ordering::Release);
         }
         self.board.facts.pending.store(true, Ordering::Release);
-        if let Some(wake) = self.board.facts.wake.get() {
-            wake.wake();
-        }
+        self.board.wake_conductor();
         Ok(())
     }
 

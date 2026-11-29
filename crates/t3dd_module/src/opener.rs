@@ -48,12 +48,15 @@
 
 use core::cell::Cell;
 use core::marker::PhantomData;
+use std::sync::Arc;
 
 use t3dd_base::{ModuleName, NanoDuration};
 use t3dd_tasks::{
     Band, DedicatedContext, DedicatedSpec, DedicatedThread, Lane, LaneSpec, TaskError, TaskKind,
     TaskOpener, TaskOwner, TaskPayload, TimerHandle, TimerSpec,
 };
+
+use crate::host::ModuleBoard;
 
 /// What a module opens of the scheduler, under its own name. Clonable and `Send`, never
 /// `Sync`: the module keeps a clone in its prepared value, its running state or one of its
@@ -63,17 +66,45 @@ pub struct ModuleOpener {
     opener: TaskOpener,
     /// The module, and the life of it the handle was given to.
     life: TaskOwner,
+    /// The board of the host, and the place of the module on it: where its service is asked.
+    board: Arc<ModuleBoard>,
+    place: usize,
     /// Takes `Sync` away, and nothing else: no step can hold the handle.
     not_shared: PhantomData<Cell<()>>,
 }
 
 impl ModuleOpener {
-    /// The handle of the life `life` of a module, over `opener`.
-    pub(crate) fn new(opener: TaskOpener, life: TaskOwner) -> Self {
+    /// The handle of the life `life` of the module at `place` on `board`, over `opener`.
+    pub(crate) fn new(
+        opener: TaskOpener,
+        life: TaskOwner,
+        board: Arc<ModuleBoard>,
+        place: usize,
+    ) -> Self {
         Self {
             opener,
             life,
+            board,
+            place,
             not_shared: PhantomData,
+        }
+    }
+
+    /// Asks the service of the module: running, node S3 calls its `serve` at the next service
+    /// lot of the main track; blocked, its preparation is posted again. From any thread of the
+    /// module or from node S3; nothing once its life ended. A request made while it prepares is
+    /// kept. A module that asks at each image pays a service lot at each image.
+    pub fn request_service(&self) {
+        self.board.request_service(self.place, self.life.instance);
+    }
+
+    /// A handle that only asks the service of this life of the module, `Sync`, which the state
+    /// of the module in the world may hold for its commands.
+    pub fn service_requester(&self) -> ServiceRequester {
+        ServiceRequester {
+            board: Arc::clone(&self.board),
+            place: self.place,
+            instance: self.life.instance,
         }
     }
 
@@ -167,6 +198,34 @@ impl ModuleOpener {
         band: Band,
     ) -> Result<(), TaskError> {
         self.opener.spawn_fixed(kind, payload, band)
+    }
+}
+
+/// What asks the service of one life of a module, and nothing else: it opens nothing and
+/// publishes nothing, so it may be shared — `Clone`, `Send` and `Sync` — and held by the state of
+/// the module in the world, where its commands reach it.
+#[derive(Clone)]
+pub struct ServiceRequester {
+    board: Arc<ModuleBoard>,
+    place: usize,
+    instance: u32,
+}
+
+impl ServiceRequester {
+    /// Asks the service of the module, as `ModuleOpener::request_service`: nothing, without
+    /// error, once the life it was made for ended. Anywhere, a step included: one atomic load,
+    /// two atomic ors, and a wake only when no work was asked yet.
+    pub fn request(&self) {
+        self.board.request_service(self.place, self.instance);
+    }
+}
+
+impl core::fmt::Debug for ServiceRequester {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ServiceRequester")
+            .field("place", &self.place)
+            .field("instance", &self.instance)
+            .finish_non_exhaustive()
     }
 }
 
