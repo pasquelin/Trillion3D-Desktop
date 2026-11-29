@@ -46,7 +46,7 @@ struct Tuned;
 impl ModuleDefinition for Tuned {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
-        declared.settings(&TunedSettings::DECL);
+        declared.settings(TunedSettings::DECL);
         let name = NameKey::new("tuned_family").map_err(|error| {
             EngineError::new(
                 t3dd_base::HasErrorCode::code(&error),
@@ -110,7 +110,7 @@ fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.add_set(ModuleName("tuned"), &TunedSettings::DECL)?;
+    builder.add_set(ModuleName("tuned"), TunedSettings::DECL)?;
     let (mut registry, _) = builder.freeze()?;
     let mut world = world()?;
     world.install_settings(registry.track_born(TRACK, None, None))?;
