@@ -404,6 +404,7 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
             heap_home,
             service_home: Arc::clone(&service_home),
             pools,
+            own_waits_kept: AtomicU64::new(0),
         },
         service: ServicePoint::new(id, residency, heaps_back, options.max_heaps, service_home),
         watcher,
@@ -439,6 +440,9 @@ pub struct BridgeDevice {
     service_home: Arc<ServiceHome>,
     /// The reservoirs of command pools (§3.10, F15).
     pools: Arc<PoolHome>,
+    /// Waits towards a batch's own queue kept as an event wait, the batch not begun with a cut
+    /// (amendment 5, line 18).
+    own_waits_kept: AtomicU64,
 }
 
 /// A kind of object counted against its limit.
@@ -594,6 +598,19 @@ impl BridgeDevice {
 
     pub(crate) fn bind_table(&self) -> &BindTable {
         &self.bind
+    }
+
+    /// The count of the waits towards a batch's own queue kept as an event wait.
+    pub(crate) fn own_waits_kept(&self) -> &AtomicU64 {
+        &self.own_waits_kept
+    }
+
+    /// Waits given to [`Self::submit`] towards the queue of the submission itself (a queue folded
+    /// on another) kept as a wait of its event, slower than a cut, because the first batch did not
+    /// begin with a cut (amendment 5, line 18): `metal-L1` poses that cut; the count says when it
+    /// does not.
+    pub fn own_queue_waits_kept(&self) -> u64 {
+        self.own_waits_kept.load(Ordering::Relaxed)
     }
 
     /// The reservoirs of command pools.
@@ -1341,6 +1358,81 @@ mod tests {
                 "{api:?}: a slot of the ring let go never names the new one"
             );
             device.readback_slot_in(again, 1).must();
+        }
+    }
+
+    /// `folded_queue_wait_becomes_a_cut` (amendment 5, line 18): a batch that begins with a cut
+    /// and waits for its own queue (a queue folded on another) waits for no event, and reads what
+    /// the batch before it wrote; the same batch without the cut keeps its wait, counted. On each
+    /// path.
+    #[test]
+    fn folded_queue_wait_becomes_a_cut() {
+        for api in paths() {
+            let mut opened = open_on(api);
+            let device = &opened.device;
+            let texture = target(
+                device,
+                TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+            );
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut pool = device.create_pool(queue).must();
+            let slot = device.readback_slot(0).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            batch.clear(device, texture, [0.0, 0.0, 1.0, 1.0]).must();
+            let cleared = send(device, batch, &[]);
+            let own = [NativeWait {
+                queue,
+                value: cleared.value,
+            }];
+            pool.recycle(cleared.spent).must();
+            let mut other = device.create_pool(queue).must();
+            let kept = device.own_queue_waits_kept();
+            let mut batch = device.open_batch(&mut other, BatchKind::Frame).must();
+            batch
+                .cut(
+                    device,
+                    &Cut {
+                        before: PassStages::RENDER,
+                        after: PassStages::COPY,
+                    },
+                )
+                .must();
+            batch
+                .read_back(device, ReadSource::Texture { texture }, slot)
+                .must();
+            let read = send(device, batch, &own);
+            assert_eq!(
+                device.own_queue_waits_kept(),
+                kept,
+                "{api:?}: the wait dropped"
+            );
+            wait_done(&opened, queue, read.value);
+            let device = &opened.device;
+            let ReadOutcome::Ready(borrow) = device.try_take(slot).must() else {
+                panic!("{api:?}: the slot is written and its writer done");
+            };
+            assert!(
+                borrow
+                    .bytes()
+                    .chunks(4)
+                    .all(|texel| texel == [0, 0, 255, 255]),
+                "{api:?}: the copy saw the clear"
+            );
+            drop(borrow);
+            other.recycle(read.spent).must();
+            // Without the cut, the wait stays, counted.
+            let mut batch = device.open_batch(&mut other, BatchKind::Frame).must();
+            batch.clear(device, texture, [0.0, 0.0, 1.0, 1.0]).must();
+            let waited = send(device, batch, &own);
+            assert_eq!(
+                device.own_queue_waits_kept(),
+                kept + 1,
+                "{api:?}: the wait kept"
+            );
+            wait_done(&opened, queue, waited.value);
+            other.recycle(waited.spent).must();
         }
     }
 

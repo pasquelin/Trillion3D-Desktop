@@ -20,7 +20,7 @@
 //!   boundary gives (P73), records it, then closes the guard (§3.12 point 3).
 
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use objc2::rc::Retained;
@@ -164,6 +164,12 @@ struct BatchNative {
     /// Metal 4, at the start of the next pass, or before the next command of the open pass of
     /// copy.
     cut: Option<Cut>,
+    /// Whether a pass of the batch was opened: a cut given before is at the start of the batch.
+    opened_a_pass: bool,
+    /// Whether the batch began with a cut, given before its first pass (amendment 5, line 18):
+    /// it orders every pass the queue ran before, so the submission drops a wait towards the
+    /// batch's own queue.
+    began_with_cut: bool,
     /// The native messages written to order the passes of the batch (the updates and the waits
     /// of the fence, the barriers), for the tests.
     #[cfg(test)]
@@ -272,29 +278,41 @@ impl BatchParts {
         &mut self,
         waits: &[NativeWait],
         events: &QueueEvents,
+        own_waits_kept: &AtomicU64,
     ) -> Result<(), BridgeError> {
-        match &mut self.native.parts {
+        // A wait towards the batch's own queue (a queue folded on another): dropped when the batch
+        // began with a cut, which orders every pass the queue ran before; else kept, an event
+        // wait, right and slower, and counted (amendment 5, line 18).
+        let own = self.queue;
+        let dropped = |wait: &NativeWait| wait.queue == own && self.native.began_with_cut;
+        if waits.iter().any(|wait| wait.queue == own && !dropped(wait)) {
+            own_waits_kept.fetch_add(1, Ordering::Relaxed);
+        }
+        if waits.iter().all(dropped) {
+            return Ok(());
+        }
+        match &self.native.parts {
             Parts::Metal4 { queue, .. } => {
-                for wait in waits {
+                for wait in waits.iter().filter(|wait| !dropped(wait)) {
                     if let Some(other) = events.event(wait.queue) {
                         queue.waitForEvent_value(ProtocolObject::from_ref(other), wait.value);
                     }
                 }
             }
-            Parts::Metal3 {
-                queue, wait_buffer, ..
-            } => {
+            Parts::Metal3 { queue, .. } => {
                 // Given to be released later: the pool of the call (P181).
                 let made = queue
                     .commandBufferWithUnretainedReferences()
                     .ok_or(BridgeError::NativeRefused)?;
-                for wait in waits {
+                for wait in waits.iter().filter(|wait| !dropped(wait)) {
                     if let Some(other) = events.event(wait.queue) {
                         made.encodeWaitForEvent_value(ProtocolObject::from_ref(other), wait.value);
                     }
                 }
                 made.commit();
-                *wait_buffer = Some(made);
+                if let Parts::Metal3 { wait_buffer, .. } = &mut self.native.parts {
+                    *wait_buffer = Some(made);
+                }
             }
         }
         Ok(())
@@ -704,6 +722,8 @@ impl BatchNative {
     fn reset(&mut self) {
         self.end_pass();
         self.cut = None;
+        self.opened_a_pass = false;
+        self.began_with_cut = false;
         #[cfg(test)]
         {
             self.cut_messages = 0;
@@ -738,6 +758,9 @@ impl BatchNative {
     /// the next command, inside the open pass of copy if that command goes in it, else at the
     /// start of the next pass.
     fn cut(&mut self, cut: Cut) {
+        if !self.opened_a_pass {
+            self.began_with_cut = true;
+        }
         if matches!(self.parts, Parts::Metal3 { .. }) {
             self.end_pass();
         }
@@ -788,6 +811,7 @@ impl BatchNative {
             return Err(BridgeError::NativeRefused);
         };
         self.count_cut_messages(written);
+        self.opened_a_pass = true;
         Ok(self.copy.insert(made))
     }
 
@@ -996,6 +1020,7 @@ impl BatchNative {
             return Err(BridgeError::NativeRefused);
         };
         self.count_cut_messages(written);
+        self.opened_a_pass = true;
         self.render = Some(made);
         Ok(())
     }
@@ -1491,6 +1516,8 @@ impl BridgeDevice {
                 copy: None,
                 render: None,
                 cut: None,
+                opened_a_pass: false,
+                began_with_cut: false,
                 #[cfg(test)]
                 cut_messages: 0,
             },
@@ -1597,7 +1624,9 @@ impl BridgeDevice {
             if !waits.is_empty()
                 && let Some(first) = batches.first_mut()
             {
-                first.parts.commit_waits(waits, self.events())?;
+                first
+                    .parts
+                    .commit_waits(waits, self.events(), self.own_waits_kept())?;
             }
             let value = token.next_value();
             let signaled = value.value();
