@@ -18,9 +18,15 @@ use crate::boot::{HostLaunch, RunningHost, start_on};
 /// Never two hosts together.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-/// Holds the process for one host of a test until dropped.
-pub(crate) fn alone() -> MutexGuard<'static, ()> {
-    ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+/// A host of a unit test, alone in the process while it lives. Its fields drop in their order:
+/// the host first, the hold on the process last, a test that fails included.
+pub(crate) struct TestHost {
+    /// The host.
+    pub(crate) host: RunningHost,
+    /// Its files, which the test may make answer later or fail.
+    pub(crate) files: Arc<MemoryStorage>,
+    /// The hold on the process.
+    _alone: MutexGuard<'static, ()>,
 }
 
 thread_local! {
@@ -77,9 +83,10 @@ fn files_of_the_test(_roots: Vec<(StorageRoot, PathBuf)>) -> Box<dyn StorageBack
 }
 
 /// A host of the kind `tool` on a project in memory, its three folders of the user given, with
-/// `more` arguments; the reading of the pressure off unless `more` turns it on. Its files, which
-/// the test may make answer later or fail, and the host.
-pub(crate) fn host(more: &[&str]) -> (Arc<MemoryStorage>, RunningHost) {
+/// `more` arguments; the reading of the pressure off unless `more` turns it on. It waits for
+/// the host of another test to end.
+pub(crate) fn host(more: &[&str]) -> TestHost {
+    let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let files = Arc::new(MemoryStorage::new());
     FILES.with(|held| *held.borrow_mut() = Some(Arc::clone(&files)));
     let folder = |name: &str| format!("--fact=os.user_{name}_dir=\"/t3dd-test/{name}\"");
@@ -98,7 +105,11 @@ pub(crate) fn host(more: &[&str]) -> (Arc<MemoryStorage>, RunningHost) {
         sets: &[],
     };
     match start_on(launch, files_of_the_test) {
-        Ok(host) => (files, host),
+        Ok(host) => TestHost {
+            host,
+            files,
+            _alone: alone,
+        },
         Err(error) => panic!("the host starts: {}", crate::error_text(&error)),
     }
 }

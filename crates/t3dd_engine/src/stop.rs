@@ -134,29 +134,28 @@ mod tests {
     use t3dd_base::NanoDuration;
 
     use super::{StopReport, write_pending_user_files};
-    use crate::service_only::test_host::{alone, host};
+    use crate::service_only::test_host::host;
 
     /// A storage that never answers a write (a folder of the network that froze, a disk that no
     /// longer answers): the stop ends past its budget, the file of the player not written
     /// counted, its write begun and never ended.
     #[test]
     fn the_stop_ends_past_its_budget_on_a_storage_that_never_answers() {
-        let _alone = alone();
-        let (files, mut host) = host(&[
+        let mut test = host(&[
             "--set=setting.user_save_delay_ms=60000",
             "--set=engine.stop.user_files_budget_ms=0",
         ]);
-        host.service_loop().lot();
-        host.settings_service().mark_user_changed(None);
-        assert_eq!(host.settings_service().user_saves().len(), 1);
+        test.host.service_loop().lot();
+        test.host.settings_service().mark_user_changed(None);
+        assert_eq!(test.host.settings_service().user_saves().len(), 1);
         // From now on, no operation of the storage answers.
-        files.answer_later(true);
+        test.files.answer_later(true);
         // The step of the stop that writes the files of the player, past its budget: the write
         // retained is that of the file of the player, begun and not ended.
         let mut step = StopReport::default();
-        write_pending_user_files(host.service_loop(), NanoDuration(0), &mut step);
+        write_pending_user_files(test.host.service_loop(), NanoDuration(0), &mut step);
         assert_eq!(step.user_files_failed, 1, "{step:?}");
-        let saves = host.settings_service().user_saves();
+        let saves = test.host.settings_service().user_saves();
         assert!(
             saves.len() == 1
                 && saves
@@ -165,9 +164,9 @@ mod tests {
             "the file of the player is still being written"
         );
         // The whole stop ends all the same.
-        let (_code, report) = host.serve_and_report(Box::new(|_served| Ok(())));
+        let (_code, report) = test.host.serve_and_report(Box::new(|_served| Ok(())));
         assert_eq!(report.user_files_failed, 1, "{report:?}");
         assert_eq!(report.user_files_written, 0, "{report:?}");
-        assert!(files.held() >= 1, "the write began and never ended");
+        assert!(test.files.held() >= 1, "the write began and never ended");
     }
 }

@@ -9,7 +9,7 @@ use t3dd_settings::{
 use t3dd_tasks::ServiceClass;
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
-use super::test_host::{alone, host};
+use super::test_host::{TestHost, host};
 use super::{ServiceOnlyLoop, TopologyWait};
 use crate::boot::RunningHost;
 use crate::boot::facts::topology_facts;
@@ -81,13 +81,14 @@ fn frame_workers(host: &mut RunningHost) -> u64 {
 }
 
 /// A host whose scheduler took `FRAME_WORKERS` frame workers within `PARTICIPANTS` places.
-fn host_with_written_workers() -> RunningHost {
-    let (_files, mut host) = host(&[TWO_LEVELS]);
-    write_whole(&mut host, "task.frame_workers", FRAME_WORKERS);
-    write_whole(&mut host, "task.max_participants", PARTICIPANTS);
+fn host_with_written_workers() -> TestHost {
+    let mut test = host(&[TWO_LEVELS]);
+    let host = &mut test.host;
+    write_whole(host, "task.frame_workers", FRAME_WORKERS);
+    write_whole(host, "task.max_participants", PARTICIPANTS);
     host.service_loop().lot();
-    assert_eq!(frame_workers(&mut host), FRAME_WORKERS);
-    host
+    assert_eq!(frame_workers(host), FRAME_WORKERS);
+    test
 }
 
 /// A pass where the reading of the pressure is turned on and the scheduler refuses its
@@ -95,26 +96,22 @@ fn host_with_written_workers() -> RunningHost {
 /// pressure is armed again.
 #[test]
 fn a_refusal_of_the_scheduler_keeps_the_reading_of_the_pressure() {
-    let _alone = alone();
-    let mut host = host_with_written_workers();
+    let mut test = host_with_written_workers();
+    let host = &mut test.host;
     assert_eq!(host.service_loop().next_pressure_reading(), None);
     // The scheduler is told of a machine of many slower cores: its service workers no longer
     // fit.
     let many = machine_of(&MANY_SLOW_CORES, &host.service_loop().topology);
     host.service_loop().topology = many;
-    write_whole(&mut host, "task.frame_workers", FRAME_WORKERS - 1);
+    write_whole(host, "task.frame_workers", FRAME_WORKERS - 1);
     write_whole(
-        &mut host,
+        host,
         "memory.pressure.poll_interval_ms",
         u64::from(t3dd_alloc::settings::DEFAULT_PRESSURE_POLL_INTERVAL_MS),
     );
     let report = host.service_loop().lot();
     assert!(report.changed);
-    assert_eq!(
-        frame_workers(&mut host),
-        FRAME_WORKERS,
-        "the scheduler refused"
-    );
+    assert_eq!(frame_workers(host), FRAME_WORKERS, "the scheduler refused");
     assert!(host.service_loop().next_pressure_reading().is_some());
 }
 
@@ -122,8 +119,8 @@ fn a_refusal_of_the_scheduler_keeps_the_reading_of_the_pressure() {
 /// that changes a set.
 #[test]
 fn a_topology_read_again_survives_a_refusal_of_the_scheduler() {
-    let _alone = alone();
-    let mut host = host_with_written_workers();
+    let mut test = host_with_written_workers();
+    let host = &mut test.host;
     // Read again, the machine has many slower cores: its service workers do not fit.
     let many = machine_of(&MANY_SLOW_CORES, &host.service_loop().topology);
     let service_loop = host.service_loop();
@@ -136,7 +133,7 @@ fn a_topology_read_again_survives_a_refusal_of_the_scheduler() {
     service_loop.lot();
     assert_eq!(service_loop.topology_waits, TopologyWait::Refused);
     // Service workers that fit: the next pass gives the topology.
-    write_whole(&mut host, "task.service_workers", SERVICE_WORKERS);
+    write_whole(host, "task.service_workers", SERVICE_WORKERS);
     let service_loop = host.service_loop();
     service_loop.lot();
     assert_eq!(service_loop.topology_waits, TopologyWait::None);
@@ -192,15 +189,15 @@ fn refusals_said_after(after: u64) -> usize {
 /// for the next pass.
 #[test]
 fn a_topology_read_again_refused_is_not_given_again_in_the_same_lot() {
-    let _alone = alone();
-    let mut host = host_with_written_workers();
+    let mut test = host_with_written_workers();
+    let host = &mut test.host;
     let many = machine_of(&MANY_SLOW_CORES, &host.service_loop().topology);
     let service_loop = host.service_loop();
     service_loop.topology_read = Some(many);
     service_loop.topology_waits = TopologyWait::Pass;
     drain_journal();
     let before = t3dd_journal::newest_sequence();
-    write_whole(&mut host, "task.frame_workers", FRAME_WORKERS - 1);
+    write_whole(host, "task.frame_workers", FRAME_WORKERS - 1);
     let service_loop = host.service_loop();
     assert!(service_loop.lot().changed);
     assert_eq!(service_loop.topology_waits, TopologyWait::Refused);
@@ -229,14 +226,14 @@ fn service_class(service_loop: &ServiceOnlyLoop) -> ServiceClass {
 /// with the class of before.
 #[test]
 fn a_topology_read_again_waits_with_the_facts_that_settle() {
-    let _alone = alone();
     // The facts that give means back wait as long as a setting lets them: no lot of the test
     // lasts it.
     let settle = format!(
         "--set=setting.fact_settle_ms={}",
         RegistrySettings::FACT_SETTLE_MS_RANGE.end()
     );
-    let (_files, mut host) = host(&[ONE_LEVEL, &settle]);
+    let mut test = host(&[ONE_LEVEL, &settle]);
+    let host = &mut test.host;
     let service_loop = host.service_loop();
     let one = service_loop.topology.clone();
     let before = service_class(service_loop);
@@ -252,13 +249,13 @@ fn a_topology_read_again_waits_with_the_facts_that_settle() {
         "the facts that settle do not run the loop"
     );
     // A set of the scheduler changed meanwhile: its configuration keeps the topology of before.
-    write_whole(&mut host, "task.frame_workers", FRAME_WORKERS);
+    write_whole(host, "task.frame_workers", FRAME_WORKERS);
     let service_loop = host.service_loop();
     assert!(service_loop.lot().changed, "the write changes the set");
     assert_eq!(service_loop.topology_waits, TopologyWait::Settling);
     assert!(service_loop.topology.same_machine(&one));
     assert_eq!(
-        frame_workers(&mut host),
+        frame_workers(host),
         FRAME_WORKERS,
         "the scheduler took the configuration"
     );
@@ -268,8 +265,8 @@ fn a_topology_read_again_waits_with_the_facts_that_settle() {
 /// at once, and the scheduler takes it in the same pass, with the class they give.
 #[test]
 fn a_topology_read_again_that_takes_means_away_goes_with_its_facts() {
-    let _alone = alone();
-    let (_files, mut host) = host(&[TWO_LEVELS]);
+    let mut test = host(&[TWO_LEVELS]);
+    let host = &mut test.host;
     let service_loop = host.service_loop();
     let before = service_class(service_loop);
     let one = machine_of(&ONE_LEVEL_READ, &service_loop.topology);
