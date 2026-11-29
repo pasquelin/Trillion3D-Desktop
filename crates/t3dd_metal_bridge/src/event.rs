@@ -124,6 +124,9 @@ struct WakeShared {
     in_flight: AtomicU64,
     /// Raised by the destruction of the device: nothing is armed any more (F3, step 1).
     stopped: AtomicBool,
+    /// The reads of `in_flight` by the wait of the destruction, for the tests.
+    #[cfg(test)]
+    close_reads: AtomicU64,
     /// The listener and the blocks of a watcher that died with a notification in flight, given
     /// back to the device, which gives them back after its one wait, or keeps them. A lock taken
     /// only by the death of the watcher and of the device, never on the path of an image.
@@ -168,16 +171,23 @@ impl WatchHold {
     }
 
     /// Part of the one wait of the destruction: whether every notification armed ran its block
-    /// by `deadline`. Polls the count, yielding, until then; never past it.
-    pub(crate) fn notifications_done_by(&self, deadline: Instant) -> bool {
+    /// by `deadline`. Reads the count of the notifications in flight; not zero, sleeps the shorter
+    /// of `step` and the time left, and reads again, never past the deadline. Nothing wakes it,
+    /// since a block gives its count back as its last act: no core spins. Nothing in flight (the
+    /// ordinary case), one atomic read; blocks in flight, one wake per step, and at most one step
+    /// past the end of the last.
+    pub(crate) fn notifications_done_by(&self, deadline: Instant, step: Duration) -> bool {
         loop {
+            #[cfg(test)]
+            self.0.close_reads.fetch_add(1, Ordering::Relaxed);
             if self.0.in_flight.load(Ordering::SeqCst) == 0 {
                 return true;
             }
-            if Instant::now() >= deadline {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
                 return false;
             }
-            std::thread::yield_now();
+            std::thread::sleep(step.min(left));
         }
     }
 
@@ -237,6 +247,8 @@ impl Watcher {
             sleeper: ArcSwapOption::empty(),
             in_flight: AtomicU64::new(0),
             stopped: AtomicBool::new(false),
+            #[cfg(test)]
+            close_reads: AtomicU64::new(0),
             returned: Mutex::new(None),
         });
         let blocks = (0..events.events.len())
@@ -417,6 +429,24 @@ impl Drop for Watcher {
                 parts.keep();
             }
         }
+    }
+}
+
+#[cfg(test)]
+impl WatchHold {
+    /// Sets the count of the notifications in flight, as armings and blocks would.
+    pub(crate) fn set_in_flight(&self, count: u64) {
+        self.0.in_flight.store(count, Ordering::SeqCst);
+    }
+
+    /// The reads of the count by the wait of the destruction so far.
+    pub(crate) fn close_reads(&self) -> u64 {
+        self.0.close_reads.load(Ordering::Relaxed)
+    }
+
+    /// A second hold of the same count, for a test thread that sets it.
+    pub(crate) fn share(&self) -> Self {
+        Self(Arc::clone(&self.0))
     }
 }
 

@@ -289,7 +289,9 @@ fn mac_facts(_device: &ProtocolObject<dyn MTLDevice>) -> (bool, bool, bool) {
 
 /// What the opening of a device reserves: every size here is a setting of the engine, given by
 /// its caller (`gpu.queue.*`, `gpu.objects.*`, `gpu.epoch.snapshots`, `gpu.table.resource_slots`,
-/// `gpu.bind.neutral_buffer_bytes`, `gpu.readback.max_rings`, the readback slots of `t3dd_gpu`).
+/// `gpu.bind.neutral_buffer_bytes`, `gpu.readback.max_rings`, the readback slots of `t3dd_gpu`),
+/// with the two durations of its destruction (`gpu.device.close_wait_ms`,
+/// `gpu.device.metal_close_step_us`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenOptions {
     /// The path of the API.
@@ -312,6 +314,10 @@ pub struct OpenOptions {
     /// How long the destruction of the device waits, once, for the GPU to reach every value
     /// submitted (`gpu.device.close_wait_ms`, F3).
     pub close_wait: Duration,
+    /// How long the destruction sleeps between two reads of the notifications in flight, once the
+    /// queues reached their values, within `close_wait` (`gpu.device.metal_close_step_us`, F3).
+    /// Refused at zero (`gpu.invalid_description`), as every size of zero here: it would spin.
+    pub close_step: Duration,
     /// The entries of the ring of snapshots of the epochs.
     pub snapshots: NonZeroUsize,
     /// The cases of the table of resources.
@@ -342,7 +348,8 @@ pub struct OpenedDevice {
     pub watcher: Watcher,
 }
 
-/// Opens the adapter `adapter` (F2): a system below its floor is refused before any call to Metal
+/// Opens the adapter `adapter` (F2): a step of the destruction of zero is refused first
+/// (`gpu.invalid_description`); a system below its floor is refused before any call to Metal
 /// (`gpu.adapter_below_floor`, P2); then refused if the adapter is not found (P1), below the floor,
 /// or if the path asked is not taken by it (`gpu.path_blocked`); refused past 2³² openings (P3).
 /// What the system gives to be released later (the error of a refused residency set among them)
@@ -357,6 +364,9 @@ fn open_on_system(
     adapter: u64,
     options: &OpenOptions,
 ) -> Result<OpenedDevice, BridgeError> {
+    if options.close_step.is_zero() {
+        return Err(BridgeError::InvalidDescription);
+    }
     // P2: the system below its floor is refused before Metal is asked anything.
     if system != FloorVerdict::Meets {
         return Err(BridgeError::BelowFloor);
@@ -434,6 +444,7 @@ fn open_on_system(
             limits,
             counts,
             close_wait: options.close_wait,
+            close_step: options.close_step,
             watch,
             heap_home,
             service_home: Arc::clone(&service_home),
@@ -482,6 +493,8 @@ pub struct BridgeDevice {
     limits: MemoryLimits,
     counts: ObjectCounts,
     close_wait: Duration,
+    /// The sleep of its destruction between two reads of the notifications in flight.
+    close_step: Duration,
     /// What it holds of its watcher, for its destruction.
     watch: WatchHold,
     /// The way back to the service point of the heaps their placers let go (P182).
@@ -970,7 +983,8 @@ impl BridgeDevice {
 impl Drop for BridgeDevice {
     /// Destroys the device (F3, P4), in this order: (1) the watcher arms nothing more; (2) one
     /// wait, at most `close_wait`, that every queue reaches the last value submitted on it, and
-    /// that every notification armed ran its block (the values armed pass none submitted);
+    /// that every notification armed ran its block (the values armed pass none submitted), read
+    /// again every `close_step`, sleeping between, never woken;
     /// (3) reached: everything is given back, the listener and the blocks a dead watcher gave
     /// back after the rest of what this body touches. Not reached (a GPU that does not finish):
     /// what the GPU may still read or write, the listener and the blocks included, is kept until
@@ -986,7 +1000,8 @@ impl Drop for BridgeDevice {
     fn drop(&mut self) {
         self.watch.stop_arming();
         let deadline = Instant::now() + self.close_wait;
-        let done = self.wait_all_done(deadline) && self.watch.notifications_done_by(deadline);
+        let done = self.wait_all_done(deadline)
+            && self.watch.notifications_done_by(deadline, self.close_step);
         // What a service point let go held: given back, or kept and counted (P183).
         let mut kept = self.service_home.close(done);
         if done {
@@ -3544,6 +3559,68 @@ mod tests {
             let kept = if reached { 1 } else { 1 + blocks };
             assert_eq!(Arc::strong_count(&shared), kept);
         }
+    }
+
+    /// `close_waits_for_notification_blocks_by_steps` (§3.11, F3, P81): the wait of the destruction
+    /// for the blocks of the notifications reads their count once when none is in flight; with one
+    /// that never ends, it says so only at its deadline, never before, sleeping by steps, so
+    /// reading at most once per step and twice more; with one that another thread ends, it ends at
+    /// most one read, so one step, later. A step of zero, which would spin, is refused at the
+    /// opening.
+    #[test]
+    fn close_waits_for_notification_blocks_by_steps() {
+        /// The step of the test, and the deadline of the case that never ends.
+        const STEP: Duration = Duration::from_millis(1);
+        const DEADLINE: Duration = Duration::from_millis(20);
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        let zero_step = OpenOptions {
+            close_step: Duration::ZERO,
+            ..options(ApiPath::Metal3)
+        };
+        assert_eq!(
+            open(adapter.registry_id, &zero_step).map(|_| ()).err(),
+            Some(BridgeError::InvalidDescription)
+        );
+        let opened = open(adapter.registry_id, &options(ApiPath::Metal3)).must();
+        let hold = &opened.device.watch;
+        let reads = hold.close_reads();
+        assert!(hold.notifications_done_by(Instant::now() + DEADLINE, STEP));
+        assert_eq!(hold.close_reads(), reads + 1, "nothing in flight: one read");
+        hold.set_in_flight(1);
+        let reads = hold.close_reads();
+        let began = Instant::now();
+        assert!(!hold.notifications_done_by(began + DEADLINE, STEP));
+        assert!(began.elapsed() >= DEADLINE, "said before its deadline");
+        let most = u64::try_from(DEADLINE.as_nanos() / STEP.as_nanos()).must() + 2;
+        assert!(
+            hold.close_reads() - reads <= most,
+            "more reads than steps: it spins"
+        );
+        let ending = hold.share();
+        let before = hold.close_reads();
+        let (lowered_at, done) = std::thread::scope(|scope| {
+            let lowering = scope.spawn(move || {
+                // Once the wait slept a step; the delay only bounds a fault.
+                let start = Instant::now();
+                while ending.close_reads() < before + 2 {
+                    assert!(start.elapsed() < FAULT_DELAY, "the wait never read");
+                    std::thread::yield_now();
+                }
+                let lowered_at = ending.close_reads();
+                ending.set_in_flight(0);
+                lowered_at
+            });
+            let done = hold.notifications_done_by(Instant::now() + FAULT_DELAY, STEP);
+            (lowering.join().must(), done)
+        });
+        assert!(done, "the block that ended is seen");
+        // The read counted before the end may have seen the count up: one read more after it.
+        assert!(
+            hold.close_reads() <= lowered_at + 2,
+            "more than one read after the end"
+        );
     }
 
     /// `watch_wait_times_out_only_at_its_deadline` (§3.11, P80): a wait of the watcher woken with

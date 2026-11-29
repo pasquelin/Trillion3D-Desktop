@@ -42,6 +42,11 @@ const NEUTRAL_BUFFER_BYTES: u64 = 1 << 16;
 /// `gpu.readback.max_rings`, which the engine declares and this crate does not see.
 const MAX_RINGS: usize = 64;
 
+/// The sleep of the destruction of a device of the tests between two reads of the notifications in
+/// flight: a value of the tests, not the default of `gpu.device.metal_close_step_us`, which the
+/// engine declares and this crate does not see.
+const CLOSE_STEP: Duration = Duration::from_millis(1);
+
 /// What a device of the tests reserves, on the path `api`.
 pub(crate) fn options(api: ApiPath) -> OpenOptions {
     OpenOptions {
@@ -53,6 +58,7 @@ pub(crate) fn options(api: ApiPath) -> OpenOptions {
         max_accels: 0,
         max_heaps: 16,
         close_wait: FAULT_DELAY,
+        close_step: CLOSE_STEP,
         snapshots: SNAPSHOTS,
         table_cases: 16,
         neutral_buffer_bytes: NEUTRAL_BUFFER_BYTES,
