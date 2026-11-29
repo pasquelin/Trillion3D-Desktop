@@ -573,8 +573,8 @@ impl<T> NativeTable<T> {
 
     /// Says the object of the slot of rank `rank` may be named by a batch: the service point made
     /// it resident and committed the residency set (P180). One `fetch_or` of the bit on the word;
-    /// `Release`: pairs with the read of the word. A slot retired meanwhile keeps the bit until
-    /// its release writes its next word, and no batch names a retired slot.
+    /// `Release`: pairs with the read of the word. A slot retired keeps the bit until its release
+    /// writes its next word (once no view names it), and no batch names a retired slot.
     pub(crate) fn mark_ready(&self, rank: usize) {
         if let Some(slot) = self.slots.get(rank) {
             slot.state.fetch_or(READY_BIT, Ordering::Release);
@@ -625,7 +625,8 @@ impl<T> NativeTable<T> {
             });
         }
         loop {
-            let marked = word(slot.generation, Status::Retiring, two_steps(live));
+            // The ready bit stays: a view still names the object, and its case waits for it.
+            let marked = word(slot.generation, Status::Retiring, two_steps(live)) | (live & READY_BIT);
             match target
                 .state
                 .compare_exchange(live, marked, Ordering::SeqCst, Ordering::SeqCst)
@@ -1130,6 +1131,22 @@ mod tests {
         table.first_step_done(view, 0).must();
         assert_eq!(release(&table, view), Ok(ReleaseStep::Freed));
         assert_eq!(release(&table, resource), Ok(ReleaseStep::Freed));
+    }
+
+    /// A resource made ready, then retired while a view made meanwhile names it, stays ready for
+    /// that view: its case is written at the next service point, never left neutral (P180).
+    #[test]
+    fn a_retired_resource_stays_ready_for_its_view() {
+        let (_epochs, table) = table(2);
+        let resource = table.reserve(None).must().publish(probe(0), true, true);
+        let view = table.reserve(Some(resource)).must();
+        let packed = view.slot().packed();
+        table.walk(table.take_published(), &mut |rank| table.mark_ready(rank));
+        // The view not yet published: it waits.
+        assert_eq!(table.view_wait(packed), ViewWait::NotYet);
+        table.retire(resource).must();
+        let view = view.publish(probe(1), true, false);
+        assert_eq!(table.view_wait(view.packed()), ViewWait::Ready);
     }
 
     /// `null_descriptor_before_destroy`: an object with a case is given back only after its
