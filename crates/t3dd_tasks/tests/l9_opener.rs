@@ -13,8 +13,8 @@ use l4_common::{one_level, until, within, workers};
 use t3dd_base::{ModuleName, Nanos};
 use t3dd_tasks::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, OwnedReport,
-    Scheduler, TaskContext, TaskError, TaskKind, TaskOpener, TaskPayload, ThreadKind, TimerHandle,
-    TimerSpec,
+    Scheduler, TaskContext, TaskError, TaskKind, TaskOpener, TaskOwner, TaskPayload, ThreadKind,
+    TimerHandle, TimerSpec,
 };
 
 /// How far after the test a timer of the test is due: an hour, in nanoseconds.
@@ -44,6 +44,14 @@ fn arm(
         period: None,
         tolerance_ns: None,
     })
+}
+
+/// The life `instance` of the module `module`.
+fn life(module: &'static str, instance: u32) -> TaskOwner {
+    TaskOwner {
+        module: ModuleName(module),
+        instance,
+    }
 }
 
 fn spec(name: &'static str) -> DedicatedSpec {
@@ -98,7 +106,7 @@ fn owned_timers_and_threads_are_closed_by_module() {
     within(|| -> Result<(), TaskError> {
         let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
         let opener = scheduler.task_opener();
-        let alpha = ModuleName("alpha");
+        let alpha = life("alpha", 1);
         arm(&scheduler, &opener, "test.alpha.first", "alpha")?;
         arm(&scheduler, &opener, "test.alpha.second", "alpha")?;
         let forgotten =
@@ -137,8 +145,9 @@ fn owned_timers_and_threads_are_closed_by_module() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// The close of one module leaves the timers and threads of another, and those opened for no
-/// module, as they were.
+/// The close of one life of a module leaves the timers and threads of another module, those
+/// opened for no module, and the threads of an earlier life of the same module, as they were;
+/// the timers of the module go, whatever life armed them.
 #[test]
 fn close_owned_leaves_other_modules() {
     within(|| -> Result<(), TaskError> {
@@ -146,22 +155,31 @@ fn close_owned_leaves_other_modules() {
         let opener = scheduler.task_opener();
         arm(&scheduler, &opener, "test.alpha.timer", "alpha")?;
         arm(&scheduler, &opener, "test.beta.timer", "beta")?;
-        let beta =
-            opener.spawn_dedicated_for(ModuleName("beta"), spec("test-beta"), until_asked())?;
+        let beta = opener.spawn_dedicated_for(life("beta", 2), spec("test-beta"), until_asked())?;
+        let earlier = opener.spawn_dedicated_for(
+            life("alpha", 1),
+            spec("test-alpha-earlier"),
+            until_asked(),
+        )?;
         let nobody = opener.spawn_dedicated(spec("test-nobody"), until_asked())?;
 
         let mut report = OwnedReport::default();
-        opener.close_owned(ModuleName("alpha"), &mut report);
+        opener.close_owned(life("alpha", 2), &mut report);
         assert_eq!(report.timers_disarmed, 1);
         assert_eq!(report.threads_asked, 0);
         assert!(report.still_running.is_empty());
         assert_eq!(armed(&scheduler), ["test.beta.timer"]);
         assert!(!beta.watch().stop_requested() && !beta.is_finished());
         assert!(!nobody.watch().stop_requested() && !nobody.is_finished());
+        assert!(
+            !earlier.watch().stop_requested() && !earlier.is_finished(),
+            "the close of a life reached a thread of a life before"
+        );
 
         beta.request_stop();
         nobody.request_stop();
-        assert!(ended(&beta) && ended(&nobody));
+        earlier.request_stop();
+        assert!(ended(&beta) && ended(&nobody) && ended(&earlier));
         let _ = scheduler.stop();
         Ok(())
     })
@@ -265,6 +283,85 @@ fn a_panicking_dedicated_thread_frees_its_place() {
         assert_eq!(dedicated(&scheduler), 1);
         after.request_stop();
         assert!(ended(&after));
+        let _ = scheduler.stop();
+        Ok(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Threads opened one per window, by index: the list shows each as `<name>-<index>`, each body
+/// reads its own index, a thread opened without one reads none.
+#[test]
+fn indexed_threads_are_listed_by_index() {
+    within(|| -> Result<(), TaskError> {
+        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
+        let opener = scheduler.task_opener();
+        let (told, indexes) = mpsc::channel::<Option<u32>>();
+        let mut threads = Vec::new();
+        for index in [0, 3] {
+            let told = told.clone();
+            threads.push(opener.spawn_dedicated_indexed_for(
+                life("window", 1),
+                spec("test-window"),
+                index,
+                Box::new(move |context| {
+                    let _ = told.send(context.index());
+                    while !context.should_stop() {
+                        std::thread::yield_now();
+                    }
+                }),
+            )?);
+        }
+        let plain = opener.spawn_dedicated(
+            spec("test-plain"),
+            Box::new(move |context| {
+                let _ = told.send(context.index());
+            }),
+        )?;
+        let mut read: Vec<Option<u32>> = indexes.iter().take(3).collect();
+        read.sort_unstable();
+        assert_eq!(read, [None, Some(0), Some(3)]);
+        let names: Vec<String> = scheduler
+            .thread_list()
+            .into_iter()
+            .map(|record| record.name)
+            .filter(|name| name.starts_with("test-window"))
+            .collect();
+        assert_eq!(names, ["test-window-0", "test-window-3"]);
+        assert_eq!(threads[0].watch().name(), "test-window");
+        assert!(ended(&plain));
+        for thread in &threads {
+            thread.request_stop();
+            assert!(ended(thread));
+        }
+        let _ = scheduler.stop();
+        Ok(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The threads still running of the lives of a module before a given one: those of the same
+/// module and of a smaller life only, and none once they ended.
+#[test]
+fn threads_of_earlier_lives_are_counted() {
+    within(|| -> Result<(), TaskError> {
+        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
+        let opener = scheduler.task_opener();
+        let earlier =
+            opener.spawn_dedicated_for(life("pad", 1), spec("test-pad-1"), until_asked())?;
+        let current =
+            opener.spawn_dedicated_for(life("pad", 2), spec("test-pad-2"), until_asked())?;
+        let other =
+            opener.spawn_dedicated_for(life("other", 1), spec("test-other"), until_asked())?;
+        assert_eq!(opener.threads_alive(ModuleName("pad"), 2), 1);
+        assert_eq!(opener.threads_alive(ModuleName("pad"), 1), 0);
+        earlier.request_stop();
+        assert!(ended(&earlier));
+        assert_eq!(opener.threads_alive(ModuleName("pad"), 2), 0);
+        for thread in [&current, &other] {
+            thread.request_stop();
+            assert!(ended(thread));
+        }
         let _ = scheduler.stop();
         Ok(())
     })

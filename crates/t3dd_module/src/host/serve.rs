@@ -8,7 +8,7 @@ use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ModuleName, Nanos};
 use t3dd_settings::FieldBits;
 use t3dd_settings::commands::SettingsService;
-use t3dd_tasks::{JobSpawner, JobTraits, TaskOpener};
+use t3dd_tasks::{JobSpawner, JobTraits, TaskOpener, TaskOwner};
 
 use super::board::StateByte;
 use super::history::{ChangeCause, RecordedState};
@@ -354,7 +354,11 @@ impl ModuleHost {
 
     /// Posts the preparation of the module at `place`, with `inputs`.
     fn post(&mut self, place: usize, inputs: PrepareInputs) -> Result<(), EngineError> {
+        // A new life of the module: its handles carry its number.
+        self.lives = self.lives.saturating_add(1);
+        let instance = self.lives;
         let module = &mut self.modules[place];
+        module.instance = instance;
         let name = module.present.name;
         let (Some(spawner), Some(opener)) = (&self.spawner, &self.opener) else {
             return Err(step_failed(
@@ -371,7 +375,13 @@ impl ModuleHost {
             module.present,
             inputs,
             (
-                ModuleOpener::new(opener.clone(), name),
+                ModuleOpener::new(
+                    opener.clone(),
+                    TaskOwner {
+                        module: name,
+                        instance,
+                    },
+                ),
                 self.board.outbox(place, name),
             ),
             (Arc::clone(&self.outcomes), self.clock),

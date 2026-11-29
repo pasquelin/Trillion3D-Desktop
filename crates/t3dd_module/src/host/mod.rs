@@ -75,6 +75,8 @@ struct Hosted {
     phase: Phase,
     /// What its installation registered, emptied by its stop.
     record: StartOutput,
+    /// The number of its current or last life: 0 before its first switch-on.
+    instance: u32,
 }
 
 /// The host of the modules of a program.
@@ -92,6 +94,8 @@ pub struct ModuleHost {
     /// The frozen registry of the commands, once attached: what a preparation reads, and where
     /// the changes of state are said.
     commands: Option<Arc<Registry>>,
+    /// The last number given to a life of a module: each switch-on takes the next.
+    lives: u32,
 }
 
 impl core::fmt::Debug for ModuleHost {
@@ -132,6 +136,7 @@ impl ModuleHost {
                 presence: ModulePresence::new_absent(),
                 phase: Phase::Off,
                 record: StartOutput::new(),
+                instance: 0,
             });
         }
         check_names(&modules)?;
@@ -174,6 +179,7 @@ impl ModuleHost {
             spawner: None,
             opener: None,
             commands: None,
+            lives: 0,
         })
     }
 

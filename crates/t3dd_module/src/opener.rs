@@ -52,7 +52,7 @@ use core::marker::PhantomData;
 use t3dd_base::{ModuleName, NanoDuration};
 use t3dd_tasks::{
     Band, DedicatedContext, DedicatedSpec, DedicatedThread, Lane, LaneSpec, TaskError, TaskKind,
-    TaskOpener, TaskPayload, TimerHandle, TimerSpec,
+    TaskOpener, TaskOwner, TaskPayload, TimerHandle, TimerSpec,
 };
 
 /// What a module opens of the scheduler, under its own name. Clonable and `Send`, never
@@ -61,24 +61,25 @@ use t3dd_tasks::{
 #[derive(Clone)]
 pub struct ModuleOpener {
     opener: TaskOpener,
-    module: ModuleName,
+    /// The module, and the life of it the handle was given to.
+    life: TaskOwner,
     /// Takes `Sync` away, and nothing else: no step can hold the handle.
     not_shared: PhantomData<Cell<()>>,
 }
 
 impl ModuleOpener {
-    /// The handle of `module`, over `opener`.
-    pub(crate) fn new(opener: TaskOpener, module: ModuleName) -> Self {
+    /// The handle of the life `life` of a module, over `opener`.
+    pub(crate) fn new(opener: TaskOpener, life: TaskOwner) -> Self {
         Self {
             opener,
-            module,
+            life,
             not_shared: PhantomData,
         }
     }
 
     /// The module it opens for.
     pub fn module(&self) -> ModuleName {
-        self.module
+        self.life.module
     }
 
     /// Opens a lane: it allocates its queue; the lane closes when it drops.
@@ -90,7 +91,7 @@ impl ModuleOpener {
         self.opener.open_lane(spec)
     }
 
-    /// Starts a dedicated thread, listed under the name of the module: after its stop, the
+    /// Starts a dedicated thread, listed under the module and its life: after its stop, the
     /// host asks it to stop if the module did not.
     ///
     /// # Errors
@@ -101,7 +102,31 @@ impl ModuleOpener {
         spec: DedicatedSpec,
         body: Box<dyn FnOnce(&DedicatedContext) + Send>,
     ) -> Result<DedicatedThread, TaskError> {
-        self.opener.spawn_dedicated_for(self.module, spec, body)
+        self.opener.spawn_dedicated_for(self.life, spec, body)
+    }
+
+    /// Starts one of several dedicated threads of the same spec — one per window, per output,
+    /// per device —, as `spawn_dedicated`: the list shows it as `<name>-<index>`, and its body
+    /// reads its index (`DedicatedContext::index`).
+    ///
+    /// # Errors
+    ///
+    /// As `spawn_dedicated`.
+    pub fn spawn_dedicated_indexed(
+        &self,
+        spec: DedicatedSpec,
+        index: u32,
+        body: Box<dyn FnOnce(&DedicatedContext) + Send>,
+    ) -> Result<DedicatedThread, TaskError> {
+        self.opener
+            .spawn_dedicated_indexed_for(self.life, spec, index, body)
+    }
+
+    /// The threads of the earlier lives of the module still running: a read, off a step, of
+    /// the list of the threads under its lock.
+    pub fn earlier_threads_alive(&self) -> u32 {
+        self.opener
+            .threads_alive(self.life.module, self.life.instance)
     }
 
     /// Arms a timer under the name of the module, whatever `spec.module` says: after its stop,
@@ -112,7 +137,7 @@ impl ModuleOpener {
     /// `task.timer_table_full`, `task.timer_period_invalid`, `task.stopping`.
     pub fn arm_timer(&self, spec: TimerSpec) -> Result<TimerHandle, TaskError> {
         self.opener.arm_timer(TimerSpec {
-            module: self.module,
+            module: self.life.module,
             ..spec
         })
     }
@@ -148,7 +173,8 @@ impl ModuleOpener {
 impl core::fmt::Debug for ModuleOpener {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ModuleOpener")
-            .field("module", &self.module)
+            .field("module", &self.life.module)
+            .field("instance", &self.life.instance)
             .finish_non_exhaustive()
     }
 }

@@ -260,10 +260,31 @@ pub(crate) fn most_dedicated_threads() -> usize {
     usize::try_from(most).unwrap_or(usize::MAX)
 }
 
-/// A thread listed: its record, and the module that opened it, when one did.
+/// The life of a module that opened a thread: the module, and the number of its switch-on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct TaskOwner {
+    /// The module.
+    pub module: ModuleName,
+    /// The number of its life: each switch-on of the module has its own, rising.
+    pub instance: u32,
+}
+
+/// What is kept beside the record of a dedicated thread: the name it was given, who opened it,
+/// and its index among the threads of that name (a window, an output, a device).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Opened {
+    /// The name of its spec; empty for a thread that is not dedicated.
+    pub(crate) name: &'static str,
+    /// The life of the module that opened it, when one did.
+    pub(crate) owner: Option<TaskOwner>,
+    /// Its index, when it was opened as one of several of the same name.
+    pub(crate) index: Option<u32>,
+}
+
+/// A thread listed: its record, and beside it, under the same lock, what opened it.
 struct Listed {
     record: ThreadRecord,
-    owner: Option<ModuleName>,
+    opened: Opened,
 }
 
 /// The list of the threads of the scheduler (amendment 6, point 1): a fixed table under an
@@ -293,15 +314,11 @@ impl ThreadRegistry {
 
     /// Takes a free place for `record`.
     pub(crate) fn enlist(&self, record: ThreadRecord) -> Result<Enlisted, TaskError> {
-        self.enlist_for(record, None)
+        self.enlist_for(record, Opened::default())
     }
 
-    /// Takes a free place for `record`, opened by the module `owner` when one did.
-    pub(crate) fn enlist_for(
-        &self,
-        record: ThreadRecord,
-        owner: Option<ModuleName>,
-    ) -> Result<Enlisted, TaskError> {
+    /// Takes a free place for `record`, with what opened it beside it.
+    fn enlist_for(&self, record: ThreadRecord, opened: Opened) -> Result<Enlisted, TaskError> {
         let mut records = lock(&self.records);
         let (at, place) = records
             .iter_mut()
@@ -310,7 +327,7 @@ impl ThreadRegistry {
             .ok_or(TaskError::TooManyThreads {
                 places: "the threads of the scheduler (`task.threads.per_place`)",
             })?;
-        *place = Some(Listed { record, owner });
+        *place = Some(Listed { record, opened });
         Ok(Enlisted {
             at,
             generation: self
@@ -351,15 +368,15 @@ impl ThreadRegistry {
         })
     }
 
-    /// Calls `each` under the lock for every thread still listed of the module `owner`, as it
-    /// was enlisted, with whether it was asked to stop. Off the frame.
-    fn each_owned(&self, owner: ModuleName, mut each: impl FnMut(Enlisted, bool)) {
+    /// Calls `each` under the lock for every thread still listed of the life `owner`, as it was
+    /// enlisted, with its static name and whether it was asked to stop. Off the frame.
+    fn each_owned(&self, owner: TaskOwner, mut each: impl FnMut(Enlisted, &'static str, bool)) {
         let records = lock(&self.records);
         for (at, listed) in records.iter().enumerate() {
             let Some(listed) = listed else {
                 continue;
             };
-            if listed.owner != Some(owner) {
+            if listed.opened.owner != Some(owner) {
                 continue;
             }
             let generation = self
@@ -367,8 +384,24 @@ impl ThreadRegistry {
                 .get(at)
                 .map_or(0, |generation| generation.load(Ordering::Acquire));
             let enlisted = Enlisted { at, generation };
-            each(enlisted, self.stop_asked(enlisted));
+            each(enlisted, listed.opened.name, self.stop_asked(enlisted));
         }
+    }
+
+    /// The threads still listed of the module `module` opened by a life before
+    /// `before_instance`. Off the frame: one walk of the list, under its lock.
+    pub(crate) fn alive_before(&self, module: ModuleName, before_instance: u32) -> u32 {
+        let count = lock(&self.records)
+            .iter()
+            .flatten()
+            .filter(|listed| {
+                listed
+                    .opened
+                    .owner
+                    .is_some_and(|owner| owner.module == module && owner.instance < before_instance)
+            })
+            .count();
+        u32::try_from(count).unwrap_or(u32::MAX)
     }
 
     /// Whether the thread enlisted as `enlisted` ended: one read, without the lock.
@@ -421,11 +454,13 @@ impl ThreadRegistry {
     }
 }
 
-/// What a dedicated thread's body receives.
+/// What a dedicated thread's body receives: the generation of its place, which its stop is
+/// read against, its name and its index.
 pub struct DedicatedContext {
     shared: Arc<Shared>,
     place: Enlisted,
     name: &'static str,
+    index: Option<u32>,
 }
 
 impl DedicatedContext {
@@ -434,9 +469,15 @@ impl DedicatedContext {
         self.shared.threads.stop_asked(self.place)
     }
 
-    /// Its name.
+    /// Its name, as its spec gives it.
     pub fn name(&self) -> &'static str {
         self.name
+    }
+
+    /// Its index among the threads of its name, when it was opened as one of several
+    /// (`TaskOpener::spawn_dedicated_indexed_for`): the list shows it as `<name>-<index>`.
+    pub fn index(&self) -> Option<u32> {
+        self.index
     }
 }
 
@@ -453,6 +494,7 @@ impl Drop for ReleaseOnEnd<'_> {
 pub struct DedicatedThread {
     shared: Arc<Shared>,
     place: Enlisted,
+    name: &'static str,
 }
 
 impl DedicatedThread {
@@ -472,6 +514,7 @@ impl DedicatedThread {
         ThreadWatch {
             shared: Arc::downgrade(&self.shared),
             place: self.place,
+            name: self.name,
         }
     }
 }
@@ -485,9 +528,15 @@ impl DedicatedThread {
 pub struct ThreadWatch {
     shared: Weak<Shared>,
     place: Enlisted,
+    name: &'static str,
 }
 
 impl ThreadWatch {
+    /// The name of the thread, as its spec gives it.
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
     /// Whether its body returned; true once the state of the scheduler is gone.
     pub fn is_finished(&self) -> bool {
         self.shared
@@ -514,32 +563,37 @@ impl ThreadWatch {
 impl core::fmt::Debug for ThreadWatch {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ThreadWatch")
+            .field("name", &self.name)
             .field("place", &self.place.at)
             .field("generation", &self.place.generation)
             .finish_non_exhaustive()
     }
 }
 
-/// Closes the threads the module `owner` opened and that still run: each one not asked to
-/// stop is asked now and counted in `asked`; a watch of each one already asked goes to
-/// `still_running`. Off the frame: one walk of the list, under its lock.
+/// Closes the threads the life `owner` of a module opened and that still run: each one not
+/// asked to stop is asked now and counted in `asked`; a watch of each one already asked goes to
+/// `still_running`. The threads of its other lives are left as they are. Off the frame: one
+/// walk of the list, under its lock.
 pub(crate) fn close_owned_threads(
     shared: &Arc<Shared>,
-    owner: ModuleName,
+    owner: TaskOwner,
     asked: &mut u32,
     still_running: &mut Vec<ThreadWatch>,
 ) {
-    shared.threads.each_owned(owner, |enlisted, already_asked| {
-        if already_asked {
-            still_running.push(ThreadWatch {
-                shared: Arc::downgrade(shared),
-                place: enlisted,
-            });
-        } else {
-            shared.threads.ask_stop(enlisted);
-            *asked = asked.saturating_add(1);
-        }
-    });
+    shared
+        .threads
+        .each_owned(owner, |enlisted, name, already_asked| {
+            if already_asked {
+                still_running.push(ThreadWatch {
+                    shared: Arc::downgrade(shared),
+                    place: enlisted,
+                    name,
+                });
+            } else {
+                shared.threads.ask_stop(enlisted);
+                *asked = asked.saturating_add(1);
+            }
+        });
 }
 
 /// Starts a dedicated thread through the provider (`Scheduler::spawn_dedicated`).
@@ -548,17 +602,20 @@ pub(crate) fn spawn_dedicated(
     spec: DedicatedSpec,
     body: Box<dyn FnOnce(&DedicatedContext) + Send>,
 ) -> Result<DedicatedThread, TaskError> {
-    spawn_dedicated_for(shared, None, spec, body)
+    spawn_dedicated_for(shared, (None, None), spec, body)
 }
 
-/// Starts a dedicated thread through the provider, listed as opened by the module `owner`
-/// when one did (`TaskOpener::spawn_dedicated_for`).
+/// Starts a dedicated thread through the provider, listed as opened by the life of a module
+/// and with an index when `owned` gives them (`TaskOpener::spawn_dedicated_for`,
+/// `TaskOpener::spawn_dedicated_indexed_for`). An index shows in the list as `<name>-<index>`;
+/// the system is given the name of the spec, which bounds its length.
 pub(crate) fn spawn_dedicated_for(
     shared: &Arc<Shared>,
-    owner: Option<ModuleName>,
+    owned: (Option<TaskOwner>, Option<u32>),
     spec: DedicatedSpec,
     body: Box<dyn FnOnce(&DedicatedContext) + Send>,
 ) -> Result<DedicatedThread, TaskError> {
+    let (owner, index) = owned;
     if shared.threads.dedicated() >= shared.tunables.max_dedicated() {
         return Err(TaskError::TooManyThreads {
             places: "the dedicated threads (`task.max_dedicated_threads`)",
@@ -571,7 +628,10 @@ pub(crate) fn spawn_dedicated_for(
     let stack_bytes = spec.stack_bytes.unwrap_or(rules.dedicated_stacks[role]);
     let enlisted = shared.threads.enlist_for(
         ThreadRecord {
-            name: spec.name.to_owned(),
+            name: index.map_or_else(
+                || spec.name.to_owned(),
+                |index| format!("{}-{index}", spec.name),
+            ),
             kind: ThreadKind::Dedicated(spec.role),
             requested: class,
             read_back: ReadBack::NotReadable,
@@ -584,13 +644,18 @@ pub(crate) fn spawn_dedicated_for(
             refusal: None,
             fallback: None,
         },
-        owner,
+        Opened {
+            name: spec.name,
+            owner,
+            index,
+        },
     )?;
     let place = enlisted.at;
     let context = DedicatedContext {
         shared: Arc::clone(shared),
         place: enlisted,
         name: spec.name,
+        index,
     };
     let spawned = shared.provider.spawn(
         spec.name,
@@ -610,6 +675,7 @@ pub(crate) fn spawn_dedicated_for(
     Ok(DedicatedThread {
         shared: Arc::clone(shared),
         place: enlisted,
+        name: spec.name,
     })
 }
 

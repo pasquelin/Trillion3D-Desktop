@@ -20,7 +20,7 @@ use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::lane::{Lane, LaneSpec};
 use crate::participant::{Poster, Shared, TaskError, post};
 use crate::queue::Band;
-use crate::threads::{DedicatedContext, DedicatedSpec, DedicatedThread, ThreadWatch};
+use crate::threads::{DedicatedContext, DedicatedSpec, DedicatedThread, TaskOwner, ThreadWatch};
 use crate::timer::{TimerHandle, TimerSpec};
 
 /// What `TaskOpener::close_owned` did for a module: the timers it disarmed, the threads it
@@ -79,19 +79,48 @@ impl TaskOpener {
         crate::threads::spawn_dedicated(&self.shared()?, spec, body)
     }
 
-    /// Starts a dedicated thread for the module `module`, as `spawn_dedicated`: the list of the
-    /// threads notes the module, which `close_owned` reads.
+    /// Starts a dedicated thread for the life `owner` of a module, as `spawn_dedicated`: the
+    /// list of the threads notes the module and its life, which `close_owned` and
+    /// `threads_alive` read.
     ///
     /// # Errors
     ///
-    /// `task.too_many_threads` past `task.max_dedicated_threads`; `task.thread_spawn_failed`.
+    /// `task.too_many_threads` past `task.max_dedicated_threads`; `task.thread_spawn_failed`;
+    /// `task.stopping`.
     pub fn spawn_dedicated_for(
         &self,
-        module: ModuleName,
+        owner: TaskOwner,
         spec: DedicatedSpec,
         body: Box<dyn FnOnce(&DedicatedContext) + Send>,
     ) -> Result<DedicatedThread, TaskError> {
-        crate::threads::spawn_dedicated_for(&self.shared()?, Some(module), spec, body)
+        crate::threads::spawn_dedicated_for(&self.shared()?, (Some(owner), None), spec, body)
+    }
+
+    /// Starts one of several dedicated threads of the same spec — one per window, per output
+    /// or per device — for the life `owner` of a module, as `spawn_dedicated_for`: the list
+    /// shows it as `<name>-<index>`, and its body reads its index (`DedicatedContext::index`).
+    ///
+    /// # Errors
+    ///
+    /// As `spawn_dedicated_for`.
+    pub fn spawn_dedicated_indexed_for(
+        &self,
+        owner: TaskOwner,
+        spec: DedicatedSpec,
+        index: u32,
+        body: Box<dyn FnOnce(&DedicatedContext) + Send>,
+    ) -> Result<DedicatedThread, TaskError> {
+        crate::threads::spawn_dedicated_for(&self.shared()?, (Some(owner), Some(index)), spec, body)
+    }
+
+    /// The threads of the module `module` still running that a life before `before_instance`
+    /// opened: what a switch-on reads before it opens again what the life before held. Off the
+    /// frame: one walk of the list of the threads, under its lock; 0 once the scheduler is
+    /// gone.
+    pub fn threads_alive(&self, module: ModuleName, before_instance: u32) -> u32 {
+        self.shared.upgrade().map_or(0, |shared| {
+            shared.threads.alive_before(module, before_instance)
+        })
     }
 
     /// Posts a task of fixed payload from a thread that does not participate, as
@@ -141,21 +170,23 @@ impl TaskOpener {
             .is_some_and(|shared| crate::timer::retime_timer(&shared, timer, period, None))
     }
 
-    /// Closes what the module `module` still holds, after its stop: every timer of its name
-    /// still armed is disarmed; every thread opened for it still running and never asked to
-    /// stop is asked; a watch of every thread asked before and still running goes to
-    /// `report`, which this call adds to. It never waits for a thread. Off the frame: one walk
-    /// of the timers (atomic reads) and one of the threads, under the lock of their list.
-    pub fn close_owned(&self, module: ModuleName, report: &mut OwnedReport) {
+    /// Closes what the life `owner` of a module still holds, after its stop: every timer of the
+    /// module still armed is disarmed (those of a life before were disarmed at its own stop);
+    /// every thread this life opened still running and never asked to stop is asked; a watch of
+    /// every thread of this life asked before and still running goes to `report`, which this
+    /// call adds to. The threads of a life before are neither asked nor watched again. It never
+    /// waits for a thread. Off the frame: one walk of the timers (atomic reads) and one of the
+    /// threads, under the lock of their list.
+    pub fn close_owned(&self, owner: TaskOwner, report: &mut OwnedReport) {
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
         report.timers_disarmed = report
             .timers_disarmed
-            .saturating_add(crate::timer::close_owned_timers(&shared, module));
+            .saturating_add(crate::timer::close_owned_timers(&shared, owner.module));
         crate::threads::close_owned_threads(
             &shared,
-            module,
+            owner,
             &mut report.threads_asked,
             &mut report.still_running,
         );
@@ -331,7 +362,11 @@ mod tests {
         let fixed_after = opener.spawn_fixed(&MARK_FIXED, TaskPayload([0; 4]), Band::Deferred);
         assert!(matches!(fixed_after, Err(TaskError::Stopping)));
         let mut report = crate::OwnedReport::default();
-        opener.close_owned(ModuleName("test"), &mut report);
+        let owner = crate::TaskOwner {
+            module: ModuleName("test"),
+            instance: 1,
+        };
+        opener.close_owned(owner, &mut report);
         assert_eq!((report.timers_disarmed, report.threads_asked), (0, 0));
         Ok(())
     }
