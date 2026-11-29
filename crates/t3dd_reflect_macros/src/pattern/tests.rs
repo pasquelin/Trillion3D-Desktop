@@ -5,12 +5,12 @@
 use t3dd_base::{BuildSetting, BuildSettingFault, BuildSettingRefusal};
 
 use super::automaton::{Tables, tables};
-use super::syntax::{Inst, Program, Shorthand, compile};
+use super::syntax::{Inst, PATTERN_INTERVALS_MOST, PATTERN_LOOP_MOST, Program, Shorthand, compile};
 use super::tables::{
     DEAD_ROW, END_COLUMNS, FOUND_ROW, PATTERN_INDEX_LIMIT, PATTERN_PROGRAM_CAPACITY,
-    PROGRAM_CAPACITY_SETTING, search,
+    PATTERN_TABLE_ENTRIES_MOST, PROGRAM_CAPACITY_SETTING, search,
 };
-use super::{PatternError, compiled, pattern_expression};
+use super::{PatternError, compiled, pattern_expression, refusal};
 
 /// Whether the tables find their pattern in `text`, by the search the reflection ships.
 fn found(tables: &Tables, text: &str) -> bool {
@@ -378,6 +378,57 @@ fn an_automaton_past_its_table_is_refused() -> Result<(), String> {
     assert!(tables(&program_of(4)?).is_ok());
     assert_eq!(tables(&program_of(16)?).err(), Some(PatternError::Table));
     Ok(())
+}
+
+#[test]
+fn each_refusal_says_what_to_write() -> Result<(), String> {
+    let capacity = usize::try_from(PATTERN_INDEX_LIMIT).map_err(|error| error.to_string())?;
+    let said = |pattern: &str| match compiled(pattern, capacity) {
+        Ok(_) => Err(format!("`{pattern}` was admitted")),
+        Err(error) => Ok(refusal(error, "this pattern")),
+    };
+    let holds = |text: &str, part: &str| {
+        if text.contains(part) {
+            Ok(())
+        } else {
+            Err(format!("`{part}` is not in: {text}"))
+        }
+    };
+    // Past its table while it is built, though its finished table would be small; anchored at
+    // its start, the same pattern is admitted.
+    let table = said("a[ab]{16}")?;
+    holds(
+        &table,
+        &format!(
+            "this pattern makes an automaton of more than {PATTERN_TABLE_ENTRIES_MOST} entries \
+             in its table while it is built, before it is made minimal"
+        ),
+    )?;
+    holds(
+        &table,
+        "anchor it at its start with `^`, or write fewer counted repetitions",
+    )?;
+    assert!(compiled("^a[ab]{16}", capacity).is_ok());
+    // A loop that spans more instructions than a relative jump reaches.
+    let span = said(&format!("(?:a{{{}}})*", PATTERN_LOOP_MOST + 1))?;
+    holds(
+        &span,
+        &format!(
+            "this pattern has a loop or an alternative of more than {PATTERN_LOOP_MOST} \
+             instructions"
+        ),
+    )?;
+    holds(&span, "write fewer repetitions inside it")?;
+    // More intervals in its classes than an index reaches.
+    let intervals = said(&format!("[{}]", "a".repeat(PATTERN_INTERVALS_MOST + 1)))?;
+    holds(
+        &intervals,
+        &format!("this pattern holds more than {PATTERN_INTERVALS_MOST} intervals in its classes"),
+    )?;
+    holds(
+        &intervals,
+        "write its classes with fewer characters and ranges",
+    )
 }
 
 #[test]
