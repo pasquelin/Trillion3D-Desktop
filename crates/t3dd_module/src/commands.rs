@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{ModuleName, Nanos, TickIndex};
+use t3dd_base::{ModuleName, TickIndex};
 use t3dd_collections::ContentHash;
 use t3dd_command::{CommandError, EVENT_PAYLOAD_WORDS, InvocationId, Registry};
 
@@ -54,15 +54,18 @@ fn name_head(text: &str) -> u64 {
 }
 
 /// Emits `topic` for the module `name` at `place`, with `more` after its place and the head of
-/// its name: a lookup of the topic, at a change of state only.
+/// its name.
 fn emit(registry: &Registry, topic: &str, place: u64, name: ModuleName, more: (u64, u64)) {
+    emit_words(registry, topic, &[place, name_head(name.0), more.0, more.1]);
+}
+
+/// Emits `topic` with `given` as the first words of its payload, the others 0: a lookup of
+/// the topic, at a change of state only.
+fn emit_words(registry: &Registry, topic: &str, given: &[u64]) {
     if let Some(topic) = registry.topic(topic) {
         let mut words = [0; EVENT_PAYLOAD_WORDS];
-        for (slot, word) in words
-            .iter_mut()
-            .zip([place, name_head(name.0), more.0, more.1])
-        {
-            *slot = word;
+        for (slot, word) in words.iter_mut().zip(given) {
+            *slot = *word;
         }
         registry.emit(
             topic,
@@ -90,22 +93,17 @@ pub(crate) fn say_change(registry: &Registry, name: ModuleName, change: &ModuleC
     );
 }
 
-/// Says the module `name` at `place` waits, blocked, missing `capability`: `module.blocked`.
-pub(crate) fn say_blocked(registry: &Registry, place: usize, name: ModuleName, capability: &str) {
+/// Says the module at `place` waits, blocked, missing `capability`: `module.blocked`, with the
+/// head of the hash of the name of the capability.
+pub(crate) fn say_blocked(registry: &Registry, place: usize, capability: &str) {
     let place = u64::try_from(place).unwrap_or(u64::MAX);
-    emit(
-        registry,
-        BLOCKED.name,
-        place,
-        name,
-        (name_head(capability), 0),
-    );
+    emit_words(registry, BLOCKED.name, &[place, name_head(capability)]);
 }
 
-/// Says the module `name` at `place`, blocked, was prepared again at `at`: `module.unblocked`.
-pub(crate) fn say_unblocked(registry: &Registry, place: usize, name: ModuleName, at: Nanos) {
+/// Says the module at `place`, blocked, was prepared again: `module.unblocked`.
+pub(crate) fn say_unblocked(registry: &Registry, place: usize) {
     let place = u64::try_from(place).unwrap_or(u64::MAX);
-    emit(registry, UNBLOCKED.name, place, name, (0, at.0));
+    emit_words(registry, UNBLOCKED.name, &[place]);
 }
 
 /// Says what a module left after its stop, kind by kind: `module.stop_left_over`.
@@ -595,8 +593,8 @@ mod set {
         })
     }
 
-    /// The words of an event of the domain: the place of the module, the head of the hash of
-    /// its name, then two words of the topic.
+    /// The words of an event of the domain: the place of the module, its subject, then the
+    /// words of the topic.
     #[t3dd_command::command_result]
     #[reflect(name = "module.event_words", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -628,14 +626,15 @@ mod set {
 
     /// A module waits, blocked: what it needs to run is missing; the journal says why.
     ///
-    /// Its place, the head of the hash of its name, the head of the hash of the capability it
-    /// misses, and 0.
+    /// Its place, then the head of the hash of the name of the capability it misses. The
+    /// journal names the module, the capability and the reason in clear, with the command
+    /// that asked the module on.
     #[event_topic(name = "module.blocked")]
     pub type Blocked = ModuleEventWords;
 
     /// A module that waited blocked was prepared again: it is installed as any switch-on.
     ///
-    /// Its place, the head of the hash of its name, 0 and the instant.
+    /// Its place alone.
     #[event_topic(name = "module.unblocked")]
     pub type Unblocked = ModuleEventWords;
 }

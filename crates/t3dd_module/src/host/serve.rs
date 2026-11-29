@@ -541,7 +541,7 @@ impl ModuleHost {
                 if core::mem::take(&mut module.was_blocked)
                     && let Some(commands) = &self.commands
                 {
-                    crate::commands::say_unblocked(commands, place, name, self.clock.now());
+                    crate::commands::say_unblocked(commands, place);
                 }
                 Ok(())
             }
@@ -549,20 +549,23 @@ impl ModuleHost {
                 // Its life stays: its handles, its outbox and its threads live on.
                 module.phase = Phase::Blocked(blocked.keep);
                 module.was_blocked = true;
+                let mut invocation = 0;
                 if let Some(entry) = self.board.entries.get(place) {
                     entry.set_blocked(blocked.capability);
+                    invocation = entry.asked().1;
                 }
                 let reason = blocked.reason.to_string();
                 t3dd_journal::journal!(
                     warn,
                     "module",
-                    "module.blocked: the module {} waits, blocked: it misses {} ({})",
+                    "module.blocked: the module {} waits, blocked: it misses {} ({}); asked on by the invocation {}",
                     name.0,
                     blocked.capability,
-                    reason.as_str()
+                    reason.as_str(),
+                    invocation
                 );
                 if let Some(commands) = &self.commands {
-                    crate::commands::say_blocked(commands, place, name, blocked.capability);
+                    crate::commands::say_blocked(commands, place, blocked.capability);
                 }
                 Ok(())
             }
