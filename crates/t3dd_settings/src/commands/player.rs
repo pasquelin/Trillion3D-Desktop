@@ -33,7 +33,7 @@ use crate::commands::session::{
 use crate::decl::Source;
 use crate::file::{
     FileLimits, KeptEntries, SettingsFileError, UserFilePlace, parse_player_file,
-    read_settings_text, set_aside_unreadable, write_player_file,
+    read_settings_text, set_aside_unreadable, stamp_of_today, write_player_file,
 };
 use crate::own::RegistrySettings;
 use crate::registry::types::{
@@ -448,7 +448,7 @@ pub(crate) fn user_save_run(
         // A file that cannot be read (too big, not UTF-8) is set aside, as at the start
         // (`docs/design/reglages.md` §3.13, amendment 18, point 4), then written anew.
         Err(SettingsFileError::Invalid(_)) if !dry_run => {
-            set_aside_unreadable(&mut ctx.files(), &path, &suffix, &today())
+            set_aside_unreadable(&mut ctx.files(), &path, &suffix, &stamp_of_today())
                 .map_err(|error| settings_file_error(&error))?;
             None
         }
@@ -516,17 +516,6 @@ pub(crate) fn user_save_run(
     result.written = written;
     Ok(JobStep::Done)
 }
-
-/// The date of today, `2026-11-24`: the stamp of a file set aside.
-fn today() -> String {
-    let mut text = [0_u8; t3dd_base::UTC_TIME_TEXT_BYTES];
-    t3dd_base::UtcClock::now().write_text(&mut text);
-    String::from_utf8_lossy(&text[..DATE_BYTES]).into_owned()
-}
-
-/// Fixed (standard): the bytes of a date at the head of a UTC time written as text, the
-/// calendar date of ISO 8601 (`2026-11-24`).
-const DATE_BYTES: usize = 10;
 
 /// The end applied of `setting.user.save`, at S2: the profile marked written when nothing
 /// changed since the copy, due again otherwise; a write that failed is tried again later.
