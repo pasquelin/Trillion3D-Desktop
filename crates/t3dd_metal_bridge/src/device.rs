@@ -248,19 +248,43 @@ fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: FloorVerdict) ->
         },
         Some(_) => system,
     };
+    let (low_power, removable, headless) = mac_facts(device);
     AdapterInfo {
         registry_id: device.registryID(),
         name: device.name().to_string(),
         unified_memory: device.hasUnifiedMemory(),
-        low_power: device.isLowPower(),
-        removable: device.isRemovable(),
-        headless: device.isHeadless(),
+        low_power,
+        removable,
+        headless,
         family,
         metal4: device.supportsFamily(MTLGPUFamily::Metal4),
         max_buffer_bytes: u64::try_from(device.maxBufferLength()).unwrap_or(u64::MAX),
         recommended_working_set_bytes: device.recommendedMaxWorkingSetSize(),
         floor,
     }
+}
+
+/// Low power, removable, headless: three facts of the device read under macOS alone (§3.6), the
+/// headers of the device of Metal marking them unavailable on iOS, and so on tvOS and visionOS.
+#[cfg(target_os = "macos")]
+fn mac_facts(device: &ProtocolObject<dyn MTLDevice>) -> (bool, bool, bool) {
+    (
+        device.isLowPower(),
+        device.isRemovable(),
+        device.isHeadless(),
+    )
+}
+
+/// Fixed (standard): low power, removable, headless, without a reading, on the systems that do
+/// not have the three messages (§3.6): they serve only the choice among several adapters, and
+/// these systems give one, which drives their screen.
+#[cfg(not(target_os = "macos"))]
+const ONE_ADAPTER_FACTS: (bool, bool, bool) = (false, false, false);
+
+/// The three facts of the device read under macOS alone (§3.6): none read here.
+#[cfg(not(target_os = "macos"))]
+fn mac_facts(_device: &ProtocolObject<dyn MTLDevice>) -> (bool, bool, bool) {
+    ONE_ADAPTER_FACTS
 }
 
 /// What the opening of a device reserves: every size here is a setting of the engine, given by
