@@ -1,0 +1,76 @@
+//! The contract of a backend: a few trait objects, called at cold boundaries only, never per
+//! command and never generic across crates. A realization (Metal, Vulkan, Direct3D 12, the
+//! reference backend, a console's) implements them; everything else is common and written
+//! once in this crate.
+
+use core::any::Any;
+
+use t3dd_collections::NameId;
+
+use crate::model::error::GpuError;
+use crate::model::handles::AdapterId;
+use crate::model::identity::GpuAdapterInfo;
+use crate::model::path::PathForces;
+use crate::settings::base::{MetalApi, VulkanBinding};
+
+/// What a runtime of a headset imposes on the device, as plain values read by the module
+/// `xr`: no type of the runtime's API enters this crate.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct RuntimeConstraints {
+    /// The extensions of the instance the runtime asks for.
+    pub instance_extensions: Box<[NameId]>,
+    /// The extensions of the device the runtime asks for.
+    pub device_extensions: Box<[NameId]>,
+    /// The bounds of the API version the runtime takes, lowest and highest, each as the API
+    /// of the device numbers its versions.
+    pub api_version: (u32, u32),
+    /// The adapter the runtime imposes, if it imposes one.
+    pub adapter: Option<AdapterId>,
+}
+
+/// How a device opens: the values of the settings it reads, taken once by the module.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct DeviceOptions {
+    /// What the settings force on the table of paths.
+    pub paths: PathForces,
+    /// Which Metal the device speaks (`gpu.metal.api`); read under Metal alone.
+    pub metal_api: MetalApi,
+    /// The way of binding under Vulkan (`gpu.vulkan.binding`); read under Vulkan alone.
+    pub vulkan_binding: VulkanBinding,
+    /// What a headset's runtime imposes, when the module `xr` opens the device.
+    pub runtime: Option<RuntimeConstraints>,
+}
+
+/// The system's side of a backend: lists the adapters and opens devices. Called at start,
+/// when the list of adapters changes, and at each opening: never in a frame.
+pub trait GpuBackend: Send {
+    /// Lists the adapters, their capabilities and identities. Off the frame, may allocate.
+    /// `driver.os_version` is left 0: the system writes it from the fact `os.version`.
+    ///
+    /// # Errors
+    ///
+    /// What the API refused, by its code.
+    fn adapters(&mut self) -> Result<Vec<GpuAdapterInfo>, GpuError>;
+
+    /// Opens a device on `adapter`.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.adapter_not_found` when the adapter left; what the API refused, by its code.
+    fn open(
+        &mut self,
+        adapter: AdapterId,
+        options: &DeviceOptions,
+    ) -> Result<Box<dyn DeviceBackend>, GpuError>;
+
+    /// The realization itself, read through `GpuSystem::realization` only: cold, so that a
+    /// realization's own free functions reach their concrete type; never the trait.
+    fn as_any(&self) -> &dyn Any;
+}
+
+/// The device's side of a backend: what an open device asks of its realization.
+pub trait DeviceBackend: Send + Sync {
+    /// The realization's device itself, read through `GpuDevice::realization` only: cold,
+    /// never on the path of an image.
+    fn as_any(&self) -> &dyn Any;
+}

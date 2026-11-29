@@ -1,0 +1,137 @@
+//! The refusals of the layer: one code each, one meaning each, the Rust variant named alike.
+//!
+//! An error is small and `Copy`: it carries only static texts and numbers, so that giving it
+//! back allocates nothing. Each code says what to do in its documentation; the commands carry
+//! the same text to whoever called them.
+
+use core::fmt;
+
+use t3dd_base::{ErrorCode, HasErrorCode};
+
+use crate::model::handles::AdapterId;
+
+/// The codes of the domain `gpu` that the device and its adapters give.
+pub mod codes {
+    use t3dd_base::ErrorCode;
+
+    t3dd_base::error_code!(
+        /// An adapter under the floor of its API: listed with what it misses, never chosen.
+        /// What to do: choose an adapter whose verdict is `meets` (`gpu.adapter.list`).
+        pub ADAPTER_BELOW_FLOOR = "gpu.adapter_below_floor"
+    );
+    t3dd_base::error_code!(
+        /// The adapter asked for no longer exists when the device opens. What to do: read the
+        /// adapters again (`gpu.adapter.reread`) and choose one of the list.
+        pub ADAPTER_NOT_FOUND = "gpu.adapter_not_found"
+    );
+    t3dd_base::error_code!(
+        /// A path the device does not carry, or that a setting turned off. What to do: read
+        /// its reason (`gpu.capability.get`), and change the setting that forces it.
+        pub PATH_BLOCKED = "gpu.path_blocked"
+    );
+    t3dd_base::error_code!(
+        /// The API refused to make an object. What to do: read the journal of the device.
+        pub NATIVE_REFUSED = "gpu.native_refused"
+    );
+
+    /// Every code of this list, in the order above.
+    pub static ALL: &[&ErrorCode] = &[
+        &ADAPTER_BELOW_FLOOR,
+        &ADAPTER_NOT_FOUND,
+        &PATH_BLOCKED,
+        &NATIVE_REFUSED,
+    ];
+}
+
+/// A refusal of the layer.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GpuError {
+    /// `gpu.adapter_below_floor`: the adapter misses what the floor asks; `missing` is a dotted
+    /// path of the published fact and the value asked (`gpu.family.apple7`,
+    /// `system.version`).
+    AdapterBelowFloor {
+        /// The adapter refused.
+        adapter: AdapterId,
+        /// What it misses.
+        missing: &'static str,
+    },
+    /// `gpu.adapter_not_found`: no adapter of the list has this identifier.
+    AdapterNotFound {
+        /// The identifier asked for.
+        adapter: AdapterId,
+    },
+    /// `gpu.path_blocked`: a path the device does not carry or a setting turned off.
+    PathBlocked {
+        /// The capability, as the table of paths names it.
+        capability: &'static str,
+        /// Why, in words.
+        reason: &'static str,
+    },
+    /// `gpu.native_refused`: the API refused to make an object.
+    NativeRefused {
+        /// What the API was asked to make.
+        object: &'static str,
+    },
+}
+
+impl HasErrorCode for GpuError {
+    fn code(&self) -> ErrorCode {
+        match self {
+            Self::AdapterBelowFloor { .. } => codes::ADAPTER_BELOW_FLOOR,
+            Self::AdapterNotFound { .. } => codes::ADAPTER_NOT_FOUND,
+            Self::PathBlocked { .. } => codes::PATH_BLOCKED,
+            Self::NativeRefused { .. } => codes::NATIVE_REFUSED,
+        }
+    }
+}
+
+impl fmt::Display for GpuError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let code = self.code();
+        match self {
+            Self::AdapterBelowFloor { adapter, missing } => write!(
+                f,
+                "{code}: adapter {adapter} misses {missing}; choose an adapter that meets the floor"
+            ),
+            Self::AdapterNotFound { adapter } => write!(
+                f,
+                "{code}: no adapter {adapter}; read the adapters again and choose one of the list"
+            ),
+            Self::PathBlocked { capability, reason } => {
+                write!(f, "{code}: {capability} is blocked: {reason}")
+            }
+            Self::NativeRefused { object } => {
+                write!(f, "{code}: the API refused to make {object}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for GpuError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_refusal_gives_its_own_code() {
+        let refusals = [
+            GpuError::AdapterBelowFloor {
+                adapter: AdapterId(1),
+                missing: "gpu.family.apple7",
+            },
+            GpuError::AdapterNotFound {
+                adapter: AdapterId(1),
+            },
+            GpuError::PathBlocked {
+                capability: "alias",
+                reason: "off",
+            },
+            GpuError::NativeRefused { object: "device" },
+        ];
+        for (refusal, code) in refusals.iter().zip(codes::ALL) {
+            assert_eq!(refusal.code(), **code);
+            assert!(refusal.to_string().starts_with(code.as_str()));
+        }
+    }
+}
