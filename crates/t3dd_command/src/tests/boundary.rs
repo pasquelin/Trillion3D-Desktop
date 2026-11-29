@@ -230,6 +230,26 @@ fn busy_delay_follows_its_setting() -> Outcome {
 }
 
 #[test]
+fn the_boundary_report_gives_the_deadline_of_its_reads() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    // A budget without limit: the reads have no deadline.
+    assert_eq!(track.budget.budget_ns(), None);
+    assert_eq!(track.step(&registry).reads_deadline, Nanos(u64::MAX));
+    // A budget: its end, from the instant the boundary began.
+    track.budget = BoundaryBudget::with_defaults(STEP_NS);
+    let budget_ns = track.budget.budget_ns().ok_or("a budget with a limit")?;
+    let before = registry.clock.now().0;
+    let deadline = track.step(&registry).reads_deadline.0;
+    let after = registry.clock.now().0;
+    assert!(
+        (before + budget_ns..=after + budget_ns).contains(&deadline),
+        "{before} + {budget_ns} <= {deadline} <= {after} + {budget_ns}"
+    );
+    Ok(())
+}
+
+#[test]
 fn track_opened_again_keeps_the_places_of_its_queue() -> Outcome {
     use crate::settings::bounds::INBOUND_CAPACITY_LEAST;
     use core::sync::atomic::Ordering;
@@ -238,10 +258,12 @@ fn track_opened_again_keeps_the_places_of_its_queue() -> Outcome {
     values.inbound_capacity = first;
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
     let mut track = Track::open(&registry, MAIN)?;
-    let places = track.commands.inbound_places();
+    let queue_places = || registry.track(MAIN).map(|main| main.places);
+    let places = queue_places().ok_or("the queue of the main track")?;
     assert_eq!(u32::try_from(places.get())?, first);
     // Closed, the setting changed smaller then larger, opened again: the queue it keeps is
-    // the one of its first opening, and so are the places its tables are sized by.
+    // the one of its first opening, and so are the places its tables are sized by (the
+    // full queue below is taken in one boundary).
     for changed in [INBOUND_CAPACITY_LEAST, 2 * first] {
         registry.close_track(MAIN);
         registry
@@ -249,9 +271,9 @@ fn track_opened_again_keeps_the_places_of_its_queue() -> Outcome {
             .inbound_capacity
             .store(changed, Ordering::Relaxed);
         track.commands = registry.open_track(MAIN, &track.limits)?;
-        assert_eq!(track.commands.inbound_places(), places, "after {changed}");
+        assert_eq!(queue_places(), Some(places), "after {changed}");
     }
-    track.world = TestWorld::new(&track.limits, track.commands.inbound_places());
+    track.world = TestWorld::new(&track.limits, &track.commands);
     // A full queue: every call taken, none lost, none refused.
     let mut source = interface();
     for value in 1..=first {
@@ -319,7 +341,7 @@ fn tracks_boundaries_share_nothing() -> Outcome {
         (Some(0), Some(0))
     );
     assert_eq!((first.world.value, second.world.value), (1, 2));
-    let mut lent = TestWorld::new(&first.limits, LEAST_INBOUND_PLACES);
+    let mut lent = TestWorld::lent(&first.limits);
     let report = crate::boundary::apply_global_writes(
         &registry,
         crate::boundary::GlobalInput {
@@ -329,7 +351,7 @@ fn tracks_boundaries_share_nothing() -> Outcome {
             waiting: &mut waiting,
             ids: &mut first.commands.ids,
             record: registry.open_global_record().as_mut(),
-            deadline: t3dd_base::Nanos(u64::MAX),
+            budget: None,
         },
     );
     assert_eq!(report.applied, 1);

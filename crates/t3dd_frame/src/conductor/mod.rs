@@ -3,8 +3,7 @@
 //! back-pressure, the track hook, the lockstep cycle, the output stages and their load,
 //! and the mode driven by a host, which never waits.
 //!
-//! Written by the lot frame-L2 (`docs/design/frame.md` §3.5, §3.6, §3.8, §3.15, §3.16,
-//! §3.17 point 9, amendment 7).
+//! `docs/design/frame.md` §3.5, §3.6, §3.8, §3.15, §3.16, §3.17.
 //!
 //! The conductor only decides. At each wake it reads the clock once, takes back the lots
 //! that came back (by a queue without lock), launches for each track at home its lot of
@@ -28,7 +27,7 @@ mod port;
 mod service;
 mod waiter;
 
-pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT};
+pub use config::{ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackClockSettings};
 pub(crate) use config::{count_out_of_range, room_within_limit, wide};
 pub use cycle::{
     ConductorStatus, ConductorStop, CycleReport, FrameConductor, ImageOutcome, LockstepPhase,
@@ -39,7 +38,9 @@ pub use futex::FutexDeadlineWaiter;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use helper::{HelperSleep, HelperSleepWaiter};
 pub use hook::{LotChoice, TrackHook};
-pub use lot::{ImageInput, MainServiceLoad, ServiceLoad, SleepRequest, TrackLot};
+pub use lot::{
+    ClockReload, ImageInput, LotBudget, MainServiceLoad, ServiceLoad, SleepRequest, TrackLot,
+};
 pub use mail::{RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns, SettingsRoute};
 pub use output::{FrameLoad, ImageReport, ImageRequest, LoadLimit, OutputId, OutputStage};
 pub use port::{FrameCompletionPort, LotKind, LotKinds, RunEndHook};

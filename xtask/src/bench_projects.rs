@@ -25,7 +25,7 @@ use conformity_check::toml_document::{Document, Value};
 
 use crate::crate_graph::maintainer_rules::BENCH_LICENCE_EXCLUSIONS;
 use crate::error::{Error, Result};
-use crate::process;
+use crate::process::{self, say};
 use crate::workspace::MANIFEST;
 
 /// The folder of the projects, relative to the root of the repository.
@@ -33,7 +33,7 @@ const BENCH: &str = "bench";
 /// The library of the machine side: a member of the workspace, checked by its steps.
 const MEMBER: &str = "bench/shared";
 /// Folders under `bench/` that hold no project: the build directories and the results.
-const NOT_PROJECTS: [&str; 2] = ["target", "resultats"];
+const NOT_PROJECTS: &[&str] = &["target", "resultats"];
 /// Where the builds of the check go, under the target directory of the root.
 pub(crate) const CHECK_TARGET: &str = "target/bench/check";
 /// The configuration of cargo-deny at the root, whose licences each project is checked with.
@@ -48,10 +48,10 @@ pub const LINT_WEAKER: &str = "bench-lint-weaker";
 const UNUSED_DEPENDENCIES: (&str, &str) = ("unused_dependencies", "deny");
 
 /// The levels of a lint, the least strict first.
-const LEVELS: [&str; 4] = ["allow", "warn", "deny", "forbid"];
+const LEVELS: &[&str] = &["allow", "warn", "deny", "forbid"];
 
 /// The tables of lints compared with the workspace's, lint by lint.
-const COMPARED_TABLES: [&str; 2] = ["rust", "clippy"];
+const COMPARED_TABLES: &[&str] = &["rust", "clippy"];
 
 /// What became of one project: the event `dev.bench.project_done` says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,13 +64,23 @@ pub enum Verdict {
     Failed,
 }
 
+/// Fixed (format): the code of a project verified, in the payload of the event
+/// `dev.bench.project_done`, as the manual writes it.
+const VERIFIED_CODE: u64 = 0;
+
+/// Fixed (format): the code of a project not verified, in the payload of the event.
+const UNVERIFIED_CODE: u64 = 1;
+
+/// Fixed (format): the code of a project that failed, in the payload of the event.
+const FAILED_CODE: u64 = 2;
+
 impl Verdict {
     /// The verdict as the event writes it: 0 verified, 1 not verified, 2 failed.
     pub fn code(self) -> u64 {
         match self {
-            Self::Verified => 0,
-            Self::Unverified => 1,
-            Self::Failed => 2,
+            Self::Verified => VERIFIED_CODE,
+            Self::Unverified => UNVERIFIED_CODE,
+            Self::Failed => FAILED_CODE,
         }
     }
 }
@@ -442,15 +452,10 @@ fn read(file: &Path) -> Result<String> {
     fs::read_to_string(file).map_err(Error::io("read", file))
 }
 
-/// Writes one line on `progress`.
-fn say(progress: &mut dyn Write, line: &str) -> Result<()> {
-    writeln!(progress, "{line}").map_err(Error::io("write", "the progress stream"))
-}
-
 /// The dependency of the licence exclusions a manifest declares, if any: a key of that name, in
 /// any table (`[dependencies]`, a table of a target, `[patch]`…).
 fn excluded_dependency(manifest: &Document) -> Option<&'static str> {
-    BENCH_LICENCE_EXCLUSIONS.into_iter().find(|name| {
+    BENCH_LICENCE_EXCLUSIONS.iter().copied().find(|name| {
         let named = |path: &[String]| path.iter().any(|key| key == name);
         manifest.entries.iter().any(|entry| named(&entry.path))
             || manifest.tables.iter().any(|table| named(table))

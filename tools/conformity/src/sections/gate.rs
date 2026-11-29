@@ -26,8 +26,8 @@ const DESIGNLESS_WORK_PACKAGE: &str = "P0";
 /// What the table writes for a crate without a design.
 const NO_DESIGN: &str = "-";
 /// The keys of a manifest that name the work package and the design of its crate.
-const WORK_PACKAGE_KEY: [&str; 4] = ["package", "metadata", "t3dd", "chantier"];
-const DESIGN_KEY: [&str; 4] = ["package", "metadata", "t3dd", "design"];
+const WORK_PACKAGE_KEY: &[&str] = &["package", "metadata", "t3dd", "chantier"];
+const DESIGN_KEY: &[&str] = &["package", "metadata", "t3dd", "design"];
 /// The line of the validation block of a validated design.
 const VALIDATED: &str = "- Statut : VALIDÉ";
 /// The line of the head of an amended design: `| **Statut** |`, blanks, `AMENDÉ`, blanks, `|`.
@@ -117,12 +117,15 @@ pub fn set_up(table: Option<&str>, found: &mut Found) -> Option<Setup> {
             work_package: row.work_package.to_owned(),
             design: row.design.to_owned(),
         });
-        if row.fields < 2 {
+        // A row of its name alone says nothing of its crate.
+        if row.fields <= 1 {
             continue;
         }
         let count = counted.entry(row.name).or_insert(0);
+        let listed_before = *count;
         *count += 1;
-        if *count == 2 {
+        // Said once, at its second row.
+        if listed_before == 1 {
             found.error(
                 "crate-listed-twice",
                 CRATE_TABLE,
@@ -200,8 +203,8 @@ impl Setup {
         let ((work_package, work_package_line), (design, design_line)) =
             match text.map(Document::read) {
                 Some(Ok(document)) => (
-                    text_of(&document, &WORK_PACKAGE_KEY),
-                    text_of(&document, &DESIGN_KEY),
+                    text_of(&document, WORK_PACKAGE_KEY),
+                    text_of(&document, DESIGN_KEY),
                 ),
                 Some(Err(error)) => {
                     return Manifest::Unreadable {

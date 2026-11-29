@@ -1596,6 +1596,7 @@ fn reads_over_budget_wait_next_step() -> Outcome {
             world: &mut track.world,
             steps: &mut track.history,
             tick: TickIndex(0),
+            opens_step: true,
             track: MAIN,
             budget: track.budget,
             play_limits: track.limits,
@@ -1612,6 +1613,20 @@ fn reads_over_budget_wait_next_step() -> Outcome {
     let report = track.step(&registry);
     assert_eq!(report.applied, 0);
     assert_eq!(drain(&registry).len(), 2);
+    Ok(())
+}
+
+#[test]
+fn calls_waiting_says_a_track_has_calls() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    assert!(!registry.calls_waiting(MAIN));
+    let mut source = interface();
+    registry.call(&mut source, CallRequest::json("demo.set", "{\"value\":1}"));
+    assert!(registry.calls_waiting(MAIN));
+    // Its boundary reads the call: nothing waits any more.
+    track.step(&registry);
+    assert!(!registry.calls_waiting(MAIN));
     Ok(())
 }
 
@@ -1903,7 +1918,7 @@ fn global_job_end_applied_in_the_service_lot() -> Outcome {
                 waiting: &mut waiting,
                 ids: &mut track.commands.ids,
                 record: registry.open_global_record().as_mut(),
-                deadline: t3dd_base::Nanos(u64::MAX),
+                budget: None,
             },
         );
         assert_eq!(track.world.value, value);

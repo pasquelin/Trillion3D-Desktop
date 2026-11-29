@@ -266,8 +266,9 @@ impl CreationBatch {
         Ok(SectionId(id))
     }
 
-    /// `Busy` once the batch was applied: what it holds was checked and its handles reserved
-    /// at its first application, nothing is added after.
+    /// `Busy` once the batch was applied or cancelled: what it holds was checked and its handles
+    /// reserved at its first application, or given back by its cancellation; nothing is added
+    /// after.
     fn filling(&self) -> Result<(), EcsError> {
         if self.prepared {
             Err(EcsError::Busy)
@@ -442,8 +443,11 @@ impl World {
     /// fraction of the nominal step. A group bigger than the bound is applied whole, alone in
     /// its call, and counted. The observers receive the origin and the range of the births.
     ///
-    /// The first call checks the batch before any row: `WrongType` for a batch made for other
-    /// types than the world's, for columns of a section of unequal lengths, or reserved
+    /// Each call with work left compares the types of the batch with the world's: a batch
+    /// applied in part, whose world took new keys since (`World::rekey`), is refused
+    /// `ecs.types_changed`, what it created staying; a batch done or cancelled gives an empty
+    /// progress. The first call checks the batch before any row: `WrongType` for a batch made
+    /// for other types than the world's, for columns of a section of unequal lengths, or reserved
     /// handles that are not one per row; `NoSuchRow` for a row in no group, or a group or a
     /// link past the rows of its section.
     pub fn apply_creation_batch(
@@ -560,6 +564,9 @@ impl World {
         }
         batch.next_group = batch.groups.len();
         batch.links.clear();
+        // Done, even before its first application: called again, it gives an empty progress
+        // and is never prepared, so reserves nothing.
+        batch.prepared = true;
         Ok(given_back)
     }
 
@@ -567,10 +574,20 @@ impl World {
     /// rows fixed, its archetype and the order of its rows, and, for a batch that references
     /// its own rows, a handle reserved for each row.
     fn prepare_batch(&mut self, batch: &mut CreationBatch) -> Result<(), EcsError> {
+        let same_types = batch.types.stamp() == self.cells.types.stamp();
         if batch.prepared {
-            return Ok(());
+            // A batch done or cancelled has nothing left to apply: an empty progress, new keys
+            // or not. With work left, a batch split over several steps whose world took new
+            // keys between two of them refuses its rest (`ecs.types_changed`); what it created
+            // stays.
+            let done = batch.groups_left() == 0 && batch.links.is_empty();
+            return if done || same_types {
+                Ok(())
+            } else {
+                Err(EcsError::TypesChanged)
+            };
         }
-        if batch.types.stamp() != self.cells.types.stamp() {
+        if !same_types {
             return Err(EcsError::WrongType);
         }
         // Every check first, before anything changes.

@@ -232,8 +232,10 @@ Pour (a), les deux viennent des ticks relus, convertis exactement : 0 attendu.
   suite d'images repart du début de l'échantillon (voir « Les mêmes images pour les trois
   formes »), puis une passe non chronométrée. Statistique : médiane et écart interquartile ;
   jamais le meilleur essai.
-- **Pas de l'horloge** : lu dans le processus mesuré (`clock_step_ns`, avec
-  `DEFAULT_CLOCK_STEP_CHANGES`), hors du temps mesuré.
+- **Pas de l'horloge** : lu dans le processus mesuré (`clock_step_ns`, avec autant de
+  changements que le dit le réglage commun `T3DD_BENCH_CLOCK_STEP_CHANGES` :
+  `dev.bench.clock_step_changes`, 1 000 par défaut, de 1 à 1 000 000, `bench/shared/README.md`),
+  hors du temps mesuré.
 - **Comparer deux formes** : la règle du bruit commune (DEC-103, `noise_gap` avec le pas de
   l'horloge ; texte publié `noise_rule`) entre les médianes en ns par courbe. Le pas de
   l'horloge dans cette unité est `clock_step_ns` divisé par les passes d'un échantillon et les

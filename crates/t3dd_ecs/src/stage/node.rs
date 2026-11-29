@@ -13,7 +13,6 @@
 use core::any::Any;
 use core::cell::Cell;
 use core::ops::Range;
-use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use atomic_refcell::AtomicRefCell;
@@ -39,7 +38,7 @@ use crate::stage::decl::{
     Activation, BuiltSystem, ReachRule, SharedUse, SystemClasses, SystemDecl, SystemSetup,
 };
 use crate::stage::graph::GraphSlot;
-use crate::stage::need::{KeptReader, NO_DEADLINE, NeedBuild, NeedPlan, RunCtx, deadline_of};
+use crate::stage::need::{DeadlineCell, DeadlineWords, KeptReader, NeedBuild, NeedPlan, RunCtx};
 
 /// The body of a system, written by `#[system]`: the states of its parameters, built, planned,
 /// and taken by a task to call the function.
@@ -112,10 +111,12 @@ pub(crate) trait StageTask: Send + Sync {
     fn run_blocks(&self, participant: u32, blocks: Range<u32>) -> Result<(), EcsError>;
     /// Takes the share of the binding.
     fn bind_to(&mut self, binding: &mut StorageBinding) -> Result<(), EcsError>;
-    /// The step the system asked to be called back at.
+    /// The step the system asked to be called back at, if it asked one: at a fixed step, the
+    /// earlier of the step asked and of the step its instant falls on; under a variable step,
+    /// the step asked alone (the step of an instant is known only when it comes).
     fn deadline(&self) -> Option<u64>;
     /// The cell of its deadline, for a system that asks to be called back.
-    fn deadline_cell(&self) -> Option<Arc<AtomicU64>>;
+    fn deadline_cell(&self) -> Option<Arc<DeadlineCell>>;
     /// A run alone that failed: drops what it recorded in its writer, if its plan began a
     /// round, the other writers untouched, and takes back the state of the node before its
     /// plan (amendment 24 point 14).
@@ -185,8 +186,8 @@ struct NodeState<S> {
     failure: Option<EcsError>,
     /// A deadline passed while the gate was shut, taken out of the cell the end of the step
     /// reads (so that it does not wake the graph at each step) and kept for the next plan
-    /// whose gate is open; `NO_DEADLINE` for none (amendment 24 point 37 (b)).
-    held: u64,
+    /// whose gate is open; `DeadlineWords::NONE` for none (docs/design/ecs.md §3.9).
+    held: DeadlineWords,
 }
 
 /// What a plan that runs a node sets: what a failure takes back.
@@ -196,12 +197,14 @@ struct Seen {
     last: Option<u64>,
     version: WorldVersion,
     since: WorldVersion,
-    steps: u64,
 }
 
 /// The node of a parallel system of body `B`.
 pub(crate) struct SystemNode<B: SystemBody> {
     world: WorldId,
+    /// The freeze of the types it was built for: a binding of a world whose types were given
+    /// new keys since is refused (`ecs.types_changed`).
+    stamp: u64,
     /// The mode of authority it was built for: a binding of a world of another mode is refused.
     authority: AuthorityCheck,
     rank: NodeRank,
@@ -220,7 +223,7 @@ pub(crate) struct SystemNode<B: SystemBody> {
     /// The writer the preparation registered, for a node that records changes.
     writer_cell: Option<WriterCell>,
     writer: Option<WriterId>,
-    deadline: Option<Arc<AtomicU64>>,
+    deadline: Option<Arc<DeadlineCell>>,
     share: Option<StorageShare>,
     /// What the world tells it of a step abandoned.
     rewind: Arc<NodeRewind>,
@@ -228,23 +231,24 @@ pub(crate) struct SystemNode<B: SystemBody> {
 }
 
 impl<B: SystemBody> SystemNode<B> {
-    /// The step it asked to be called back at, `NO_DEADLINE` for none: one read.
-    fn deadline_now(&self) -> u64 {
-        self.deadline
-            .as_ref()
-            .map_or(NO_DEADLINE, |cell| cell.load(Ordering::Acquire))
-    }
-
     /// Whether the system has something to do at `version`: its activation, then one read per
-    /// type, resource or event it reads. `held`: a deadline its shut gate kept.
-    fn due(&self, share: &StorageShare, last: Option<u64>, held: u64) -> bool {
+    /// type, resource or event it reads. `held`: a deadline its shut gate kept. At a fixed
+    /// step, its deadline costs one read of its cell (the due step) and one of the step now.
+    fn due(&self, share: &StorageShare, last: Option<u64>, held: DeadlineWords) -> bool {
         let Some(last) = last else {
             return true;
         };
         match self.activation {
             Activation::Always | Activation::EveryStep => return true,
             Activation::AtDeadline => {
-                if self.deadline_now().min(held) <= share.cells.run_versions.steps() {
+                let versions = &share.cells.run_versions;
+                let now = versions.tick();
+                if held.reached(now, versions)
+                    || self
+                        .deadline
+                        .as_ref()
+                        .is_some_and(|cell| cell.reached(now, versions))
+                {
                     return true;
                 }
             }
@@ -342,10 +346,10 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             // A deadline passed leaves the cell the end of the step reads, kept by the node:
             // the graph is not woken at each step while the gate is shut.
             if let Some(cell) = &self.deadline {
-                let asked = cell.load(Ordering::Acquire);
-                if asked <= share.cells.run_versions.steps() {
-                    state.held = state.held.min(asked);
-                    cell.store(NO_DEADLINE, Ordering::Release);
+                let versions = &share.cells.run_versions;
+                if cell.reached(versions.tick(), versions) {
+                    state.held = state.held.min(cell.load());
+                    cell.store(DeadlineWords::NONE);
                 }
             }
             return WorkPlan::default();
@@ -384,16 +388,15 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             // deadline back at once when the step is abandoned. A run that does not ask again
             // has no deadline. One its shut gate kept is given back with it at an abandon.
             let asked = cell
-                .load(Ordering::Acquire)
-                .min(core::mem::replace(&mut state.held, NO_DEADLINE));
+                .load()
+                .min(core::mem::replace(&mut state.held, DeadlineWords::NONE));
             self.rewind.planned_with_deadline(version.0, asked);
-            cell.store(NO_DEADLINE, Ordering::Release);
+            cell.store(DeadlineWords::NONE);
         }
         state.seen = Seen {
             last: Some(version.0),
             version,
             since: WorldVersion(state.seen.last.unwrap_or(0)),
-            steps: share.cells.run_versions.steps(),
         };
         work
     }
@@ -430,7 +433,6 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                         } else {
                             block..block.saturating_add(1)
                         },
-                        steps: state.seen.steps,
                         writer: Cell::new(Some(deferred)),
                     };
                     ran = B::run(&state.states, &ctx);
@@ -443,7 +445,6 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 version: state.seen.version,
                 since: state.seen.since,
                 blocks: walked,
-                steps: state.seen.steps,
                 writer: Cell::new(None),
             };
             B::run(&state.states, &ctx)
@@ -452,8 +453,9 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
     }
 
     fn bind_to(&mut self, binding: &mut StorageBinding) -> Result<(), EcsError> {
-        // The mode of the world may have changed since the graph was prepared.
-        binding.refuse_other(self.world, self.authority)?;
+        // The mode of the world may have changed since the graph was prepared, and its types
+        // taken new keys.
+        binding.refuse_other(self.world, self.authority, self.stamp)?;
         let share = binding.share();
         // Told when a step is abandoned; registered before any field changes.
         share.cells.run_versions.register(&self.rewind)?;
@@ -482,18 +484,21 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             && state.before.is_some()
         {
             // The run of the last plan, alone: what it changed outside the node comes back now.
-            self.rewind
-                .give_back(one_version(state.seen.version.0), &share.cells.events);
+            self.rewind.give_back(
+                one_version(state.seen.version.0),
+                &share.cells.events,
+                share.cells.run_versions.mode(),
+            );
         }
         Self::take_back(&mut state);
         dropped
     }
 
     fn deadline(&self) -> Option<u64> {
-        self.deadline.as_deref().and_then(deadline_of)
+        self.deadline.as_deref()?.tick().map(|tick| tick.0)
     }
 
-    fn deadline_cell(&self) -> Option<Arc<AtomicU64>> {
+    fn deadline_cell(&self) -> Option<Arc<DeadlineCell>> {
         self.deadline.clone()
     }
 }
@@ -567,6 +572,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
     let rewind = Arc::new(NodeRewind::new(deadline.clone(), kept));
     let node = SystemNode::<B> {
         world: setup.world,
+        stamp: setup.types.stamp(),
         authority: setup.authority,
         rank: setup.rank,
         activation,
@@ -586,13 +592,12 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
                 last: None,
                 version: WorldVersion(0),
                 since: WorldVersion(0),
-                steps: 0,
             },
             walk: 0,
             began: false,
             before: None,
             failure: None,
-            held: NO_DEADLINE,
+            held: DeadlineWords::NONE,
         }),
     };
     Ok(BuiltSystem {
@@ -764,6 +769,9 @@ pub type ExclusiveRun = fn(&mut World) -> Result<(), EcsError>;
 /// The node of an exclusive system: a barrier that receives the world.
 pub(crate) struct ExclusiveSystem {
     world: WorldId,
+    /// The freeze of the types it was built for: a binding of a world whose types were given
+    /// new keys since is refused (`ecs.types_changed`).
+    stamp: u64,
     /// The mode of authority it was built for: a binding of a world of another mode is refused.
     authority: AuthorityCheck,
     run: ExclusiveRun,
@@ -801,9 +809,10 @@ impl ExclusiveTask for ExclusiveSystem {
     }
 
     fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
-        // Another world, then another mode, as the other nodes refuse them: an exclusive system
-        // of the authority built for a world that was its own would run on a client.
-        StorageBinding::bind_exclusive(binding, self.world, self.authority).map(|_| ())
+        // Another world, then another mode, then other types, as the other nodes refuse them:
+        // an exclusive system of the authority built for a world that was its own would run on
+        // a client.
+        StorageBinding::bind_exclusive(binding, self.world, self.authority, self.stamp).map(|_| ())
     }
 }
 
@@ -843,6 +852,7 @@ pub fn build_exclusive(
         shared: Vec::new(),
         node: StageNode::Exclusive(ExclusiveSystem {
             world: setup.world,
+            stamp: setup.types.stamp(),
             authority: setup.authority,
             run,
         }),

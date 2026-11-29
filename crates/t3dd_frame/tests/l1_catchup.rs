@@ -15,9 +15,12 @@ use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec, TrackState};
 /// The settings of a clock at `rate`, at the declared defaults (every catch-up limit `auto`),
 /// at `speed`.
 fn settings(rate: Rate, speed: SimSpeed) -> ClockSettings {
+    let defaults = FrameSettings::default();
     ClockSettings {
         speed,
-        ..FrameSettings::default().clock_settings(rate, None)
+        ..defaults
+            .track_clock()
+            .clock_settings(defaults.clock_mode, rate, None)
     }
 }
 
@@ -155,7 +158,7 @@ fn resume_has_no_burst() {
     let mut track = SimTrack::new(spec, settings(rate, SimSpeed::NORMAL), Nanos(0));
     let plan = track.plan_lot(Nanos(0), 0);
     track.clock.complete_lot(&plan, plan.ticks);
-    let at = track.pause();
+    let at = track.pause(Nanos(0));
     assert_eq!(track.state, TrackState::Paused { at });
     // Ten seconds in pause: no step.
     let later = Nanos(10_000 * NS_PER_MS);
@@ -238,7 +241,7 @@ fn segment_index_never_grows() {
     assert!(clock.dropped().events > 0);
 
     // The author raises the three limits while the track runs. That a raised value waits
-    // for the reload of the ring is the registry's, proved with the declarations (frame-L6);
+    // for the reload of the ring is the registry's, proved with the declarations;
     // what this proves is the clock's part: until it is given new limits, the running ones
     // hold, the slot never takes more steps, and nothing allocates.
     let raised = CatchupLimits {
@@ -263,7 +266,9 @@ fn segment_index_never_grows() {
     // The limits back to `auto`, and the rate from 120 to 240: the derived limits double
     // (8 to 16 steps per lot), but only from the reload of the clock and the ring.
     let doubled = Rate::whole(240);
-    let derived = FrameSettings::default().catchup_limits(doubled);
+    let derived = FrameSettings::default()
+        .track_clock()
+        .catchup_limits(doubled);
     assert_eq!(derived.max_ticks_per_job, 16);
     index.steps.clear();
     let largest = stalled(&mut clock, &mut index, 3_000, 150);

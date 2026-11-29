@@ -440,7 +440,7 @@ impl WorldAccess for MainWorld {
     }
 }
 
-/// What the service batch of the main track lends: the settings service, as `frame-L3` lends
+/// What the service batch of the main track lends: the settings service, as the frame loop lends
 /// it, shared with the threads that read it (`WorldRead: Sync`), without a lock.
 pub struct Lent {
     service: SettingsService,
@@ -647,7 +647,7 @@ impl Host {
         players.add(true);
         let world = MainWorld {
             resources: vec![
-                Box::new(BoundaryReads::new(main.inbound_places())),
+                Box::new(BoundaryReads::new(&main)),
                 Box::new(players),
                 Box::new(OpenDocuments::default()),
             ],
@@ -714,6 +714,7 @@ impl Host {
                 world: &mut self.world,
                 steps: &mut self.history,
                 tick: TickIndex(self.tick),
+                opens_step: true,
                 track: MAIN_TRACK,
                 budget: self.budget,
                 play_limits: self.limits,
@@ -731,7 +732,7 @@ impl Host {
                 waiting: &mut self.waiting,
                 ids: &mut self.ids,
                 record: self.record.as_mut(),
-                deadline: Nanos(u64::MAX),
+                budget: None,
             },
         );
         self.tick += 1;

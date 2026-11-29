@@ -1,26 +1,34 @@
-//! The nodes of the graph of service (`docs/design/frame.md` §3.8, amendment 7), each
+//! The nodes of the graph of service (`docs/design/frame.md` §3.8), each
 //! exclusive: it receives the lot of its track, in `&mut`, while no other node runs.
 
+use core::any::{Any, TypeId};
 use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::HasErrorCode;
-use t3dd_base::{MonotonicClock, TickIndex};
-use t3dd_command::Registry;
+use t3dd_base::{MonotonicClock, NanoDuration, TickIndex, TrackId};
+use t3dd_command::{Registry, WorldAccess, WorldRead};
+use t3dd_ecs::World;
 use t3dd_settings::PublishTarget;
-use t3dd_settings::commands::SettingsService;
-use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
+use t3dd_settings::commands::{PendingReload, SettingsService};
+use t3dd_tasks::{BoundGraph, ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
-use crate::conductor::{MainServiceLoad, ServiceDemand, ServiceDue};
-use crate::step::lot_of;
+use super::birth::{CompiledTrackGraphs, give_birth, give_costs};
+use super::template::ServiceBindRefused;
+use crate::conductor::{
+    ClockReload, LotBudget, MainServiceLoad, ServiceDemand, ServiceDue, ServiceLoad, TrackLot,
+};
+use crate::ring::FrameRing;
+use crate::settings::{FrameServiceSettings, read_copy};
+use crate::step::{ClockWaits, FRAME_SLOTS, StepBindRefused, TRACK_CLOCK, lot_of};
 
-/// Node S1, the intake of the settings service: the lot begins, the buffers the tracks and the
-/// stages applied go back to the service (the main track's own list, those the conductor
-/// exchanged at launch, and those the route kept for a target gone), then the entries waiting
-/// are applied. The saves due (`start_due_saves`) are frame-L3b's: until then a write of the
-/// source `user` would leave the deadline of the service in the past, and the conductor would
-/// launch a lot of service of the main track at each cycle; no track of the engine receives
-/// one outside the tests (amendment 13 point 86).
+/// Node S1, the intake of the settings service: the lot begins and its budget is read, the
+/// entries the facade gave (new facts) are pushed, the buffers the tracks and the stages
+/// applied go back to the service (the main track's own list, those the conductor exchanged at
+/// launch, and those the route kept for a target gone), the entries waiting are applied, then
+/// the saves of the files of the player that are due start, by the source of the saves
+/// (`start_due_saves`): a save started is no longer due, so a write of
+/// the source `user` never launches a lot of service at each cycle.
 pub(crate) struct SettingsIntake {
     pub(crate) commands: Arc<Registry>,
     pub(crate) clock: MonotonicClock,
@@ -33,14 +41,27 @@ impl ExclusiveTask for SettingsIntake {
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let lot = lot_of(input)?;
-        let returns = &mut lot.returns;
-        let Some(load) = lot.service.main.as_deref_mut() else {
+        let step_ns = lot.plan.step.duration_ns;
+        let TrackLot {
+            returns,
+            world,
+            boundary,
+            service: served,
+            ..
+        } = lot;
+        let Some(load) = served.main.as_deref_mut() else {
             return Ok(ExclusiveOutcome::Continue);
         };
         let MainServiceLoad {
             settings,
             route,
             returned,
+            saves,
+            entries,
+            entries_spare,
+            budget,
+            budget_reads,
+            budget_step_ns,
             ..
         } = load;
         let Some(service) = settings.as_deref_mut() else {
@@ -48,7 +69,33 @@ impl ExclusiveTask for SettingsIntake {
         };
         // The instant the lot began, read only for the settings service: a lot without it reads
         // no clock.
-        service.begin_lot(self.clock.now(), &self.commands);
+        let now = self.clock.now();
+        // The budget is read again in the copies only after a version was applied to them, or
+        // for another nominal step: a lot where nothing changed
+        // takes no borrow for it.
+        let mut duration = budget.duration;
+        if boundary.take_budget_moved() || *budget_step_ns != step_ns {
+            duration = lot_budget(world, step_ns);
+            *budget_step_ns = step_ns;
+            *budget_reads = budget_reads.saturating_add(1);
+        }
+        *budget = LotBudget {
+            started: now,
+            duration,
+        };
+        service.begin_lot(now, &self.commands);
+        // The entries the facade gave, before the entries waiting are applied: one the full queue
+        // refuses waits for the next lot, in its order, in the spare list, which then changes
+        // places with the list of the entries. While nothing is refused, the facade fills the
+        // same list, which keeps its room: the spare list takes room only on a refusal.
+        for entry in entries.drain(..) {
+            if let Err(entry) = service.push(entry) {
+                entries_spare.push(entry);
+            }
+        }
+        if !entries_spare.is_empty() {
+            core::mem::swap(entries, entries_spare);
+        }
         while let Some(delta) = returns.pop() {
             service.give_back(delta);
         }
@@ -61,18 +108,26 @@ impl ExclusiveTask for SettingsIntake {
             service.give_back(left.delta);
         }
         service.apply_waiting();
+        if let Some(source) = saves.as_mut() {
+            service.start_due_saves(&self.commands, source, now);
+        }
         Ok(ExclusiveOutcome::Continue)
     }
 }
 
-/// Node S2, the publication of the settings: the pass of the lot closes, which gives one
-/// version at most; each of its buffers goes on the route, a track's dated at the first step
-/// the track had not planned when the lot left (step 0 for a track the conductor does not
-/// know yet: born in this lot); a profile's goes back to the service at once, no owner holding
-/// copies per profile in P1; then the shell of the version goes back. The global writes
-/// (`apply_global_writes`), before the pass closes, are frame-L3b's (amendment 13 point 86).
+/// Node S2, the global commands, the births and the publication of the settings: the global
+/// commands the boundary of the main track accepted run first (`apply_global_writes`), on what
+/// the lot lends (the settings service, the world of the main track), each written to the
+/// global ring; then each track of the bundle is born, in its order; then the pass of the lot
+/// closes, which gives one version at most, and its notes go to the journal; the fan-out is
+/// told of each buffer of a track (`SettingsFanout`), which goes on the route dated at the
+/// first step the track had not planned when the lot left (step 0 for a track the conductor
+/// does not know yet: born in this lot); a profile's goes back to the service at once, no owner
+/// holding copies per profile in P1; then the shell of the version goes back. What the lot took
+/// up to its end is measured against the budget of the lot.
 pub(crate) struct SettingsPublication {
     pub(crate) commands: Arc<Registry>,
+    pub(crate) clock: MonotonicClock,
 }
 
 impl ExclusiveTask for SettingsPublication {
@@ -82,28 +137,102 @@ impl ExclusiveTask for SettingsPublication {
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let lot = lot_of(input)?;
-        let Some(load) = lot.service.main.as_deref_mut() else {
+        let track = lot.track();
+        let TrackLot {
+            service: served,
+            world,
+            boundary,
+            ..
+        } = lot;
+        let ServiceLoad {
+            bundle,
+            born,
+            costs,
+            main,
+            ..
+        } = served;
+        let Some(load) = main.as_deref_mut() else {
             return Ok(ExclusiveOutcome::Continue);
         };
         let MainServiceLoad {
             settings,
+            global_record,
+            global,
+            fanout,
             route,
             first_unplanned,
+            budget,
+            s2_ns,
+            overran,
+            clock_waits,
             ..
         } = load;
         let Some(service) = settings.as_deref_mut() else {
             return Ok(ExclusiveOutcome::Continue);
         };
-        let Some(mut version) = service.close_pass(&self.commands) else {
+        let planned = |track: TrackId| {
+            first_unplanned
+                .get(usize::from(track.to_raw()))
+                .copied()
+                .unwrap_or(TickIndex(0))
+        };
+        if let Some(global) = global.as_mut() {
+            // The last step the main track played before this lot: the boundary of that step
+            // accepted the newest of these commands.
+            let tick = TickIndex(planned(track).0.saturating_sub(1));
+            let mut lent = ServiceLent { service, world };
+            // The pass receives what remains of the budget of the lot: what it does not begin by
+            // its end waits for the next pass.
+            let left = NanoDuration(budget.end().0.saturating_sub(self.clock.now().0));
+            t3dd_command::apply_global_writes(
+                &self.commands,
+                global.input(
+                    &mut lent,
+                    &mut *boundary.steps,
+                    tick,
+                    global_record.as_mut(),
+                    Some(left),
+                ),
+            );
+        }
+        // The tracks to be born, in the order of the bundle, after the global commands: a
+        // refusal goes back with the bundle.
+        if let Some(bundle) = bundle.as_mut() {
+            for birth in bundle
+                .births
+                .iter_mut()
+                .filter(|birth| birth.refused.is_none() && birth.place.is_some())
+            {
+                match give_birth(birth, service, *costs) {
+                    Ok(made) => born.push(made),
+                    Err(error) => birth.refused = Some(error),
+                }
+            }
+        }
+        let version = service.close_pass(&self.commands);
+        // The notes of a series this lot closed, each once: a refusal no answer took, a value
+        // brought back within its bounds. None, and nothing is written.
+        say_notes(service);
+        take_clock_waits(service, clock_waits);
+        let ended = self.clock.now();
+        *s2_ns = ended.0.saturating_sub(budget.started.0);
+        if ended > budget.end() {
+            *overran = overran.saturating_add(1);
+        }
+        let Some(mut version) = version else {
             return Ok(ExclusiveOutcome::Continue);
         };
+        if let Some(fanout) = fanout.as_deref_mut() {
+            for delta in version.deltas() {
+                if let PublishTarget::Track(track) = delta.target() {
+                    fanout.deposited(track, &version, planned(track));
+                }
+            }
+        }
         for delta in version.drain() {
             let target = delta.target();
             let at = match target {
-                PublishTarget::Track(track) => first_unplanned
-                    .get(usize::from(track.to_raw()))
-                    .copied()
-                    .unwrap_or(TickIndex(0)),
+                PublishTarget::Track(track) => planned(track),
                 // A stage applies its buffers at the start of its next image.
                 PublishTarget::Output(_) => TickIndex(0),
                 PublishTarget::User(_) => {
@@ -117,6 +246,92 @@ impl ExclusiveTask for SettingsPublication {
         }
         service.give_back_version(version);
         Ok(ExclusiveOutcome::Continue)
+    }
+}
+
+/// The notes of the series `service` closed in this lot in the journal, one line each: what a
+/// refusal said that no answer took.
+fn say_notes(service: &SettingsService) {
+    for note in service.notes() {
+        t3dd_journal::journal!(
+            warn,
+            "setting",
+            "{}: {}",
+            note.code.as_str(),
+            &*note.message
+        );
+    }
+}
+
+/// The waits of the settings of the clock for the reload of the ring or of the clock of a track
+/// that began, changed or ended in the series, track by track, into `waits` for the conductor:
+/// two reads of empty lists when none moved.
+fn take_clock_waits(service: &SettingsService, waits: &mut Vec<(TrackId, ClockWaits)>) {
+    let index = service.registry().decl_index();
+    for target in [FRAME_SLOTS, TRACK_CLOCK] {
+        for PendingReload { track, key, value } in service.pending_reloads(target) {
+            let Some(location) = index.location(*key) else {
+                continue;
+            };
+            let at = match waits.iter().position(|(held, _)| held == track) {
+                Some(at) => at,
+                None => {
+                    waits.push((*track, ClockWaits::default()));
+                    waits.len() - 1
+                }
+            };
+            if let Some((_, held)) = waits.get_mut(at) {
+                held.tell(location, value.as_ref());
+            }
+        }
+    }
+}
+
+/// The budget of a lot of service of a track of `step_ns` nanoseconds per nominal step: the
+/// step divided by `frame.service.budget_fraction`, read in the copies of `world`, its declared
+/// default where it holds none.
+fn lot_budget(world: &World, step_ns: u64) -> NanoDuration {
+    let fraction = read_copy(world, FrameServiceSettings::DECL, |copy| {
+        copy.read(FrameServiceSettings::BUDGET_FRACTION.field)
+            .as_unsigned()
+    })
+    .unwrap_or(u64::from(FrameServiceSettings::default().budget_fraction));
+    // The copy holds a value within the bounds of the setting: never zero.
+    NanoDuration(step_ns.checked_div(fraction).unwrap_or(step_ns))
+}
+
+/// What node S2 lends the global commands, as resources: the settings service, then the world
+/// of the main track for every other type. Borrowed from the lot for the pass only.
+struct ServiceLent<'a> {
+    service: &'a mut SettingsService,
+    world: &'a mut World,
+}
+
+impl WorldRead for ServiceLent<'_> {
+    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
+        if id == TypeId::of::<SettingsService>() {
+            f(&*self.service);
+            return true;
+        }
+        self.world.with_resource(id, f)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        WorldRead::as_any(&*self.world)
+    }
+}
+
+impl WorldAccess for ServiceLent<'_> {
+    fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
+        if id == TypeId::of::<SettingsService>() {
+            f(&mut *self.service);
+            return true;
+        }
+        self.world.with_resource_mut(id, f)
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        WorldAccess::as_any_mut(&mut *self.world)
     }
 }
 
@@ -175,9 +390,15 @@ fn trim_world(world: &mut t3dd_ecs::World) {
     }
 }
 
-/// Node S6, the end of the lot: the deadline of the settings service, written in the return
-/// of the lot, which the conductor keeps in its sleep (amendment 7, point 6). The last node of
-/// the graph.
+/// Node S6, the binding and the end of the lot, out of a step: the reload of the clock the lot
+/// carries (the facts of the step given to the world, `World::apply_step_facts`, then the ring
+/// of the new `max_pending_ticks` reserved); the mode of
+/// authority the graphs of the bundle were compiled for set on the world, then those graphs
+/// bound, for the conductor to install on the return of the lot; the costs of the propagation
+/// given when they changed; the mode of authority
+/// the world waits for noted; the deadline of the settings service, which the conductor keeps
+/// in its sleep. A lot without a reload, graphs nor costs pays three
+/// tests of an `Option` and one comparison. The last node of the graph.
 pub(crate) struct ServiceEnd;
 
 impl ExclusiveTask for ServiceEnd {
@@ -187,9 +408,126 @@ impl ExclusiveTask for ServiceEnd {
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
         let lot = lot_of(input)?;
-        if let Some(load) = lot.service.main.as_deref_mut() {
+        let track = lot.track();
+        let TrackLot {
+            world,
+            service: served,
+            ..
+        } = lot;
+        if let Some(reload) = served.clock_reload.as_mut() {
+            served.new_ring = take_reload(world, track, reload);
+        }
+        let ServiceLoad {
+            bundle,
+            next_step_graph,
+            next_service_graph,
+            ..
+        } = served;
+        if let Some(graphs) = bundle
+            .as_mut()
+            .and_then(|bundle| bundle.graphs.as_deref_mut())
+        {
+            bind_graphs(world, graphs, (next_step_graph, next_service_graph));
+        }
+        if served.costs_due
+            && let Some(costs) = served.costs
+        {
+            give_costs(world, costs);
+        }
+        served.authority_waiting = world.authority_check_waiting();
+        if let Some(load) = served.main.as_deref_mut() {
             load.due = ServiceDue(load.settings.as_deref().and_then(SettingsService::next_due));
         }
         Ok(ExclusiveOutcome::Finish)
     }
+}
+
+/// Node S6: the world of `track` takes the facts of its step when the steps it tolerates late
+/// changed, then the ring of the new `max_pending_ticks` is reserved; `reload` says it was
+/// taken. A refusal leaves the world, the clock and the ring as they were: the reload stays
+/// waiting, said in the journal, and goes again with the next lot of service.
+fn take_reload(world: &mut World, track: TrackId, reload: &mut ClockReload) -> Option<FrameRing> {
+    if reload.facts
+        && let Err(error) = world.apply_step_facts(reload.step, reload.limits.max_backlog_ticks)
+    {
+        t3dd_journal::journal!(
+            warn,
+            "frame",
+            "the reload of the clock of the track {} waits: its world refused the facts of its step ({})",
+            track.to_raw(),
+            error.code().as_str()
+        );
+        return None;
+    }
+    let ring = match reload.ring {
+        Some((slots, order)) => {
+            let pending = usize::try_from(reload.limits.max_pending_ticks).unwrap_or(usize::MAX);
+            match FrameRing::new(track, slots, pending, order) {
+                Ok(ring) => Some(ring),
+                Err(error) => {
+                    t3dd_journal::journal!(
+                        warn,
+                        "frame",
+                        "the reload of the clock of the track {} waits: its ring could not be reserved ({})",
+                        track.to_raw(),
+                        error.code.as_str()
+                    );
+                    return None;
+                }
+            }
+        }
+        None => None,
+    };
+    reload.done = true;
+    ring
+}
+
+/// Node S6: the graphs of the bundle bound to `world`, after the mode of authority they were
+/// compiled for is set on it; each bound goes in `bound` (steps, service) for the conductor to
+/// install, each refused stays in `graphs`, given back with the bundle and tried again at the
+/// next service.
+fn bind_graphs(
+    world: &mut World,
+    graphs: &mut CompiledTrackGraphs,
+    bound: (&mut Option<BoundGraph>, &mut Option<super::ServiceGraph>),
+) {
+    if let Some(mode) = graphs.authority {
+        // Refused while a graph is still bound to the world (the graph before holds its storage
+        // until the scheduler frees its body): the graphs go back with their mode, which the
+        // conductor sees, says once and has tried again at the next service.
+        if world.set_authority_check(mode).is_err() {
+            return;
+        }
+        graphs.authority = None;
+    }
+    if let Some(step) = graphs.step.take() {
+        match step.bind(world) {
+            Ok(graph) => *bound.0 = Some(graph),
+            Err(refused) => {
+                let StepBindRefused { error, step } = *refused;
+                say_refused(&error);
+                graphs.step = Some(step);
+            }
+        }
+    }
+    if let Some(service) = graphs.service.take() {
+        match service.bind() {
+            Ok(graph) => *bound.1 = Some(graph),
+            Err(refused) => {
+                let ServiceBindRefused { error, service } = *refused;
+                say_refused(&error);
+                graphs.service = Some(service);
+            }
+        }
+    }
+}
+
+/// A binding refused at node S6, in the journal: the graph before serves until the next service.
+fn say_refused(error: &crate::track::FrameError) {
+    t3dd_journal::journal!(
+        warn,
+        "frame",
+        "a graph was not bound at the point of service ({}): the graph before serves until the next service",
+        error.code.as_str()
+    );
 }

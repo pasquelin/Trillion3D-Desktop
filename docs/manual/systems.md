@@ -148,7 +148,7 @@ The parameters a system can take:
 | `EventOutbox<'_, '_, E>` | sends events `E`; they arrive at the end of the step. It takes the system's deferred writer: a system that sends events of two types, or that also changes the structure, takes one `&mut DeferredWriter<'_>` and calls `emit` for each event instead |
 | `&mut DeferredWriter<'_>` | creates and destroys entities, adds and removes components, sends events; the changes are applied at the end of the step, always in the same order |
 | `Random<'_>` | random draws that give the same results at every run of the same world |
-| `WakeAt<'_>` | asks to run again at a later step of the world (`wake.after(4)`), even when nothing changed; the steps of systems run alone are not steps of the world |
+| `WakeAt<'_>` | asks to run again at a later step of the track that plays the world (`wake.at(tick)`, `wake.after(4)`), or once a span of simulated time has passed (`wake.after_duration(500_000_000)`), even when nothing changed. A count of steps changes its meaning with the rate of the track; a duration does not: use `after_duration` for anything you think of in seconds. `wake.now()` is the step of the track being played |
 | `RowsAdded<'_, T>` | the entities that received `T` since the system last ran (created with it, or given it) and still have it, each once, in the order they received it; `for_each` returns the versions it could not read when the log of the structure lost records: walk your rows again then |
 
 A type alias works as a parameter (`type Movers<'w> = Query<'w, (&'w mut Position, &'w Speed)>;`),
@@ -406,8 +406,16 @@ declares:
 |------------|--------------|------------|
 | on change (default) | something it reads changed since its last run | a system with none of the below |
 | every step | at every step | it reads a resource declared `changes_every_step` |
-| at a deadline | at the step it asked for with `WakeAt`, or earlier if something it reads changed | it takes a `WakeAt` |
+| at a deadline | at the step of its track it asked for with `WakeAt` (a step, or the first step whose start reaches the end of a span of simulated time), or earlier if something it reads changed | it takes a `WakeAt` |
 | always | at every step | it is declared `always` |
+
+A deadline asked as a step keeps its step, whatever happens after; a deadline that falls among
+steps a sleeping track skipped is served at the first step played. A span of simulated time keeps
+its instant until the system is called back: the system runs at the first step whose start
+reaches it, neither before nor later, even when the rate or the step mode changes while it waits
+(under a variable step, whose steps are known only as they come, each step compares its own
+start with it). A run that asks both a step and a span of time is called back at the first of
+the two that comes.
 
 A system runs at least once, the first time.
 
@@ -499,8 +507,11 @@ several systems record their deferred changes in the order of a graph; it does n
 (`world.write_queued_now()` does). A step played this way is exactly what the engine plays, so
 a test of a system alone tells you what the system does in the game.
 Each run alone that succeeds is a step for the events: it ages them as a step of the world
-does, and an event waits for as many as the world keeps queues; one that fails does not. It is
-not a step for `WakeAt`, whose deadlines count only the steps of the world.
+does, and an event waits for as many as the world keeps queues; one that fails does not. A run
+alone does not move the step `WakeAt` reads: it reads the step its track opened last (step 0
+before any), so a deadline comes due only when a step of the track reaches it. To let time pass
+in a test, open and close a step with the `StepTime` you want. A world no track has stepped yet
+knows no rate: `after_duration` calls back at the next step there, early rather than late.
 
 `world.run_system_alone(&ADVANCE)` runs a system on any world, without applying its deferred
 changes, but builds it afresh at each call: every run is its first, though an inbox goes on
@@ -541,3 +552,77 @@ A tool that builds its own graph follows the same order:
    the world's storage, given back when the graph is released. The nodes of each point of
    application come from `apply_nodes(world_id, types, point, mode)`, given the mode of
    authority the systems were built for: a world of another mode refuses the graph there.
+
+## Reloading the code of the game: new keys for the same types
+
+When the code of a game is loaded again and its types keep their shapes, the world keeps
+every entity: freeze the registry of the new code, then give the world its keys with
+`world.rekey(&types)`. Each type of the world, its resources and its events included, is
+found again by its stable name, or by a former name (an alias). Nothing is copied: each
+column keeps its chunks, its marks and its version, each entity its place, each archetype its
+number; resources keep their values, queues of events their events and their readers, the
+structure log its records, written again at the new keys so that a reader of the log misses
+nothing. A type the new code no longer declares is forgotten if the world holds nothing of
+it; a type new comes with an empty store. A record of the log about a type forgotten (a keyed
+value or a link given, then taken back) is kept, and names no type: never the type that took
+its key. The answer, a `RekeyReport`, says how many types were kept, added and forgotten, the
+archetypes renumbered, the records of the log rewritten, and those of them left without a
+type (`log_records_without_type`): a reader of the log by stable name reads them as a change
+of a type it cannot name.
+
+Do it in the service batch, out of a step, once every graph of the world is let go:
+
+1. Release the graphs bound to the world and drop their nodes, and apply what waits
+   (`world.write_queued_now()`, or the boundary of the next step).
+2. `world.rekey(&types)`.
+3. Build every system again from `world.types()`, prepare the world for the new graphs and
+   bind them, as above. What was built for the old keys is refused where it meets the world,
+   with `ecs.types_changed`: a `GraphSystems` at `prepare_systems`, the node of a system, of a
+   point of application (`apply_nodes`) or of the step `trim` (`trim_nodes`) at its binding,
+   before it takes any share, a query at `world.query`. A creation batch made for the old types
+   and never applied is refused with `ecs.wrong_type`; one split over several steps refuses
+   its rest with `ecs.types_changed`: what it already created stays, counted by the progress
+   of the calls that made it. Give it up as any batch: give back the handles reserved for its
+   rest with `world.cancel_creation_batch`, then build the rest again for the new types. A
+   batch done or cancelled gives an empty progress, new keys or not.
+
+A `TestWorld` takes new keys by its own `rekey`, which lets go of the nodes of the systems it
+keeps, gives the world the keys, then builds those systems again: they run on as before. The
+freeze the world has already changes nothing, and a step open is refused before anything is
+let go. New keys refused leave the world as it was, but its systems are built again all the
+same, each running next as at its first run. New keys taken and a system that cannot be built
+for them (a type the new code no longer declares) give the error of that building, never
+`ecs.rekey_refused`: the world then has the new types, and each run gives that error again
+until new keys for which every system kept can be built.
+
+An observer of the structure that keeps a key of a type from one call to the next reads its
+new key in the `KeyMap` it is given (`StructureObserver::rekeyed`); one that reads its keys in
+the types of the world at each call has nothing to do.
+
+What a tool took from the types before keeps the old keys: a `ComponentKey`, a `ResourceKey`
+or an `EventKey` may name another type, or none, once the world has new ones. Read it again in
+`world.types()`, by the type (`key_of::<T>()`) or by its stable name. A reader of events added
+by hand (`world.add_event_reader::<E>(name)`) is kept, with its cursor and its losses; once its
+type has another key, its former `EventReaderId` is refused (`ecs.stale`, `ecs.wrong_type` or
+`ecs.unknown_type`, never a read of another type): find it again with
+`world.event_reader::<E>(name)`, out of a step. Since the name is what finds it, a name is held
+once per type of event: a second reader of the same name is refused
+(`ecs.event_reader_name_taken`). The readers of the inboxes of systems are found again when the
+world is prepared for the new graphs.
+
+A refusal (`ecs.rekey_refused`, the reason in `RekeyRefusal`) leaves the world exactly as it
+was: everything is checked, and every table at the new keys made beside the world, before
+anything of the world changes.
+
+| Reason | When | What to do |
+|--------|------|------------|
+| `SharesAlive` | a share of the storage lives: a graph still bound, or its nodes kept | release the graphs and drop their nodes |
+| `DeferredPending` | deferred changes or commands wait, or an application is begun | apply them first |
+| `LayoutChanged` | a type has another shape, version or type of value | carry the world by the migration of the scene |
+| `DeclarationChanged` | a type is declared otherwise: storage, marks, switch, role, classes, group key, link, `replace_recorded`, companion, `switched_off_at_birth`; for a resource, `every_step` or `predicted`; for an event, `presentation` | declare it as it was, or carry the world by the migration |
+| `TypeGone` | a type the new code forgets is still held: an archetype, even empty, keyed values, links, a resource, events | declare it again, or take it out of the world first |
+
+`world.rekey` is also refused during a step (`ecs.step_open`) and while a binding is open
+(`ecs.binding_open`); given the freeze the world has already, it changes nothing and gives an
+empty report, even then. It costs what it renumbers, never the entities: the types, the
+archetypes, the lanes of the writers and the records of the log.

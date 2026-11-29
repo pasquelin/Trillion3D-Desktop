@@ -1,5 +1,5 @@
 //! What the conductor reads of the settings of the domain `frame` (`docs/design/frame.md`
-//! §9, amendment 11 points 38 to 41): plain values, read from the declarations of
+//! §9): plain values, read from the declarations of
 //! `crate::settings` by `FrameSettings::read`, and checked against their declared bounds
 //! when a conductor is made, so that a conductor made without a registry refuses a value out
 //! of its range and never brings it back in silence.
@@ -23,7 +23,7 @@ use crate::settings::{
 };
 use crate::track::FrameError;
 
-/// How the conductor is driven (§3.17 point 9).
+/// How the conductor is driven (§3.17).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ConductorDrive {
     /// It owns its loop and its wait: `FrameConductor::run`.
@@ -55,8 +55,7 @@ const fn declared_speed(scale: f64) -> SimSpeed {
 const DEFAULT_TIME_SCALE: SimSpeed = declared_speed(FrameTimeSettings::TIME_SCALE_DEFAULT);
 
 /// The speeds of the declared bounds of `frame.time_scale`, converted as a value is: a speed
-/// is compared to them, so that a bound is never refused for the rounding of its conversion
-/// (amendment 11 point 51 (g)).
+/// is compared to them, so that a bound is never refused for the rounding of its conversion.
 const TIME_SCALE_SPEEDS: (SimSpeed, SimSpeed) = (
     declared_speed(*FrameTimeSettings::TIME_SCALE_RANGE.start()),
     declared_speed(*FrameTimeSettings::TIME_SCALE_RANGE.end()),
@@ -100,7 +99,7 @@ pub struct FrameSettings {
     pub max_step_ticks: Option<u32>,
     /// `frame.lockstep.substeps`; `None`: `auto`.
     pub lockstep_substeps: Option<u32>,
-    /// `frame.settings.mailbox_slots` (amendment 7, point 12).
+    /// `frame.settings.mailbox_slots`.
     pub settings_mailbox_slots: usize,
     /// `frame.clock.external_timeout_periods`.
     pub external_timeout_periods: u32,
@@ -109,10 +108,10 @@ pub struct FrameSettings {
     pub phase_master: NameKey,
     /// `frame.pacing.markers`.
     pub pacing_markers: bool,
-    /// `frame.wait.precision_window` (amendment 8, point 8): the wakes over which the
+    /// `frame.wait.precision_window`: the wakes over which the
     /// precision of the wait is measured, the window a host gives the waiter it builds.
     pub wait_precision_window: usize,
-    /// `frame.wait.helper_slice_ms` (amendment 9, point 15): under Windows and Xbox, the
+    /// `frame.wait.helper_slice_ms`: under Windows and Xbox, the
     /// longest sleep of a helper of the wait, the stop read between two.
     pub wait_helper_slice_ms: u32,
 }
@@ -307,8 +306,8 @@ impl FrameSettings {
     /// have refused; `setting.invalid_combination`, naming both settings, when
     /// `frame.tracks.initial` is above `frame.tracks.limit`.
     pub fn read(sets: &FrameConductorSettings) -> Result<Self, FrameError> {
-        // The values converted are checked as written, before their conversion (amendment 11
-        // point 51 (g)): every value within the bounds converts.
+        // The values converted are checked as written, before their conversion: every value
+        // within the bounds converts.
         let scale = sets.time.time_scale;
         let scales = FrameTimeSettings::TIME_SCALE_RANGE;
         within(FrameTimeSettings::TIME_SCALE, scale, &scales)?;
@@ -362,7 +361,7 @@ impl FrameSettings {
     }
 
     /// Whether every value is within the bounds its setting declares: what a conductor made
-    /// without a registry checks first (`reglages.md` amendment 19 point 14).
+    /// without a registry checks first.
     ///
     /// # Errors
     ///
@@ -478,6 +477,49 @@ impl FrameSettings {
         t3dd_base::NanoDuration(u64::from(self.wait_helper_slice_ms) * NS_PER_MS)
     }
 
+    /// The settings of the clock every track reads when its own copies say nothing: the nine
+    /// values of `frame.*` of scope `track` the conductor holds.
+    pub fn track_clock(&self) -> TrackClockSettings {
+        TrackClockSettings {
+            time_scale: self.time_scale,
+            catchup_span_ms: self.catchup_span_ms,
+            max_ticks_per_job: self.max_ticks_per_job,
+            max_backlog_ticks: self.max_backlog_ticks,
+            backlog_lots: self.backlog_lots,
+            max_pending_ticks: self.max_pending_ticks,
+            min_step_fraction: self.min_step_fraction,
+            max_step_ticks: self.max_step_ticks,
+            lockstep_substeps: self.lockstep_substeps,
+        }
+    }
+}
+
+/// The nine settings of the clock of one track, of scope `track`: read
+/// in the copies of its world when a version changes one of their five sets, the values every
+/// track reads (`FrameSettings::track_clock`) where its world holds no copy.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct TrackClockSettings {
+    /// `frame.time_scale`.
+    pub time_scale: SimSpeed,
+    /// `frame.sim.catchup_span_ms`.
+    pub catchup_span_ms: u32,
+    /// `frame.sim.max_ticks_per_job`; `None`: `auto`.
+    pub max_ticks_per_job: Option<u32>,
+    /// `frame.sim.max_backlog_ticks`; `None`: `auto`.
+    pub max_backlog_ticks: Option<u32>,
+    /// `frame.sim.backlog_lots`.
+    pub backlog_lots: u32,
+    /// `frame.pipeline.max_pending_ticks`; `None`: `auto`.
+    pub max_pending_ticks: Option<u32>,
+    /// `frame.sim.variable.min_step_fraction`, a divisor: never zero.
+    pub min_step_fraction: NonZeroU32,
+    /// `frame.sim.variable.max_step_ticks`; `None`: `auto`.
+    pub max_step_ticks: Option<u32>,
+    /// `frame.lockstep.substeps`; `None`: `auto`.
+    pub lockstep_substeps: Option<u32>,
+}
+
+impl TrackClockSettings {
     /// The bounds of catching up of a track at `rate`: the values set, or their `auto`
     /// rules (§3.6, §9).
     pub fn catchup_limits(&self, rate: Rate) -> CatchupLimits {
@@ -495,11 +537,16 @@ impl FrameSettings {
         limits
     }
 
-    /// In lockstep, `max_pending_ticks` of a track at `rate` raised to its steps per image:
-    /// the value asked and the value taken, when it is raised; what the journal says when the
-    /// track is added (`frame.md` amendment 8, point 9).
-    pub fn lockstep_raise(&self, rate: Rate, output: Option<Rate>) -> Option<(u32, u32)> {
-        self.raise(
+    /// In lockstep (`mode`), `max_pending_ticks` of a track at `rate` raised to its steps per
+    /// image: the value asked and the value taken, when it is raised.
+    pub fn lockstep_raise(
+        &self,
+        mode: ClockMode,
+        rate: Rate,
+        output: Option<Rate>,
+    ) -> Option<(u32, u32)> {
+        raise(
+            mode,
             self.catchup_limits(rate).max_pending_ticks,
             self.substeps(rate, output),
         )
@@ -512,23 +559,23 @@ impl FrameSettings {
             .unwrap_or_else(|| output.map_or(1, |output| lockstep_substeps(rate, output)))
     }
 
-    /// In lockstep, `asked` raised to `substeps` when it is lower.
-    fn raise(&self, asked: u32, substeps: u32) -> Option<(u32, u32)> {
-        (self.clock_mode == ClockMode::Lockstep && asked < substeps).then_some((asked, substeps))
-    }
-
-    /// What the clock of a track at `rate` reads, with `output`, the rate of the phase
-    /// master, for the `auto` rule of the steps per image in lockstep.
-    /// In lockstep, the steps of an image are published together: `max_pending_ticks` is
-    /// raised to the steps per image when it is lower (`frame.md` amendment 4, point 6).
-    pub fn clock_settings(&self, rate: Rate, output: Option<Rate>) -> ClockSettings {
+    /// What the clock of a track at `rate` in the mode `mode` reads, with `output`, the rate of
+    /// the phase master, for the `auto` rule of the steps per image in lockstep. In lockstep,
+    /// the steps of an image are published together: `max_pending_ticks` is raised to the steps
+    /// per image when it is lower.
+    pub fn clock_settings(
+        &self,
+        mode: ClockMode,
+        rate: Rate,
+        output: Option<Rate>,
+    ) -> ClockSettings {
         let mut limits = self.catchup_limits(rate);
         let substeps = self.substeps(rate, output);
-        if let Some((_, raised)) = self.raise(limits.max_pending_ticks, substeps) {
+        if let Some((_, raised)) = raise(mode, limits.max_pending_ticks, substeps) {
             limits.max_pending_ticks = raised;
         }
         ClockSettings {
-            mode: self.clock_mode,
+            mode,
             speed: self.time_scale,
             limits,
             variable: VariableBounds {
@@ -538,6 +585,11 @@ impl FrameSettings {
             lockstep_substeps: substeps,
         }
     }
+}
+
+/// In lockstep (`mode`), `asked` raised to `substeps` when it is lower.
+fn raise(mode: ClockMode, asked: u32, substeps: u32) -> Option<(u32, u32)> {
+    (mode == ClockMode::Lockstep && asked < substeps).then_some((asked, substeps))
 }
 
 #[cfg(test)]
@@ -580,14 +632,14 @@ mod tests {
     }
 
     /// `frame.sim.backlog_lots` sets the lag a track tolerates: three lots of the steps of a
-    /// lot, where the default gives its own count of lots (amendment 11 point 40).
+    /// lot, where the default gives its own count of lots.
     #[test]
     fn backlog_lots_sets_the_lag_tolerated() {
         let settings = FrameSettings {
             backlog_lots: 3,
             ..FrameSettings::default()
         };
-        let limits = settings.catchup_limits(Rate::whole(120));
+        let limits = settings.track_clock().catchup_limits(Rate::whole(120));
         let job =
             ticks_per_job_for_span(Rate::whole(120), FrameSimSettings::CATCHUP_SPAN_MS_DEFAULT);
         assert_eq!(limits.max_ticks_per_job, job);
@@ -595,6 +647,7 @@ mod tests {
         assert_eq!(limits.max_pending_ticks, 3 * job);
         assert_eq!(
             FrameSettings::default()
+                .track_clock()
                 .catchup_limits(Rate::whole(120))
                 .max_backlog_ticks,
             FrameSimSettings::BACKLOG_LOTS_DEFAULT * job
@@ -644,7 +697,7 @@ mod tests {
 
     /// Each setting converted for the conductor is read at both of its bounds: a bound is
     /// checked as written, before its conversion, and the lowest time scale used to be refused
-    /// once rounded to a speed (amendment 11 point 51 (g)).
+    /// once rounded to a speed.
     #[test]
     fn converted_settings_hold_at_both_bounds() {
         let read = |sets: &FrameConductorSettings, what: &str| {

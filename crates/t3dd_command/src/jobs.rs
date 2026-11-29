@@ -92,6 +92,11 @@ struct JobSlot {
     /// An operation of storage the job waits on has ended: set by the service of storage,
     /// read by the job as it parks.
     storage_woken: AtomicBool,
+    /// The generation of the job listed among the ends waiting for room of its track, 0
+    /// for none: at most one entry per job. Raised by the job as it lists itself, lowered by
+    /// the end of the boundary that takes the entry out; a job of a later generation is never
+    /// read as listed.
+    room_listed: AtomicU32,
     parked: BoundedQueue<JobTask>,
     /// The rank of the code of its failure (`Registry::code_rank`), `u32::MAX` without:
     /// set once by whoever ends the job, a frame included, read without a lock.
@@ -112,9 +117,10 @@ impl JobSlot {
     /// wake raised between the read and the write was forgotten as much by the write
     /// alone); read down, writing nothing is writing down at the read, and a wake raised
     /// after stays up, as it did after the write alone.
+    /// Its write is in the one order of the ends waiting for room (`wake_ends_waiting_room`).
     fn forget_storage_wake(&self) {
         if self.storage_woken.load(Ordering::Relaxed) {
-            self.storage_woken.store(false, Ordering::Release);
+            self.storage_woken.store(false, Ordering::SeqCst);
         }
     }
 
@@ -145,6 +151,8 @@ const RESERVED: u8 = 8;
 /// The table of jobs: fixed places, a state word each.
 pub(crate) struct JobTable {
     slots: Box<[JobSlot]>,
+    /// The places it was made with, one per slot.
+    places: core::num::NonZeroUsize,
     ends: AtomicU64,
     /// The jobs running or paused: at most `job.max_running`.
     running: AtomicU32,
@@ -159,6 +167,11 @@ pub(crate) struct JobTable {
 pub(crate) type StepHook = Box<dyn Fn(&Registry, JobId) + Send + Sync>;
 
 impl JobTable {
+    /// Its places: one per job running or kept, what a list of one entry per job holds.
+    pub(crate) fn places(&self) -> core::num::NonZeroUsize {
+        self.places
+    }
+
     pub(crate) fn new(places: core::num::NonZeroUsize) -> Self {
         Self {
             slots: (0..places.get())
@@ -172,11 +185,13 @@ impl JobTable {
                     command: AtomicU32::new(0),
                     ended: AtomicU64::new(0),
                     storage_woken: AtomicBool::new(false),
+                    room_listed: AtomicU32::new(0),
                     parked: BoundedQueue::new(core::num::NonZeroUsize::MIN),
                     error_rank: AtomicU32::new(u32::MAX),
                     outcome: std::sync::Mutex::new(None),
                 })
                 .collect(),
+            places,
             ends: AtomicU64::new(0),
             running: AtomicU32::new(0),
             #[cfg(test)]
@@ -536,6 +551,15 @@ pub trait BackgroundRunner: Send + Sync {
     /// Runs `job` on the band of its priority; the job comes back to
     /// `Registry::step_job` until it is over. Refused, the job comes back with the reason.
     fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>>;
+
+    /// `job` was cancelled (`Registry::cancel_job`), once its cancel is written: a runner
+    /// that holds a job aside on its own (paused for energy) gives it its next step, which
+    /// sees the cancel and ends it. Called once per cancel that succeeds of a job the runner
+    /// holds, never for a job unknown or over, nor for a job the registry kept aside (it gave
+    /// its place back, and the registry takes it up itself). Possibly on a frame, through a
+    /// system's `job.cancel` (a command of control, played at once): one bounded walk of the
+    /// places, without a lock. Nothing by default.
+    fn cancelled(&self, _job: JobId) {}
 }
 
 /// A job the runner refused, given back with the reason.
@@ -547,7 +571,7 @@ pub struct SpawnRefused {
 }
 
 /// A wait of a caller, served by its endpoint without blocking a thread.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Debug)]
 pub struct Waiting {
     /// The call that waits.
     pub invocation: InvocationId,
@@ -555,6 +579,67 @@ pub struct Waiting {
     pub deadline_ns: u64,
     /// What it waits for.
     pub on: WaitOn,
+    /// A wait of events counts itself among the waits on each of its topics while it lives,
+    /// for the sorter of the events (`Registry::sort_events`): given back when it goes, however
+    /// it goes (answered, dropped, its source ended or dropped).
+    counted: Option<WaitCounts>,
+}
+
+impl Waiting {
+    /// The wait of `invocation` until `deadline_ns` on `on`, counted among the waits of
+    /// `counts` when it waits for events.
+    fn new(
+        invocation: InvocationId,
+        deadline_ns: u64,
+        on: WaitOn,
+        counts: &std::sync::Arc<[AtomicU32]>,
+    ) -> Self {
+        let counted = match &on {
+            WaitOn::Events { topics, .. } => Some(WaitCounts::enter(counts, topics)),
+            WaitOn::Job { .. } | WaitOn::Prepared(_) => None,
+        };
+        Self {
+            invocation,
+            deadline_ns,
+            on,
+            counted,
+        }
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if let (Some(counted), WaitOn::Events { topics, .. }) = (&self.counted, &self.on) {
+            counted.leave(topics);
+        }
+    }
+}
+
+/// The counts of the waits of events on each topic of a registry, by rank, as a wait of events
+/// holds them.
+#[derive(Debug)]
+struct WaitCounts(std::sync::Arc<[AtomicU32]>);
+
+impl WaitCounts {
+    /// A wait on `topics` counts itself among `counts`: in the one order of the level of the
+    /// sorter, so that either the sorter sees it or it sees what the sorter numbered.
+    fn enter(counts: &std::sync::Arc<[AtomicU32]>, topics: &[crate::events::TopicId]) -> Self {
+        for topic in topics {
+            if let Some(count) = counts.get(usize::from(topic.0)) {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        Self(std::sync::Arc::clone(counts))
+    }
+
+    /// The wait on `topics` goes.
+    fn leave(&self, topics: &[crate::events::TopicId]) {
+        for topic in topics {
+            if let Some(count) = self.0.get(usize::from(topic.0)) {
+                count.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+    }
 }
 
 /// What a call waits for.
@@ -578,11 +663,66 @@ pub enum WaitOn {
         after: u64,
         /// The events at most.
         limit: usize,
+        /// How far the wait looked, finding nothing for its topics: the greater of `after` and
+        /// the level of the sorter its last read went up to. Only what the sorter numbers past
+        /// it can be new to the wait: a service skips the wait until the level passes it, and
+        /// reads from it.
+        looked: u64,
     },
     /// A prepared command, on its invocation: no job is known until node S2 starts it, in
     /// the order of arrival. Its final envelope is the answer when it comes in time; at the
     /// deadline, `pending`, with the job once it started, without one before.
     Prepared(PreparedWait),
+}
+
+/// Fixed (structure): the word of a source that has no wait, above every deadline.
+const NO_WAIT: u64 = u64::MAX;
+
+/// The nearest deadline of the waits of a source, read by its endpoint without the lock that
+/// holds the source (`CallSource::nearest_wait`): one atomic word, shared by the source and
+/// whoever asked for it. Written with the source held: lowered when a wait is registered, set
+/// again by each service of its waits. Never later than the nearest deadline; earlier only
+/// after the waits of a source left without a service (the end of the source),
+/// which the next service corrects: read early, it costs one round of the endpoint, never a
+/// wait answered late.
+#[derive(Clone, Debug)]
+pub struct NearestWait(std::sync::Arc<AtomicU64>);
+
+impl NearestWait {
+    /// The word of `waits`, made now.
+    pub(crate) fn of(waits: &[Waiting]) -> Self {
+        Self(std::sync::Arc::new(AtomicU64::new(nearest_of(waits))))
+    }
+
+    /// The nearest deadline is that of `waits`: a service of the waits, or a wait dropped.
+    pub(crate) fn set(&self, waits: &[Waiting]) {
+        self.0.store(nearest_of(waits), Ordering::Release);
+    }
+
+    /// A wait of `deadline_ns` was registered: whether it brought the nearest deadline earlier,
+    /// read from the word the exchange gives back.
+    fn lower(&self, deadline_ns: u64) -> bool {
+        self.0.fetch_min(deadline_ns, Ordering::Release) > deadline_ns
+    }
+
+    /// The time from now until the nearest deadline of the waits of its source, on the clock of
+    /// `registry`, zero once it passed; `None` when the source has no wait. One atomic read,
+    /// and a read of the clock only when a wait is there.
+    pub fn time_left(&self, registry: &Registry) -> Option<core::time::Duration> {
+        let deadline = self.0.load(Ordering::Acquire);
+        (deadline != NO_WAIT).then(|| {
+            core::time::Duration::from_nanos(deadline.saturating_sub(registry.clock.now().0))
+        })
+    }
+}
+
+/// The nearest deadline of `waits`, [`NO_WAIT`] when there is none.
+fn nearest_of(waits: &[Waiting]) -> u64 {
+    waits
+        .iter()
+        .map(|waiting| waiting.deadline_ns)
+        .min()
+        .unwrap_or(NO_WAIT)
 }
 
 /// What node S2 and the caller waiting for a prepared command tell each other, without a
@@ -1468,7 +1608,10 @@ impl Registry {
 
     /// The end of a job whose command applies it at a boundary: its envelope goes, with
     /// what the job made, into the queue of its track as an internal continuation; the job
-    /// is finished only once applied. A full queue is tried again at the next step.
+    /// is finished only once applied. The global queue full, the end goes to the list of the
+    /// ends from the workers, which node S2 takes at its next pass; the queue of its track
+    /// full, the job sleeps among the ends waiting for room of that track, and the end of its
+    /// boundary wakes it once its read made room.
     fn post_job_end(&self, slot: &JobSlot, task: JobTask) -> JobPoll {
         let JobTask {
             decl,
@@ -1482,10 +1625,15 @@ impl Registry {
         if envelope.status != Status::Failed {
             envelope.status = Status::Pending;
         }
-        let queue = if decl.scope == crate::decl::Scope::Global {
-            Some(&self.global_queue)
+        // The queue, and the track whose boundary reads it: node S2 reads the global queue
+        // after the boundary of the main track, in the same lot.
+        let (queue, read_by) = if decl.scope == crate::decl::Scope::Global {
+            (Some(&self.global_queue), crate::gate::MAIN_TRACK)
         } else {
-            self.track(envelope.track).map(|inbound| &inbound.inbound)
+            (
+                self.track(envelope.track).map(|inbound| &inbound.inbound),
+                envelope.track,
+            )
         };
         let Some(queue) = queue else {
             envelope.fail(crate::gate::unknown_track(envelope.track));
@@ -1501,23 +1649,34 @@ impl Registry {
         match queue.push(envelope) {
             Ok(()) => {
                 self.wake();
-                // An end for node S2: the conductor runs the service lot for it.
-                if decl.scope == crate::decl::Scope::Global {
-                    self.wake_service();
-                }
+                // An end for a boundary or for node S2: the service runs for it, a host at
+                // rest included (the main track of a host without a track has no step that
+                // would come by itself); one wake between two reads of the queue.
+                self.wake_service_on(read_by);
                 JobPoll::Parked
             }
-            Err(envelope) => {
-                // The queue is full: the job sleeps until the next boundary of the track,
+            Err(mut envelope) => {
+                // The global queue full: the end joins the list of the ends of the workers,
+                // which holds a place per job and node S2 takes at its next pass, and the
+                // service is asked for it. Sleeping until the next boundary of the main track
+                // would not do: that boundary comes before node S2 empties the queue, and on
+                // a host at rest nothing else would come.
+                if decl.scope == crate::decl::Scope::Global {
+                    envelope.counted = false;
+                    match self.ends_from_workers.push(envelope) {
+                        Ok(()) => {
+                            self.wake();
+                            self.wake_service();
+                            return JobPoll::Parked;
+                        }
+                        // A place per job: refused only if more ends went on than the table
+                        // holds jobs; the end then sleeps as the end of a track does.
+                        Err(back) => envelope = back,
+                    }
+                }
+                // The queue of its track full: the job sleeps in the list of that track until
+                // the end of its boundary, once its read made room (`wake_ends_waiting_room`),
                 // never a turn for nothing.
-                let track = if decl.scope == crate::decl::Scope::Global {
-                    crate::gate::MAIN_TRACK
-                } else {
-                    envelope.track
-                };
-                let next = self
-                    .track(track)
-                    .map_or(0, |inbound| inbound.next_tick.load(Ordering::Acquire));
                 let job = control.id;
                 let task = JobTask {
                     decl,
@@ -1527,10 +1686,27 @@ impl Registry {
                 };
                 // Only a wake that comes from now on takes it again: an old one is spent.
                 slot.forget_storage_wake();
-                if self.sleep_until(job, track, t3dd_base::TickIndex(next)) {
-                    return self.park(slot, task, false);
+                let Some(inbound) = self.track(read_by) else {
+                    return JobPoll::Continue(task);
+                };
+                // At most one entry per job: listed already (it took itself up and found the
+                // queue full again), it is not listed twice, and looks at the room all the
+                // same.
+                let generation = job.raw().generation().get();
+                let listed = slot.room_listed.swap(generation, Ordering::SeqCst) == generation;
+                if !listed && inbound.ends_waiting_room.push(job).is_err() {
+                    // A place per job: never full.
+                    slot.room_listed.store(0, Ordering::SeqCst);
+                    return JobPoll::Continue(task);
                 }
-                JobPoll::Continue(task)
+                // Against the end of the boundary, which reads the queue then looks at this
+                // list: one of the two sees the other. Room made already, the job takes
+                // itself up again.
+                fence(Ordering::SeqCst);
+                if !queue.is_full() {
+                    self.wake_job(job);
+                }
+                self.park(slot, task, false)
             }
         }
     }
@@ -1650,7 +1826,10 @@ impl Registry {
         }
     }
 
-    /// Keeps the final envelope of a job as the endpoint takes it out: off every frame.
+    /// Keeps the final envelope of a job as the endpoint takes it out: off every frame. A
+    /// `job.wait` that waits for this result is answered by the service of the waits that
+    /// follows the take, in the same round of the endpoint (`service_waits`): no wake of the
+    /// endpoint for it, which would only bring an empty round.
     pub(crate) fn keep_job_outcome(&self, envelope: &Envelope) {
         if envelope.status == Status::Pending {
             return;
@@ -1660,8 +1839,6 @@ impl Registry {
             && JobState::from_word(slot.state.load(Ordering::Acquire)).is_over()
         {
             slot.keep_outcome(job, Box::new(envelope.duplicate()));
-            // A `job.wait` that waits for this result answers now.
-            self.wake();
         }
     }
 
@@ -1699,7 +1876,9 @@ impl Registry {
             .map(|(_, envelope)| envelope.duplicate())
     }
 
-    /// Asks a job to stop: `true` when it was still running, `false` when it had ended.
+    /// Asks a job to stop: `true` when it was still running, `false` when it had ended. Its
+    /// runner is told (`BackgroundRunner::cancelled`) once the cancel is written, for a job
+    /// the runner holds only: a job kept aside here goes back to the runner instead.
     pub fn cancel_job(&self, id: JobId) -> Result<bool, CommandError> {
         let slot = self.jobs.slot(id).ok_or_else(unknown_job)?;
         let state = JobState::from_word(slot.state.load(Ordering::Acquire));
@@ -1715,6 +1894,9 @@ impl Registry {
         if let Some(task) = slot.parked.pop() {
             slot.state.store(JobState::Running as u8, Ordering::Release);
             self.spawn_or_fail(slot, task);
+        } else if let Some(runner) = self.runner.get() {
+            // A job its runner holds aside (paused for energy) is reached through the runner.
+            runner.cancelled(id);
         }
         Ok(true)
     }
@@ -2715,8 +2897,9 @@ impl Registry {
         taken
     }
 
-    /// Puts `job` asleep until the step `tick` of the main track; `false` when the table of
-    /// sleepers is full (the job is then taken again at once).
+    /// Puts `job` asleep until the step `tick` of `track`, woken by the beginning of that
+    /// boundary; `false` when the table of sleepers is full (the job is then taken again at
+    /// once).
     pub(crate) fn sleep_until(
         &self,
         job: JobId,
@@ -2738,6 +2921,68 @@ impl Registry {
             } else if let Err(back) = self.sleepers.push((job, on, due)) {
                 self.wake_job(back.0);
             }
+        }
+    }
+
+    /// The boundary of the track of `inbound` read its queue: the jobs whose end found that
+    /// queue full, asleep in the list of the track, are woken now that it has room, so that
+    /// such an end never waits for a boundary nobody asks for. Nothing asleep for room: one
+    /// look at that list, no barrier, no write; the queue still full: nothing more either. A
+    /// job asleep until a step (`sleep_until`) is not looked at here: the beginning of the
+    /// boundary wakes it. All of them are woken, even when fewer places are left than ends:
+    /// waking only as many as there are places would need another proof that no end sleeps
+    /// while its queue has room. What it costs, on the path of an overloaded queue only (a
+    /// queue full when an end came): nothing when no end sleeps; for each end asleep, at the
+    /// end of the boundary, a pop, an exchange and a wake; and on a worker, for each end that
+    /// finds the queue full again, one round more (a push refused, its mark, its entry, a
+    /// barrier, a look) before it sleeps again, at most one per job asleep and per end of a
+    /// boundary.
+    ///
+    /// Why no end is lost, two tracks at once included. Who adds to the list: the worker of
+    /// the job, whose push to the queue failed: it pushes the job to the list, passes a
+    /// barrier, then looks at the room of the queue (`post_job_end`). Who takes out of it:
+    /// the end of the boundary of this track alone, after its pops of the queue and a look at
+    /// the list; never another track, so that while a job is listed the list is never seen
+    /// empty for it. Every one of these is an operation of a `BoundedQueue`, all in one
+    /// total order between threads (its doc says on what this rests). If the looks of the
+    /// boundary (whether the list is empty, then how many entries it walks) miss the job,
+    /// they come before the job's push in that order, and the pops before them: the job's
+    /// look at the room, after its push, sees the pops, and the job takes itself up; an entry
+    /// pushed before the count is among the first it walks, the list being first in, first
+    /// out. The queue may be full again at the end: deposits came after the pops, after the
+    /// lowering of the mark of the track, and their wake brings a boundary whose end finds the
+    /// job. If the look finds the job, the boundary wakes it; a job not kept aside yet finds
+    /// that wake as it parks (`park` reads it again). A boundary that took nothing out leaves
+    /// the queue full and the job listed: it asks for the next lot, or for room, itself
+    /// (`boundary_ended`), and the end of the boundary that follows finds the job.
+    ///
+    /// At most one entry per job (`JobSlot::room_listed`): a job listed already does not push
+    /// again, and passes the same barrier and the same look at the room. Its entry is then in
+    /// the list, or out of it in the hands of a boundary that lowers the mark, then wakes
+    /// it. The mark, the wake of the storage (`wake_job`) and its forgetting (as the job sleeps)
+    /// are sequentially consistent: if the job reads the mark raised, its forgetting comes
+    /// before the lowering, so before the wake, which it cannot erase; if it reads it lowered,
+    /// it lists itself again, as a job new to the list does, and the reasoning above holds.
+    pub(crate) fn wake_ends_waiting_room(&self, inbound: &crate::registry::TrackInbound) {
+        if inbound.ends_waiting_room.is_empty() || inbound.inbound.is_full() {
+            return;
+        }
+        for _ in 0..inbound.ends_waiting_room.len() {
+            let Some(job) = inbound.ends_waiting_room.pop() else {
+                break;
+            };
+            // Out of the list: the job may list itself again; a job of a later generation in
+            // the same place keeps its own mark.
+            if let Some(slot) = self.jobs.slot(job) {
+                let generation = job.raw().generation().get();
+                let _ = slot.room_listed.compare_exchange(
+                    generation,
+                    0,
+                    Ordering::SeqCst,
+                    Ordering::Relaxed,
+                );
+            }
+            self.wake_job(job);
         }
     }
 
@@ -2795,7 +3040,7 @@ impl Registry {
         let Some(slot) = self.jobs.slot(id) else {
             return false;
         };
-        slot.storage_woken.store(true, Ordering::Release);
+        slot.storage_woken.store(true, Ordering::SeqCst);
         // Closes the wake against the keeping of a job that waits (`park`): the flag
         // written, then the task looked for; one of the two sees the other.
         fence(Ordering::SeqCst);
@@ -2807,7 +3052,9 @@ impl Registry {
     }
 
     /// Answers the waits of `source` whose job ended, whose events came, or whose deadline
-    /// passed: never a blocked thread.
+    /// passed: never a blocked thread. The endpoint calls it after it took the envelopes out
+    /// (`take_outbound`): the ends of jobs it took are kept then, and the waits they meet are
+    /// answered here, nothing waking the endpoint for them.
     pub fn service_waits(&self, source: &mut crate::endpoint::CallSource) -> Vec<Box<Envelope>> {
         let now = self.clock.now().0;
         let mut answered = Vec::new();
@@ -2823,15 +3070,15 @@ impl Registry {
             envelope.status = status;
             envelope
         };
-        source.waits.retain(|waiting| {
+        source.waits.retain_mut(|waiting| {
             let late = now >= waiting.deadline_ns;
-            match &waiting.on {
+            match &mut waiting.on {
                 WaitOn::Job { job, report } => {
                     // A report waits for the result kept, not only for the end.
                     let over = self.job_info(*job).is_none_or(|info| {
                         info.state.is_over() && (!*report || self.has_job_outcome(*job))
                     });
-                    if over && !report {
+                    if over && !*report {
                         // The final envelope of the job is the one answer.
                         return false;
                     }
@@ -2874,13 +3121,19 @@ impl Registry {
                     topics,
                     after,
                     limit,
+                    looked,
                 } => {
-                    // Nothing numbered past what it read: it sleeps on, reading nothing.
-                    if !late && self.events_level() <= *after {
+                    // Nothing numbered past where it looked: it sleeps on, reading nothing.
+                    if !late && self.events_level() <= *looked {
                         return true;
                     }
-                    let read = self.read_events(topics, *after, *limit);
+                    // Before its deadline, it reads past where it looked only (nothing of its
+                    // topics lies before); at its deadline, from `after`, so that its page says
+                    // the same `last` as ever.
+                    let from = if late { *after } else { *looked };
+                    let read = self.read_events(topics, from, *limit);
                     if read.events.is_empty() && read.gaps.is_empty() && !late {
+                        *looked = read.level;
                         return true;
                     }
                     let mut envelope = answer(waiting.invocation, Status::Done);
@@ -2890,6 +3143,9 @@ impl Registry {
                 }
             }
         });
+        if let Some(nearest) = &source.nearest {
+            nearest.set(&source.waits);
+        }
         answered
     }
 
@@ -2906,11 +3162,30 @@ impl Registry {
         if source.waits.len() >= max {
             return false;
         }
-        source.waits.push(Waiting {
+        source.waits.push(Waiting::new(
             invocation,
             deadline_ns,
             on,
-        });
+            &self.events.waited,
+        ));
+        if let Some(nearest) = &source.nearest
+            && nearest.lower(deadline_ns)
+        {
+            source.nearest_advanced = true;
+        }
+        // A wait of events counted now: what the sorter numbered before it saw the count wakes
+        // no one, so the wait looks itself, and wakes the endpoint when it finds something;
+        // finding nothing, it keeps how far it looked, so no service reads that again.
+        if let Some(Waiting {
+            on: WaitOn::Events { topics, looked, .. },
+            ..
+        }) = source.waits.last_mut()
+        {
+            match self.events_unseen_up_to(topics, *looked) {
+                Some(level) => *looked = level,
+                None => self.wake(),
+            }
+        }
         true
     }
 

@@ -48,6 +48,9 @@
 //! | `T3DD_BENCH_COMPILERS` | `rustc,cargo,clippy-driver` | programs that stop a measure unless allowed |
 //! | `T3DD_BENCH_TOOLS` | `xtask` | programs that always stop a run: another bench |
 //! | `T3DD_BENCH_LISTED_PROCESSES` | 7 | busiest programs written in the conditions |
+//! | `T3DD_BENCH_SAME_LEVEL_PERCENT` | 10 | how close, in percent, a value read for a core must be to the greatest of a level to be of it, at most [`MOST_SAME_LEVEL_PERCENT`], where the system gives a value for each core (Linux, Android): the levels the rule of the load limit reads |
+//! | `T3DD_BENCH_CLOCK_STEP_CHANGES` | 1000 | changes of the clock read for its step ([`clock_step_ns`], [`clock_step_changes`]), [`LEAST_CLOCK_STEP_CHANGES`] to [`MOST_CLOCK_STEP_CHANGES`]; the benches that read it: [`CLOCK_STEP_CHANGES`]; never by a series |
+//! | `T3DD_BENCH_NOISE_IQR_PERMILLE` | 2000 | the factor of the noise rule, in thousandths of the larger interquartile range ([`noise_iqrs`]), [`LEAST_NOISE_IQR_PERMILLE`] to [`MOST_NOISE_IQR_PERMILLE`]; read once by each process of a bench, never by a series |
 //! | `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | highest thermal pressure level (0 nominal; on macOS `com.apple.system.thermalpressurelevel`, 0 to 4; on Linux and Android 1 when a thermal zone with a cooling device bound to one of its passive trip points reaches the lowest of them) a machine at rest may show before and after the run; a reading that failed (macOS, or Linux and Android when no temperature of such a zone reads) is not at rest; a pressure the system does not give (Windows and every other system, Linux or Android without such a zone) is said not read, and does not stop the run |
 //!
 //! Exit status, the one set of the tooling: 0 measured; 1 the bench failed, or its result was
@@ -63,15 +66,19 @@ mod thermal;
 mod variables;
 mod variant;
 
-pub use clock::{DEFAULT_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR, clock_step_ns};
+pub use clock::{
+    DEFAULT_CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES, MOST_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR,
+    clock_step_ns,
+};
 pub use cpu::{AtLevel, CpuLevel, at_level, machine_cpu};
 pub use date::{rfc3339_utc, utc_now, utc_stamp};
 pub use load_limit::{
-    CoreLevels, DERIVED, LoadLimit, ONE_CORE_PERCENT, SAME_LEVEL_PERCENT, load_limit_rule,
-    machine_core_levels,
+    CoreLevels, DEFAULT_SAME_LEVEL_PERCENT, DERIVED, LEAST_LOAD_LIMIT_PERCENT, LoadLimit,
+    MOST_SAME_LEVEL_PERCENT, ONE_CORE_PERCENT, load_limit_rule, machine_core_levels,
 };
 pub use noise::{
-    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, NOISE_IQRS, noise_gap, noise_gap_of_means, noise_rule_text,
+    BELOW_THE_CLOCK, DEFAULT_NOISE_IQR_PERMILLE, Gap, IN_THE_NOISE, LEAST_NOISE_IQR_PERMILLE,
+    MOST_NOISE_IQR_PERMILLE, noise_gap, noise_gap_of_means, noise_iqrs, noise_rule_text,
     noise_rule_text_with_the_clock, noise_threshold,
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
@@ -91,6 +98,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
@@ -146,11 +154,12 @@ pub enum Stop {
     Failed(String),
 }
 
-/// Exit status of a run that failed, or whose result was set aside.
+/// Fixed (format): the exit status of a run that failed, or whose result was set aside, the
+/// one set of the tooling (docs/design/commandes.md §3.12.1).
 pub const EXIT_FAILED: u8 = 1;
-/// Exit status of a command line or a setting not understood.
+/// Fixed (format): the exit status of a command line or a setting not understood.
 pub const EXIT_USAGE: u8 = 2;
-/// Exit status of a run refused.
+/// Fixed (format): the exit status of a run refused.
 pub const EXIT_REFUSED: u8 = 3;
 
 impl Stop {
@@ -274,8 +283,19 @@ const TRIAL_OUTPUT: &str = "trial.json";
 const FAILED_OUTPUT: &str = "failed.json";
 /// Where a result that could not be written is kept, in the raw folder of its run.
 const UNWRITTEN_OUTPUT: &str = "unwritten.json";
-/// The shortest pause between two looks at the load: a pause of none would spin.
-const LEAST_POLL_SECONDS: u64 = 1;
+/// Setting bound (dev.bench.poll_seconds): the shortest pause between two looks at the load,
+/// [`POLL`]: a pause of none would spin. The build-time tool reads it as the least of the same
+/// setting.
+pub const LEAST_POLL_SECONDS: u64 = 1;
+/// Setting bound (dev.bench.listed_processes): the fewest busiest programs written in the
+/// conditions, [`LISTED`]: none, a result that lists no program. The build-time tool reads it
+/// as the least of the same setting.
+pub const LEAST_LISTED_PROCESSES: u64 = 0;
+/// Setting bound (dev.bench.thermal_pressure_limit): the highest limit of the thermal pressure,
+/// [`THERMAL_LIMIT`]: the highest level a system the benches read gives, 4 on macOS (critical;
+/// Linux and Android give 1 at most), so that a higher limit would admit nothing more. The
+/// build-time tool reads it as the most of the same setting.
+pub const MOST_THERMAL_PRESSURE_LIMIT: u64 = 4;
 
 /// A setting of the machine side: the variable a bench sets it by, its key among the settings
 /// of the build-time tool (`dev.bench.<key>`), the same setting, and its default, written once
@@ -286,64 +306,101 @@ pub struct SettingName {
     pub variable: &'static str,
     /// The key of the setting of the tool, under `dev.bench`.
     pub key: &'static str,
-    /// The default, as the setting is written.
-    pub default: &'static str,
+    /// The default.
+    pub default: MachineDefault,
 }
+
+/// The default of a setting of the machine side: a whole number, read from its constant, or a
+/// text, as its variable holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachineDefault {
+    /// A whole number, which its variable holds in decimal.
+    Whole(u64),
+    /// A text, as its variable holds it.
+    Text(&'static str),
+}
+
+impl MachineDefault {
+    /// The default as its variable would hold it.
+    pub fn written(self) -> String {
+        match self {
+            Self::Whole(value) => value.to_string(),
+            Self::Text(text) => text.to_owned(),
+        }
+    }
+}
+
+/// Setting default (dev.bench.wait_limit_seconds): the longest wait for a quiet machine, ten
+/// minutes. A night of measures is not held up by one program that never stops; the result says
+/// how busy the machine was.
+pub const DEFAULT_WAIT_LIMIT_SECONDS: u64 = 600;
+/// Setting default (dev.bench.poll_seconds): the pause between two looks at the load while
+/// waiting: a look every ten seconds sees a quiet machine soon enough for a wait of minutes, and
+/// the looks take nothing from it.
+pub const DEFAULT_POLL_SECONDS: u64 = 10;
+/// Setting default (dev.bench.cooldown_seconds): the pause for the chip to cool after the builds
+/// of a bench, before the wait, one minute.
+pub const DEFAULT_COOLDOWN_SECONDS: u64 = 60;
+/// Setting default (dev.bench.listed_processes): the busiest programs written in the
+/// conditions, enough to name what kept the machine busy.
+pub const DEFAULT_LISTED_PROCESSES: u64 = 7;
+/// Setting default (dev.bench.thermal_pressure_limit): the highest thermal pressure level of a
+/// machine at rest, nominal, a machine not held back by its heat.
+pub const DEFAULT_THERMAL_PRESSURE_LIMIT: u64 = 0;
 
 /// The load limit ([`LoadLimit`]): by default the rule on the levels of cores of the machine.
 pub const LOAD_LIMIT: SettingName = SettingName {
     variable: "T3DD_BENCH_LOAD_LIMIT_PERCENT",
     key: "load_limit_percent",
-    default: DERIVED,
+    default: MachineDefault::Text(DERIVED),
 };
-/// The longest wait for a quiet machine: ten minutes by default. A night of measures is not
-/// held up by one program that never stops; the result says how busy the machine was.
+/// The longest wait for a quiet machine ([`DEFAULT_WAIT_LIMIT_SECONDS`] by default).
 pub const WAIT_LIMIT: SettingName = SettingName {
     variable: "T3DD_BENCH_WAIT_LIMIT_SECONDS",
     key: "wait_limit_seconds",
-    default: "600",
+    default: MachineDefault::Whole(DEFAULT_WAIT_LIMIT_SECONDS),
 };
 /// The pause between two looks at the load while waiting.
 pub const POLL: SettingName = SettingName {
     variable: "T3DD_BENCH_POLL_SECONDS",
     key: "poll_seconds",
-    default: "10",
+    default: MachineDefault::Whole(DEFAULT_POLL_SECONDS),
 };
 /// The pause for the chip to cool after the builds of a bench, before the wait.
 pub const COOLDOWN: SettingName = SettingName {
     variable: "T3DD_BENCH_COOLDOWN_SECONDS",
     key: "cooldown_seconds",
-    default: "60",
+    default: MachineDefault::Whole(DEFAULT_COOLDOWN_SECONDS),
 };
 /// Whether a compiler running is allowed beside a measure: [`ALLOWED`] or not, by default.
 pub const ALLOW_COMPILERS: SettingName = SettingName {
     variable: "T3DD_BENCH_ALLOW_COMPILERS",
     key: "allow_compilers",
-    default: NOT_ALLOWED,
+    default: MachineDefault::Text(NOT_ALLOWED),
 };
 /// The programs that compile when one builds: the compiler, Cargo that drives it, and the
 /// driver of clippy, which compiles too.
 pub const COMPILERS: SettingName = SettingName {
     variable: "T3DD_BENCH_COMPILERS",
     key: "compilers",
-    default: "rustc,cargo,clippy-driver",
+    default: MachineDefault::Text("rustc,cargo,clippy-driver"),
 };
 /// The programs that are another bench: by default the build-time tool run by hand, which
 /// takes no lock of this library.
 pub const TOOLS: SettingName = SettingName {
     variable: "T3DD_BENCH_TOOLS",
     key: "tools",
-    default: "xtask",
+    default: MachineDefault::Text("xtask"),
 };
 /// The busiest programs written in the conditions.
 pub const LISTED: SettingName = SettingName {
     variable: "T3DD_BENCH_LISTED_PROCESSES",
     key: "listed_processes",
-    default: "7",
+    default: MachineDefault::Whole(DEFAULT_LISTED_PROCESSES),
 };
-/// The highest thermal pressure level of a machine at rest: by default 0, nominal, a machine
-/// not held back by its heat (on macOS `com.apple.system.thermalpressurelevel`, 0 to 4; on
-/// Linux and Android 1 when a thermal zone with a cooling device bound to one of its passive
+/// The highest thermal pressure level of a machine at rest, nominal by default
+/// ([`DEFAULT_THERMAL_PRESSURE_LIMIT`]; on macOS `com.apple.system.thermalpressurelevel`, 0 to
+/// 4; on Linux and Android 1 when a thermal zone with a cooling device bound to one of its passive
 /// trip points reaches the lowest of them). A level above the setting is not at rest, and so
 /// is a reading that failed (on macOS, or on Linux and Android when no temperature of such a
 /// zone reads); a pressure the system does not give (Windows and every other system, Linux or
@@ -351,11 +408,63 @@ pub const LISTED: SettingName = SettingName {
 pub const THERMAL_LIMIT: SettingName = SettingName {
     variable: "T3DD_BENCH_THERMAL_PRESSURE_LIMIT",
     key: "thermal_pressure_limit",
-    default: "0",
+    default: MachineDefault::Whole(DEFAULT_THERMAL_PRESSURE_LIMIT),
 };
 
+/// How close, in percent, a value read for a core must be to the greatest of a level to be of
+/// that level, where the system gives a value for each core rather than its level
+/// ([`DEFAULT_SAME_LEVEL_PERCENT`] by default): the levels the load limit is derived from.
+pub const SAME_LEVEL: SettingName = SettingName {
+    variable: "T3DD_BENCH_SAME_LEVEL_PERCENT",
+    key: "same_level_percent",
+    default: MachineDefault::Whole(DEFAULT_SAME_LEVEL_PERCENT),
+};
+/// The changes of the clock a bench reads for the step of its clock ([`clock_step_ns`],
+/// [`DEFAULT_CLOCK_STEP_CHANGES`] by default), in every process of a run: read by `prep-ecs`, by
+/// the measured programs of `prep-memoire`, `prep-pistes` and `prep-temps-rationnel`, by the
+/// probe of the benches of the commands, and as the default of their own count, within the same
+/// bounds, by `prep-frame-attente` and `prep-reglages-lecture` ([`own_clock_step_changes`]); the
+/// probe of `prep-ordonnanceur` keeps its own count. Never read by a series, which reads no step.
+pub const CLOCK_STEP_CHANGES: SettingName = SettingName {
+    variable: "T3DD_BENCH_CLOCK_STEP_CHANGES",
+    key: "clock_step_changes",
+    default: MachineDefault::Whole(DEFAULT_CLOCK_STEP_CHANGES),
+};
+/// The factor of the noise rule, in thousandths of the larger interquartile range
+/// ([`noise_iqrs`], [`DEFAULT_NOISE_IQR_PERMILLE`] by default): read once by each process of a
+/// bench, never by a series, which gives no verdict of the rule.
+pub const NOISE_IQR: SettingName = SettingName {
+    variable: "T3DD_BENCH_NOISE_IQR_PERMILLE",
+    key: "noise_iqr_permille",
+    default: MachineDefault::Whole(DEFAULT_NOISE_IQR_PERMILLE),
+};
+
+/// The default of the whole-number setting `setting`, read in a constant: a setting whose
+/// default is a text does not compile where it is read as a whole number. The one reading of a
+/// whole default, for the benches and for the build-time tool.
+pub const fn whole_default(setting: SettingName) -> u64 {
+    match setting.default {
+        MachineDefault::Whole(value) => value,
+        MachineDefault::Text(_) => {
+            panic!("a whole-number setting of the machine side has a whole number for default")
+        }
+    }
+}
+
+/// The default of the setting `setting` written as a text, read in a constant: a setting whose
+/// default is a whole number does not compile where it is read as a text. The one reading of a
+/// text default, for the build-time tool.
+pub const fn text_default(setting: SettingName) -> &'static str {
+    match setting.default {
+        MachineDefault::Text(text) => text,
+        MachineDefault::Whole(_) => {
+            panic!("a setting of the machine side written as a text has a text for default")
+        }
+    }
+}
+
 /// Every setting of the machine side.
-pub const SETTINGS: [SettingName; 9] = [
+pub const SETTINGS: &[SettingName] = &[
     LOAD_LIMIT,
     WAIT_LIMIT,
     POLL,
@@ -365,7 +474,71 @@ pub const SETTINGS: [SettingName; 9] = [
     TOOLS,
     LISTED,
     THERMAL_LIMIT,
+    SAME_LEVEL,
+    CLOCK_STEP_CHANGES,
+    NOISE_IQR,
 ];
+
+/// The changes of the clock a bench reads for its step: the setting [`CLOCK_STEP_CHANGES`], from
+/// the variable the process inherits from its run, or its default. For a process a bench runs,
+/// which has no [`Context`]; a value its variable holds wrongly is said, never replaced.
+pub fn clock_step_changes() -> Result<u64, String> {
+    clock_step_changes_in(&setting_text).map_err(|stop| stop.message().to_owned())
+}
+
+/// The setting [`CLOCK_STEP_CHANGES`] that `lookup` gives, or its default, within its bounds:
+/// the one reading of the run ([`MachineSettings`]) and of its processes.
+fn clock_step_changes_in(lookup: Lookup) -> Result<u64, Stop> {
+    clock_changes_named(
+        lookup,
+        CLOCK_STEP_CHANGES.variable,
+        DEFAULT_CLOCK_STEP_CHANGES,
+    )
+}
+
+/// The changes of the clock a bench that keeps its own count reads for its step: the variable
+/// `variable` that `lookup` gives, or by default the setting [`CLOCK_STEP_CHANGES`], within the
+/// bounds of that setting ([`LEAST_CLOCK_STEP_CHANGES`] to [`MOST_CLOCK_STEP_CHANGES`]). A value
+/// out of them is refused by the name `variable`, as a usage error, when the bench reads its
+/// settings.
+pub fn own_clock_step_changes(variable: &str, lookup: Lookup) -> Result<u64, Stop> {
+    clock_changes_named(lookup, variable, clock_step_changes_in(lookup)?)
+}
+
+/// The changes of the clock the variable `name` gives, or `default`, within the bounds of
+/// [`CLOCK_STEP_CHANGES`]: the one place they are applied.
+fn clock_changes_named(lookup: Lookup, name: &str, default: u64) -> Result<u64, Stop> {
+    bounded_whole_in(
+        lookup,
+        name,
+        default,
+        LEAST_CLOCK_STEP_CHANGES,
+        MOST_CLOCK_STEP_CHANGES,
+    )
+}
+
+/// The factor of the noise rule in thousandths: the setting [`NOISE_IQR`], from the variable
+/// the process holds, or its default, read once by the process, so that every verdict it gives
+/// reads one value; a value its variable holds wrongly is said, never replaced.
+pub fn noise_iqr_permille() -> Result<u64, String> {
+    static READ: OnceLock<Result<u64, String>> = OnceLock::new();
+    READ.get_or_init(|| {
+        noise_iqr_permille_in(&setting_text).map_err(|stop| stop.message().to_owned())
+    })
+    .clone()
+}
+
+/// The setting [`NOISE_IQR`] that `lookup` gives, or its default, within its bounds: the one
+/// reading of the run ([`MachineSettings`]) and of its processes.
+fn noise_iqr_permille_in(lookup: Lookup) -> Result<u64, Stop> {
+    bounded_whole_in(
+        lookup,
+        NOISE_IQR.variable,
+        DEFAULT_NOISE_IQR_PERMILLE,
+        LEAST_NOISE_IQR_PERMILLE,
+        MOST_NOISE_IQR_PERMILLE,
+    )
+}
 
 /// The value of [`ALLOW_COMPILERS`] that allows them.
 pub const ALLOWED: &str = "1";
@@ -397,6 +570,9 @@ pub struct MachineSettings {
     tools: Vec<String>,
     listed: usize,
     thermal_limit: u64,
+    same_level: u64,
+    clock_step_changes: u64,
+    noise_iqr_permille: u64,
 }
 
 /// Where the settings are read: the text of a variable, `None` when it is unset. The
@@ -432,6 +608,27 @@ fn whole_setting_in(lookup: Lookup, name: &str, default: u64, least: u64) -> Res
     Ok(value)
 }
 
+/// [`whole_setting_in`], at most `most` too.
+fn bounded_whole_in(
+    lookup: Lookup,
+    name: &str,
+    default: u64,
+    least: u64,
+    most: u64,
+) -> Result<u64, Stop> {
+    at_most(name, whole_setting_in(lookup, name, default, least)?, most)
+}
+
+/// The value `value` of the setting `name`, at most `most`.
+fn at_most(name: &str, value: u64, most: u64) -> Result<u64, Stop> {
+    if value > most {
+        return Err(Stop::Usage(format!(
+            "{name} must be at most {most}, not {value}"
+        )));
+    }
+    Ok(value)
+}
+
 /// The whole number `text` of the setting `name`.
 fn whole(name: &str, text: &str) -> Result<u64, Stop> {
     text.parse()
@@ -440,7 +637,7 @@ fn whole(name: &str, text: &str) -> Result<u64, Stop> {
 
 /// The text of the machine setting `setting` that `lookup` gives, or its default.
 fn text_of(lookup: Lookup, setting: SettingName) -> Result<String, Stop> {
-    Ok(lookup(setting.variable)?.unwrap_or_else(|| setting.default.to_owned()))
+    Ok(lookup(setting.variable)?.unwrap_or_else(|| setting.default.written()))
 }
 
 /// What separates the names of a setting that lists them: the series of the build-time tool
@@ -476,15 +673,24 @@ impl MachineSettings {
     }
 
     /// [`MachineSettings::read`], the levels of cores read by `levels` when they are needed.
-    fn read_on(lookup: Lookup, levels: &dyn Fn() -> CoreLevels) -> Result<Self, Stop> {
-        let whole_of = |setting: SettingName, least: u64| -> Result<u64, Stop> {
-            let default = whole(setting.variable, setting.default)?;
-            whole_setting_in(lookup, setting.variable, default, least)
-        };
+    fn read_on(lookup: Lookup, levels: &dyn Fn(u64) -> CoreLevels) -> Result<Self, Stop> {
+        // Each default read in a constant: a setting whose default is a text does not compile
+        // here.
+        macro_rules! whole_of {
+            ($setting:expr, $least:expr) => {
+                whole_setting_in(
+                    lookup,
+                    $setting.variable,
+                    const { whole_default($setting) },
+                    $least,
+                )
+            };
+        }
         let load_text = text_of(lookup, LOAD_LIMIT)?;
         let load_limit = LoadLimit::parse(&load_text).ok_or_else(|| {
             Stop::Usage(format!(
-                "{} must be {DERIVED} or a whole number, at least 1, not '{load_text}'",
+                "{} must be {DERIVED} or a whole number, at least {LEAST_LOAD_LIMIT_PERCENT}, not \
+                 '{load_text}'",
                 LOAD_LIMIT.variable
             ))
         })?;
@@ -498,21 +704,33 @@ impl MachineSettings {
                 )));
             }
         };
+        let same_level = at_most(
+            SAME_LEVEL.variable,
+            whole_of!(SAME_LEVEL, 0)?,
+            MOST_SAME_LEVEL_PERCENT,
+        )?;
         Ok(MachineSettings {
             levels: match load_limit {
-                LoadLimit::Derived => levels(),
+                LoadLimit::Derived => levels(same_level),
                 LoadLimit::Given(_) => CoreLevels::default(),
             },
+            same_level,
+            clock_step_changes: clock_step_changes_in(lookup)?,
+            noise_iqr_permille: noise_iqr_permille_in(lookup)?,
             load_limit,
-            wait_limit: whole_of(WAIT_LIMIT, 0)?,
-            poll: whole_of(POLL, LEAST_POLL_SECONDS)?,
-            cooldown: whole_of(COOLDOWN, 0)?,
+            wait_limit: whole_of!(WAIT_LIMIT, 0)?,
+            poll: whole_of!(POLL, LEAST_POLL_SECONDS)?,
+            cooldown: whole_of!(COOLDOWN, 0)?,
             allow_compilers,
             compilers: list_setting(lookup, COMPILERS)?,
             tools: list_setting(lookup, TOOLS)?,
-            listed: usize::try_from(whole_of(LISTED, 0)?)
+            listed: usize::try_from(whole_of!(LISTED, LEAST_LISTED_PROCESSES)?)
                 .map_err(|_| Stop::Usage(format!("{} is too large", LISTED.variable)))?,
-            thermal_limit: whole_of(THERMAL_LIMIT, 0)?,
+            thermal_limit: at_most(
+                THERMAL_LIMIT.variable,
+                whole_of!(THERMAL_LIMIT, 0)?,
+                MOST_THERMAL_PRESSURE_LIMIT,
+            )?,
         })
     }
 
@@ -539,8 +757,11 @@ impl MachineSettings {
                 TOOLS => self.tools.join(LIST_SEPARATOR),
                 LISTED => self.listed.to_string(),
                 THERMAL_LIMIT => self.thermal_limit.to_string(),
+                SAME_LEVEL => self.same_level.to_string(),
+                CLOCK_STEP_CHANGES => self.clock_step_changes.to_string(),
+                NOISE_IQR => self.noise_iqr_permille.to_string(),
                 // Every setting is named above; a test reads each one back.
-                other => other.default.to_owned(),
+                other => other.default.written(),
             }
         };
         SETTINGS
@@ -564,6 +785,11 @@ impl MachineSettings {
         self.cooldown
     }
 
+    /// The changes of the clock a bench reads for its step ([`clock_step_ns`]).
+    pub fn clock_step_changes(&self) -> u64 {
+        self.clock_step_changes
+    }
+
     /// The settings as a result writes them: the load limit in force, and how it came.
     pub fn to_json(&self) -> Value {
         json!({
@@ -581,6 +807,9 @@ impl MachineSettings {
             "tools": self.tools,
             "listed_processes": self.listed,
             "thermal_pressure_limit": self.thermal_limit,
+            "same_level_percent": self.same_level,
+            "clock_step_changes": self.clock_step_changes,
+            "noise_iqr_permille": self.noise_iqr_permille,
         })
     }
 }
@@ -2927,7 +3156,7 @@ mod tests {
     }
 
     /// The levels of the measuring machine of the moment, for a test.
-    fn eight_and_four() -> CoreLevels {
+    fn eight_and_four(_same_level_percent: u64) -> CoreLevels {
         CoreLevels {
             logical_cores: vec![8, 4],
             read_with: "synthetic",
@@ -2965,6 +3194,10 @@ mod tests {
         for (name, value) in [
             ("T3DD_BENCH_ALLOW_COMPILERS", "yes"),
             ("T3DD_BENCH_POLL_SECONDS", "0"),
+            ("T3DD_BENCH_SAME_LEVEL_PERCENT", "101"),
+            ("T3DD_BENCH_CLOCK_STEP_CHANGES", "0"),
+            ("T3DD_BENCH_NOISE_IQR_PERMILLE", "0"),
+            ("T3DD_BENCH_NOISE_IQR_PERMILLE", "2.5"),
             ("T3DD_BENCH_LOAD_LIMIT_PERCENT", "-1"),
             ("T3DD_BENCH_LOAD_LIMIT_PERCENT", "0"),
             ("T3DD_BENCH_LOAD_LIMIT_PERCENT", "Auto"),
@@ -2984,6 +3217,58 @@ mod tests {
         ));
     }
 
+    /// A bench's own count of the changes of the clock takes the setting every bench takes for
+    /// its default, and its bounds; a value out of them is refused by the bench's own name.
+    #[test]
+    fn a_count_of_its_own_has_the_default_and_the_bounds_of_the_shared_setting() {
+        const OWN: &str = "T3DD_OWN_CLOCK_CHANGES";
+        // The count read, or the status and the message of its refusal.
+        let read = |pairs: &[(&str, &str)]| {
+            own_clock_step_changes(OWN, &table(pairs))
+                .map_err(|stop| (stop.code(), stop.message().to_owned()))
+        };
+        assert_eq!(read(&[]), Ok(DEFAULT_CLOCK_STEP_CHANGES));
+        assert_eq!(read(&[(CLOCK_STEP_CHANGES.variable, "50")]), Ok(50));
+        let least = LEAST_CLOCK_STEP_CHANGES.to_string();
+        let most = MOST_CLOCK_STEP_CHANGES.to_string();
+        assert_eq!(read(&[(OWN, &least)]), Ok(LEAST_CLOCK_STEP_CHANGES));
+        assert_eq!(read(&[(OWN, &most)]), Ok(MOST_CLOCK_STEP_CHANGES));
+        let below = (LEAST_CLOCK_STEP_CHANGES - 1).to_string();
+        let past = (MOST_CLOCK_STEP_CHANGES + 1).to_string();
+        for value in [&below, &past] {
+            let refused = read(&[(OWN, value)]);
+            assert!(
+                matches!(&refused, Err((EXIT_USAGE, m)) if m.starts_with(OWN)),
+                "{value}: {refused:?}"
+            );
+        }
+        // The shared setting out of its bounds is refused by its name, though the bench's own
+        // variable is set.
+        let refused = read(&[(CLOCK_STEP_CHANGES.variable, &past), (OWN, &most)]);
+        assert!(
+            matches!(&refused, Err((EXIT_USAGE, m)) if m.starts_with(CLOCK_STEP_CHANGES.variable)),
+            "{refused:?}"
+        );
+    }
+
+    /// The levels of cores the rule of the load limit reads are read at the closeness of a level
+    /// the setting gives, its default when unset.
+    #[test]
+    fn the_levels_are_read_at_the_closeness_the_setting_gives() {
+        for (pairs, expected) in [
+            (&[(SAME_LEVEL.variable, "20")][..], 20),
+            (&[][..], DEFAULT_SAME_LEVEL_PERCENT),
+        ] {
+            let given = std::cell::Cell::new(None);
+            let levels = |percent: u64| {
+                given.set(Some(percent));
+                eight_and_four(percent)
+            };
+            assert!(MachineSettings::read_on(&table(pairs), &levels).is_ok());
+            assert_eq!(given.get(), Some(expected));
+        }
+    }
+
     /// Each setting written reads back the same: defaults and values given alike.
     #[test]
     fn the_settings_written_read_back_the_same() {
@@ -3000,6 +3285,9 @@ mod tests {
             (TOOLS, " a , b "),
             (LISTED, "3"),
             (THERMAL_LIMIT, "2"),
+            (SAME_LEVEL, "20"),
+            (CLOCK_STEP_CHANGES, "50"),
+            (NOISE_IQR, "2500"),
         ];
         let given_names: HashSet<&str> = given.iter().map(|(s, _)| s.variable).collect();
         assert_eq!(
@@ -3009,7 +3297,7 @@ mod tests {
         );
         for (setting, value) in &given {
             assert!(SETTINGS.contains(setting));
-            assert_ne!(*value, setting.default, "{}", setting.variable);
+            assert_ne!(*value, setting.default.written(), "{}", setting.variable);
         }
         let given_pairs: Vec<(&str, &str)> = given.iter().map(|(s, v)| (s.variable, *v)).collect();
         let set = table(&given_pairs);
@@ -3030,7 +3318,7 @@ mod tests {
         assert!(defaults.is_ok_and(|written| {
             written
                 .iter()
-                .all(|(setting, value)| value == setting.default)
+                .all(|(setting, value)| *value == setting.default.written())
         }));
     }
 

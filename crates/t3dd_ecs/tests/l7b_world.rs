@@ -8,13 +8,26 @@
 //! makes precise: a batch birth with its companion, a type declared twice, a companion outside
 //! the archetype, a bundle written by hand.
 
+#[path = "common/changed_rows.rs"]
+mod changed_rows;
 #[path = "common/machine.rs"]
 mod machine;
+#[path = "common/type_key.rs"]
+mod type_key;
+
+#[path = "common/track.rs"]
+#[expect(
+    dead_code,
+    reason = "the track of the tests is shared by every program of tests; these open steps at its next one and play none by hand"
+)]
+mod track;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::deferred::SystemId;
+use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
     AppliedFrom, Component, ComponentSet, EcsError, EntityHandle, EntityPlace, FrozenTypes,
     GroupKey, ReflectedValues, StructureKind, StructureObserver, StructureRecord, TypeRegistry,
@@ -22,6 +35,9 @@ use t3dd_ecs::{
 };
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_tasks::NodeRank;
+
+use crate::changed_rows::changed;
+use crate::type_key::key;
 
 /// The result of a test that may fail on an error of the world.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -232,11 +248,6 @@ fn world() -> Result<(World, SeenLog, WriterId), EcsError> {
     };
     let (world, writer) = world_with(&types, Box::new(records))?;
     Ok((world, seen, writer))
-}
-
-/// The key of the type `T` in `world`.
-fn key<T: Component>(world: &World) -> Result<t3dd_ecs::ComponentKey, EcsError> {
-    world.types().key_of::<T>().ok_or(EcsError::UnknownType)
 }
 
 /// The value of the type `T` of `entity`.
@@ -848,8 +859,8 @@ fn a_change_of_group_keeps_switches_and_marks() -> Outcome {
     world.insert_now(shelved, Shelf(2))?;
     assert!(!world.is_enabled(grouped, lamp)?, "the other types");
     assert!(!world.is_enabled(shelved, shelf)?, "the key itself");
-    assert_eq!(changed(&world, lamp, 11)?, 0);
-    assert_eq!(changed(&world, plain, 11)?, 0);
+    assert_eq!(changed(&world, lamp, WorldVersion(11))?, 0);
+    assert_eq!(changed(&world, plain, WorldVersion(11))?, 0);
     assert_eq!(read::<Band>(&world, grouped)?, Band(2));
     assert_eq!(read::<Shelf>(&world, shelved)?, Shelf(2));
     Ok(())
@@ -1055,8 +1066,7 @@ fn a_raw_write_beside_a_type_replace_recorded_is_kept() -> Outcome {
     let mut binding = world.storage_binding()?;
     let share = binding.share();
     let plain_store = share.read_store(plain)?;
-    let mut written =
-        plain_store.block_mut::<Plain>(archetype, block, t3dd_ecs::change::WorldVersion(0))?;
+    let mut written = plain_store.block_mut::<Plain>(archetype, block, WorldVersion(0))?;
     if let Some(row) = written.first_mut() {
         row.0 = 2;
     }
@@ -1072,19 +1082,14 @@ fn a_raw_write_beside_a_type_replace_recorded_is_kept() -> Outcome {
 /// Opens a step of base 10 and enters its node of rank 2: what is written there is marked at
 /// 12.
 fn in_a_node(world: &mut World) -> Result<(), EcsError> {
-    world.open_step(t3dd_ecs::change::VersionRange {
-        start: t3dd_ecs::change::WorldVersion(10),
-        end: t3dd_ecs::change::WorldVersion(14),
-    })?;
-    world.enter_node(t3dd_ecs::change::WorldVersion(12))
-}
-
-/// The rows of the type `key` marked after `since`.
-fn changed(world: &World, key: t3dd_ecs::ComponentKey, since: u64) -> Result<u64, EcsError> {
-    Ok(world
-        .changed_rows(key, t3dd_ecs::change::WorldVersion(since))
-        .for_each(&mut |_, _| {})?
-        .rows_read)
+    world.open_step(
+        VersionRange {
+            start: WorldVersion(10),
+            end: WorldVersion(14),
+        },
+        crate::track::next(world),
+    )?;
+    world.enter_node(WorldVersion(12))
 }
 
 #[test]
@@ -1096,20 +1101,20 @@ fn toggle_through_tracked_mut_marks_once() -> Outcome {
         lit.push(world.create_now(&mut ReflectedValues(&[(Lamp::DECL, &Lamp(at))]))?);
     }
     in_a_node(&mut world)?;
-    let mut state = t3dd_ecs::query::QueryState::<&mut Lamp>::new(world.types())?;
+    let mut state = QueryState::<&mut Lamp>::new(world.types())?;
     // Its switch as it is: no change, nothing marked.
     world
-        .query(&mut state, t3dd_ecs::change::WorldVersion(0))?
+        .query(&mut state, WorldVersion(0))?
         .for_each(|mut row| {
             assert!(row.toggle());
             assert!(!row.set_toggle(true));
         })?;
-    assert_eq!(changed(&world, lamp, 11)?, 0);
+    assert_eq!(changed(&world, lamp, WorldVersion(11))?, 0);
     // The first switched off, twice, nothing else written: its row marked by the switch
     // alone, once, and it alone.
     let mut rank = 0;
     world
-        .query(&mut state, t3dd_ecs::change::WorldVersion(0))?
+        .query(&mut state, WorldVersion(0))?
         .for_each(|mut row| {
             if rank == 0 {
                 assert!(row.set_toggle(false));
@@ -1117,12 +1122,12 @@ fn toggle_through_tracked_mut_marks_once() -> Outcome {
             }
             rank += 1;
         })?;
-    assert_eq!(changed(&world, lamp, 11)?, 1);
+    assert_eq!(changed(&world, lamp, WorldVersion(11))?, 1);
     // At a later version, the second switched off and written: its row marked once.
-    world.enter_node(t3dd_ecs::change::WorldVersion(13))?;
+    world.enter_node(WorldVersion(13))?;
     rank = 0;
     world
-        .query(&mut state, t3dd_ecs::change::WorldVersion(0))?
+        .query(&mut state, WorldVersion(0))?
         .for_each(|mut row| {
             if rank == 1 {
                 assert!(row.set_toggle(false));
@@ -1130,7 +1135,7 @@ fn toggle_through_tracked_mut_marks_once() -> Outcome {
             }
             rank += 1;
         })?;
-    assert_eq!(changed(&world, lamp, 12)?, 1);
+    assert_eq!(changed(&world, lamp, WorldVersion(12))?, 1);
     let off: Vec<bool> = lit
         .iter()
         .map(|&entity| world.is_enabled(entity, lamp))

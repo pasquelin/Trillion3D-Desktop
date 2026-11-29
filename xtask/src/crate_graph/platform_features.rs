@@ -19,14 +19,14 @@ use super::violation::Violation;
 /// The platforms a feature can be tied to, the three systems of the continuous
 /// integration, each with the target whose resolved graph stands for it. A fixed list, not
 /// a setting: one more value would be one more platform for the whole project.
-pub const PLATFORM_TARGETS: [(&str, &str); 3] = [
+pub const PLATFORM_TARGETS: &[(&str, &str)] = &[
     ("macos", "aarch64-apple-darwin"),
     ("linux", "x86_64-unknown-linux-gnu"),
     ("windows", "x86_64-pc-windows-msvc"),
 ];
 
 /// The names of the platforms of [`PLATFORM_TARGETS`].
-pub const PLATFORMS: [&str; 3] = [
+pub const PLATFORMS: &[&str] = &[
     PLATFORM_TARGETS[0].0,
     PLATFORM_TARGETS[1].0,
     PLATFORM_TARGETS[2].0,
@@ -35,7 +35,7 @@ pub const PLATFORMS: [&str; 3] = [
 /// The words of a `cfg(…)` expression, spaces left out, that name platforms of the
 /// project: a family of systems, or the maker of the systems of Apple, whose only system
 /// among the platforms is macOS.
-const PLATFORM_WORDS: [(&str, &[&str]); 3] = [
+const PLATFORM_WORDS: &[(&str, &[&str])] = &[
     ("unix", &["macos", "linux"]),
     ("windows", &["windows"]),
     ("target_vendor=\"apple\"", &["macos"]),
@@ -51,7 +51,7 @@ const ANY_START: &str = "any(";
 
 /// The parts of a `cfg(…)` expression that make it other than a list of systems (`not`,
 /// `all`): such a declaration is read as one for every platform.
-const NARROWING_WORDS: [&str; 2] = ["not(", "all("];
+const NARROWING_WORDS: &[&str] = &["not(", "all("];
 
 /// What separates the terms of a list in a `cfg(…)` expression.
 const CFG_SEPARATOR: char = ',';
@@ -157,9 +157,20 @@ impl<'p> Features<'p> {
     /// The features permitted on `platform`, as `<crate>/<feature>`: every feature of the
     /// members, but those tied to other platforms, and those that turn such a feature on.
     pub fn permitted(&self, platform: &str) -> Vec<String> {
+        self.permitted_where(platform, |_| true)
+    }
+
+    /// The features of the member `package` permitted on `platform`, as `<crate>/<feature>`:
+    /// those of [`Features::permitted`] that are its own.
+    pub fn permitted_of(&self, platform: &str, package: &str) -> Vec<String> {
+        self.permitted_where(platform, |member| member == package)
+    }
+
+    /// The features permitted on `platform` of the members `member` keeps.
+    fn permitted_where(&self, platform: &str, member: impl Fn(&str) -> bool) -> Vec<String> {
         self.all
             .iter()
-            .filter(|&&feature| self.permitted_on(feature, platform))
+            .filter(|&&feature| member(feature.0) && self.permitted_on(feature, platform))
             .map(|&feature| feature_path(feature))
             .collect()
     }
@@ -446,6 +457,13 @@ mod tests {
         );
         assert_eq!(features.permitted("linux"), ["gpu/plain", "app/default"]);
         assert_eq!(features.permitted("windows"), ["gpu/plain", "app/default"]);
+        // The features of one member: its own among those, nothing of another member.
+        assert_eq!(
+            features.permitted_of("macos", "app"),
+            ["app/render", "app/default"]
+        );
+        assert_eq!(features.permitted_of("linux", "gpu"), ["gpu/plain"]);
+        assert!(features.permitted_of("linux", "absent").is_empty());
     }
 
     #[test]

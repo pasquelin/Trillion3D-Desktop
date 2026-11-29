@@ -1,11 +1,13 @@
-//! What the tests of lot frame-L2 share: the bound of time, machines given rather than read,
+//! What the tests of the conductor share: the bound of time, machines given rather than read,
 //! a scheduler and a conductor on the test's thread, worlds, the graphs of test tracks and
 //! stages made of one exclusive node each, a test stage at a cadence of its own, and the
-//! settings of the tests. The one test program of the lot uses all of it.
+//! settings of the tests. Each test program of the conductor takes the part it needs.
 
 pub mod facts;
+pub mod journal;
 pub mod scenarios;
 pub mod settings;
+pub mod source;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
@@ -24,7 +26,7 @@ use t3dd_frame::conductor::{
     TrackGraphs, TrackHook, TrackLot,
 };
 use t3dd_frame::service::ServiceGraph;
-use t3dd_frame::track::{TrackRole, TrackSpec};
+use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec};
 use t3dd_settings::PublishedCopies;
 use t3dd_tasks::{
     AttachedRole, BoundGraph, CoreOccupancy, Count, ExclusiveOutcome, ExclusiveTask, GraphSlot,
@@ -95,7 +97,8 @@ pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T
     within_as(false, body)
 }
 
-/// The same for a test of real time: it runs alone among the tests of the program.
+/// The same for a test that runs alone among the tests of the program: a test of real time, or
+/// one that counts lines of the journal that other tests also write.
 pub fn within_alone<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
     within_as(true, body)
 }
@@ -231,6 +234,15 @@ pub fn lot(input: &mut dyn RunInput) -> &mut TrackLot {
     match input.as_any_mut().downcast_mut::<TrackLot>() {
         Some(lot) => lot,
         None => panic!("the input of a track's lot"),
+    }
+}
+
+/// The time of the first step `lot` plays, as node 1 gives it to the world it opens a step on.
+pub fn first_step_time(lot: &TrackLot) -> t3dd_ecs::StepTime {
+    t3dd_ecs::StepTime {
+        tick: lot.plan.first,
+        anchor: lot.plan.anchor,
+        variable_step: lot.plan.variable_ns.is_some(),
     }
 }
 
@@ -807,23 +819,33 @@ impl Rig {
 
     /// One cycle at `now`, and what it did.
     pub fn cycle(&mut self, now: Nanos) -> CycleReport {
-        match self
-            .conductor
-            .cycle(&self.scheduler, &mut self.services, now)
-        {
-            Ok(report) => report,
-            Err(error) => panic!("a cycle failed: {error}"),
-        }
+        cycle_with(
+            &mut self.conductor,
+            &self.scheduler,
+            &mut self.services,
+            now,
+        )
     }
 
     /// Cycles at `now` until no lot is in flight: what `now` makes due is played, and taken
     /// back.
     pub fn settle(&mut self, now: Nanos) {
+        self.settle_with(&mut NoServices, now);
+    }
+
+    /// Cycles at `now` as `settle` does, `source` the facade of the lots of service.
+    pub fn settle_with(
+        &mut self,
+        source: &mut dyn t3dd_frame::conductor::ServiceSource,
+        now: Nanos,
+    ) {
         let started = Instant::now();
-        self.cycle(now);
-        while self.conductor.in_flight() > 0 {
+        loop {
+            cycle_with(&mut self.conductor, &self.scheduler, source, now);
+            if self.conductor.in_flight() == 0 {
+                return;
+            }
             std::thread::yield_now();
-            self.cycle(now);
             assert!(started.elapsed() < INNER_LIMIT, "the lots never came back");
         }
     }
@@ -872,6 +894,14 @@ impl Rig {
         }
     }
 
+    /// The track `track`, which the test made: the test fails here when it is missing.
+    pub fn sim_mut(&mut self, track: TrackId) -> &mut SimTrack {
+        match self.conductor.tracks_mut().get_mut(track) {
+            Some(sim) => sim,
+            None => panic!("no track {}", track.to_raw()),
+        }
+    }
+
     /// Asks for the lot of service of `track` at its next cycle at home.
     pub fn ask_service(&mut self, track: TrackId) {
         if let Some(lot) = self.conductor.track_lot(track) {
@@ -895,6 +925,20 @@ impl Rig {
             panic!("{error}");
         }
         holding
+    }
+}
+
+/// One cycle of `conductor` at `now`, `source` the facade of the lots of service, and what it
+/// did: the test fails here when the cycle fails.
+pub fn cycle_with(
+    conductor: &mut FrameConductor,
+    scheduler: &Scheduler,
+    source: &mut dyn t3dd_frame::conductor::ServiceSource,
+    now: Nanos,
+) -> CycleReport {
+    match conductor.cycle(scheduler, source, now) {
+        Ok(report) => report,
+        Err(error) => panic!("a cycle failed: {error}"),
     }
 }
 

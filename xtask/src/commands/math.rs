@@ -38,7 +38,7 @@ impl MathApiResult {
     /// The result of `report`.
     fn of(report: MathApiReport) -> Self {
         Self {
-            files: u32::try_from(report.files).unwrap_or(u32::MAX),
+            files: super::saturated(report.files),
             exposed: report
                 .exposed
                 .into_iter()

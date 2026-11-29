@@ -19,13 +19,13 @@ const BLOCK_CLOSES: &str = "*/";
 
 /// Whether the section reads the text of `file`: a mesh or task stage of a shader.
 pub fn reads(file: &File) -> bool {
-    extension_in(file.extension(), &SHADER_STAGE_EXTENSIONS)
+    extension_in(file.extension(), SHADER_STAGE_EXTENSIONS)
 }
 
 /// Refuses `file` by its name, and by its first useful line when it reads its `text`.
 pub fn file(file: &File, text: Option<&str>, found: &mut Found) {
     let extension = file.extension();
-    if extension_in(extension, &OTHER_LANGUAGE_EXTENSIONS)
+    if extension_in(extension, OTHER_LANGUAGE_EXTENSIONS)
         && !ADMITTED_SCRIPTS.contains(&file.path.as_str())
     {
         found.error(
@@ -40,7 +40,7 @@ pub fn file(file: &File, text: Option<&str>, found: &mut Found) {
     // A disk that ignores case compiles `b.RS` all the same, and the other checks look for
     // `.rs` and `.slang` only.
     if let Some(extension) = extension
-        && extension_in(Some(extension), &OWN_EXTENSIONS)
+        && extension_in(Some(extension), OWN_EXTENSIONS)
         && !OWN_EXTENSIONS.contains(&extension)
     {
         found.error(

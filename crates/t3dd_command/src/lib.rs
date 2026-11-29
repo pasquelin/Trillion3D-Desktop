@@ -146,8 +146,8 @@ pub use ids::{
     InvocationId, JobId, Revision, SourceId, StepGroup, StepNumber, StepScope,
 };
 pub use jobs::{
-    BackgroundRunner, Checkpoint, JobControl, JobInfo, JobPoll, JobState, JobTask, SpawnRefused,
-    Waiting,
+    BackgroundRunner, Checkpoint, JobControl, JobInfo, JobPoll, JobState, JobTask, NearestWait,
+    SpawnRefused, Waiting,
 };
 #[cfg(feature = "paired-tracks")]
 pub use pair_queue::{PairConsumer, PairQueue, PairSlot};
@@ -160,8 +160,8 @@ pub use persist::{
 };
 pub use play::{
     Admission, AudioClockId, BoundaryHook, ChangeRoute, DUPLICATE_WINDOW, DateKind, DateTarget,
-    LatePolicy, PlayBindings, PlayLimits, PlayStamp, PlayerChange, PlayerRow, PlayerTable,
-    StampTarget, TimeBase, TimeBaseIndex, TimeBaseName,
+    LatePolicy, PlayBindings, PlayLimits, PlayStamp, PlayValues, PlayerChange, PlayerRow,
+    PlayerTable, StampTarget, TimeBase, TimeBaseIndex, TimeBaseName,
 };
 #[cfg(feature = "rollback")]
 pub use play_log::{PlayLog, ReplayReport, replay_logged_inputs};

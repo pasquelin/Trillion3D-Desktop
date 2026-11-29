@@ -97,6 +97,10 @@ jobs:
       # §3.11.4).
       - name: Maths interface
         run: tools/check.sh math-api
+      # Fails if the code of the engine holds a value of behaviour written as a literal
+      # (docs/design/reglages.md §3.15): blocking from its entry (DEC-108, DEC-224).
+      - name: Hard-coded values
+        run: tools/check.sh hardcoded
 
   # Security advisories and yanked releases read live data, the advisory database and
   # the registry: this job can turn red without any commit. It is a job of its own so
@@ -158,6 +162,12 @@ jobs:
       # On the three systems: the commands present depend on the system.
       - name: Parity of the commands
         run: tools/check.sh command-parity
+      # The coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone,
+      # built as the step test-all-features builds the workspace, which reuses that build,
+      # and the join of the constants of settings; it writes no report, its result holding what
+      # the report holds (docs/design/workspace.md §15.4, amendment 19, point 2).
+      - name: Coverage of the settings
+        run: tools/check.sh settings-coverage
       - name: Tests, all features
         run: tools/check.sh test-all-features
         env:
@@ -181,6 +191,30 @@ jobs:
         env:
           # As for the tests with every feature: the virtual machines of GitHub may hide
           # the invariant time-stamp counter the profiler client checks at start-up.
+          TRACY_NO_INVARIANT_CHECK: "1"
+
+  # The tests of each crate that reads a numeric build setting, every one of its build
+  # settings at the least value it admits, then at the most (`dev.build_settings.check`): the
+  # other jobs compile each build setting at its default only. A job of its own: it builds
+  # those crates, and what their tests take, twice more, in a build directory of its own.
+  build-settings:
+    name: Build settings at their bounds (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: *build-timeout
+    strategy:
+      fail-fast: false
+      matrix:
+        os: *systems
+    steps:
+      - *checkout
+      - *toolchain
+      - *cache
+      - name: Build settings at their bounds
+        run: tools/check.sh build-settings
+        env:
+          # The tests run with every feature permitted on the system on, the profiler client
+          # among them: as for the tests with every feature, the virtual machines of GitHub may
+          # hide the invariant time-stamp counter it checks at start-up.
           TRACY_NO_INVARIANT_CHECK: "1"
 
   # The targets the machines of the jobs above do not run: the crates of the foundation

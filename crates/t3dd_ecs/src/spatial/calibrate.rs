@@ -1,9 +1,9 @@
-//! The calibration of the propagation (docs/design/ecs.md §3.12, amendment 27 point 9,
-//! amendment 29 point 13): on the machine where the world runs, out of a frame, the cost of one
-//! node by each form, timed on a tree of trial, so that the choice between them at each step
-//! follows this machine and no threshold written for another. The tree is made in one creation
-//! batch (its keeper builds it once: a cost linear in its nodes), and each timed run moves its
-//! root first, so that every row is computed and written.
+//! The calibration of the propagation (docs/design/ecs.md §3.12): on the machine where the
+//! world runs, out of a frame, the cost of one node by each form, timed on a tree of trial, so
+//! that the choice between them at each step follows this machine and no threshold written for
+//! another. The tree is made in one creation batch (its keeper builds it once: a cost linear
+//! in its nodes), and each timed run moves its root first, so that every row is computed and
+//! written.
 //!
 //! It supposes no fineness of the clock nor a machine at rest: it reads the tick of the clock
 //! first, the smallest of `ecs.spatial.calibration_tick_reads` gaps between successive changes
@@ -12,12 +12,11 @@
 //! and divides by the repetitions. Only the computation is timed, with the move of the root
 //! that comes before each one (a row written, the same for both forms, so that every row is
 //! computed): the plan of the tree is made once per round, before the clock starts. The cost of
-//! a form is the fastest of `ecs.spatial.calibration_rounds` rounds, none of them a warm-up
-//! (docs/design/ecs.md amendment 31 point 10). In all it lasts at least 2 forms × rounds ×
-//! ticks. A task of the frame workers runs it (`core-L7b`), before the first batch and again
-//! when the topology of the machine changes, and the world receives the costs
-//! (`World::set_propagation_costs`, by `frame-L3b`), which refuses a cost that is not finite and
-//! strictly positive.
+//! a form is the fastest of `ecs.spatial.calibration_rounds` rounds, none of them a warm-up.
+//! In all it lasts at least 2 forms × rounds × ticks. It runs off the frame, and its caller gives
+//! the costs to the frame conductor (`FrameConductor::set_propagation_costs`), which hands them
+//! to each world at the lots of service of its track (`World::set_propagation_costs`); the world
+//! refuses a cost that is not finite and strictly positive.
 
 use t3dd_base::MonotonicClock;
 use t3dd_base::noise::real;
@@ -273,7 +272,7 @@ fn time(
     for _ in 0..rounds {
         tally.rounds = tally.rounds.saturating_add(1);
         let step = one_version(world.version().0.saturating_add(1));
-        world.open_step(step)?;
+        world.open_step_untimed(step)?;
         let outcome = (|| {
             let table = world.resource::<HierarchyTable>()?;
             let mut work = table.step.try_borrow_mut().map_err(|_| EcsError::Busy)?;
@@ -321,8 +320,8 @@ impl World {
     /// Gives the world the costs of the propagation calibrated on this machine
     /// (`calibrate_propagation`): the choice of its form reads them from its next run. Refused
     /// (`OutOfRange`), the costs before stay: costs for no worker, a cost of a node that is
-    /// not finite and strictly positive, a wake that is not finite or below zero (docs/design/
-    /// ecs.md amendment 29 point 13); without costs the propagation goes in series.
+    /// not finite and strictly positive, a wake that is not finite or below zero; without costs
+    /// the propagation goes in series.
     pub fn set_propagation_costs(&mut self, costs: PropagationCosts) -> Result<(), EcsError> {
         let positive = |cost: f64| cost.is_finite() && cost > 0.0;
         if costs.workers == 0

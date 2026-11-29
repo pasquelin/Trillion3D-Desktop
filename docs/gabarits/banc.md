@@ -44,6 +44,11 @@ Le banc tourne avec les valeurs par défaut du moteur, sauf celles listées ici.
 de rendu utilisé est nommé. Le résultat enregistre l'ensemble des réglages effectifs
 (REG-10), pour que la mesure se rejoue à l'identique.
 
+Le banc tient la règle n°4 comme le moteur (DEC-254) : chaque paramètre de l'expérience est
+une option de son programme ou un réglage déclaré, et ses sources passent
+`tools/check.sh hardcoded`. Seuls les seize bancs préparatoires d'avant le 2026-11-29 en sont
+dispensés.
+
 | Réglage | Valeur du banc | Défaut | Pourquoi il diffère |
 |---------|----------------|--------|---------------------|
 | | | | |

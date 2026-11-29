@@ -9,7 +9,8 @@
 //! 1. reads its arguments and the settings of the machine side, and checks the measure as the
 //!    measure checks itself (its workspace, its crate, its build directory, its seed); refuses
 //!    (2) what it does not understand, and a variable of the machine side set in the
-//!    environment (the series reads its arguments alone), before any lock, any wait and any
+//!    environment (the series reads its settings from its arguments and the project file of
+//!    the repository alone), before any lock, any wait and any
 //!    file written;
 //! 2. refuses (3) a file of the series that exists already, and a folder of results git sees
 //!    (neither ignored nor outside the repository): a measure copies the tree as git sees it,
@@ -59,10 +60,6 @@ pub const RESULTS_DIR_ARGUMENT: &str = "results_dir";
 /// The argument that makes the series a trial.
 pub const TRIAL_ARGUMENT: &str = "trial";
 
-/// Where the files of a series go by default, relative to the root of the repository, in a
-/// folder of the date: ignored by git, so that no measure copies them.
-const DEFAULT_RESULTS: &str = "bench/resultats/brut/temps-de-build";
-
 /// The target directory a replay names when a measure failed before saying its own: the one
 /// of a workspace that sets none.
 const FALLBACK_TARGET: &str = "target";
@@ -81,8 +78,13 @@ pub struct SeriesOptions {
     pub name: String,
     /// The measure it runs; its output is the series' own.
     pub measure: Options,
-    /// The folder of its files, as given; `None` for the default.
-    pub results_dir: Option<PathBuf>,
+    /// The folder of its files, the setting `dev.build_time.results_dir`, where `<date>` stands
+    /// for the date of the series.
+    pub results_dir: String,
+    /// Whether the call gave the folder: it is then relative to the folder of the call, and the
+    /// replay gives it again; given by the project or by default, it is relative to the root of
+    /// the repository, and the replay reads it from there again.
+    pub results_dir_given: bool,
     /// Whether it is a trial: it proves the series runs, it is not a measure.
     pub trial: bool,
     /// Every setting of the machine side of a series, its default when the call gave none, by
@@ -90,13 +92,22 @@ pub struct SeriesOptions {
     pub machine: Vec<(&'static str, String)>,
 }
 
-/// The settings of the machine side a series reads: all but the pause after the builds of a
-/// bench, which a series does not make (no build comes before its wait). Each is an argument of
-/// `dev.build_time.run_series`, named by its key.
+/// The settings of the machine side a series does not read: the pause after the builds of a
+/// bench, which a series does not make (no build comes before its wait), the changes of the
+/// clock read for its step, which a series does not read, and the factor of the noise rule,
+/// which gives no verdict of a series.
+const NOT_READ_BY_A_SERIES: &[bench_runner::SettingName] = &[
+    bench_runner::COOLDOWN,
+    bench_runner::CLOCK_STEP_CHANGES,
+    bench_runner::NOISE_IQR,
+];
+
+/// The settings of the machine side a series reads: all but [`NOT_READ_BY_A_SERIES`]. Each is an
+/// argument of `dev.build_time.run_series`, named by its key.
 pub fn series_machine_settings() -> impl Iterator<Item = &'static bench_runner::SettingName> {
     bench_runner::SETTINGS
         .iter()
-        .filter(|setting| **setting != bench_runner::COOLDOWN)
+        .filter(|setting| !NOT_READ_BY_A_SERIES.contains(setting))
 }
 
 /// The setting of the machine side whose value is a list of names, written in a variable with
@@ -189,10 +200,16 @@ pub fn run(
     let planned = super::check(&series.measure, start)?;
 
     // 2. The files of the series: none yet, in a folder git does not see.
-    let folder = match &series.results_dir {
-        Some(given) => start.join(given),
-        None => root.join(DEFAULT_RESULTS).join(bench_runner::utc_stamp()?),
+    let dated = |folder: &str| -> Result<PathBuf> {
+        Ok(PathBuf::from(
+            if folder.contains(crate::settings::DATE_PLACE) {
+                crate::settings::dated(folder, &bench_runner::utc_stamp()?)
+            } else {
+                folder.to_owned()
+            },
+        ))
     };
+    let folder = results_base(series, start, root).join(dated(&series.results_dir)?);
     bench_runner::check_maskable()?;
     if folder
         .to_str()
@@ -282,8 +299,9 @@ pub fn run(
             series,
             &machine_written,
             &build_directory,
-            // The default folder is not written: the replay takes one of a new date.
-            series.results_dir.as_ref().map(|_| shown_folder.as_str()),
+            // A folder the call gave is given again as it was, `<date>` kept, so that the replay
+            // takes one of a new date; any other one the replay reads again from its setting.
+            results_template(series, start, root).as_deref(),
             std::env::home_dir().as_deref(),
         ),
         measured_programs: &[],
@@ -332,9 +350,10 @@ pub fn shown_result(written: &Path, root: &Path) -> String {
 }
 
 /// Refuses (2) a variable of the machine side that a series reads, set in the environment
-/// (`is_set` says whether one is): a series reads its settings from its arguments alone, and a
+/// (`is_set` says whether one is): a series reads its settings from its arguments and the
+/// project file of the repository alone (`crate::settings`), and a
 /// variable would be taken for one. The message names the argument that replaces it. The
-/// variable of the pause after builds, which a series does not make, is left alone.
+/// variables of [`NOT_READ_BY_A_SERIES`], which a series does not read, are left alone.
 fn refuse_bench_variables(is_set: &dyn Fn(&str) -> bool) -> Result<()> {
     let set: Vec<String> = series_machine_settings()
         .filter(|setting| is_set(setting.variable))
@@ -348,6 +367,29 @@ fn refuse_bench_variables(is_set: &dyn Fn(&str) -> bool) -> Result<()> {
          environment; unset {}",
         set.join(", ")
     )))
+}
+
+/// The folder the folder of the files of `series` is relative to: the folder of the call
+/// `start` for one the call gave, the root `root` for one of the project or the default.
+fn results_base<'a>(series: &SeriesOptions, start: &'a Path, root: &'a Path) -> &'a Path {
+    if series.results_dir_given {
+        start
+    } else {
+        root
+    }
+}
+
+/// The folder of the files of `series` as the replay gives it again, seen from the root `root`,
+/// `<date>` kept: for a folder the call gave; none for one the replay reads from its setting.
+fn results_template(series: &SeriesOptions, start: &Path, root: &Path) -> Option<String> {
+    series.results_dir_given.then(|| {
+        let folder = start.join(&series.results_dir);
+        folder
+            .strip_prefix(root)
+            .unwrap_or(&folder)
+            .display()
+            .to_string()
+    })
 }
 
 /// The arguments of `dev.build_time.run_series` that run the series `series` again: its name,
@@ -405,7 +447,7 @@ pub fn replay_command(
 
 /// Whether git ignores every one of `files`, under the root of the repository `root`: one
 /// command, which names each path it ignores on a line of its own.
-fn all_ignored(root: &Path, files: &[&PathBuf]) -> bool {
+pub fn all_ignored(root: &Path, files: &[&PathBuf]) -> bool {
     process::lenient_output(process::git(root).args(["check-ignore", "--"]).args(files))
         .is_some_and(|ignored| ignored.lines().count() == files.len())
 }
@@ -456,6 +498,31 @@ mod variables {
         }
     }
 
+    /// A folder the call gives is the call's, and the replay gives it again, `<date>` kept; one
+    /// of the project or the default is the root's, whatever folder the call starts in.
+    #[test]
+    fn the_folder_of_the_results_is_taken_from_where_it_was_given() -> crate::error::Result<()> {
+        let root = std::env::temp_dir().join("t3dd-results-root");
+        let start = root.join("crates").join("t3dd_math");
+        let mut series = SeriesOptions {
+            name: "s".to_owned(),
+            measure: crate::build_time::fixture::options(crate::build_time::Measure::NoChange)?,
+            results_dir: "out/<date>/".to_owned(),
+            results_dir_given: true,
+            trial: false,
+            machine: Vec::new(),
+        };
+        assert_eq!(results_base(&series, &start, &root), start);
+        assert_eq!(
+            results_template(&series, &start, &root).map(PathBuf::from),
+            Some(Path::new("crates").join("t3dd_math").join("out/<date>/"))
+        );
+        series.results_dir_given = false;
+        assert_eq!(results_base(&series, &start, &root), root);
+        assert_eq!(results_template(&series, &start, &root), None);
+        Ok(())
+    }
+
     #[test]
     fn a_variable_of_the_machine_side_is_refused_with_its_option() {
         assert!(refuse_bench_variables(&|_| false).is_ok());
@@ -474,7 +541,9 @@ mod variables {
             !message.contains("T3DD_BENCH_COOLDOWN_SECONDS"),
             "{message}"
         );
-        assert!(refuse_bench_variables(&|name| name == bench_runner::COOLDOWN.variable).is_ok());
+        for left_alone in NOT_READ_BY_A_SERIES {
+            assert!(refuse_bench_variables(&|name| name == left_alone.variable).is_ok());
+        }
     }
 }
 
@@ -515,18 +584,19 @@ mod tests {
     /// A series named `name` of the measure `measure`, its files in `results`: no wait, a
     /// compiler beside it allowed (other builds run on the machine of a test), and no program
     /// that would make it refuse as another bench.
-    fn series(name: &str, measure: Measure, results: &Path) -> SeriesOptions {
-        SeriesOptions {
+    fn series(name: &str, measure: Measure, results: &Path) -> Result<SeriesOptions> {
+        Ok(SeriesOptions {
             name: name.to_owned(),
-            measure: options(measure),
-            results_dir: Some(results.to_path_buf()),
+            measure: options(measure)?,
+            results_dir: results.display().to_string(),
+            results_dir_given: true,
             trial: false,
             machine: vec![
                 ("T3DD_BENCH_WAIT_LIMIT_SECONDS", "0".to_owned()),
                 ("T3DD_BENCH_ALLOW_COMPILERS", "1".to_owned()),
                 ("T3DD_BENCH_TOOLS", "xtask-test-no-such-bench".to_owned()),
             ],
-        }
+        })
     }
 
     /// Runs `series` of the workspace `workspace` on the seat of the test.
@@ -575,7 +645,7 @@ mod tests {
         let tools = TemporaryDirectory::create("series-tools")?;
         let results = TemporaryDirectory::create("series-results")?;
         let cargo = recording_cargo(&tools)?;
-        let asked = series("moteur-no-change", Measure::NoChange, results.path());
+        let asked = series("moteur-no-change", Measure::NoChange, results.path())?;
 
         // 0: measured, its two files written.
         let written = run_in(&asked, &workspace, &tools, &cargo);
@@ -636,7 +706,7 @@ mod tests {
 
         // 3: a folder of results git sees, inside the workspace: refused, nothing made.
         let seen = workspace.path().join("results");
-        let asked = series("s", Measure::NoChange, &seen);
+        let asked = series("s", Measure::NoChange, &seen)?;
         let refused = run_in(&asked, &workspace, &tools, &cargo);
         assert!(
             refused_for(&refused, "results_dir_seen_by_git"),
@@ -656,7 +726,7 @@ mod tests {
         held.try_lock().map_err(|_| Error::Failed {
             message: "the lock of the test cannot be taken".to_owned(),
         })?;
-        let asked = series("s", Measure::NoChange, results.path());
+        let asked = series("s", Measure::NoChange, results.path())?;
         let locked = run_in(&asked, &workspace, &tools, &cargo);
         assert!(refused_for(&locked, "machine_locked"), "{locked:?}");
         File::unlock(&held).map_err(Error::io("unlock", &lock))?;
@@ -671,7 +741,7 @@ mod tests {
         assert!(refused_for(&changed, "tree_changed"), "{changed:?}");
 
         // 2: a setting not understood, before any lock.
-        let mut wrong = series("s", Measure::NoChange, results.path());
+        let mut wrong = series("s", Measure::NoChange, results.path())?;
         wrong
             .machine
             .push(("T3DD_BENCH_POLL_SECONDS", "0".to_owned()));
@@ -685,7 +755,7 @@ mod tests {
             cargo: cargo.as_os_str(),
             is_set: &|name| name == bench_runner::POLL.variable,
         };
-        let asked = series("s", Measure::NoChange, results.path());
+        let asked = series("s", Measure::NoChange, results.path())?;
         let mut lines = io::sink();
         let mut events = |_: ProgressEvent| {};
         let mut progress = Progress {
@@ -710,7 +780,7 @@ mod tests {
         held.try_lock().map_err(|_| Error::Failed {
             message: "the lock of the test cannot be taken".to_owned(),
         })?;
-        let mut no_crate = series("s", Measure::Incremental, results.path());
+        let mut no_crate = series("s", Measure::Incremental, results.path())?;
         no_crate.measure.modified_crate = "nope".to_owned();
         let unknown = run_in(&no_crate, &workspace, &tools, &cargo);
         assert_eq!(status(&unknown), EXIT_USAGE, "{unknown:?}");
@@ -718,7 +788,7 @@ mod tests {
             .iter()
             .any(|variable| std::env::var_os(variable).is_some());
         if !wrapper_given {
-            let mut no_wrapper = series("s", Measure::FreshTree, results.path());
+            let mut no_wrapper = series("s", Measure::FreshTree, results.path())?;
             no_wrapper.measure.seed = crate::build_time::Seed::Wrapper;
             let refused = run_in(&no_wrapper, &workspace, &tools, &cargo);
             assert_eq!(status(&refused), EXIT_USAGE, "{refused:?}");
@@ -743,7 +813,7 @@ mod tests {
         let results = TemporaryDirectory::create("series-each-results")?;
         let cargo = recording_cargo(&tools)?;
         for measure in Measure::ALL {
-            let mut asked = series(measure.name(), measure, results.path());
+            let mut asked = series(measure.name(), measure, results.path())?;
             asked.trial = true;
             let written = run_in(&asked, &workspace, &tools, &cargo);
             assert_eq!(status(&written), 0, "{}: {written:?}", measure.name());
@@ -769,7 +839,7 @@ mod tests {
         let broken = "//! Leaf.\n\n/// Broken.\npub fn broken() -> u32 {\n    not_defined\n}\n";
         workspace.write("crates/leaf/src/lib.rs", broken)?;
         // A trial accepts the tree with changes; the measure fails on it.
-        let mut asked = series("broken", Measure::Cold, results.path());
+        let mut asked = series("broken", Measure::Cold, results.path())?;
         asked.trial = true;
         let failed = run_in(&asked, &workspace, &tools, &cargo);
         assert_eq!(status(&failed), EXIT_FAILURE, "{failed:?}");

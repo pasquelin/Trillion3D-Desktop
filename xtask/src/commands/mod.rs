@@ -19,14 +19,18 @@
 //! (docs/design/commandes.md §3.4.1); the tool has no scheduler, so the job comes back to the
 //! call that started it, which runs it to its end before it answers.
 
+mod bare_graph;
 mod bench;
-mod build_time;
-mod check;
+mod build_settings;
+pub(crate) mod build_time;
+pub(crate) mod check;
 mod conformity;
 mod crate_graph;
 mod events;
 mod features;
+mod hardcoded;
 mod math;
+mod settings_coverage;
 mod skeleton;
 #[cfg(test)]
 mod tests;
@@ -72,37 +76,43 @@ pub const ARG_OPTION: &str = "--arg";
 pub const RESULT_TEXT_OPTION: &str = "--result-text";
 
 /// The options that ask for the help, in the place of an entry point.
-const HELP_OPTIONS: [&str; 2] = ["--help", "-h"];
+const HELP_OPTIONS: &[&str] = &["--help", "-h"];
 
 /// The sets of commands of the tool, each the list of one module of this folder.
-pub static SETS: [&CommandSet; 9] = [
+pub static SETS: &[&CommandSet] = &[
+    &bare_graph::commands::SET,
     &bench::commands::SET,
+    &build_settings::commands::SET,
     &build_time::commands::SET,
     &check::commands::SET,
     &conformity::commands::SET,
     &crate_graph::commands::SET,
     &features::commands::SET,
+    &hardcoded::commands::SET,
     &math::commands::SET,
+    &settings_coverage::commands::SET,
     &skeleton::commands::SET,
     &events::topics::SET,
 ];
 
-/// The seed of the identities a command creates: the tool creates none.
+/// Fixed (structure): the seed of the identities a command creates: the tool creates none.
 const SESSION_SEED: u64 = 0;
 
-/// The steps per second of a track: the tool has no frame and no track, and the registry asks
-/// for a rate only to advise a delay when a queue of a track is full, which the tool has not.
+/// Fixed (structure): the steps per second of a track: the tool has no frame and no track, and
+/// the registry asks for a rate only to advise a delay when a queue of a track is full, which
+/// the tool has not.
 const STEPS_PER_SECOND: u32 = 1;
 
-/// The fingerprint of the project a checkpoint belongs to: the tool writes no checkpoint (its
-/// storage is in memory), so it resumes none.
+/// Fixed (structure): the fingerprint of the project a checkpoint belongs to: the tool writes
+/// no checkpoint (its storage is in memory), so it resumes none.
 const PROJECT_FINGERPRINT: u64 = 0;
 
-/// The memory allowed to the process, from which the registry bounds its history of undo: the
-/// tool keeps no document, hence no history; the registry takes its lower bound.
+/// Fixed (structure): the memory allowed to the process, from which the registry bounds its
+/// history of undo: the tool keeps no document, hence no history; the registry takes its lower
+/// bound.
 const MEMORY_ALLOWED_BYTES: u64 = 0;
 
-/// The number of the one source of calls of the process.
+/// Fixed (structure): the number of the one source of calls of the process.
 const SOURCE_NUMBER: u32 = 1;
 
 /// The facts of the tool as the host of its registry.
@@ -248,7 +258,7 @@ pub fn exit_status(envelope: &Envelope) -> u8 {
 }
 
 /// The template of the errors whose text the tool builds.
-static BUILT: MessageTemplate = MessageTemplate::checked("{what}", &["what"], None, None);
+pub static BUILT: MessageTemplate = MessageTemplate::checked("{what}", &["what"], None, None);
 
 /// The template of a refusal: its reason in the details.
 static REFUSED: MessageTemplate = MessageTemplate::checked(
@@ -299,6 +309,12 @@ fn repository_root(start: &Path) -> Result<PathBuf, CommandError> {
 /// The root of the repository that holds the directory the tool was started from.
 fn start_root() -> Result<PathBuf, CommandError> {
     repository_root(&start_directory()?)
+}
+
+/// A count, a line, a column or a duration as a result carries it, in 32 bits: the greatest one
+/// a `u32` holds when it holds no more.
+pub fn saturated<T: TryInto<u32>>(value: T) -> u32 {
+    value.try_into().unwrap_or(u32::MAX)
 }
 
 /// The line that runs the command `name` with the arguments `args` again, from the root of the

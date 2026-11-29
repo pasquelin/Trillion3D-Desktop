@@ -1,10 +1,11 @@
 //! The queries and their walks (docs/design/ecs.md §3.7). Lot L4.
 //!
 //! A query declares what it reads (`&T`), writes (`&mut T`), asks if present (`Option<&T>`),
-//! and its filters: an entity must have (`With<T>`) or not have (`Without<T>`) a type, a row
-//! must have changed since the last run (`RowsChanged<T>`, `AnyRowsChanged<(A, B)>`), or its
-//! switch must be on (`Enabled<T>`). It is a real type: its accesses are read through a trait
-//! when it is built (`QueryState::new`), out of a frame.
+//! reads or sets the switch of (`Switch<T>`, `SwitchMut<T>`), and its filters: an entity must
+//! have (`With<T>`) or not have (`Without<T>`) a type, a row must have changed since the last
+//! run (`RowsChanged<T>`, `AnyRowsChanged<(A, B)>`), or its switch must be on (`Enabled<T>`). It
+//! is a real type: its accesses are read through a trait when it is built (`QueryState::new`),
+//! out of a frame.
 //!
 //! - **Matching**: the archetypes that match are kept, brought up to date by their number at
 //!   each plan: only those made since are tested. No lookup by name.
@@ -58,13 +59,16 @@ mod fetch;
 mod filter;
 mod same_bits;
 mod state;
+mod switch;
 mod walk;
 mod write;
 
+pub(crate) use access::absent_as_none;
 pub use access::{AccessMode, RowAccess};
 pub use filter::{AnyRowsChanged, Enabled, RowFilter, RowsChanged, With, Without};
 pub use same_bits::SameBits;
 pub(crate) use same_bits::same_bits_by_parts;
 pub use state::QueryState;
+pub use switch::{Switch, SwitchMut, SwitchRow, SwitchRowMut, SwitchRun, SwitchRunMut};
 pub use walk::{ChunkView, GroupInfo, GroupIter, GroupView, Query, QueryRun};
 pub use write::{ChunkWrite, RowRef, TrackedMut};

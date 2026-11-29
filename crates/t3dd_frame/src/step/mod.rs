@@ -1,22 +1,32 @@
-//! The graph of a step: its template and phases, the boundary and closing nodes, the
-//! variants of the template, and the hook of end of the lots of steps. The boundary hook and
-//! the boundary budget read from the settings version applied to the track's world come with
-//! frame-L3b.
+//! The graph of a step: its template and phases, the two nodes of the boundary and the closing
+//! node, the state of the boundary of a track, the variants of the template, and the hook of end
+//! of the lots of steps.
 //!
-//! Written by the lot frame-L3 (`docs/design/frame.md` §3.7, §3.15, §3.16 point 9).
+//! `docs/design/frame.md` §3.7, §3.15, §3.16.
 //!
 //! - **One graph per step, re-armed.** The template orders the phases `boundary`,
-//!   `simulate`, `react`, `publish` and `send`: node 1 (boundary and clock, exclusive), the
-//!   systems of `simulate`, the point of application after them (`t3dd_ecs::apply_nodes`),
-//!   the systems of `react`, their point of application, the systems of `publish` and the
-//!   nodes a variant places beside them, the systems of `send` (none without a module that
-//!   sends: the phase costs nothing), and node 10 (the closing node, exclusive, final). Node 10
-//!   re-arms the graph for the next step of the lot, or gives the input back to the port.
+//!   `simulate`, `react`, `publish` and `send`: node 1 (boundary and clock, exclusive), node 2
+//!   (the reads of the boundary, parallel) for a template that plays the commands of its
+//!   tracks, the systems of `simulate`, after node 2, the point of application after them
+//!   (`t3dd_ecs::apply_nodes`), the systems of `react`, their point of application, the systems
+//!   of `publish` and the nodes a variant places beside them, the systems of `send` (none
+//!   without a module that sends: the phase costs nothing), and node 10 (the closing node,
+//!   exclusive, final). Node 10 re-arms the graph for the next step of the lot, or gives the
+//!   input back to the port.
 //! - **A fixed order.** The rank of each node is its place in the template: phases in their
 //!   order, the systems of a phase in the order their constraints and their declaration give,
-//!   the passes of a family of sub-steps one after the other. Nothing depends on the workers.
-//! - **The world comes in the lot.** The input of a lot of steps is the track's `TrackLot`;
-//!   the exclusive nodes of the world (`t3dd_ecs`) receive its world, through `OnWorld`.
+//!   the passes of a family of sub-steps, or of a system declared in passes, one after the
+//!   other. Nothing depends on the workers.
+//! - **The world and the boundary come in the lot.** The input of a lot of steps is the
+//!   track's `TrackLot`; the exclusive nodes of the world (`t3dd_ecs`) receive its world,
+//!   through `OnWorld`. The table of the commands of the track, the history of its documents
+//!   and the hook of its boundary travel in the lot too (`TrackBoundary`), never in the world.
+//! - **One order of ranks at the boundary.** Node 1 plays the commands the systems sent at the
+//!   step before, then the game actions and the calls of the surfaces, at the ranks that follow
+//!   theirs, the same on every machine. A lot without a step gives its boundary the step still
+//!   to open, and plays no game action: the ranks of two boundaries of one step (a lot without
+//!   a step, then the lot that opens it) follow each other, so `(track, step, rank)` names one
+//!   call.
 //! - **Out of a step between two steps.** Node 1 does its work at the version of the boundary,
 //!   then opens the step one version later (`World::open_step`); node 10 closes it
 //!   (`World::written_in`). A pause is decided before the step opens: a lot with no step left
@@ -25,26 +35,33 @@
 //!   worker, before the lot comes back.
 //! - **Compiled once.** A variant is chosen when the graph is compiled, never per step; the
 //!   set of the nodes node 10 gives `written_in` (the systems placed, but the later passes of
-//!   a family of sub-steps) is made there too.
+//!   a family of sub-steps or of a system in passes) is made there too.
 
 mod boundary;
+mod clock;
 mod close;
 mod on_world;
 mod phase;
+mod reads;
 mod resources;
+mod state;
 mod template;
 #[cfg(test)]
 pub(crate) mod tests;
 mod variant;
 
+pub(crate) use clock::{ClockWaits, FRAME_SLOTS, TRACK_CLOCK, read_clock};
 pub(crate) use close::place_step_hooks;
 pub use on_world::OnWorld;
 pub(crate) use on_world::lot_of;
 pub use phase::PhaseName;
+pub use reads::BoundaryDeadline;
 pub use resources::STEP_RESOURCES;
+pub use state::{BoundaryCommands, BoundarySettingsReader, TrackBoundary};
 pub(crate) use template::FRAME_MODULE;
 pub use template::{
-    CompiledStep, STEP_GRAPH, StepBindRefused, StepGraph, StepSystem, StepTarget, StepTemplate,
+    CompiledStep, STEP_GRAPH, StepBindRefused, StepGraph, StepSettings, StepSystem, StepTarget,
+    StepTemplate,
 };
 pub use variant::{ActionFeed, ActionSource, PublishPolicy, SideNodes, StepVariant};
 
@@ -70,6 +87,15 @@ pub mod codes {
         /// Node 1 found the list of returns of its track full with a version due: the list
         /// holds twice the mailbox, so it is a fault, never a version put off.
         pub RETURNS_FULL = "frame.returns_full"
+    );
+    t3dd_base::error_code!(
+        /// The lot of a track is out, in flight: what waits for it to be home is tried again
+        /// when it comes back.
+        pub TRACK_LOT_OUT = "frame.track_lot_out"
+    );
+    t3dd_base::error_code!(
+        /// A track whose graph of steps plays no command: its boundary has no table to open.
+        pub TRACK_WITHOUT_COMMANDS = "frame.track_without_commands"
     );
 }
 
@@ -218,6 +244,25 @@ pub(crate) mod errors {
             "the graph of the step could not be made: the system {system} is refused: {error}"
         );
         built(error.code(), template, text)
+    }
+
+    /// The lot of `track` is out: its boundary opens at home, between two of its lots.
+    pub(crate) fn lot_not_home(track: t3dd_base::TrackId) -> FrameError {
+        EngineError::new(
+            codes::TRACK_LOT_OUT,
+            message!("the lot of the track {track} is out: its boundary opens at home, between two of its lots", track = track.to_raw();
+                     hint = "try again once the lot of the track is back"),
+        )
+    }
+
+    /// The graph of steps of `track` plays no command: its boundary is never opened, so that no
+    /// call to it waits for an answer that would never come.
+    pub(crate) fn track_without_commands(track: t3dd_base::TrackId) -> FrameError {
+        EngineError::new(
+            codes::TRACK_WITHOUT_COMMANDS,
+            message!("the graph of steps of the track {track} plays no command: its boundary has no table to open", track = track.to_raw();
+                     hint = "make its template with StepTemplate::with_commands"),
+        )
     }
 
     /// An error of the world or of the scheduler, by its code, while a graph of the step is

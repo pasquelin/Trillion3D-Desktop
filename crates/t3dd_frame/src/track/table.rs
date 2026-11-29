@@ -36,6 +36,8 @@ pub struct SimTrack {
     pub queue: DatedQueue,
     /// The group the track pauses and resumes with, if any; set by the table.
     group: Option<GroupId>,
+    /// The steps it skipped asleep, as if they were played, by every way out of its sleep.
+    slept: u64,
 }
 
 impl SimTrack {
@@ -52,11 +54,12 @@ impl SimTrack {
             clock: TrackClock::new(spec.rate, spec.step_mode, settings, now),
             queue: DatedQueue::new(),
             group: None,
+            slept: 0,
         }
     }
 
     /// The same track, its dated queue reserved for `capacity` entries: the queue node 1 fills
-    /// while the lot of the track is out, which never grows in a step (amendment 13 point 79).
+    /// while the lot of the track is out, which never grows in a step.
     #[must_use]
     pub fn with_queue_capacity(mut self, capacity: usize) -> Self {
         self.queue = DatedQueue::with_capacity(capacity);
@@ -69,24 +72,46 @@ impl SimTrack {
         self.group
     }
 
-    /// Pauses the track at its next step, the first not begun; gives that step back. A
-    /// paused track plays no step and keeps its clock: its lots hold the boundary only.
-    pub fn pause(&mut self) -> TickIndex {
+    /// The steps the track skipped asleep, as if they were played (`frame.status`).
+    #[inline]
+    pub fn steps_slept(&self) -> u64 {
+        self.slept
+    }
+
+    /// The track left its sleep past `steps` steps it skipped.
+    #[inline]
+    pub(crate) fn count_slept(&mut self, steps: u64) {
+        self.slept = self.slept.saturating_add(steps);
+    }
+
+    /// Pauses the track at real instant `now`, at its next step, the first not begun; gives
+    /// that step back. A paused track plays no step and keeps its clock: its lots hold the
+    /// boundary only. An asleep track leaves its sleep first (`crate::idle`): the steps it
+    /// slept through before the pause, and in real time the step due at `now`, are skipped and
+    /// counted, so that it pauses at the step an awake track would pause at, the first whose
+    /// instant has not come.
+    pub fn pause(&mut self, now: Nanos) -> TickIndex {
+        if matches!(self.state, TrackState::Asleep { .. }) {
+            crate::idle::wake_to_pause(self, now);
+        }
         let at = self.clock.next_tick();
         self.state = TrackState::Paused { at };
         at
     }
 
-    /// The track runs again from real instant `now`, after a pause or a sleep without a
-    /// deadline: its next step is due at once, and no burst of the steps the pause covered
-    /// follows (CL-7). A track already awake is left as it is: its steps keep the time
-    /// they are due at.
+    /// The track runs again from real instant `now`, after a pause: its next step is due at
+    /// once, and no burst of the steps the pause covered follows (CL-7). An asleep track leaves
+    /// its sleep as a wake does (`crate::idle`): its game keeps its time. A track already awake
+    /// is left as it is: its steps keep the time they are due at.
     pub fn resume(&mut self, now: Nanos) {
-        if self.state == TrackState::Awake {
-            return;
+        match self.state {
+            TrackState::Awake => {}
+            TrackState::Asleep { .. } => crate::idle::wake_track(self, now),
+            TrackState::Paused { .. } => {
+                self.state = TrackState::Awake;
+                self.clock.re_anchor(now);
+            }
         }
-        self.state = TrackState::Awake;
-        self.clock.re_anchor(now);
     }
 
     /// Plans the next lot of an awake track at real instant `now`, with `pending` steps
@@ -115,6 +140,8 @@ impl SimTrack {
 #[derive(Debug)]
 pub struct TrackTable {
     tracks: Vec<Option<SimTrack>>,
+    /// The places reserved for tracks being born: free, but given to no other track.
+    reserved: Vec<TrackId>,
     live: usize,
     limit: usize,
     groups: Vec<Option<TrackGroup>>,
@@ -131,6 +158,7 @@ impl TrackTable {
         );
         Self {
             tracks: Vec::with_capacity(initial),
+            reserved: Vec::new(),
             live: 0,
             limit,
             groups: Vec::new(),
@@ -141,10 +169,36 @@ impl TrackTable {
     /// Adds `track`, in the first free place; when there is none and the table is full, the
     /// table doubles first. Refused at the limit (`frame.track_limit`).
     pub fn add(&mut self, track: SimTrack) -> Result<TrackId, FrameError> {
+        let id = self.free_place()?;
+        if let Some(slot) = self.tracks.get_mut(usize::from(id.to_raw())) {
+            *slot = Some(track);
+        }
+        self.live += 1;
+        Ok(id)
+    }
+
+    /// Reserves the first free place for a track being born: counted
+    /// against the limit, given to no other track until it is filled (`fill`) or released
+    /// (`release`). When there is none and the table is full, the table doubles first. Refused
+    /// at the limit (`frame.track_limit`).
+    pub fn reserve(&mut self) -> Result<TrackId, FrameError> {
+        let id = self.free_place()?;
+        self.reserved.push(id);
+        self.live += 1;
+        Ok(id)
+    }
+
+    /// The first place neither held nor reserved; when there is none and the table is full,
+    /// the table doubles first. Refused at the limit (`frame.track_limit`).
+    fn free_place(&mut self) -> Result<TrackId, FrameError> {
         if self.live >= self.limit {
             return Err(errors::track_limit(self.limit));
         }
-        let place = match self.tracks.iter().position(Option::is_none) {
+        let reserved = &self.reserved;
+        let free = self.tracks.iter().enumerate().position(|(place, track)| {
+            track.is_none() && !reserved.iter().any(|id| usize::from(id.to_raw()) == place)
+        });
+        let place = match free {
             Some(place) => place,
             None => {
                 if self.tracks.len() == self.tracks.capacity() {
@@ -158,15 +212,34 @@ impl TrackTable {
         let Ok(raw) = u16::try_from(place) else {
             return Err(errors::track_limit(self.limit));
         };
-        if let Some(slot) = self.tracks.get_mut(place) {
-            *slot = Some(track);
-        }
-        self.live += 1;
         Ok(TrackId::from_raw(raw))
     }
 
+    /// Gives the place `id`, reserved, its track. `frame.unknown_track` for a place not
+    /// reserved.
+    pub fn fill(&mut self, id: TrackId, track: SimTrack) -> Result<(), FrameError> {
+        let Some(at) = self.reserved.iter().position(|reserved| *reserved == id) else {
+            return Err(errors::unknown_track(id));
+        };
+        let Some(slot) = self.tracks.get_mut(usize::from(id.to_raw())) else {
+            return Err(errors::unknown_track(id));
+        };
+        *slot = Some(track);
+        let _ = self.reserved.swap_remove(at);
+        Ok(())
+    }
+
+    /// Gives back the place `id`, reserved for a track that was not born: free again. A place
+    /// not reserved is left as it is.
+    pub fn release(&mut self, id: TrackId) {
+        if let Some(at) = self.reserved.iter().position(|reserved| *reserved == id) {
+            let _ = self.reserved.swap_remove(at);
+            self.live -= 1;
+        }
+    }
+
     /// Removes the track `id`; its group, if any, is dissolved, and the other tracks of
-    /// the group are alone again (`frame.md` amendment 5, point 2).
+    /// the group are alone again.
     pub fn remove(&mut self, id: TrackId) -> Option<SimTrack> {
         let mut track = self.tracks.get_mut(usize::from(id.to_raw()))?.take()?;
         self.live -= 1;

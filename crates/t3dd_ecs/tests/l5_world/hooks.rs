@@ -366,7 +366,7 @@ fn log_overflow_keeps_step_readers_exact() -> Outcome {
         start: WorldVersion(base),
         end: WorldVersion(base + 4),
     };
-    world.open_step(step(10))?;
+    world.open_step(step(10), crate::track::next(&world))?;
     world.enter_node(WorldVersion(11))?;
     // 10⁵ creations, then their 10⁵ destructions: 200 000 records, three times the bound.
     world.begin_writes(writer, 1)?;
@@ -395,7 +395,7 @@ fn log_overflow_keeps_step_readers_exact() -> Outcome {
     world.written_in(step(10), &t3dd_ecs::change::NodeSet::with_capacity(4));
     assert_eq!(world.status()?.log_oversized_steps, 1);
     // A step later, a reader of an older step receives a gap, counted.
-    world.open_step(step(15))?;
+    world.open_step(step(15), crate::track::next(&world))?;
     let read = world.log_since(old_reader, &mut |_, _| {})?;
     assert!(read.gap.is_some());
     assert!(world.status()?.log_gaps >= 1);

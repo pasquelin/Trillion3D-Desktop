@@ -151,8 +151,20 @@ pub fn check_unchanged(
     }
 }
 
+/// The date of today, `2026-11-24`: the stamp of a file set aside (`set_aside_unreadable`).
+pub fn stamp_of_today() -> String {
+    let mut text = [0_u8; t3dd_base::UTC_TIME_TEXT_BYTES];
+    t3dd_base::UtcClock::now().write_text(&mut text);
+    String::from_utf8_lossy(&text[..DATE_BYTES]).into_owned()
+}
+
+/// Fixed (standard): the bytes of a date at the head of a UTC time written as text, the
+/// calendar date of ISO 8601 (`2026-11-24`).
+const DATE_BYTES: usize = 10;
+
 /// Sets the unreadable file `path` aside, under its name followed by `suffix`
-/// (`setting.unreadable_user_file_suffix`) and `stamp` (the date, given by the caller):
+/// (`setting.unreadable_user_file_suffix`) and `stamp` (the date, given by the caller:
+/// `stamp_of_today`):
 /// never read again, never removed; the host then starts on the other sources. A copy set
 /// aside before under the same name is never written over: a counter follows the stamp
 /// (`.1`, `.2`…). A suffix or a stamp with `:` or `/` is no name of a file: give the date

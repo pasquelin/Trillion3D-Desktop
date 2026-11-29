@@ -13,8 +13,16 @@
 
 use serde_json::{Value, json};
 
-/// One core, in percent of a core: the unit of a load as `ps` gives it.
-pub const ONE_CORE_PERCENT: u64 = 100;
+/// Fixed (math): a whole, in percent.
+const WHOLE_PERCENT: u64 = 100;
+
+/// One core, in percent of a core, a whole: the unit of a load as `ps` gives it.
+pub const ONE_CORE_PERCENT: u64 = WHOLE_PERCENT;
+
+/// Setting bound (dev.bench.load_limit_percent): the least limit given, in percent of one core:
+/// a limit of none would never let a run start. The build-time tool reads it as the least of
+/// the same setting.
+pub const LEAST_LOAD_LIMIT_PERCENT: u64 = 1;
 
 /// The word that asks for the rule, in place of a number, in the setting of the limit.
 pub const DERIVED: &str = "auto";
@@ -49,18 +57,19 @@ pub fn load_limit_rule(levels: &[u64]) -> u64 {
 pub enum LoadLimit {
     /// The rule on the levels of the machine ([`load_limit_rule`]), read when the run starts.
     Derived,
-    /// A limit given, in percent of one core: at least 1.
+    /// A limit given, in percent of one core: at least [`LEAST_LOAD_LIMIT_PERCENT`].
     Given(u64),
 }
 
 impl LoadLimit {
-    /// The setting written `text`: [`DERIVED`] or a whole number, at least 1; `None` otherwise.
+    /// The setting written `text`: [`DERIVED`] or a whole number, at least
+    /// [`LEAST_LOAD_LIMIT_PERCENT`]; `None` otherwise.
     pub fn parse(text: &str) -> Option<Self> {
         if text == DERIVED {
             return Some(Self::Derived);
         }
         match text.parse::<u64>() {
-            Ok(percent) if percent >= 1 => Some(Self::Given(percent)),
+            Ok(percent) if percent >= LEAST_LOAD_LIMIT_PERCENT => Some(Self::Given(percent)),
             _ => None,
         }
     }
@@ -82,28 +91,31 @@ impl LoadLimit {
     }
 }
 
-/// The levels of cores of this machine, read on it when the run starts.
-pub fn machine_core_levels() -> CoreLevels {
-    platform::core_levels()
+/// The levels of cores of this machine, read on it when the run starts; where the system gives a
+/// value for each core rather than its level, the values within `same_level_percent` of the
+/// greatest of a level are of that level (the setting `T3DD_BENCH_SAME_LEVEL_PERCENT`).
+pub fn machine_core_levels(same_level_percent: u64) -> CoreLevels {
+    platform::core_levels(same_level_percent)
 }
 
-/// How close, in percent, a value read for a core (its capacity, its highest frequency) must
-/// be to the greatest value of a level to be of that level. A few cores of one level may be
-/// given a little more than the others (the favoured cores of a chip, which boost a few percent
-/// higher): read as levels of their own, they would cut a level in two and set the limit as
-/// if the rest of the level were slower. The levels of a hybrid chip differ by far more (a
-/// fifth and over between its fast and its efficient cores).
-pub const SAME_LEVEL_PERCENT: u64 = 10;
+/// Setting default (dev.bench.same_level_percent): how close, in percent, a value read for a
+/// core (its capacity, its highest frequency) must be to the greatest value of a level to be of
+/// that level, 10. A few cores of one level may be given a little more than the others (the
+/// favoured cores of a chip, which boost a few percent higher): read as levels of their own,
+/// they would cut a level in two and set the limit as if the rest of the level were slower. The
+/// levels of a hybrid chip differ by far more (a fifth and over between its fast and its
+/// efficient cores).
+pub const DEFAULT_SAME_LEVEL_PERCENT: u64 = 10;
 
-/// A whole, in percent.
-#[cfg(any(target_os = "linux", target_os = "android", test))]
-const WHOLE_PERCENT: u64 = 100;
+/// Setting bound (dev.bench.same_level_percent): the most, a whole: every core is then of one
+/// level.
+pub const MOST_SAME_LEVEL_PERCENT: u64 = WHOLE_PERCENT;
 
 /// The logical cores of each level, the fastest first, from a value read for each logical core
 /// (its capacity, its highest frequency): the values sorted from the greatest, a level being
-/// the values within [`SAME_LEVEL_PERCENT`] of its greatest.
+/// the values within `same_level_percent` of its greatest.
 #[cfg(any(target_os = "linux", target_os = "android", test))]
-fn levels_of(values: &[u64]) -> Vec<u64> {
+fn levels_of(values: &[u64], same_level_percent: u64) -> Vec<u64> {
     let mut sorted = values.to_vec();
     sorted.sort_unstable_by(|a, b| b.cmp(a));
     let mut levels: Vec<u64> = Vec::new();
@@ -111,7 +123,8 @@ fn levels_of(values: &[u64]) -> Vec<u64> {
     for value in sorted {
         let close = !levels.is_empty()
             && u128::from(value) * u128::from(WHOLE_PERCENT)
-                >= u128::from(greatest_of_level) * u128::from(WHOLE_PERCENT - SAME_LEVEL_PERCENT);
+                >= u128::from(greatest_of_level)
+                    * u128::from(WHOLE_PERCENT.saturating_sub(same_level_percent));
         match levels.last_mut() {
             Some(count) if close => *count += 1,
             _ => {
@@ -133,7 +146,9 @@ mod platform {
     /// How the levels are read here.
     const READ_WITH: &str = "sysctl hw.nperflevels, hw.perflevel<n>.logicalcpu";
 
-    pub(super) fn core_levels() -> CoreLevels {
+    /// The levels the system gives; it gives no value for each core, so the closeness of a
+    /// level is not read here.
+    pub(super) fn core_levels(_same_level_percent: u64) -> CoreLevels {
         let read = |key: &str| {
             crate::text("sysctl", &["-n", key])
                 .ok()
@@ -163,8 +178,8 @@ mod platform {
     /// Where Linux mounts its folder of devices.
     const DEVICES_ROOT: &str = "/sys";
 
-    pub(super) fn core_levels() -> CoreLevels {
-        super::sysfs::levels_under(Path::new(DEVICES_ROOT))
+    pub(super) fn core_levels(same_level_percent: u64) -> CoreLevels {
+        super::sysfs::levels_under(Path::new(DEVICES_ROOT), same_level_percent)
     }
 }
 
@@ -186,9 +201,9 @@ mod sysfs {
     /// Where the logical cores are listed, under the folder of devices.
     const CORES: &str = "devices/system/cpu";
     /// The lists of the cores of each type, the fast type first, under the folder of devices.
-    const CORE_TYPES: [&str; 2] = ["devices/cpu_core/cpus", "devices/cpu_atom/cpus"];
+    const CORE_TYPES: &[&str] = &["devices/cpu_core/cpus", "devices/cpu_atom/cpus"];
     /// What each core is read for, the first found for every online core.
-    const MEASURES: [&str; 2] = ["cpu_capacity", "cpufreq/cpuinfo_max_freq"];
+    const MEASURES: &[&str] = &["cpu_capacity", "cpufreq/cpuinfo_max_freq"];
     /// The file that says whether a core is online (`0` when it is not); a core without one
     /// (the first, often) is always online.
     const ONLINE: &str = "online";
@@ -201,8 +216,9 @@ mod sysfs {
     const READ_BY_VALUE: &str = "/sys/devices/system/cpu/cpu<n>/cpu_capacity, else \
                                  cpufreq/cpuinfo_max_freq, online cores, close values one level";
 
-    /// The levels read under `root`, the folder of devices.
-    pub(super) fn levels_under(root: &Path) -> CoreLevels {
+    /// The levels read under `root`, the folder of devices; values within `same_level_percent`
+    /// of the greatest of a level are of that level.
+    pub(super) fn levels_under(root: &Path, same_level_percent: u64) -> CoreLevels {
         let cores = root.join(CORES);
         let online = online_cores(&cores);
         if let Some(by_type) = levels_by_type(root, &online) {
@@ -224,7 +240,7 @@ mod sysfs {
                     .collect();
                 values.filter(|values| !values.is_empty())
             })
-            .map(|values| super::levels_of(&values))
+            .map(|values| super::levels_of(&values, same_level_percent))
             .unwrap_or_default();
         CoreLevels {
             logical_cores,
@@ -316,7 +332,8 @@ mod platform {
     /// What a result says of the levels here.
     const READ_WITH: &str = "not read on this system: one level";
 
-    pub(super) fn core_levels() -> CoreLevels {
+    /// One level: nothing is read, so the closeness of a level is not read either.
+    pub(super) fn core_levels(_same_level_percent: u64) -> CoreLevels {
         CoreLevels {
             logical_cores: Vec::new(),
             read_with: READ_WITH,
@@ -327,6 +344,11 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The levels of `values` at the default closeness of a level.
+    fn levels_of(values: &[u64]) -> Vec<u64> {
+        super::levels_of(values, DEFAULT_SAME_LEVEL_PERCENT)
+    }
 
     /// The rule on the synthetic machines of the settings: one core; one level of 16; the
     /// measuring machine of the moment (8 performance and 4 efficiency cores); a hybrid chip of
@@ -392,6 +414,14 @@ mod tests {
         // The bound itself is of the level; just under it, a level of its own.
         assert_eq!(levels_of(&[1_000, 900]), [2]);
         assert_eq!(levels_of(&[1_000, 899]), [1, 1]);
+        // The setting sets the bound: one percent more takes the value in; a whole takes every
+        // value, none takes only the equal ones.
+        assert_eq!(
+            super::levels_of(&[1_000, 899], DEFAULT_SAME_LEVEL_PERCENT + 1),
+            [2]
+        );
+        assert_eq!(super::levels_of(&[1_000, 1], MOST_SAME_LEVEL_PERCENT), [2]);
+        assert_eq!(super::levels_of(&[1_000, 999, 1_000], 0), [2, 1]);
     }
 
     /// A folder of devices made by hand under the temporary folder, for one test: each file
@@ -442,7 +472,7 @@ mod tests {
                 ("devices/cpu_atom/cpus", "2-4\n"),
             ],
         );
-        let levels = sysfs::levels_under(&root);
+        let levels = sysfs::levels_under(&root, DEFAULT_SAME_LEVEL_PERCENT);
         let _cleaned = std::fs::remove_dir_all(&root);
         // The offline core 3 is not counted.
         assert_eq!(levels.logical_cores, [2, 2]);
@@ -459,7 +489,7 @@ mod tests {
                 ("devices/cpu_atom/cpus", "\n"),
             ],
         );
-        let by_value = sysfs::levels_under(&unlisted);
+        let by_value = sysfs::levels_under(&unlisted, DEFAULT_SAME_LEVEL_PERCENT);
         let _cleaned = std::fs::remove_dir_all(&unlisted);
         assert_eq!(by_value.logical_cores, [1, 1]);
         assert!(!by_value.read_with.contains("cpu_core"));
@@ -508,7 +538,8 @@ mod tests {
             ],
         );
         let nothing = devices("nothing", &[("devices/system/cpu/cpu0/online", "1")]);
-        let read = [&frequencies, &capacities, &nothing].map(|root| sysfs::levels_under(root));
+        let read = [&frequencies, &capacities, &nothing]
+            .map(|root| sysfs::levels_under(root, DEFAULT_SAME_LEVEL_PERCENT));
         for root in [frequencies, capacities, nothing] {
             let _cleaned = std::fs::remove_dir_all(root);
         }
@@ -534,7 +565,7 @@ mod tests {
     /// gives them.
     #[test]
     fn the_levels_of_this_machine_are_read() {
-        let levels = machine_core_levels();
+        let levels = machine_core_levels(DEFAULT_SAME_LEVEL_PERCENT);
         let total: u64 = levels.logical_cores.iter().sum();
         if levels.logical_cores.is_empty() {
             eprintln!(
