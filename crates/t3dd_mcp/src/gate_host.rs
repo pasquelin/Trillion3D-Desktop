@@ -743,8 +743,8 @@ impl GateHost {
     /// The times the router fell asleep: once each time a round ends with no wake waiting and
     /// no deadline of the waits of the source passed, but the last round, that of the close,
     /// after which it ends without sleeping (wakes that came during a round give one more round
-    /// first, and one sleep after it); written by the router alone, never by a call (amendment
-    /// 33 point 13 (e)).
+    /// first, and one sleep after it); written by the router alone, once per sleep, never by a
+    /// call: counting the sleeps adds nothing to the path of a call.
     pub fn router_sleeps(&self) -> u64 {
         self.gate.answers.router.sleeps.load(Ordering::Acquire)
     }

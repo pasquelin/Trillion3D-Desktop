@@ -607,8 +607,8 @@ fn gate_host_wait_answers_when_the_job_ends() -> Outcome {
     let (registry, boundary) = registry()?;
     let gate = gate(&registry)?;
     let job = launched(&gate)?;
-    // A wait asked of the gate, the job not stepped: the call is held, never answered `pending`
-    // (amendment 33 point 11 (d)); it woke the router, which found nothing to answer yet and
+    // A wait asked of the gate, the job not stepped: the call is held until its job ends, not
+    // answered `pending` at once; it woke the router, which found nothing to answer yet and
     // fell asleep again until the deadline: the fact the test waits for.
     let asleep = asleep_at_rest(&gate)?;
     let waiting = wait_on_a_thread(&gate, &job, LONG_WAIT_MS);

@@ -276,7 +276,7 @@ async fn serve_ours(
 /// the events is told to stop, every call still in flight is cancelled (a call the host holds
 /// gives its thread back), and every task the service started is stopped (`rmcp`, the relay,
 /// the watcher, and those that serve a request of the resources), so that none outlives its
-/// connection, nor holds the server (amendment 37 point 21 (d)). The writer alone is never
+/// connection, nor holds the server once its connection is gone. The writer alone is never
 /// stopped: once every task that hands it lines is gone, it writes the lines already in its
 /// queue, each whole, and ends; after a failure of the output it has ended already, and its
 /// queue went with it, since no one can read it. Nothing new enters its queue: the calls in
