@@ -45,7 +45,7 @@ impl ExclusiveTask for ClosingNode {
         // What node 9 wrote, exchanged against the lanes of the slot, in the order of its parts.
         if let Some(publication) = &self.publication {
             publication
-                .hand_over(lot.slot.as_mut())
+                .hand_over(lot.slot.as_mut(), lot.world.step())
                 .map_err(|error| TaskFault { code: error.code() })?;
         }
         // The step of the track closes first: a refusal leaves the world in the step, which the

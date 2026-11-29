@@ -560,6 +560,51 @@ fn publish_refused_plan_fails_its_one_task_once() -> Outcome {
 }
 
 #[test]
+fn publish_never_hands_over_the_round_of_a_failed_step() -> Outcome {
+    use crate::ring::FrameSlot;
+    use t3dd_ecs::change::{VersionRange, WorldVersion};
+    let mut world = world(SMALL_L1D)?;
+    let _ = row_of(&mut world, ENTITIES)?;
+    let (node, feed) = bound_node(&world)?;
+    let mut slot = FrameSlot::new(TRACK, 4);
+    // Node 9 plays in the step `tick` of the world; the node 10 that runs next is that of the
+    // step `later` versions on: its own when `later` is 0.
+    let publish =
+        |world: &mut World, slot: &mut FrameSlot, tick: u64, later: u64| -> Outcome<u64> {
+            let mut written: Outcome<u64> = Err("the step was not played".into());
+            one_step(world, tick, |_, boundary| {
+                let version = boundary.0 + 1;
+                let parts = node.plan_at(WorldVersion(version)).blocks;
+                written = match node.run_parts(0..parts) {
+                    Ok(()) if parts > 0 => Ok(version),
+                    Ok(()) => Err("no part planned".into()),
+                    Err(fault) => Err(format!("{:?}", fault.code).into()),
+                };
+            })?;
+            let version = written?;
+            let step = VersionRange {
+                start: WorldVersion(version + later),
+                end: WorldVersion(version + later + 2),
+            };
+            feed.hand_over(Some(slot), Some(step))?;
+            Ok(version)
+        };
+    // A step whose node 9 wrote its round, then failed: the node 10 of a later step, whose node
+    // 9 planned nothing, finds that round; it closes it and gives nothing.
+    let _ = publish(&mut world, &mut slot, 1, 10)?;
+    assert_eq!(feed.output.cases(), 0, "the round closed");
+    assert_eq!(slot.publication().transforms().used(), 0, "nothing given");
+    let published = feed.published.load(core::sync::atomic::Ordering::Relaxed);
+    assert_eq!(published, 0, "the version published stays");
+    // The next publication gives those rows again, in its own step.
+    let next = publish(&mut world, &mut slot, 2, 0)?;
+    assert!(slot.publication().transforms().used() > 0);
+    let published = feed.published.load(core::sync::atomic::Ordering::Relaxed);
+    assert_eq!(published, next);
+    Ok(())
+}
+
+#[test]
 fn publish_flags_entry_exit_and_jump() -> Outcome {
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, 40)?;

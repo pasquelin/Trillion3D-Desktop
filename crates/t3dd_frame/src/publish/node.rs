@@ -26,7 +26,7 @@ use std::sync::Arc;
 use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::{FrameBuffer, MemoryAccount, declare_account};
 use t3dd_base::HasErrorCode;
-use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::query::{AnyRowsChanged, QueryRun, QueryState, Switch, SwitchMut, SwitchRun};
 use t3dd_ecs::settings::SpatialRules;
 use t3dd_ecs::spatial::{GlobalPlacement, Placement};
@@ -190,20 +190,31 @@ impl PublishFeed {
         self.generation.fetch_add(1, Ordering::Release);
     }
 
-    /// Node 10: exchanges the cases node 9 wrote at this step against the lanes of `slot`, in
-    /// the order of the parts, each case that holds a record one lane of its family, counts the
-    /// rows published sheared, and makes the version planned the version published. A step
-    /// where node 9 planned nothing costs one atomic read. Without a slot, the records are
-    /// dropped and the version published stays: the next publication gives them again.
+    /// Node 10 of the step whose versions are `step`: exchanges the cases node 9 wrote at this
+    /// step against the lanes of `slot`, in the order of the parts, each case that holds a
+    /// record one lane of its family, counts the rows published sheared, and makes the version
+    /// planned the version published. A step where node 9 planned nothing costs one atomic
+    /// read. Without a slot, the records are dropped and the version published stays: the next
+    /// publication gives them again. So are the records of a step that failed after its node 9
+    /// and never reached its node 10: planned out of `step`, they are never handed over.
     ///
     /// # Errors
     ///
     /// `task.output_busy`: a case still borrowed, a fault of construction.
     #[inline]
-    pub(crate) fn hand_over(&self, mut slot: Option<&mut FrameSlot>) -> Result<(), OutputError> {
+    pub(crate) fn hand_over(
+        &self,
+        mut slot: Option<&mut FrameSlot>,
+        step: Option<VersionRange>,
+    ) -> Result<(), OutputError> {
         let parts = self.output.cases();
         if parts == 0 {
             return Ok(());
+        }
+        let planned = WorldVersion(self.planned.load(Ordering::Relaxed));
+        if !step.is_some_and(|step| step.contains(planned)) {
+            // The round of a step that failed: closed, its records never given.
+            return self.output.begin(0);
         }
         for part in 0..parts {
             self.output.write(part, |case| {
