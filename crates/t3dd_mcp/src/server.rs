@@ -1159,7 +1159,8 @@ impl McpServer {
         let mut any = false;
         for in_flight in &mut self.calls {
             if let Some(cancelled) = in_flight.cancelled.upgrade() {
-                in_flight.lost = !cancelled.swap(true, Ordering::AcqRel);
+                // Once lost, it stays lost, however often the loss is told.
+                in_flight.lost |= !cancelled.swap(true, Ordering::AcqRel);
                 self.host.call_cancelled(&cancelled);
                 any = true;
             }
@@ -1712,6 +1713,8 @@ pub(crate) mod tests {
         let (cancelled, lost) = (begun(1)?, begun(2)?);
         // The client cancels the first; then the connection is lost, with both in flight.
         assert_eq!(server.cancel(&Value::from(1)), None);
+        server.cancel_every_call();
+        // Told twice, the loss leaves each mark as it was.
         server.cancel_every_call();
         // Both launched a job: the one the client cancelled has its job cancelled, the other
         // keeps its own.

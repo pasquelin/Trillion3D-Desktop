@@ -451,10 +451,8 @@ fn gate_host_router_sleeps_at_rest() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let gate = gate(&registry)?;
     // Its first round, then asleep: nothing woke it.
-    until("the router asleep after its first round", || {
-        gate.router_sleeps() > 0
-    })?;
-    let (first, asleep) = (gate.router_rounds(), gate.router_sleeps());
+    let asleep = asleep_at_rest(&gate)?;
+    let first = gate.router_rounds();
     // Calls answered at once, a job launched, and a boundary with nothing to apply: nothing
     // wakes the router.
     for value in 0..64 {

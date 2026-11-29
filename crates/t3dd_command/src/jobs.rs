@@ -682,7 +682,7 @@ const NO_WAIT: u64 = u64::MAX;
 /// holds the source (`CallSource::nearest_wait`): one atomic word, shared by the source and
 /// whoever asked for it. Written with the source held: lowered when a wait is registered, set
 /// again by each service of its waits. Never later than the nearest deadline; earlier only
-/// after a wait left without a service (a call refused at the gate, the end of the source),
+/// after the waits of a source left without a service (the end of the source),
 /// which the next service corrects: read early, it costs one round of the endpoint, never a
 /// wait answered late.
 #[derive(Clone, Debug)]

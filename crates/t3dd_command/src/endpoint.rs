@@ -369,8 +369,8 @@ impl CallSource {
             .any(|waiting| waiting.invocation == invocation)
     }
 
-    /// The call `invocation` waits no more: its caller left (it cancelled the call, or its
-    /// connection ended). Its wait leaves now, with its place among `command.max_waiting_calls`,
+    /// The call `invocation` waits no more: the gate refused it, or its caller left (it
+    /// cancelled the call, or its connection ended). Its wait leaves now, with its place among `command.max_waiting_calls`,
     /// and the nearest deadline (`nearest_wait`) is set again without it; nothing answers it.
     /// Nothing changes when the call has no wait.
     pub fn drop_wait(&mut self, invocation: InvocationId) {
