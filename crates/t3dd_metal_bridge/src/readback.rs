@@ -617,15 +617,20 @@ impl ReadbackSlots {
             return &[];
         };
         let copied = slot.bytes.load(Ordering::Relaxed).min(memory.slot_bytes);
-        let (Ok(start), Ok(length)) = (
-            usize::try_from(memory.slot_bytes).map(|bytes| bytes.saturating_mul(index as usize)),
+        let (Ok(step), Ok(length)) = (
+            usize::try_from(memory.slot_bytes),
             usize::try_from(copied),
         ) else {
             return &[];
         };
+        // The buffer was made of the slots of the ring, one after the other: its length, known
+        // without a message (Metal never makes a buffer shorter than asked).
+        let start = step.saturating_mul(index as usize);
+        let ring_bytes = step.checked_mul(ring.slots.len());
         if start
             .checked_add(length)
-            .is_none_or(|end| end > memory.buffer.0.length())
+            .zip(ring_bytes)
+            .is_none_or(|(end, ring_bytes)| end > ring_bytes)
         {
             return &[];
         }
@@ -637,7 +642,8 @@ impl ReadbackSlots {
             .as_ptr()
             .cast_const()
             .wrapping_add(start);
-        // SAFETY: P33, P34 — the range is inside the buffer (compared above), whose contents
+        // SAFETY: P33, P34 — the range is inside the buffer (compared above with the length the
+        // buffer was made of: the slots of the ring times their step), whose contents
         // pointer stays valid while the buffer lives, and the buffer lives as long as its ring,
         // which the borrow holds; the slot is `Borrowed`: no batch writing it can be encoded
         // while the borrow lives (one state word, transition 1), and its writer is done on the GPU
