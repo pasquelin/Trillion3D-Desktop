@@ -433,6 +433,12 @@ fn master_moved_with_steps_out() {
         wait_for("a lot of steps of the track out", || {
             step += 1;
             rig.cycle(Nanos(start.0 + step * STEP_120));
+            // No lot of service launched: the lot out is a lot of steps.
+            assert_eq!(
+                service_lots(&rig, track),
+                served_before,
+                "a lot of service out"
+            );
             rig.conductor.in_flight_of(track)
         });
         image_stage(&mut rig, MAIN_OUTPUT, 30, &images);
@@ -1001,6 +1007,26 @@ fn a_reload_said_before_a_change_puts_only_what_was_reloaded_in_force() {
         let mut facade = EntriesFacade {
             main: said.1,
             entries: Vec::new(),
+        };
+        six_waits_for_its_reload(said, [&main_hold, &track_hold], &mut facade);
+    });
+}
+
+#[test]
+fn a_reload_is_told_before_the_entries_of_the_facade() {
+    within(|| {
+        let main_hold = Arc::new(AtomicBool::new(false));
+        let track_hold = Arc::new(AtomicBool::new(false));
+        let _main_lift = Lift::new(&main_hold, false);
+        let _track_lift = Lift::new(&track_hold, false);
+        // 6 comes from the facade, in the lot that pushes what says 4 reloaded: behind it.
+        let mut entries = Vec::new();
+        let said = reload_said_while_the_main_lot_is_out([&main_hold, &track_hold], |service| {
+            entries.push(backlog_lots_file(service, 6, 2));
+        });
+        let mut facade = EntriesFacade {
+            main: said.1,
+            entries,
         };
         six_waits_for_its_reload(said, [&main_hold, &track_hold], &mut facade);
     });
