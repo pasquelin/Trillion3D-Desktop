@@ -38,8 +38,8 @@ use t3dd_settings::commands::{
 use t3dd_settings::file::{FileLimits, UserFilePlace};
 use t3dd_settings::{
     DeclIndex, DefaultContext, FactSet, FactValue, ParsedSettingsFile, RegistrySettings,
-    SettingSetDecl, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, VersionOut,
-    value_before_freeze,
+    SettingSetDecl, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry,
+    VersionOut, value_before_freeze,
 };
 use t3dd_tasks::{Scheduler, SchedulerHandle, TASK_SET, TaskEvents, ThrottleEvents};
 use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
@@ -233,21 +233,32 @@ struct Written<'a> {
     files: &'a [ParsedSettingsFile],
     /// The names of the settings.
     index: &'a DeclIndex,
+    /// The facts the rules of the defaults read.
+    facts: &'a FactSet,
+}
+
+impl Written<'_> {
+    /// The value the setting `name` takes from what is written so far, as the registry will
+    /// resolve it.
+    fn value(&self, name: &str) -> Option<SettingValue> {
+        value_before_freeze(
+            self.index,
+            self.files,
+            &self.launched.read.settings,
+            self.facts,
+            name,
+        )
+    }
 }
 
 /// The limits of a file of settings before the freeze, as the sources written so far set them
 /// (`setting.file_max_depth`, `setting.file_max_bytes`).
-fn limits_before_freeze(written: &Written<'_>, facts: &FactSet) -> FileLimits {
+fn limits_before_freeze(written: &Written<'_>) -> FileLimits {
     let whole = |name| {
-        value_before_freeze(
-            written.index,
-            written.files,
-            &written.launched.read.settings,
-            facts,
-            name,
-        )
-        .and_then(|value| value.as_unsigned())
-        .and_then(|value| u32::try_from(value).ok())
+        written
+            .value(name)
+            .and_then(|value| value.as_unsigned())
+            .and_then(|value| u32::try_from(value).ok())
     };
     let declared = FileSettings::default();
     FileSettings {
@@ -266,19 +277,13 @@ fn limits_before_freeze(written: &Written<'_>, facts: &FactSet) -> FileLimits {
 fn player_place(
     project: &Path,
     written: &Written<'_>,
-    facts: &FactSet,
     context: DefaultContext,
 ) -> Option<UserFilePlace> {
     let text = |name| {
-        value_before_freeze(
-            written.index,
-            written.files,
-            &written.launched.read.settings,
-            facts,
-            name,
-        )
-        .and_then(|value| value.as_text().map(str::to_owned))
-        .filter(|text| !text.is_empty())
+        written
+            .value(name)
+            .and_then(|value| value.as_text().map(str::to_owned))
+            .filter(|text| !text.is_empty())
     };
     if context.profile == HostProfile::ShippedGame {
         let file = text("setting.user_file")?;
@@ -571,14 +576,15 @@ fn freeze(
             launched: &launched,
             files: &files.parsed,
             index: builder.decl_index(),
+            facts: &machine.facts,
         };
-        let place = player_place(&project, &written, &machine.facts, context);
+        let place = player_place(&project, &written, context);
         match &place {
             Some(place) => {
                 // With the limits the sources written so far set: a file the project allows is
                 // never set aside for the limit of the engine.
                 let reader = Reader {
-                    limits: limits_before_freeze(&written, &machine.facts),
+                    limits: limits_before_freeze(&written),
                     ..reader
                 };
                 reader.player_file(place, &mut files);

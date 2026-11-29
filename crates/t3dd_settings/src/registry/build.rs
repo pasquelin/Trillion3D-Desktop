@@ -1444,8 +1444,9 @@ pub fn value_before_freeze(
             .map(|setting| &setting.value)
             .filter(|_| decl.sources.contains(Source::Session))
     };
+    // The file the registry installs last among those that write the key: nothing allocated.
     let in_files = || {
-        let mut read: Vec<&ParsedSettingsFile> = files
+        files
             .iter()
             .filter(|file| {
                 let source = match file.origin.layer {
@@ -1456,17 +1457,17 @@ pub fn value_before_freeze(
                 };
                 decl.sources.contains(source)
             })
-            .collect();
-        read.sort_by(|a, b| {
-            (layer_rank(a.origin.layer), &a.origin.path)
-                .cmp(&(layer_rank(b.origin.layer), &b.origin.path))
-        });
-        read.into_iter().rev().find_map(|file| {
-            file.values
-                .iter()
-                .find(|entry| entry.key == key)
-                .map(|entry| &entry.value)
-        })
+            .filter_map(|file| {
+                file.values
+                    .iter()
+                    .find(|entry| entry.key == key)
+                    .map(|entry| (file, &entry.value))
+            })
+            .max_by(|(a, _), (b, _)| {
+                (layer_rank(a.origin.layer), &a.origin.path)
+                    .cmp(&(layer_rank(b.origin.layer), &b.origin.path))
+            })
+            .map(|(_, value)| value)
     };
     if let Some(EntryValue::Value(value)) = on_line().or_else(in_files) {
         return Some(value.clone());
