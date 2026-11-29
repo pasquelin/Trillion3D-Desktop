@@ -11,9 +11,10 @@
 //!
 //! The crates and their variables are read from the declarations, never written here: each
 //! call of `build_setting!` that the check of the hard-coded values lists, its crate the member
-//! of the workspace whose folder holds its file. A crate is tested with the features permitted
-//! on this system on, as the step `test-all-features` tests it, in a build directory of its own,
-//! so that the build of the workspace is not compiled again after the check.
+//! of the workspace whose folder holds its file. A crate is tested with its own features
+//! permitted on this system on (`cargo test --package` takes no feature of another member), in a
+//! build directory of its own, so that the build of the workspace is not compiled again after
+//! the check.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};

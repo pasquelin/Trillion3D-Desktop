@@ -267,7 +267,8 @@ impl Row<'_> {
         self.field(self.fields.len().saturating_sub(back))
     }
 
-    /// Whether the defect is serious: its cell before the last one says `haute`.
+    /// Whether the defect is serious: its last cell, the field before the last one
+    /// ([`SEVERITY_FIELD_FROM_END`]), says `haute`.
     fn is_serious(&self) -> bool {
         contains_ignoring_case(self.field_from_end(SEVERITY_FIELD_FROM_END), SERIOUS)
     }

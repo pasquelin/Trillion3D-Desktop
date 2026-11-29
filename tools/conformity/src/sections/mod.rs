@@ -510,7 +510,7 @@ mod tests {
         let one = run(
             &repository,
             &sections,
-            &with(1, crate::DEFAULT_FILES_PER_BATCH),
+            &with(1, crate::DEFAULT_FILES_PER_BATCH.get()),
             fingerprinted,
         );
         assert_eq!(one.threads, 1);
@@ -518,7 +518,7 @@ mod tests {
         let batches = repository
             .files
             .len()
-            .div_ceil(crate::DEFAULT_FILES_PER_BATCH);
+            .div_ceil(crate::DEFAULT_FILES_PER_BATCH.get());
         assert_eq!(per_core.threads, cores.min(batches).max(1));
         let one_batch = run(
             &repository,

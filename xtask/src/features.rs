@@ -844,8 +844,7 @@ mod tests {
 
     /// A step whose compiler only warns fails all the same, its crate named, though the
     /// command passes, as the ordinary check refuses a warning; a step that passes quietly
-    /// passes. A stand-in for Cargo writes the messages
-    /// and passes.
+    /// passes. A stand-in for Cargo writes the messages and passes.
     #[test]
     #[cfg(unix)]
     fn a_warning_fails_the_step() -> Result<()> {

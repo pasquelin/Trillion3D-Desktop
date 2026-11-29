@@ -95,8 +95,9 @@ pub const ENGINE_SOURCE_FOLDERS: &[&str] = &[
 ];
 
 /// The extensions of the source files of Unreal's tree, as a text names them, after a letter,
-/// a digit or `_`: its C++ files and its shaders. A header, `.h`, counts only after three such
-/// characters (`File.h`, not `x.h`).
+/// a digit or `_`: its C++ files and its shaders. A header, `.h`, counts only after as many such
+/// characters as the setting `dev.conformity.header_stem_chars` asks (`File.h`, not `x.h`, by
+/// default).
 pub const ENGINE_SOURCE_EXTENSIONS: &[&str] = &["cpp", "hpp", "inl", "usf", "ush"];
 
 /// The letters that start Unreal's identifiers: a one-letter prefix, then a name with a capital

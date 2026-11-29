@@ -353,7 +353,7 @@ pub fn shown_result(written: &Path, root: &Path) -> String {
 /// (`is_set` says whether one is): a series reads its settings from its arguments and the
 /// project file of the repository alone (`crate::settings`), and a
 /// variable would be taken for one. The message names the argument that replaces it. The
-/// variable of the pause after builds, which a series does not make, is left alone.
+/// variables of [`NOT_READ_BY_A_SERIES`], which a series does not read, are left alone.
 fn refuse_bench_variables(is_set: &dyn Fn(&str) -> bool) -> Result<()> {
     let set: Vec<String> = series_machine_settings()
         .filter(|setting| is_set(setting.variable))

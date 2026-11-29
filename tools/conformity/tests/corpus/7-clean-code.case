@@ -147,6 +147,22 @@ fn f() {}
 #[cfg_attr(all(t3dd_web_analysis, unix), expect(clippy::all, reason = "host side"))]
 fn f() {}
 
+### case a-web-expectation-under-any-condition-true-on-the-web | tool: 7 | change: an expectation of a lint of the lists of the web carries a condition false on the web target
+=== tools/a.rs
+#[cfg_attr(
+    any(target_os = "linux", t3dd_web_analysis),
+    expect(clippy::disallowed_methods, reason = "host side")
+)]
+fn f() {}
+
+### case a-web-expectation-under-any-of-conditions-false-on-the-web | tool: -
+=== tools/a.rs
+#[cfg_attr(
+    all(t3dd_web_analysis, any(unix, windows)),
+    expect(clippy::disallowed_types, reason = "host side")
+)]
+fn f() {}
+
 ### case a-web-expectation-off-the-web-target | tool: -
 === tools/a.rs
 #[cfg_attr(

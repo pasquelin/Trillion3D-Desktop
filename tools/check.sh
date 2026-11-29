@@ -59,8 +59,8 @@ export CARGO_BUILD_WARNINGS=deny
 # before its merge: none of them depends on data that changes without a commit.
 default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph math-api hardcoded release"
 
-# Steps that run only when named: `advisories`, `build-time-tool`, `web-target` and
-# `mobile-targets` each in a job of its own in the CI, `bench` never in the CI (see the
+# Steps that run only when named: `advisories`, `build-time-tool`, `web-target`,
+# `mobile-targets` and `build-settings` each in a job of its own in the CI, `bench` never in the CI (see the
 # head of this file). `advisories` reads live data, the advisory database and the
 # registry, through the network: an advisory published on an unrelated dependency, or a
 # tree without network, would block a lot. `build-time-tool` builds a copy of the

@@ -172,8 +172,12 @@ pub const DEFAULT_THREADS: usize = 0;
 /// Setting default (dev.conformity.files_per_batch): how many files a thread takes from the list
 /// at a time, 8: few enough that the threads end together, whatever the sizes of the files,
 /// enough that taking them costs nothing. It changes how the work is shared, never what the
-/// check finds.
-pub const DEFAULT_FILES_PER_BATCH: usize = 8;
+/// check finds. Of the type of the setting, which holds no batch of none: a default of none does
+/// not compile.
+pub const DEFAULT_FILES_PER_BATCH: NonZeroUsize = match NonZeroUsize::new(8) {
+    Some(batch) => batch,
+    None => panic!("the default of dev.conformity.files_per_batch takes at least one file"),
+};
 
 /// Setting bound (dev.conformity.files_per_batch): the fewest files a thread takes at a time,
 /// one, the least the type of the setting holds (`NonZeroUsize`), which refuses a batch of none:
@@ -184,12 +188,6 @@ pub const LEAST_FILES_PER_BATCH: usize = NonZeroUsize::MIN.get();
 /// needs before `.h` for the documentation to read it as the name of a C header, 3: shorter
 /// ones (`x.h`) are more often a variable or an abbreviation of a text than a header.
 pub const DEFAULT_HEADER_STEM_CHARS: usize = 3;
-
-/// The default of the files a thread takes at a time, never none: checked at compile time.
-const DEFAULT_BATCH: NonZeroUsize = match NonZeroUsize::new(DEFAULT_FILES_PER_BATCH) {
-    Some(batch) => batch,
-    None => panic!("the default of dev.conformity.files_per_batch takes at least one file"),
-};
 
 /// The settings of the check, `dev.conformity.*`: what the tool resolves for
 /// `dev.conformity.check`, or what the command line of the program gives, the defaults
@@ -209,7 +207,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             threads: DEFAULT_THREADS,
-            files_per_batch: DEFAULT_BATCH,
+            files_per_batch: DEFAULT_FILES_PER_BATCH,
             header_stem_chars: DEFAULT_HEADER_STEM_CHARS,
         }
     }

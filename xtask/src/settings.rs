@@ -321,7 +321,8 @@ const fn conformity_count(count: usize) -> u32 {
 const CONFORMITY_THREADS_DEFAULT: u32 = conformity_count(conformity_check::DEFAULT_THREADS);
 
 /// The default of `dev.conformity.files_per_batch`, that of the conformity check.
-const FILES_PER_BATCH_DEFAULT: u32 = conformity_count(conformity_check::DEFAULT_FILES_PER_BATCH);
+const FILES_PER_BATCH_DEFAULT: u32 =
+    conformity_count(conformity_check::DEFAULT_FILES_PER_BATCH.get());
 
 /// The least of `dev.conformity.files_per_batch`, that of the conformity check.
 const FILES_PER_BATCH_LEAST: u32 = conformity_count(conformity_check::LEAST_FILES_PER_BATCH);
@@ -555,6 +556,8 @@ impl ConformitySettings {
         let count = |value: u32| usize::try_from(value).unwrap_or(usize::MAX);
         Ok(conformity_check::Settings {
             threads: count(self.threads),
+            // The range of the setting refuses 0 when it is resolved; the type of the check
+            // holds the same bound, and a value of none that came by another way is said here.
             files_per_batch: std::num::NonZeroUsize::new(count(self.files_per_batch))
                 .ok_or_else(|| out_of_bounds(Self::FILES_PER_BATCH))?,
             header_stem_chars: count(self.header_stem_chars),
