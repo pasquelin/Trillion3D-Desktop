@@ -112,6 +112,8 @@ pub(crate) struct ProducerCounters {
     pushed: AtomicU64,
     overflowed: AtomicU64,
     stamp_rejected: AtomicU64,
+    unknown_code: AtomicU64,
+    stale_device: AtomicU64,
     free_slots: AtomicU64,
 }
 
@@ -126,6 +128,10 @@ pub struct ProducerStatus {
     pub overflowed: u64,
     /// The times of the system refused (`input.stamp_rejected`).
     pub stamp_rejected: u64,
+    /// The events refused for an element past what a device slot holds: written nowhere.
+    pub unknown_code: u64,
+    /// The events refused for a device no longer in its slot: written nowhere.
+    pub stale_device: u64,
     /// The free slots of its ring at its last write.
     pub free_slots: u64,
 }
@@ -185,6 +191,8 @@ impl InputShared {
             pushed: counters.pushed.load(Ordering::Relaxed),
             overflowed: counters.overflowed.load(Ordering::Relaxed),
             stamp_rejected: counters.stamp_rejected.load(Ordering::Relaxed),
+            unknown_code: counters.unknown_code.load(Ordering::Relaxed),
+            stale_device: counters.stale_device.load(Ordering::Relaxed),
             free_slots: counters.free_slots.load(Ordering::Relaxed),
         }
     }
@@ -265,7 +273,7 @@ impl ProducerRing {
             return refused;
         }
         if !kind.is_front() || !self.shared.board.knows_button(code) {
-            return Written::UnknownCode;
+            return self.refused(Written::UnknownCode);
         }
         self.shared.board.set_held(device.slot(), code, down);
         let record = InputRecord::front(kind, device.compact(), window, code, down);
@@ -286,7 +294,7 @@ impl ProducerRing {
             return refused;
         }
         if !self.shared.board.knows_button(code) {
-            return Written::UnknownCode;
+            return self.refused(Written::UnknownCode);
         }
         let record = InputRecord::front(InputKind::Key, device.compact(), window, code, true);
         self.push(record, time, RecordFlags::REPEAT)
@@ -306,7 +314,7 @@ impl ProducerRing {
             return refused;
         }
         if !self.shared.board.knows_axis(axis) {
-            return Written::UnknownCode;
+            return self.refused(Written::UnknownCode);
         }
         let (at, stamped) = self.stamp(time);
         self.shared.board.write_axis(device.slot(), axis, value, at);
@@ -328,7 +336,7 @@ impl ProducerRing {
             return refused;
         }
         if !matches!(kind, InputKind::Relative | InputKind::Wheel) {
-            return Written::UnknownCode;
+            return self.refused(Written::UnknownCode);
         }
         self.shared.board.add_motion(device.slot(), kind, delta);
         let record = InputRecord::motion(kind, device.compact(), window, delta);
@@ -420,7 +428,7 @@ impl ProducerRing {
         }
         self.shared.board.rest_axes(slot, at);
         if self.shared.devices.mark_detached(device).is_err() {
-            return Written::StaleDevice;
+            return self.refused(Written::StaleDevice);
         }
         let record = InputRecord::new(InputKind::Detach, device.compact(), 0, 0, Nanos(0));
         self.push_at(record, at, stamped)
@@ -429,7 +437,21 @@ impl ProducerRing {
     /// Whether `device` is no longer the one of its slot: one load of its word.
     #[inline]
     fn refuse(&self, device: InputDeviceId) -> Option<Written> {
-        (!self.shared.devices.holds_compact(device.compact())).then_some(Written::StaleDevice)
+        (!self.shared.devices.holds_compact(device.compact()))
+            .then(|| self.refused(Written::StaleDevice))
+    }
+
+    /// Counts an event refused for its device or its element: written nowhere, never lost
+    /// without a trace.
+    #[cold]
+    fn refused(&self, refusal: Written) -> Written {
+        let counters = self.shared.counters(self.kind);
+        let count = match refusal {
+            Written::StaleDevice => &counters.stale_device,
+            _ => &counters.unknown_code,
+        };
+        count.fetch_add(1, Ordering::Relaxed);
+        refusal
     }
 
     /// The instant of an event and the flag of its time; counts a time of the system refused.
@@ -1114,6 +1136,17 @@ mod tests {
             .map_err(|refusal| format!("{refusal:?}"))?;
         assert_eq!(again.slot(), pad.slot());
         assert_ne!(again.compact(), pad.compact());
+        // An element past what a slot holds is refused too; both refusals are counted.
+        assert_eq!(
+            ring.axis(again, NO_WINDOW, 8, 0.5, at(8)),
+            Written::UnknownCode
+        );
+        assert_eq!(
+            ring.front(again, NO_WINDOW, InputKind::Button, 256, true, at(8)),
+            Written::UnknownCode
+        );
+        let status = rings.shared().producer_status(ProducerKind::Pads);
+        assert_eq!((status.stale_device, status.unknown_code), (1, 2));
         Ok(())
     }
 
