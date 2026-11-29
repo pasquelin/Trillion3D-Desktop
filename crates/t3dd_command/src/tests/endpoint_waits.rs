@@ -257,7 +257,19 @@ fn the_sorter_wakes_the_endpoint_for_a_topic_waited_on_only() -> Outcome {
     assert_eq!(waits_on(&registry, finished), 2);
     source.drop_wait(dropped.invocation);
     assert_eq!(waits_on(&registry, finished), 1);
+    // Dropped twice, it gives its count back once.
+    source.drop_wait(dropped.invocation);
+    assert_eq!(waits_on(&registry, finished), 1);
     registry.end_source(&mut source);
+    assert_eq!(waits_on(&registry, finished), 0);
+    // A source let go without its end gives back the counts of its waits.
+    let mut left = linked_agent(14);
+    registry
+        .call(&mut left, CallRequest::json("event.read", &after))
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(waits_on(&registry, finished), 1);
+    drop(left);
     assert_eq!(waits_on(&registry, finished), 0);
     Ok(())
 }

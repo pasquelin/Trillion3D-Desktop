@@ -4776,7 +4776,10 @@ fn the_lines_queued_when_the_input_fails_are_written_whole() -> Outcome {
     for served in BOTH {
         let (returned, written) = queued_then_unreadable(served)?;
         assert!(returned.is_err(), "{served:?}: {returned:?}");
-        // Every answer made before the failure, each whole; nothing after.
+        // Every answer made before the failure, each whole; nothing after. On `rmcp`, they wait
+        // in the queue of the writer, held in the middle of the first line, when the input
+        // fails. The plan B has no queue (each answer is written in the turn it is made): its
+        // half only says that both are written, and the server returns the error.
         let ids: Vec<&Value> = written.iter().map(|line| &line["id"]).collect();
         assert_eq!(ids, [&json!(1), &json!(2)], "{served:?}: {written:?}");
         for line in &written {

@@ -885,10 +885,10 @@ fn a_held_read_answers_when_its_event_is_sorted() -> Outcome {
     until("the router asleep again, the read held", || {
         gate.router_sleeps() > asleep
     })?;
-    let rounds = gate.router_rounds();
-    // An event of another topic wakes no one: the read is still held, the router asleep.
+    // An event of another topic does not answer it. (That it wakes no one is kept by the test
+    // of the sorter in `t3dd_command`, which counts the wakes on the thread that sorts: a wake
+    // shows here only later, on the router's thread.)
     publish(progress, &mut sorter);
-    assert_eq!(gate.router_rounds(), rounds);
     assert!(!reading.is_finished(), "a read answered by another topic");
     // An event of its topic: the sorter wakes the router, which answers the read with it, long
     // before its deadline.
