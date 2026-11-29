@@ -41,10 +41,10 @@ impl GpuBackend for ReferenceBackend {
     fn open(
         &mut self,
         adapter: AdapterId,
-        _capabilities: &GpuCapabilities,
+        capabilities: &GpuCapabilities,
         options: &DeviceOptions,
     ) -> Result<Box<dyn DeviceBackend>, GpuError> {
-        open::open(&self.adapters, adapter, options)
+        open::open(&self.adapters, adapter, capabilities, options)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -62,7 +62,7 @@ pub const ALL_LINKS: [LinkSet; Technique::COUNT] = [LinkSet::ALL; Technique::COU
 /// on the processor. Its limits and its memory are those of no hardware, the most each field
 /// holds (Fixed (structure): the reference backend has no limit of its own), WebGPU's
 /// simulated profile included, until its limits are those the WebGPU specification
-/// guarantees.
+/// guarantees; the size of a descriptor is 0, the processor writing none.
 pub fn simulated_profile(
     column: ApiFamily,
     links: [LinkSet; Technique::COUNT],

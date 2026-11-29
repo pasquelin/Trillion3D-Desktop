@@ -103,18 +103,28 @@ impl fmt::Display for AdapterChoice {
     }
 }
 
-/// Fixed (structure): the kinds of adapter from the least performance promised to the most;
-/// `auto` prefers the last.
-const PERFORMANCE_ORDER: [AdapterKind; 4] = [
-    AdapterKind::Software,
-    AdapterKind::Virtual,
-    AdapterKind::Integrated,
-    AdapterKind::Discrete,
-];
+/// How much performance a kind of adapter promises, from the least to the most: what `auto`
+/// prefers, high performance first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Performance {
+    /// The processor.
+    Processor,
+    /// An adapter a virtual machine gives, through its host.
+    Virtual,
+    /// An adapter that shares the processor's chip and memory.
+    SharedChip,
+    /// A card of its own.
+    OwnCard,
+}
 
-/// How much performance a kind of adapter promises, the higher the better.
-fn performance(kind: AdapterKind) -> Option<usize> {
-    PERFORMANCE_ORDER.iter().position(|&other| other == kind)
+/// How much performance `kind` promises; every kind is ranked, by the compiler's check.
+fn performance(kind: AdapterKind) -> Performance {
+    match kind {
+        AdapterKind::Software => Performance::Processor,
+        AdapterKind::Virtual => Performance::Virtual,
+        AdapterKind::Integrated => Performance::SharedChip,
+        AdapterKind::Discrete => Performance::OwnCard,
+    }
 }
 
 /// The system side of the layer: its backend and the adapters it lists.
@@ -305,6 +315,7 @@ fn list(backend: &mut dyn GpuBackend, os_version: u64) -> Result<Vec<GpuAdapterI
 #[cfg(test)]
 mod tests {
     use t3dd_collections::intern;
+    use t3dd_reflect::{Reflected, pattern_matches};
 
     use super::*;
     use crate::backend::RuntimeConstraints;
@@ -313,7 +324,7 @@ mod tests {
     use crate::reference::{
         ALL_LINKS, ReferenceBackend, ReferenceDevice, simulated_adapter, simulated_profile,
     };
-    use crate::settings::base::MetalApi;
+    use crate::settings::base::{GpuAdapterSettings, MetalApi};
 
     /// What an adapter misses in these tests, and why.
     const BELOW: FloorVerdict = FloorVerdict::Below {
@@ -472,6 +483,18 @@ mod tests {
 
     #[test]
     fn adapter_choice_text_round_trips() {
+        let pattern = <GpuAdapterSettings as Reflected>::TYPE_DESC
+            .fields
+            .iter()
+            .find(|field| field.name == "choice")
+            .and_then(|field| field.pattern)
+            .unwrap_or_else(|| panic!("gpu.adapter.choice has a pattern"));
+        // The pattern the registry checks admits exactly what `parse` reads.
+        let admitted = |text: &str| {
+            let matches = pattern_matches(pattern, text)
+                .unwrap_or_else(|error| panic!("the pattern is read: {error:?}"));
+            assert_eq!(matches, AdapterChoice::parse(text).is_some(), "{text}");
+        };
         for choice in [
             AdapterChoice::Auto,
             AdapterChoice::Rank(0),
@@ -481,6 +504,7 @@ mod tests {
             AdapterChoice::Id(AdapterId(u64::MAX)),
         ] {
             assert_eq!(AdapterChoice::parse(&choice.to_string()), Some(choice));
+            admitted(&choice.to_string());
         }
         assert_eq!(AdapterChoice::Id(AdapterId(0x1f)).to_string(), "id:1f");
         // Nine digits at most: every rank of the pattern holds in `u32`.
@@ -488,6 +512,7 @@ mod tests {
             AdapterChoice::parse("rank:999999999"),
             Some(AdapterChoice::Rank(999_999_999))
         );
+        admitted("rank:999999999");
         for outside in [
             "rank:9999999999",
             "rank:1000000000",
@@ -496,13 +521,16 @@ mod tests {
             "rank:",
             "rank:01",
             "rank:-1",
+            "rank:+1",
             "id:",
             "id:01",
             "id:1F",
             "id:x",
+            "id:10000000000000000",
             "1",
         ] {
             assert_eq!(AdapterChoice::parse(outside), None, "{outside}");
+            admitted(outside);
         }
     }
 
@@ -557,6 +585,14 @@ mod tests {
         assert_eq!(adapter_of(&first), Some(AdapterId(1)));
         assert_eq!(adapter_of(&second), Some(AdapterId(2)));
         assert_eq!(adapter_of(&again), Some(AdapterId(1)));
+        // Each realization opened exactly what the selection chose for it.
+        for device in [&first, &second, &again] {
+            let opened = device
+                .realization()
+                .downcast_ref::<ReferenceDevice>()
+                .map(ReferenceDevice::capabilities);
+            assert_eq!(opened, Some(device.capabilities()));
+        }
         // Closing one leaves the others whole.
         drop(first);
         assert_eq!(adapter_of(&again), Some(AdapterId(1)));

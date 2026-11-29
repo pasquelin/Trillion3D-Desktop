@@ -62,6 +62,7 @@ impl core::fmt::Debug for GpuDevice {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("GpuDevice")
             .field("adapter", &self.adapter)
+            .field("identity", &self.identity)
             .field("capabilities", &self.capabilities)
             .finish_non_exhaustive()
     }

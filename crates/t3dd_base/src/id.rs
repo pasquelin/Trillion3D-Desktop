@@ -368,7 +368,8 @@ impl fmt::Debug for AssetId {
 
 /// A display, by the native identity the system gives it, compared as it is: shared by the
 /// presentation (the displays it reads) and the graphics card (the displays an adapter drives).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+/// It has no sense but equality: no order.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct DisplayKey(pub u64);
 
 /// A player, 32 bits. A number is never reused in a world; the commands of the game carry

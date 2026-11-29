@@ -524,6 +524,11 @@ mod tests {
 
     #[test]
     fn the_keys_of_path_force_are_the_rows_it_forces() {
+        // The set of keys the module declares is the one the setting names.
+        assert_eq!(
+            GpuPathSettings::FORCE.decl().and_then(|decl| decl.keys),
+            Some(PATH_FORCE_KEYS)
+        );
         let keys: Vec<&str> = path_force_keys().map(Technique::name).collect();
         assert_eq!(
             keys,
