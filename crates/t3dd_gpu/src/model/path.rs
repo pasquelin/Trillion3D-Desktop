@@ -243,13 +243,24 @@ pub const MAX_LINKS: usize = 3;
 
 /// The links of a cell a device carries: bit `i` is link `i` of the cell of its column.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct LinkSet(pub u8);
+pub struct LinkSet(u8);
 
 impl LinkSet {
     /// No link.
     pub const NONE: Self = Self(0);
     /// Every link.
     pub const ALL: Self = Self(u8::MAX);
+
+    /// This set with link `rank` of the cell carried too: how a realization writes what it
+    /// read, link by link (`Technique::row`, `PathRow::cell`). A rank past the links a set
+    /// holds is past every cell and adds nothing, as `carries` reads nothing there.
+    pub const fn with(self, rank: usize) -> Self {
+        if rank < u8::BITS as usize {
+            Self(self.0 | 1 << rank)
+        } else {
+            self
+        }
+    }
 
     /// Whether link `rank` is carried.
     pub const fn carries(self, rank: usize) -> bool {
@@ -1019,5 +1030,23 @@ impl PathRow {
                 (None, None) => PathState::Blocked(BlockReason::NotCarried),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_set_carries_the_links_written_into_it() {
+        let links = LinkSet::NONE.with(0).with(2);
+        let carried: Vec<usize> = (0..u8::BITS as usize)
+            .filter(|&rank| links.carries(rank))
+            .collect();
+        assert_eq!(carried, [0, 2]);
+        // Past the links a set holds: nothing added, nothing read.
+        let past = u8::BITS as usize;
+        assert_eq!(links.with(past), links);
+        assert!(!LinkSet::ALL.carries(past));
     }
 }

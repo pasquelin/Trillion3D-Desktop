@@ -215,10 +215,12 @@ mod tests {
         adapter
     }
 
-    /// Every link carried but `links` for `technique`.
-    fn all_but(technique: Technique, links: u8) -> [LinkSet; Technique::COUNT] {
+    /// Every link carried but, for `technique`, only the links of `ranks`.
+    fn all_but(technique: Technique, ranks: &[usize]) -> [LinkSet; Technique::COUNT] {
         let mut all = ALL_LINKS;
-        all[technique.rank()] = LinkSet(links);
+        all[technique.rank()] = ranks
+            .iter()
+            .fold(LinkSet::NONE, |links, &rank| links.with(rank));
         all
     }
 
@@ -283,7 +285,7 @@ mod tests {
             &adapter(
                 ApiFamily::Metal,
                 GpuApiLevel::Metal4,
-                all_but(Technique::Binding, 0b10),
+                all_but(Technique::Binding, &[1]),
             ),
             &defaults,
         );
@@ -307,7 +309,7 @@ mod tests {
             ],
         );
         // Vulkan: each link of the binding chain; a card without a heap takes the next.
-        let vulkan = |binding| {
+        let vulkan = |binding: &[usize]| {
             caps(
                 &adapter(
                     ApiFamily::Vulkan,
@@ -317,10 +319,10 @@ mod tests {
                 &defaults,
             )
         };
-        assert!(vulkan(0b111).takes(Technique::Binding, PathId::DESCRIPTOR_HEAP));
-        assert!(vulkan(0b110).takes(Technique::Binding, PathId::DESCRIPTOR_BUFFER));
-        assert!(vulkan(0b100).takes(Technique::Binding, PathId::DESCRIPTOR_INDEXING));
-        let level1 = |links| {
+        assert!(vulkan(&[0, 1, 2]).takes(Technique::Binding, PathId::DESCRIPTOR_HEAP));
+        assert!(vulkan(&[1, 2]).takes(Technique::Binding, PathId::DESCRIPTOR_BUFFER));
+        assert!(vulkan(&[2]).takes(Technique::Binding, PathId::DESCRIPTOR_INDEXING));
+        let level1 = |links: &[usize]| {
             caps(
                 &adapter(
                     ApiFamily::Vulkan,
@@ -330,13 +332,13 @@ mod tests {
                 &defaults,
             )
         };
-        assert!(level1(0b10).takes(Technique::IndirectLevel1, PathId::MULTI_DRAW_ZEROED));
-        assert!(level1(0).takes(Technique::IndirectLevel1, PathId::INDIRECT_LOOP));
+        assert!(level1(&[1]).takes(Technique::IndirectLevel1, PathId::MULTI_DRAW_ZEROED));
+        assert!(level1(&[]).takes(Technique::IndirectLevel1, PathId::INDIRECT_LOOP));
         let bare = caps(
             &adapter(
                 ApiFamily::Vulkan,
                 GpuApiLevel::Vulkan13,
-                all_but(Technique::IndirectLevel2, 0),
+                all_but(Technique::IndirectLevel2, &[]),
             ),
             &defaults,
         );
@@ -404,7 +406,7 @@ mod tests {
                 &adapter(
                     ApiFamily::Vulkan,
                     GpuApiLevel::Vulkan13,
-                    all_but(Technique::Binding, 0)
+                    all_but(Technique::Binding, &[])
                 ),
                 &defaults,
             ),
@@ -440,7 +442,7 @@ mod tests {
         let without_table = adapter(
             ApiFamily::Metal,
             GpuApiLevel::Metal4,
-            all_but(Technique::Binding, 0b10),
+            all_but(Technique::Binding, &[1]),
         );
         assert_eq!(
             GpuCapabilities::select(
@@ -452,7 +454,7 @@ mod tests {
         let indexing_only = adapter(
             ApiFamily::Vulkan,
             GpuApiLevel::Vulkan13,
-            all_but(Technique::Binding, 0b100),
+            all_but(Technique::Binding, &[2]),
         );
         assert_eq!(
             GpuCapabilities::select(
@@ -554,7 +556,7 @@ mod tests {
         assert_eq!(bounded.path(Technique::IndirectLevel2), Forced(PathId::OFF));
         assert_eq!(bounded.indirect_level(), 1);
         // A queue native or folded, a capability off, a fallback forced, a native chain forced.
-        let partial = all_but(Technique::TileMemory, 0);
+        let partial = all_but(Technique::TileMemory, &[]);
         let forced = caps(
             &adapter(ApiFamily::D3d12, GpuApiLevel::D3d12Sm66, partial),
             &forces_with(|queue, tile, _, force| {
@@ -594,7 +596,7 @@ mod tests {
         let placement_only = adapter(
             ApiFamily::Metal,
             GpuApiLevel::Metal4,
-            all_but(Technique::Sparse, 0b01),
+            all_but(Technique::Sparse, &[0]),
         );
         assert_eq!(
             caps(&placement_only, &metal3_options).path(Technique::Sparse),
