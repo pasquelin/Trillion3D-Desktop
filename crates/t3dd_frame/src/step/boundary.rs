@@ -180,7 +180,12 @@ impl ExclusiveTask for BoundaryNode {
             start: WorldVersion(version.saturating_add(1)),
             end: WorldVersion(version.saturating_add(u64::from(self.nodes))),
         };
-        lot.world.open_step(step).map_err(fault)?;
+        let time = t3dd_ecs::StepTime {
+            tick,
+            anchor: lot.plan.anchor,
+            variable_step: lot.plan.variable_ns.is_some(),
+        };
+        lot.world.open_step(step, time).map_err(fault)?;
         // A step after another closed in the slot (of this lot, or of the lot before whose slot
         // this one continues): when the clock in the world is the previous step's, only its end
         // is computed (one division per step, `LotPlan::clock_after`).

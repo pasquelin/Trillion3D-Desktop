@@ -586,7 +586,8 @@ pub fn envelope_schema(result: Value) -> Value {
             "dry_run": {"type": "boolean"},
             "warnings": {"type": "array", "items": {"type": "string"}},
             "warnings_dropped": {"type": "integer"},
-            "events_after": {"type": "integer"}
+            "events_after": {"type": "integer"},
+            "answer_follows": {"type": "boolean"}
         },
         "required": ["format", "status", "result", "error", "invocation"]
     })

@@ -120,6 +120,18 @@ and `notifications/resources/list_changed` go on the connection, before the answ
 next request of the tools or the resources (`tools/list`, `tools/call`, `resources/…`; not
 `ping`, `initialize` nor `server/discover`).
 
+## Cancelling a call, and a connection that breaks
+
+If you cancel a call (`notifications/cancelled`), it gets no answer, and the job it launched,
+if any, is cancelled. A call that waits (`job.wait`, or `event.read` with `wait_ms`) and that
+the host holds until its answer leaves at once: its place among the calls served at once
+(`mcp.concurrent_calls`) is given back, and nothing more answers it. A call cancelled before it
+reached the host never reaches it.
+
+If the connection breaks on an error of its input, the answers already queued are still
+written, each line whole; if its output fails, they are dropped. Either way, the calls still in
+flight are cancelled; a job is cancelled only for a call you had cancelled yourself.
+
 ## Settings
 
 Set by the user.

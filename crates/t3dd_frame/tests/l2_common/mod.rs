@@ -237,6 +237,15 @@ pub fn lot(input: &mut dyn RunInput) -> &mut TrackLot {
     }
 }
 
+/// The time of the first step `lot` plays, as node 1 gives it to the world it opens a step on.
+pub fn first_step_time(lot: &TrackLot) -> t3dd_ecs::StepTime {
+    t3dd_ecs::StepTime {
+        tick: lot.plan.first,
+        anchor: lot.plan.anchor,
+        variable_step: lot.plan.variable_ns.is_some(),
+    }
+}
+
 /// The image of a stage, in an input.
 pub fn image(input: &mut dyn RunInput) -> &mut ImageInput {
     match input.as_any_mut().downcast_mut::<ImageInput>() {

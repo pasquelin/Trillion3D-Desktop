@@ -43,8 +43,8 @@ use crate::l2_common::facts::session_write;
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{
-    ImageProbe, ImageSeen, Lift, Rig, STEP_120, TestStage, image_graph, locked, lot,
-    settle_but_held, wait_for, within, within_alone,
+    ImageProbe, ImageSeen, Lift, Rig, STEP_120, TestStage, first_step_time, image_graph, locked,
+    lot, settle_but_held, wait_for, within, within_alone,
 };
 
 /// The five sets of the clock of a track, and one set beside them.
@@ -718,18 +718,20 @@ fn service_opening_a_step(rig: &Rig, open: &Arc<AtomicBool>) -> ServiceGraph {
         0,
         false,
         move |ctx: &TaskContext<'_>, input: &mut dyn RunInput| {
-            let world = &mut lot(input).world;
+            let lot = lot(input);
+            let time = first_step_time(lot);
+            let world = &mut lot.world;
             if !open.load(Ordering::Acquire) {
                 world.abandon_step();
             } else if world.step().is_none() {
-                // As node 1 opens a step: one version past the boundary.
+                // As node 1 opens a step: one version past the boundary, at the step of the lot.
                 let version = ctx.version();
                 let step = VersionRange {
                     start: WorldVersion(version.saturating_add(1)),
                     end: WorldVersion(version.saturating_add(2)),
                 };
                 world
-                    .open_step(step)
+                    .open_step(step, time)
                     .map_err(|error| TaskFault { code: error.code() })?;
             }
             Ok(ExclusiveOutcome::Continue)

@@ -289,6 +289,14 @@ pub mod bounds {
     /// Setting bound (command.search.synonyms): the most pairs, read by the reading of the
     /// table.
     pub const SEARCH_SYNONYMS_MOST: u32 = 4096;
+    /// Setting bound (command.search.synonyms): the longest table, in bytes:
+    /// `SEARCH_SYNONYMS_MOST` lines, each of two words as long as a name of the catalogue
+    /// (`grammar::NAME_MAX_BYTES`), their tab and the end of their line.
+    pub const SEARCH_SYNONYMS_BYTES_MOST: u32 = {
+        assert!(crate::grammar::NAME_MAX_BYTES <= u16::MAX as usize);
+        let line = 2 * crate::grammar::NAME_MAX_BYTES as u32 + 2;
+        SEARCH_SYNONYMS_MOST * line
+    };
     /// Setting bound (command.search.stop_words): the most words.
     pub const SEARCH_STOP_WORDS_MOST: u32 = 256;
     /// Setting bound (command.search.field_weights): the least weight of a field.
@@ -781,6 +789,161 @@ pub struct CommandSettingsChanged(pub u64);
 impl CommandSettingsChanged {
     /// Every field.
     pub const ALL: Self = Self(u64::MAX);
+
+    /// The fields that differ between `before` and `after`, each by its `SettingField`.
+    /// `before` is taken apart whole: a field added to `CommandSettingsValues` without its
+    /// comparison here does not compile.
+    pub fn between(before: &CommandSettingsValues, after: &CommandSettingsValues) -> Self {
+        use SettingField as F;
+        let CommandSettingsValues {
+            max_waiting_calls,
+            inbound_capacity,
+            outbound_capacity,
+            suggestions,
+            batch_max_steps,
+            list_limit,
+            list_limit_max,
+            job_wait_max_ms,
+            job_finished_kept,
+            job_max_running,
+            job_checkpoint_kept,
+            event_ring_capacity,
+            event_max_subscriptions,
+            event_read_limit,
+            event_read_limit_max,
+            event_read_wait_max_ms,
+            confirmation_ttl_ms,
+            confirmation_max_pending,
+            gesture_max_duration_ms,
+            gesture_max_open,
+            history_max_steps,
+            history_max_bytes,
+            history_max_total_bytes,
+            session_calls_capacity,
+            session_calls_file,
+            session_args_log_bytes,
+            persist_backups_kept,
+            persist_sync,
+            persist_lock_attempts,
+            persist_backup_dir,
+            job_checkpoint_dir,
+            script_stop_on_error,
+            search,
+        } = before;
+        [
+            (
+                *max_waiting_calls != after.max_waiting_calls,
+                F::MaxWaitingCalls,
+            ),
+            (
+                *inbound_capacity != after.inbound_capacity,
+                F::InboundCapacity,
+            ),
+            (
+                *outbound_capacity != after.outbound_capacity,
+                F::OutboundCapacity,
+            ),
+            (*suggestions != after.suggestions, F::Suggestions),
+            (*batch_max_steps != after.batch_max_steps, F::BatchMaxSteps),
+            (*list_limit != after.list_limit, F::ListLimit),
+            (*list_limit_max != after.list_limit_max, F::ListLimitMax),
+            (*job_wait_max_ms != after.job_wait_max_ms, F::JobWaitMaxMs),
+            (
+                *job_finished_kept != after.job_finished_kept,
+                F::JobFinishedKept,
+            ),
+            (*job_max_running != after.job_max_running, F::JobMaxRunning),
+            (
+                *job_checkpoint_kept != after.job_checkpoint_kept,
+                F::JobCheckpointKept,
+            ),
+            (
+                *event_ring_capacity != after.event_ring_capacity,
+                F::EventRingCapacity,
+            ),
+            (
+                *event_max_subscriptions != after.event_max_subscriptions,
+                F::EventMaxSubscriptions,
+            ),
+            (
+                *event_read_limit != after.event_read_limit,
+                F::EventReadLimit,
+            ),
+            (
+                *event_read_limit_max != after.event_read_limit_max,
+                F::EventReadLimitMax,
+            ),
+            (
+                *event_read_wait_max_ms != after.event_read_wait_max_ms,
+                F::EventReadWaitMaxMs,
+            ),
+            (
+                *confirmation_ttl_ms != after.confirmation_ttl_ms,
+                F::ConfirmationTtlMs,
+            ),
+            (
+                *confirmation_max_pending != after.confirmation_max_pending,
+                F::ConfirmationMaxPending,
+            ),
+            (
+                *gesture_max_duration_ms != after.gesture_max_duration_ms,
+                F::GestureMaxDurationMs,
+            ),
+            (
+                *gesture_max_open != after.gesture_max_open,
+                F::GestureMaxOpen,
+            ),
+            (
+                *history_max_steps != after.history_max_steps,
+                F::HistoryMaxSteps,
+            ),
+            (
+                *history_max_bytes != after.history_max_bytes,
+                F::HistoryMaxBytes,
+            ),
+            (
+                *history_max_total_bytes != after.history_max_total_bytes,
+                F::HistoryMaxTotalBytes,
+            ),
+            (
+                *session_calls_capacity != after.session_calls_capacity,
+                F::SessionCallsCapacity,
+            ),
+            (
+                *session_calls_file != after.session_calls_file,
+                F::SessionCallsFile,
+            ),
+            (
+                *session_args_log_bytes != after.session_args_log_bytes,
+                F::SessionArgsLogBytes,
+            ),
+            (
+                *persist_backups_kept != after.persist_backups_kept,
+                F::PersistBackupsKept,
+            ),
+            (*persist_sync != after.persist_sync, F::PersistSync),
+            (
+                *persist_lock_attempts != after.persist_lock_attempts,
+                F::PersistLockAttempts,
+            ),
+            (
+                *persist_backup_dir != after.persist_backup_dir,
+                F::PersistBackupDir,
+            ),
+            (
+                *job_checkpoint_dir != after.job_checkpoint_dir,
+                F::JobCheckpointDir,
+            ),
+            (
+                *script_stop_on_error != after.script_stop_on_error,
+                F::ScriptStopOnError,
+            ),
+            (*search != after.search, F::Search),
+        ]
+        .into_iter()
+        .filter(|(differ, _)| *differ)
+        .fold(Self::default(), |changed, (_, field)| changed.with(field))
+    }
 
     /// Whether the field of rank `field` changed.
     pub const fn has(self, field: SettingField) -> bool {
@@ -1321,6 +1484,101 @@ fn permille_of(value: u64, permille: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A change of one field of the values, and the field it is.
+    type Change = (SettingField, fn(&mut CommandSettingsValues));
+
+    /// A change of every field, each to a value its default is not.
+    const CHANGES: &[Change] = &[
+        (SettingField::MaxWaitingCalls, |v| v.max_waiting_calls += 1),
+        (SettingField::InboundCapacity, |v| v.inbound_capacity += 1),
+        (SettingField::OutboundCapacity, |v| v.outbound_capacity += 1),
+        (SettingField::Suggestions, |v| v.suggestions += 1),
+        (SettingField::BatchMaxSteps, |v| v.batch_max_steps += 1),
+        (SettingField::ListLimit, |v| v.list_limit += 1),
+        (SettingField::ListLimitMax, |v| v.list_limit_max += 1),
+        (SettingField::JobWaitMaxMs, |v| v.job_wait_max_ms += 1),
+        (SettingField::JobFinishedKept, |v| v.job_finished_kept += 1),
+        (SettingField::JobMaxRunning, |v| v.job_max_running += 1),
+        (SettingField::JobCheckpointKept, |v| {
+            v.job_checkpoint_kept += 1
+        }),
+        (SettingField::EventRingCapacity, |v| {
+            v.event_ring_capacity += 1
+        }),
+        (SettingField::EventMaxSubscriptions, |v| {
+            v.event_max_subscriptions += 1
+        }),
+        (SettingField::EventReadLimit, |v| v.event_read_limit += 1),
+        (SettingField::EventReadLimitMax, |v| {
+            v.event_read_limit_max += 1
+        }),
+        (SettingField::EventReadWaitMaxMs, |v| {
+            v.event_read_wait_max_ms += 1
+        }),
+        (SettingField::ConfirmationTtlMs, |v| {
+            v.confirmation_ttl_ms += 1
+        }),
+        (SettingField::ConfirmationMaxPending, |v| {
+            v.confirmation_max_pending += 1
+        }),
+        (SettingField::GestureMaxDurationMs, |v| {
+            v.gesture_max_duration_ms += 1
+        }),
+        (SettingField::GestureMaxOpen, |v| v.gesture_max_open += 1),
+        (SettingField::HistoryMaxSteps, |v| v.history_max_steps += 1),
+        (SettingField::HistoryMaxBytes, |v| v.history_max_bytes += 1),
+        (SettingField::HistoryMaxTotalBytes, |v| {
+            v.history_max_total_bytes += 1
+        }),
+        (SettingField::SessionCallsCapacity, |v| {
+            v.session_calls_capacity += 1
+        }),
+        (SettingField::SessionCallsFile, |v| {
+            v.session_calls_file = Some(PathBuf::from("calls"));
+        }),
+        (SettingField::SessionArgsLogBytes, |v| {
+            v.session_args_log_bytes += 1
+        }),
+        (SettingField::PersistBackupsKept, |v| {
+            v.persist_backups_kept += 1
+        }),
+        (SettingField::PersistSync, |v| {
+            v.persist_sync = PersistSync::None
+        }),
+        (SettingField::PersistLockAttempts, |v| {
+            v.persist_lock_attempts += 1
+        }),
+        (SettingField::PersistBackupDir, |v| {
+            v.persist_backup_dir = Some(PathBuf::from("backup"));
+        }),
+        (SettingField::JobCheckpointDir, |v| {
+            v.job_checkpoint_dir = Some(PathBuf::from("jobs"));
+        }),
+        (SettingField::ScriptStopOnError, |v| {
+            v.script_stop_on_error = !v.script_stop_on_error;
+        }),
+        (SettingField::Search, |v| v.search.short_word_letters += 1),
+    ];
+
+    /// Each field changed alone marks its field alone; nothing changed marks nothing.
+    #[test]
+    fn a_change_of_each_field_marks_its_field_alone() {
+        let before = CommandSettingsValues::with_rules(None, 8 << 30);
+        assert_eq!(
+            CommandSettingsChanged::between(&before, &before),
+            CommandSettingsChanged::default()
+        );
+        for (field, change) in CHANGES {
+            let mut after = before.clone();
+            change(&mut after);
+            assert_eq!(
+                CommandSettingsChanged::between(&before, &after),
+                CommandSettingsChanged::default().with(*field),
+                "{field:?}"
+            );
+        }
+    }
 
     #[test]
     fn live_settings_say_the_paths_their_cells_refused() {

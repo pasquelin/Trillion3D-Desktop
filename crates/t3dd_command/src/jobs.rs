@@ -571,7 +571,7 @@ pub struct SpawnRefused {
 }
 
 /// A wait of a caller, served by its endpoint without blocking a thread.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Debug)]
 pub struct Waiting {
     /// The call that waits.
     pub invocation: InvocationId,
@@ -579,6 +579,67 @@ pub struct Waiting {
     pub deadline_ns: u64,
     /// What it waits for.
     pub on: WaitOn,
+    /// A wait of events counts itself among the waits on each of its topics while it lives,
+    /// for the sorter of the events (`Registry::sort_events`): given back when it goes, however
+    /// it goes (answered, dropped, its source ended or dropped).
+    counted: Option<WaitCounts>,
+}
+
+impl Waiting {
+    /// The wait of `invocation` until `deadline_ns` on `on`, counted among the waits of
+    /// `counts` when it waits for events.
+    fn new(
+        invocation: InvocationId,
+        deadline_ns: u64,
+        on: WaitOn,
+        counts: &std::sync::Arc<[AtomicU32]>,
+    ) -> Self {
+        let counted = match &on {
+            WaitOn::Events { topics, .. } => Some(WaitCounts::enter(counts, topics)),
+            WaitOn::Job { .. } | WaitOn::Prepared(_) => None,
+        };
+        Self {
+            invocation,
+            deadline_ns,
+            on,
+            counted,
+        }
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        if let (Some(counted), WaitOn::Events { topics, .. }) = (&self.counted, &self.on) {
+            counted.leave(topics);
+        }
+    }
+}
+
+/// The counts of the waits of events on each topic of a registry, by rank, as a wait of events
+/// holds them.
+#[derive(Debug)]
+struct WaitCounts(std::sync::Arc<[AtomicU32]>);
+
+impl WaitCounts {
+    /// A wait on `topics` counts itself among `counts`: in the one order of the level of the
+    /// sorter, so that either the sorter sees it or it sees what the sorter numbered.
+    fn enter(counts: &std::sync::Arc<[AtomicU32]>, topics: &[crate::events::TopicId]) -> Self {
+        for topic in topics {
+            if let Some(count) = counts.get(usize::from(topic.0)) {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        Self(std::sync::Arc::clone(counts))
+    }
+
+    /// The wait on `topics` goes.
+    fn leave(&self, topics: &[crate::events::TopicId]) {
+        for topic in topics {
+            if let Some(count) = self.0.get(usize::from(topic.0)) {
+                count.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+    }
 }
 
 /// What a call waits for.
@@ -602,11 +663,66 @@ pub enum WaitOn {
         after: u64,
         /// The events at most.
         limit: usize,
+        /// How far the wait looked, finding nothing for its topics: the greater of `after` and
+        /// the level of the sorter its last read went up to. Only what the sorter numbers past
+        /// it can be new to the wait: a service skips the wait until the level passes it, and
+        /// reads from it.
+        looked: u64,
     },
     /// A prepared command, on its invocation: no job is known until node S2 starts it, in
     /// the order of arrival. Its final envelope is the answer when it comes in time; at the
     /// deadline, `pending`, with the job once it started, without one before.
     Prepared(PreparedWait),
+}
+
+/// Fixed (structure): the word of a source that has no wait, above every deadline.
+const NO_WAIT: u64 = u64::MAX;
+
+/// The nearest deadline of the waits of a source, read by its endpoint without the lock that
+/// holds the source (`CallSource::nearest_wait`): one atomic word, shared by the source and
+/// whoever asked for it. Written with the source held: lowered when a wait is registered, set
+/// again by each service of its waits. Never later than the nearest deadline; earlier only
+/// after the waits of a source left without a service (the end of the source),
+/// which the next service corrects: read early, it costs one round of the endpoint, never a
+/// wait answered late.
+#[derive(Clone, Debug)]
+pub struct NearestWait(std::sync::Arc<AtomicU64>);
+
+impl NearestWait {
+    /// The word of `waits`, made now.
+    pub(crate) fn of(waits: &[Waiting]) -> Self {
+        Self(std::sync::Arc::new(AtomicU64::new(nearest_of(waits))))
+    }
+
+    /// The nearest deadline is that of `waits`: a service of the waits, or a wait dropped.
+    pub(crate) fn set(&self, waits: &[Waiting]) {
+        self.0.store(nearest_of(waits), Ordering::Release);
+    }
+
+    /// A wait of `deadline_ns` was registered: whether it brought the nearest deadline earlier,
+    /// read from the word the exchange gives back.
+    fn lower(&self, deadline_ns: u64) -> bool {
+        self.0.fetch_min(deadline_ns, Ordering::Release) > deadline_ns
+    }
+
+    /// The time from now until the nearest deadline of the waits of its source, on the clock of
+    /// `registry`, zero once it passed; `None` when the source has no wait. One atomic read,
+    /// and a read of the clock only when a wait is there.
+    pub fn time_left(&self, registry: &Registry) -> Option<core::time::Duration> {
+        let deadline = self.0.load(Ordering::Acquire);
+        (deadline != NO_WAIT).then(|| {
+            core::time::Duration::from_nanos(deadline.saturating_sub(registry.clock.now().0))
+        })
+    }
+}
+
+/// The nearest deadline of `waits`, [`NO_WAIT`] when there is none.
+fn nearest_of(waits: &[Waiting]) -> u64 {
+    waits
+        .iter()
+        .map(|waiting| waiting.deadline_ns)
+        .min()
+        .unwrap_or(NO_WAIT)
 }
 
 /// What node S2 and the caller waiting for a prepared command tell each other, without a
@@ -1710,7 +1826,10 @@ impl Registry {
         }
     }
 
-    /// Keeps the final envelope of a job as the endpoint takes it out: off every frame.
+    /// Keeps the final envelope of a job as the endpoint takes it out: off every frame. A
+    /// `job.wait` that waits for this result is answered by the service of the waits that
+    /// follows the take, in the same round of the endpoint (`service_waits`): no wake of the
+    /// endpoint for it, which would only bring an empty round.
     pub(crate) fn keep_job_outcome(&self, envelope: &Envelope) {
         if envelope.status == Status::Pending {
             return;
@@ -1720,8 +1839,6 @@ impl Registry {
             && JobState::from_word(slot.state.load(Ordering::Acquire)).is_over()
         {
             slot.keep_outcome(job, Box::new(envelope.duplicate()));
-            // A `job.wait` that waits for this result answers now.
-            self.wake();
         }
     }
 
@@ -2935,7 +3052,9 @@ impl Registry {
     }
 
     /// Answers the waits of `source` whose job ended, whose events came, or whose deadline
-    /// passed: never a blocked thread.
+    /// passed: never a blocked thread. The endpoint calls it after it took the envelopes out
+    /// (`take_outbound`): the ends of jobs it took are kept then, and the waits they meet are
+    /// answered here, nothing waking the endpoint for them.
     pub fn service_waits(&self, source: &mut crate::endpoint::CallSource) -> Vec<Box<Envelope>> {
         let now = self.clock.now().0;
         let mut answered = Vec::new();
@@ -2951,15 +3070,15 @@ impl Registry {
             envelope.status = status;
             envelope
         };
-        source.waits.retain(|waiting| {
+        source.waits.retain_mut(|waiting| {
             let late = now >= waiting.deadline_ns;
-            match &waiting.on {
+            match &mut waiting.on {
                 WaitOn::Job { job, report } => {
                     // A report waits for the result kept, not only for the end.
                     let over = self.job_info(*job).is_none_or(|info| {
                         info.state.is_over() && (!*report || self.has_job_outcome(*job))
                     });
-                    if over && !report {
+                    if over && !*report {
                         // The final envelope of the job is the one answer.
                         return false;
                     }
@@ -3002,13 +3121,19 @@ impl Registry {
                     topics,
                     after,
                     limit,
+                    looked,
                 } => {
-                    // Nothing numbered past what it read: it sleeps on, reading nothing.
-                    if !late && self.events_level() <= *after {
+                    // Nothing numbered past where it looked: it sleeps on, reading nothing.
+                    if !late && self.events_level() <= *looked {
                         return true;
                     }
-                    let read = self.read_events(topics, *after, *limit);
+                    // Before its deadline, it reads past where it looked only (nothing of its
+                    // topics lies before); at its deadline, from `after`, so that its page says
+                    // the same `last` as ever.
+                    let from = if late { *after } else { *looked };
+                    let read = self.read_events(topics, from, *limit);
                     if read.events.is_empty() && read.gaps.is_empty() && !late {
+                        *looked = read.level;
                         return true;
                     }
                     let mut envelope = answer(waiting.invocation, Status::Done);
@@ -3018,6 +3143,9 @@ impl Registry {
                 }
             }
         });
+        if let Some(nearest) = &source.nearest {
+            nearest.set(&source.waits);
+        }
         answered
     }
 
@@ -3034,11 +3162,30 @@ impl Registry {
         if source.waits.len() >= max {
             return false;
         }
-        source.waits.push(Waiting {
+        source.waits.push(Waiting::new(
             invocation,
             deadline_ns,
             on,
-        });
+            &self.events.waited,
+        ));
+        if let Some(nearest) = &source.nearest
+            && nearest.lower(deadline_ns)
+        {
+            source.nearest_advanced = true;
+        }
+        // A wait of events counted now: what the sorter numbered before it saw the count wakes
+        // no one, so the wait looks itself, and wakes the endpoint when it finds something;
+        // finding nothing, it keeps how far it looked, so no service reads that again.
+        if let Some(Waiting {
+            on: WaitOn::Events { topics, looked, .. },
+            ..
+        }) = source.waits.last_mut()
+        {
+            match self.events_unseen_up_to(topics, *looked) {
+                Some(level) => *looked = level,
+                None => self.wake(),
+            }
+        }
         true
     }
 

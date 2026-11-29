@@ -319,27 +319,28 @@ pub struct FrameConductorSettings {
     pub wait: FrameWaitSettings,
 }
 
+/// Every set the conductor reads, as this crate declares them: the list a host inscribes, never
+/// copied.
+pub const CONDUCTOR_SETS: &[&t3dd_settings::SettingSetDecl] = &[
+    FrameTimeSettings::DECL,
+    FrameTracksSettings::DECL,
+    FramePipelineSettings::DECL,
+    FrameSimSettings::DECL,
+    FrameVariableStepSettings::DECL,
+    FrameLockstepSettings::DECL,
+    FrameMailboxSettings::DECL,
+    FrameClockSourceSettings::DECL,
+    FrameOutputSettings::DECL,
+    FramePacingSettings::DECL,
+    FrameWaitSettings::DECL,
+];
+
 #[cfg(test)]
 mod tests {
-    use t3dd_settings::{ReloadTarget, SettingSetDecl, TakesEffect};
+    use t3dd_settings::{ReloadTarget, TakesEffect};
 
     use super::*;
     use crate::step::{FRAME_SLOTS, TRACK_CLOCK};
-
-    /// Every set the conductor reads.
-    const SETS: [&SettingSetDecl; 11] = [
-        FrameTimeSettings::DECL,
-        FrameTracksSettings::DECL,
-        FramePipelineSettings::DECL,
-        FrameSimSettings::DECL,
-        FrameVariableStepSettings::DECL,
-        FrameLockstepSettings::DECL,
-        FrameMailboxSettings::DECL,
-        FrameClockSourceSettings::DECL,
-        FrameOutputSettings::DECL,
-        FramePacingSettings::DECL,
-        FrameWaitSettings::DECL,
-    ];
 
     /// The settings whose §9 says already that they take effect when the host starts.
     const AT_START_BY_THE_DESIGN: [&str; 3] = [
@@ -393,7 +394,7 @@ mod tests {
     #[test]
     fn each_setting_takes_effect_when_the_conductor_is_made() {
         let (mut at_start, mut of_the_clock) = (0, 0);
-        for set in SETS {
+        for set in CONDUCTOR_SETS {
             for setting in set.settings {
                 if let Some(&(_, at)) = OF_THE_CLOCK.iter().find(|(name, _)| *name == setting.name)
                 {

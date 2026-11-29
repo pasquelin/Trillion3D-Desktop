@@ -1,0 +1,617 @@
+//! What an endpoint makes and reads beside the gate: the envelope of a call it will not
+//! answer, and the waits of a source, read without its lock.
+
+use core::time::Duration;
+
+use super::*;
+use crate::envelope::Status;
+use crate::gate::{CallRequest, CallTicket};
+use crate::ids::InvocationId;
+
+/// A wait no test outlives: bounded by `event.read_wait_max_ms`, at its default.
+const LONG_WAIT_MS: u32 = crate::settings::defaults::EVENT_READ_WAIT_MAX_MS;
+
+/// A wait whose deadline a test meets: its length decides nothing, the deadline passed is the
+/// fact the test waits for.
+const SHORT_WAIT_MS: u32 = 1;
+
+/// How long a test looks for a fact before it fails: wide, it never decides a success.
+const FACT_WAIT: Duration = Duration::from_secs(30);
+
+/// What `fact` gives, looked for again and again until it gives something; fails, saying `what`
+/// was looked for, past [`FACT_WAIT`].
+fn looked_for<T>(what: &str, mut fact: impl FnMut() -> Option<T>) -> Result<T, String> {
+    let looked_until = std::time::Instant::now() + FACT_WAIT;
+    loop {
+        if let Some(found) = fact() {
+            return Ok(found);
+        }
+        if std::time::Instant::now() > looked_until {
+            return Err(format!("{what}: not seen within {FACT_WAIT:?}"));
+        }
+        std::thread::yield_now();
+    }
+}
+
+/// A read of the events of `job.finished` after the first, waiting `wait_ms` for one: what the
+/// gate answers now, the call that waits.
+fn read_waiting(
+    registry: &Registry,
+    source: &mut CallSource,
+    wait_ms: u32,
+) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+    let args = format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{wait_ms}}}");
+    match registry.call(source, CallRequest::json("event.read", &args)) {
+        CallTicket::Ready(envelope) => Ok(envelope),
+        CallTicket::Queued(_) => Err("a read of events answers at once".into()),
+    }
+}
+
+#[test]
+fn the_nearest_deadline_of_the_waits_reads_without_the_source() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(4);
+    // A topic something reads, so that it keeps what it is told.
+    let subscribed = registry
+        .call(
+            &mut source,
+            CallRequest::json("event.subscribe", r#"{"topics":["job.finished"]}"#),
+        )
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(subscribed.status, Status::Done, "{subscribed:?}");
+    let nearest = source.nearest_wait();
+    // No wait: nothing to wait for, no clock read.
+    assert_eq!(nearest.time_left(&registry), None);
+    // A long wait, then a short one: the short one's deadline is the nearest, wherever it
+    // stands in the list.
+    let long = read_waiting(&registry, &mut source, LONG_WAIT_MS)?;
+    assert_eq!(long.status, Status::Pending, "{long:?}");
+    let left = nearest.time_left(&registry).ok_or("a deadline")?;
+    assert!(
+        left > Duration::from_millis(u64::from(SHORT_WAIT_MS)),
+        "{left:?}"
+    );
+    let short = read_waiting(&registry, &mut source, SHORT_WAIT_MS)?;
+    assert_eq!(short.status, Status::Pending, "{short:?}");
+    // Each answered `pending` now, its answer of end to come from the service of the waits;
+    // a call that waits for nothing is not.
+    assert!(source.answers_later(long.invocation) && source.answers_later(short.invocation));
+    let at_once = registry
+        .call(&mut source, CallRequest::json("command.status", "{}"))
+        .ready()
+        .ok_or("at once")?;
+    assert!(!source.answers_later(at_once.invocation));
+    // The short deadline passes: the time left is zero, the fact this waits for.
+    looked_for("the deadline passed", || {
+        (nearest.time_left(&registry) == Some(Duration::ZERO)).then_some(())
+    })?;
+    // Served: the short wait answers, and the long one is the nearest again.
+    let answered = registry.service_waits(&mut source);
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0].invocation, short.invocation);
+    assert!(!source.answers_later(short.invocation));
+    let left = nearest.time_left(&registry).ok_or("the long deadline")?;
+    assert!(
+        left > Duration::from_millis(u64::from(SHORT_WAIT_MS)),
+        "{left:?}"
+    );
+    // An ask made after the waits reads them too, and shares the word with the first.
+    let second = source.nearest_wait();
+    assert!(second.time_left(&registry).is_some());
+    // An event comes: the long wait answers, and no wait is left, for either ask.
+    let finished = registry.topic("job.finished").ok_or("the topic")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+    registry.sort_events(&mut sorter);
+    let answered = registry.service_waits(&mut source);
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0].invocation, long.invocation);
+    assert_eq!(nearest.time_left(&registry), None);
+    assert_eq!(second.time_left(&registry), None);
+    Ok(())
+}
+
+#[test]
+fn a_source_asked_late_reads_the_waits_it_holds() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(5);
+    let waiting = read_waiting(&registry, &mut source, LONG_WAIT_MS)?;
+    assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
+    // Nobody asked before the wait: the word is made from the waits there.
+    let nearest = source.nearest_wait();
+    let left = nearest.time_left(&registry).ok_or("a deadline")?;
+    assert!(
+        left <= Duration::from_millis(u64::from(LONG_WAIT_MS)),
+        "{left:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_wait_says_whether_it_brought_the_nearest_deadline_earlier() -> Outcome {
+    let registry = registry()?;
+    // A source nobody watches: nothing to say.
+    let mut alone = linked_agent(9);
+    read_waiting(&registry, &mut alone, LONG_WAIT_MS)?;
+    assert!(!alone.take_nearest_advanced());
+    let mut source = linked_agent(10);
+    let _nearest = source.nearest_wait();
+    // From no deadline to its own: earlier; the ask clears it.
+    read_waiting(&registry, &mut source, LONG_WAIT_MS)?;
+    assert!(source.take_nearest_advanced());
+    assert!(!source.take_nearest_advanced());
+    // A wait as long, registered later: its deadline is not the nearest.
+    read_waiting(&registry, &mut source, LONG_WAIT_MS)?;
+    assert!(!source.take_nearest_advanced());
+    // A shorter one: the nearest now.
+    read_waiting(&registry, &mut source, SHORT_WAIT_MS)?;
+    assert!(source.take_nearest_advanced());
+    Ok(())
+}
+
+#[test]
+fn a_dropped_wait_leaves_its_source_and_its_deadline() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(11);
+    // A topic something reads, so that an event would answer a wait still there.
+    registry
+        .call(
+            &mut source,
+            CallRequest::json("event.subscribe", r#"{"topics":["job.finished"]}"#),
+        )
+        .ready()
+        .ok_or("at once")?;
+    let nearest = source.nearest_wait();
+    let long = read_waiting(&registry, &mut source, LONG_WAIT_MS)?;
+    let short = read_waiting(&registry, &mut source, SHORT_WAIT_MS)?;
+    let short_left = nearest.time_left(&registry).ok_or("a deadline")?;
+    // The caller of the short one left: its wait goes, and the nearest deadline is the long one.
+    source.drop_wait(short.invocation);
+    assert!(!source.answers_later(short.invocation));
+    assert!(source.answers_later(long.invocation));
+    let left = nearest.time_left(&registry).ok_or("the long deadline")?;
+    assert!(left > short_left, "{left:?} after {short_left:?}");
+    // A call without a wait changes nothing.
+    let at_once = registry
+        .call(&mut source, CallRequest::json("command.status", "{}"))
+        .ready()
+        .ok_or("at once")?;
+    source.drop_wait(at_once.invocation);
+    assert!(source.answers_later(long.invocation));
+    // The last one goes: no wait left, nothing ever answers them.
+    source.drop_wait(long.invocation);
+    assert_eq!(nearest.time_left(&registry), None);
+    let finished = registry.topic("job.finished").ok_or("the topic")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+    registry.sort_events(&mut sorter);
+    assert!(registry.service_waits(&mut source).is_empty());
+    Ok(())
+}
+
+/// Counts the wakes of the endpoint of a registry.
+struct CountedWakes(std::sync::Arc<core::sync::atomic::AtomicU32>);
+
+impl crate::OutboundWaker for CountedWakes {
+    fn wake(&self) {
+        self.0.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// How many waits of events count themselves on `topic`.
+fn waits_on(registry: &Registry, topic: crate::events::TopicId) -> u32 {
+    registry.events.waited[usize::from(topic.0)].load(core::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn the_sorter_wakes_the_endpoint_for_a_topic_waited_on_only() -> Outcome {
+    let registry = registry()?;
+    let wakes = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
+    assert!(registry.set_waker(Box::new(CountedWakes(std::sync::Arc::clone(&wakes)))));
+    let woken = || wakes.load(core::sync::atomic::Ordering::SeqCst);
+    let finished = registry.topic("job.finished").ok_or("the topic")?;
+    let progress = registry.topic("job.progress").ok_or("the other topic")?;
+    // Both topics kept by another reader.
+    registry
+        .subscribe(crate::ids::SourceId::live(99), &[finished, progress])
+        .ok_or("another reader")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let publish = |topic, sorter: &mut crate::events::EventSorter| {
+        registry.emit(topic, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+        registry.sort_events(sorter);
+    };
+    // No one waits: a pass numbers a record and wakes no one.
+    publish(finished, &mut sorter);
+    assert_eq!(woken(), 0);
+    // A read waits on `job.finished`, after what is there: counted while it lives.
+    let mut source = linked_agent(12);
+    let args = format!(
+        "{{\"topics\":[\"job.finished\"],\"after\":{},\"wait_ms\":{LONG_WAIT_MS}}}",
+        registry.events_level()
+    );
+    let waiting = registry
+        .call(&mut source, CallRequest::json("event.read", &args))
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
+    assert_eq!(
+        (waits_on(&registry, finished), waits_on(&registry, progress)),
+        (1, 0)
+    );
+    assert_eq!(woken(), 0);
+    // An event of another topic wakes no one; one of its topic wakes the endpoint, once.
+    publish(progress, &mut sorter);
+    assert_eq!(woken(), 0);
+    publish(finished, &mut sorter);
+    assert_eq!(woken(), 1);
+    // Answered, it counts itself no more: the next pass wakes no one.
+    let answered = registry.service_waits(&mut source);
+    assert_eq!(answered.len(), 1);
+    assert_eq!(waits_on(&registry, finished), 0);
+    publish(finished, &mut sorter);
+    assert_eq!(woken(), 1);
+    // Dropped, or gone with its source, a wait counts itself no more either.
+    let after = format!(
+        "{{\"topics\":[\"job.finished\"],\"after\":{},\"wait_ms\":{LONG_WAIT_MS}}}",
+        registry.events_level()
+    );
+    let dropped = registry
+        .call(&mut source, CallRequest::json("event.read", &after))
+        .ready()
+        .ok_or("at once")?;
+    registry
+        .call(&mut source, CallRequest::json("event.read", &after))
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(waits_on(&registry, finished), 2);
+    source.drop_wait(dropped.invocation);
+    assert_eq!(waits_on(&registry, finished), 1);
+    // Dropped twice, it gives its count back once.
+    source.drop_wait(dropped.invocation);
+    assert_eq!(waits_on(&registry, finished), 1);
+    registry.end_source(&mut source);
+    assert_eq!(waits_on(&registry, finished), 0);
+    // A source let go without its end gives back the counts of its waits.
+    let mut left = linked_agent(14);
+    registry
+        .call(&mut left, CallRequest::json("event.read", &after))
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(waits_on(&registry, finished), 1);
+    drop(left);
+    assert_eq!(waits_on(&registry, finished), 0);
+    Ok(())
+}
+
+#[test]
+fn a_dropped_wait_takes_its_mark_of_an_earlier_deadline_with_it() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(16);
+    let _nearest = source.nearest_wait();
+    // A long wait held, its mark taken by its endpoint.
+    read_waiting(&registry, &mut source, LONG_WAIT_MS)?;
+    assert!(source.take_nearest_advanced());
+    // A shorter one brings the deadline earlier, then leaves before its endpoint took the mark
+    // (refused at the gate, or its caller gone): the mark goes with it.
+    let short = read_waiting(&registry, &mut source, SHORT_WAIT_MS)?;
+    source.drop_wait(short.invocation);
+    // The next wait, later than the one left, brings nothing earlier.
+    read_waiting(&registry, &mut source, LONG_WAIT_MS)?;
+    assert!(!source.take_nearest_advanced());
+    Ok(())
+}
+
+#[test]
+fn a_held_read_of_events_reads_again_only_past_where_it_looked() -> Outcome {
+    let registry = registry()?;
+    let finished = registry.topic("job.finished").ok_or("the topic")?;
+    let progress = registry.topic("job.progress").ok_or("the other topic")?;
+    registry
+        .subscribe(crate::ids::SourceId::live(99), &[finished, progress])
+        .ok_or("another reader")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let mut publish = |topic| {
+        registry.emit(topic, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+        registry.sort_events(&mut sorter);
+    };
+    // A read of `job.finished` that waits, after what is there.
+    let mut source = linked_agent(15);
+    let args = format!(
+        "{{\"topics\":[\"job.finished\"],\"after\":{},\"wait_ms\":{LONG_WAIT_MS}}}",
+        registry.events_level()
+    );
+    let waiting = registry
+        .call(&mut source, CallRequest::json("event.read", &args))
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
+    let reads = || {
+        registry
+            .events
+            .reads_after
+            .load(core::sync::atomic::Ordering::Relaxed)
+    };
+    // Another topic moves the level: one look, which finds nothing, and keeps how far it went.
+    publish(progress);
+    let before = reads();
+    assert!(registry.service_waits(&mut source).is_empty());
+    assert_eq!(reads(), before + 1);
+    // Nothing numbered since: the next services look at nothing.
+    assert!(registry.service_waits(&mut source).is_empty());
+    assert!(registry.service_waits(&mut source).is_empty());
+    assert_eq!(reads(), before + 1);
+    // Its topic: the answer is the page of its event, as ever.
+    publish(finished);
+    let answered = registry.service_waits(&mut source);
+    assert_eq!(answered.len(), 1);
+    assert_eq!(answered[0].invocation, waiting.invocation);
+    let answer: serde_json::Value = serde_json::from_str(&answered[0].to_json(&registry))?;
+    assert_eq!(
+        answer["result"]["events"].as_array().map(Vec::len),
+        Some(1),
+        "{answer}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_wait_of_events_counted_after_the_pass_that_numbered_its_event_wakes_the_endpoint() -> Outcome {
+    let registry = registry()?;
+    let wakes = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
+    assert!(registry.set_waker(Box::new(CountedWakes(std::sync::Arc::clone(&wakes)))));
+    let finished = registry.topic("job.finished").ok_or("the topic")?;
+    registry
+        .subscribe(crate::ids::SourceId::live(99), &[finished])
+        .ok_or("another reader")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    // The pass numbers an event while no wait is counted yet: it wakes no one.
+    let after = registry.events_level();
+    registry.emit(finished, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+    registry.sort_events(&mut sorter);
+    assert_eq!(wakes.load(core::sync::atomic::Ordering::SeqCst), 0);
+    // A wait read before that pass, counted after it: it sees the event, and wakes the
+    // endpoint itself.
+    let mut source = linked_agent(13);
+    let on = crate::jobs::WaitOn::Events {
+        topics: vec![finished],
+        after,
+        limit: 1,
+        looked: after,
+    };
+    let deadline = u64::MAX;
+    assert!(registry.register_wait(&mut source, InvocationId::NONE, deadline, on));
+    assert_eq!(wakes.load(core::sync::atomic::Ordering::SeqCst), 1);
+    // A wait whose read went up to that pass already looks at nothing before it: no wake, even
+    // though its number to read after is older.
+    let on = crate::jobs::WaitOn::Events {
+        topics: vec![finished],
+        after,
+        limit: 1,
+        looked: registry.events_level(),
+    };
+    assert!(registry.register_wait(&mut source, InvocationId::NONE, deadline, on));
+    assert_eq!(wakes.load(core::sync::atomic::Ordering::SeqCst), 1);
+    // A pass that numbers nothing wakes no one.
+    registry.sort_events(&mut sorter);
+    assert_eq!(wakes.load(core::sync::atomic::Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn a_wait_of_events_that_registers_keeps_the_level_it_read() -> Outcome {
+    let registry = registry()?;
+    let wakes = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
+    assert!(registry.set_waker(Box::new(CountedWakes(std::sync::Arc::clone(&wakes)))));
+    let finished = registry.topic("job.finished").ok_or("the topic")?;
+    let progress = registry.topic("job.progress").ok_or("the other topic")?;
+    registry
+        .subscribe(crate::ids::SourceId::live(99), &[finished, progress])
+        .ok_or("another reader")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    // The read of a wait of `job.finished` stops here; the sorter then numbers another topic
+    // before the wait registers.
+    let after = registry.events_level();
+    registry.emit(progress, MAIN, TickIndex(0), InvocationId::NONE, [0; 6]);
+    registry.sort_events(&mut sorter);
+    let reads = || {
+        registry
+            .events
+            .reads_after
+            .load(core::sync::atomic::Ordering::Relaxed)
+    };
+    let before = reads();
+    let mut source = linked_agent(17);
+    let on = crate::jobs::WaitOn::Events {
+        topics: vec![finished],
+        after,
+        limit: 1,
+        looked: after,
+    };
+    assert!(registry.register_wait(&mut source, InvocationId::NONE, u64::MAX, on));
+    // It looks once past its read, finds nothing, and wakes no one.
+    assert_eq!(reads(), before + 1);
+    assert_eq!(wakes.load(core::sync::atomic::Ordering::SeqCst), 0);
+    // The next service reads nothing again: the wait kept how far it looked.
+    assert!(registry.service_waits(&mut source).is_empty());
+    assert_eq!(reads(), before + 1);
+    Ok(())
+}
+
+#[test]
+fn a_link_interrupted_envelope_reads_by_the_schema_of_the_envelopes() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(3);
+    let schema = crate::schema::envelope_schema(serde_json::json!({"type": "object"}));
+    let validator = jsonschema::validator_for(&schema).map_err(|error| error.to_string())?;
+    // Of a call numbered by the gate, and of a call that had no number yet.
+    for invocation in [source.next_invocation(), InvocationId::NONE] {
+        let envelope = Envelope::link_interrupted(invocation);
+        assert_eq!(envelope.status, Status::Failed);
+        assert_eq!(envelope.invocation, invocation);
+        let written: serde_json::Value = serde_json::from_str(&envelope.to_json(&registry))?;
+        let faults: Vec<String> = validator
+            .iter_errors(&written)
+            .map(|error| format!("{error} at {}", error.instance_path()))
+            .collect();
+        assert!(faults.is_empty(), "{faults:#?}\n{written}");
+        assert_eq!(written["status"], "failed", "{written}");
+        assert_eq!(written["error"]["code"], "link.interrupted", "{written}");
+        assert_eq!(written["error"]["retryable"], true, "{written}");
+        assert_eq!(
+            written["invocation"]["id"],
+            invocation.to_string(),
+            "{written}"
+        );
+    }
+    // A code of the grammar of the codes, and none this crate owns: the module `link` does.
+    assert!(t3dd_base::is_valid_error_code("link.interrupted"));
+    assert!(
+        crate::codes::ALL
+            .iter()
+            .all(|code| code.as_str() != "link.interrupted")
+    );
+    Ok(())
+}
+
+#[test]
+fn a_pending_that_announces_its_answer_of_end_carries_the_mark() -> Outcome {
+    // One wait at most for the source: the second is refused.
+    let mut one = settings();
+    one.max_waiting_calls = crate::settings::bounds::MAX_WAITING_CALLS_LEAST;
+    let registry = registry_with(&one, host(true), |_| Ok(()))?;
+    let mut source = linked_agent(6);
+    let schema = crate::schema::envelope_schema(serde_json::json!({"type": "object"}));
+    let validator = jsonschema::validator_for(&schema).map_err(|error| error.to_string())?;
+    let written = |envelope: &Envelope| -> Result<serde_json::Value, serde_json::Error> {
+        serde_json::from_str(&envelope.to_json(&registry))
+    };
+    // A read that waits: `pending`, its answer of end to come, said by the mark.
+    let waiting = read_waiting(&registry, &mut source, SHORT_WAIT_MS)?;
+    assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
+    assert!(waiting.answer_follows);
+    let json = written(&waiting)?;
+    assert_eq!(json["answer_follows"], true, "{json}");
+    assert!(validator.is_valid(&json), "{json}");
+    // A wait refused, and a read that does not wait: no mark, and no member: read as before.
+    for answer in [
+        read_waiting(&registry, &mut source, SHORT_WAIT_MS)?,
+        read_waiting(&registry, &mut source, 0)?,
+    ] {
+        assert!(!answer.answer_follows, "{answer:?}");
+        let json = written(&answer)?;
+        assert!(json.get("answer_follows").is_none(), "{json}");
+        assert!(validator.is_valid(&json), "{json}");
+    }
+    // The answer of end itself announces nothing more.
+    let answered = looked_for("the deadline passed", || {
+        let answered = registry.service_waits(&mut source);
+        (!answered.is_empty()).then_some(answered)
+    })?;
+    assert_eq!(answered[0].invocation, waiting.invocation);
+    assert!(!answered[0].answer_follows);
+    assert!(written(&answered[0])?.get("answer_follows").is_none());
+    Ok(())
+}
+
+/// A source of an agent whose destructions wait for a person.
+fn confirmed_agent(number: u32) -> CallSource {
+    CallSource::new(
+        number,
+        crate::ids::CallOrigin::Link,
+        crate::endpoint::Grants::NONE
+            .grant(crate::decl::Effect::Observe)
+            .under_confirmation(crate::decl::Effect::Destroy),
+        (crate::ids::AuthorKind::Agent, 1),
+        false,
+    )
+}
+
+#[test]
+fn the_approved_calls_are_counted_until_their_source_takes_them() -> Outcome {
+    let registry = registry()?;
+    let (mut first, mut second) = (confirmed_agent(7), confirmed_agent(8));
+    // Two calls of the first source parked, one of the second.
+    let park = |agent: &mut CallSource| -> Result<(), Box<dyn std::error::Error>> {
+        let asked = registry
+            .call(agent, CallRequest::json("demo.remove", "{}"))
+            .ready()
+            .ok_or("at once")?;
+        assert_eq!(asked.error_code(), Some(crate::codes::NEEDS_CONFIRMATION));
+        Ok(())
+    };
+    park(&mut first)?;
+    park(&mut first)?;
+    park(&mut second)?;
+    let tokens: Vec<u64> = registry
+        .confirmations
+        .waiting(0)
+        .iter()
+        .map(|parked| parked.token)
+        .collect();
+    assert_eq!(tokens.len(), 3);
+    // Parked, none approved: nothing to take.
+    assert_eq!(registry.approved_calls_to_take(), 0);
+    let mut person = interface();
+    let mut answer = |name: &str, token: u64| {
+        registry
+            .call(
+                &mut person,
+                CallRequest::json(name, &format!("{{\"token\":\"{token:x}\"}}")),
+            )
+            .ready()
+    };
+    for token in &tokens {
+        let approved = answer("confirmation.approve", *token).ok_or("at once")?;
+        assert_eq!(approved.status, Status::Done, "{approved:?}");
+    }
+    assert_eq!(registry.approved_calls_to_take(), 3);
+    // Approved again, or refused once approved: nothing changes.
+    for name in ["confirmation.approve", "confirmation.reject"] {
+        assert!(answer(name, tokens[0]).is_some_and(|refused| refused.error_code().is_some()));
+    }
+    assert_eq!(registry.approved_calls_to_take(), 3);
+    // The first source takes its two calls again; the second ends without taking its own.
+    let _taken = registry.service_waits(&mut first);
+    assert_eq!(registry.approved_calls_to_take(), 1);
+    registry.end_source(&mut second);
+    assert_eq!(registry.approved_calls_to_take(), 0);
+    // An approved call let go by a smaller table is no longer to take either.
+    park(&mut first)?;
+    let token = registry
+        .confirmations
+        .waiting(0)
+        .first()
+        .map(|parked| parked.token)
+        .ok_or("parked")?;
+    assert!(answer("confirmation.approve", token).is_some());
+    assert_eq!(registry.approved_calls_to_take(), 1);
+    let mut let_go = Vec::new();
+    registry.confirmations.resize(0, &mut let_go);
+    assert_eq!(let_go.len(), 1);
+    assert_eq!(registry.approved_calls_to_take(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_marked_answer_replayed_by_its_key_carries_no_mark() -> Outcome {
+    let registry = registry()?;
+    let mut source = linked_agent(11);
+    source.keep_request_keys(1);
+    let args = format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{LONG_WAIT_MS}}}");
+    let call = || CallRequest::json("event.read", &args).key("again");
+    let first = registry
+        .call(&mut source, call())
+        .ready()
+        .ok_or("at once")?;
+    assert!(first.answer_follows, "{first:?}");
+    source.remember(&first);
+    // Called again with the same key: the answer kept, which no wait answers again.
+    let again = registry
+        .call(&mut source, call())
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(again.invocation, first.invocation);
+    assert!(!again.answer_follows, "{again:?}");
+    Ok(())
+}

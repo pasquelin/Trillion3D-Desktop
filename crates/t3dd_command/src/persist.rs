@@ -253,6 +253,9 @@ pub enum StorageOp<'a> {
     Remove(&'a StoragePath),
     /// Whether a file exists.
     Exists(&'a StoragePath),
+    /// Whether the folder of a root exists: a logical path never names a root whole. Something
+    /// there that is no folder is an error, never an absence.
+    RootExists(StorageRoot),
     /// The names of the files of a folder; empty when it does not exist.
     List(&'a StoragePath),
     /// The names of the folders a folder holds; empty when it does not exist.
@@ -536,8 +539,10 @@ impl<'a> StorageCalls<'a> {
 
     /// Runs `op`: its answer from the log on a replay, from the backend otherwise.
     fn run(&mut self, op: StorageOp<'_>) -> StorageResult {
-        if self.log().reads_only && op.changes_files() {
-            return Err(dry_run_refusal(op.path()));
+        if self.log().reads_only
+            && let Some(changed) = op.changed_path()
+        {
+            return Err(dry_run_refusal(changed));
         }
         let backend = self.backend;
         let keep = !self.answers_at_once();
@@ -613,6 +618,20 @@ impl<'a> StorageCalls<'a> {
         match self.run(StorageOp::Exists(path))? {
             StorageAnswer::Flag(flag) => Ok(flag),
             other => Err(unexpected(path, &other)),
+        }
+    }
+
+    /// Whether the folder of `root` exists: a root not given has none; something there that is
+    /// no folder is an error, which says it.
+    pub fn root_exists(&mut self, root: StorageRoot) -> Result<bool, StorageError> {
+        match self.run(StorageOp::RootExists(root))? {
+            StorageAnswer::Flag(flag) => Ok(flag),
+            other => Err(StorageError {
+                path: root.as_str().to_owned(),
+                cause: format!("the storage answered {other:?} to this operation"),
+                not_found: false,
+                waiting: false,
+            }),
         }
     }
 
@@ -772,31 +791,21 @@ impl<'a> StorageCalls<'a> {
 }
 
 impl StorageOp<'_> {
-    /// Whether the operation changes something on the storage.
-    fn changes_files(&self) -> bool {
-        !matches!(
-            self,
-            Self::Read(_)
-                | Self::ReadAtMost { .. }
-                | Self::Exists(_)
-                | Self::List(_)
-                | Self::ListFolders(_)
-        )
-    }
-
-    /// The path the operation names first.
-    fn path(&self) -> &StoragePath {
+    /// The path the operation names first, when it changes something on the storage; `None`
+    /// for an operation that only reads.
+    fn changed_path(&self) -> Option<&StoragePath> {
         match self {
-            Self::Read(path)
-            | Self::ReadAtMost { path, .. }
-            | Self::Write { path, .. }
+            Self::Read(_)
+            | Self::ReadAtMost { .. }
+            | Self::Exists(_)
+            | Self::RootExists(_)
+            | Self::List(_)
+            | Self::ListFolders(_) => None,
+            Self::Write { path, .. }
             | Self::Remove(path)
-            | Self::Exists(path)
-            | Self::List(path)
-            | Self::ListFolders(path)
             | Self::RemoveFolder(path)
-            | Self::SyncFolder(path) => path,
-            Self::Rename { from, .. } | Self::LinkOrCopy { from, .. } => from,
+            | Self::SyncFolder(path) => Some(path),
+            Self::Rename { from, .. } | Self::LinkOrCopy { from, .. } => Some(from),
         }
     }
 }
@@ -2078,6 +2087,8 @@ impl MemoryStorage {
             }
             StorageOp::Remove(path) => self.remove(path).map(|()| StorageAnswer::Done),
             StorageOp::Exists(path) => Ok(StorageAnswer::Flag(self.exists(path))),
+            // Every root of a storage in memory is there: it holds its files, no folder.
+            StorageOp::RootExists(_) => Ok(StorageAnswer::Flag(true)),
             StorageOp::List(folder) => self.list(folder).map(StorageAnswer::Names),
             StorageOp::ListFolders(folder) => self.list_folders(folder).map(StorageAnswer::Names),
             // No folder without a file in it here: an empty one is already gone.
@@ -2182,6 +2193,7 @@ enum OwnedOp {
     },
     Remove(StoragePath),
     Exists(StoragePath),
+    RootExists(StorageRoot),
     List(StoragePath),
     ListFolders(StoragePath),
     RemoveFolder(StoragePath),
@@ -2212,6 +2224,7 @@ impl OwnedOp {
             },
             StorageOp::Remove(path) => Self::Remove(path.clone()),
             StorageOp::Exists(path) => Self::Exists(path.clone()),
+            StorageOp::RootExists(root) => Self::RootExists(root),
             StorageOp::List(folder) => Self::List(folder.clone()),
             StorageOp::ListFolders(folder) => Self::ListFolders(folder.clone()),
             StorageOp::RemoveFolder(folder) => Self::RemoveFolder(folder.clone()),
@@ -2239,6 +2252,7 @@ impl OwnedOp {
             Self::Rename { from, to } => StorageOp::Rename { from, to },
             Self::Remove(path) => StorageOp::Remove(path),
             Self::Exists(path) => StorageOp::Exists(path),
+            Self::RootExists(root) => StorageOp::RootExists(*root),
             Self::List(folder) => StorageOp::List(folder),
             Self::ListFolders(folder) => StorageOp::ListFolders(folder),
             Self::RemoveFolder(folder) => StorageOp::RemoveFolder(folder),
@@ -2582,6 +2596,7 @@ mod native {
                 }
                 StorageOp::Remove(path) => self.remove(path).map(|()| StorageAnswer::Done),
                 StorageOp::Exists(path) => Ok(StorageAnswer::Flag(self.exists(path))),
+                StorageOp::RootExists(root) => self.root_exists(root).map(StorageAnswer::Flag),
                 StorageOp::List(folder) => self.list(folder).map(StorageAnswer::Names),
                 StorageOp::ListFolders(folder) => {
                     self.list_folders(folder).map(StorageAnswer::Names)
@@ -2657,6 +2672,27 @@ mod native {
 
         fn exists(&self, path: &StoragePath) -> bool {
             self.path(path).is_ok_and(|real| real.is_file())
+        }
+
+        /// Whether `root` is given and its folder exists and is a folder that can be read.
+        fn root_exists(&self, root: StorageRoot) -> Result<bool, StorageError> {
+            let Some((_, folder)) = self.roots.iter().find(|(given, _)| *given == root) else {
+                return Ok(false);
+            };
+            match fs::metadata(folder) {
+                Ok(found) if found.is_dir() => fs::read_dir(folder)
+                    .map(|_| true)
+                    .map_err(|failure| error(folder, &failure)),
+                // Something is there, which is no folder: neither absent nor a folder.
+                Ok(_) => Err(StorageError {
+                    path: folder.display().to_string(),
+                    cause: String::from("it is not a folder"),
+                    not_found: false,
+                    waiting: false,
+                }),
+                Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(failure) => Err(error(folder, &failure)),
+            }
         }
 
         fn list(&self, folder: &StoragePath) -> Result<Vec<String>, StorageError> {
@@ -3862,6 +3898,54 @@ mod tests {
         )?;
         assert_eq!(written.resumed.len(), 1);
         assert_eq!(read_now(&this, &a)?, b"a3");
+        Ok(())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn an_absent_root_is_told_absent() -> Outcome {
+        // Erased at the end of the test, failed or not.
+        let folder = crate::tests::TestFolder(std::env::temp_dir().join(format!(
+            "t3dd-persist-root-{}-{}",
+            std::process::id(),
+            NEXT_BATCH.fetch_add(1, Ordering::Relaxed)
+        )));
+        std::fs::create_dir_all(folder.0.join("project"))?;
+        std::fs::write(folder.0.join("a-file"), b"not a folder")?;
+        let storage = NativeFiles::new(vec![
+            (StorageRoot::Project, folder.0.join("project")),
+            (StorageRoot::User, folder.0.join("absent")),
+            (StorageRoot::Local, folder.0.join("a-file")),
+        ]);
+        let mut calls = StorageCalls::immediate(&storage);
+        assert!(
+            calls.root_exists(StorageRoot::Project).map_err(io)?,
+            "a folder there"
+        );
+        assert!(
+            !calls.root_exists(StorageRoot::User).map_err(io)?,
+            "a folder absent"
+        );
+        let file = calls.root_exists(StorageRoot::Local);
+        assert!(
+            file.as_ref()
+                .is_err_and(|refused| refused.cause.contains("not a folder")),
+            "a file in its place is not a folder: {file:?}"
+        );
+        assert!(
+            !calls.root_exists(StorageRoot::Backup).map_err(io)?,
+            "a root not given"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_root_of_memory_exists() -> Outcome {
+        let storage = MemoryStorage::new();
+        let mut calls = StorageCalls::immediate(&storage);
+        for root in StorageRoot::ALL {
+            assert!(calls.root_exists(root).map_err(io)?, "{}", root.as_str());
+        }
         Ok(())
     }
 }

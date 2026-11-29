@@ -1,0 +1,1563 @@
+//! The facade: the start of a host without a track, the sets it inscribes, the files and the
+//! command line, the values of the foundation put in force, the scheduler, the service loop and the
+//! stop. Each test starts a host on a project of its own, in a folder of the temporary folder of
+//! the system, its three folders of the user given as facts (`common::Project`), so that nothing of
+//! the person running the tests is read or written. The hosts share the globals of the foundation:
+//! the tests run one at a time, and never two hosts live together.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use t3dd_base::{NS_PER_US, NanoDuration};
+use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
+use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
+use t3dd_command::{CallRequest, CallSource, CallTicket, Envelope, Grants, Status};
+use t3dd_engine::settings::boundary::BOUNDARY_READER;
+use t3dd_engine::settings::build::BUILD_SETS;
+use t3dd_engine::settings::command::COMMAND_SETS;
+use t3dd_engine::settings::command::{CommandPlaySettings, CommandSettings, JobSettings};
+use t3dd_engine::settings::foundation::FOUNDATION_SETS;
+use t3dd_engine::settings::foundation::{JournalSettings, LOT_BUDGET_US_UNTIL_RATE};
+use t3dd_engine::settings::memory::{MEMORY_SETS, MemoryPressureSettings};
+use t3dd_engine::{BootStep, RunningHost, ServiceOnlyLoop, StopReport, start};
+use t3dd_reflect::{Reflect, value_as};
+use t3dd_settings::commands::{DEV_USER_FOLDER, FileSettings};
+use t3dd_settings::file::{PLAYER_FILE_NAME, stamp_of_today};
+use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
+
+use self::common::{Project, text, wait_for, wait_for_line, wait_for_value};
+
+/// The values of `set` the registry of `host` resolved.
+fn current<T: Reflect + Clone>(host: &RunningHost, set: &'static SettingSetDecl) -> T {
+    match host
+        .settings()
+        .current(set, None)
+        .and_then(|values| value_as::<T>(values))
+    {
+        Some(values) => values.clone(),
+        None => panic!("{} is inscribed", set.type_name),
+    }
+}
+
+/// The hosts share the globals of the foundation: one test at a time.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// The guard of the test that runs.
+fn alone() -> MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A source of calls of a person at the interface.
+fn person() -> CallSource {
+    let mut source = CallSource::interface(u32::MAX);
+    source.set_grants(Grants::interface().grant_all());
+    source
+}
+
+/// Calls `name` with `args` on `host` as a person, running lots until it is answered.
+fn call(host: &mut RunningHost, name: &str, args: &str) -> Envelope {
+    let commands = Arc::clone(host.commands());
+    match commands.call(&mut person(), CallRequest::json(name, args)) {
+        CallTicket::Ready(envelope) => *envelope,
+        CallTicket::Queued(invocation) => {
+            // A job runs on a worker meanwhile: the lots go on until its answer comes.
+            wait_for_value(name, || {
+                host.service_loop().lot();
+                let mut answer = None;
+                while let Some(envelope) = commands.take_outbound() {
+                    if envelope.invocation == invocation && envelope.status != Status::Pending {
+                        answer = Some(*envelope);
+                    }
+                }
+                answer
+            })
+        }
+    }
+}
+
+/// The envelope `envelope`, as JSON.
+fn json(host: &RunningHost, envelope: &Envelope) -> serde_json::Value {
+    let mut bytes = Vec::new();
+    if let Err(error) = envelope.write_json(host.commands(), &mut bytes) {
+        panic!("the envelope is written: {error}");
+    }
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(error) => panic!("the envelope is JSON: {error}"),
+    }
+}
+
+/// The value of `name` as `setting.get` answers it, and its position.
+fn get(host: &mut RunningHost, name: &str) -> (String, String) {
+    let envelope = call(host, "setting.get", &format!(r#"{{"names":["{name}"]}}"#));
+    let value = json(host, &envelope);
+    let state = &value["result"]["states"][0];
+    (
+        state["value"].as_str().unwrap_or_default().to_owned(),
+        state["position"].as_str().unwrap_or_default().to_owned(),
+    )
+}
+
+/// Writes `value` into `name`, in the session, and answers the envelope.
+fn set(host: &mut RunningHost, name: &str, value: &str) -> Envelope {
+    call(
+        host,
+        "setting.set",
+        &format!(r#"{{"name":"{name}","value":{value:?}}}"#),
+    )
+}
+
+/// A set of a host that declares a setting the facade declares already.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "journal.twice_settings", version = 1, default)]
+#[settings(domain = "journal", group = none)]
+pub struct TwiceSettings {
+    /// The file of the journal, again.
+    #[setting(default = String::new(), machine = none, origin = "reasoning: a test",
+              sources = "session", writer = author)]
+    pub file: String,
+}
+
+/// The set a host passes in the tests.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "probe.settings", version = 1, default)]
+#[settings(domain = "probe", group = none)]
+pub struct ProbeSettings {
+    /// A count.
+    #[reflect(range(0..=64), unit = "count(probes)")]
+    #[setting(default = 3, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = author)]
+    pub count: u32,
+}
+
+/// The sets of a host of the tests.
+static PROBE_SETS: [&SettingSetDecl; 1] = [ProbeSettings::DECL];
+
+#[test]
+fn boot_order_holds() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&[], &[]);
+    let steps = host.boot_steps();
+    // The clocks before any thread, the freeze before the scheduler, the values of layer 0
+    // before the scheduler, those of the commands after the freeze of their registry.
+    let order = [
+        BootStep::Clocks,
+        BootStep::HashSeed,
+        BootStep::FactsRead,
+        BootStep::SetsInscribed,
+        BootStep::FilesRead,
+        BootStep::SettingsFrozen,
+        BootStep::CatalogFrozen,
+        BootStep::LayerZeroApplied,
+        BootStep::SchedulerStarted,
+        BootStep::CommandsFrozen,
+        BootStep::ServiceBuilt,
+        BootStep::CommandValuesApplied,
+    ];
+    assert_eq!(steps, order, "every step marked once, in its order");
+    let once = t3dd_engine::MachineReads {
+        memory: 1,
+        topology: 1,
+        energy: 1,
+    };
+    assert_eq!(
+        host.machine_reads(),
+        once,
+        "each fact of the machine read once"
+    );
+}
+
+#[test]
+fn every_declared_set_inscribed_once() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&[], &PROBE_SETS);
+    let registry = host.settings();
+    // Every list as its crate publishes it: a set added to one is a set this test looks for.
+    let sets: Vec<&'static SettingSetDecl> = [
+        MEMORY_SETS,
+        FOUNDATION_SETS,
+        BUILD_SETS,
+        COMMAND_SETS,
+        t3dd_frame::settings::CONDUCTOR_SETS,
+        t3dd_tasks::TASK_SETS,
+        t3dd_ecs::settings::EcsSettings::SETS,
+        &PROBE_SETS,
+        t3dd_settings::SETTING_SETS,
+    ]
+    .into_iter()
+    .flatten()
+    .copied()
+    .collect();
+    for set in sets {
+        assert!(
+            registry.current(set, None).is_some(),
+            "{} inscribed",
+            set.type_name
+        );
+        for setting in set.settings.iter().filter(|setting| setting.keys.is_none()) {
+            assert!(
+                matches!(
+                    registry.decl_index().lookup(setting.name),
+                    Lookup::Found { renamed: false, .. }
+                ),
+                "{} is found by its name",
+                setting.name
+            );
+        }
+    }
+}
+
+#[test]
+fn key_declared_twice_names_both_sets() {
+    let _alone = alone();
+    static TWICE: [&SettingSetDecl; 1] = [TwiceSettings::DECL];
+    let project = Project::new(None);
+    let refused = match start(project.launching(&[], &TWICE)) {
+        Ok(_) => panic!("a key declared twice stops the start"),
+        Err(error) => t3dd_engine::error_text(&error),
+    };
+    assert!(refused.contains("engine.key_declared_twice"), "{refused}");
+    assert!(refused.contains("journal.file"), "{refused}");
+    assert!(
+        refused.contains(JournalSettings::DECL.type_name),
+        "{refused}"
+    );
+    assert!(refused.contains(TwiceSettings::DECL.type_name), "{refused}");
+}
+
+#[test]
+fn a_project_folder_absent_is_refused_at_start() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let refused = |folder: &Path| {
+        let named = folder.display().to_string();
+        match start(project.launching(&["--project", &named], &[])) {
+            Ok(_) => None,
+            Err(error) => Some(t3dd_engine::error_text(&error)),
+        }
+    };
+    let absent = project.root.join("absent");
+    let said = refused(&absent).unwrap_or_default();
+    assert!(said.contains("engine.project_unreadable"), "{said}");
+    assert!(
+        said.contains(&absent.display().to_string()),
+        "the folder is named: {said}"
+    );
+    let file = project.root.join("a-file");
+    if let Err(error) = std::fs::write(&file, b"not a folder") {
+        panic!("the file of the test is written: {error}");
+    }
+    let said = refused(&file).unwrap_or_default();
+    assert!(
+        said.contains("engine.project_unreadable") && said.contains("not a folder"),
+        "a file in the place of the folder is no folder, never absent: {said}"
+    );
+    let empty = project.root.join("empty");
+    if let Err(error) = std::fs::create_dir_all(&empty) {
+        panic!("the folder of the test is made: {error}");
+    }
+    assert_eq!(
+        refused(&empty),
+        None,
+        "an empty folder is a project without files"
+    );
+}
+
+/// `engine.project_dir` comes from the command line only, read before any file: written in a
+/// file of the session, its line is refused by its name, and the setting keeps saying the folder
+/// the host serves.
+#[test]
+fn the_folder_of_the_project_written_in_a_file_of_the_session_is_refused() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let elsewhere = project.root.join("elsewhere");
+    let line = format!(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"engine.project_dir\" = {}\n",
+        text(&elsewhere)
+    );
+    let written = std::fs::create_dir_all(&elsewhere)
+        .and_then(|()| std::fs::write(project.user().join("session.toml"), line));
+    if let Err(error) = written {
+        panic!("the file of the session is written: {error}");
+    }
+    let session = ["--settings-file", "user:session.toml"];
+    let strict = [&session[..], &["--set", "setting.strict_files=true"]].concat();
+    let refused = match start(project.launching(&strict, &[])) {
+        Ok(_) => panic!("the line stops a strict start"),
+        Err(error) => t3dd_engine::error_text(&error),
+    };
+    assert!(refused.contains("engine.file_refused"), "{refused}");
+    assert!(refused.contains("setting.source_not_allowed"), "{refused}");
+    assert!(refused.contains("engine.project_dir"), "{refused}");
+    // Without `--project` and without strict files: the host serves the working folder, and
+    // says it.
+    let mut launch = project.launching(&session, &[]);
+    launch.arguments.retain(|argument| {
+        argument != "--project" && *argument != project.folder().display().to_string()
+    });
+    let mut host = match start(launch) {
+        Ok(host) => host,
+        Err(error) => panic!("the host starts: {}", t3dd_engine::error_text(&error)),
+    };
+    let working = std::env::current_dir().unwrap_or_default();
+    assert_eq!(get(&mut host, "engine.project_dir").0, text(&working));
+}
+
+#[test]
+fn command_line_wins_over_files() {
+    let _alone = alone();
+    let project = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"name.max_bytes\" = 100\n\"probe.count\" = 5\n",
+    ));
+    let mut host = project.launch(&["--set", "name.max_bytes=200"], &PROBE_SETS);
+    assert_eq!(get(&mut host, "name.max_bytes").0, "200");
+    let (value, position) = get(&mut host, "probe.count");
+    assert_eq!(value, "5", "the file gives what the command line does not");
+    assert!(position.contains("project"), "{position}");
+}
+
+#[test]
+fn file_value_out_of_bounds_reported_with_its_range() {
+    let _alone = alone();
+    let project = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"name.max_bytes\" = 99999\n",
+    ));
+    let strict = ["--set", "setting.strict_files=true"];
+    let refused = match start(project.launching(&strict, &[])) {
+        Ok(_) => panic!("a value out of its bounds stops a strict start_"),
+        Err(error) => t3dd_engine::error_text(&error),
+    };
+    assert!(refused.contains("engine.file_refused"), "{refused}");
+    assert!(refused.contains("settings/project.toml"), "{refused}");
+    assert!(
+        refused.contains(&NAME_MAX_BYTES_HIGHEST.to_string()),
+        "the range is said: {refused}"
+    );
+    // Without strict files, the host starts on the other values, the default kept.
+    let mut host = project.launch(&[], &[]);
+    assert_eq!(
+        get(&mut host, "name.max_bytes").0,
+        DEFAULT_NAME_MAX_BYTES.to_string()
+    );
+}
+
+#[test]
+fn socle_settings_take_effect_at_the_next_lot() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&[], &[]);
+    // Memory: the retention of the arenas in force for the arenas made after.
+    assert_eq!(
+        set(&mut host, "memory.arena.retention", "high_water").status,
+        Status::Done
+    );
+    assert_eq!(
+        t3dd_alloc::settings::arena_policy_in_force().retention,
+        t3dd_alloc::ArenaRetention::HighWater
+    );
+    // Names: the next name interned takes the new bound.
+    assert_eq!(set(&mut host, "name.max_bytes", "8").status, Status::Done);
+    assert!(t3dd_collections::intern("name_longer_than_eight").is_err());
+    let default = DEFAULT_NAME_MAX_BYTES.to_string();
+    assert_eq!(
+        set(&mut host, "name.max_bytes", &default).status,
+        Status::Done
+    );
+    // Journal: its file, at once.
+    let file = project.root.join("journal.log");
+    assert_eq!(
+        set(&mut host, "journal.file", &text(&file)).status,
+        Status::Done
+    );
+    t3dd_journal::journal!(warn, "engine", "a record of the test");
+    // Drained by a task of the service the next lot posts.
+    wait_for_line(&file, "a record of the test", || {
+        host.service_loop().lot();
+    });
+    assert_eq!(set(&mut host, "journal.file", "\"\"").status, Status::Done);
+    // Commands: the page of a list.
+    let written = set(&mut host, "command.list_limit", "1");
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    let listed = call(&mut host, "command.list", "{}");
+    let answer = json(&host, &listed);
+    assert_eq!(
+        answer["result"]["commands"].as_array().map(Vec::len),
+        Some(1)
+    );
+    // The scheduler: its workers, an immediate setting of `task.*`.
+    let written = set(&mut host, "task.frame_workers", "1");
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    assert_eq!(host.scheduler().worker_counts().frame, 1);
+}
+
+#[test]
+fn reload_host_setting_waits_for_the_next_launch() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&[], &[]);
+    let before = current::<JournalSettings>(&host, JournalSettings::DECL).history_records;
+    // Written into the file of the project: what a next launch reads.
+    let written = call(
+        &mut host,
+        "setting.project.set",
+        r#"{"name":"journal.history_records","value":"2048"}"#,
+    );
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    let pending = call(&mut host, "setting.pending.list", "{}");
+    let listed = json(&host, &pending).to_string();
+    assert!(listed.contains("journal.history_records"), "{listed}");
+    let running = current::<JournalSettings>(&host, JournalSettings::DECL).history_records;
+    assert_eq!(
+        running, before,
+        "the running value waits for the next launch"
+    );
+    // The next launch takes it from the file, nothing on its command line.
+    drop(host);
+    let next = project.launch(&[], &[]);
+    let taken = current::<JournalSettings>(&next, JournalSettings::DECL).history_records;
+    assert_eq!(taken, 2048);
+}
+
+#[test]
+fn kept_settings_resolve_without_their_reader() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(
+        &[
+            "--set",
+            "frame.sim.catchup_span_ms=100",
+            "--set",
+            "ecs.authority.check=remote",
+        ],
+        &[],
+    );
+    for (name, value) in [
+        ("frame.sim.catchup_span_ms", "100"),
+        ("ecs.authority.check", "\"remote\""),
+    ] {
+        let (read, position) = get(&mut host, name);
+        assert_eq!(read, value, "{name}");
+        assert!(position.contains("session"), "{name}: {position}");
+    }
+}
+
+/// A value of a build setting as `setting.get` writes it: a count, or `null` where the build has
+/// none.
+fn built(value: Option<impl ToString>) -> String {
+    value.map_or_else(|| String::from("null"), |value| value.to_string())
+}
+
+#[test]
+fn build_settings_read_and_refused_on_write() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&[], &[]);
+    // Each build setting reads the constant of the crate compiled with this build.
+    let expected = [
+        (
+            "math.deterministic",
+            t3dd_math::DETERMINISTIC_BUILT.to_string(),
+        ),
+        (
+            "reflect.descriptions",
+            t3dd_reflect::DESCRIPTIONS_BUILT.to_string(),
+        ),
+        (
+            "reflect.pattern.kept_on_stack",
+            built(Some(t3dd_reflect::PATTERN_KEPT_ON_STACK)),
+        ),
+        (
+            "reflect.pattern.stack_room_bytes",
+            built(Some(t3dd_reflect::PATTERN_STACK_ROOM_BYTES)),
+        ),
+        (
+            "reflect.pattern.program_capacity",
+            built(Some(t3dd_reflect::PATTERN_PROGRAM_CAPACITY)),
+        ),
+        (
+            "reflect.pattern.interval_capacity",
+            built(Some(t3dd_reflect::PATTERN_INTERVAL_CAPACITY)),
+        ),
+        (
+            "profiling.instrumentation",
+            t3dd_profiling::INSTRUMENTED.to_string(),
+        ),
+        (
+            "profiling.instrumentation_on_demand",
+            t3dd_profiling::INSTRUMENTATION_ON_DEMAND_BUILT.to_string(),
+        ),
+        (
+            "profiling.sink_platform",
+            t3dd_profiling::SINK_PLATFORM_BUILT.to_string(),
+        ),
+        (
+            "profiling.zone_text_max_bytes",
+            built(t3dd_profiling::ZONE_TEXT_MAX_BYTES_BUILT),
+        ),
+        (
+            "profiling.zone_call_stack_depth",
+            built(t3dd_profiling::ZONE_CALL_STACK_DEPTH_BUILT),
+        ),
+        (
+            "command.envelope.max_warnings",
+            t3dd_command::MAX_WARNINGS_SETTING.value().to_string(),
+        ),
+    ];
+    for (name, value) in &expected {
+        assert_eq!(&get(&mut host, name).0, value, "{name}");
+        let refused = set(&mut host, name, value);
+        assert_eq!(
+            refused.error_code().map(|code| code.as_str()),
+            Some("setting.build_time"),
+            "{name}"
+        );
+    }
+    let refused = set(&mut host, "memory.allocator", "system");
+    assert_eq!(
+        refused.error_code().map(|code| code.as_str()),
+        Some("setting.build_time")
+    );
+}
+
+#[test]
+fn a_stack_under_its_bound_plus_the_pattern_room_is_refused_at_the_write() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&[], &[]);
+    let least = *t3dd_tasks::TaskStackSettings::FRAME_RANGE.start();
+    let refused = call(
+        &mut host,
+        "setting.project.set",
+        &format!(r#"{{"name":"task.stack_bytes.frame","value":"{least}"}}"#),
+    );
+    let answer = json(&host, &refused).to_string();
+    assert_ne!(refused.status, Status::Done, "{answer}");
+    assert!(answer.contains("task.stack_bytes.frame"), "{answer}");
+    assert!(
+        answer.contains("reflect.pattern.stack_room_bytes"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn a_host_without_frames_puts_no_worker_of_service_at_the_lowest_class() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&[], &[]);
+    let (class, _) = get(&mut host, "task.service_class");
+    assert_ne!(class, "\"idle\"", "the rule of a host of the kind tool");
+    let listed = call(&mut host, "task.thread.list", "{}");
+    let threads = json(&host, &listed)["result"]["threads"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let service: Vec<String> = threads
+        .iter()
+        .filter(|thread| thread["role"] == "worker:service")
+        .map(|thread| thread["requested"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert!(
+        !service.is_empty(),
+        "the host has workers of service: {threads:?}"
+    );
+    assert!(
+        service.iter().all(|requested| requested != "idle"),
+        "{service:?}"
+    );
+}
+
+#[test]
+fn topology_reread_only_when_its_settings_differ() {
+    let _alone = alone();
+    let reread = |values: &str| {
+        let project = Project::new(Some(&format!(
+            "format = \"t3dd.settings.v1\"\n[values]\n{values}\n"
+        )));
+        project
+            .launch(&[], &[])
+            .boot_steps()
+            .contains(&BootStep::TopologyReread)
+    };
+    assert!(!reread(""), "the default read once");
+    assert!(reread("\"task.topology.same_level_ratio\" = 0.8"));
+    assert!(!reread("\"task.throttle.calibration_runs\" = 5"));
+}
+
+#[test]
+fn scheduler_has_no_frame_period_without_a_track() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&[], &[]);
+    assert_eq!(
+        host.scheduler().budgets(),
+        (NanoDuration(0), NanoDuration(0))
+    );
+}
+
+#[test]
+fn energy_state_follows_power_facts() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&["--fact", "power.low_power_mode=false"], &[]);
+    assert!(!host.scheduler().status().jobs.paused_for_low_power);
+    // Means withdrawn apply at once: the next lot passes the new state.
+    let facts = FactSet::new().with("power.low_power_mode", FactValue::Bool(true));
+    assert!(
+        host.settings_service()
+            .push(SettingsEntry::Facts(facts))
+            .is_ok()
+    );
+    host.service_loop().lot();
+    assert!(host.scheduler().status().jobs.paused_for_low_power);
+    drop(host);
+    let started = project.launch(&["--fact", "power.low_power_mode=true"], &[]);
+    assert!(started.scheduler().status().jobs.paused_for_low_power);
+}
+
+#[test]
+fn service_only_loop_sleeps_at_rest() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&["--set", "memory.pressure.poll_interval_ms=0"], &[]);
+    // Nothing is due: no period wakes the loop, only a wake runs a lot.
+    assert_eq!(host.service_loop().next_due(), None);
+    let state = Arc::clone(host.state());
+    let waker = Arc::clone(host.service_loop_waker());
+    let done = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&done);
+    let serving = std::thread::spawn(move || {
+        let mut host = host;
+        host.service_loop()
+            .run_until(&|_| stop.load(Ordering::Acquire));
+    });
+    // At rest: asleep, and no record of the journal left that would wake it.
+    let at_rest = || state.asleep() && !t3dd_journal::any_ring_pending();
+    for _ in 0..3 {
+        wait_for("the rest of the loop", at_rest);
+        // The sleeps read before the lots, then the lots before the sleeps: a sleep counted
+        // between two readings only widens the margin.
+        let sleeps = state.sleeps();
+        let lots = state.lots();
+        waker.wake();
+        wait_for("the lot of the wake, then the rest", || {
+            state.lots() > lots && at_rest()
+        });
+        let lots = state.lots() - lots;
+        let sleeps = state.sleeps() - sleeps;
+        // Each lot run at rest follows a sleep the loop woke from: it never spins.
+        assert!(
+            lots <= sleeps,
+            "at most one lot per sleep: {lots} lots, {sleeps} sleeps"
+        );
+    }
+    done.store(true, Ordering::Release);
+    waker.wake();
+    if serving.join().is_err() {
+        panic!("the loop ends");
+    }
+}
+
+/// The calls a test deposits one after the other while the loop goes to sleep: each one that
+/// came while the loop was deciding to sleep and was missed would never be answered.
+const DEPOSITS: u32 = 256;
+
+#[test]
+fn no_deposit_is_missed_by_the_loop_asleep() {
+    let _alone = alone();
+    let project = Project::new(None);
+    // No reading of the pressure, no due: only a deposit can wake the loop.
+    let host = project.launch(&["--set", "memory.pressure.poll_interval_ms=0"], &[]);
+    let commands = Arc::clone(host.commands());
+    let state = Arc::clone(host.state());
+    let waker = Arc::clone(host.service_loop_waker());
+    let done = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&done);
+    let serving = std::thread::spawn(move || {
+        let mut host = host;
+        host.service_loop()
+            .run_until(&|_| stop.load(Ordering::Acquire));
+    });
+    let mut source = person();
+    for _ in 0..DEPOSITS {
+        // Asleep before each deposit, or about to be: the deposit races the sleep.
+        let invocation = match commands.call(
+            &mut source,
+            CallRequest::json("setting.get", r#"{"names":["name.max_bytes"]}"#),
+        ) {
+            CallTicket::Queued(invocation) => invocation,
+            CallTicket::Ready(envelope) => panic!("a global read is queued: {envelope:?}"),
+        };
+        wait_for("the answer of a deposit that wakes the loop asleep", || {
+            let mut found = false;
+            while let Some(envelope) = commands.take_outbound() {
+                found |= envelope.invocation == invocation && envelope.status != Status::Pending;
+            }
+            found
+        });
+    }
+    assert!(state.sleeps() >= 1, "the loop slept between the deposits");
+    done.store(true, Ordering::Release);
+    waker.wake();
+    if serving.join().is_err() {
+        panic!("the loop ends");
+    }
+}
+
+#[test]
+fn service_only_lot_allocates_nothing_when_nothing_changes() {
+    let _alone = alone();
+    let project = Project::new(None);
+    // The pressure read at its longest interval: the lots measured first are far from its due,
+    // whatever the load of the machine.
+    let longest = t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_HIGHEST.to_string();
+    let interval = format!("memory.pressure.poll_interval_ms={longest}");
+    let ceiling = format!("memory.pressure.idle_poll_max_ms={longest}");
+    let mut host = project.launch(&["--set", &interval, "--set", &ceiling], &[]);
+    // The first lots take what they keep: the first reading, the drains of the journal.
+    for _ in 0..SETTLE_ROUNDS {
+        host.service_loop().lot();
+    }
+    let between = allocation_counter::measure(|| {
+        host.service_loop().lot();
+    });
+    assert_eq!(
+        between.count_total, 0,
+        "a lot where nothing changes allocates nothing"
+    );
+    // Then at its shortest interval, which does not grow at rest: a whole round of the loop at
+    // rest is a lot, the sleep until the due of the pressure, and the lot of the due. The
+    // reading of the system is the allocator's own: the round adds nothing to it while the
+    // level of the pressure stays (a change gives a fact to push: the round is taken again)
+    // and the memory the process may use stays, as it does on a machine whose container is
+    // not resized during the test.
+    let shortest = t3dd_alloc::settings::PRESSURE_POLL_INTERVAL_MS_LOWEST.to_string();
+    // The interval first: the ceiling at rest is never under it.
+    for name in [
+        "memory.pressure.poll_interval_ms",
+        "memory.pressure.idle_poll_max_ms",
+    ] {
+        assert_eq!(set(&mut host, name, &shortest).status, Status::Done);
+    }
+    let reading = probe_allocations();
+    let lot = host.service_loop();
+    lot.run_until(&|lot| lot.next_pressure_reading().is_some());
+    let mut rounds = 0;
+    loop {
+        let level = t3dd_alloc::pressure();
+        let due = lot.next_pressure_reading();
+        let round = allocation_counter::measure(|| {
+            lot.run_until(&|lot| lot.next_pressure_reading() != due);
+        });
+        if t3dd_alloc::pressure() == level {
+            assert_eq!(
+                round.count_total, reading,
+                "a round of the loop where nothing changes allocates nothing but the reading of the system"
+            );
+            break;
+        }
+        rounds += 1;
+        assert!(rounds < SETTLE_ROUNDS, "the pressure never stays");
+    }
+}
+
+/// The allocations one reading of the pressure of the system makes, in the allocator.
+fn probe_allocations() -> u64 {
+    let memory =
+        t3dd_alloc::read_machine_memory_facts(t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES);
+    let values = t3dd_alloc::MemorySettingsValues::with_rules(&t3dd_alloc::MemoryRuleFacts {
+        page_bytes: memory.page_bytes,
+        allowed_bytes: memory.allowed_bytes,
+        device_class: t3dd_alloc::DeviceClass::Desktop,
+        os: std::env::consts::OS,
+    });
+    let mut watcher =
+        match t3dd_alloc::PressureWatcher::new(&values, memory.total_bytes, memory.allowed_bytes) {
+            Ok(watcher) => watcher,
+            Err(refused) => panic!("the watcher of the pressure is made: {refused}"),
+        };
+    let _first = watcher.poll(true);
+    allocation_counter::measure(|| {
+        let _read = watcher.poll(true);
+    })
+    .count_total
+}
+
+/// Rounds of the loop a test lets pass before it measures: the readings and the drains of
+/// the start are over.
+const SETTLE_ROUNDS: u64 = 8;
+
+#[test]
+fn service_only_lot_budget_follows_its_setting() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&[], &[]);
+    assert_eq!(
+        host.service_loop().lot_budget(),
+        ServiceOnlyLoop::lot_budget_us(LOT_BUDGET_US_UNTIL_RATE)
+    );
+    drop(host);
+    let budget_us = 500_u64;
+    let mut host = project.launch(
+        &[
+            "--set",
+            &format!("engine.service_only.lot_budget_us={budget_us}"),
+        ],
+        &[],
+    );
+    let lot = host.service_loop();
+    assert_eq!(lot.lot_budget(), NanoDuration(budget_us * NS_PER_US));
+    assert_eq!(lot.boundary().0.step_ns, budget_us * NS_PER_US);
+}
+
+#[test]
+fn service_only_settings_follow_a_write() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&["--set", "memory.pressure.poll_interval_ms=0"], &[]);
+    assert_eq!(host.service_loop().next_pressure_reading(), None);
+    let budget_us = 500_u64;
+    let written = set(
+        &mut host,
+        "engine.service_only.lot_budget_us",
+        &budget_us.to_string(),
+    );
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    let lot = host.service_loop();
+    assert_eq!(lot.lot_budget(), NanoDuration(budget_us * NS_PER_US));
+    assert_eq!(lot.boundary().0.step_ns, budget_us * NS_PER_US);
+    // The reading of the pressure, turned on in a run, is due again.
+    let written = set(&mut host, "memory.pressure.poll_interval_ms", "100");
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    assert!(host.service_loop().next_pressure_reading().is_some());
+}
+
+#[test]
+fn boundary_reader_reads_the_declared_sets() {
+    let hz = core::num::NonZeroU32::new(120).unwrap_or(core::num::NonZeroU32::MIN);
+    let (budget, play) = (BOUNDARY_READER.read)(
+        &CommandSettings::default(),
+        &CommandPlaySettings::default(),
+        t3dd_base::Rate::whole(hz.get()),
+    );
+    assert_eq!(play, t3dd_command::PlayLimits::with_rules(hz));
+    assert_eq!(
+        budget,
+        t3dd_command::BoundaryBudget::with_defaults(t3dd_base::NS_PER_SECOND / u64::from(hz.get()))
+    );
+    // Every value of the set reaches the rules of the commands, at a rate that is not whole:
+    // each value is not its default, so that one left behind is seen.
+    let given = CommandPlaySettings {
+        max_per_second: 31,
+        max_per_tick: Some(9),
+        max_lead_ms: 375,
+        late_policy: t3dd_engine::settings::command::LateChoice::Drop,
+        max_players: 3,
+        pending_capacity: Some(100),
+        seq_sources_per_player: 2,
+    };
+    let ntsc = match t3dd_base::Rate::new(30_000, 1001) {
+        Ok(rate) => rate,
+        Err(error) => panic!("a rate of the test: {error:?}"),
+    };
+    let (_, play) = (BOUNDARY_READER.read)(&CommandSettings::default(), &given, ntsc);
+    let values = t3dd_command::PlayValues {
+        max_per_second: 31,
+        max_per_tick: Some(9),
+        max_lead_ms: 375,
+        late_policy: t3dd_command::LatePolicy::Drop,
+        max_players: 3,
+        pending_capacity: Some(100),
+        seq_sources_per_player: 2,
+    };
+    assert_eq!(play, t3dd_command::PlayLimits::from_values(values, ntsc));
+    // Left empty, the rules of the commands give the two counts.
+    let auto = CommandPlaySettings {
+        max_per_tick: None,
+        pending_capacity: None,
+        ..given
+    };
+    let (_, play) = (BOUNDARY_READER.read)(&CommandSettings::default(), &auto, ntsc);
+    let expected = t3dd_command::PlayLimits::from_values(
+        t3dd_command::PlayValues {
+            max_per_tick: None,
+            pending_capacity: None,
+            ..values
+        },
+        ntsc,
+    );
+    assert_eq!(play, expected);
+    assert!(core::ptr::eq(BOUNDARY_READER.budget, CommandSettings::DECL));
+    assert!(core::ptr::eq(
+        BOUNDARY_READER.play,
+        CommandPlaySettings::DECL
+    ));
+}
+
+#[test]
+fn registry_ends_on_facade_thread() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&[], &[]);
+    let service_workers = host.scheduler().worker_counts().service;
+    let (code, report) = host.serve_and_report(Box::new(|served| {
+        drop(served);
+        Ok(())
+    }));
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    // The last handle of the registry went on the thread of the facade.
+    assert!(report.registry_ended_here, "{report:?}");
+    // The scheduler stopped, held by nobody; the only workers it did not wait for are workers
+    // of service at rest, which leave on their own: every worker of frame has left.
+    let left = report.workers_left;
+    assert!(left.is_some(), "the scheduler stopped: {report:?}");
+    assert!(
+        left.is_some_and(|left| left <= service_workers),
+        "only workers of service at rest are left: {report:?}, {service_workers} of service"
+    );
+}
+
+/// The counters of a server of the tests: they hold the registry, as those of a gate do.
+struct HeldCounters {
+    /// Held, never read: the hold is what the test is about.
+    _registry: Arc<t3dd_command::Registry>,
+}
+
+impl t3dd_engine::ServerCounters for HeldCounters {
+    fn unclaimed_envelopes(&self) -> u64 {
+        0
+    }
+    fn router_rounds(&self) -> u64 {
+        0
+    }
+    fn router_sleeps(&self) -> u64 {
+        0
+    }
+    fn calls_waiting_for_a_place(&self) -> u64 {
+        0
+    }
+}
+
+/// The entries of the folder of the checkpoints `folder`: none when it does not exist.
+fn checkpoint_entries(folder: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_counted_server_leaves_nothing_at_the_stop() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&[], &[]);
+    // The folder the registry resolved, its one source.
+    let folder = PathBuf::from(current::<JobSettings>(&host, JobSettings::DECL).checkpoint_dir);
+    assert!(
+        !checkpoint_entries(&folder).is_empty(),
+        "the registry holds its folder of checkpoints, locked, while it runs"
+    );
+    let (code, report) = host.serve_and_report(Box::new(|served| {
+        let counters: Arc<dyn t3dd_engine::ServerCounters> = Arc::new(HeldCounters {
+            _registry: served.commands(),
+        });
+        assert!(served.count_server(&counters));
+        Ok(())
+    }));
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    assert!(report.registry_ended_here, "{report:?}");
+    let left = checkpoint_entries(&folder);
+    assert!(left.is_empty(), "nothing is left of the registry: {left:?}");
+}
+
+#[test]
+fn the_file_of_the_journal_is_closed_at_the_stop() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let file = project.root.join("journal.log");
+    let journal = format!("journal.file={}", text(&file));
+    let host = project.launch(&["--set", &journal], &[]);
+    // Open and written before the stop.
+    t3dd_journal::journal!(warn, "engine", "a record written before the stop");
+    wait_for_line(&file, "before the stop", || {
+        let _drained = t3dd_journal::drain();
+    });
+    let (_code, _report) = host.serve_and_report(Box::new(|_served| Ok(())));
+    // Written after the stop: the file is closed, nothing reaches it.
+    t3dd_journal::journal!(warn, "engine", "a record written after the stop");
+    let _drained = t3dd_journal::drain();
+    let written = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(!written.contains("after the stop"), "{written}");
+}
+
+/// The last records of the stop reach the file of the journal before it is closed: the file of
+/// the player that could not be written at the stop is said there.
+#[test]
+fn the_last_records_of_the_stop_reach_the_file_of_the_journal() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let file = project.root.join("journal.log");
+    let journal = format!("journal.file={}", text(&file));
+    // A file where the folder of the player goes: its write fails.
+    let folder = player_file(&project, DEV_USER_FOLDER)
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let written = folder
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&folder, b"not a folder"));
+    if let Err(error) = written {
+        panic!("the place of the player is blocked: {error}");
+    }
+    let report = stop_after_a_value_of_the_player(&project, &["--set", &journal]);
+    assert_eq!(report.user_files_failed, 1, "{report:?}");
+    let written = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(written.contains("was not written at the stop"), "{written}");
+}
+
+#[test]
+fn a_file_of_facts_wins_over_the_readings_and_says_its_line() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let facts = project.folder().join("facts.txt");
+    let given = ["--set", "setting.facts_override=project:facts.txt"];
+    let refused = |text: &str| {
+        if let Err(error) = std::fs::write(&facts, text) {
+            panic!("the file of facts is written: {error}");
+        }
+        match start(project.launching(&given, &[])) {
+            Ok(_) => String::new(),
+            Err(error) => t3dd_engine::error_text(&error),
+        }
+    };
+    // A line that is no fact, at its line: comments and empty lines counted.
+    let said = refused("# the facts of a test\n\nmemory.allowed_bytes\n");
+    assert!(
+        said.contains("engine.fact_invalid") && said.contains("line 3"),
+        "{said}"
+    );
+    // A class of device the engine does not know.
+    let said = refused("device.class=handehld\n");
+    assert!(
+        said.contains("engine.fact_invalid") && said.contains("handehld"),
+        "{said}"
+    );
+    // The folder of configuration, placed before the file is read.
+    let said = refused(&format!(
+        "os.user_config_dir={}\n",
+        text(&project.root.join("elsewhere"))
+    ));
+    assert!(
+        said.contains("engine.fact_invalid") && said.contains("os.user_config_dir"),
+        "{said}"
+    );
+    // Levels given, and the units the process may use given apart: the units given win over
+    // the sum of the levels.
+    if let Err(error) = std::fs::write(
+        &facts,
+        "cpu.levels=[{\"name\":\"p\",\"available\":2,\"max\":2,\"l1d_bytes\":65536,\"l2_bytes\":4194304,\"cores_per_l2\":2}]\ncpu.allowed_units=1\n",
+    ) {
+        panic!("the file of facts is written: {error}");
+    }
+    let host = project.launch(&given, &[]);
+    assert_eq!(
+        host.settings().facts().get("cpu.allowed_units"),
+        &FactValue::Unsigned(1)
+    );
+}
+
+/// The file of the player of `project`, under the folder `folder` of the configuration folder
+/// of the user: one file per project, named by the folder of the project.
+fn player_file(project: &Project, folder: &str) -> PathBuf {
+    let named = project.folder();
+    let name = named.file_name().unwrap_or_default();
+    project
+        .user()
+        .join(folder)
+        .join(name)
+        .join(PLAYER_FILE_NAME)
+}
+
+/// A file of settings of the session that writes `setting.dev_user_dir`.
+fn folder_of_the_player_written(folder: &str) -> String {
+    format!("format = \"t3dd.settings.v1\"\n[values]\n\"setting.dev_user_dir\" = \"{folder}\"\n")
+}
+
+/// Starts a host on `project` with `more`, sets a value of the player and stops: the file of the
+/// player waits until the stop, which writes it where the host placed it. What the stop did.
+fn stop_after_a_value_of_the_player(project: &Project, more: &[&str]) -> StopReport {
+    let mut arguments = vec!["--set", "setting.user_save_delay_ms=60000"];
+    arguments.extend_from_slice(more);
+    let mut host = project.launch(&arguments, &[]);
+    let set = call(
+        &mut host,
+        "setting.user.set",
+        r#"{"name":"setting.list_page_size","value":"42"}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{:?}", set.error);
+    let (_code, report) = host.serve_and_report(Box::new(|_served| Ok(())));
+    report
+}
+
+/// Starts a host on `project` with `more`, sets a value of the player and stops: the file of
+/// the player is written at the stop, where the host placed it.
+fn write_a_value_of_the_player(project: &Project, more: &[&str]) {
+    let report = stop_after_a_value_of_the_player(project, more);
+    assert_eq!(report.user_files_written, 1, "{report:?}");
+}
+
+/// `setting.dev_user_dir` is admitted from the session alone: written in the file of the
+/// project, it is refused, and the file of the player stays where the rule puts it.
+#[test]
+fn a_folder_of_the_player_written_in_the_file_of_the_project_moves_nothing() {
+    let _alone = alone();
+    let project = Project::new(Some(&folder_of_the_player_written("elsewhere")));
+    write_a_value_of_the_player(&project, &[]);
+    assert!(player_file(&project, DEV_USER_FOLDER).exists());
+    assert!(!player_file(&project, "elsewhere").exists());
+}
+
+/// Two files of the session that write `setting.dev_user_dir`, given in both orders: the
+/// registry takes them by their path, the last winning, and the file of the player is placed
+/// the same.
+#[test]
+fn two_files_of_the_session_place_the_file_of_the_player_the_same_in_both_orders() {
+    let _alone = alone();
+    let files = [("project:a.toml", "first"), ("project:b.toml", "second")];
+    for order in [[0, 1], [1, 0]] {
+        let project = Project::new(None);
+        let mut arguments = Vec::new();
+        for at in order {
+            let (logical, folder) = files[at];
+            let name = logical.trim_start_matches("project:");
+            if let Err(error) = std::fs::write(
+                project.folder().join(name),
+                folder_of_the_player_written(folder),
+            ) {
+                panic!("a file of the session is written: {error}");
+            }
+            arguments.extend(["--settings-file", logical]);
+        }
+        write_a_value_of_the_player(&project, &arguments);
+        assert!(player_file(&project, "second").exists(), "{order:?}");
+        assert!(!player_file(&project, "first").exists(), "{order:?}");
+    }
+}
+
+#[test]
+fn pending_user_files_written_at_stop() {
+    let _alone = alone();
+    let project = Project::new(None);
+    write_a_value_of_the_player(&project, &[]);
+    // One file per project under the folder of development, the project named by its folder.
+    let file = player_file(&project, DEV_USER_FOLDER);
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(
+        text.contains("setting.list_page_size"),
+        "{}: {text}",
+        file.display()
+    );
+}
+
+/// Starts and stops a host on `project` whose file of the player holds `bytes`, with `more`:
+/// the names in the folder of the player after it, and the names the file takes when it is set
+/// aside, by the date read on both sides of the start.
+fn start_on_the_file_of_the_player(
+    project: &Project,
+    bytes: &[u8],
+    more: &[&str],
+) -> (Vec<String>, [String; 2]) {
+    let file = player_file(project, DEV_USER_FOLDER);
+    let folder = file.parent().map(Path::to_path_buf).unwrap_or_default();
+    let written = std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, bytes));
+    if let Err(error) = written {
+        panic!("the file of the player is written: {error}");
+    }
+    let before = stamp_of_today();
+    let host = project.launch(more, &[]);
+    let after = stamp_of_today();
+    drop(host);
+    let suffix = FileSettings::default().unreadable_user_file_suffix;
+    let names = std::fs::read_dir(&folder)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let aside = [before, after].map(|stamp| format!("{PLAYER_FILE_NAME}{suffix}.{stamp}"));
+    (names, aside)
+}
+
+/// A file of the player that is no file of settings (not UTF-8) does not stop the start: it is
+/// set aside next to itself, under its name, the suffix of `setting.unreadable_user_file_suffix`
+/// and the date of today, its bytes kept; nothing is written out of the folder of the test.
+#[test]
+fn an_unreadable_file_of_the_player_is_set_aside_at_the_start() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let unreadable: &[u8] = &[0xff, 0xfe, 0xfd];
+    let (names, aside) = start_on_the_file_of_the_player(&project, unreadable, &[]);
+    assert!(names.len() == 1 && aside.contains(&names[0]), "{names:?}");
+    let file = player_file(&project, DEV_USER_FOLDER);
+    let kept = file.with_file_name(&names[0]);
+    assert_eq!(std::fs::read(kept).ok().as_deref(), Some(unreadable));
+}
+
+/// The file of the player is read with the limits the launch sets: past `setting.file_max_bytes`
+/// given on the command line, it is set aside, though the limit of the engine admits it.
+#[test]
+fn the_file_of_the_player_is_read_with_the_limits_of_the_launch() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let least = *FileSettings::FILE_MAX_BYTES_RANGE.start();
+    // An empty object, its spaces past the least limit: a file of settings but for its size.
+    let mut past = b"{}".to_vec();
+    past.resize(usize::try_from(least).unwrap_or(usize::MAX) + 1, b' ');
+    let limit = format!("setting.file_max_bytes={least}");
+    let (names, aside) = start_on_the_file_of_the_player(&project, &past, &["--set", &limit]);
+    assert!(names.len() == 1 && aside.contains(&names[0]), "{names:?}");
+}
+
+/// The thresholds of the pressure on available memory the registry of `host` resolved:
+/// (warning, critical).
+fn thresholds(host: &RunningHost) -> (u64, u64) {
+    let pressure = current::<MemoryPressureSettings>(host, MemoryPressureSettings::DECL);
+    (
+        pressure.available_warning_bytes,
+        pressure.available_critical_bytes,
+    )
+}
+
+/// Whether `envelope` refuses a write by a combination naming both thresholds of the pressure.
+fn refused_inverted(host: &RunningHost, envelope: &Envelope) -> bool {
+    let answer = json(host, envelope).to_string();
+    envelope.status != Status::Done
+        && answer.contains("memory.pressure.available_critical_bytes")
+        && answer.contains("memory.pressure.available_warning_bytes")
+}
+
+#[test]
+fn pressure_thresholds_inverted_are_refused_at_the_write() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let file = project.root.join("journal.log");
+    let journal = format!("journal.file={}", text(&file));
+    // 64 GiB allowed: both thresholds are at their ceilings.
+    let at_the_ceilings = 64 * t3dd_base::GIB;
+    let mut host = project.launch(
+        &[
+            "--fact",
+            &format!("memory.allowed_bytes={at_the_ceilings}"),
+            "--set",
+            &journal,
+        ],
+        &[],
+    );
+    let (warning, critical) = thresholds(&host);
+    // What the rule of the warning gives at 64 GiB allowed.
+    let warning_at_most = warning;
+    // Written above the warning resolved by its rule.
+    let written = set(
+        &mut host,
+        "memory.pressure.available_critical_bytes",
+        &(warning + 1).to_string(),
+    );
+    assert!(refused_inverted(&host, &written), "{:?}", written.error);
+    // Written under the critical resolved by its rule.
+    let written = set(
+        &mut host,
+        "memory.pressure.available_warning_bytes",
+        &(critical - 1).to_string(),
+    );
+    assert!(refused_inverted(&host, &written), "{:?}", written.error);
+    // One written, then a factor that moves the rule of the other past it.
+    let written = set(
+        &mut host,
+        "memory.pressure.available_warning_bytes",
+        &(critical + 1).to_string(),
+    );
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    let cap = current::<MemoryPressureSettings>(&host, MemoryPressureSettings::DECL)
+        .available_critical_cap_bytes;
+    // A factor of the project, written into its file.
+    let written = call(
+        &mut host,
+        "setting.project.set",
+        &format!(
+            r#"{{"name":"memory.pressure.available_critical_cap_bytes","value":"{}"}}"#,
+            cap + 2
+        ),
+    );
+    assert!(refused_inverted(&host, &written), "{:?}", written.error);
+    assert_eq!(thresholds(&host), (critical + 1, critical));
+    // One written, then the fact its rule reads grows the other past it: the registry stays
+    // in order.
+    drop(host);
+    // The fact that gives memory back is taken at once.
+    let mut host = project.launch(
+        &[
+            "--fact",
+            "memory.allowed_bytes=1073741824",
+            "--set",
+            &journal,
+            "--set",
+            "setting.fact_settle_ms=0",
+        ],
+        &[],
+    );
+    let (_, critical) = thresholds(&host);
+    let written = set(
+        &mut host,
+        "memory.pressure.available_warning_bytes",
+        &(critical + 1).to_string(),
+    );
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    let allowed = FactValue::Unsigned(at_the_ceilings);
+    let grown = FactSet::new().with("memory.allowed_bytes", allowed.clone());
+    assert!(
+        host.settings_service()
+            .push(SettingsEntry::Facts(grown))
+            .is_ok()
+    );
+    host.service_loop().lot();
+    assert_eq!(
+        host.settings().facts().get("memory.allowed_bytes"),
+        &allowed,
+        "the fact is taken"
+    );
+    // The rule now puts the critical threshold past the warning written: the registry lets the
+    // written value go, the warning takes its rule, and the two stay in order.
+    let (warning, grown) = thresholds(&host);
+    assert_eq!(warning, warning_at_most);
+    assert!(grown > critical + 1, "{grown} over the warning written");
+    assert!(grown <= warning, "{grown} over {warning}");
+    // The watcher never had to refuse: the registry refused first.
+    t3dd_journal::journal!(warn, "engine", "the last record of the test");
+    wait_for_line(&file, "the last record", || {
+        host.service_loop().lot();
+    });
+    let written = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(
+        !written.contains("the watcher of the pressure kept its values"),
+        "{written}"
+    );
+    drop(host);
+    // Both written, inverted, in one file: the line is refused at the freeze.
+    let inverted = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"memory.pressure.available_warning_bytes\" = 1000\n\"memory.pressure.available_critical_bytes\" = 2000\n",
+    ));
+    let refused = match start(inverted.launching(&["--set", "setting.strict_files=true"], &[])) {
+        Ok(_) => panic!("thresholds inverted in a file stop a strict start"),
+        Err(error) => t3dd_engine::error_text(&error),
+    };
+    assert!(refused.contains("engine.file_refused"), "{refused}");
+    for threshold in [
+        "memory.pressure.available_warning_bytes",
+        "memory.pressure.available_critical_bytes",
+    ] {
+        assert!(refused.contains(threshold), "{threshold}: {refused}");
+    }
+}
+
+/// The memory allowed the tests of the rules give: 8 GiB.
+const ALLOWED_FOR_THE_RULES: u64 = 8 * t3dd_base::GIB;
+
+/// The fact that gives `ALLOWED_FOR_THE_RULES`.
+fn allowed_for_the_rules() -> String {
+    format!("memory.allowed_bytes={ALLOWED_FOR_THE_RULES}")
+}
+
+/// The sets `memory.*` the registry resolves with `values` in the file of the project, 8 GiB of
+/// memory allowed given, and the page the facts give.
+fn memory_with(values: &str) -> (t3dd_engine::settings::memory::MemorySets, u32) {
+    let project = Project::new(Some(&format!(
+        "format = \"t3dd.settings.v1\"\n[values]\n{values}\n"
+    )));
+    let host = project.launch(&["--fact", &allowed_for_the_rules()], &[]);
+    let page = match host.settings().facts().get("memory.page_bytes") {
+        FactValue::Unsigned(page) => u32::try_from(*page).unwrap_or(u32::MAX),
+        other => panic!("the page is a fact: {other:?}"),
+    };
+    use t3dd_engine::settings::memory as m;
+    let sets = m::MemorySets {
+        arena: current(&host, m::MemoryArenaSettings::DECL),
+        pool: current(&host, m::MemoryPoolSettings::DECL),
+        trim: current(&host, m::MemoryTrimSettings::DECL),
+        release: current(&host, m::MemoryReleaseSettings::DECL),
+        allocator: current(&host, m::MemoryAllocatorSettings::DECL),
+        pressure: current(&host, m::MemoryPressureSettings::DECL),
+        block: current(&host, m::MemoryBlockSettings::DECL),
+        budget: current(&host, m::MemoryBudgetSettings::DECL),
+        memory: current(&host, m::MemorySettings::DECL),
+    };
+    (sets, page)
+}
+
+/// Each factor of a rule of the memory, written in a source, changes what the registry computes
+/// as the rule of `t3dd_alloc` does: a rule that reads a wrong name, or a list `reads` that
+/// forgets a factor, keeps its default and is seen.
+#[test]
+fn memory_rules_follow_each_of_their_factors() {
+    use t3dd_alloc::rules as r;
+    use t3dd_alloc::settings as a;
+    let _alone = alone();
+    let allowed = ALLOWED_FOR_THE_RULES;
+    let mib = t3dd_base::MIB;
+    let (sets, page) = memory_with("\"memory.arena.initial_pages\" = 3");
+    assert_eq!(sets.arena.initial_bytes, r::arena_initial_rule(page, 3));
+    let (sets, page) = memory_with("\"memory.pool.default_block_pages\" = 3");
+    assert_eq!(sets.pool.default_block_bytes, r::pool_block_rule(page, 3));
+    let direct = |pages: (u32, u32), floor: u64| match r::direct_block_rule(pages.0, pages.1, floor)
+    {
+        t3dd_alloc::DirectMinBytes::Bytes(bytes) => Some(bytes),
+        t3dd_alloc::DirectMinBytes::Never => None,
+    };
+    // Pages past the floor and past the default on the page read: a rule that forgot them
+    // would give another size.
+    let pages = u32::try_from(r::DEFAULT_DIRECT_MIN_FLOOR_BYTES / u64::from(page))
+        .unwrap_or(u32::MAX)
+        .saturating_add(r::DEFAULT_DIRECT_MIN_PAGES);
+    let (sets, page) = memory_with(&format!("\"memory.block.direct_min_pages\" = {pages}"));
+    let written = direct((page, pages), r::DEFAULT_DIRECT_MIN_FLOOR_BYTES);
+    assert_ne!(
+        written,
+        direct(
+            (page, r::DEFAULT_DIRECT_MIN_PAGES),
+            r::DEFAULT_DIRECT_MIN_FLOOR_BYTES
+        )
+    );
+    assert_eq!(sets.block.direct_min_bytes, written);
+    let (sets, page) = memory_with("\"memory.block.direct_min_floor_bytes\" = 8388608");
+    assert_eq!(
+        sets.block.direct_min_bytes,
+        direct((page, r::DEFAULT_DIRECT_MIN_PAGES), 8 * mib)
+    );
+    let (sets, _) = memory_with("\"memory.release.nudge_delay_margin_ms\" = 7");
+    assert_eq!(
+        sets.release.nudge_delay_ms,
+        r::nudge_delay_rule(a::DEFAULT_ALLOCATOR_PURGE_DELAY_MS, 7)
+    );
+    let (sets, _) = memory_with("\"memory.allocator.purge_delay_ms\" = 9");
+    assert_eq!(
+        sets.release.nudge_delay_ms,
+        r::nudge_delay_rule(9, r::DEFAULT_NUDGE_DELAY_MARGIN_MS)
+    );
+    let (sets, _) = memory_with("\"memory.pressure.available_warning_fraction\" = 0.0625");
+    assert_eq!(
+        sets.pressure.available_warning_bytes,
+        r::pressure_warning_rule(
+            allowed,
+            0.0625,
+            r::DEFAULT_PRESSURE_AVAILABLE_WARNING_CAP_BYTES
+        )
+    );
+    let (sets, _) = memory_with("\"memory.pressure.available_warning_cap_bytes\" = 524288000");
+    assert_eq!(
+        sets.pressure.available_warning_bytes,
+        r::pressure_warning_rule(
+            allowed,
+            r::DEFAULT_PRESSURE_AVAILABLE_WARNING_FRACTION,
+            500 * mib
+        )
+    );
+    let (sets, _) = memory_with("\"memory.pressure.available_critical_fraction\" = 0.01");
+    assert_eq!(
+        sets.pressure.available_critical_bytes,
+        r::pressure_critical_rule(
+            allowed,
+            0.01,
+            r::DEFAULT_PRESSURE_AVAILABLE_CRITICAL_CAP_BYTES
+        )
+    );
+    let (sets, _) = memory_with("\"memory.pressure.available_critical_cap_bytes\" = 52428800");
+    assert_eq!(
+        sets.pressure.available_critical_bytes,
+        r::pressure_critical_rule(
+            allowed,
+            r::DEFAULT_PRESSURE_AVAILABLE_CRITICAL_FRACTION,
+            50 * mib
+        )
+    );
+    let (sets, _) = memory_with("\"memory.budget.class_cap_bytes\" = 1073741824");
+    assert_eq!(
+        sets.memory.budget_bytes,
+        r::memory_budget_rule(allowed, Some(t3dd_base::GIB))
+    );
+    let (sets, _) = memory_with("\"memory.budget_bytes\" = 2147483648");
+    assert_eq!(sets.pool.max_bytes, r::pool_max_rule(2 * t3dd_base::GIB));
+}
+
+/// The budget of the rings the registry computes, 8 GiB of memory allowed given, with `values`
+/// in the file of the project.
+fn rings_budget(values: &str) -> u64 {
+    let project = Project::new(Some(&format!(
+        "format = \"t3dd.settings.v1\"\n[values]\n{values}\n"
+    )));
+    let host = project.launch(&["--fact", &allowed_for_the_rules()], &[]);
+    current::<JournalSettings>(&host, JournalSettings::DECL).rings_max_bytes
+}
+
+#[test]
+fn journal_ring_rule_follows_each_of_its_settings() {
+    let _alone = alone();
+    let mib = t3dd_base::MIB;
+    // A thousand and twenty-fourth of 8 GiB, between the floor and the cap of the defaults.
+    assert_eq!(rings_budget(""), 8 * mib);
+    assert_eq!(
+        rings_budget("\"journal.rings_memory_fraction\" = 0.001953125"),
+        16 * mib
+    );
+    assert_eq!(
+        rings_budget("\"journal.rings_derived_floor_bytes\" = 33554432"),
+        32 * mib
+    );
+    assert_eq!(
+        rings_budget("\"journal.rings_derived_cap_bytes\" = 4194304"),
+        4 * mib
+    );
+}
+
+#[test]
+fn journal_ring_rule_reads_its_declared_settings() {
+    let Some(t3dd_settings::DefaultRule::Derived { reads, .. }) = JournalSettings::RINGS_MAX_BYTES
+        .decl()
+        .map(|setting| setting.default)
+    else {
+        panic!("the budget of the rings is derived");
+    };
+    let read = [
+        JournalSettings::RINGS_MEMORY_FRACTION,
+        JournalSettings::RINGS_DERIVED_FLOOR_BYTES,
+        JournalSettings::RINGS_DERIVED_CAP_BYTES,
+    ];
+    let mut expected = vec!["memory.allowed_bytes"];
+    expected.extend(
+        read.iter()
+            .filter_map(|setting| setting.decl())
+            .map(|setting| setting.name),
+    );
+    assert_eq!(reads, expected.as_slice());
+    let defaults = JournalSettings::default();
+    assert_eq!(
+        defaults.rings_memory_fraction,
+        t3dd_journal::rules::DEFAULT_RINGS_MEMORY_FRACTION
+    );
+    assert_eq!(
+        defaults.rings_derived_floor_bytes,
+        t3dd_journal::rules::DEFAULT_RINGS_DERIVED_FLOOR_BYTES
+    );
+    assert_eq!(
+        defaults.rings_derived_cap_bytes,
+        t3dd_journal::rules::DEFAULT_RINGS_DERIVED_CAP_BYTES
+    );
+}

@@ -707,7 +707,7 @@ fn written_set_holds_only_system_ranks() -> Outcome {
                 start: WorldVersion(start),
                 end: WorldVersion(start + u64::from(count)),
             };
-            world.open_step(step)?;
+            world.open_step(step, first_step_time())?;
             if let Some(rank) = writer {
                 // The version of the node of rank r: the boundary's, before the step, plus r.
                 world.enter_node(WorldVersion(start - 1 + u64::from(rank.0)))?;
@@ -909,15 +909,25 @@ fn family_step(world: &mut World, reads: &FamilyReads, tick: u64) -> Outcome {
     })
 }
 
-/// One step of `world`: opened one version past its boundary, `inside` given the world and the
-/// version of the boundary, then closed as node 10 closes it.
+/// The time of the first step of a track of 120 steps a second, born at instant 0: what the tests
+/// that open a step themselves give the world.
+fn first_step_time() -> t3dd_ecs::StepTime {
+    t3dd_ecs::StepTime {
+        tick: TickIndex(0),
+        anchor: RateAnchor::at_birth(Rate::whole(120)),
+        variable_step: false,
+    }
+}
+
+/// One step of `world`: opened one version past its boundary, at the first step of a track,
+/// `inside` given the world and the version of the boundary, then closed as node 10 closes it.
 fn one_step(world: &mut World, inside: impl FnOnce(&mut World, WorldVersion)) -> Outcome {
     let boundary = world.version();
     let step = VersionRange {
         start: WorldVersion(boundary.0 + 1),
         end: WorldVersion(boundary.0 + 2),
     };
-    world.open_step(step)?;
+    world.open_step(step, first_step_time())?;
     inside(world, boundary);
     let _ = world.written_in(step, &NodeSet::for_graph(STEP_GRAPH, 2));
     Ok(())
