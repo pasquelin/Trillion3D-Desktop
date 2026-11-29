@@ -46,6 +46,11 @@ pub mod codes {
         pub STOPPING = "task.stopping"
     );
     t3dd_base::error_code!(
+        /// An opening asked through the handle of a life of a module that ended: nothing of a
+        /// life that ended opens, and what crossed its end is closed again.
+        pub OWNER_REVOKED = "task.owner_revoked"
+    );
+    t3dd_base::error_code!(
         /// What was asked does not exist on this platform.
         pub UNSUPPORTED_ON_PLATFORM = "task.unsupported_on_platform"
     );
@@ -97,6 +102,7 @@ pub mod codes {
         &THREAD_SPAWN_FAILED,
         &TOO_MANY_THREADS,
         &STOPPING,
+        &OWNER_REVOKED,
         &UNSUPPORTED_ON_PLATFORM,
         &WAIT_ON_WORKER,
         &WAIT_TAKEN,
@@ -138,6 +144,8 @@ pub enum TaskError {
     },
     /// `task.stopping`.
     Stopping,
+    /// `task.owner_revoked`: the life of the module that holds the handle has ended.
+    OwnerRevoked,
     /// `task.unsupported_on_platform`, with what.
     UnsupportedOnPlatform {
         /// What is missing.
@@ -228,6 +236,7 @@ impl HasErrorCode for TaskError {
             Self::ThreadSpawnFailed { .. } => codes::THREAD_SPAWN_FAILED,
             Self::TooManyThreads { .. } => codes::TOO_MANY_THREADS,
             Self::Stopping => codes::STOPPING,
+            Self::OwnerRevoked => codes::OWNER_REVOKED,
             Self::UnsupportedOnPlatform { .. } => codes::UNSUPPORTED_ON_PLATFORM,
             Self::WaitOnWorker => codes::WAIT_ON_WORKER,
             Self::WaitTaken => codes::WAIT_TAKEN,
@@ -273,6 +282,9 @@ impl fmt::Display for TaskError {
                 write!(f, "every place for {places} is taken")
             }
             Self::Stopping => f.write_str("the scheduler is stopping"),
+            Self::OwnerRevoked => {
+                f.write_str("the life of the module that holds this handle has ended")
+            }
             Self::UnsupportedOnPlatform { what } => {
                 write!(f, "{what} does not exist on this platform")
             }

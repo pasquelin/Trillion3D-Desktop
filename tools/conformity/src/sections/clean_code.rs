@@ -5,6 +5,10 @@
 //! takes the workspace's lints and sets none of its own; no byte order mark in front of a
 //! manifest.
 //!
+//! The handles a module opens and publishes through (`ModuleOpener`, `FactOutbox`) are not
+//! `Sync`, so that no step holds them: a lock, a queue between threads, a cell set once or a
+//! variable of a thread would make them shareable again, and that is refused outside the tests.
+//!
 //! The list of the boundary crates is read before the pass. The pass gives the section each file
 //! of Rust outside them, each configuration of Cargo and each manifest; the files an `include!`
 //! brings in that the repository does not list are read once the pass is done.
@@ -35,6 +39,23 @@ const CARGO_CONFIGURATIONS: &[&str] = &["config", "config.toml"];
 const LOWERING_OPTIONS: &[&str] = &["-A", "--allow", "--cap-lints", "--force-warn"];
 /// The levels of `unsafe_code` a project outside the workspace may keep.
 const KEPT_LEVELS: &[&str] = &["forbid", "deny"];
+
+/// The handles of a module that no step may hold (docs/design/core.md §3.7).
+const MODULE_HANDLES: &[&str] = &["ModuleOpener", "FactOutbox"];
+/// What makes a value that is `Send` shareable between threads, written on the same line as a
+/// handle of a module.
+const SHAREABLE: &[&str] = &[
+    "Mutex<",
+    "RwLock<",
+    "OnceLock<",
+    "LazyLock<",
+    "thread_local!",
+    "BoundedQueue<",
+    "Sender<",
+    "Receiver<",
+];
+/// What a path of the tests holds: a handle may be kept in a lock there, off any step.
+const TESTS_FOLDER: &str = "/tests/";
 
 /// What the section knows before the pass: the boundary crates.
 pub struct Setup {
@@ -117,6 +138,11 @@ impl Setup {
                 rust_source::read,
             );
             report(&file.path, &reading, found);
+            if let Some(text) = text
+                && !file.path.contains(TESTS_FOLDER)
+            {
+                shared_handles(&file.path, text, found);
+            }
             if let Ok(reading) = reading {
                 for target in &reading.included {
                     if let Some(target) = beside(&file.path, target)
@@ -183,6 +209,31 @@ fn report(path: &str, reading: &Result<rust_source::Reading, Unreadable>, found:
             ),
         );
     }
+}
+
+/// Refuses each line of `text` that puts a handle of a module in what makes it shareable.
+fn shared_handles(path: &str, text: &str, found: &mut Found) {
+    for (number, line) in numbered_lines(text) {
+        if shares_a_handle(line) {
+            found.error(
+                "module-handle-shared",
+                path,
+                number,
+                "a handle of a module (ModuleOpener, FactOutbox) in a lock, a queue, a cell set \
+                 once or a variable of a thread: a step could reach it; keep it in the module's \
+                 own value, or on one of its threads"
+                    .to_owned(),
+            );
+        }
+    }
+}
+
+/// Whether `line`, outside a comment, names a handle of a module and what makes it shareable.
+fn shares_a_handle(line: &str) -> bool {
+    let code = line.trim_start();
+    !code.starts_with("//")
+        && MODULE_HANDLES.iter().any(|handle| code.contains(handle))
+        && SHAREABLE.iter().any(|shareable| code.contains(shareable))
 }
 
 /// The path, relative to the root, of `target` written in the file at `path`.
@@ -424,6 +475,26 @@ mod tests {
         assert!(lowers_lints("-C opt-level=3 --cap-lints warn"));
         assert!(!lowers_lints("-Ctarget-cpu=native"));
         assert!(!lowers_lints("x-A"));
+    }
+
+    #[test]
+    fn a_module_handle_made_shareable_is_seen() {
+        // The lines are made here, so that this file never holds one the check refuses.
+        let &[opener, outbox] = MODULE_HANDLES else {
+            panic!("the two handles of a module");
+        };
+        let locked = format!("static KEPT: {}Option<{opener}>> = None;", SHAREABLE[0]);
+        assert!(shares_a_handle(&locked));
+        assert!(shares_a_handle(&format!(
+            "    outbox: {}{outbox}>,",
+            SHAREABLE[2]
+        )));
+        assert!(!shares_a_handle(&format!("    opener: {opener},")));
+        assert!(!shares_a_handle(&format!(
+            "    table: {}Vec<u32>>,",
+            SHAREABLE[0]
+        )));
+        assert!(!shares_a_handle(&format!("// {locked}")));
     }
 
     #[test]

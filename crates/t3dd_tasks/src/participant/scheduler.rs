@@ -36,6 +36,7 @@ use crate::counters::Counter;
 use crate::fixed::{BoxedBody, PooledTask, Posted, TaskKind, TaskPayload, TaskPool, TaskTraits};
 use crate::job::{JobRunner, JobSpawner, JobStatus};
 use crate::lane::{Lane, LaneReading, LaneSpec};
+use crate::opener::TaskOpener;
 use crate::queue::{Band, GlobalQueues, ParticipantMask, Shelf};
 use crate::sleep::{
     Sleep, calibrate_as_pinger, notify, prewake, refresh_spin, wake_all, wake_one_after_write,
@@ -1273,6 +1274,13 @@ impl Scheduler {
         JobSpawner::new(Arc::clone(&self.shared))
     }
 
+    /// What opens, off the frame, what a background work keeps beyond its end — lanes,
+    /// dedicated threads, tasks of fixed payload, timers — handed to the works the owner of
+    /// the scheduler chooses (the preparations of the modules).
+    pub fn task_opener(&self) -> TaskOpener {
+        TaskOpener::new(&self.shared)
+    }
+
     /// The state of energy: at start and at each change of the facts
     /// `power.low_power_mode` and `power.thermal_state`. The jobs of priority `Background`
     /// pause while it asks so.
@@ -1450,8 +1458,9 @@ impl Scheduler {
     /// at work yet — which a loaded machine may keep off the cores for long: it leaves at the
     /// first core it gets, having run nothing more — no task, no deadline it kept, no call to
     /// the sink of the performance hint, no measure — and
-    /// `StopReport::workers_left` counts it. The tasks still queued are dropped with the last
-    /// holder of the scheduler's state.
+    /// `StopReport::workers_left` counts it. The jobs in steps and the boxed tasks still
+    /// queued are dropped by the stop, never run; the other tasks still queued, which hold
+    /// only words, go with the last holder of the scheduler's state.
     pub fn stop(mut self) -> StopReport {
         self.stop_workers()
     }
@@ -1486,6 +1495,10 @@ impl Scheduler {
             }
             // Nobody waits any more: a worker of service that leaves later wakes no one.
             shared.waiter_waits.store(false, Ordering::SeqCst);
+            // The jobs in steps left in the table, and the boxed tasks left queued, fall now,
+            // not with the shared state, which one of them may hold.
+            crate::job::drop_left(shared);
+            shared.pool.drop_left();
         }
         StopReport {
             workers_left: workers_in_place(shared),

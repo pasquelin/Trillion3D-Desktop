@@ -1,0 +1,379 @@
+//! What opens, off the frame, what a background work keeps beyond its own end: lanes,
+//! dedicated threads, tasks of fixed payload and timers. A clonable handle on the shared state
+//! of the scheduler, given only to whom the owner of the scheduler hands it — never to a node of
+//! a step, where opening a lane would allocate.
+//!
+//! Each opening calls the very function `Scheduler` calls, so it refuses with the same errors.
+//! A thread or a timer may be opened for a module: the tables of the scheduler then note the
+//! module, and `close_owned` closes, after the stop of that module, what it still holds.
+//! It holds the shared state of the scheduler weakly: a work of the background that keeps it —
+//! a preparation still queued in the scheduler's own tables — never keeps the scheduler alive,
+//! and once the scheduler is gone every opening is refused with `task.stopping`.
+//! Its cost: one clone of a weak count when it is handed out; at each opening, one upgrade of
+//! that count, off the frame.
+
+use std::sync::{Arc, Weak};
+
+use t3dd_base::{ModuleName, NanoDuration};
+
+use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
+use crate::lane::{Lane, LaneSpec};
+use crate::participant::{Poster, Shared, TaskError, post};
+use crate::queue::Band;
+use crate::threads::{DedicatedContext, DedicatedSpec, DedicatedThread, TaskOwner, ThreadWatch};
+use crate::timer::{TimerHandle, TimerSpec};
+
+/// What `TaskOpener::close_owned` did for a life of a module: the timers it disarmed, the
+/// threads it asked to stop because nobody had, and a watch of every thread of the life still
+/// running, asked by its module or by the close. The caller waits on these watches, never on
+/// the threads: a thread is reported only if it still runs past the time its module gives its
+/// threads to end, so a thread that ends by itself soon after — its channel closed by the
+/// stop — is never reported.
+#[derive(Debug, Default)]
+pub struct OwnedReport {
+    /// The timers of the module still armed, disarmed.
+    pub timers_disarmed: u32,
+    /// The threads of the life still running that nobody had asked to stop, asked now.
+    pub threads_asked: u32,
+    /// A watch of every thread of the life still running. The caller's vector, which the close
+    /// adds to: reserved by the caller for every thread a life may hold, the close allocates
+    /// nothing.
+    pub still_running: Vec<ThreadWatch>,
+}
+
+/// Opens, off the frame, what a background work keeps (`Scheduler::task_opener`): it holds the
+/// shared state of the scheduler weakly, so it keeps neither the workers going nor the state
+/// alive; once the scheduler stops, every opening is refused with `task.stopping`.
+#[derive(Clone)]
+pub struct TaskOpener {
+    shared: Weak<Shared>,
+}
+
+impl TaskOpener {
+    /// The opener over `shared`.
+    pub(crate) fn new(shared: &Arc<Shared>) -> Self {
+        Self {
+            shared: Arc::downgrade(shared),
+        }
+    }
+
+    /// The shared state, while the scheduler lives.
+    fn shared(&self) -> Result<Arc<Shared>, TaskError> {
+        self.shared.upgrade().ok_or(TaskError::Stopping)
+    }
+
+    /// Opens a lane, as `Scheduler::open_lane`: it allocates the queue of the lane.
+    ///
+    /// # Errors
+    ///
+    /// `task.lane_table_full`, `task.stopping`.
+    pub fn open_lane(&self, spec: LaneSpec) -> Result<Lane, TaskError> {
+        crate::lane::open_lane(&self.shared()?, spec)
+    }
+
+    /// Starts a dedicated thread through the provider, as `Scheduler::spawn_dedicated`.
+    ///
+    /// # Errors
+    ///
+    /// `task.too_many_threads` past `task.max_dedicated_threads`; `task.thread_spawn_failed`.
+    pub fn spawn_dedicated(
+        &self,
+        spec: DedicatedSpec,
+        body: Box<dyn FnOnce(&DedicatedContext) + Send>,
+    ) -> Result<DedicatedThread, TaskError> {
+        crate::threads::spawn_dedicated(&self.shared()?, spec, body)
+    }
+
+    /// Starts a dedicated thread for the life `owner` of a module, as `spawn_dedicated`: the
+    /// list of the threads notes the module and its life, which `close_owned` and
+    /// `threads_alive` read.
+    ///
+    /// # Errors
+    ///
+    /// `task.too_many_threads` past `task.max_dedicated_threads`; `task.thread_spawn_failed`;
+    /// `task.stopping`.
+    pub fn spawn_dedicated_for(
+        &self,
+        owner: TaskOwner,
+        spec: DedicatedSpec,
+        body: Box<dyn FnOnce(&DedicatedContext) + Send>,
+    ) -> Result<DedicatedThread, TaskError> {
+        crate::threads::spawn_dedicated_for(&self.shared()?, (Some(owner), None), spec, body)
+    }
+
+    /// Starts one of several dedicated threads of the same spec — one per window, per output
+    /// or per device — for the life `owner` of a module, as `spawn_dedicated_for`: the list
+    /// shows it as `<name>-<index>`, and its body reads its index (`DedicatedContext::index`).
+    ///
+    /// # Errors
+    ///
+    /// As `spawn_dedicated_for`.
+    pub fn spawn_dedicated_indexed_for(
+        &self,
+        owner: TaskOwner,
+        spec: DedicatedSpec,
+        index: u32,
+        body: Box<dyn FnOnce(&DedicatedContext) + Send>,
+    ) -> Result<DedicatedThread, TaskError> {
+        crate::threads::spawn_dedicated_for(&self.shared()?, (Some(owner), Some(index)), spec, body)
+    }
+
+    /// The threads of the module `module` still running that a life before `before_instance`
+    /// opened: what a switch-on reads before it opens again what the life before held. Off the
+    /// frame: one walk of the list of the threads, under its lock; 0 once the scheduler is
+    /// gone.
+    pub fn threads_alive(&self, module: ModuleName, before_instance: u32) -> u32 {
+        self.shared.upgrade().map_or(0, |shared| {
+            shared.threads.alive_before(module, before_instance)
+        })
+    }
+
+    /// Posts a task of fixed payload from a thread that does not participate, as
+    /// `Scheduler::spawn_fixed`: on the global shelf of its band, refused when full.
+    ///
+    /// # Errors
+    ///
+    /// `task.pool_full`, `task.queue_full`, `task.stopping`.
+    pub fn spawn_fixed(
+        &self,
+        kind: &'static TaskKind,
+        payload: TaskPayload,
+        band: Band,
+    ) -> Result<(), TaskError> {
+        post(
+            &*self.shared()?,
+            PooledTask::Fixed { kind, payload },
+            band,
+            TaskTraits::default(),
+            Poster::Outside,
+        )
+        .map(drop)
+    }
+
+    /// Arms a timer, as `Scheduler::arm_timer`.
+    ///
+    /// # Errors
+    ///
+    /// `task.timer_table_full`, `task.timer_period_invalid`, `task.stopping`.
+    pub fn arm_timer(&self, spec: TimerSpec) -> Result<TimerHandle, TaskError> {
+        crate::timer::arm_timer(&*self.shared()?, spec, None)
+    }
+
+    /// Disarms a timer, as `Scheduler::disarm_timer`: after the return no departure begins; one
+    /// that runs ends. Whether it was armed.
+    pub fn disarm_timer(&self, timer: TimerHandle) -> bool {
+        self.shared
+            .upgrade()
+            .is_some_and(|shared| crate::timer::disarm_timer(&shared, timer, None))
+    }
+
+    /// Changes the period of a timer, from its next due on, as `Scheduler::retime_timer`.
+    /// Whether it is armed; a period of zero is refused.
+    pub fn retime_timer(&self, timer: TimerHandle, period: NanoDuration) -> bool {
+        self.shared
+            .upgrade()
+            .is_some_and(|shared| crate::timer::retime_timer(&shared, timer, period, None))
+    }
+
+    /// Closes what the life `owner` of a module still holds, after its stop: every timer of the
+    /// module still armed is disarmed (those of a life before were disarmed at its own stop);
+    /// every thread this life opened still running and never asked to stop is asked; a watch of
+    /// every thread of this life still running, asked before or now, goes to `report`, which
+    /// this call adds to. The threads of a life before are neither asked nor watched again. It
+    /// never waits for a thread. Off the frame: one walk of the timers (atomic reads) and one of
+    /// the threads, under the lock of their list; no allocation while `report.still_running`
+    /// has room.
+    pub fn close_owned(&self, owner: TaskOwner, report: &mut OwnedReport) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        report.timers_disarmed = report
+            .timers_disarmed
+            .saturating_add(crate::timer::close_owned_timers(&shared, owner.module));
+        crate::threads::close_owned_threads(
+            &shared,
+            owner,
+            &mut report.threads_asked,
+            &mut report.still_running,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroU32;
+    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::time::Duration;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    use t3dd_base::{ModuleName, NanoDuration, Nanos};
+    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+
+    use crate::{
+        Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec, LaneSpec, Scheduler,
+        SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, ThreadKind, TimerSpec,
+    };
+
+    /// The bound of a wait for something that must come: past it, the test fails instead of
+    /// hanging. Only a hang reaches it; a slow machine does not change the result.
+    const WAIT_LIMIT: Duration = Duration::from_secs(60);
+
+    /// Waits until `done`, at most `WAIT_LIMIT`: whether it came.
+    fn until(mut done: impl FnMut() -> bool) -> bool {
+        let start = Instant::now();
+        while !done() {
+            if start.elapsed() > WAIT_LIMIT {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
+
+    /// Whether the fixed task the opener posted ran.
+    static FIXED_RAN: AtomicBool = AtomicBool::new(false);
+
+    fn mark_fixed(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+        FIXED_RAN.store(true, Ordering::Release);
+    }
+
+    static MARK_FIXED: TaskKind = TaskKind {
+        name: "test.opener.fixed",
+        run: mark_fixed,
+    };
+
+    /// Whether the element the lane of the opener received ran.
+    static LANE_RAN: AtomicBool = AtomicBool::new(false);
+
+    fn mark_lane(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
+        LANE_RAN.store(true, Ordering::Release);
+    }
+
+    static MARK_LANE: TaskKind = TaskKind {
+        name: "test.opener.lane",
+        run: mark_lane,
+    };
+
+    fn never(_ctx: &TaskContext<'_>, _payload: TaskPayload) {}
+
+    static NEVER: TaskKind = TaskKind {
+        name: "test.opener.timer",
+        run: never,
+    };
+
+    /// How far after the test a timer of the test is due: an hour, in nanoseconds.
+    const FAR_AHEAD_NS: u64 = 3_600_000_000_000;
+
+    /// A timer of `period` (`None`: one due), due far after the test.
+    fn timer(name: &'static str, now: Nanos, period: Option<NanoDuration>) -> TimerSpec {
+        TimerSpec {
+            name,
+            module: ModuleName("test"),
+            kind: &NEVER,
+            payload: TaskPayload([0; 4]),
+            first_due: Nanos(now.0.saturating_add(FAR_AHEAD_NS)),
+            period,
+            tolerance_ns: None,
+        }
+    }
+
+    fn machine() -> CpuTopology {
+        let description = TopologyDescription::of_levels(
+            vec![LevelDescription::cores("Performance", 4)],
+            128,
+            16_384,
+        );
+        match CpuTopology::from_description(&description) {
+            Ok(topology) => topology,
+            Err(error) => panic!("a test topology: {error}"),
+        }
+    }
+
+    /// Each opening of the opener lands in the state of the scheduler that gave it — what it
+    /// opens, the scheduler lists, and what one arms, the other disarms — refuses as the
+    /// scheduler refuses, and is refused once the scheduler stopped.
+    #[test]
+    fn task_opener_opens_like_the_scheduler() -> Result<(), TaskError> {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &machine())?;
+        let opener = scheduler.task_opener().clone();
+
+        let lane = opener.open_lane(LaneSpec {
+            name: "test.opener.lane",
+            max_concurrent: NonZeroU32::MIN,
+            capacity: NonZeroU32::MIN,
+            band: Band::Deferred,
+        })?;
+        let lanes = scheduler.lane_list();
+        assert!(lanes.iter().any(|lane| lane.name == "test.opener.lane"));
+        lane.push(&MARK_LANE, TaskPayload([0; 4]), None)?;
+        assert!(until(|| LANE_RAN.load(Ordering::Acquire)));
+
+        opener.spawn_fixed(&MARK_FIXED, TaskPayload([0; 4]), Band::Deferred)?;
+        assert!(until(|| FIXED_RAN.load(Ordering::Acquire)));
+
+        let (release, released) = mpsc::channel::<()>();
+        let thread = opener.spawn_dedicated(
+            DedicatedSpec {
+                name: "test-opener-dedicated",
+                role: DedicatedRole::Service,
+                class: None,
+                stack_bytes: None,
+                occupancy: CoreOccupancy::Sleeping,
+            },
+            Box::new(move |_context| {
+                let _ = released.recv();
+            }),
+        )?;
+        assert!(scheduler.thread_list().iter().any(|record| {
+            record.name == "test-opener-dedicated"
+                && record.kind == ThreadKind::Dedicated(DedicatedRole::Service)
+        }));
+        drop(release);
+        assert!(until(|| thread.is_finished()));
+
+        let now = scheduler.clock().now();
+        let armed = opener.arm_timer(timer("test.opener.armed", now, None))?;
+        assert!(
+            scheduler
+                .timer_list()
+                .iter()
+                .any(|reading| reading.name == "test.opener.armed")
+        );
+        assert!(scheduler.disarm_timer(armed), "the scheduler disarms it");
+        assert!(!opener.disarm_timer(armed), "already disarmed");
+        let other = scheduler.arm_timer(timer("test.opener.other", now, None))?;
+        assert!(opener.disarm_timer(other), "the opener disarms it");
+
+        let zero = Some(NanoDuration(0));
+        let by_scheduler = scheduler.arm_timer(timer("test.opener.zero", now, zero));
+        let by_opener = opener.arm_timer(timer("test.opener.zero", now, zero));
+        assert!(matches!(by_scheduler, Err(TaskError::TimerPeriodInvalid)));
+        assert!(matches!(by_opener, Err(TaskError::TimerPeriodInvalid)));
+
+        let _ = scheduler.stop();
+        let lane_after = opener.open_lane(LaneSpec {
+            name: "test.opener.late",
+            max_concurrent: NonZeroU32::MIN,
+            capacity: NonZeroU32::MIN,
+            band: Band::Deferred,
+        });
+        assert!(matches!(lane_after, Err(TaskError::Stopping)));
+        let timer_after = opener.arm_timer(timer("test.opener.late", now, None));
+        assert!(matches!(timer_after, Err(TaskError::Stopping)));
+        let fixed_after = opener.spawn_fixed(&MARK_FIXED, TaskPayload([0; 4]), Band::Deferred);
+        assert!(matches!(fixed_after, Err(TaskError::Stopping)));
+        let mut report = crate::OwnedReport::default();
+        let owner = crate::TaskOwner {
+            module: ModuleName("test"),
+            instance: 1,
+        };
+        opener.close_owned(owner, &mut report);
+        assert_eq!((report.timers_disarmed, report.threads_asked), (0, 0));
+        Ok(())
+    }
+}

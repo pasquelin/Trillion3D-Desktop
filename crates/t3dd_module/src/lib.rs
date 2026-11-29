@@ -1,0 +1,62 @@
+//! The contract of the engine's modules and the host that runs them.
+//!
+//! Work package P1. Design: `docs/design/core.md` (§3.6, §3.7, §4).
+//!
+//! Every feature of the engine is a module a project chooses: a module not chosen is not in
+//! the game; a module chosen and switched off costs nothing to an image. A module declares by
+//! data what it brings, prepares in the background what is long, is installed at a service
+//! point of the frame, and stops in the reverse order of its start.
+//!
+//! - [`contract`]: what a module implements, and the entry of the generated list that names
+//!   it ([`PresentModule`]).
+//! - [`declarations`]: what its step `declare` gives back.
+//! - [`prepare`]: what its step `prepare` reads.
+//! - [`opener`]: what it opens of the scheduler, out of a step, under its own name.
+//! - [`facts`]: the facts it gives, published through its outbox.
+//! - [`offer`]: a value passed from a module required to the module that requires it.
+//! - [`settings`]: the settings of the host of the modules.
+//! - [`output`]: what its installation registers, and what its stop gives back.
+//! - [`fingerprint`]: its load fingerprint, checked before a module is loaded in another's
+//!   place.
+//! - [`state`]: its state in a host.
+//! - [`host`]: the host of the modules of a program: their order, their declarations, their
+//!   steps, their states and history.
+//! - [`commands`]: the commands `module.*`, which read the board of the host and ask its
+//!   switches.
+//! - [`service`]: the nodes of the modules in the service lot of a track, and the graphs of a
+//!   track compiled for its modules.
+
+pub mod codes;
+pub mod commands;
+pub mod contract;
+pub mod declarations;
+pub mod facts;
+pub mod fingerprint;
+pub mod host;
+pub mod offer;
+pub mod opener;
+mod order;
+pub mod output;
+pub mod prepare;
+pub mod service;
+pub mod settings;
+pub mod state;
+
+pub use contract::{
+    BuildMark, InitialState, ModuleDefinition, PreparedModule, PresentModule, RunningModule,
+    ServiceContext,
+};
+pub use declarations::{DeclaredAccount, DeclaredChannel, DeclaredKeys, ModuleDeclarations};
+pub use facts::FactOutbox;
+pub use fingerprint::{FINGERPRINT_PART_BYTES, LoadFingerprint, check_load_fingerprint};
+pub use host::{
+    ChangeCause, HostDeclarations, ModuleBoard, ModuleChange, ModuleHost, ModuleHostValues,
+    PresentNames, RecordedState, ServeLent, ServeReport, Switch,
+};
+pub use offer::OfferLease;
+pub use opener::{ModuleOpener, ServiceRequester};
+pub use output::{HeldResource, LeftKinds, LeftOver, StartOutput, StopContext};
+pub use prepare::{PrepareContext, PrepareInputs};
+pub use service::{ModuleServiceNode, ModuleTrimNode};
+pub use settings::ModuleStateSettings;
+pub use state::ModuleState;

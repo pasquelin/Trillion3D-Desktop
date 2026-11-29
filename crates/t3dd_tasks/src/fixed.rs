@@ -281,6 +281,15 @@ impl TaskPool {
         WaitFor::Wait
     }
 
+    /// Drops every boxed task still queued, once the workers left the scheduler that stops:
+    /// a body may hold what holds the scheduler, and falls now rather than never. A task of
+    /// fixed payload holds only words. At the stop only: one walk of the boxed slots.
+    pub(crate) fn drop_left(&self) {
+        for cell in &self.boxes {
+            drop(cell.pop());
+        }
+    }
+
     /// The slots in use now: a reading for the status.
     pub(crate) fn in_use(&self) -> usize {
         self.slots
