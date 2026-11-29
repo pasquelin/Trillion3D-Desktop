@@ -3394,6 +3394,33 @@ mod tests {
         assert_eq!(opened.service.commits(), commits + 1);
     }
 
+    /// A commit made by `make_resident` counts as a service point's (P82): a resource taken out of
+    /// the set before it is given back after it, without a service point; and the service point
+    /// after, nothing changed since, commits nothing.
+    #[test]
+    fn a_heap_commit_counts_for_a_released_resource() {
+        let Some(mut opened) = metal3() else {
+            return;
+        };
+        let slot = buffer(&opened.device, MemoryKind::Device, BufferUsage::COPY_SOURCE);
+        opened.service.service(&opened.device).must();
+        opened.device.retire(slot).must();
+        settle(&mut opened);
+        assert_eq!(
+            opened.service.release(&opened.device, slot),
+            Err(ReleaseRefusal::NotYet(NotYet::StepPoint))
+        );
+        let commits = opened.service.commits();
+        let heap = opened.device.create_heap(&TEST_HEAP).must();
+        let creator = opened.service.make_resident(&opened.device, heap).must();
+        assert_eq!(opened.service.commits(), commits + 1);
+        opened.service.release(&opened.device, slot).must();
+        opened.service.service(&opened.device).must();
+        assert_eq!(opened.service.commits(), commits + 1, "nothing left to commit");
+        // The heap goes back by the way back of the service point.
+        drop(creator);
+    }
+
     /// `watcher_outlives_its_armed_notifications` (P81): a watcher whose notifications all ran
     /// lets its blocks go when it dies; one that dies with a notification still armed gives its
     /// listener and blocks to the device; the device gives them back after its one wait if

@@ -573,6 +573,15 @@ impl ServiceCore {
         }
     }
 
+    /// Commits the set now, off the service point: counted as the service point's commits are, so
+    /// that a resource waiting for the next commit is given back after this one, and what left the
+    /// set before is committed with it.
+    fn commit_now(&mut self) {
+        self.residency.0.commit();
+        self.commits += 1;
+        self.removed = false;
+    }
+
     fn make_resident(
         &mut self,
         device: &BridgeDevice,
@@ -583,7 +592,7 @@ impl ServiceCore {
             return Err(BridgeError::WrongDevice);
         }
         self.residency.0.addAllocation(heap.heap.allocation());
-        self.residency.0.commit();
+        self.commit_now();
         Ok(HeapCreator {
             heap: heap.heap,
             anchor: heap.anchor,
@@ -609,7 +618,7 @@ impl ServiceCore {
         match table.release(heap.anchor, &reached, &mut |_, anchor| drop(anchor)) {
             Ok(_) => {
                 self.residency.0.removeAllocation(heap.heap.allocation());
-                self.residency.0.commit();
+                self.commit_now();
                 // Given back here: nothing goes to the way back, which keeps its places for the
                 // heaps let go (P182).
                 heap.disarm();
