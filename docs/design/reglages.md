@@ -3510,6 +3510,13 @@ Réglages ajoutés au §9 par les points 19 et 22 :
 | 3 | (`core.md` amendement 25 point 42) **le défaut d'une clé peut venir du manifeste d'un module** : texte d'origine `manifest: <clé du manifeste>` (ici `manifest: initial-state`), avec le module dans `KeyDefault::module` ; `setting.coverage.check` ne cherche pas de constante pour une telle clé et la range sous la sorte « manifeste » ; le schéma, le manuel généré et `setting.describe` disent la même origine. Lot : `core-L6`, exception sur le seul fichier de `t3dd_settings` qui fait la jointure des défauts de clé (l'auteur le nomme) | §3.3, §3.15 |
 | 4 | (`core.md` amendement 25 point 46, performance) `SettingsRegistry::changed_set(&self, rank: usize) -> Option<(&'static SettingSetDecl, &FieldBits, &dyn SettingSetValue)>` : un ensemble changé par son rang, une lecture, sans parcours. Test `a_changed_set_is_read_by_its_rank`. Lot : `core-L6`, exception sur `crates/t3dd_settings/src/registry/mod.rs`, cette seule lecture | §4 |
 
+**Amendement 22 (2026-11-29, validé par DEC-233)** : ce que la reprise du contrat des modules demande à ce design (`core.md` amendement 25 points 56 à 67) : un module peut fournir un fait ; un compteur de génération des faits. Conformité de ces lignes à faire. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | (B4 ; **précise** §3.6) **Le fournisseur d'un fait peut être un module** : `KnownFact::provider` porte alors le nom du module (`gpu`, `window`) ; la ligne qu'un design de P2 ajoute à `KNOWN_FACTS` le nomme. Un module publie ses faits par `FactOutbox` (`core.md` amendement 25 point 59) et la façade les remet au registre en `SettingsEntry::Facts`, comme les siens. Rien ne change dans le registre | §3.6 |
+| 2 | (B4) `SettingsRegistry::facts_generation(&self) -> u64` : un compteur, augmenté quand une entrée de faits change au moins une valeur, faits mûris compris (`setting.fact_settle_ms`). Une lecture, rien de plus à l'application qu'une addition quand une valeur change. Essai : `facts_generation_moves_only_on_a_change` (fichier d'essai neuf `crates/t3dd_settings/tests/facts_generation.rs`). Lot : `core-L6`, exception sur `crates/t3dd_settings/src/registry/mod.rs` et sur le seul endroit qui applique une entrée de faits (`registry/engine.rs`) | §3.10, §4 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

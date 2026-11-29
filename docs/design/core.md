@@ -5104,6 +5104,18 @@ Ce que cela change pour le mainteneur : dès la fusion des lots de levée et de 
 | 53 | **Les lots.** `core-L6` finit ce qu'emploient les lots de la fenêtre et la façade : points 38 à 42, 44 à 47, 50, et les écarts temporaires des points 48 et 49. Le lot neuf **`core-L6b`** prend le point 43 et la fin du point 48 ; `commandes-L15` prend `commandes.md` amendement 39 points 1, 2 et la fin du point 49. Ni `core-L6b` ni `commandes-L15` ne précèdent un lot de la fenêtre ; tous deux précèdent la porte de P1 | §14 |
 | 54 | (demandé par `ordonnanceur.md` amendement 29 point 10, 2026-11-29) **Un module inscrit sa tâche d'amorçage à sa préparation** : `PrepareContext::enlist_priming(&mut self, kind: &'static PrimingKind, payload: TaskPayload) -> Result<Priming, TaskError>` (le nom du module rempli par le contexte), qui délègue à `TaskOpener::enlist_priming(&self, spec: PrimingSpec) -> Result<Priming, TaskError>` (`crates/t3dd_tasks/src/opener.rs`, exception). Le module garde le `Priming` dans son module préparé puis dans son état de marche ; **rien au registre de l'arrêt** : l'inscription tombe avec le module, comme une voie. Essai `a_priming_enlisted_at_prepare_falls_with_its_module`. Lot neuf **`modules-amorcage`**, après `core-L6` et `tasks-amorcage` ; `gpu-L3` l'attend | §4, §14 |
 | 55 | (conformité des points 37 à 53, 2026-11-29 : **non conforme**, quatre bloquants, treize majeurs, douze mineurs) **Les points 37 à 53 sont repris par un architecte ; seul ce que la reprise confirme se code.** Les bloquants : (1) « S3 n'installe que si le lot porte les graphes de la génération courante » (point 45), codé à la lettre, empêche d'allumer un module en marche (les graphes arrivent d'ordinaire avant la fin de la préparation, puis plus aucun lot ne les porte) ; (2) « nœuds seulement si un module est présent » (point 44) laisse sans preneur les ensembles changés d'un hôte qui a des pistes et aucun module (contre le point 46) ; (3) la règle de l'arrêt des fils dédiés (point 47) ne se code pas avec ce que l'ordonnanceur donne, et compterait un faux reste à chaque arrêt ; (4) rien dans le contrat ne permet à un module de publier un fait ni d'apprendre qu'un fait a changé. **Aucun lot ne part du contrat avant la reprise** : `gpu-L1` et `entrees-L1` n'écrivent d'ici là que ce qui n'emploie pas `t3dd_module` | §3.7, §4, §14 |
+| 56 | (reprise des points 37 à 53 après leur conformité, étape A ; **remplace** le point 37 et **précise** le point 55) **Le contrat des modules est celui du bloc de la point 67**, en une fois : ce qu'un module a en main pour déclarer, préparer, ouvrir hors de la frame, publier et lire des faits, s'installer, être prévenu, se vider et s'arrêter. `gpu-L1`, `entrees-L1` et `commandes-L3` écrivent contre lui. Il ne change plus sans amendement nommé. Le point 55 est levé pour le contrat ; il tient pour ce que l'étape B reprend (l'hôte, la façade) | §4 |
+| 57 | (M4, M5 ; **remplace** le point 38 pour ce qui ouvre, et la phrase « `install` n'ouvre rien de cela ») **`ModuleOpener` : ce qu'un module ouvre, quand et d'où.** `PrepareContext::opener(&self) -> &ModuleOpener` ; le module clone la poignée (`Clone + Send + Sync`) et la garde dans sa valeur préparée, puis dans son état de marche, ou sur ses propres fils. Elle tient un `TaskOpener` et le nom du module, et offre, chacune déléguant à `TaskOpener` (`ordonnanceur.md` amendement 30 point 1) : `open_lane(LaneSpec) -> Result<Lane, TaskError>` ; `spawn_dedicated(DedicatedSpec, Box<dyn FnOnce(&DedicatedContext) + Send>) -> Result<DedicatedThread, TaskError>` (le fil est marqué au nom du module) ; `arm_timer(TimerSpec) -> Result<TimerHandle, TaskError>` (`TimerSpec::module` est remplacé par le nom du module) ; `retime_timer(TimerHandle, NanoDuration) -> bool` ; `disarm_timer(TimerHandle) -> bool` ; `spawn_fixed(&'static TaskKind, TaskPayload, Band) -> Result<(), TaskError>` ; `enlist_priming(&'static PrimingKind, TaskPayload) -> Result<Priming, TaskError>` (**précise** le point 54 : l'inscription passe par la poignée, au nom du module ; la ligne de `PrepareContext` du point 54 devient `ctx.opener().enlist_priming(…)`). **D'où** : partout **hors d'un pas** ; dans un nœud d'un graphe de pas, `TaskOpener` refuse avec `task.open_in_step` (`ordonnanceur.md` amendement 30 point 1). Une préparation, `install`, `settings_changed`, `facts_changed`, `stop` (le nœud S3 tourne entre deux pas) et les fils du module le peuvent : un fil par fenêtre ou par sortie quand une surface naît, le fil de manette quand une manette arrive, une minuterie dont la période suit un réglage. **Ce qui ne s'y trouve pas** : un `TaskContext` complet. `PrepareContext` ne rend que `is_cancelled()`, `should_yield()`, `publish_progress(ratio, stage)` et `scratch()`, qui délèguent au contexte de la tâche de préparation. `tasks()` est retiré (il donnait `arm_timer`, `spawn_child` et `wake_service_at` hors de toute marque). **Ce qui n'est pas suivi à l'arrêt** : une voie, qui se ferme en tombant avec la valeur qui la tient ; une tâche fixe, qui tourne une fois et finit (sa fonction ne suppose jamais son module en marche) ; une inscription d'amorçage (point 54). **Coût** : une ouverture coûte ce que coûte l'appel de l'ordonnanceur, plus l'écriture du nom ; rien sur un pas. Essais : `opener_kept_after_prepare_opens_a_thread_later`, `opener_refuses_inside_a_step`, `prepare_context_gives_no_task_context` (un essai de compilation refusée, écrit comme les refus de la crate) | §3.7, §4 |
+| 58 | (B3 ; **remplace** le point 47, sauf sa règle « aucune voie d'inscription sans sa sorte au registre et sa vérification à l'arrêt », qui tient) **Le registre de l'arrêt des minuteries et des fils, ce sont les tables de l'ordonnanceur.** Rien n'est inscrit dans `t3dd_module` : chaque minuterie et chaque fil ouverts par `ModuleOpener` portent le nom du module dans la table de l'ordonnanceur. **À l'arrêt** : après le retour de `stop`, l'hôte appelle `TaskOpener::close_owned(module, &mut OwnedReport)` (`ordonnanceur.md` amendement 30 point 1). Effets : chaque minuterie encore armée du module est désarmée et comptée ; chaque fil vivant du module **qu'on n'a pas prié de s'arrêter** est prié par l'hôte et compté ; un fil **déjà prié** (par le module dans son `stop`, ce qui est la règle) **n'est pas compté**, et sa garde (`ThreadWatch`) passe dans la liste d'attente de l'hôte. Ce qui est compté sort dans `module.stop_left_over {kind, count}`, avec les sortes `timer` et `thread_not_asked`. **La liste d'attente** : à chaque lot de la piste principale où elle n'est pas vide, l'hôte relit chaque garde ; un fil fini en sort sans rien dire ; un fil vivant au-delà de `module.thread_stop_grace_ms` depuis la demande est compté une fois (`kind = thread_outlived_stop`), dit au journal avec son nom et la durée, puis sort de la liste. L'hôte ne joint jamais un fil et n'attend jamais au nœud S3. Pas de réveil propre : le contrôle se fait au prochain lot qui a lieu, et un fil perdu peut être dit tard quand tout dort ; c'est un diagnostic, rien n'en dépend. **Coût** : à l'arrêt seulement, le parcours de la table des minuteries (`task.max_timers` cases, des lectures atomiques) et de la liste des fils (sous le verrou que la table des fils prend déjà, hors de la frame) ; à chaque lot de la piste principale, le test d'une liste vide. **Réglage neuf** : `module.thread_stop_grace_ms`. Entier, en millisecondes, défaut 5 000. Provenance `reasoning:` : un fil dédié lit `should_stop` entre deux attentes bornées, et la plus longue attente d'arrêt qu'un design de P2 donne à un fil est la fermeture de l'appareil, `gpu.device.close_wait_ms`, 2 s par défaut ; la marge sépare un fil lent d'un fil perdu. Bornes 1 à 600 000. Machine `none`. Portée : l'hôte. Sources : projet, session, ligne de commande. Prise d'effet : immédiate, au prochain contrôle de la liste. Aucun niveau de rendu. Déclaré dans `ModuleStateSettings` (point 42) ; l'hôte le lit par ses propres ensembles changés au nœud S3. Essais : `a_thread_asked_to_stop_is_not_left_over`, `a_thread_not_asked_is_asked_and_counted`, `a_thread_outliving_its_grace_is_said_once`, `a_forgotten_timer_is_disarmed_and_counted` ; `module_restart_leaves_nothing` les reprend | §3.16 point 5, §4, §9 |
+| 59 | (B4 ; **ajoute** au §3.7 et au §4) **Un module fournit des faits et en lit.** **Déclarer** : `ModuleDeclarations::fact(&mut self, name: &'static str)`, un fait entier ou une famille `préfixe.*`, chacun présent dans `KNOWN_FACTS` avec ce module pour fournisseur (`KnownFact::provider`, `reglages.md` amendement 22 point 1) ; `ModuleDeclarations::reads_fact(&mut self, name: &'static str)`, un fait ou une famille dont le module veut être prévenu en marche. La fusion des déclarations refuse : un fait absent de `KNOWN_FACTS` (`module.fact_unknown`), un fait dont le fournisseur inscrit n'est pas ce module (`module.fact_not_its_own`), un fait déclaré par deux modules (`module.fact_owned_twice`, les deux nommés). **Publier** : `PrepareContext::facts_out(&self) -> &FactOutbox` ; le module clone et garde la boîte (`Clone + Send + Sync`). `FactOutbox::publish(&self, name: &'static str, value: FactValue) -> Result<(), EngineError>` refuse un nom que le module n'a pas déclaré (`module.fact_not_declared`). Permis à tout moment **hors d'un pas** : préparation (les faits `gpu.*` de l'appareil trouvé), installation, nœud S3, fils du module (les faits `display.*` sur le fil des fenêtres). Le dernier publié d'un nom l'emporte. **Le chemin** : chaque module a dans le tableau partagé (`ModuleBoard`) une boîte de faits en attente (un `FactSet` sous un verrou court, avec un drapeau « en attente ») ; un drapeau commun dit qu'une boîte attend. `publish` pose la valeur, lève les deux drapeaux et réveille le conducteur par le réveil que la façade a posé une fois sur le tableau (`ModuleBoard::set_wake(WakeHandle)`). La façade dit `ServiceDemand::FACTS` quand le drapeau commun est levé, et relève les boîtes dans `ServiceSource::settings_entries` (`ModuleBoard::take_facts(&self, into: &mut FactSet)`), qui devient une entrée `SettingsEntry::Facts` du lot. Le relevé **ne prend jamais un verrou en attente** : une boîte que son module écrit à cet instant est laissée, avec son drapeau, au lot suivant. **Pourquoi un verrou court plutôt qu'une file** : un fait est un état, le dernier compte ; une file sans verrou perdrait des valeurs une fois pleine et demanderait un réglage de capacité. Le verrou n'est jamais pris sur un pas, et le relevé ne l'attend jamais. **À l'arrêt et à l'abandon**, l'hôte publie absents les faits du module (les faits entiers ; pour une famille, ceux du module que le registre tient). **Au démarrage**, les faits publiés pendant `prepare_all` partent dans le premier lot (la façade relève les boîtes avant lui). **Coût** : un lot qui n'a rien de publié paie une lecture atomique (le drapeau commun) ; une publication coûte le verrou, l'écriture du `FactSet` (une allocation pour un nom neuf, hors d'un pas) et un réveil. Essais : `a_fact_published_reaches_the_registry`, `a_fact_not_declared_is_refused`, `a_fact_of_another_provider_is_refused`, `facts_of_a_stopped_module_go_absent`, `nothing_published_costs_one_load` | §3.6, §3.7, §4 |
+| 60 | (B4, le sens inverse) **Un module en marche apprend qu'un fait qu'il lit a changé** : `RunningModule::facts_changed(&mut self, changed: &[&'static str], facts: &FactSet, ctx: &mut ServiceContext<'_>)`, avec un corps vide par défaut. Il est appelé au nœud S3 du lot de la piste principale, après `settings_changed`, pour chaque module dont un fait lu (`reads_fact`) a changé, avec la liste des noms changés. **Comment** : le registre tient une génération des faits (`reglages.md` amendement 22 point 2). À chaque lot, S3 la compare à la dernière vue. Si elle a bougé, il compare, pour chaque fait lu par un module en marche, la valeur du registre à la dernière que l'hôte a vue (une copie par fait lu, gardée depuis la déclaration), puis prévient les modules concernés. La liste des noms changés se fait dans un tampon réservé à la déclaration (autant de places que de faits lus), sans allocation. C'est aussi ce que la relecture des besoins de `core-L6b` emploiera (point 43). **Coût** : au repos, une comparaison d'entiers par lot de la piste principale ; quand des faits ont changé, une comparaison par fait lu et un appel par module concerné. Essais : `a_module_is_told_the_facts_it_reads`, `a_fact_it_does_not_read_tells_it_nothing` | §3.7, §4 |
+| 61 | (M2, M3 ; **précise** l'étape 4 de « Le démarrage en parallèle » du §3.7) **Une préparation rend toujours une issue, et ce qu'elle a ouvert se referme.** La tâche de préparation tient un **garde** : s'il est détruit sans que la tâche ait rendu son issue (panique avec le déroulement de pile, travail abandonné, ordonnanceur qui s'arrête), sa destruction rend l'issue « interrompue » (`module.prepare_interrupted`, code neuf au §9) ; l'attente de `prepare_all` et le nœud S3 la reçoivent comme un échec. Sous une construction `panic = "abort"`, il n'y a rien à rendre : le programme s'arrête. Aucun `unsafe`, aucun `catch_unwind` : la destruction du garde suffit. **Abandon** : chaque fois qu'une valeur préparée est jetée sans installation (préparation en échec ou interrompue, extinction demandée avant l'installation, échec d'un autre module du même rang, arrêt du moteur), l'hôte fait pour ce module ce qu'il fait après un `stop` : `close_owned` (point 58) et les faits rendus absents (point 59). L'état revient à « éteint » avec la cause `Failure` ; il ne reste jamais « en démarrage ». Essais : `panicking_preparation_fails_the_start`, `panicking_preparation_while_running_leaves_the_module_off`, `abandoned_preparation_closes_what_it_opened` | §3.7, §9 |
+| 62 | (M8 ; **retire** du point 45 la phrase « Un module qui a plusieurs variantes déclare tous ses systèmes et garde inactifs ceux qu'il n'emploie pas ») **Un système déclaré est un nœud du graphe de pas tant que son module est allumé**, planifié à chaque pas. Un module dont une partie ne sert que sur certaines machines ou certains réglages la met dans **un autre module**, qui le requiert (`requires`) et que le projet allume ou non (`module.*.initial_state`, `needs`). Ainsi, ce qui ne sert pas n'est dans aucun graphe. Écarté : une présence par système (une lecture de plus par nœud et par pas, et une seconde règle de présence) ; laisser les systèmes inutiles finir sur place (un nœud planifié pour rien à chaque pas, DEC-080). Essai : sans objet (règle de découpage, relue par la conformité de chaque module) | §3.7 |
+| 63 | (**précise** le point 39) `check_load_fingerprint(module: ModuleName, expected: &LoadFingerprint, found: &LoadFingerprint) -> Result<(), EngineError>` : inchangé. Essai : `load_fingerprint_mismatch_refused_readably` (déjà écrit) nomme le module | §4 |
+| 64 | (**précise** le point 40) `memory_account` rend un `Result` et `family` existe : inchangés. Essais : `memory_account_twice_gives_the_same`, `families_and_their_budget_keys_come_from_the_modules` (déjà écrit) | §4 |
+| 65 | (**précise** le point 45 pour ce qui est du contrat) `ModuleDeclarations::system(&mut self, decl: &'static SystemDecl)` ; `StartOutput` ne porte que des ressources (`resource(HeldResource)`) ; les nœuds de graphe d'un module n'existent pas en P1. Essai : `declared_systems_enter_the_graph_before_install` (les systèmes d'un module demandé sont dans `step_systems` avant son installation) | §4 |
+| 66 | (**précise** les points 41 et 42 pour ce qui est du contrat) `PresentModule::needs` et `PresentModule::initial_state`, `InitialState { development, shipped }` et `InitialState::for_profile` : inchangés. Essai : `initial_state_follows_the_profile` | §4 |
+| 67 | **Le bloc des signatures publiques du contrat** (remplace, au §4, le bloc `t3dd_module` pour ce qu'il nomme) : il est écrit à la fin de cet amendement (« Bloc du point 67 ») | §4 |
 
 Réglages ajoutés au §9 (`EngineCoreSettings`) :
 
@@ -5151,6 +5163,108 @@ impl ServedBy {
     pub fn resolved(&self, set: &'static SettingSetDecl) -> Box<dyn Reflect>;
 }
 ```
+
+**Bloc du point 67 : les signatures publiques du contrat des modules** (esquisse de signatures, aucun corps ; remplace, au §4, le bloc `t3dd_module` pour ce qu'il nomme) :
+
+```rust
+// t3dd_module: the contract a module implements and what it is given
+pub struct PresentModule {
+    pub name: ModuleName, pub extra_domains: &'static [&'static str], pub requires: &'static [&'static str],
+    pub hosts: HostSet, pub switch_needs_admin: bool, pub module: &'static dyn ModuleDefinition,
+    pub reloadable: bool, pub fingerprint: LoadFingerprint,
+    pub needs: &'static [&'static str], pub initial_state: InitialState,
+}
+pub struct InitialState { pub development: bool, pub shipped: bool }
+impl InitialState { pub const fn for_profile(self, profile: HostProfile) -> bool; }   // Headless: development
+pub struct BuildMark(pub &'static str);
+
+pub trait ModuleDefinition: Send + Sync {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError>;                           // pure
+    fn prepare(&self, context: &mut PrepareContext<'_>) -> Result<Box<dyn PreparedModule>, EngineError>;
+}
+pub trait PreparedModule: Send {
+    fn install(self: Box<Self>, ctx: &mut ServiceContext<'_>, output: &mut StartOutput)
+        -> Result<Box<dyn RunningModule>, EngineError>;
+}
+pub trait RunningModule: Send {
+    fn trim(&mut self, scope: TrimScope, report: &mut TrimReport);
+    fn settings_changed(&mut self, set: &'static SettingSetDecl, changed: &FieldBits,
+                        values: &dyn SettingSetValue, ctx: &mut ServiceContext<'_>) {}
+    fn facts_changed(&mut self, changed: &[&'static str], facts: &FactSet, ctx: &mut ServiceContext<'_>) {}
+    fn stop(self: Box<Self>, context: &mut StopContext<'_>);
+}
+
+pub struct ModuleDeclarations;
+impl ModuleDeclarations {
+    pub fn new() -> Self;
+    pub fn commands(&mut self, set: &'static CommandSet);
+    pub fn settings(&mut self, set: &'static SettingSetDecl);
+    pub fn components(&mut self, set: &'static ComponentSet);
+    pub fn memory_account(&mut self, name: &'static str) -> Result<MemoryAccount, EngineError>;
+    pub fn journal_channel(&mut self, name: &'static str, default_level: JournalLevel);
+    pub fn family(&mut self, family: SystemFamily);
+    pub fn system(&mut self, decl: &'static SystemDecl);
+    pub fn fact(&mut self, name: &'static str);          // provided: a fact or a family `prefix.*`
+    pub fn reads_fact(&mut self, name: &'static str);    // told by facts_changed
+    // readers for the host: command_sets, setting_sets, component_sets, accounts, channels,
+    // families, systems, facts, read_facts, same_as
+}
+
+pub struct PrepareInputs;                                  // moved once into the preparation's task
+impl PrepareInputs { pub fn new(commands: Arc<Registry>, facts: FactSet) -> Self;
+                     pub fn with_settings(self, copy: Box<dyn SettingSetValue>) -> Self; }
+pub struct PrepareContext<'a>;
+impl PrepareContext<'_> {
+    pub fn module(&self) -> ModuleName;
+    pub fn commands(&self) -> &Registry;
+    pub fn facts(&self) -> &FactSet;
+    pub fn settings(&self, set: &'static SettingSetDecl) -> Option<&dyn SettingSetValue>;
+    pub fn opener(&self) -> &ModuleOpener;                 // clone it to keep it
+    pub fn facts_out(&self) -> &FactOutbox;                // clone it to keep it
+    pub fn is_cancelled(&self) -> bool;
+    pub fn should_yield(&self) -> bool;
+    pub fn publish_progress(&self, ratio: f32, stage: &'static str);
+    pub fn scratch(&self) -> &TaskScratch<'_>;
+}
+
+#[derive(Clone)] pub struct ModuleOpener;                  // Send + Sync; off a step only
+impl ModuleOpener {
+    pub fn open_lane(&self, spec: LaneSpec) -> Result<Lane, TaskError>;
+    pub fn spawn_dedicated(&self, spec: DedicatedSpec, body: Box<dyn FnOnce(&DedicatedContext) + Send>)
+        -> Result<DedicatedThread, TaskError>;
+    pub fn arm_timer(&self, spec: TimerSpec) -> Result<TimerHandle, TaskError>;   // spec.module set to the module
+    pub fn retime_timer(&self, timer: TimerHandle, period: NanoDuration) -> bool;
+    pub fn disarm_timer(&self, timer: TimerHandle) -> bool;
+    pub fn spawn_fixed(&self, kind: &'static TaskKind, payload: TaskPayload, band: Band) -> Result<(), TaskError>;
+    pub fn enlist_priming(&self, kind: &'static PrimingKind, payload: TaskPayload) -> Result<Priming, TaskError>;
+}
+#[derive(Clone)] pub struct FactOutbox;                    // Send + Sync; off a step only
+impl FactOutbox { pub fn publish(&self, name: &'static str, value: FactValue) -> Result<(), EngineError>; }
+
+pub use t3dd_frame::service::ServiceContext;               // { track, world }
+pub struct HeldResource { pub name: &'static str, pub remove: fn(&mut World) -> bool }
+pub struct StartOutput;
+impl StartOutput { pub fn new() -> Self; pub fn resource(&mut self, held: HeldResource); }
+pub struct StopContext<'a>;
+impl StopContext<'_> { pub fn track(&self) -> TrackId; pub fn world(&mut self) -> &mut World;
+                       pub fn remove_resource(&mut self, name: &str) -> bool; }
+
+pub struct LoadFingerprint { pub toolchain: [u8; 16], pub build_options: [u8; 16], pub api_catalog: [u8; 16] }
+pub fn check_load_fingerprint(module: ModuleName, expected: &LoadFingerprint, found: &LoadFingerprint)
+    -> Result<(), EngineError>;
+pub enum ModuleState { Absent, Off, On, Starting, Stopping, Blocked { capability: &'static str } }
+
+// t3dd_tasks (ordonnanceur.md, amendment 30 points 1 and 2): what ModuleOpener delegates to
+#[derive(Clone)] pub struct TaskOpener;
+#[derive(Clone)] pub struct ThreadWatch;                   // is_finished, stop_requested
+pub struct OwnedReport { pub timers_disarmed: u32, pub threads_asked: u32, pub still_running: Vec<ThreadWatch> }
+```
+
+Ce qui change dans ce bloc par rapport aux points 37 à 53 :
+- **ajoutés** : `ModuleOpener`, `FactOutbox`, `PrepareContext::opener`, `PrepareContext::facts_out`, la vue réduite (`is_cancelled`, `should_yield`, `publish_progress`, `scratch`), `ModuleDeclarations::fact` et `reads_fact`, `RunningModule::facts_changed`, et côté `t3dd_tasks` `ThreadWatch` et `OwnedReport` ;
+- **retirés** : `PrepareContext::tasks`, et les quatre ouvertures directes sur `PrepareContext` ; `PrepareInputs` ne porte plus de `TaskOpener` (l'hôte le tient : seconde étape de la reprise) ; `StopContext::remove_systems` (les systèmes sortent des graphes avec la génération).
+
+`CoreSettingsSink` reste une interface de l'hôte, pas du module : il est repris à la seconde étape de la reprise.
 
 **Amendement 26 (2026-11-27, validé par DEC-241)** : ce que la validation de `gpu.md` demande à ce design (sa question 6 ; réponse du mainteneur : `offload` actif par défaut). Le statut et le bloc « Validation » ne changent pas.
 
