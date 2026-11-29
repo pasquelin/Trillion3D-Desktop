@@ -19,8 +19,8 @@ design = "docs/design/gpu.md"
 # A boundary crate (docs/design/gpu.md §10, "Frontières non Rust"; DEC-083, DEC-086): it wraps
 # Metal and the presentation layer of the system, and nothing of the engine. It uses no crate
 # of the engine. Its code exists only on the Apple systems that have Metal (macOS, iOS and
-# iPadOS, tvOS, visionOS; not watchOS): its modules are behind the same condition in
-# `src/lib.rs`, and the crate is empty on every other system. No Cargo feature is tied to a
+# iPadOS, tvOS, visionOS; not watchOS): the crate is behind the same condition, at the root of
+# `src/lib.rs`, and empty on every other system. No Cargo feature is tied to a
 # platform (DEC-117): the target alone chooses.
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
 objc2 = { workspace = true }

@@ -39,165 +39,63 @@
 //! batch, which own it), on a wrapper of ours, as small as can be. The table of the
 //! native objects holds none (`arc-swap`).
 
-/// Puts each item it is given behind the condition of the Apple systems that have Metal.
-macro_rules! on_metal_systems {
-    ($($item:item)*) => {
-        $(
-            #[cfg(any(
-                target_os = "macos",
-                target_os = "ios",
-                target_os = "tvos",
-                target_os = "visionos"
-            ))]
-            $item
-        )*
-    };
-}
+// The crate exists only on the Apple systems that have Metal: one condition, here.
+#![cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
 
-// The modules, each behind the condition of the Apple systems that have Metal, declared outside
-// the macro so that `cargo fmt` follows them.
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
 mod autorelease;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
 mod cut;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
 mod device;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
 mod encode;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
 mod epoch;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
 mod event;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
 mod memory;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
 mod pool;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
 mod queue;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
 mod readback;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
 mod residency;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
 mod surface;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
 mod table;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
 mod times;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
 mod upload;
 
-on_metal_systems! {
-    // The surface of the crate: the functions of the audit it holds (F1 to F32) and the types
-    // they take and give; nothing else is public.
-    pub use cut::{Cut, PassStages};
-    pub use device::{
-        AdapterInfo, AppleFamily, BridgeDevice, DeviceId, FloorVerdict, OpenOptions, OpenedDevice,
-        adapters, kept_at_close, open,
-    };
-    pub use encode::{
-        BufferCopy, BufferToTexture, ClearColor, CommandPool, NativeBatch, ReadSource, SpentBatch,
-    };
-    pub use epoch::{BatchKind, KeptObjects, KeptStale, KeptVerifyError, ServiceReport};
-    pub use event::{WakeOutcome, Watcher};
-    pub use memory::{
-        BufferDesc, BufferUsage, HeapCreator, HeapDesc, MemoryKind, NewHeap, TextureDesc,
-        TextureFormat, TextureUsage, ViewDesc,
-    };
-    pub use pool::{BackgroundPool, FramePool, PoolCounts, PoolExhausted, PoolSizes, Reservoir};
-    pub use queue::{ApiPath, NativeQueue, NativeWait};
-    pub use readback::{MappedRead, ReadOutcome, ReadRingId, ReadSlot};
-    pub use residency::{ServiceError, ServicePoint};
-    pub use surface::{
-        APPLE_LINK_LATENCY_FRAMES, BridgeSurface, DisplayLinkControl, DisplayLinkDesc,
-        DisplayLinkSink, FinalCopy, FrameRateRange, HdrMetadata, LayerColorSpace, LayerDesc,
-        LayerExtent, LinkUpdate, MainThreadMarker, SurfaceCounters, SurfaceImage, SurfaceTimes,
-        create_surface, main_thread,
-    };
-    pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
-    pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};
-    pub use upload::{RegionOutcome, UploadFull, UploadRing, UploadSlice};
+// The surface of the crate: the functions of the audit it holds (F1 to F32) and the types
+// they take and give; nothing else is public.
+pub use cut::{Cut, PassStages};
+pub use device::{
+    AdapterInfo, AppleFamily, BridgeDevice, DeviceId, FloorVerdict, OpenOptions, OpenedDevice,
+    adapters, kept_at_close, open,
+};
+pub use encode::{
+    BufferCopy, BufferToTexture, ClearColor, CommandPool, NativeBatch, ReadSource, SpentBatch,
+};
+pub use epoch::{BatchKind, KeptObjects, KeptStale, KeptVerifyError, ServiceReport};
+pub use event::{WakeOutcome, Watcher};
+pub use memory::{
+    BufferDesc, BufferUsage, HeapCreator, HeapDesc, MemoryKind, NewHeap, TextureDesc,
+    TextureFormat, TextureUsage, ViewDesc,
+};
+pub use pool::{BackgroundPool, FramePool, PoolCounts, PoolExhausted, PoolSizes, Reservoir};
+pub use queue::{ApiPath, NativeQueue, NativeWait};
+pub use readback::{MappedRead, ReadOutcome, ReadRingId, ReadSlot};
+pub use residency::{ServiceError, ServicePoint};
+pub use surface::{
+    APPLE_LINK_LATENCY_FRAMES, BridgeSurface, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink,
+    FinalCopy, FrameRateRange, HdrMetadata, LayerColorSpace, LayerDesc, LayerExtent, LinkUpdate,
+    MainThreadMarker, SurfaceCounters, SurfaceImage, SurfaceTimes, create_surface, main_thread,
+};
+pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
+pub use times::{HISTORY_PARTS, PresentedKind, PresentedTime, PresentedTimesMode};
+pub use upload::{RegionOutcome, UploadFull, UploadRing, UploadSlice};
 
-    /// Keeps a native object until the end of the process: a count of it is taken and never
-    /// given back. For what the GPU may still read or write when its owner dies (P4).
-    pub(crate) fn keep_forever<T: objc2::Message>(object: &objc2::rc::Retained<T>) {
-        let _ = objc2::rc::Retained::into_raw(objc2::rc::Retained::clone(object));
-    }
+/// Keeps a native object until the end of the process: a count of it is taken and never
+/// given back. For what the GPU may still read or write when its owner dies (P4).
+pub(crate) fn keep_forever<T: objc2::Message>(object: &objc2::rc::Retained<T>) {
+    let _ = objc2::rc::Retained::into_raw(objc2::rc::Retained::clone(object));
 }
 
 /// A refusal of the boundary: the call was not made, nothing native was touched.
@@ -341,33 +239,15 @@ impl core::fmt::Display for BridgeError {
 
 impl std::error::Error for BridgeError {}
 
-// The helpers of the tests, under the condition of the tests that use them: on any other system
-// the crate is empty, and so are its tests.
 /// The helpers the tests of the crate share with its test binary (`tests/common.rs`).
-#[cfg(all(
-    test,
-    any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "visionos"
-    )
-))]
+#[cfg(test)]
 #[path = "../tests/common.rs"]
 pub(crate) mod common;
 
 /// What the tests share: a result taken whole, or the test fails with what it held; a flag
 /// raised when a thread of test ends, even by a failure, so that the threads waiting for it end
 /// too rather than spin.
-#[cfg(all(
-    test,
-    any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "visionos"
-    )
-))]
+#[cfg(test)]
 pub(crate) mod test_support {
     use core::sync::atomic::{AtomicBool, Ordering};
 
