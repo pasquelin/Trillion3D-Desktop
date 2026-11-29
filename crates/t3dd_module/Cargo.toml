@@ -36,8 +36,10 @@ t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }
 
 # For the tests only: a machine given rather than read, for the scheduler the preparations of
-# the witness modules run on.
+# the witness modules run on; the count of the allocations of one thread, for the test that
+# proves a service point with nothing to do allocates nothing.
 [dev-dependencies]
+allocation-counter = { workspace = true }
 t3dd_topology = { path = "../t3dd_topology" }
 
 [lints]

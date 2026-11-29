@@ -10,7 +10,7 @@ use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::MonotonicClock;
 use t3dd_module::{
     ChangeCause, LeftOver, ModuleDefinition, ModuleHost, ModuleState, PresentModule, ServeLent,
-    ServiceContext, Switch, codes,
+    ServeReport, ServiceContext, Switch, codes,
 };
 
 static ORDER_LOG: Log = Log::new();
@@ -376,6 +376,46 @@ fn switches_follow_requirements() -> Outcome {
         .read_after(0, |_, change| changes.push(change));
     let last = changes.last().ok_or("no change recorded")?;
     assert_eq!(last.cause, ChangeCause::Command { invocation: 10 });
+    scheduler.stop();
+    Ok(())
+}
+
+static REST_LOG: Log = Log::new();
+static IDLE: Witness = Witness {
+    name: "idle",
+    log: &REST_LOG,
+    fault: Fault::None,
+};
+static P_IDLE: PresentModule = present("idle", &[], &IDLE);
+
+/// Node S3 with nothing asked, no preparation ended and no settings service: no allocation, a
+/// thousand times over.
+#[test]
+fn serving_at_rest_allocates_nothing() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    REST_LOG.restart(5);
+    let mut host = prepared_host(&[&P_IDLE], &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    let mut served = ServeReport::default();
+    let counted = allocation_counter::measure(|| {
+        for _ in 0..1_000 {
+            served = host.serve(
+                &mut ctx,
+                ServeLent {
+                    settings: None,
+                    deadline: None,
+                },
+            );
+        }
+    });
+    assert_eq!(counted.count_total, 0);
+    assert_eq!(served, ServeReport::default());
     scheduler.stop();
     Ok(())
 }

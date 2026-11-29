@@ -1785,6 +1785,7 @@ dependencies = [
 name = "t3dd_module"
 version = "0.0.0"
 dependencies = [
+ "allocation-counter",
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
