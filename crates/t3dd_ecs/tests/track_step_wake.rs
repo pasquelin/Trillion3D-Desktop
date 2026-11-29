@@ -1,9 +1,10 @@
 //! The step of a world is the step of its track (docs/design/ecs.md §3.6): a deadline counts
 //! the steps of the track, those it skipped while it slept included, and a duration of
 //! simulated time falls on the first step that starts at or after its instant, the same instant
-//! at every rate and under a variable step. The track is played by hand (`track::track_step`):
-//! each of its steps is opened with its time and closed, then the systems run alone at that
-//! step, kept from one step to the next as a graph keeps them (`TestWorld`).
+//! at every rate and under a variable step, across a change of rate or of step mode. The track
+//! is played by hand (`track::track_step`): each of its steps is opened with its time and
+//! closed, then the systems run alone at that step, kept from one step to the next as a graph
+//! keeps them (`TestWorld`).
 
 #[path = "common/machine.rs"]
 #[expect(
@@ -331,7 +332,10 @@ fn step_first(mut wake: WakeAt<'_>) {
 fn a_step_and_a_duration_wake_at_the_first_of_the_two() -> Outcome {
     let mut world = test_world()?;
     for tick in 0..=EVEN_STEPS {
-        track_step(&mut world, variable_at(tick, tick * EVEN_STEP_MS * NS_PER_MS))?;
+        track_step(
+            &mut world,
+            variable_at(tick, tick * EVEN_STEP_MS * NS_PER_MS),
+        )?;
         world.run(&DURATION_FIRST)?;
         world.run(&STEP_FIRST)?;
     }
@@ -393,5 +397,124 @@ fn a_duration_set_under_a_variable_step_turns_into_a_step_when_the_step_is_fixed
         world.run(&TURNED_WAIT)?;
     }
     assert_eq!(*locked(&TURNED_RUNS), [0, TURNED_AT]);
+    Ok(())
+}
+
+/// The fixed rate of the track of the test of a duration that crosses into a variable step: a
+/// step of 10 ms.
+const BEFORE_VARIABLE_RATE: Rate = Rate::whole(100);
+
+/// The duration `crossing_wait` asks for at step 0: 500 ms.
+const CROSSING_WAIT_NS: u64 = 500 * NS_PER_MS;
+
+/// The step 500 ms falls on at the fixed rate.
+const CROSSING_FIXED_STEP: u64 = 50;
+
+/// The duration of each variable step from step 1, which starts at 10 ms: 40 ms, longer than
+/// the fixed step.
+const CROSSING_STEP_MS: u64 = 40;
+
+/// The first variable step that starts at or after 500 ms: step 14, at 530 ms (step 13 starts
+/// at 490 ms).
+const CROSSING_AT: u64 = 14;
+
+/// The steps `crossing_wait` ran at.
+static CROSSING_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// At its first run, asks to be called back 500 ms of simulated time on.
+#[system(module = "track_step")]
+fn crossing_wait(mut wake: WakeAt<'_>) {
+    locked(&CROSSING_RUNS).push(wake.now().0);
+    if wake.now() == TickIndex(0) {
+        wake.after_duration(CROSSING_WAIT_NS);
+    }
+}
+
+/// A duration asked at a fixed step keeps its instant: when the step turns variable, with steps
+/// longer than the fixed ones, the system runs at the first variable step that starts at or
+/// after that instant, not at the step the instant fell on at the fixed rate, which comes much
+/// later; while it waits, the next deadline of its graph is the next step.
+#[test]
+fn a_duration_set_under_a_fixed_step_is_kept_by_its_instant_when_the_step_turns_variable() -> Outcome
+{
+    let mut world = test_world()?;
+    let fixed = RateAnchor::at_birth(BEFORE_VARIABLE_RATE);
+    track_step(&mut world, on(fixed, 0))?;
+    world.run(&CROSSING_WAIT)?;
+    assert_eq!(
+        world.next_deadline(GraphSlot::TESTS),
+        Some(TickIndex(CROSSING_FIXED_STEP))
+    );
+    let mut start = tick_start(fixed, TickIndex(1)).0;
+    for tick in 1..=CROSSING_AT + 1 {
+        track_step(&mut world, variable_at(tick, start))?;
+        // None once the system ran at its deadline and asked no other.
+        assert_eq!(
+            world.next_deadline(GraphSlot::TESTS),
+            (tick <= CROSSING_AT).then_some(TickIndex(tick + 1)),
+            "at {tick}"
+        );
+        world.run(&CROSSING_WAIT)?;
+        start += CROSSING_STEP_MS * NS_PER_MS;
+    }
+    assert_eq!(*locked(&CROSSING_RUNS), [0, CROSSING_AT]);
+    Ok(())
+}
+
+/// The duration `rate_wait` asks for at step 0: one second.
+const RATE_WAIT_NS: u64 = NS_PER_SECOND;
+
+/// The steps `rate_wait` ran at, in the order of its runs.
+static RATE_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// At its first run, asks to be called back one second of simulated time on.
+#[system(module = "track_step")]
+fn rate_wait(mut wake: WakeAt<'_>) {
+    locked(&RATE_RUNS).push(wake.now().0);
+    if wake.now() == TickIndex(0) {
+        wake.after_duration(RATE_WAIT_NS);
+    }
+}
+
+/// A change of rate after a duration was asked: the rate before, the step the change takes
+/// effect at (half a second in), the rate after, and the first step that starts at or after
+/// one second under the new rate. A rate that rises (step 60, where one second fell at 60 a
+/// second, comes too early at 120), one that falls (step 120, where it fell at 120 a second,
+/// comes too late at 60), and one that does not divide the second (steps of 41.7 ms: step 42
+/// starts at 1.0005 s, step 41 at 0.959 s).
+const RATE_CHANGES: [(Rate, u64, Rate, u64); 3] = [
+    (Rate::whole(60), 30, Rate::whole(120), 90),
+    (Rate::whole(120), 60, Rate::whole(60), 90),
+    (Rate::whole(60), 30, Rate::new_const(24_000, 1_001), 42),
+];
+
+/// A duration asked before a change of rate keeps its instant: the system runs at the first step
+/// that starts at or after it under the new rate, whether the rate rose, fell, or does not
+/// divide the second, and from the change on the next deadline of its graph is that step.
+#[test]
+fn a_duration_follows_a_change_of_rate() -> Outcome {
+    for (before, change_at, after, expected) in RATE_CHANGES {
+        let mut world = test_world()?;
+        locked(&RATE_RUNS).clear();
+        let first = RateAnchor::at_birth(before);
+        let moved = first.moved_to(TickIndex(change_at), after);
+        for tick in 0..=expected + 1 {
+            let anchor = if tick < change_at { first } else { moved };
+            track_step(&mut world, on(anchor, tick))?;
+            if (change_at..=expected).contains(&tick) {
+                assert_eq!(
+                    world.next_deadline(GraphSlot::TESTS),
+                    Some(TickIndex(expected)),
+                    "{before:?} to {after:?} at {tick}"
+                );
+            }
+            world.run(&RATE_WAIT)?;
+        }
+        assert_eq!(
+            *locked(&RATE_RUNS),
+            [0, expected],
+            "{before:?} to {after:?}"
+        );
+    }
     Ok(())
 }

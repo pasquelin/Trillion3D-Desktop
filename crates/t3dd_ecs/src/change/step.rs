@@ -23,7 +23,7 @@ use crate::registry::ComponentKey;
 use crate::registry::error::{BorrowNow, EcsError, codes};
 use crate::stage::GraphSlot;
 use crate::stage::KeptReader;
-use crate::stage::{DeadlineCell, DeadlineWords};
+use crate::stage::{DeadlineCell, DeadlineWords, StepMode};
 use crate::storage::Stores;
 
 /// The time of the step a world plays, given by its track when the step opens
@@ -37,8 +37,8 @@ pub struct StepTime {
     /// The anchor the instants of the track's steps come from.
     pub anchor: RateAnchor,
     /// Whether the step is of variable length, its duration known only as it comes: a
-    /// deadline in simulated time is then kept as an instant, compared with the instant of each
-    /// later step, never turned into a count of steps.
+    /// deadline in simulated time is then reached by the instant of each step, never by a count
+    /// of steps.
     pub variable_step: bool,
 }
 
@@ -173,12 +173,13 @@ impl NodeWrites {
         Self::declare_all(self.graphs.get_mut(graph), nodes, true)
     }
 
-    /// Turns each deadline kept as an instant, in every graph, into the step it falls on by
-    /// `anchor`, the anchor of the first fixed step after a variable one.
-    fn instants_into_ticks(&self, anchor: RateAnchor) {
+    /// Finds again, for the step mode `mode`, the due step of each deadline of every graph
+    /// that keeps an instant: after a change of the anchor or of the step mode. One read per
+    /// deadline, and a write for each that keeps an instant.
+    fn settle_deadlines(&self, mode: StepMode) {
         for (_, table) in &self.graphs.graphs {
             for (_, cell) in &table.deadlines {
-                cell.instant_into_tick(anchor);
+                cell.settle(mode);
             }
         }
     }
@@ -374,15 +375,17 @@ pub(crate) struct RunVersions {
     /// The step of the track (`StepTime::tick`): what a deadline compares with. 0 before the
     /// first step; a system run alone reads the one of the last step opened.
     tick: AtomicU64,
-    /// The anchor of the rate of the track (`StepTime::anchor`), in three words: its step, its
-    /// instant, and its rate (`Rate::to_bits`; 0 before the first step, which no rate is).
-    /// Written only when it changes; read by `WakeAt::after_duration` alone.
+    /// The anchor of the rate of a fixed step of the track (`StepTime::anchor`), in three words:
+    /// its step, its instant, and its rate (`Rate::to_bits`; 0 before the first fixed step and
+    /// under a variable step, whose steps no anchor gives, so that the step mode is in the
+    /// words compared). Written only when it changes; read by `WakeAt::after_duration` and to
+    /// find the due steps again.
     anchor_tick: AtomicU64,
     anchor_instant: AtomicU64,
     anchor_rate: AtomicU64,
     /// The last step of variable length the track opened (`StepTime::variable_step`), and the
     /// instant it starts at: written at such a step only, nothing at a fixed step.
-    /// `NO_VARIABLE_STEP` before the first.
+    /// `NO_VARIABLE_STEP` before the first, and from the first fixed step after one.
     variable_tick: AtomicU64,
     variable_start: AtomicU64,
     /// The nodes of systems bound to the world, told when the step of their plan is abandoned.
@@ -399,7 +402,7 @@ impl RunVersions {
             tick: AtomicU64::new(0),
             anchor_tick: AtomicU64::new(0),
             anchor_instant: AtomicU64::new(0),
-            anchor_rate: AtomicU64::new(0),
+            anchor_rate: AtomicU64::new(NO_RATE),
             variable_tick: AtomicU64::new(NO_VARIABLE_STEP),
             variable_start: AtomicU64::new(0),
             rewinds: AtomicRefCell::new(Vec::new()),
@@ -451,7 +454,8 @@ impl RunVersions {
         TickIndex(self.tick.load(Ordering::Acquire))
     }
 
-    /// The anchor of the rate of the track; `None` before the first step opened by a track.
+    /// The anchor of the rate of the track; `None` before the first fixed step opened by a
+    /// track, and under a variable step.
     pub(crate) fn anchor(&self) -> Option<RateAnchor> {
         // The rate kept, already reduced and checked, read back as it is; 0 before any.
         let rate = Rate::from_bits(self.anchor_rate.load(Ordering::Acquire))?;
@@ -478,36 +482,40 @@ impl RunVersions {
             .or_else(|| self.anchor().map(|anchor| tick_start(anchor, tick)))
     }
 
-    /// The time of the step that opens is `time`: its step stored, and its anchor when it
-    /// changed (a change of rate or of step mode; at each step under a variable step),
-    /// compared with three plain reads; at a variable step, the instant it starts at too.
-    /// Written only by the world, as a step opens, when no task of it runs. Whether the step
-    /// is the first fixed one after a variable one: found only when the anchor changed.
-    fn set_time(&self, time: StepTime) -> bool {
+    /// The time of the step that opens is `time`: its step stored; at a fixed step, its anchor
+    /// compared with three plain reads, and written only when it changed (a change of rate, or
+    /// the first fixed step after a variable one, whose rate word was emptied); at a variable
+    /// step, the instant it starts at, and the rate word read once, emptied at the first such
+    /// step. Written only by the world, as a step opens, when no task of it runs. The step mode
+    /// the due steps of the deadlines are to be found again in, when the anchor or the mode
+    /// changed.
+    fn set_time(&self, time: StepTime) -> Option<StepMode> {
         self.tick.store(time.tick.0, Ordering::Release);
         let anchor = time.anchor;
         if time.variable_step {
             let start = tick_start(anchor, time.tick);
             self.variable_start.store(start.0, Ordering::Release);
             self.variable_tick.store(time.tick.0, Ordering::Release);
+            if self.anchor_rate.load(Ordering::Relaxed) == NO_RATE {
+                return None;
+            }
+            self.anchor_rate.store(NO_RATE, Ordering::Release);
+            return Some(StepMode::Variable);
         }
         let rate = anchor.rate.to_bits();
-        if self.anchor_rate.load(Ordering::Relaxed) != rate
-            || self.anchor_tick.load(Ordering::Relaxed) != anchor.tick.0
-            || self.anchor_instant.load(Ordering::Relaxed) != anchor.instant.0
+        if self.anchor_rate.load(Ordering::Relaxed) == rate
+            && self.anchor_tick.load(Ordering::Relaxed) == anchor.tick.0
+            && self.anchor_instant.load(Ordering::Relaxed) == anchor.instant.0
         {
-            self.anchor_tick.store(anchor.tick.0, Ordering::Release);
-            self.anchor_instant
-                .store(anchor.instant.0, Ordering::Release);
-            self.anchor_rate.store(rate, Ordering::Release);
-            if !time.variable_step && self.variable_tick.load(Ordering::Relaxed) != NO_VARIABLE_STEP
-            {
-                self.variable_tick
-                    .store(NO_VARIABLE_STEP, Ordering::Release);
-                return true;
-            }
+            return None;
         }
-        false
+        self.anchor_tick.store(anchor.tick.0, Ordering::Release);
+        self.anchor_instant
+            .store(anchor.instant.0, Ordering::Release);
+        self.anchor_rate.store(rate, Ordering::Release);
+        self.variable_tick
+            .store(NO_VARIABLE_STEP, Ordering::Release);
+        Some(StepMode::Fixed(anchor))
     }
 
     /// The versions are now `range`.
@@ -532,6 +540,10 @@ impl RunVersions {
 /// Fixed (structure): no step of variable length opened yet: a step no track reaches.
 const NO_VARIABLE_STEP: u64 = u64::MAX;
 
+/// Fixed (structure): the rate word that holds no rate, a word with no term, which no rate
+/// gives.
+const NO_RATE: u64 = 0;
+
 /// The version `version` alone: the boundary out of a step, or the step of a run alone.
 pub(crate) fn one_version(version: u64) -> VersionRange {
     VersionRange {
@@ -554,11 +566,12 @@ impl World {
 
     /// The least step a system of the graph `graph` asked to be called back at (`WakeAt`), in
     /// the steps of the track, if one asked: what the end of the last step of a lot reads to
-    /// put its track to sleep. One read per system of the graph that asks to be called back,
-    /// none for the others; nothing allocated. A deadline a system off its cadence holds is not
-    /// in it: it would wake the graph at each step (docs/design/ecs.md §3.6). A deadline kept
-    /// as an instant, under a variable step, gives the next step while it waits: the step it
-    /// falls on is known only when that step comes.
+    /// put its track to sleep. One read per system of the graph that asks to be called back
+    /// (its due step), none for the others; nothing allocated. A deadline a system off its
+    /// cadence holds is not in it: it would wake the graph at each step (docs/design/ecs.md
+    /// §3.6). A deadline in simulated time is the step it falls on at a fixed step; under a
+    /// variable step it gives the next step while it waits, the step it falls on known only
+    /// when that step comes.
     pub fn next_deadline(&self, graph: GraphSlot) -> Option<TickIndex> {
         let next = TickIndex(self.cells.run_versions.tick().0.saturating_add(1));
         self.node_writes
@@ -566,14 +579,7 @@ impl World {
             .get(graph)?
             .deadlines
             .iter()
-            .filter_map(|(_, cell)| {
-                let tick = cell.tick();
-                if cell.holds_instant() {
-                    Some(tick.map_or(next, |tick| tick.min(next)))
-                } else {
-                    tick
-                }
-            })
+            .filter_map(|(_, cell)| cell.earliest_tick(next))
             .min()
     }
 
@@ -598,12 +604,12 @@ impl World {
     /// `BindingOpen` while a binding of the storage lives (the step is neither played nor
     /// opened); `StepOpen` inside a step; `VersionOutOfStep` for versions that do not start
     /// after the version of the boundary, or that hold none. Nothing allocated: the step of the
-    /// track stored, its anchor compared and written only when it changed.
+    /// track stored, its anchor compared and written only when it changed; then, and when the
+    /// step mode changed, the due step of each deadline kept as an instant found again.
     pub fn open_step(&mut self, step: VersionRange, time: StepTime) -> Result<(), EcsError> {
         self.open_step_untimed(step)?;
-        if self.cells.run_versions.set_time(time) {
-            // The first fixed step after a variable one.
-            self.node_writes.instants_into_ticks(time.anchor);
+        if let Some(mode) = self.cells.run_versions.set_time(time) {
+            self.node_writes.settle_deadlines(mode);
         }
         Ok(())
     }

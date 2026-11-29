@@ -317,7 +317,7 @@ pub use decl::{
     SystemSetup,
 };
 pub use graph::{GraphSlot, GraphSystems};
-pub(crate) use need::{DeadlineCell, DeadlineWords, KeptReader};
+pub(crate) use need::{DeadlineCell, DeadlineWords, KeptReader, StepMode};
 pub use need::{
     InboxNeed, NeedBuild, NeedPlan, QueryNeed, RowsAdded, RowsAddedNeed, RunCtx, SystemNeed, WakeAt,
 };

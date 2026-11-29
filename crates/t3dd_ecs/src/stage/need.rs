@@ -15,7 +15,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use atomic_refcell::AtomicRefCell;
-use t3dd_base::{RateAnchor, SimInstant, TickIndex, first_tick_from, tick_after_duration};
+use t3dd_base::{RateAnchor, SimInstant, TickIndex, first_tick_from, tick_start};
 use t3dd_tasks::{NodeRank, WorkPlan};
 
 use crate::change::step::RunVersions;
@@ -540,9 +540,8 @@ impl<'w> SystemNeed for Random<'w> {
 /// world plays (`StepTime::tick`), given at each step it opens: a track that slept over some
 /// steps opens the next with its own number, and a deadline among the steps skipped is due at
 /// once. A system run alone reads the step of the last step its track opened. A run that does
-/// not ask again has no deadline; the earliest asked in a run holds. Under a variable step a
-/// step and a duration asked in one run are both kept, and the system runs at the first of the
-/// two that comes.
+/// not ask again has no deadline; the earliest asked in a run holds. A step and a duration
+/// asked in one run are both kept, and the system runs at the first of the two that comes.
 pub struct WakeAt<'w> {
     cell: &'w DeadlineCell,
     versions: &'w RunVersions,
@@ -555,9 +554,9 @@ impl WakeAt<'_> {
         self.now
     }
 
-    /// Calls the system back at the step `tick`.
+    /// Calls the system back at the step `tick`, whatever the rate or the step mode after.
     pub fn at(&mut self, tick: TickIndex) {
-        self.cell.tick.fetch_min(tick.0, Ordering::AcqRel);
+        self.cell.ask_tick(tick);
     }
 
     /// Calls the system back `ticks` steps from now. A count of steps changes its meaning with
@@ -568,91 +567,139 @@ impl WakeAt<'_> {
 
     /// Calls the system back `duration_ns` nanoseconds of simulated time from the start of this
     /// step: at the first step that starts at or after that instant, never before the next
-    /// step, in every step mode. At a fixed step, the instant is turned into a step once, by
-    /// the anchor of the rate in force (`t3dd_base::tick_after_duration`, in integers: the same
-    /// step at every replay); the duration of n steps is `after(n)`, the same duration is the
-    /// same instant at every rate, and a deadline set keeps its step if the rate changes after.
-    /// At a variable step, whose steps are known only as they come, the instant itself is kept,
-    /// and each later step compares its own instant with it; the first fixed step turns it into
-    /// a step. A world no track ever stepped knows no rate: the next step, so that the call back
-    /// is never missed.
+    /// step, in every step mode. The instant is kept until the system is called back. At a
+    /// fixed step it is reached by the step it falls on, found in integers by the anchor of the
+    /// rate in force (`t3dd_base::first_tick_from`: the same step at every replay; the duration
+    /// of n steps is `after(n)`, the same duration is the same instant at every rate), and found
+    /// again when the rate or the step mode changes, so that the call back is never late. At a
+    /// variable step, whose steps are known only as they come, each step compares its own
+    /// instant with it. A world no track ever stepped knows no rate: the next step, so that the
+    /// call back is never missed. An instant past 2⁶⁴ − 1 ns (585 years) is never reached, and
+    /// nothing is kept for it.
     pub fn after_duration(&mut self, duration_ns: u64) {
         if let Some(start) = self.versions.variable_start(self.now) {
-            // Never at this step: one nanosecond past its start at least.
-            let at = start.0.saturating_add(duration_ns.max(1));
-            self.cell.instant.fetch_min(at, Ordering::AcqRel);
+            self.cell
+                .ask_instant(wait_end(start, duration_ns), StepMode::Variable);
             return;
         }
-        let tick = match self.versions.anchor() {
-            Some(anchor) => tick_after_duration(anchor, self.now, duration_ns),
-            None => TickIndex(self.now.0.saturating_add(1)),
-        };
-        self.at(tick);
+        match self.versions.anchor() {
+            Some(anchor) => {
+                let at = wait_end(tick_start(anchor, self.now), duration_ns);
+                self.cell.ask_instant(at, StepMode::Fixed(anchor));
+            }
+            None => self.at(TickIndex(self.now.0.saturating_add(1))),
+        }
     }
+}
+
+/// How the world reaches the instants of the deadlines now: by the step each falls on, from the
+/// anchor of a fixed step; or by the instant of each step, under a variable step.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum StepMode {
+    /// A fixed step, its instants given by this anchor.
+    Fixed(RateAnchor),
+    /// A variable step.
+    Variable,
 }
 
 /// Fixed (structure): no deadline, a word of a cell of deadline that asked nothing: a step and
 /// an instant no track reaches.
-pub(crate) const NO_DEADLINE: u64 = u64::MAX;
+const NO_DEADLINE: u64 = u64::MAX;
+
+/// Fixed (structure): the due step of a cell whose instant is compared with the instant of each
+/// step, under a variable step. Step 0, which every track has reached, so that a plan compares
+/// the due step alone with the step now, one read, and looks at the step and the instant asked
+/// only once that step is reached. A step asked at 0 reads the same way, and is due.
+const COMPARE_INSTANT: u64 = 0;
 
 /// The cell of the deadline of a system, shared by its node, its parameter and the queue of the
-/// deadlines of its graph: the step asked, and the instant asked under a variable step, each in
-/// its word, `NO_DEADLINE` for none.
+/// deadlines of its graph, each in its word: the step asked (`at`, `after`); the instant asked
+/// (`after_duration`); and the step due, the one word a plan and `World::next_deadline` read at
+/// a fixed step: the earlier of the step asked and of the step the instant falls on, or
+/// `COMPARE_INSTANT` while an instant is compared under a variable step. `NO_DEADLINE` for none.
 #[derive(Debug)]
 pub struct DeadlineCell {
-    pub(crate) tick: AtomicU64,
-    pub(crate) instant: AtomicU64,
+    due: AtomicU64,
+    tick: AtomicU64,
+    instant: AtomicU64,
 }
 
-/// What a cell of deadline holds, read at once: a step and an instant, `NO_DEADLINE` for none.
+/// What a cell of deadline holds, read at once: its three words.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct DeadlineWords {
-    pub(crate) tick: u64,
-    pub(crate) instant: u64,
+    due: u64,
+    tick: u64,
+    instant: u64,
 }
 
 impl DeadlineWords {
     /// No deadline.
     pub(crate) const NONE: Self = Self {
+        due: NO_DEADLINE,
         tick: NO_DEADLINE,
         instant: NO_DEADLINE,
     };
 
-    /// The earliest of each word.
+    /// The earliest of each word: the first of the two deadlines that comes.
     #[must_use]
     pub(crate) fn min(self, other: Self) -> Self {
         Self {
+            due: self.due.min(other.due),
             tick: self.tick.min(other.tick),
             instant: self.instant.min(other.instant),
         }
     }
 
-    /// Whether they are reached at the step the world holds, the first of the two that comes:
-    /// the step is compared as a number; an instant, held only under a variable step or until
-    /// the first fixed step after one, is compared with the instant of that step. A world that
-    /// knows no instant calls back.
-    pub(crate) fn reached(self, versions: &RunVersions) -> bool {
-        let tick = versions.tick();
-        self.tick <= tick.0
-            || (self.instant != NO_DEADLINE
-                && versions
-                    .instant_of(tick)
-                    .is_none_or(|now| now.0 >= self.instant))
+    /// Whether they are reached at the step `now`, which the world holds.
+    pub(crate) fn reached(self, now: TickIndex, versions: &RunVersions) -> bool {
+        reached(self.due, now, versions, || (self.tick, self.instant))
     }
+}
+
+/// Whether a deadline whose due step is `due` is reached at the step `now`: the due step is
+/// compared alone, and only `COMPARE_INSTANT` reads the step and the instant asked (`asked`),
+/// the step compared as a number, the instant with the instant of the step now. A world that
+/// knows no instant calls back. The one place the words of a deadline are compared.
+fn reached(
+    due: u64,
+    now: TickIndex,
+    versions: &RunVersions,
+    asked: impl FnOnce() -> (u64, u64),
+) -> bool {
+    if due > now.0 {
+        return false;
+    }
+    if due != COMPARE_INSTANT {
+        return true;
+    }
+    let (tick, instant) = asked();
+    tick <= now.0
+        || (instant != NO_DEADLINE
+            && versions
+                .instant_of(now)
+                .is_none_or(|start| start.0 >= instant))
+}
+
+/// The instant a wait of `duration_ns` from `start` ends at: one nanosecond after it at least,
+/// so that a deadline is never the step it is asked at; 2⁶⁴ − 1 ns at most.
+fn wait_end(start: SimInstant, duration_ns: u64) -> SimInstant {
+    SimInstant(start.0.saturating_add(duration_ns.max(1)))
 }
 
 impl DeadlineCell {
     /// A cell that holds no deadline.
     pub(crate) fn new() -> Self {
         Self {
+            due: AtomicU64::new(NO_DEADLINE),
             tick: AtomicU64::new(NO_DEADLINE),
             instant: AtomicU64::new(NO_DEADLINE),
         }
     }
 
-    /// What it holds: two reads of one line.
+    /// What it holds: three reads of one cell.
     pub(crate) fn load(&self) -> DeadlineWords {
         DeadlineWords {
+            due: self.due.load(Ordering::Acquire),
             tick: self.tick.load(Ordering::Acquire),
             instant: self.instant.load(Ordering::Acquire),
         }
@@ -660,30 +707,80 @@ impl DeadlineCell {
 
     /// It holds `words` now.
     pub(crate) fn store(&self, words: DeadlineWords) {
+        self.due.store(words.due, Ordering::Release);
         self.tick.store(words.tick, Ordering::Release);
         self.instant.store(words.instant, Ordering::Release);
     }
 
-    /// The step it holds, if a run asked one.
-    pub(crate) fn tick(&self) -> Option<TickIndex> {
-        Some(self.tick.load(Ordering::Acquire))
-            .filter(|&tick| tick != NO_DEADLINE)
-            .map(TickIndex)
+    /// A run asks the step `tick`: kept as a step, whatever the rate or the step mode after.
+    fn ask_tick(&self, tick: TickIndex) {
+        self.tick.fetch_min(tick.0, Ordering::AcqRel);
+        self.due.fetch_min(tick.0, Ordering::AcqRel);
     }
 
-    /// Whether it holds an instant, asked under a variable step.
-    pub(crate) fn holds_instant(&self) -> bool {
-        self.instant.load(Ordering::Acquire) != NO_DEADLINE
-    }
-
-    /// Turns the instant it holds into the first step that starts at or after it under
-    /// `anchor`, the anchor of a fixed step: the earlier of that step and the one it holds.
-    pub(crate) fn instant_into_tick(&self, anchor: RateAnchor) {
-        let instant = self.instant.swap(NO_DEADLINE, Ordering::AcqRel);
-        if instant != NO_DEADLINE {
-            let tick = first_tick_from(anchor, SimInstant(instant));
-            self.tick.fetch_min(tick.0, Ordering::AcqRel);
+    /// A run asks the instant `at`, reached in the step mode `mode`: kept as an instant, its
+    /// due step the one it falls on at a fixed step, or compared under a variable step. An
+    /// instant no track reaches keeps nothing.
+    fn ask_instant(&self, at: SimInstant, mode: StepMode) {
+        if at.0 == NO_DEADLINE {
+            return;
         }
+        self.instant.fetch_min(at.0, Ordering::AcqRel);
+        self.due
+            .fetch_min(due_of_instant(at, mode), Ordering::AcqRel);
+    }
+
+    /// Whether its deadline is reached at the step `now`, which the world holds: at a fixed
+    /// step, one read (the due step).
+    pub(crate) fn reached(&self, now: TickIndex, versions: &RunVersions) -> bool {
+        reached(self.due.load(Ordering::Acquire), now, versions, || {
+            (
+                self.tick.load(Ordering::Acquire),
+                self.instant.load(Ordering::Acquire),
+            )
+        })
+    }
+
+    /// The first step it may call back at, if it asked one: its due step; the step `next` while
+    /// an instant is compared (the step it falls on is known only when that step comes). One
+    /// read.
+    pub(crate) fn earliest_tick(&self, next: TickIndex) -> Option<TickIndex> {
+        match self.due.load(Ordering::Acquire) {
+            NO_DEADLINE => None,
+            COMPARE_INSTANT => Some(next),
+            due => Some(TickIndex(due)),
+        }
+    }
+
+    /// The step it asked to be called back at, if it is known: its due step; the step asked
+    /// alone while an instant is compared, whose step is known only when it comes.
+    pub(crate) fn tick(&self) -> Option<TickIndex> {
+        let due = match self.due.load(Ordering::Acquire) {
+            COMPARE_INSTANT => self.tick.load(Ordering::Acquire),
+            due => due,
+        };
+        (due != NO_DEADLINE).then_some(TickIndex(due))
+    }
+
+    /// Its due step found again for the step mode `mode`, after a change of the anchor or of
+    /// the step mode: the instant read first, and only a cell that holds one written. Out of a
+    /// step, or as one opens, when no task of it runs.
+    pub(crate) fn settle(&self, mode: StepMode) {
+        let instant = self.instant.load(Ordering::Acquire);
+        if instant == NO_DEADLINE {
+            return;
+        }
+        let due = due_of_instant(SimInstant(instant), mode).min(self.tick.load(Ordering::Acquire));
+        self.due.store(due, Ordering::Release);
+    }
+}
+
+/// The due step of the instant `at` in the step mode `mode`: the first step that starts at or
+/// after it, at a fixed step; `COMPARE_INSTANT` under a variable step.
+fn due_of_instant(at: SimInstant, mode: StepMode) -> u64 {
+    match mode {
+        StepMode::Fixed(anchor) => first_tick_from(anchor, at).0,
+        StepMode::Variable => COMPARE_INSTANT,
     }
 }
 
@@ -821,5 +918,34 @@ impl<'w, T: Component> SystemNeed for RowsAdded<'w, T> {
             found: &state.found,
             _type: PhantomData,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The due step of the cell of the test: past the step of a world no track stepped.
+    const DUE: u64 = 5;
+
+    /// At a fixed step, a plan and `World::next_deadline` read the due step of a cell alone: a
+    /// cell whose step and instant asked would be reached, but whose due step is not, waits.
+    #[test]
+    fn a_plan_under_a_fixed_step_reads_the_step_alone() {
+        // Step 0, no anchor: an instant compared would be reached.
+        let versions = RunVersions::new();
+        let now = versions.tick();
+        let cell = DeadlineCell::new();
+        cell.store(DeadlineWords {
+            due: DUE,
+            tick: now.0,
+            instant: 0,
+        });
+        assert!(!cell.reached(now, &versions));
+        assert_eq!(
+            cell.earliest_tick(TickIndex(now.0 + 1)),
+            Some(TickIndex(DUE))
+        );
+        assert_eq!(cell.tick(), Some(TickIndex(DUE)));
     }
 }

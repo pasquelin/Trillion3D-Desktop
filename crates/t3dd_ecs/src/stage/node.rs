@@ -111,8 +111,9 @@ pub(crate) trait StageTask: Send + Sync {
     fn run_blocks(&self, participant: u32, blocks: Range<u32>) -> Result<(), EcsError>;
     /// Takes the share of the binding.
     fn bind_to(&mut self, binding: &mut StorageBinding) -> Result<(), EcsError>;
-    /// The step the system asked to be called back at, if it asked one; an instant kept under
-    /// a variable step, whose step is known only when it comes, is not in it.
+    /// The step the system asked to be called back at, if it asked one: at a fixed step, the
+    /// earlier of the step asked and of the step its instant falls on; under a variable step,
+    /// the step asked alone (the step of an instant is known only when it comes).
     fn deadline(&self) -> Option<u64>;
     /// The cell of its deadline, for a system that asks to be called back.
     fn deadline_cell(&self) -> Option<Arc<DeadlineCell>>;
@@ -230,16 +231,9 @@ pub(crate) struct SystemNode<B: SystemBody> {
 }
 
 impl<B: SystemBody> SystemNode<B> {
-    /// The deadline it asked (a step, and an instant under a variable step),
-    /// `DeadlineWords::NONE` for none.
-    fn deadline_now(&self) -> DeadlineWords {
-        self.deadline
-            .as_ref()
-            .map_or(DeadlineWords::NONE, |cell| cell.load())
-    }
-
     /// Whether the system has something to do at `version`: its activation, then one read per
-    /// type, resource or event it reads. `held`: a deadline its shut gate kept.
+    /// type, resource or event it reads. `held`: a deadline its shut gate kept. At a fixed
+    /// step, its deadline costs one read of its cell (the due step) and one of the step now.
     fn due(&self, share: &StorageShare, last: Option<u64>, held: DeadlineWords) -> bool {
         let Some(last) = last else {
             return true;
@@ -247,10 +241,13 @@ impl<B: SystemBody> SystemNode<B> {
         match self.activation {
             Activation::Always | Activation::EveryStep => return true,
             Activation::AtDeadline => {
-                if self
-                    .deadline_now()
-                    .min(held)
-                    .reached(&share.cells.run_versions)
+                let versions = &share.cells.run_versions;
+                let now = versions.tick();
+                if held.reached(now, versions)
+                    || self
+                        .deadline
+                        .as_ref()
+                        .is_some_and(|cell| cell.reached(now, versions))
                 {
                     return true;
                 }
@@ -349,9 +346,9 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             // A deadline passed leaves the cell the end of the step reads, kept by the node:
             // the graph is not woken at each step while the gate is shut.
             if let Some(cell) = &self.deadline {
-                let asked = cell.load();
-                if asked.reached(&share.cells.run_versions) {
-                    state.held = state.held.min(asked);
+                let versions = &share.cells.run_versions;
+                if cell.reached(versions.tick(), versions) {
+                    state.held = state.held.min(cell.load());
                     cell.store(DeadlineWords::NONE);
                 }
             }
