@@ -279,11 +279,10 @@ fn player_place(
     written: &Written<'_>,
     context: DefaultContext,
 ) -> Option<UserFilePlace> {
-    let text = |name| {
-        written
-            .value(name)
-            .and_then(|value| value.as_text().map(str::to_owned))
-            .filter(|text| !text.is_empty())
+    // The text the value holds, taken as it is: no copy of its own.
+    let text = |name| match written.value(name) {
+        Some(SettingValue::Text(text)) if !text.is_empty() => Some(text),
+        _ => None,
     };
     if context.profile == HostProfile::ShippedGame {
         let file = text("setting.user_file")?;
