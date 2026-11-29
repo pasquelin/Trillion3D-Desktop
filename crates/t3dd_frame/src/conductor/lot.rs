@@ -163,7 +163,8 @@ pub struct ServiceLoad {
     pub next_service_graph: Option<crate::service::ServiceGraph>,
     /// The tracks node S2 made, which the conductor adds at their place, paused.
     pub born: Vec<BornTrack>,
-    /// The reload of the clock of the track the conductor keeps waiting: node S6 gives its world the facts of its step and reserves its ring.
+    /// The reload of the clock of the track the conductor keeps waiting: node S6 gives its world
+    /// the facts of its step and reserves its ring.
     pub clock_reload: Option<ClockReload>,
     /// The ring node S6 reserved for the reload: put in place once the slots of the ring
     /// before are home.

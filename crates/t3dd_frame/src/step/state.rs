@@ -81,7 +81,8 @@ pub struct TrackBoundary {
     /// that deadline left may still wait.
     reads_left: bool,
     /// Whether step 1c of node 1 applied a version since node S1 last read the budget of a
-    /// lot of service in the copies, in a lot of steps or of no step: true at first, so that the first lot reads it.
+    /// lot of service in the copies, in a lot of steps or of no step: true at first, so that the
+    /// first lot reads it.
     budget_moved: bool,
     /// Whether the boundary of the last step node 1 opened played a command, of a system or of
     /// a surface: what keeps the track awake at the node that closes that step.
@@ -423,10 +424,7 @@ impl TrackBoundary {
             if !self.reads_left {
                 return false;
             }
-            let waiting = world
-                .resource_at::<BoundaryReads>(keys.reads)
-                .map_or(0, |reads| reads.pending_len());
-            if waiting == 0 {
+            if keys.waiting(world) == 0 {
                 self.reads_left = false;
                 return false;
             }
@@ -449,10 +447,7 @@ impl TrackBoundary {
         keys: ReadsKeys,
         deadline: Nanos,
     ) {
-        let waiting = world
-            .resource_at::<BoundaryReads>(keys.reads)
-            .map_or(0, |reads| reads.pending_len());
-        let report = play_boundary_reads(registry, world, 0..waiting, deadline);
+        let report = play_boundary_reads(registry, world, 0..keys.waiting(world), deadline);
         self.reads_left = report.left > 0;
     }
 }

@@ -108,9 +108,9 @@ impl MainSettings {
 }
 
 impl FrameConductor {
-    /// Gives the conductor the settings of the main track: placed at once when the main service state is at home,
-    /// otherwise kept and placed when it comes back from its lot, as the hook of the service
-    /// lot is. They travel in each service lot of the main track.
+    /// Gives the conductor the settings of the main track: placed at once when the main service
+    /// state is at home, otherwise kept and placed when it comes back from its lot, as the hook
+    /// of the service lot is. They travel in each service lot of the main track.
     pub fn set_settings_service(&mut self, settings: MainSettings) {
         match self.main_service_load() {
             Some(load) => settings.place(load),

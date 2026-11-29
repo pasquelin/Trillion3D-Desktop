@@ -116,16 +116,15 @@ impl ExclusiveTask for SettingsIntake {
 }
 
 /// Node S2, the global commands, the births and the publication of the settings: the global
-/// commands the boundary of the main track accepted run first (`apply_global_writes`), on what the
-/// lot lends (the settings service, the world of the main
-/// track), each written to the global ring; then each track of the bundle is born, in its order;
-/// then the pass of the lot closes, which gives one version at most,
-/// and its notes go to the journal; the fan-out is told of each buffer of a track
-/// (`SettingsFanout`), which goes on the route dated at the first step the track had
-/// not planned when the lot left (step 0 for a track the conductor does not know yet: born in
-/// this lot); a profile's goes back to the service at once, no owner holding copies per profile
-/// in P1; then the shell of the version goes back. What the lot took up to its end is measured
-/// against the budget of the lot.
+/// commands the boundary of the main track accepted run first (`apply_global_writes`), on what
+/// the lot lends (the settings service, the world of the main track), each written to the
+/// global ring; then each track of the bundle is born, in its order; then the pass of the lot
+/// closes, which gives one version at most, and its notes go to the journal; the fan-out is
+/// told of each buffer of a track (`SettingsFanout`), which goes on the route dated at the
+/// first step the track had not planned when the lot left (step 0 for a track the conductor
+/// does not know yet: born in this lot); a profile's goes back to the service at once, no owner
+/// holding copies per profile in P1; then the shell of the version goes back. What the lot took
+/// up to its end is measured against the budget of the lot.
 pub(crate) struct SettingsPublication {
     pub(crate) commands: Arc<Registry>,
     pub(crate) clock: MonotonicClock,
@@ -183,8 +182,7 @@ impl ExclusiveTask for SettingsPublication {
             let tick = TickIndex(planned(track).0.saturating_sub(1));
             let mut lent = ServiceLent { service, world };
             // The pass receives what remains of the budget of the lot: what it does not begin by
-            // its end
-            // waits for the next pass.
+            // its end waits for the next pass.
             let left = NanoDuration(budget.end().0.saturating_sub(self.clock.now().0));
             t3dd_command::apply_global_writes(
                 &self.commands,

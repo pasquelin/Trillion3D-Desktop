@@ -306,7 +306,8 @@ impl FrameSettings {
     /// have refused; `setting.invalid_combination`, naming both settings, when
     /// `frame.tracks.initial` is above `frame.tracks.limit`.
     pub fn read(sets: &FrameConductorSettings) -> Result<Self, FrameError> {
-        // The values converted are checked as written, before their conversion: every value within the bounds converts.
+        // The values converted are checked as written, before their conversion: every value
+        // within the bounds converts.
         let scale = sets.time.time_scale;
         let scales = FrameTimeSettings::TIME_SCALE_RANGE;
         within(FrameTimeSettings::TIME_SCALE, scale, &scales)?;

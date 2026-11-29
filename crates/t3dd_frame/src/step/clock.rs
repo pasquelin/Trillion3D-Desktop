@@ -65,7 +65,7 @@ impl<T: Copy> Waiting<T> {
     fn follow(&mut self, newer: Self) {
         match newer {
             Self::Nothing => {}
-            Self::Value(value) => *self = Self::Value(value),
+            Self::Value(_) => *self = newer,
             Self::Ended => *self = Self::Nothing,
         }
     }

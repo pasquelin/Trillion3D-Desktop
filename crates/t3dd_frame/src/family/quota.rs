@@ -3,9 +3,8 @@
 //! cadence, the rule of the entities due, its quota and the share of each of its nodes — and
 //! the plans and tasks of its systems read it through `StepQuota`. What does not change from
 //! one step to the next is computed once: the budget in nanoseconds, the duration of a
-//! sub-step and the share
-//! follow what they depend on, the target of « one step in n » moves by a subtraction, and a
-//! family at a rate of its own keeps the instant it opens next.
+//! sub-step and the share follow what they depend on, the target of « one step in n » moves by
+//! a subtraction, and a family at a rate of its own keeps the instant it opens next.
 
 use core::cell::Cell;
 use core::num::{NonZeroU32, NonZeroU64};

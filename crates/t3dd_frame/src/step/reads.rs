@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use t3dd_base::Nanos;
 use t3dd_command::{BoundaryReads, Registry, play_boundary_reads};
-use t3dd_ecs::{ResourceKey, StorageBinding, StorageShare, WorldId};
+use t3dd_ecs::{ResourceKey, StorageBinding, StorageShare, World, WorldId};
 use t3dd_tasks::{BindError, FrameTask, PlanInput, TaskContext, TaskFault, WorkPlan};
 
 /// The deadline of the reads of the boundary of a track: the instant the budget of its boundary
@@ -47,6 +47,14 @@ impl ReadsKeys {
             reads: resources.key_of::<BoundaryReads>()?,
             deadline: resources.key_of::<BoundaryDeadline>()?,
         })
+    }
+
+    /// The reads that wait in the table of `world`, out of a step: 0 without the table.
+    #[inline]
+    pub(crate) fn waiting(self, world: &World) -> u32 {
+        world
+            .resource_at::<BoundaryReads>(self.reads)
+            .map_or(0, |reads| reads.pending_len())
     }
 }
 

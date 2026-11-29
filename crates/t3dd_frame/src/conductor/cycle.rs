@@ -347,7 +347,8 @@ pub struct FrameConductor {
     stages: Vec<StageEntry>,
     master: Option<(OutputId, bool)>,
     spare_returns: Vec<SettingsReturns>,
-    /// The lists of returns of the master gathered when its image comes back: poured into the next lot of service. Reserved off the frame.
+    /// The lists of returns of the master gathered when its image comes back: poured into the
+    /// next lot of service. Reserved off the frame.
     gathered_returns: Vec<SettingsReturns>,
     /// The lists of the main service state, reserved while it is out.
     spare_owner_lists: SpareOwnerLists,
@@ -1637,10 +1638,11 @@ impl FrameConductor {
     ///
     /// The kinds of lots in flight whose return would change what the conductor does before
     /// `deadline`: a lot of service; a lot of steps whose next step is due by then or that
-    /// another track waits on; an image whose stage is due again by then, or that a
-    /// blocked track or a beat waits on; every kind while the main service lot is held back,
-    /// or when the loop stops. And the instant to sleep to: `deadline`, or sooner
-    /// the next pass of a stage whose image is awaited, past the last cycle: an image longer than its period never delays the steps.
+    /// another track waits on; an image whose stage is due again by then, or that a blocked
+    /// track or a beat waits on; every kind while the main service lot is held back, or when the
+    /// loop stops. And the instant to sleep to: `deadline`, or sooner the next pass of a stage
+    /// whose image is awaited, past the last cycle: an image longer than its period never
+    /// delays the steps.
     pub fn wakes_awaited(&self, deadline: Option<Nanos>) -> (LotKinds, Option<Nanos>) {
         let now = self.last_now;
         if self.stop.load(Ordering::Acquire) || (self.service_held && self.in_flight > 0) {
@@ -1799,12 +1801,12 @@ impl FrameConductor {
         }
         self.deliver_route(now);
         // The master's image first: it takes what is published before the lots of the cycle
-        // take their slots, so that a lot never continues the slot it was about to read;
-        // it loses nothing, a lot of this cycle has published nothing
-        // yet.
+        // take their slots, so that a lot never continues the slot it was about to read; it loses
+        // nothing, a lot of this cycle has published nothing yet.
         self.launch_images(now, forced, paced, ImagePass::Master, &mut report);
-        // A variable step due as the master's image leaves goes with these lots; were the master's image to leave only in the second pass, the deadline of
-        // the cycle is then at once, and the step leaves at the next cycle, at the same instant.
+        // A variable step due as the master's image leaves goes with these lots; were the
+        // master's image to leave only in the second pass, the deadline of the cycle is then at
+        // once, and the step leaves at the next cycle, at the same instant.
         if self.clock_fresh != 0 {
             // Values of the settings of a clock that wait for its reload came back with the
             // last lot of service of the main track: one comparison per cycle while none came.
@@ -2718,13 +2720,14 @@ impl FrameConductor {
                     .is_some_and(|entry| entry.costs_seen != self.costs_measure);
             // A lot of service that waits for a mode of authority, or for a graph of steps kept
             // after a refused installation, goes again once its retry is due, as a lot refused
-            // does: never in a loop. One the facade asks for goes all the same.
-            let waiting = self.entry(track).is_some_and(|entry| {
-                (entry.mode_wait_said || entry.step_kept.is_some())
-                    && entry.retry_at.is_some_and(|retry| retry.holds(now))
-            });
+            // does: never in a loop. One the facade asks for goes all the same. Looked at only
+            // for a lot that asks for its service.
             let wants = costs_stale
-                || (!waiting && self.track_lot(track).is_some_and(|lot| lot.wants_service));
+                || (self.track_lot(track).is_some_and(|lot| lot.wants_service)
+                    && !self.entry(track).is_some_and(|entry| {
+                        (entry.mode_wait_said || entry.step_kept.is_some())
+                            && entry.retry_at.is_some_and(|retry| retry.holds(now))
+                    }));
             let wanted = if is_main {
                 let due = self.service_due.is_some_and(|due| due <= now);
                 let asked = !demand.is_empty() || wants || due || self.returns_over_half_at_home();
@@ -3655,7 +3658,6 @@ fn say_reloaded(track: TrackId, entry: &mut TrackEntry, reloaded: &mut Vec<Setti
     if entry.clock_fresh {
         return;
     }
-
     let mut say = |target| {
         reloaded.push(SettingsEntry::Reloaded(Reloaded {
             target,
@@ -3696,8 +3698,8 @@ fn follow_clock(
     sim.clock.set_variable_bounds(wanted.variable);
     // The steps pending the track will run: those of the ring reserved that waits to take the
     // place of its ring, when one waits.
-    let running = sim.clock.limits().max_pending_ticks;
     let mut limits = sim.clock.limits();
+    let running = limits.max_pending_ticks;
     if let Some((raised, _)) = &entry.pending_raise {
         limits.max_pending_ticks = *raised;
     }
