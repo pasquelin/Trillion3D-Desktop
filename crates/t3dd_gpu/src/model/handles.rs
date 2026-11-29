@@ -14,9 +14,11 @@ use core::fmt;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct AdapterId(pub u64);
 
+/// The one written form of an identifier, `id:<x>` in lowercase hexadecimal: the text
+/// `gpu.adapter.choice` reads, so that a refusal that names an adapter can be copied there.
 impl fmt::Display for AdapterId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
+        write!(f, "{ASKED_ID}{:x}", self.0)
     }
 }
 
@@ -39,7 +41,7 @@ impl fmt::Display for AdapterAsked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Rank(rank) => write!(f, "{ASKED_RANK}{rank}"),
-            Self::Id(AdapterId(id)) => write!(f, "{ASKED_ID}{id:x}"),
+            Self::Id(id) => id.fmt(f),
         }
     }
 }

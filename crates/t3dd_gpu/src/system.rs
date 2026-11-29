@@ -399,6 +399,32 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_names_the_adapter_as_the_choice_reads_it() {
+        let system = system(
+            vec![adapter(
+                0x1f,
+                AdapterKind::Discrete,
+                BELOW,
+                ApiFamily::Metal,
+            )],
+            None,
+        );
+        let refusal = match system.choose(AdapterChoice::Rank(0), true, None) {
+            Err(error) => error.to_string(),
+            Ok(id) => panic!("{id} is under the floor"),
+        };
+        // The number the refusal writes, copied into `gpu.adapter.choice`, names this adapter.
+        let written = refusal
+            .split_whitespace()
+            .find(|word| word.starts_with(ASKED_ID));
+        assert_eq!(
+            written.and_then(AdapterChoice::parse),
+            Some(AdapterChoice::Id(AdapterId(0x1f))),
+            "{refusal}"
+        );
+    }
+
+    #[test]
     fn auto_prefers_performance_then_the_window_display() {
         let mut integrated = plain(1, AdapterKind::Integrated);
         integrated.displays = Box::new([DisplayKey(7)]);
