@@ -20,7 +20,7 @@ use crate::conductor::{
 };
 use crate::ring::FrameRing;
 use crate::settings::{FrameServiceSettings, read_copy};
-use crate::step::{ClockWaits, FRAME_SLOTS, StepBindRefused, TRACK_CLOCK, lot_of};
+use crate::step::{CLOCK_RELOADS, ClockWaits, StepBindRefused, lot_of};
 
 /// Node S1, the intake of the settings service: the lot begins and its budget is read, the
 /// entries the facade gave (new facts) are pushed, the buffers the tracks and the stages
@@ -57,6 +57,7 @@ impl ExclusiveTask for SettingsIntake {
             route,
             returned,
             saves,
+            reloaded,
             entries,
             entries_spare,
             budget,
@@ -84,11 +85,12 @@ impl ExclusiveTask for SettingsIntake {
             duration,
         };
         service.begin_lot(now, &self.commands);
-        // The entries the facade gave, before the entries waiting are applied: one the full queue
-        // refuses waits for the next lot, in its order, in the spare list, which then changes
-        // places with the list of the entries. While nothing is refused, the facade fills the
-        // same list, which keeps its room: the spare list takes room only on a refusal.
-        for entry in entries.drain(..) {
+        // The rings and clocks the conductor said reloaded first, then the entries the facade
+        // gave, before the entries waiting are applied: one the full queue refuses waits for the
+        // next lot, in its order, in the spare list, which then changes places with the list of
+        // the entries. While nothing is refused, the facade fills the same list, which keeps its
+        // room: the spare list takes room only on a refusal.
+        for entry in reloaded.drain(..).chain(entries.drain(..)) {
             if let Err(entry) = service.push(entry) {
                 entries_spare.push(entry);
             }
@@ -268,7 +270,7 @@ fn say_notes(service: &SettingsService) {
 /// two reads of empty lists when none moved.
 fn take_clock_waits(service: &SettingsService, waits: &mut Vec<(TrackId, ClockWaits)>) {
     let index = service.registry().decl_index();
-    for target in [FRAME_SLOTS, TRACK_CLOCK] {
+    for target in CLOCK_RELOADS {
         for PendingReload { track, key, value } in service.pending_reloads(target) {
             let Some(location) = index.location(*key) else {
                 continue;

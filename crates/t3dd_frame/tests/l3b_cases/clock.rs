@@ -468,10 +468,8 @@ fn slot_settings_wait_for_the_ring_reload() {
     });
 }
 
-/// The reloads of the ring a test plays before it counts: the lists they fill have their room.
-const RELOADS_WARM: u64 = 2;
-
-/// The reloads of the ring a test counts.
+/// The reloads of the ring a test counts, the first one included: the lists they fill have their
+/// room from the moment the tracks were added.
 const RELOADS_COUNTED: u64 = 6;
 
 /// The steps served for each reload of the ring: it takes three (the lot of service of the main
@@ -486,10 +484,9 @@ fn ring_reloads_allocate_nothing_on_the_conductor() {
         let pending = |rig: &Rig| limits(rig, other).map(|limits| limits.max_pending_ticks);
         let start = rig.conductor.time();
         let mut step = 0;
-        let mut counted = 0;
         // No track nor stage added between them: only the reloads retire rings. The new ring
         // is reserved by node S6, on a worker; the conductor only keeps the rings it retires.
-        for round in 0..RELOADS_WARM + RELOADS_COUNTED {
+        for round in 0..RELOADS_COUNTED {
             let value = if round % 2 == 0 { 6 } else { 5 };
             write_project(
                 &mut rig,
@@ -502,15 +499,12 @@ fn ring_reloads_allocate_nothing_on_the_conductor() {
             let allocations = allocation_counter::measure(|| {
                 served(&mut rig, &[main], start, steps);
             });
-            if round >= RELOADS_WARM {
-                counted += allocations.count_total;
-            }
             assert_eq!(pending(&rig), Some(value), "reload {round}");
+            assert_eq!(
+                allocations.count_total, 0,
+                "the conductor allocated while it reloaded its ring, reload {round}"
+            );
         }
-        assert_eq!(
-            counted, 0,
-            "the conductor allocated while it reloaded its rings"
-        );
     });
 }
 

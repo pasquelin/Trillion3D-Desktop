@@ -21,7 +21,7 @@ use super::config::{ConductorDrive, FrameSettings, TrackClockSettings};
 use super::errors;
 use super::hook::{LotChoice, TrackHook};
 use super::lot::{
-    ClockReload, ImageInput, MainServiceLoad, SleepRequest, SpareOwnerLists, TrackLot,
+    ClockReload, ImageInput, MainServiceLoad, SleepRequest, SpareOwnerLists, TrackLot, reloads_for,
 };
 use super::mail::{RETURNS_PER_MAILBOX_SLOT, RouteEntry, SettingsReturns, reserve_total};
 use super::output::{FrameLoad, FrameLoadCell, ImageReport, ImageRequest, OutputId, OutputStage};
@@ -34,7 +34,7 @@ use crate::idle::{Rest, due_to_wake, jumps_slept_steps};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
-use crate::step::{ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
+use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
 
 /// The graphs a track is born with, compiled off the frame and bound: its steps, its service,
@@ -388,7 +388,9 @@ pub struct FrameConductor {
     /// none, and no track is looked at for them.
     clock_fresh: u32,
     /// The ring or the clock of a track reloaded with the values that waited (`Reloaded`), for
-    /// node S1 of the next lot of service of the main track to push.
+    /// node S1 of the next lot of service of the main track to push: it changes places with
+    /// `MainServiceLoad::reloaded` when that lot leaves. Room for every reload of every track,
+    /// reserved when a track is added.
     reloaded: Vec<SettingsEntry>,
     /// The wake of the log armed while no lot is in flight and no track plays.
     rest: Rest,
@@ -614,7 +616,7 @@ impl FrameConductor {
             costs_measure: 0,
             costs_owed: 0,
             clock_fresh: 0,
-            reloaded: Vec::new(),
+            reloaded: Vec::with_capacity(reloads_for(owners)),
             rest: Rest::new(wake),
         };
         // The hook of end of the lots of steps: a step a failed run leaves is closed
@@ -1253,6 +1255,7 @@ impl FrameConductor {
         // lot of service brings its lists back.
         reserve_total(&mut self.spare_returns, self.owners_target);
         reserve_total(&mut self.gathered_returns, self.owners_target);
+        reserve_total(&mut self.reloaded, reloads_for(self.owners_target));
         self.slots_target = self.image_slots();
         if let Some(load) = self.main_load.as_deref_mut() {
             load.reserve_for(self.owners_target);
@@ -2397,7 +2400,7 @@ impl FrameConductor {
                 continue;
             }
             mark_clock_fresh(entry, &mut self.clock_fresh);
-            for target in [TRACK_CLOCK, FRAME_SLOTS] {
+            for target in CLOCK_RELOADS {
                 if kept.told_anew(&waits, target) {
                     self.reloaded.retain(|said| !is_said(said, waiting, target));
                 }
@@ -2886,10 +2889,13 @@ impl FrameConductor {
                     entry.clock_waits.clear(target);
                 }
             }
-            load.entries.splice(0..0, self.reloaded.drain(..));
+            // The two lists change places, each with the room reserved when a track was added:
+            // the one that comes back was emptied by node S1.
+            core::mem::swap(&mut self.reloaded, &mut load.reloaded);
         }
         // The places of the tracks to be born, reserved now: S2 knows the identity it makes.
         if is_main {
+            let places = self.tracks.capacity();
             for birth in bundle
                 .births
                 .iter_mut()
@@ -2905,6 +2911,13 @@ impl FrameConductor {
                         self.status.births_refused += 1;
                     }
                 }
+            }
+            // A table that grew for a birth: what S2 tells of the tracks gets the room of the
+            // new places in the lot that leaves, at the moment the table itself allocated.
+            if self.tracks.capacity() != places
+                && let Some(load) = main.as_deref_mut()
+            {
+                load.reserve_for(self.tracks.capacity().saturating_add(self.stages.len()));
             }
         }
         let costs = self.costs;
