@@ -9,7 +9,7 @@
 
 use crate::params::{CHASE_LEV, FIXED_CAPACITY, LOADS, PAIRS, Params, SERVICE_SERIES};
 use bench_runner::{
-    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, NOISE_IQRS, ONE_STEP_FACTOR, noise_gap, noise_gap_of_means,
+    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, ONE_STEP_FACTOR, noise_gap, noise_gap_of_means, noise_iqrs,
     noise_rule_text_with_the_clock, noise_threshold,
 };
 use serde_json::{Map, Value, json};
@@ -74,7 +74,8 @@ fn dec_130_wake_rule() -> String {
 /// The rule of Q-S5 for the engine's fixed queue, the DEC-130 reading.
 fn dec_130_queue_rule() -> String {
     format!(
-        "DEC-130: no threshold between two measured options; the engine's fixed queue is kept if it is not slower than C1 beyond the noise (DEC-103: its median above C1's by no more than {NOISE_IQRS} times the larger interquartile range of the two series), per item and per steal, each read per full packet of frames less the clock, without a margin; published here: C1's medians less the clock (not a bar with the noise in it: the engine's queue's own spread comes from the announced bench), that of the push plus the pop being the median of the sums per packet, and C1's interquartile ranges, that of the push plus the pop from the same sums"
+        "DEC-130: no threshold between two measured options; the engine's fixed queue is kept if it is not slower than C1 beyond the noise (DEC-103: its median above C1's by no more than {iqrs} times the larger interquartile range of the two series), per item and per steal, each read per full packet of frames less the clock, without a margin; published here: C1's medians less the clock (not a bar with the noise in it: the engine's queue's own spread comes from the announced bench), that of the push plus the pop being the median of the sums per packet, and C1's interquartile ranges, that of the push plus the pop from the same sums",
+        iqrs = noise_iqrs()
     )
 }
 
@@ -134,8 +135,9 @@ const AFTER_A_SHORT_SLEEP: &str = "after-a-short-sleep";
 /// The rule of the two methods of B4, the DEC-130 reading.
 fn dec_130_calibration_rule() -> String {
     format!(
-        "DEC-130 (ordonnanceur.md §3.25 point 5): no threshold between the two methods; the one nearer B1's median (frame to frame, asleep {CALIBRATION_SLEEP_US} µs) wins if the two are apart beyond the noise (DEC-103: {NOISE_IQRS} times the larger interquartile range of their calm values), whatever the lead; in the noise, the back-to-back method stays (the fallback); the {CALIBRATION_MS} ms of a calibration stays an absolute budget: a method that does not last under it in {} of the calm starts is out",
-        percent(CALIBRATION_SHARE)
+        "DEC-130 (ordonnanceur.md §3.25 point 5): no threshold between the two methods; the one nearer B1's median (frame to frame, asleep {CALIBRATION_SLEEP_US} µs) wins if the two are apart beyond the noise (DEC-103: {iqrs} times the larger interquartile range of their calm values), whatever the lead; in the noise, the back-to-back method stays (the fallback); the {CALIBRATION_MS} ms of a calibration stays an absolute budget: a method that does not last under it in {} of the calm starts is out",
+        percent(CALIBRATION_SHARE),
+        iqrs = noise_iqrs()
     )
 }
 /// The reading of the service series of Aservice by DEC-130.
@@ -164,7 +166,8 @@ const BLOCK_QUEUE_SEARCH: &str = "2026-11-18: crates.io searched (its search and
 /// The rule of the bar of the second pass, the DEC-130 reading.
 fn dec_130_bar_rule() -> String {
     format!(
-        "DEC-130: no threshold between two measured options; for each load and thread count, the best frame p50 of the libraries of the second pass (forte, bevy_tasks) raises the bar if it is under the best of the first pass (rayon-core, chili) beyond the noise (DEC-103: {NOISE_IQRS} times the larger interquartile range of the two series), whatever the gap; in the noise, the bar stays; the p99 has no spread, it is published beside, read by no rule"
+        "DEC-130: no threshold between two measured options; for each load and thread count, the best frame p50 of the libraries of the second pass (forte, bevy_tasks) raises the bar if it is under the best of the first pass (rayon-core, chili) beyond the noise (DEC-103: {iqrs} times the larger interquartile range of the two series), whatever the gap; in the noise, the bar stays; the p99 has no spread, it is published beside, read by no rule",
+        iqrs = noise_iqrs()
     )
 }
 const DEC_130_STEALING_RULE: &str = "DEC-130: no threshold between two measured options; on C4, the form whose frame p50 is under the other's beyond the noise (DEC-103) is faster, whatever the gap; in the noise, neither";
@@ -470,8 +473,9 @@ fn frame_class(a: &Value) -> Value {
             "round_robin_47": pooled(role_r),
         },
         "reading": format!(
-            "the p10 speed of each thread is the 10th centile of its slices; the series compared are those p10s, one per thread, in the interactive and the round-robin runs at the same thread count; the gap is between their medians, read beyond the noise by the common noise rule (DEC-103, bench_runner: {NOISE_IQRS} times the larger of their interquartile ranges), the clock's case included ({}, a step of a slice turned into a speed); the slices pooled are published beside, read by no rule",
-            clock_case()
+            "the p10 speed of each thread is the 10th centile of its slices; the series compared are those p10s, one per thread, in the interactive and the round-robin runs at the same thread count; the gap is between their medians, read beyond the noise by the common noise rule (DEC-103, bench_runner: {iqrs} times the larger of their interquartile ranges), the clock's case included ({}, a step of a slice turned into a speed); the slices pooled are published beside, read by no rule",
+            clock_case(),
+            iqrs = noise_iqrs()
         ),
         "rule": format!(
             "round robin only if its performance share at {AT_THREADS} threads is at least the interactive one AND its p10 speed per thread is better beyond the noise, whatever the gain (DEC-130); even then the system's class stays the default (DEC-108)"
@@ -640,8 +644,9 @@ fn service_class(a: &Value) -> Value {
         "background": background,
         "orientation": orientation,
         "reading": format!(
-            "the speed of each frame thread is the median of its slices; the series compared are those medians, one per frame thread, in the mix and in its frame-alone run; the gap is between their medians, the noise {NOISE_IQRS} times the larger of their interquartile ranges (DEC-103); the verdict, dec_130, in_the_noise and noise read it so, to the letter; dec_130_with_the_clock_case and noise_with_the_clock_case add the clock's case of the common noise rule ({}, a step of a slice turned into a speed); the slices pooled are published beside, read by no rule",
-            clock_case()
+            "the speed of each frame thread is the median of its slices; the series compared are those medians, one per frame thread, in the mix and in its frame-alone run; the gap is between their medians, the noise {iqrs} times the larger of their interquartile ranges (DEC-103); the verdict, dec_130, in_the_noise and noise read it so, to the letter; dec_130_with_the_clock_case and noise_with_the_clock_case add the clock's case of the common noise rule ({}, a step of a slice turned into a speed); the slices pooled are published beside, read by no rule",
+            clock_case(),
+            iqrs = noise_iqrs()
         ),
         "rule": format!(
             "utility if, in the mix of {MIX_FRAME_THREADS} frame threads and {MIX_SERVICE_THREADS} service threads, the frame threads do not slow beyond the noise beside the service threads (against their run alone beside the mix), whatever the gap (DEC-130); otherwise background, if background threads progress (at least {BACKGROUND_PROGRESS_PER_SECOND} slice a second); the number of service workers is not decided here"

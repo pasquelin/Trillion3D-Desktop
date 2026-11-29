@@ -15,6 +15,13 @@
 #[path = "common/machine.rs"]
 mod machine;
 
+#[path = "common/track.rs"]
+#[expect(
+    dead_code,
+    reason = "the track of the tests is shared by every program of tests; these open steps at its next one and play none by hand"
+)]
+mod track;
+
 use core::any::TypeId;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -136,7 +143,7 @@ fn step(base: u64) -> VersionRange {
 /// version.
 fn enter_next_step(world: &mut World) -> Outcome<WorldVersion> {
     let base = world.version().0 + 1;
-    world.open_step(step(base))?;
+    world.open_step(step(base), crate::track::next(world))?;
     world.enter_node(WorldVersion(base + 1))?;
     Ok(world.version())
 }

@@ -2715,6 +2715,24 @@ Ce que le premier tour de la relecture complète de `levee-tooling` fait dire à
 7. **Les cibles mobiles sont rejouées avant la fusion** : un avertissement fait maintenant échouer `dev.target.check` ; l'étape `mobile-targets` est rejouée pour les cibles installées sur la machine, et son résultat est au rapport.
 8. Retouches : les commentaires devenus faux (le nombre de caractères du nom d'un en-tête, devenu un réglage ; les variables qu'une série laisse de côté) et les points de style des trois rapports.
 
+### Amendement 28 (2026-11-29, validé par DEC-233)
+
+Ce que le second tour de la relecture complète de `levee-tooling` fait dire à ce design (aucun défaut grave, un moyen, trois faibles). Lot : `levee-tooling`.
+
+1. **Le nombre de lectures de l'horloge propre à un banc a les deux bornes du réglage commun** (complète le point 1 de l'amendement 27) : `prep-frame-attente` et `prep-reglages-lecture` lisent leur propre nombre par une seule fonction publique de `bench/shared`, qui prend le réglage commun pour défaut et ses deux bornes ; une valeur hors bornes de leur variable est refusée au départ (statut 2), par son nom. Les deux blocs identiques d'aujourd'hui partent.
+2. **Les textes disent le défaut d'aujourd'hui** : le README de chacun des deux bancs donne pour défaut la valeur du réglage commun, pas une constante.
+3. **La raison d'une borne dit vrai** : celle de la borne haute du facteur du bruit ne promet pas ce que la règle ne fait pas (quand les deux écarts interquartiles sont nuls, la règle lit tout écart, quel que soit le facteur) ; celle de la borne haute des lectures de l'horloge dit sa mémoire dans la bonne unité.
+
+### Amendement 29 (2026-11-29, validé par DEC-233)
+
+Ce que la conformité finale de `levee-tooling` fait dire à ce design (conforme après retouches : aucun bloquant, deux majeurs, trois mineurs). Lot : `levee-tooling`.
+
+1. **Un réglage ne déclare que les sources qui le donnent** (précise l'amendement 23 point 2) : `dev.bench.cooldown_seconds`, `dev.bench.clock_step_changes` et `dev.bench.noise_iqr_permille` se lisent du projet seulement (`sources = "project"`), dans le code et dans le manuel : aucun argument de commande ne les porte aujourd'hui. Le lot `outils-lancer-un-banc`, qui lance un banc par une commande, leur donnera la source « session » avec l'argument qui la porte.
+2. **Les fiches des bancs disent le réglage** : là où une fiche de banc dit encore que le nombre de lectures de l'horloge est une constante et « pas un réglage », elle nomme le réglage commun `T3DD_BENCH_CLOCK_STEP_CHANGES`, son défaut et ses bornes. Exception de fichiers pour ce lot, ces seules lignes : `bench/prep-ecs/README.md`, `bench/prep-commandes-common/README.md`, `bench/prep-memoire/README.md`, `bench/prep-temps-rationnel/README.md`, `bench/prep-pistes/README.md`. Aucun résultat versé ne change.
+3. **La porte et la commande rendent un seul verdict** : l'étape `conformity` de `tools/check.sh`, donc la CI, lit la valeur du projet de `dev.conformity.header_stem_chars` par la même voie que la commande `dev.conformity.check` : un réglage qui change ce que le contrôle trouve ne peut pas valoir d'un côté et pas de l'autre. Le manuel le dit.
+4. **Retouches** : la doc du code qui recopiait en chiffres les bornes des réglages de banc renvoie à leurs constantes ; la sonde des commandes **signale** une valeur fausse (son banc parent l'a déjà refusée au départ) : l'amendement 23 point 5 se lit ainsi.
+5. **Un seul verdict, sans build de plus** (arrêt de l'auteur, 2026-11-29 ; **remplace** le point 3) : `dev.conformity.header_stem_chars` ne se donne que par l'argument de la commande `dev.conformity.check` (`sources = "session"`) ; sans argument, la porte et la commande prennent le même défaut, donc rendent le même verdict, et une autre valeur se voit dans la commande tapée. L'étape `conformity` de `tools/check.sh` reste le programme de conformité seul, qui ne dépend de rien du moteur et tourne même sur un lot qui ne compile pas (§15.7). Écartés : l'étape qui passerait par `xtask` (elle ne tournerait plus sur un tel lot, et demande un build de plus) ; une seconde lecture du fichier du projet par le programme (deux voies pour une valeur). Le manuel le dit.
+
 
 
 ## 16. Validation

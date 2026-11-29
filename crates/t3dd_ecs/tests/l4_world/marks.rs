@@ -228,7 +228,7 @@ fn a_raw_slice_marks_its_whole_chunk() -> Outcome {
     let lengths = chunk_lengths(&mut world)?;
     assert!(lengths.len() > 1, "{lengths:?}");
     // A step gone: the boundary is at 5, the version a share writes at out of a step.
-    world.open_step(nodes(1))?;
+    world.open_step(nodes(1), crate::track::next(&world))?;
     world.written_in(nodes(1), &executed(&[]));
     let place = world.place(first.ok_or("first")?)?;
     let version = world.version();
@@ -272,7 +272,7 @@ fn rebase_loses_nothing() -> Outcome {
     }
     let mut state = QueryState::<&mut Position>::new(world.types())?;
     let mut write_one = |world: &mut World, base: u64, which: EntityHandle| -> Outcome {
-        world.open_step(nodes(base))?;
+        world.open_step(nodes(base), crate::track::next(world))?;
         let mut rank = 0;
         let place = world.place(which)?.row_in_block;
         world
@@ -336,7 +336,7 @@ fn type_versions_follow_the_structure() -> Outcome {
     let holder = world.create_now(&mut Bundle::at(0.0))?;
     let target = world.create_now(&mut Bundle::at(1.0))?;
     // A step of ten nodes: one change per node.
-    world.open_step(step(10, 10))?;
+    world.open_step(step(10, 10), crate::track::next(&world))?;
     let at = |world: &mut World, node: u64| world.enter_node(WorldVersion(10 + node));
     at(&mut world, 1)?;
     world.insert_now(holder, Velocity::default())?;

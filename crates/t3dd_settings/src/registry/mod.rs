@@ -36,7 +36,10 @@ use crate::source::{
 };
 use crate::value::SettingValue;
 
-pub use build::{CommandLineSetting, FreezeReport, KeySetFault, SettingsBuilder, SettingsError};
+pub use build::{
+    CommandLineSetting, FreezeReport, KeySetFault, SettingsBuilder, SettingsError,
+    value_before_freeze,
+};
 pub(crate) use engine::Wait;
 use kind::SettingKind;
 use profiles::ProfileBook;

@@ -175,7 +175,7 @@ fn step_writing(world: &mut World, speed: bool, graph: GraphSlot) -> Result<bool
         start: WorldVersion(start),
         end: WorldVersion(start + 3),
     };
-    world.open_step(step)?;
+    world.open_step(step, crate::track::next(world))?;
     world.enter_node(WorldVersion(start + 1))?;
     if speed {
         let mut speeds = QueryState::<&mut Speed>::new(world.types())?;
