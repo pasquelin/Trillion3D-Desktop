@@ -137,6 +137,16 @@ fn f() {}
 )]
 fn f() {}
 
+### case a-web-expectation-of-a-group-that-holds-a-web-lint | tool: 7 | change: an expectation of a group of lints that holds a lint of the lists of the web carries a condition false on the web target
+=== tools/a.rs
+#[cfg_attr(t3dd_web_analysis, expect(clippy::style, reason = "host side"))]
+fn f() {}
+
+### case a-web-expectation-of-a-group-off-the-web-target | tool: -
+=== tools/a.rs
+#[cfg_attr(all(t3dd_web_analysis, unix), expect(clippy::all, reason = "host side"))]
+fn f() {}
+
 ### case a-web-expectation-off-the-web-target | tool: -
 === tools/a.rs
 #[cfg_attr(

@@ -93,7 +93,13 @@ const EXPRESSION_KEYWORDS: &[&str] = &["if", "while", "match", "return", "break"
 /// written once here, where the check refuses an expectation of one of them that does not carry
 /// a condition false on the web target; the tool reads them here to refuse them in its analysis.
 pub const WEB_LIST_LINTS: &[&str] = &["clippy::disallowed_methods", "clippy::disallowed_types"];
-/// What joins the words of the path of a lint in [`WEB_LIST_LINTS`].
+/// Fixed (standard): the groups of lints of Clippy that hold a lint of [`WEB_LIST_LINTS`] (both
+/// are lints of `clippy::style`, which `clippy::all` holds): an expectation of one of them
+/// silences the refusal of the analysis as an expectation of the lint itself does, and is refused
+/// the same way. Apart from [`WEB_LIST_LINTS`], which the tool refuses in its analysis lint by
+/// lint.
+const WEB_LIST_GROUPS: &[&str] = &["clippy::all", "clippy::style"];
+/// What joins the words of the path of a lint in [`WEB_LIST_LINTS`] and [`WEB_LIST_GROUPS`].
 const LINT_PATH_SEPARATOR: &str = "::";
 /// The facts of the web target, `wasm32-unknown-unknown`, as a condition of compilation names
 /// them: each holds there, and the same fact of another value does not.
@@ -439,11 +445,11 @@ fn meta_item(meta: &Meta, off_web: bool, reading: &mut Reading) {
 }
 
 /// Whether `items`, the arguments of an expectation, name a lint of the lists of the web
-/// ([`WEB_LIST_LINTS`]): each word of its path that word of the lint, compared without a text of
-/// its own.
+/// ([`WEB_LIST_LINTS`]) or a group that holds one ([`WEB_LIST_GROUPS`]): each word of its path
+/// that word of the lint, compared without a text of its own.
 fn names_a_web_list(items: &Punctuated<Meta, Comma>) -> bool {
     items.iter().any(|item| match item {
-        Meta::Path(path) => WEB_LIST_LINTS.iter().any(|lint| {
+        Meta::Path(path) => WEB_LIST_LINTS.iter().chain(WEB_LIST_GROUPS).any(|lint| {
             let mut words = lint.split(LINT_PATH_SEPARATOR);
             path.segments
                 .iter()
