@@ -319,9 +319,12 @@ fn alphabet_texts() -> Vec<String> {
     texts
 }
 
-/// The program of `pattern`, at the capacity of the build.
-fn program(pattern: &str) -> Result<Program, PatternError> {
-    compile(pattern, PATTERN_PROGRAM_CAPACITY)
+/// The program of `pattern`, with room for every instruction an index reaches, whatever the
+/// build setting `reflect.pattern.program_capacity`: these proofs hold the automaton to the
+/// search and to its table, not to the room the build gives a program.
+fn program(pattern: &str) -> Result<Program, String> {
+    let capacity = usize::try_from(PATTERN_INDEX_LIMIT).map_err(|error| error.to_string())?;
+    compile(pattern, capacity).map_err(|error| format!("{pattern}: {error:?}"))
 }
 
 #[test]
@@ -329,7 +332,7 @@ fn the_automaton_gives_every_verdict_of_the_search() -> Result<(), String> {
     let mut texts = alphabet_texts();
     texts.extend(longer_texts());
     for &pattern in CORPUS {
-        let program = program(pattern).map_err(|error| format!("{pattern}: {error:?}"))?;
+        let program = program(pattern)?;
         let tables = tables(&program).map_err(|error| format!("{pattern}: {error:?}"))?;
         for text in &texts {
             assert_eq!(
@@ -376,10 +379,7 @@ fn a_pattern_fills_its_program_capacity() {
 fn an_automaton_past_its_table_is_refused() -> Result<(), String> {
     // An `a` some characters before the end of the text: even minimal, the automaton remembers
     // each of the last characters, twice as many states for each one more.
-    let program_of = |count: usize| {
-        let capacity = usize::try_from(PATTERN_INDEX_LIMIT).map_err(|error| error.to_string())?;
-        compile(&format!("a[ab]{{{count}}}$"), capacity).map_err(|error| format!("{error:?}"))
-    };
+    let program_of = |count: usize| program(&format!("a[ab]{{{count}}}$"));
     assert!(tables(&program_of(4)?).is_ok());
     assert_eq!(tables(&program_of(16)?).err(), Some(PatternError::Table));
     Ok(())
