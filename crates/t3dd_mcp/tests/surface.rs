@@ -3738,6 +3738,61 @@ fn a_read_from_before_a_hot_reload_moves_no_watch() -> Outcome {
 }
 
 #[test]
+fn a_read_held_while_a_request_reads_a_new_catalogue_moves_no_watch() -> Outcome {
+    let settings = watching_settings()?;
+    for served in BOTH {
+        let (server, host) = EventHost::over(&[], &settings)?;
+        // The first read that watches and brings events, from the start of the numbering, is
+        // answered under the registry before; the host reloads it, then holds the answer while
+        // a request of the client reads the catalogue of the new generation: the read, prepared
+        // under the numbering before, comes back after the server took the new one.
+        let (reloaded, on_reload) = std::sync::mpsc::channel::<()>();
+        let (go, on_go) = std::sync::mpsc::channel::<()>();
+        let reloading = host.clone();
+        host.after_first(Answered::Watch, move || {
+            reloading.reload(&[])?;
+            reloaded.send(()).map_err(|error| error.to_string())?;
+            on_go
+                .recv_timeout(FACT_WAIT)
+                .map_err(|error| error.to_string())
+        });
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Post(listen(json!(1), &[uri(FINISHED), uri(PROGRESS)], json!({}))),
+                Step::Await(1),
+                host.step_publish(PROGRESS, 5),
+                Step::Do(Box::new(move || {
+                    on_reload
+                        .recv_timeout(FACT_WAIT)
+                        .map_err(|error| error.to_string())
+                })),
+                Step::Send(request(2, "tools/list", json!({"_meta": meta_latest()}))),
+                Step::Do(Box::new(move || {
+                    go.send(()).map_err(|error| error.to_string())
+                })),
+                // That read tells nothing and moves no watch: every watch starts again from the
+                // start of the new numbering, and its first event is told.
+                host.step_publish(FINISHED, 1),
+                Step::Await(1),
+            ],
+        )?;
+        assert_eq!(host.after_first_failed(), None, "{served:?}");
+        assert_eq!(
+            lines[7][0]["params"]["uri"],
+            uri(FINISHED),
+            "{served:?}: {lines:?}"
+        );
+        assert!(
+            lines[4].iter().all(|line| line.get("method").is_none()),
+            "{served:?}: {lines:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_vanished_topic_silences_only_itself() -> Outcome {
     let settings = watching_settings()?;
     for served in BOTH {
