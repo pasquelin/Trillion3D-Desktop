@@ -267,7 +267,7 @@ pub const DEVICE_CLASSES: &[&str] = &[
 ];
 
 /// The names of the facts of [`KNOWN_FACTS`], one constant each: the one source of a name, which
-/// the table and every reader of a fact take.
+/// the table and the readers of the facade take.
 pub mod fact_names {
     /// `os`: the system.
     pub const OS: &str = "os";

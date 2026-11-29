@@ -5,9 +5,9 @@
 //! state, and the facts it gives back to the registry, written only when they change.
 
 use std::sync::Arc;
-use t3dd_settings::fact_names::{CPU_LEVEL_RATIO, CPU_THROTTLED};
 
 use t3dd_base::NanoDuration;
+use t3dd_settings::fact_names::{CPU_LEVEL_RATIO, CPU_THROTTLED};
 use t3dd_settings::{FactSet, FactValue, SettingsRegistry};
 use t3dd_tasks::{
     NativeThreads, Scheduler, SchedulerConfig, TaskTopologySettings, ThrottleReading,

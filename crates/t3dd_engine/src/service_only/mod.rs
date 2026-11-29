@@ -25,7 +25,6 @@ use std::sync::{Arc, OnceLock};
 use std::task::Wake;
 use std::thread::Thread;
 use std::time::Duration;
-use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
 
 use t3dd_alloc::{PressureWatcher, pressure};
 use t3dd_base::{
@@ -38,6 +37,7 @@ use t3dd_command::{
     apply_global_writes, apply_surface_writes, play_boundary_reads,
 };
 use t3dd_settings::commands::SettingsService;
+use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
 use t3dd_settings::{FactSet, FactValue, SettingSetDecl, SettingsEntry};
 use t3dd_tasks::{
     Band, Scheduler, SchedulerHandle, TaskContext, TaskEvents, TaskKind, TaskPayload, TaskTraits,
@@ -656,10 +656,7 @@ impl ServiceOnlyLoop {
             if done(self) {
                 return;
             }
-            loop {
-                if self.has_work() {
-                    break;
-                }
+            while !self.has_work() {
                 if done(self) {
                     return;
                 }
