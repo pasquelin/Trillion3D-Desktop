@@ -65,7 +65,7 @@ pub use label::{
 };
 pub use message::{BuiltDetail, BuiltMessage, EngineError, ErrorMessage, MessageTemplate};
 pub use module::{HostKind, HostProfile, HostSet, KnownModule, ModuleName};
-pub use rate::{RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
+pub use rate::{AtomicRate, RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
 pub use text::{
     DECIMAL_64_BYTES, DECIMAL_BASE, read_signed_decimal, read_unsigned_decimal,
     write_signed_decimal, write_unsigned_decimal,

@@ -10,7 +10,7 @@ use std::sync::{Arc, Weak};
 
 use atomic_refcell::AtomicRefCell;
 
-use t3dd_base::{Rate, RateAnchor, SimInstant, TickIndex, tick_start};
+use t3dd_base::{AtomicRate, RateAnchor, SimInstant, TickIndex, tick_start};
 use t3dd_collections::BitSet;
 use t3dd_tasks::NodeRank;
 
@@ -385,13 +385,13 @@ pub(crate) struct RunVersions {
     /// first step; a system run alone reads the one of the last step opened.
     tick: AtomicU64,
     /// The anchor of the rate of a fixed step of the track (`StepTime::anchor`), in three words:
-    /// its step, its instant, and its rate (`Rate::to_bits`; 0 before the first fixed step and
-    /// under a variable step, whose steps no anchor gives, so that the step mode is in the
-    /// words compared). Written only when it changes; read by `WakeAt::after_duration` and to
-    /// find the due steps again.
+    /// its step, its instant, and its rate (empty before the first fixed step and under a
+    /// variable step, whose steps no anchor gives, so that the step mode is in the words
+    /// compared). Written only when it changes; read by `WakeAt::after_duration` and to find
+    /// the due steps again.
     anchor_tick: AtomicU64,
     anchor_instant: AtomicU64,
-    anchor_rate: AtomicU64,
+    anchor_rate: AtomicRate,
     /// The last step of variable length the track opened (`StepTime::variable_step`), and the
     /// instant it starts at: written at such a step only, nothing at a fixed step.
     /// `NO_VARIABLE_STEP` before the first, and from the first fixed step after one.
@@ -411,7 +411,7 @@ impl RunVersions {
             tick: AtomicU64::new(0),
             anchor_tick: AtomicU64::new(0),
             anchor_instant: AtomicU64::new(0),
-            anchor_rate: AtomicU64::new(NO_RATE),
+            anchor_rate: AtomicRate::empty(),
             variable_tick: AtomicU64::new(NO_VARIABLE_STEP),
             variable_start: AtomicU64::new(0),
             rewinds: AtomicRefCell::new(Vec::new()),
@@ -466,8 +466,7 @@ impl RunVersions {
     /// The anchor of the rate of the track; `None` before the first fixed step opened by a
     /// track, and under a variable step.
     pub(crate) fn anchor(&self) -> Option<RateAnchor> {
-        // The rate kept, already reduced and checked, read back as it is; 0 before any.
-        let rate = Rate::from_bits(self.anchor_rate.load(Ordering::Acquire))?;
+        let rate = self.anchor_rate.load()?;
         Some(RateAnchor {
             tick: TickIndex(self.anchor_tick.load(Ordering::Acquire)),
             instant: SimInstant(self.anchor_instant.load(Ordering::Acquire)),
@@ -516,14 +515,13 @@ impl RunVersions {
             let start = tick_start(anchor, time.tick);
             self.variable_start.store(start.0, Ordering::Release);
             self.variable_tick.store(time.tick.0, Ordering::Release);
-            if self.anchor_rate.load(Ordering::Relaxed) == NO_RATE {
+            if self.anchor_rate.is_empty() {
                 return None;
             }
-            self.anchor_rate.store(NO_RATE, Ordering::Release);
+            self.anchor_rate.clear();
             return Some(StepMode::Variable);
         }
-        let rate = anchor.rate.to_bits();
-        if self.anchor_rate.load(Ordering::Relaxed) == rate
+        if self.anchor_rate.holds(anchor.rate)
             && self.anchor_tick.load(Ordering::Relaxed) == anchor.tick.0
             && self.anchor_instant.load(Ordering::Relaxed) == anchor.instant.0
         {
@@ -532,7 +530,7 @@ impl RunVersions {
         self.anchor_tick.store(anchor.tick.0, Ordering::Release);
         self.anchor_instant
             .store(anchor.instant.0, Ordering::Release);
-        self.anchor_rate.store(rate, Ordering::Release);
+        self.anchor_rate.store(anchor.rate);
         self.variable_tick
             .store(NO_VARIABLE_STEP, Ordering::Release);
         Some(StepMode::Fixed(anchor))
@@ -559,10 +557,6 @@ impl RunVersions {
 
 /// Fixed (structure): no step of variable length opened yet: a step no track reaches.
 const NO_VARIABLE_STEP: u64 = u64::MAX;
-
-/// Fixed (structure): the rate word that holds no rate, a word with no term, which no rate
-/// gives.
-const NO_RATE: u64 = 0;
 
 /// The version `version` alone: the boundary out of a step, or the step of a run alone.
 pub(crate) fn one_version(version: u64) -> VersionRange {
@@ -975,7 +969,7 @@ impl WorldCells {
 /// The rate of the tracks of the tests of the crate, that of the step of the facts of their
 /// machines (8 333 333 ns).
 #[cfg(test)]
-const TEST_RATE: Rate = Rate::whole(120);
+const TEST_RATE: t3dd_base::Rate = t3dd_base::Rate::whole(120);
 
 /// The step `tick` of a track of `TEST_RATE` born at step 0: the time the tests of the crate
 /// open a step at.
