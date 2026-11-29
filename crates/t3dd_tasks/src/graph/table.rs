@@ -524,41 +524,7 @@ impl GraphRuntime {
     /// Gives a slot back (a track removed): no run may be in flight; its body is retired, its
     /// generation moves so that old tickets and handles read it gone. Off the frame.
     pub(crate) fn release(&self, shared: &Shared, slot: GraphSlot) -> Result<(), GraphError> {
-        let state = self.reserved(slot)?;
-        if state
-            .run
-            .busy
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return Err(GraphError::Busy);
-        }
-        // A reader that holds the cell (a reading of the nodes, a signal on its way), or a
-        // signal of a milestone still to be played, read with the cell held: nothing is given
-        // back by half (amendment 19 point 3).
-        let Some(mut cell) = hold_without_signals::<Hardware, _>(&state.run.signals, || {
-            state.body.try_borrow_mut().ok()
-        }) else {
-            state.run.busy.store(false, Ordering::Release);
-            return Err(GraphError::Busy);
-        };
-        // A body given away goes to the retired ones: a place there first, never a body
-        // dropped while a participant may hold it (amendment 20 point 6).
-        if cell.is_some() && !self.reserve_retirement() {
-            drop(cell);
-            state.run.busy.store(false, Ordering::Release);
-            return Err(GraphError::RetiredFull);
-        }
-        let old = cell.take();
-        drop(cell);
-        state.version.fetch_add(1, Ordering::AcqRel);
-        state.reservation.fetch_add(1, Ordering::AcqRel);
-        state.run.busy.store(false, Ordering::Release);
-        if let Some(old) = old {
-            self.unkeep_inbox(&old);
-            self.keep_stacks(&old);
-            self.retire(shared, old);
-        }
+        self.take_body(shared, slot, true)?;
         let mut book = lock(&self.book);
         book.living = book.living.saturating_sub(1);
         book.free.push(slot.index);
@@ -576,6 +542,19 @@ impl GraphRuntime {
         shared: &Shared,
         slot: GraphSlot,
     ) -> Result<Option<Arc<GraphBody>>, GraphError> {
+        self.take_body(shared, slot, false)
+    }
+
+    /// Takes the body out of `slot`, no run in flight, for `release` (`gives_back`: its
+    /// generation moves, its version always) or `clear` (its version moves when a body was
+    /// there): the places of the inboxes the body kept given back, its stacks of panics kept for
+    /// the pump, the body retired, as a body replaced is; the body comes back.
+    fn take_body(
+        &self,
+        shared: &Shared,
+        slot: GraphSlot,
+        gives_back: bool,
+    ) -> Result<Option<Arc<GraphBody>>, GraphError> {
         let state = self.reserved(slot)?;
         if state
             .run
@@ -585,15 +564,17 @@ impl GraphRuntime {
         {
             return Err(GraphError::Busy);
         }
-        // A reader that holds the cell, or a signal of a milestone still to be played, read
-        // with the cell held: nothing is taken out by half (amendment 19 point 3).
+        // A reader that holds the cell (a reading of the nodes, a signal on its way), or a
+        // signal of a milestone still to be played, read with the cell held: nothing is taken
+        // out by half.
         let Some(mut cell) = hold_without_signals::<Hardware, _>(&state.run.signals, || {
             state.body.try_borrow_mut().ok()
         }) else {
             state.run.busy.store(false, Ordering::Release);
             return Err(GraphError::Busy);
         };
-        // A place among the retired ones first, never a body left to a participant's cache.
+        // A place among the retired ones first, never a body dropped while a participant may
+        // hold it, nor left to a participant's cache.
         if cell.is_some() && !self.reserve_retirement() {
             drop(cell);
             state.run.busy.store(false, Ordering::Release);
@@ -601,8 +582,11 @@ impl GraphRuntime {
         }
         let old = cell.take();
         drop(cell);
-        if old.is_some() {
+        if gives_back || old.is_some() {
             state.version.fetch_add(1, Ordering::AcqRel);
+        }
+        if gives_back {
+            state.reservation.fetch_add(1, Ordering::AcqRel);
         }
         state.run.busy.store(false, Ordering::Release);
         if let Some(old) = old.as_ref() {

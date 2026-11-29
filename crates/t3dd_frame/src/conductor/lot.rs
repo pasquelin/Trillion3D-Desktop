@@ -242,6 +242,9 @@ pub struct MainServiceLoad {
     /// them (`ServiceSource::settings_entries`): node S1 pushes them; one the full queue
     /// refuses waits for the next lot.
     pub entries: Vec<SettingsEntry>,
+    /// The list node S1 takes the entries given into while it pushes them: the two change places
+    /// at each lot that has some, each keeping its room, so that a full queue costs no list.
+    pub(crate) entries_spare: Vec<SettingsEntry>,
     /// When the lot began, as node S1 read it, and its budget: the nominal step of the main
     /// track divided by `frame.service.budget_fraction` (amendment 13 point 93 (c)).
     pub budget: LotBudget,
@@ -256,9 +259,9 @@ pub struct MainServiceLoad {
     /// The nominal step the budget was last read for, in nanoseconds: another step reads it
     /// again.
     pub(crate) budget_step_ns: u64,
-    /// The values of the settings of the clock of each track that wait for the reload of its
-    /// ring or of its clock, as node S2 read them after the series (amendment 13 point 98 (b)):
-    /// the conductor keeps them for the next lot of service of the track. Empty in general.
+    /// The waits of the settings of the clock of each track for the reload of its ring or of its
+    /// clock that began, changed or ended in the series, as node S2 read them: the conductor
+    /// follows them for the next lot of service of the track. Empty in general.
     pub(crate) clock_waits: Vec<(TrackId, ClockWaits)>,
 }
 
@@ -296,6 +299,7 @@ impl MainServiceLoad {
             swaps_failed: 0,
             swaps_overran: 0,
             entries: Vec::new(),
+            entries_spare: Vec::new(),
             budget: LotBudget::default(),
             s2_ns: 0,
             overran: 0,

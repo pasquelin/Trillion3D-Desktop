@@ -58,6 +58,7 @@ impl ExclusiveTask for SettingsIntake {
             returned,
             saves,
             entries,
+            entries_spare,
             budget,
             budget_reads,
             budget_step_ns,
@@ -86,15 +87,13 @@ impl ExclusiveTask for SettingsIntake {
         // The entries the facade gave, before the entries waiting are applied (amendment 7
         // point 1): one the full queue refuses waits for the next lot, in its order.
         if !entries.is_empty() {
-            let mut given = core::mem::take(entries);
-            for entry in given.drain(..) {
+            // The two lists change places, each keeping its room: what the full queue refuses
+            // goes back to the list of the entries, nothing allocated once both have room.
+            core::mem::swap(entries, entries_spare);
+            for entry in entries_spare.drain(..) {
                 if let Err(entry) = service.push(entry) {
                     entries.push(entry);
                 }
-            }
-            if entries.is_empty() {
-                // The list keeps its room for the next lot.
-                *entries = given;
             }
         }
         while let Some(delta) = returns.pop() {

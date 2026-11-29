@@ -1992,7 +1992,9 @@ pub(crate) struct ServicePass<'w> {
     retry_left: usize,
     /// The record of the global commands; none without a record.
     record: Option<&'w mut SequencedRing<CallRecordEntry>>,
-    /// The end of the budget of the lot.
+    /// What remains of the budget of the lot when the pass begins; none without a limit.
+    budget: Option<NanoDuration>,
+    /// The end of that budget, from the first element begun: none before.
     deadline: Nanos,
     /// The number of this pass, from 1: in each entry of the record.
     number: u64,
@@ -2019,11 +2021,6 @@ impl<'w> ServicePass<'w> {
             record,
             budget,
         } = input;
-        // The end of the budget from the start of the pass: one read of the clock of the
-        // registry, only for a budget.
-        let deadline = budget.map_or(Nanos(u64::MAX), |budget| {
-            Nanos(registry.clock.now().0.saturating_add(budget.0))
-        });
         Self {
             registry,
             lent,
@@ -2037,7 +2034,8 @@ impl<'w> ServicePass<'w> {
             retry_due: registry.retry_carried.swap(false, Ordering::AcqRel),
             retry_left: registry.retry_left.swap(0, Ordering::AcqRel),
             record,
-            deadline,
+            budget,
+            deadline: Nanos(u64::MAX),
             number: registry.service_passes.fetch_add(1, Ordering::Relaxed) + 1,
             begun: false,
             left: core::array::from_fn(|list| {
@@ -2056,14 +2054,20 @@ impl<'w> ServicePass<'w> {
 
     /// Whether one more element may begin: never while its answer would find no place
     /// (`has_room`); otherwise the first of the pass always, as at the boundary of a track,
-    /// so that each pass moves on, and the others while the budget of the lot lasts.
+    /// so that each pass moves on, and the others while the budget of the lot lasts. The end of
+    /// the budget is read from the first element begun: a pass where nothing begins reads no
+    /// clock.
     fn may_begin(&mut self) -> bool {
         if !self.has_room() {
             return false;
         }
-        if self.begun && self.registry.clock.now() >= self.deadline {
-            self.refused_by_room = false;
-            return false;
+        if self.begun {
+            if self.registry.clock.now() >= self.deadline {
+                self.refused_by_room = false;
+                return false;
+            }
+        } else if let Some(budget) = self.budget {
+            self.deadline = Nanos(self.registry.clock.now().0.saturating_add(budget.0));
         }
         self.begun = true;
         true
