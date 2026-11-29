@@ -7,6 +7,8 @@
 
 #[path = "common/machine.rs"]
 mod machine;
+#[path = "common/reads.rs"]
+mod reads;
 
 use std::collections::{HashMap, HashSet};
 
@@ -19,6 +21,8 @@ use t3dd_ecs::{
     ReflectedValues, TypeRegistry, World, component_set,
 };
 use t3dd_reflect::Reflect;
+
+use crate::reads::{changed, key};
 
 /// The result of a test that may fail on an error of the world.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -133,11 +137,6 @@ fn world() -> Result<World, EcsError> {
     let mut registry = TypeRegistry::new();
     registry.declare(&SWITCHES);
     World::new(&registry.freeze()?, &page_rules())
-}
-
-/// The key of the type `T` in `world`.
-fn key<T: Component>(world: &World) -> Result<ComponentKey, EcsError> {
-    world.types().key_of::<T>().ok_or(EcsError::UnknownType)
 }
 
 /// The versions of the step of base `base`.
@@ -255,14 +254,6 @@ fn accesses_of<D: t3dd_ecs::query::RowAccess, F: RowFilter>(
     let mut seen = Vec::new();
     state.accesses(&mut |key, mode| seen.push((key, mode)));
     seen
-}
-
-/// The rows of the type of `key` changed after `since`, as `changed_rows` reads them.
-fn changed(world: &World, key: ComponentKey, since: WorldVersion) -> Result<u64, EcsError> {
-    Ok(world
-        .changed_rows(key, since)
-        .for_each(&mut |_, _| {})?
-        .rows_read)
 }
 
 /// A world, and its entities, whose lamps were flipped by a walk that writes them, as a system
