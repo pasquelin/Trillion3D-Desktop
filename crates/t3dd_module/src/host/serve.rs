@@ -8,7 +8,7 @@ use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ModuleName, Nanos};
 use t3dd_settings::FieldBits;
 use t3dd_settings::commands::SettingsService;
-use t3dd_tasks::{JobSpawner, JobTraits, TaskOpener, TaskOwner};
+use t3dd_tasks::{JobSpawner, JobTraits, OwnedReport, TaskOpener, TaskOwner};
 
 use super::board::StateByte;
 use super::history::{ChangeCause, RecordedState};
@@ -370,6 +370,9 @@ impl ModuleHost {
                 ),
             ));
         };
+        if let Some(entry) = self.board.entries.get(place) {
+            entry.begin_life(instance);
+        }
         let job = PrepareJob::new(
             place,
             module.present,
@@ -382,7 +385,7 @@ impl ModuleHost {
                         instance,
                     },
                 ),
-                self.board.outbox(place, name),
+                self.board.outbox(place, name, instance),
             ),
             (Arc::clone(&self.outcomes), self.clock),
         );
@@ -391,7 +394,13 @@ impl ModuleHost {
             priority: t3dd_command::JobPriority::Normal,
             blocking: true,
         };
-        spawner.spawn_job(Box::new(job), traits).map_err(|error| {
+        let spawned = spawner.spawn_job(Box::new(job), traits);
+        if spawned.is_err()
+            && let Some(entry) = self.board.entries.get(place)
+        {
+            entry.end_life();
+        }
+        spawned.map_err(|error| {
             let code = t3dd_base::HasErrorCode::code(&error);
             step_failed(
                 "prepare",
@@ -431,6 +440,7 @@ impl ModuleHost {
             }
             Err(error) => {
                 module.phase = Phase::Off;
+                self.end_life(place);
                 let failed = step_failed("prepare", name, &error);
                 t3dd_journal::journal!(
                     warn,
@@ -476,6 +486,7 @@ impl ModuleHost {
         for place in 0..self.modules.len() {
             if matches!(self.modules[place].phase, Phase::Prepared(_)) {
                 self.modules[place].phase = Phase::Off;
+                self.end_life(place);
                 self.ask(place, false, 0);
                 if let Some(entry) = self.board.entries.get(place) {
                     entry.set_byte(StateByte::Off);
@@ -514,6 +525,7 @@ impl ModuleHost {
             }
             Err(error) => {
                 output.clear_left_over(ctx.world);
+                self.end_life(place);
                 let failed = step_failed("install", name, &error);
                 t3dd_journal::journal!(
                     warn,
@@ -544,6 +556,10 @@ impl ModuleHost {
         module.presence.set_absent();
         let phase = core::mem::replace(&mut module.phase, Phase::Off);
         let Phase::On(running) = phase else {
+            if matches!(phase, Phase::Prepared(_)) {
+                drop(phase);
+                self.end_life(place);
+            }
             if let Some(entry) = self.board.entries.get(place) {
                 entry.set_byte(StateByte::Off);
             }
@@ -553,13 +569,38 @@ impl ModuleHost {
             let mut stop = StopContext::new(ctx.track, ctx.world, &mut module.record);
             running.stop(&mut stop);
         }
-        let left = module.record.clear_left_over(ctx.world);
+        let mut left = self.modules[place].record.clear_left_over(ctx.world);
+        let closed = self.end_life(place);
+        left.timers = left
+            .timers
+            .saturating_add(usize::try_from(closed.timers_disarmed).unwrap_or(usize::MAX));
         say_left_over(name, left);
         if let Some(commands) = &self.commands {
             crate::commands::say_left_over(commands, place, name, left);
         }
         self.record_change(place, RecordedState::Off, cause);
         Some(left)
+    }
+}
+
+impl ModuleHost {
+    /// Ends the life of the module at `place`, after its stop or when its prepared value is
+    /// dropped, in this order: its handles refuse; the box of its facts is emptied under its
+    /// lock; what the life still holds of the scheduler is closed — its timers disarmed, its
+    /// threads not asked to stop asked. What was closed is given back.
+    fn end_life(&mut self, place: usize) -> OwnedReport {
+        let mut report = OwnedReport::default();
+        if let Some(entry) = self.board.entries.get(place) {
+            entry.end_life();
+        }
+        if let (Some(opener), Some(module)) = (&self.opener, self.modules.get(place)) {
+            let life = TaskOwner {
+                module: module.present.name,
+                instance: module.instance,
+            };
+            opener.close_owned(life, &mut report);
+        }
+        report
     }
 }
 

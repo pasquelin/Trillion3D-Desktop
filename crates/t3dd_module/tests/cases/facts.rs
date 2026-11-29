@@ -5,12 +5,16 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use super::common::{DIRECTORY, Outcome, commands, prepared_host, present, scheduler, values};
+use super::common::{
+    DIRECTORY, Outcome, TRACK, commands, prepared_host, present, scheduler, unbounded, values,
+    world,
+};
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ModuleName, MonotonicClock};
 use t3dd_module::{
-    FactOutbox, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleOpener, PrepareContext,
-    PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput, StopContext, codes,
+    FactOutbox, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleOpener, ModuleState,
+    PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
+    StopContext, Switch, codes,
 };
 use t3dd_settings::{FactSet, FactValue};
 
@@ -153,4 +157,122 @@ fn a_fact_of_another_provider_is_refused() {
     };
     assert_eq!(code, codes::FACT_UNKNOWN);
     assert!(text.contains("test.no_such_fact"), "{text}");
+}
+
+/// What the keeper of the outbox kept from each of its preparations, in order.
+static KEPT_BY_LIFE: Mutex<Vec<FactOutbox>> = Mutex::new(Vec::new());
+
+/// A module that keeps the outbox of each of its lives and publishes nothing by itself.
+struct OutboxKeeper;
+
+impl ModuleDefinition for OutboxKeeper {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.fact(GIVEN);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        KEPT_BY_LIFE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(context.facts_out().clone());
+        Ok(Box::new(OutboxKeeper))
+    }
+}
+
+impl PreparedModule for OutboxKeeper {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        _output: &mut StartOutput,
+    ) -> Result<Box<dyn RunningModule>, EngineError> {
+        Ok(self)
+    }
+}
+
+impl RunningModule for OutboxKeeper {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+}
+
+static OUTBOX_KEEPER: OutboxKeeper = OutboxKeeper;
+static P_OUTBOX_KEEPER: PresentModule = present("facade", &[], &OUTBOX_KEEPER);
+
+/// The outbox of a life that stopped refuses to publish, and what it published before the
+/// stop is dropped with its box; the outbox of the next life publishes.
+#[test]
+fn a_fact_published_after_stop_is_refused() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_OUTBOX_KEEPER], true, &scheduler, &commands)?;
+    let board = host.board();
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    let first = KEPT_BY_LIFE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(0);
+    first.publish(GIVEN, FactValue::Text(Box::from("before the stop")))?;
+    assert!(board.facts_pending());
+    switch(&mut host, &mut ctx, false)?;
+    let refused = first.publish(GIVEN, FactValue::Text(Box::from("after the stop")));
+    assert_eq!(
+        refused.err().map(|error| error.code),
+        Some(codes::HANDLE_REVOKED)
+    );
+    let mut taken = FactSet::new();
+    board.take_facts(&mut taken);
+    assert!(
+        taken.is_empty(),
+        "the box of a stopped life was not emptied"
+    );
+
+    switch(&mut host, &mut ctx, true)?;
+    let second = KEPT_BY_LIFE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(0);
+    assert_eq!(
+        first
+            .publish(GIVEN, FactValue::Absent)
+            .err()
+            .map(|error| error.code),
+        Some(codes::HANDLE_REVOKED),
+        "the outbox of a life before publishes in the next one"
+    );
+    second.publish(GIVEN, FactValue::Text(Box::from("next life")))?;
+    board.take_facts(&mut taken);
+    assert_eq!(taken.get(GIVEN), &FactValue::Text(Box::from("next life")));
+    scheduler.stop();
+    Ok(())
+}
+
+/// Switches the module `facade` on or off by the board, then serves until it is there.
+fn switch(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>, on: bool) -> Outcome {
+    let switch = Switch {
+        on,
+        cascade: false,
+        dry_run: false,
+        invocation: 11,
+    };
+    host.board().request("facade", switch)?;
+    let wanted = if on {
+        ModuleState::On
+    } else {
+        ModuleState::Off
+    };
+    while host.state_of("facade") != Some(wanted) {
+        host.serve(ctx, unbounded());
+        std::thread::yield_now();
+    }
+    Ok(())
 }

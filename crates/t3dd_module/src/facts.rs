@@ -77,6 +77,13 @@ impl FactBox {
         }
     }
 
+    /// Empties the box under its lock: the facts published by a life that ended are dropped.
+    pub(crate) fn empty(&self) {
+        let mut held = self.facts.lock().unwrap_or_else(PoisonError::into_inner);
+        *held = FactSet::new();
+        self.pending.store(false, Ordering::Release);
+    }
+
     /// Whether `name` is a fact the module declared it gives, or of a family it declared.
     fn declares(&self, name: &str) -> bool {
         self.declared
@@ -148,12 +155,18 @@ impl ModuleBoard {
         }
     }
 
-    /// The outbox of the module at `place`.
-    pub(crate) fn outbox(self: &Arc<Self>, place: usize, module: ModuleName) -> FactOutbox {
+    /// The outbox of the life `instance` of the module at `place`.
+    pub(crate) fn outbox(
+        self: &Arc<Self>,
+        place: usize,
+        module: ModuleName,
+        instance: u32,
+    ) -> FactOutbox {
         FactOutbox {
             board: Arc::clone(self),
             place,
             module,
+            instance,
             not_shared: PhantomData,
         }
     }
@@ -167,6 +180,8 @@ pub struct FactOutbox {
     board: Arc<ModuleBoard>,
     place: usize,
     module: ModuleName,
+    /// The life it was given to: once it ended, the outbox refuses.
+    instance: u32,
     /// Takes `Sync` away, and nothing else: no step can hold the outbox.
     not_shared: PhantomData<Cell<()>>,
 }
@@ -175,11 +190,14 @@ impl FactOutbox {
     /// Publishes the fact `name`: the last value published of a name wins; an absent value
     /// says the fact went away. The registry of the settings takes it at the next service lot,
     /// and the conductor is woken for it. Off a step: it takes the short lock of the box of the
-    /// module, and allocates the name when it is new there.
+    /// module, and allocates the name when it is new there. The life of the module is read
+    /// under that lock — one atomic load —, so that nothing a life that ended publishes
+    /// outlives the emptying of its box.
     ///
     /// # Errors
     ///
-    /// `module.fact_not_declared`: the module did not declare it gives `name`.
+    /// `module.fact_not_declared`: the module did not declare it gives `name`;
+    /// `module.handle_revoked`: the life the outbox was given to ended.
     pub fn publish(&self, name: &'static str, value: FactValue) -> Result<(), EngineError> {
         let Some(entry) = self.board.entries.get(self.place) else {
             return Err(self.not_declared(name));
@@ -188,12 +206,17 @@ impl FactOutbox {
         if !fact_box.declares(name) {
             return Err(self.not_declared(name));
         }
-        fact_box
-            .facts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .set(name, value);
-        fact_box.pending.store(true, Ordering::Release);
+        {
+            let mut held = fact_box
+                .facts
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !entry.lives(self.instance) {
+                return Err(revoked(self.module, "publishes the fact", name));
+            }
+            held.set(name, value);
+            fact_box.pending.store(true, Ordering::Release);
+        }
         self.board.facts.pending.store(true, Ordering::Release);
         if let Some(wake) = self.board.facts.wake.get() {
             wake.wake();
@@ -212,6 +235,20 @@ impl FactOutbox {
             ),
         )
     }
+}
+
+/// The error of a handle of a life of `module` that ended, used to `what` `name`.
+pub(crate) fn revoked(module: ModuleName, what: &str, name: &str) -> EngineError {
+    EngineError::new(
+        codes::HANDLE_REVOKED,
+        t3dd_base::message!(
+            "a stopped life of the module {module} {what} {name}",
+            module = module.0,
+            what = what,
+            name = name;
+            hint = "a module uses only the handles of its living life: those of a life before refuse"
+        ),
+    )
 }
 
 impl core::fmt::Debug for FactOutbox {

@@ -61,6 +61,11 @@ t3dd_base::error_code!(
     /// A module publishes a fact it did not declare it gives.
     pub FACT_NOT_DECLARED = "module.fact_not_declared"
 );
+t3dd_base::error_code!(
+    /// A handle of a life of a module that ended — stopped, or abandoned before its
+    /// installation — is used: it opens and publishes nothing more.
+    pub HANDLE_REVOKED = "module.handle_revoked"
+);
 
 /// Every code of the domain `module`.
 pub static ALL: &[&ErrorCode] = &[
@@ -77,4 +82,5 @@ pub static ALL: &[&ErrorCode] = &[
     &FACT_UNKNOWN,
     &FACT_NOT_ITS_OWN,
     &FACT_NOT_DECLARED,
+    &HANDLE_REVOKED,
 ];

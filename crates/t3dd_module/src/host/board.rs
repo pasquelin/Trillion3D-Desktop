@@ -6,7 +6,7 @@
 //! for the whole board, which the service point reads (`ModuleBoard::pending`) to know whether
 //! node S3 has work: one atomic load while nothing is asked.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use t3dd_base::{EngineError, KnownModule, ModuleName};
 use t3dd_collections::RingReader;
@@ -103,6 +103,8 @@ pub(crate) struct BoardEntry {
     state: AtomicU8,
     asked_on: AtomicBool,
     asked_by: AtomicU64,
+    /// The number of its living life, 0 for none: what its handles read.
+    alive: AtomicU32,
 }
 
 impl BoardEntry {
@@ -127,7 +129,26 @@ impl BoardEntry {
             state: AtomicU8::new(StateByte::Off as u8),
             asked_on: AtomicBool::new(false),
             asked_by: AtomicU64::new(0),
+            alive: AtomicU32::new(0),
         }
+    }
+
+    /// Whether the life `instance` is the living one: one atomic load.
+    pub(crate) fn lives(&self, instance: u32) -> bool {
+        instance != 0 && self.alive.load(Ordering::Acquire) == instance
+    }
+
+    /// Makes `instance` the living life: its handles open and publish.
+    pub(crate) fn begin_life(&self, instance: u32) {
+        self.alive.store(instance, Ordering::Release);
+    }
+
+    /// Ends the living life: its handles refuse from now on. The box of its facts is emptied
+    /// under its lock, so that a publication that read the life living before is either in
+    /// the box emptied here or refused.
+    pub(crate) fn end_life(&self) {
+        self.alive.store(0, Ordering::Release);
+        self.facts.empty();
     }
 
     /// Its state, one atomic load.
