@@ -21,7 +21,9 @@ use crate::devices::{
     InputPath,
 };
 use crate::producer::ProducerKind;
-use crate::record::{InputKind, InputRecord, NO_WINDOW, PAIR, RecordFlags, TouchPhase};
+use crate::record::{
+    InputKind, InputRecord, NO_WINDOW, PAIR, RecordFlags, TouchPhase, text_pieces,
+};
 
 /// Fixed (format): the bits of a word of held buttons.
 const BITS_PER_WORD: usize = u64::BITS as usize;
@@ -69,8 +71,6 @@ pub enum Written {
     StaleDevice,
     /// The element is past what a slot holds: nothing written.
     UnknownCode,
-    /// A text from a producer opened without a text ring: nothing written.
-    NoTextRing,
 }
 
 /// What a release of every held button wrote: at a loss of focus.
@@ -147,7 +147,6 @@ pub(crate) struct ProducerCounters {
     stamp_rejected: AtomicU64,
     unknown_code: AtomicU64,
     stale_device: AtomicU64,
-    text_without_ring: AtomicU64,
     capacity: AtomicU64,
     consumed: AtomicU64,
 }
@@ -167,21 +166,18 @@ pub struct ProducerStatus {
     pub unknown_code: u64,
     /// The events refused for a device no longer in its slot: written nowhere.
     pub stale_device: u64,
-    /// The texts refused because the producer was opened without a text ring.
-    pub text_without_ring: u64,
+
     /// The free slots of its ring: its capacity less what was pushed and not yet read by the
     /// last boundary.
     pub free_slots: u64,
 }
 
-/// The sizes of the rings, from the settings: `input.ring_records` records per ring, and
-/// `input.text_ring_bytes` for a producer of text.
+/// The sizes of the rings, from the settings: `input.ring_records` records per ring; a text
+/// travels in the records, in pieces.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct RingSizes {
     /// The records of each ring, and of the injection queue.
     pub records: NonZeroUsize,
-    /// The bytes of the text ring of a producer of text.
-    pub text_bytes: NonZeroUsize,
 }
 
 /// What the producers, the boundary and the commands share: the board, the table of the
@@ -242,7 +238,7 @@ impl InputShared {
             stamp_rejected: counters.stamp_rejected.load(Ordering::Relaxed),
             unknown_code: counters.unknown_code.load(Ordering::Relaxed),
             stale_device: counters.stale_device.load(Ordering::Relaxed),
-            text_without_ring: counters.text_without_ring.load(Ordering::Relaxed),
+
             free_slots: {
                 let pushed = counters.pushed.load(Ordering::Relaxed);
                 let consumed = counters.consumed.load(Ordering::Relaxed);
@@ -276,8 +272,6 @@ pub struct ProducerRing {
     kind: ProducerKind,
     records: SpscRing<InputRecord>,
     attached: BitSet,
-    text: Option<SpscRing<u8>>,
-    text_place: u64,
     pushed: u64,
     overflowed: u64,
     seq: u32,
@@ -433,9 +427,10 @@ impl ProducerRing {
         self.push(record, time, RecordFlags::NONE)
     }
 
-    /// A text: its bytes go to the text ring, its record carries their place and length. A
-    /// text that does not fit whole is counted as an overflow; a producer opened without a
-    /// text ring refuses every text, and counts it apart.
+    /// A text: cut at the bounds of its characters into pieces of at most `TEXT_PIECE_BYTES`
+    /// bytes, one record each, one after the other at one instant. Written whole, or counted
+    /// whole as one overflow: one look at the free places of the ring per text, never per
+    /// key. A keystroke (one to four bytes) is one record; an empty text writes nothing.
     pub fn text(
         &mut self,
         device: InputDeviceId,
@@ -446,26 +441,19 @@ impl ProducerRing {
         if let Some(refused) = self.refuse(device) {
             return refused;
         }
-        let bytes = text.as_bytes();
-        if self.text.is_none() {
-            return self.refused(Written::NoTextRing);
-        }
-        let (Some(ring), Ok(length)) = (self.text.as_mut(), u32::try_from(bytes.len())) else {
-            return self.overflow();
-        };
-        if ring.free_slots() < bytes.len() || self.records.is_full() {
+        if self.records.free_slots() < text_pieces(text).count() {
             return self.overflow();
         }
-        for byte in bytes {
+        let (at, stamped) = self.stamp(time);
+        let mut written = Written::Pushed;
+        for piece in text_pieces(text) {
+            let Some(record) = InputRecord::text_piece(device.compact(), window, piece) else {
+                continue;
+            };
             // Room was checked above: the ring has one writer, this one.
-            if ring.push(*byte).is_err() {
-                return self.overflow();
-            }
+            written = self.push_at(record, at, stamped);
         }
-        let place = self.text_place;
-        self.text_place = self.text_place.wrapping_add(u64::from(length));
-        let record = InputRecord::text(device.compact(), window, place, length);
-        self.push(record, time, RecordFlags::NONE)
+        written
     }
 
     /// A device seen leaving: a synthetic release for each held button, its axes at rest,
@@ -578,7 +566,6 @@ impl ProducerRing {
         let counters = self.shared.counters(self.kind);
         let count = match refusal {
             Written::StaleDevice => &counters.stale_device,
-            Written::NoTextRing => &counters.text_without_ring,
             _ => &counters.unknown_code,
         };
         count.fetch_add(1, Ordering::Relaxed);
@@ -649,7 +636,6 @@ impl Drop for ProducerRing {
 struct Feed {
     kind: ProducerKind,
     records: SpscConsumer<InputRecord>,
-    text: Option<SpscConsumer<u8>>,
     overflow_seen: u64,
     consumed: u64,
     consumed_said: u64,
@@ -679,12 +665,11 @@ pub struct InputRings {
     injection_head: Option<InputRecord>,
     held: Box<[u64]>,
     windows: Box<[u32]>,
-    text: Box<[u8]>,
 }
 
 impl InputRings {
     /// The reading side of rings of `sizes`, over `shared`. Reserves the buttons held by the
-    /// records, the text scratch, and the place of one feed per producer.
+    /// records and the place of one feed per producer.
     pub fn new(shared: Arc<InputShared>, sizes: RingSizes) -> Self {
         let slots = usize::from(shared.board.shape().slots.get());
         let held = slots * shared.board.held_words_per_slot();
@@ -695,7 +680,6 @@ impl InputRings {
             injection_head: None,
             held: vec![0; held].into_boxed_slice(),
             windows: vec![NO_WINDOW; slots].into_boxed_slice(),
-            text: vec![0; sizes.text_bytes.get()].into_boxed_slice(),
         }
     }
 
@@ -704,20 +688,13 @@ impl InputRings {
         &self.shared
     }
 
-    /// Opens the ring of producer `kind`, with a text ring when `text`: off the frame, it
-    /// reserves the ring. `None` when that producer's ring is open already, or for the
-    /// injection, which has its queue.
-    pub fn open_producer(&mut self, kind: ProducerKind, text: bool) -> Option<ProducerRing> {
+    /// Opens the ring of producer `kind`: off the frame, it reserves the ring. `None` when
+    /// that producer's ring is open already, or for the injection, which has its queue.
+    pub fn open_producer(&mut self, kind: ProducerKind) -> Option<ProducerRing> {
         if kind == ProducerKind::Injection || self.feeds.iter().any(|feed| feed.kind == kind) {
             return None;
         }
         let (records, consumer) = SpscRing::new(self.sizes.records);
-        let (text_ring, text_consumer) = if text {
-            let (ring, consumer) = SpscRing::new(self.sizes.text_bytes);
-            (Some(ring), Some(consumer))
-        } else {
-            (None, None)
-        };
         let counters = self.shared.counters(kind);
         counters.open.store(true, Ordering::Relaxed);
         counters
@@ -727,7 +704,6 @@ impl InputRings {
         self.feeds.push(Feed {
             kind,
             records: consumer,
-            text: text_consumer,
             overflow_seen: counters.overflowed.load(Ordering::Acquire),
             consumed,
             consumed_said: consumed,
@@ -736,8 +712,6 @@ impl InputRings {
             kind,
             records,
             attached: BitSet::with_capacity(self.shared.devices.capacity()),
-            text: text_ring,
-            text_place: 0,
             pushed: counters.pushed.load(Ordering::Relaxed),
             overflowed: counters.overflowed.load(Ordering::Relaxed),
             seq: 0,
@@ -747,9 +721,9 @@ impl InputRings {
 
     /// Hands over, to `visit`, every record dated at or before `now`, in one total order,
     /// then resynchronises each producer whose ring overflowed since the last call. A text
-    /// record is handed over with its bytes. Never allocates, never waits; the records dated
-    /// after `now` wait for the next call.
-    pub fn drain(&mut self, now: Nanos, visit: &mut dyn FnMut(&InputRecord, &[u8])) -> DrainReport {
+    /// is read in the records (`InputRecord::text`). Never allocates, never waits; the
+    /// records dated after `now` wait for the next call.
+    pub fn drain(&mut self, now: Nanos, visit: &mut dyn FnMut(&InputRecord)) -> DrainReport {
         let mut report = DrainReport::default();
         while let Some(from) = self.next_feed(now) {
             let record = match from {
@@ -762,8 +736,7 @@ impl InputRings {
             let Some(record) = record else {
                 break;
             };
-            let length = self.take_text(from, &record);
-            self.hand_over(&record, length, &mut report, visit);
+            self.hand_over(&record, &mut report, visit);
         }
         self.resynchronise(now, &mut report, visit);
         for feed in &mut self.feeds {
@@ -803,37 +776,13 @@ impl InputRings {
             .map(|(_, from)| from)
     }
 
-    /// Takes the bytes of a text record from the text ring of its feed into the scratch;
-    /// returns how many.
-    fn take_text(&mut self, from: Option<usize>, record: &InputRecord) -> usize {
-        let Some((_, length)) = record.text_span() else {
-            return 0;
-        };
-        let Some(text) = from.and_then(|at| self.feeds[at].text.as_mut()) else {
-            return 0;
-        };
-        let length = usize::try_from(length).unwrap_or(0).min(self.text.len());
-        let mut taken = 0;
-        while taken < length {
-            match text.pop() {
-                Some(byte) => {
-                    self.text[taken] = byte;
-                    taken += 1;
-                }
-                None => break,
-            }
-        }
-        taken
-    }
-
     /// Hands one record over: drops it when its device left its slot, or when it is a front
     /// that changes nothing the records said; confirms a detach.
     fn hand_over(
         &mut self,
         record: &InputRecord,
-        text: usize,
         report: &mut DrainReport,
-        visit: &mut dyn FnMut(&InputRecord, &[u8]),
+        visit: &mut dyn FnMut(&InputRecord),
     ) {
         if !self.shared.devices.holds_compact(record.device) {
             report.dropped += 1;
@@ -862,7 +811,7 @@ impl InputRings {
             }
         }
         report.records += 1;
-        visit(record, &self.text[..text]);
+        visit(record);
     }
 
     /// Notes a front of `code` on `slot` as the records said it; whether it changed anything.
@@ -896,7 +845,7 @@ impl InputRings {
         &mut self,
         now: Nanos,
         report: &mut DrainReport,
-        visit: &mut dyn FnMut(&InputRecord, &[u8]),
+        visit: &mut dyn FnMut(&InputRecord),
     ) {
         for at in 0..self.feeds.len() {
             let kind = self.feeds[at].kind;
@@ -940,7 +889,7 @@ impl InputRings {
         kind: DeviceKind,
         now: Nanos,
         report: &mut DrainReport,
-        visit: &mut dyn FnMut(&InputRecord, &[u8]),
+        visit: &mut dyn FnMut(&InputRecord),
     ) {
         let front = front_kind(kind);
         let words = self.shared.board.held_words_per_slot();
@@ -963,7 +912,7 @@ impl InputRings {
                 record.flags = RecordFlags::SYNTHETIC.with(RecordFlags::OVERFLOW);
                 report.resynchronised += 1;
                 report.records += 1;
-                visit(&record, &[]);
+                visit(&record);
             }
         }
     }
@@ -990,7 +939,6 @@ mod tests {
     fn rings(records: usize, max_skew_ms: u32) -> Result<InputRings, Box<dyn std::error::Error>> {
         let sizes = RingSizes {
             records: NonZeroUsize::new(records).ok_or("no records")?,
-            text_bytes: NonZeroUsize::new(64).ok_or("no bytes")?,
         };
         let shape = BoardShape {
             slots: NonZeroU16::new(4).ok_or("no slots")?,
@@ -1008,7 +956,7 @@ mod tests {
     /// Every record a drain hands over.
     fn drained(rings: &mut InputRings, now: u64) -> Vec<InputRecord> {
         let mut seen = Vec::new();
-        rings.drain(Nanos(now), &mut |record, _| seen.push(*record));
+        rings.drain(Nanos(now), &mut |record| seen.push(*record));
         seen
     }
 
@@ -1025,9 +973,7 @@ mod tests {
     #[test]
     fn detach_is_confirmed_by_its_record_or_when_its_record_was_lost() -> Outcome {
         let mut rings = rings(4, 50)?;
-        let mut ring = rings
-            .open_producer(ProducerKind::Pads, false)
-            .ok_or("open")?;
+        let mut ring = rings.open_producer(ProducerKind::Pads).ok_or("open")?;
         let name = intern("pad")?;
         let attach = |ring: &mut ProducerRing| {
             ring.attach(
@@ -1073,9 +1019,7 @@ mod tests {
     #[test]
     fn ring_overflow_resyncs_held_buttons() -> Outcome {
         let mut rings = rings(4, 50)?;
-        let mut ring = rings
-            .open_producer(ProducerKind::Window, false)
-            .ok_or("open")?;
+        let mut ring = rings.open_producer(ProducerKind::Window).ok_or("open")?;
         let keyboard = ring
             .attach(
                 DeviceKind::Keyboard,
@@ -1128,9 +1072,7 @@ mod tests {
     #[test]
     fn stamp_rejected_on_skew() -> Outcome {
         let mut rings = rings(16, 5)?;
-        let mut ring = rings
-            .open_producer(ProducerKind::Raw, false)
-            .ok_or("open")?;
+        let mut ring = rings.open_producer(ProducerKind::Raw).ok_or("open")?;
         let mouse = ring
             .attach(
                 DeviceKind::Mouse,
@@ -1196,9 +1138,7 @@ mod tests {
             )),
             rings.sizes,
         );
-        let mut ring = rings
-            .open_producer(ProducerKind::Raw, false)
-            .ok_or("open")?;
+        let mut ring = rings.open_producer(ProducerKind::Raw).ok_or("open")?;
         let mouse = ring
             .attach(
                 DeviceKind::Mouse,
@@ -1225,13 +1165,9 @@ mod tests {
     #[test]
     fn rings_merge_by_time_then_producer_then_order() -> Outcome {
         let mut rings = rings(16, 50)?;
-        let mut window = rings
-            .open_producer(ProducerKind::Window, true)
-            .ok_or("open")?;
-        let mut raw = rings
-            .open_producer(ProducerKind::Raw, false)
-            .ok_or("open")?;
-        assert!(rings.open_producer(ProducerKind::Raw, false).is_none());
+        let mut window = rings.open_producer(ProducerKind::Window).ok_or("open")?;
+        let mut raw = rings.open_producer(ProducerKind::Raw).ok_or("open")?;
+        assert!(rings.open_producer(ProducerKind::Raw).is_none());
         let keys = window
             .attach(
                 DeviceKind::Keyboard,
@@ -1266,11 +1202,9 @@ mod tests {
         key(&mut window, keys, 4, false, 9);
         let mut order = Vec::new();
         let mut text = String::new();
-        rings.drain(Nanos(6), &mut |record, bytes| {
+        rings.drain(Nanos(6), &mut |record| {
             order.push((record.at_ns, record.kind));
-            if !bytes.is_empty() {
-                text = String::from_utf8_lossy(bytes).into_owned();
-            }
+            text.push_str(record.text().unwrap_or_default());
         });
         assert_eq!(
             order,
@@ -1292,9 +1226,7 @@ mod tests {
     #[test]
     fn detach_releases_then_frees_the_slot_at_the_boundary() -> Outcome {
         let mut rings = rings(16, 50)?;
-        let mut ring = rings
-            .open_producer(ProducerKind::Pads, false)
-            .ok_or("open")?;
+        let mut ring = rings.open_producer(ProducerKind::Pads).ok_or("open")?;
         let pad = ring
             .attach(
                 DeviceKind::Gamepad,
@@ -1352,19 +1284,16 @@ mod tests {
             ring.front(again, NO_WINDOW, InputKind::Button, 256, true, at(8)),
             Written::UnknownCode
         );
-        assert_eq!(ring.text(again, NO_WINDOW, "a", at(8)), Written::NoTextRing);
         let status = rings.shared().producer_status(ProducerKind::Pads);
         assert_eq!((status.stale_device, status.unknown_code), (1, 2));
-        assert_eq!((status.text_without_ring, status.overflowed), (1, 0));
+        assert_eq!(status.overflowed, 0);
         Ok(())
     }
 
     #[test]
     fn input_path_allocates_nothing() -> Outcome {
         let mut rings = rings(64, 50)?;
-        let mut ring = rings
-            .open_producer(ProducerKind::Window, true)
-            .ok_or("open")?;
+        let mut ring = rings.open_producer(ProducerKind::Window).ok_or("open")?;
         let keys = ring
             .attach(
                 DeviceKind::Keyboard,
@@ -1376,9 +1305,7 @@ mod tests {
             .map_err(|refusal| format!("{refusal:?}"))?;
         let port = InjectionPort::open(Arc::clone(rings.shared()), intern("agent")?)
             .map_err(|error| format!("{error:?}"))?;
-        let mut pads = rings
-            .open_producer(ProducerKind::Pads, false)
-            .ok_or("open")?;
+        let mut pads = rings.open_producer(ProducerKind::Pads).ok_or("open")?;
         let pad_name = intern("pad")?;
         let mut seen = 0_u32;
         let mut written = Vec::with_capacity(16);
@@ -1399,7 +1326,7 @@ mod tests {
                     for code in 0..80 {
                         pads.front(pad, NO_WINDOW, InputKind::Button, code, true, at(now));
                     }
-                    let report = rings.drain(Nanos(now), &mut |_, _| seen += 1);
+                    let report = rings.drain(Nanos(now), &mut |_| seen += 1);
                     resynchronised += report.resynchronised;
                     pads.detach(pad, NO_WINDOW, InputKind::Button, at(now));
                 }
@@ -1415,7 +1342,7 @@ mod tests {
                     at: Nanos(now),
                 });
                 seen += u32::from(injected.is_ok());
-                let report = rings.drain(Nanos(now), &mut |_, _| seen += 1);
+                let report = rings.drain(Nanos(now), &mut |_| seen += 1);
                 seen += report.records;
             });
             assert_eq!(counted.count_total, 0, "round {round}");

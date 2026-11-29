@@ -13,6 +13,13 @@ pub const RECORD_BYTES: usize = 64;
 /// are written.
 pub const PAYLOAD_BYTES: usize = 36;
 
+/// Fixed (format): the bytes of text one record carries: the payload less the byte of their
+/// count. A longer text is cut, at the bounds of its characters, into several records.
+pub const TEXT_PIECE_BYTES: usize = PAYLOAD_BYTES - 1;
+
+/// Fixed (format): the byte of the payload of a text that counts its bytes, after them.
+const TEXT_LENGTH: usize = TEXT_PIECE_BYTES;
+
 /// Fixed (format): the compact window of a device that belongs to no window (a gamepad).
 pub const NO_WINDOW: u32 = 0;
 
@@ -40,7 +47,8 @@ pub enum InputKind {
     Wheel = 4,
     /// A finger on a touch surface: its phase, its position and its pressure.
     Touch = 5,
-    /// A text: its place and its length in the text ring of its producer.
+    /// A piece of a text: at most `TEXT_PIECE_BYTES` bytes of UTF-8, cut at the bound of a
+    /// character; the pieces of one text follow each other in the ring of their producer.
     Text = 6,
     /// A device attached.
     Attach = 7,
@@ -143,8 +151,7 @@ impl TouchPhase {
 /// - `Touch`: two `f64` (the position, in pixels of the window) at bytes 0 and 8, an `f32`
 ///   pressure at byte 16, byte 20 its phase, byte 21 1 when the pressure is given; the code
 ///   is the finger;
-/// - `Text`: the place of its first byte in the text ring, a `u64` at byte 0, and its length,
-///   a `u32` at byte 8;
+/// - `Text`: up to `TEXT_PIECE_BYTES` bytes of UTF-8 from byte 0, and their count at byte 35;
 /// - `Attach`, `Detach`: nothing.
 #[repr(C, align(64))]
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -269,31 +276,53 @@ impl InputRecord {
         Some((phase, position, pressure))
     }
 
-    /// A text, by its place and its length in the text ring of its producer.
-    pub(crate) fn text(device: u32, window: u32, place: u64, length: u32) -> Self {
+    /// A piece of a text: `piece` is at most `TEXT_PIECE_BYTES` bytes of UTF-8, cut at the
+    /// bound of a character (`text_pieces`); `None` past it.
+    pub(crate) fn text_piece(device: u32, window: u32, piece: &str) -> Option<Self> {
+        let bytes = piece.as_bytes();
+        let length = u8::try_from(bytes.len())
+            .ok()
+            .filter(|_| bytes.len() <= TEXT_PIECE_BYTES)?;
         let mut record = Self::new(InputKind::Text, device, window, 0, Nanos(0));
-        record.payload[..SECOND].copy_from_slice(&place.to_le_bytes());
-        record.payload[SECOND..SECOND + WORD32_BYTES].copy_from_slice(&length.to_le_bytes());
-        record
+        record.payload[..bytes.len()].copy_from_slice(bytes);
+        record.payload[TEXT_LENGTH] = length;
+        Some(record)
     }
 
-    /// The place and the length of a text in the text ring of its producer; `None` for
-    /// another kind.
-    pub fn text_span(&self) -> Option<(u64, u32)> {
+    /// The piece of text a text record carries, its bytes checked; `None` for another kind,
+    /// or for bytes that are not a whole piece of UTF-8. A reader puts the pieces that follow
+    /// each other end to end.
+    pub fn text(&self) -> Option<&str> {
         if self.kind != InputKind::Text {
             return None;
         }
-        let mut place = [0; SECOND];
-        place.copy_from_slice(&self.payload[..SECOND]);
-        let mut length = [0; WORD32_BYTES];
-        length.copy_from_slice(&self.payload[SECOND..SECOND + WORD32_BYTES]);
-        Some((u64::from_le_bytes(place), u32::from_le_bytes(length)))
+        let bytes = self.payload.get(..usize::from(self.payload[TEXT_LENGTH]))?;
+        core::str::from_utf8(bytes).ok()
     }
 
     /// The instant of the record.
     pub fn at(&self) -> Nanos {
         Nanos(self.at_ns)
     }
+}
+
+/// The pieces of `text`, in order: each the longest run of at most `TEXT_PIECE_BYTES` bytes
+/// that ends at the bound of a character. No piece is empty: a character takes four bytes at
+/// most.
+pub(crate) fn text_pieces(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    core::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let mut end = rest.len().min(TEXT_PIECE_BYTES);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (piece, after) = rest.split_at(end);
+        rest = after;
+        Some(piece)
+    })
 }
 
 fn write_f32(payload: &mut [u8; PAYLOAD_BYTES], at: usize, value: f32) {
@@ -345,8 +374,9 @@ mod tests {
             bare.touch_value(),
             Some((TouchPhase::End, [1.0, 2.0], None))
         );
-        let text = InputRecord::text(7, 1, 1 << 40, 12);
-        assert_eq!(text.text_span(), Some((1 << 40, 12)));
+        let text = InputRecord::text_piece(7, 1, "héllo");
+        assert_eq!(text.as_ref().and_then(InputRecord::text), Some("héllo"));
+        assert_eq!(key.text(), None);
     }
 
     #[test]

@@ -59,14 +59,6 @@ pub struct InputBaseSettings {
               takes_effect = reload(module, reason = "the rings are reserved when the module starts"))]
     pub ring_records: Option<u32>,
 
-    /// The bytes of the text ring of a producer of text.
-    #[reflect(range(256..=1_048_576), unit = "bytes")]
-    #[setting(default = 4_096, machine = none,
-              origin = "reasoning: several seconds of fast typing and one validation of an input method",
-              sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(module, reason = "the text rings are reserved when the module starts"))]
-    pub text_ring_bytes: u32,
-
     /// Whether an event takes the system's time where its path gives one.
     #[setting(default = OsTimestamp::Auto, machine = none,
               origin = "reasoning: the system's time where the path gives it, the receipt's otherwise",

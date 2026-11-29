@@ -56,8 +56,7 @@ pub struct ConformanceSetup {
     pub producer: ProducerKind,
     /// The records of its ring: the overflow check presses more keys than it holds.
     pub ring_records: NonZeroUsize,
-    /// The bytes of its text ring.
-    pub text_bytes: NonZeroUsize,
+
     /// The board of the trial.
     pub shape: BoardShape,
     /// The looks the suite gives the producer to take the steps played, or to return at its
@@ -105,7 +104,6 @@ pub fn check_producer(
 ) -> Result<ConformanceReport, ConformanceFailure> {
     let sizes = RingSizes {
         records: setup.ring_records,
-        text_bytes: setup.text_bytes,
     };
     let shared = Arc::new(InputShared::new(
         setup.shape,
@@ -115,7 +113,7 @@ pub fn check_producer(
     ));
     let mut rings = InputRings::new(Arc::clone(&shared), sizes);
     let mut ring = rings
-        .open_producer(setup.producer, true)
+        .open_producer(setup.producer)
         .ok_or_else(|| failed("the ring of the producer opens", setup.producer))?;
     let mut producer = harness.producer();
     let spec = DedicatedSpec {
@@ -290,7 +288,7 @@ fn button_codes(shape: BoardShape) -> Vec<u16> {
 
 /// Hands every due record over into `seen`.
 fn drain_into(rings: &mut InputRings, seen: &mut Vec<InputRecord>, report: &mut ConformanceReport) {
-    let drained = rings.drain(Nanos(u64::MAX), &mut |record, _| seen.push(*record));
+    let drained = rings.drain(Nanos(u64::MAX), &mut |record| seen.push(*record));
     report.records += drained.records;
     report.resynchronised += drained.resynchronised;
 }
@@ -425,7 +423,7 @@ mod tests {
         Ok(ConformanceSetup {
             producer: ProducerKind::Pads,
             ring_records: NonZeroUsize::new(8).ok_or("records")?,
-            text_bytes: NonZeroUsize::new(64).ok_or("bytes")?,
+
             shape: BoardShape {
                 slots: NonZeroU16::new(2).ok_or("slots")?,
                 button_codes: NonZeroU16::new(64).ok_or("codes")?,
