@@ -373,13 +373,10 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let mut searching = false;
     // It kept time in its last sleep and left the role when it woke.
     let mut left_keeper = false;
-    // A request of priming its look saw with no task in hand, or beside a departure after a task
-    // of an image: played at its rest. Never written per task of an image.
-    let mut play_at_rest = false;
     'turns: loop {
         // The look of a turn with no task in hand (its birth, a rest, a measure): a request of
         // priming waits for its rest, so that a worker woken for a task runs it first.
-        if ends_turn(shared, slot, place, None, &mut play_at_rest) {
+        if ends_turn(shared, slot, place, None) {
             break;
         }
         while let Some(found) = seeker.find(shared) {
@@ -402,7 +399,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             let band = found.band;
             run_found(shared, place, &mut arena, &mut stage, found);
             // The look of the next turn, right after the task, its band in hand.
-            if ends_turn(shared, slot, place, Some(band), &mut play_at_rest) {
+            if ends_turn(shared, slot, place, Some(band)) {
                 break 'turns;
             }
         }
@@ -506,10 +503,11 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
                 StopSearch::Sleeping { attached: false },
             );
         }
-        // At rest, no longer counted as searching, where the probe runs: the request of priming
-        // its look saw. A task posted meanwhile wakes another worker. A worker of service goes
-        // back to work first — one the stop left leaves — then to rest again.
-        if core::mem::take(&mut play_at_rest) {
+        // At rest, no longer counted as searching, where the probe runs: a request of priming,
+        // its word read once per rest — only the worker takes its request off. A task posted
+        // meanwhile wakes another worker. A worker of service goes back to work first — one the
+        // stop left leaves — then to rest again.
+        if super::priming_asked(slot.state.departure.load(Ordering::Relaxed)) {
             if family == Family::Service && leaves_rest_into_stop(shared, slot) {
                 break;
             }
@@ -586,32 +584,31 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
 
 /// The look of a worker at the top of a turn (§3.15, §3.11): the stop, then its word of
 /// departure read once, whole. While it is zero — no departure, no request of priming — nothing
-/// more is read nor tested: the same reads as without priming. A request of priming alone after
-/// a task of an image is left for its rest on the word in hand, without a call nor a write: the
-/// look of a turn with no task in hand marks it, the check before it sleeps sees the bit. `after`
-/// is the band of the task it just ran, `None` with no task in hand; `slot` is the place
-/// `place`, held by the loop. Whether it leaves.
+/// more is read nor tested: the same reads as without priming. A request of priming alone is
+/// left for its rest on the word in hand, without a call nor a write, unless the task it just
+/// ran was of no band of an image: its rest reads the bit. `after` is the band of the task it
+/// just ran, `None` with no task in hand; `slot` is the place `place`, held by the loop. Whether
+/// it leaves.
 #[inline(always)]
 fn ends_turn(
     shared: &Shared,
     slot: &super::ParticipantSlot,
     place: usize,
     after: Option<Band>,
-    play_at_rest: &mut bool,
 ) -> bool {
     if stop_seen_at_work::<Hardware>(&shared.stopping) {
         return true;
     }
     let word = slot.state.departure.load(Ordering::Acquire);
     word != 0
-        && (word != super::PRIMING_ASKED || !after.is_some_and(Band::is_frame))
-        && asked_at_turn(shared, slot, place, word, after, play_at_rest)
+        && (word != super::PRIMING_ASKED || after.is_some_and(|band| !band.is_frame()))
+        && asked_at_turn(shared, slot, place, word, after)
 }
 
 /// The word of departure of the worker of `place`, read non-zero at its look. Asked to leave, it
 /// decides here; kept by a growth meanwhile, it stays. A request of priming is played now after
 /// a task of no band of an image — a step of the background, a task of service — and otherwise
-/// at its rest: never between two tasks of an image. Whether it leaves.
+/// at its rest, which reads the bit: never between two tasks of an image. Whether it leaves.
 #[cold]
 #[inline(never)]
 fn asked_at_turn(
@@ -620,7 +617,6 @@ fn asked_at_turn(
     place: usize,
     word: u32,
     after: Option<Band>,
-    play_at_rest: &mut bool,
 ) -> bool {
     #[cfg(test)]
     if super::priming_asked(word) {
@@ -629,11 +625,8 @@ fn asked_at_turn(
     if super::departure_of(word) != super::STAYING && slot.state.decide_to_leave() {
         return true;
     }
-    if super::priming_asked(word) {
-        match after {
-            Some(band) if !band.is_frame() => crate::priming::play_asked(shared, place),
-            _ => *play_at_rest = true,
-        }
+    if super::priming_asked(word) && after.is_some_and(|band| !band.is_frame()) {
+        crate::priming::play_asked(shared, place);
     }
     false
 }
