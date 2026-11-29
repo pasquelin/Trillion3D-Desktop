@@ -537,6 +537,29 @@ fn publish_plans_nothing_when_nothing_moved() -> Outcome {
 }
 
 #[test]
+fn publish_refused_plan_fails_its_one_task_once() -> Outcome {
+    let mut world = world(SMALL_L1D)?;
+    let _ = row_of(&mut world, ENTITIES)?;
+    let (node, _feed) = bound_node(&world)?;
+    let next = t3dd_ecs::change::WorldVersion(world.version().0 + 1);
+    // The state of the plan held elsewhere while rows moved: the plan gives one block, whose
+    // task gives the fault.
+    let held = node
+        .state
+        .try_borrow_mut()
+        .map_err(|_| "the state is free")?;
+    assert_eq!(node.plan_at(next).blocks, 1);
+    drop(held);
+    let busy = Some(t3dd_base::HasErrorCode::code(&EcsError::Busy));
+    let fault = |run: Result<(), t3dd_tasks::TaskFault>| run.err().map(|fault| fault.code);
+    assert_eq!(fault(node.run_parts(0..1)), busy);
+    // Said once: the task that gave it lowered the flag.
+    assert!(!node.refused.load(core::sync::atomic::Ordering::Relaxed));
+    assert_ne!(fault(node.run_parts(0..1)), busy);
+    Ok(())
+}
+
+#[test]
 fn publish_flags_entry_exit_and_jump() -> Outcome {
     let mut world = world(SMALL_L1D)?;
     let _ = row_of(&mut world, 40)?;

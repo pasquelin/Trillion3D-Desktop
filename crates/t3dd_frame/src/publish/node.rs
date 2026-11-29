@@ -352,7 +352,8 @@ impl PublishNode {
         let busy = TaskFault {
             code: EcsError::Busy.code(),
         };
-        if self.refused.swap(false, Ordering::Relaxed) {
+        // Read first: the line the parts share is written only when the flag is raised.
+        if self.refused.load(Ordering::Relaxed) && self.refused.swap(false, Ordering::Relaxed) {
             return Err(busy);
         }
         let state = self.state.try_borrow().map_err(|_| busy)?;
