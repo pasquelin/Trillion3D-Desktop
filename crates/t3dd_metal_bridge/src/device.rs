@@ -1001,6 +1001,7 @@ mod tests {
     use crate::readback::ReadOutcome;
     use crate::table::{NotYet, ReleaseRefusal};
     use crate::test_support::Must;
+    use crate::upload::RegionOutcome;
     use core::time::Duration;
     use objc2_metal::MTLSharedEvent;
 
@@ -3140,12 +3141,13 @@ mod tests {
         }
     }
 
-    /// Counts what `act` allocates on this thread, and gives back what it gives.
     /// `the_path_of_an_image_never_allocates` (C-2): once a worker is primed and its pool's
-    /// parts made, no function of the path of an image allocates: opening a batch, clearing,
-    /// cutting, copying, reading back a buffer or a texture, submitting, a refused submission,
-    /// recycling, throwing a batch away into its pool, reading the value reached, trying and
-    /// dropping a borrow. On each path of the machine; each function counted alone.
+    /// parts made, no function of the path of an image allocates: reserving the pools of the
+    /// image, opening a region of the upload ring and taking a slice of it, opening a batch,
+    /// clearing, cutting, copying (the slice uploaded among them), reading back a buffer or a
+    /// texture, submitting, a refused submission, recycling, throwing a batch away into its pool,
+    /// reading the value reached, trying and dropping a borrow. On each path of the machine; each
+    /// function counted alone.
     ///
     /// With debug assertions on, `objc2` checks the signature of every message it sends, and
     /// that check allocates (it reads the method's encoding into boxes, `src/verify.rs` of
@@ -3174,6 +3176,19 @@ mod tests {
                 buffer(device, MemoryKind::Device, usage),
                 buffer(device, MemoryKind::Device, usage),
             );
+            // The upload ring of one region, and the buffer its slice is copied into.
+            let mut ring = device
+                .create_upload_ring(
+                    &BufferDesc {
+                        bytes: 4096,
+                        kind: MemoryKind::Upload,
+                        usage: BufferUsage::COPY_SOURCE,
+                        upload_ring: true,
+                    },
+                    NonZeroUsize::MIN,
+                )
+                .must();
+            let uploaded = buffer(device, MemoryKind::Device, BufferUsage::COPY_DESTINATION);
             opened.service.service(&opened.device).must();
             let Some(other) = metal3() else {
                 return;
@@ -3208,6 +3223,24 @@ mod tests {
                 let (count, reserved) = allocations(|| device.reserve_frame_pools(&mut frames));
                 counted(count, "reserve_frame_pools");
                 reserved.must();
+                // The region of the ring opens once the batch that read its last turn is done.
+                let read_before = (round > 0).then_some(NativeWait { queue, value: last });
+                let (count, region) = allocations(|| ring.begin_region(device, 0, read_before));
+                counted(count, "begin_region");
+                assert_eq!(region, Ok(RegionOutcome::Opened), "{api:?}");
+                let (count, slice) = allocations(|| ring.upload_slice(0, 256));
+                counted(count, "upload_slice");
+                let mut slice = slice.must();
+                for byte in slice.bytes() {
+                    byte.write(u8::MAX);
+                }
+                let upload = BufferCopy {
+                    source: ring.slot(),
+                    source_offset: slice.offset(),
+                    destination: uploaded,
+                    destination_offset: 0,
+                    bytes: 256,
+                };
                 let (count, batch) =
                     allocations(|| device.open_batch(&mut frames[0], BatchKind::Frame));
                 counted(count, "open_batch");
@@ -3239,6 +3272,9 @@ mod tests {
                 });
                 counted(count, "read_back of a texture");
                 read.must();
+                let (count, copied) = allocations(|| batch.copy_buffer(device, &upload));
+                counted(count, "copy_buffer from the upload ring");
+                copied.must();
                 batches.push(batch);
                 let (count, refused) =
                     allocations(|| other.device.submit(&mut batches, &[], &mut spent));
