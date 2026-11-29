@@ -3152,6 +3152,22 @@ mod tests {
         }
     }
 
+    /// A wait of the watcher woken with no notification (a wake left on its thread beforehand)
+    /// sleeps again: it says the delay passed only once it did (P80).
+    #[test]
+    fn watcher_wait_times_out_only_after_its_delay() {
+        /// The delay of the wait.
+        const DELAY: Duration = Duration::from_millis(20);
+        let Some(opened) = metal3() else {
+            return;
+        };
+        opened.watcher.bind_to_this_thread().must();
+        std::thread::current().unpark();
+        let began = std::time::Instant::now();
+        assert_eq!(opened.watcher.wait(DELAY), Ok(crate::event::WakeOutcome::TimedOut));
+        assert!(began.elapsed() >= DELAY, "timed out before its delay");
+    }
+
     /// `the_path_of_an_image_never_allocates` (C-2): once a worker is primed and its pool's
     /// parts made, no function of the path of an image allocates: reserving the pools of the
     /// image, opening a region of the upload ring and taking a slice of it, opening a batch,

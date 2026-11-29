@@ -335,19 +335,26 @@ impl Watcher {
     }
 
     /// Sleeps until a notification comes or `timeout` passes (F19 `wait_any`, P80: bounded). A
-    /// notification that came before the call wakes it at once. The calling thread must be the
-    /// bound one.
+    /// notification that came before the call wakes it at once. A wake with no notification (a
+    /// wake left by a notification already taken, or one the system makes without a cause) sleeps
+    /// again for what is left: [`WakeOutcome::TimedOut`] only once `timeout` passed. The calling
+    /// thread must be the bound one.
     pub fn wait(&self, timeout: Duration) -> Result<WakeOutcome, BridgeError> {
         self.bind_to_this_thread()?;
-        if self.any_woken() {
-            return Ok(WakeOutcome::Woken);
+        let deadline = Instant::now().checked_add(timeout);
+        loop {
+            if self.any_woken() {
+                return Ok(WakeOutcome::Woken);
+            }
+            // A deadline past what the clock counts: no end, each sleep the whole `timeout`.
+            let left = deadline.map_or(timeout, |deadline| {
+                deadline.saturating_duration_since(Instant::now())
+            });
+            if left.is_zero() {
+                return Ok(WakeOutcome::TimedOut);
+            }
+            std::thread::park_timeout(left);
         }
-        std::thread::park_timeout(timeout);
-        Ok(if self.any_woken() {
-            WakeOutcome::Woken
-        } else {
-            WakeOutcome::TimedOut
-        })
     }
 
     fn any_woken(&self) -> bool {
