@@ -43,8 +43,8 @@ use crate::l2_common::facts::session_write;
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{
-    ImageProbe, ImageSeen, Lift, Rig, STEP_120, TestStage, cycle_with, first_step_time, image_graph,
-    locked, lot, settle_but_held, wait_for, within, within_alone,
+    ImageProbe, ImageSeen, Lift, Rig, STEP_120, TestStage, cycle_with, first_step_time,
+    image_graph, locked, lot, settle_but_held, wait_for, within, within_alone,
 };
 
 /// The five sets of the clock of a track, and one set beside them.
