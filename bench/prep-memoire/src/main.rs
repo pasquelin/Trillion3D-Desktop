@@ -3929,7 +3929,7 @@ mod tests {
         // `T3DD_BENCH_ALLOW_COMPILERS`); and the message names the value set.
         for setting in rest_check_settings() {
             let name = setting.variable;
-            for value in [setting.default, "0", "1", "5000"] {
+            for value in [setting.default.written().as_str(), "0", "1", "5000"] {
                 let busy = (name, value);
                 let refused = complements(&[busy], false);
                 assert!(

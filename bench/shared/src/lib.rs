@@ -298,64 +298,101 @@ pub struct SettingName {
     pub variable: &'static str,
     /// The key of the setting of the tool, under `dev.bench`.
     pub key: &'static str,
-    /// The default, as the setting is written.
-    pub default: &'static str,
+    /// The default.
+    pub default: MachineDefault,
 }
+
+/// The default of a setting of the machine side: a whole number, read from its constant, or a
+/// text, as its variable holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachineDefault {
+    /// A whole number, which its variable holds in decimal.
+    Whole(u64),
+    /// A text, as its variable holds it.
+    Text(&'static str),
+}
+
+impl MachineDefault {
+    /// The default as its variable would hold it.
+    pub fn written(self) -> String {
+        match self {
+            Self::Whole(value) => value.to_string(),
+            Self::Text(text) => text.to_owned(),
+        }
+    }
+}
+
+/// Setting default (dev.bench.wait_limit_seconds): the longest wait for a quiet machine, ten
+/// minutes. A night of measures is not held up by one program that never stops; the result says
+/// how busy the machine was.
+pub const DEFAULT_WAIT_LIMIT_SECONDS: u64 = 600;
+/// Setting default (dev.bench.poll_seconds): the pause between two looks at the load while
+/// waiting: a look every ten seconds sees a quiet machine soon enough for a wait of minutes, and
+/// the looks take nothing from it.
+pub const DEFAULT_POLL_SECONDS: u64 = 10;
+/// Setting default (dev.bench.cooldown_seconds): the pause for the chip to cool after the builds
+/// of a bench, before the wait, one minute.
+pub const DEFAULT_COOLDOWN_SECONDS: u64 = 60;
+/// Setting default (dev.bench.listed_processes): the busiest programs written in the
+/// conditions, enough to name what kept the machine busy.
+pub const DEFAULT_LISTED_PROCESSES: u64 = 7;
+/// Setting default (dev.bench.thermal_pressure_limit): the highest thermal pressure level of a
+/// machine at rest, nominal, a machine not held back by its heat.
+pub const DEFAULT_THERMAL_PRESSURE_LIMIT: u64 = 0;
 
 /// The load limit ([`LoadLimit`]): by default the rule on the levels of cores of the machine.
 pub const LOAD_LIMIT: SettingName = SettingName {
     variable: "T3DD_BENCH_LOAD_LIMIT_PERCENT",
     key: "load_limit_percent",
-    default: DERIVED,
+    default: MachineDefault::Text(DERIVED),
 };
-/// The longest wait for a quiet machine: ten minutes by default. A night of measures is not
-/// held up by one program that never stops; the result says how busy the machine was.
+/// The longest wait for a quiet machine ([`DEFAULT_WAIT_LIMIT_SECONDS`] by default).
 pub const WAIT_LIMIT: SettingName = SettingName {
     variable: "T3DD_BENCH_WAIT_LIMIT_SECONDS",
     key: "wait_limit_seconds",
-    default: "600",
+    default: MachineDefault::Whole(DEFAULT_WAIT_LIMIT_SECONDS),
 };
 /// The pause between two looks at the load while waiting.
 pub const POLL: SettingName = SettingName {
     variable: "T3DD_BENCH_POLL_SECONDS",
     key: "poll_seconds",
-    default: "10",
+    default: MachineDefault::Whole(DEFAULT_POLL_SECONDS),
 };
 /// The pause for the chip to cool after the builds of a bench, before the wait.
 pub const COOLDOWN: SettingName = SettingName {
     variable: "T3DD_BENCH_COOLDOWN_SECONDS",
     key: "cooldown_seconds",
-    default: "60",
+    default: MachineDefault::Whole(DEFAULT_COOLDOWN_SECONDS),
 };
 /// Whether a compiler running is allowed beside a measure: [`ALLOWED`] or not, by default.
 pub const ALLOW_COMPILERS: SettingName = SettingName {
     variable: "T3DD_BENCH_ALLOW_COMPILERS",
     key: "allow_compilers",
-    default: NOT_ALLOWED,
+    default: MachineDefault::Text(NOT_ALLOWED),
 };
 /// The programs that compile when one builds: the compiler, Cargo that drives it, and the
 /// driver of clippy, which compiles too.
 pub const COMPILERS: SettingName = SettingName {
     variable: "T3DD_BENCH_COMPILERS",
     key: "compilers",
-    default: "rustc,cargo,clippy-driver",
+    default: MachineDefault::Text("rustc,cargo,clippy-driver"),
 };
 /// The programs that are another bench: by default the build-time tool run by hand, which
 /// takes no lock of this library.
 pub const TOOLS: SettingName = SettingName {
     variable: "T3DD_BENCH_TOOLS",
     key: "tools",
-    default: "xtask",
+    default: MachineDefault::Text("xtask"),
 };
 /// The busiest programs written in the conditions.
 pub const LISTED: SettingName = SettingName {
     variable: "T3DD_BENCH_LISTED_PROCESSES",
     key: "listed_processes",
-    default: "7",
+    default: MachineDefault::Whole(DEFAULT_LISTED_PROCESSES),
 };
-/// The highest thermal pressure level of a machine at rest: by default 0, nominal, a machine
-/// not held back by its heat (on macOS `com.apple.system.thermalpressurelevel`, 0 to 4; on
-/// Linux and Android 1 when a thermal zone with a cooling device bound to one of its passive
+/// The highest thermal pressure level of a machine at rest, nominal by default
+/// ([`DEFAULT_THERMAL_PRESSURE_LIMIT`]; on macOS `com.apple.system.thermalpressurelevel`, 0 to
+/// 4; on Linux and Android 1 when a thermal zone with a cooling device bound to one of its passive
 /// trip points reaches the lowest of them). A level above the setting is not at rest, and so
 /// is a reading that failed (on macOS, or on Linux and Android when no temperature of such a
 /// zone reads); a pressure the system does not give (Windows and every other system, Linux or
@@ -363,7 +400,7 @@ pub const LISTED: SettingName = SettingName {
 pub const THERMAL_LIMIT: SettingName = SettingName {
     variable: "T3DD_BENCH_THERMAL_PRESSURE_LIMIT",
     key: "thermal_pressure_limit",
-    default: "0",
+    default: MachineDefault::Whole(DEFAULT_THERMAL_PRESSURE_LIMIT),
 };
 
 /// Every setting of the machine side.
@@ -463,7 +500,7 @@ fn whole(name: &str, text: &str) -> Result<u64, Stop> {
 
 /// The text of the machine setting `setting` that `lookup` gives, or its default.
 fn text_of(lookup: Lookup, setting: SettingName) -> Result<String, Stop> {
-    Ok(lookup(setting.variable)?.unwrap_or_else(|| setting.default.to_owned()))
+    Ok(lookup(setting.variable)?.unwrap_or_else(|| setting.default.written()))
 }
 
 /// What separates the names of a setting that lists them: the series of the build-time tool
@@ -501,7 +538,10 @@ impl MachineSettings {
     /// [`MachineSettings::read`], the levels of cores read by `levels` when they are needed.
     fn read_on(lookup: Lookup, levels: &dyn Fn() -> CoreLevels) -> Result<Self, Stop> {
         let whole_of = |setting: SettingName, least: u64| -> Result<u64, Stop> {
-            let default = whole(setting.variable, setting.default)?;
+            let default = match setting.default {
+                MachineDefault::Whole(value) => value,
+                MachineDefault::Text(text) => whole(setting.variable, text)?,
+            };
             whole_setting_in(lookup, setting.variable, default, least)
         };
         let load_text = text_of(lookup, LOAD_LIMIT)?;
@@ -568,7 +608,7 @@ impl MachineSettings {
                 LISTED => self.listed.to_string(),
                 THERMAL_LIMIT => self.thermal_limit.to_string(),
                 // Every setting is named above; a test reads each one back.
-                other => other.default.to_owned(),
+                other => other.default.written(),
             }
         };
         SETTINGS
@@ -3037,7 +3077,7 @@ mod tests {
         );
         for (setting, value) in &given {
             assert!(SETTINGS.contains(setting));
-            assert_ne!(*value, setting.default, "{}", setting.variable);
+            assert_ne!(*value, setting.default.written(), "{}", setting.variable);
         }
         let given_pairs: Vec<(&str, &str)> = given.iter().map(|(s, v)| (s.variable, *v)).collect();
         let set = table(&given_pairs);
@@ -3058,7 +3098,7 @@ mod tests {
         assert!(defaults.is_ok_and(|written| {
             written
                 .iter()
-                .all(|(setting, value)| value == setting.default)
+                .all(|(setting, value)| *value == setting.default.written())
         }));
     }
 

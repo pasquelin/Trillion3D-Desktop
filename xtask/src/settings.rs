@@ -226,12 +226,26 @@ fn bench_load_limit_rule(view: &FactView<'_>) -> SettingValue {
     SettingValue::Unsigned(bench_runner::load_limit_rule(&cores))
 }
 
-/// The whole number the machine side of the benches writes as the default of `setting`, read at
-/// compile time: a default that is no whole number stops the compilation, never a 0 in silence.
+/// The whole number the machine side of the benches writes as the default of `setting`, in 32
+/// bits, read at compile time: a default that is no whole number stops the compilation, never a 0
+/// in silence.
 const fn machine_number(setting: &bench_runner::SettingName) -> u32 {
-    match u32::from_str_radix(setting.default, 10) {
-        Ok(value) => value,
-        Err(_) => panic!("a default of the machine side of the benches is no whole number"),
+    match setting.default {
+        bench_runner::MachineDefault::Whole(value) => machine_bound(value),
+        bench_runner::MachineDefault::Text(_) => {
+            panic!("a default of the machine side of the benches is no whole number")
+        }
+    }
+}
+
+/// The text the machine side of the benches writes as the default of `setting`, read at compile
+/// time: a default that is no text stops the compilation.
+const fn machine_text(setting: &bench_runner::SettingName) -> &'static str {
+    match setting.default {
+        bench_runner::MachineDefault::Text(text) => text,
+        bench_runner::MachineDefault::Whole(_) => {
+            panic!("a default of the machine side of the benches is no text")
+        }
     }
 }
 
@@ -332,7 +346,7 @@ pub fn machine_value(
 
 /// The names the machine side of the benches writes as the default of `setting`.
 fn machine_names(setting: &bench_runner::SettingName) -> SettingList<String> {
-    SettingList::of(&listed_names(setting.default))
+    SettingList::of(&listed_names(machine_text(setting)))
 }
 
 /// The names of the list `text`, as the machine side writes one: an empty text, or an empty
@@ -383,7 +397,7 @@ pub struct BenchSettings {
     pub cooldown_seconds: u32,
 
     /// Whether a compiler running is allowed beside a measure; the result says so (DEC-103).
-    #[setting(default = t3dd_base::same_text(bench_runner::ALLOW_COMPILERS.default.as_bytes(),
+    #[setting(default = t3dd_base::same_text(machine_text(&bench_runner::ALLOW_COMPILERS).as_bytes(),
                                                 bench_runner::ALLOWED.as_bytes()),
               machine = none,
               origin = "reasoning: a compiler that runs beside a measure takes its cores (DEC-103)",
@@ -745,7 +759,7 @@ mod tests {
         for setting in bench_runner::SETTINGS {
             assert_eq!(
                 super::machine_value(&resolved, &bench, setting)?,
-                setting.default,
+                setting.default.written(),
                 "{}",
                 setting.variable
             );
@@ -753,7 +767,7 @@ mod tests {
         let unknown = bench_runner::SettingName {
             variable: "T3DD_BENCH_UNKNOWN",
             key: "unknown",
-            default: "1",
+            default: bench_runner::MachineDefault::Whole(1),
         };
         assert!(super::machine_value(&resolved, &bench, &unknown).is_err());
         assert!(resolved.is_rule(BenchSettings::LOAD_LIMIT_PERCENT));
