@@ -136,9 +136,10 @@ enum Parts {
     Metal3 {
         /// The queue the batch is submitted on; `objc2-metal` marks it `Send` and `Sync`.
         queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
-        /// The command buffer of the last opening: a command buffer of Metal 3 is committed once,
-        /// so each opening makes a new one, which replaces this one.
-        buffer: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
+        /// The command buffer of the open batch, or of the last one: a command buffer of Metal 3
+        /// is committed once, so each opening makes a new one, which replaces this one; none
+        /// before the first opening, so that no command buffer is made for nothing.
+        buffer: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
         /// The command buffer that holds only the waits of the last submission these parts were
         /// first of, committed just before them (P74), held until their value.
         wait_buffer: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
@@ -257,7 +258,7 @@ impl BatchParts {
             Parts::Metal3 { queue, buffer, .. } => {
                 // Given to be released later: the pool of the call (P181).
                 let made = queue.commandBuffer().ok_or(BridgeError::NativeRefused)?;
-                *buffer = made;
+                *buffer = Some(made);
             }
         }
         self.open = true;
@@ -349,7 +350,10 @@ impl BatchParts {
                     }
                 }
             }
-            Parts::Metal3 { buffer, .. } => {
+            Parts::Metal3 {
+                buffer: Some(buffer),
+                ..
+            } => {
                 if let Some(value) = signal {
                     buffer.encodeSignalEvent_value(event, value);
                 }
@@ -360,6 +364,8 @@ impl BatchParts {
                 }
                 buffer.commit();
             }
+            // Never: only an open batch is committed, and its opening made its command buffer.
+            Parts::Metal3 { buffer: None, .. } => {}
         }
     }
 
@@ -421,7 +427,9 @@ impl Drop for BatchParts {
                     wait_buffer,
                     ..
                 } => {
-                    keep_forever(buffer);
+                    if let Some(buffer) = buffer {
+                        keep_forever(buffer);
+                    }
                     if let Some(waits) = wait_buffer {
                         keep_forever(waits);
                     }
@@ -550,7 +558,9 @@ impl SpentBatch {
                 wait_buffer,
                 ..
             } => Some((
-                buffer.retainedReferences(),
+                buffer
+                    .as_ref()
+                    .is_some_and(|buffer| buffer.retainedReferences()),
                 wait_buffer.as_ref().map(|waits| waits.retainedReferences()),
             )),
         }
@@ -569,10 +579,13 @@ impl SpentBatch {
                 let buffer: &AnyObject = (**buffer).as_ref();
                 vec![Weak::new(allocator), Weak::new(buffer)]
             }
-            Parts::Metal3 { buffer, .. } => {
-                let buffer: &AnyObject = (**buffer).as_ref();
-                vec![Weak::new(buffer)]
-            }
+            Parts::Metal3 { buffer, .. } => buffer
+                .iter()
+                .map(|buffer| {
+                    let buffer: &AnyObject = (**buffer).as_ref();
+                    Weak::new(buffer)
+                })
+                .collect(),
         }
     }
 }
@@ -833,10 +846,16 @@ impl BatchNative {
                 });
                 (CopyEncoder::Metal4(encoder), written)
             }),
-            Parts::Metal3 { buffer, fence, .. } => buffer.blitCommandEncoder().map(|encoder| {
+            Parts::Metal3 {
+                buffer: Some(buffer),
+                fence,
+                ..
+            } => buffer.blitCommandEncoder().map(|encoder| {
                 let written = cut.map_or(0, |_| crate::cut::metal3_copy_consumes(&encoder, fence));
                 (CopyEncoder::Metal3(encoder), written)
             }),
+            // Never: a command is encoded only in an open batch.
+            Parts::Metal3 { buffer: None, .. } => None,
         });
         let Some((made, written)) = made else {
             self.cut = cut;
@@ -1035,7 +1054,7 @@ impl BatchNative {
                     (RenderEncoder::Metal4(encoder), written)
                 }),
             Parts::Metal3 {
-                buffer,
+                buffer: Some(buffer),
                 pass,
                 fence,
                 ..
@@ -1046,6 +1065,8 @@ impl BatchNative {
                         cut.map_or(0, |_| crate::cut::metal3_render_consumes(&encoder, fence));
                     (RenderEncoder::Metal3(encoder), written)
                 }),
+            // Never: a command is encoded only in an open batch.
+            Parts::Metal3 { buffer: None, .. } => None,
         });
         // The descriptor keeps no texture past the making of the pass, which copied it.
         attachment.setTexture(None);
@@ -1086,7 +1107,9 @@ impl NativeBatch {
         match &self.parts.native.parts {
             // The queue waits before the command buffers committed after this call.
             Parts::Metal4 { queue, .. } => queue.waitForEvent_value(held, 1),
-            Parts::Metal3 { buffer, .. } => buffer.encodeWaitForEvent_value(held, 1),
+            Parts::Metal3 { buffer, .. } => {
+                buffer.as_ref().must().encodeWaitForEvent_value(held, 1)
+            }
         }
         event
     }
@@ -1545,8 +1568,9 @@ impl BridgeDevice {
 
     /// The parts of the batches of `pool`, made at its first opening, or again once a batch took
     /// them away for good (thrown away, or never given back). Off the image: it allocates. What
-    /// Metal gives to be released later (the array of the attachments, the attachment, the
-    /// command buffer of Metal 3) goes in the pool of the opening that makes them (P181).
+    /// Metal gives to be released later (the array of the attachments, the attachment) goes in
+    /// the pool of the opening that makes them (P181). The command buffer of Metal 3 is made at
+    /// each opening, not here.
     fn new_batch_parts(&self, pool: &CommandPool) -> Result<Box<BatchParts>, BridgeError> {
         let parts = self.new_parts(pool.queue)?;
         Ok(Box::new(BatchParts {
@@ -1611,7 +1635,7 @@ impl BridgeDevice {
                 Parts::Metal3 {
                     wait_buffer: None,
                     fence: Retained::clone(fence),
-                    buffer: queue.commandBuffer().ok_or(BridgeError::NativeRefused)?,
+                    buffer: None,
                     queue: Retained::clone(queue),
                     attachment: clearing(attachment),
                     pass,
