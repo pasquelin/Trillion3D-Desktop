@@ -341,8 +341,35 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
         for fact in declared.facts() {
             check_fact(fact, name)?;
         }
+        if let Some(setting) = declared.stop_wait_setting() {
+            check_stop_wait(declared, setting, name)?;
+        }
     }
     Ok(())
+}
+
+/// Refuses a `stop_wait` of `module` that names a setting none of its sets declares.
+fn check_stop_wait(
+    declared: &ModuleDeclarations,
+    setting: &str,
+    module: ModuleName,
+) -> Result<(), EngineError> {
+    let known = declared
+        .setting_sets()
+        .iter()
+        .any(|set| set.settings.iter().any(|decl| decl.name == setting));
+    if known {
+        return Ok(());
+    }
+    Err(EngineError::new(
+        codes::STOP_WAIT_UNKNOWN,
+        t3dd_base::message!(
+            "the module {module} names {setting} as the time its threads may take to end, a setting none of its sets declares",
+            module = module.0,
+            setting = setting;
+            hint = "name one of the module's own settings, in milliseconds"
+        ),
+    ))
 }
 
 /// Refuses a fact `module` declares it gives that the engine does not know, or whose provider

@@ -66,6 +66,11 @@ t3dd_base::error_code!(
     /// installation — is used: it opens and publishes nothing more.
     pub HANDLE_REVOKED = "module.handle_revoked"
 );
+t3dd_base::error_code!(
+    /// A module names, as the time its threads may take to end, a setting that none of its
+    /// sets declares.
+    pub STOP_WAIT_UNKNOWN = "module.stop_wait_unknown"
+);
 
 /// Every code of the domain `module`.
 pub static ALL: &[&ErrorCode] = &[
@@ -83,4 +88,5 @@ pub static ALL: &[&ErrorCode] = &[
     &FACT_NOT_ITS_OWN,
     &FACT_NOT_DECLARED,
     &HANDLE_REVOKED,
+    &STOP_WAIT_UNKNOWN,
 ];

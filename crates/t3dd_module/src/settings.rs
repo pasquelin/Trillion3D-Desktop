@@ -9,13 +9,12 @@ use t3dd_settings::Settings;
 #[reflect(name = "module.state_settings", version = 1, default)]
 #[settings(domain = "module", group = none)]
 pub struct ModuleStateSettings {
-    /// How long a dedicated thread of a module may still run after it was asked to stop
-    /// before the host says it outlived its stop: once, in the journal and by
-    /// `module.stop_left_over`. A diagnostic: nothing waits for the thread, nothing joins it.
+    /// Margin added to the time a module's threads may take to end after its stop, before a
+    /// thread still alive is reported
     #[reflect(range(1..=600000), unit = "ms")]
-    #[setting(default = 5000, machine = none,
-              origin = "reasoning: a dedicated thread reads its stop between two bounded waits, and the longest wait of a stop a design gives a thread is the close of the graphics device, gpu.device.close_wait_ms, 2 s by default; the margin tells a slow thread from a lost one",
-              sources = "project, session", writer = author,
+    #[setting(default = 1000, machine = none,
+              origin = "reasoning: a thread asked to stop leaves at its next read of its stop, between two waits its module bounds itself by stop_wait; one second covers the scheduling of a loaded machine",
+              sources = "project, session", writer = author, scope = global,
               takes_effect = next_boundary)]
     pub thread_stop_grace_ms: u32,
 }

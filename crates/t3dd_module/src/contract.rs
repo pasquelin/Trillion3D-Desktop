@@ -182,10 +182,12 @@ pub trait RunningModule: Send {
     }
 
     /// Gives back everything `prepare` and `install` took: its resources, and it asks its own
-    /// threads to stop and disarms its timers. What it leaves, the host closes itself and says
-    /// (`module.stop_left_over`): a resource still in the world, a timer still armed, a thread
-    /// nobody asked to stop; a thread asked that still runs past `module.thread_stop_grace_ms`
-    /// is said once. The host never waits for a thread.
+    /// threads to stop and disarms its timers. It never waits: what must wait — closing a
+    /// device, emptying a queue of the system — is done on a thread of the module, which `stop`
+    /// asks, then returns. What it leaves, the host closes itself and says
+    /// (`module.stop_left_over`): a resource still in the world, a timer still armed; a thread
+    /// still running past the time the module gives its threads (`stop_wait`) plus
+    /// `module.thread_stop_grace_ms` is said once. The host never waits for a thread.
     fn stop(self: Box<Self>, context: &mut StopContext<'_>);
 }
 

@@ -65,9 +65,8 @@ pub struct LeftOver {
     pub resources: usize,
     /// The timers left armed, disarmed by the host.
     pub timers: usize,
-    /// The threads left running that the module never asked to stop, asked by the host.
-    pub threads_not_asked: usize,
-    /// The threads asked to stop still running past `module.thread_stop_grace_ms`.
+    /// The threads still running past the time the module gives them to end (`stop_wait`)
+    /// plus `module.thread_stop_grace_ms`, asked to stop by the module or by the host.
     pub threads_outlived_stop: usize,
 }
 
@@ -83,9 +82,6 @@ impl LeftOver {
         Self {
             resources: self.resources.saturating_add(other.resources),
             timers: self.timers.saturating_add(other.timers),
-            threads_not_asked: self
-                .threads_not_asked
-                .saturating_add(other.threads_not_asked),
             threads_outlived_stop: self
                 .threads_outlived_stop
                 .saturating_add(other.threads_outlived_stop),
@@ -97,7 +93,6 @@ impl LeftOver {
         [
             ("resources", self.resources),
             ("timer", self.timers),
-            ("thread_not_asked", self.threads_not_asked),
             ("thread_outlived_stop", self.threads_outlived_stop),
         ]
         .into_iter()

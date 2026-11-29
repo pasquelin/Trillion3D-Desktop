@@ -43,6 +43,7 @@ pub struct ModuleDeclarations {
     families: Vec<SystemFamily>,
     facts: Vec<&'static str>,
     read_facts: Vec<&'static str>,
+    stop_wait: Option<&'static str>,
 }
 
 impl ModuleDeclarations {
@@ -122,6 +123,14 @@ impl ModuleDeclarations {
         self.read_facts.push(name);
     }
 
+    /// One of its settings, in milliseconds: how long its threads may take to end after its
+    /// stop. A thread still running past that value — the one in force for the life that
+    /// stops — plus `module.thread_stop_grace_ms` is reported once; without it, the margin
+    /// alone. A second call keeps the last.
+    pub fn stop_wait(&mut self, setting: &'static str) {
+        self.stop_wait = Some(setting);
+    }
+
     /// The sets of commands, in the order declared.
     pub fn command_sets(&self) -> &[&'static CommandSet] {
         &self.commands
@@ -167,6 +176,11 @@ impl ModuleDeclarations {
         &self.read_facts
     }
 
+    /// The setting its threads' time to end is read from, when it named one.
+    pub fn stop_wait_setting(&self) -> Option<&'static str> {
+        self.stop_wait
+    }
+
     /// Whether `other` declares the same things, in the same order: the same sets (the same
     /// statics), accounts, channels, systems, families and facts given and read. What a
     /// replayed `declare` must give.
@@ -179,6 +193,7 @@ impl ModuleDeclarations {
             && same_statics(&self.systems, &other.systems)
             && self.facts == other.facts
             && self.read_facts == other.read_facts
+            && self.stop_wait == other.stop_wait
             && self.families.len() == other.families.len()
             && self
                 .families

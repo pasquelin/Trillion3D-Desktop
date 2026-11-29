@@ -155,3 +155,57 @@ fn families_and_their_budget_keys_come_from_the_modules() -> Outcome {
     assert_eq!(default.text, "TUNED_FAMILY_BUDGET");
     Ok(())
 }
+
+/// A module whose threads' time to end is read from `setting`.
+struct Waiting {
+    setting: &'static str,
+}
+
+impl ModuleDefinition for Waiting {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.settings(TunedSettings::DECL);
+        declared.stop_wait(self.setting);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Err(EngineError::new(
+            t3dd_module::codes::STEP_FAILED,
+            t3dd_base::message!("never prepared"),
+        ))
+    }
+}
+
+static WAITS_ON_ITS_OWN: Waiting = Waiting {
+    setting: "tuned.width",
+};
+static P_WAITS_ON_ITS_OWN: PresentModule = present("tuned", &[], &WAITS_ON_ITS_OWN);
+static WAITS_ON_NOTHING: Waiting = Waiting {
+    setting: "tuned.no_such_wait_ms",
+};
+static P_WAITS_ON_NOTHING: PresentModule = present("tuned", &[], &WAITS_ON_NOTHING);
+
+/// A `stop_wait` that names a setting none of the module's sets declares refuses the
+/// declaration, naming the module; one of its own settings is kept.
+#[test]
+fn a_stop_wait_on_an_unknown_setting_is_refused() -> Outcome {
+    let declare = |present: &'static PresentModule| {
+        ModuleHost::declare(&[present], DIRECTORY, values(), MonotonicClock::start())
+    };
+    let host = declare(&P_WAITS_ON_ITS_OWN)?;
+    let kept: Vec<Option<&str>> = host
+        .declarations()
+        .map(|(_, declared)| declared.stop_wait_setting())
+        .collect();
+    assert_eq!(kept, [Some("tuned.width")]);
+    let Err(error) = declare(&P_WAITS_ON_NOTHING) else {
+        return Err("a stop_wait on an unknown setting was accepted".into());
+    };
+    assert_eq!(error.code, t3dd_module::codes::STOP_WAIT_UNKNOWN);
+    assert!(error.to_string().contains("tuned"), "{error}");
+    Ok(())
+}
