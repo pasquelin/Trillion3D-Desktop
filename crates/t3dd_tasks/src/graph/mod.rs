@@ -21,7 +21,7 @@ mod model_close;
 #[cfg(test)]
 mod model_milestone;
 
-pub use api::{InstallRefused, NodeReading};
+pub use api::{GraphCompiler, InstallRefused, NodeReading};
 pub use compile::{BindRefused, BoundGraph, CompiledGraph, MOST_NODES};
 pub use config::{GraphConfig, MOST_GRAPHS, PanicPolicy};
 pub use error::{GraphError, codes};

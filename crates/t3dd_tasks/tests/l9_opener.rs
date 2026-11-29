@@ -13,11 +13,12 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use l4_common::{one_level, until, within, workers};
-use t3dd_base::{ModuleName, Nanos};
+use t3dd_base::{HasErrorCode, ModuleName, Nanos};
 use t3dd_tasks::{
-    Band, CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, LaneSpec,
-    OwnedReport, Scheduler, TaskContext, TaskError, TaskKind, TaskOpener, TaskOwner, TaskPayload,
-    TaskTraits, ThreadKind, TimerHandle, TimerSpec,
+    Band, CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread,
+    ExclusiveOutcome, ExclusiveTask, GraphError, GraphSpec, LaneSpec, NodeKind, NodeSpec,
+    OrderConstraint, OwnedReport, RunInput, Scheduler, TaskContext, TaskError, TaskFault, TaskKind,
+    TaskOpener, TaskOwner, TaskPayload, TaskTraits, ThreadKind, TimerHandle, TimerSpec,
 };
 
 /// How far after the test a timer of the test is due: an hour, in nanoseconds.
@@ -464,6 +465,75 @@ fn nothing_queued_outlives_scheduler_stop() {
             1,
             "the queued task outlived the stop of the scheduler"
         );
+        Ok(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// An exclusive node of the tests, which does nothing.
+struct Idle;
+
+impl ExclusiveTask for Idle {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        _input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        Ok(ExclusiveOutcome::Continue)
+    }
+}
+
+/// Two nodes, the second after the first; `broken`, the second after a node that is not.
+fn two_nodes(broken: bool) -> GraphSpec {
+    let node = |name| {
+        NodeSpec::new(
+            name,
+            ModuleName("test"),
+            NodeKind::Exclusive(Box::new(Idle)),
+        )
+    };
+    let first = node("test.first");
+    let mut second = node("test.second");
+    let before = if broken { 7 } else { 0 };
+    second.order.push(OrderConstraint::After(before));
+    GraphSpec::new("test.compiled", vec![first, second])
+}
+
+/// The code of a refusal, `None` for a graph compiled.
+fn refusal<T>(compiled: Result<T, GraphError>) -> Option<&'static str> {
+    compiled.err().map(|error| error.code().as_str())
+}
+
+/// The handle compiles on another thread what the scheduler compiles, refuses what it refuses,
+/// and reads the same places of participants and the same clock.
+#[test]
+fn graph_compiler_compiles_like_the_scheduler() {
+    within(|| -> Result<(), TaskError> {
+        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
+        let compiler = scheduler.graph_compiler();
+        let held = compiler.clone();
+        let by_handle = std::thread::scope(|scope| {
+            scope
+                .spawn(move || held.compile_graph(two_nodes(false)))
+                .join()
+        })
+        .unwrap_or_else(|_| panic!("the compiling thread panicked"));
+        match (scheduler.compile_graph(two_nodes(false)), by_handle) {
+            (Ok(one), Ok(other)) => assert_eq!(one.node_count(), other.node_count()),
+            _ => panic!("a graph the scheduler compiles was refused"),
+        }
+        let refused = refusal(compiler.compile_graph(two_nodes(true)));
+        assert!(refused.is_some(), "a broken graph was compiled");
+        assert_eq!(refused, refusal(scheduler.compile_graph(two_nodes(true))));
+        assert_eq!(compiler.participant_slots(), scheduler.participant_slots());
+        let before = scheduler.clock().now();
+        let read = compiler.clock().now();
+        let after = scheduler.clock().now();
+        assert!(
+            before <= read && read <= after,
+            "the handle reads another clock"
+        );
+        let _ = scheduler.stop();
         Ok(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

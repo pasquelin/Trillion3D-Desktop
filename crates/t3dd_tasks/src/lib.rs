@@ -63,11 +63,11 @@ pub use diagnostics::{
 pub use fixed::{TaskKind, TaskPayload, TaskTraits};
 pub use graph::{
     AccessKey, AccessSet, BindError, BindRefused, BoundGraph, CompiledGraph, CompletionPort,
-    Determinism, ExclusiveOutcome, ExclusiveTask, FrameTask, GpuVariantId, GraphConfig, GraphError,
-    GraphSlot, GraphSpec, InstallRefused, MOST_BLOCKS, MOST_GRAPHS, MOST_NODES, MOST_ROWS,
-    MilestoneRef, ModulePresence, NodeId, NodeKind, NodeOrigin, NodeReading, NodeSpec,
-    OrderConstraint, PanicPolicy, PlanInput, PortId, RunInput, RunOutcome, RunRefused, RunReport,
-    RunTicket, SuspendedSystem, TaskFault, VersionBase, WorkPlan, codes as graph_codes,
+    Determinism, ExclusiveOutcome, ExclusiveTask, FrameTask, GpuVariantId, GraphCompiler,
+    GraphConfig, GraphError, GraphSlot, GraphSpec, InstallRefused, MOST_BLOCKS, MOST_GRAPHS,
+    MOST_NODES, MOST_ROWS, MilestoneRef, ModulePresence, NodeId, NodeKind, NodeOrigin, NodeReading,
+    NodeSpec, OrderConstraint, PanicPolicy, PlanInput, PortId, RunInput, RunOutcome, RunRefused,
+    RunReport, RunTicket, SuspendedSystem, TaskFault, VersionBase, WorkPlan, codes as graph_codes,
 };
 pub use job::{
     JobConfig, JobHandle, JobRunner, JobSpawner, JobStatus, JobTraits, SteppedJob, SteppedJobState,
