@@ -192,6 +192,10 @@ Question laissée au design par la décision tout-Rust : comment quelqu'un qui n
 programmeur compose et règle du gameplay. La réponse passe par les données, l'éditeur et
 les commandes, pas par un langage visuel.
 
+## Demandé par le design de la fenêtre (`presentation.md` §13.6, DEC-251)
+
+À `mecaniques-de-jeu.md` : créer le profil d'un joueur et le lier à lui (`setting.user.create` et le lien que `reglages.md` §3.4 confie « au module qui les crée ») ; d'ici là, la règle du joueur seul de `presentation.md` §3.10.
+
 ## Déroulé
 
 1. Relire les deux specs ; lever les `[à vérifier]` décisifs.
