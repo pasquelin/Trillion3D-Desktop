@@ -300,8 +300,8 @@ pub struct SettingsRegistry {
     /// The pass of settings of a service batch: open from its first entry to the end of node
     /// S2, one version at most.
     pub(crate) pass: engine::Pass,
-    /// The judgment of the sets with a check, opened at the freeze (§3.8, step 7; amendment
-    /// 19, point 40), and its lists, kept from one pass to the next.
+    /// The judgment of the sets with a check, opened at the freeze (§3.8), and its lists, kept from
+    /// one pass to the next.
     pub(crate) judging: engine::JudgeScratch,
 }
 

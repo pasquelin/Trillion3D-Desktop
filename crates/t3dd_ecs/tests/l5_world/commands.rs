@@ -173,8 +173,8 @@ fn commands_of_a_round_not_applied_keep_key_order() -> Outcome {
     let mut sink = sink(&registry)?;
     let (mut world, writers) = scored()?;
     send_digits(&mut world, writers)?;
-    // Drained before any point of application (ecs.md amendment 22 point 14): the block
-    // written backwards plays in the order of its rows all the same.
+    // Drained before any point of application: the block written backwards plays in the order of
+    // its rows all the same.
     world.drain_sent_commands(&mut sink)?;
     assert_eq!(world.resource::<Score>()?.points, 12_478);
     Ok(())

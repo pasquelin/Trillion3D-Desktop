@@ -1,7 +1,7 @@
-//! The state of the global commands (docs/design/commandes.md, amendment 25): a state
-//! published with the registry, read by every command; the reads and the dry runs of global
-//! commands at node S2, on what the lot lends, in the order of the main track; the commands
-//! prepared at S2, their job and the end applied there; the bounded read of the storage.
+//! The state of the global commands: a state published with the registry, read by every command;
+//! the reads and the dry runs of global commands at node S2, on what the lot lends, in the order of
+//! the main track; the commands prepared at S2, their job and the end applied there; the bounded
+//! read of the storage.
 
 use super::*;
 use crate::codes;
@@ -1754,7 +1754,7 @@ fn fill_the_place_out(host: &Prepared3) -> Outcome {
 }
 
 /// The conductor of test: it runs the service lot only when the registry says global work
-/// waits, as `frame-L3` does; whether it ran.
+/// waits, as the frame loop does; whether it ran.
 fn conduct(host: &mut Prepared3) -> bool {
     if !host.registry.global_work() {
         return false;

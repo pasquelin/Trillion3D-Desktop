@@ -1,7 +1,6 @@
-//! The state the service batch of the main track lends to nodes S1 and S2
-//! (`docs/design/reglages.md`, amendment 16, points 1 to 4 and 9): the registry, owned and
-//! moved, never shared; the entries that come from no command; the output of the pass; the
-//! compiler of the profiles; the files of the player to write.
+//! The state the service batch of the main track lends to nodes S1 and S2: the registry, owned and
+//! moved, never shared; the entries that come from no command; the output of the pass; the compiler
+//! of the profiles; the files of the player to write.
 //!
 //! The order of a service batch: S1 calls `begin_lot`, `apply_waiting` and `start_due_saves`;
 //! S2 runs the commands `setting.*`, each through `apply`, in the total order of the main
@@ -273,10 +272,9 @@ impl SettingsService {
         self.apply_entry(invocation_word(call), entry, !replayed(call))
     }
 
-    /// The refusals of the judgment of a change whose command keeps no place for them (the
-    /// session given up after a write to a file, a profile created without its starting
-    /// values): notes of the lot, never dropped (`docs/design/reglages.md`, amendment 19,
-    /// point 51 (c)).
+    /// The refusals of the judgment of a change whose command keeps no place for them (the session
+    /// given up after a write to a file, a profile created without its starting values): notes of
+    /// the lot, never dropped.
     pub(crate) fn note_refused(&mut self, refused: &[(Box<str>, crate::source::FileError)]) {
         for (path, error) in refused {
             self.out
@@ -604,11 +602,11 @@ impl SettingsService {
         }
     }
 
-    /// Node S2: holds the file of `profile` (`None`: the file of the user) while a prepared
-    /// call works on it (`setting.user.save` of any caller, `user.remove`, `file.migrate`,
-    /// `file.reload`), until its end applied: one work on a file of the player at a time, so
-    /// that no write starts on it meanwhile (`docs/design/reglages.md`, amendment 18,
-    /// point 3). `false` while another work holds it: the call then waits for its end.
+    /// Node S2: holds the file of `profile` (`None`: the file of the user) while a prepared call
+    /// works on it (`setting.user.save` of any caller, `user.remove`, `file.migrate`,
+    /// `file.reload`), until its end applied: one work on a file of the player at a time, so that
+    /// no write starts on it meanwhile. `false` while another work holds it: the call then waits
+    /// for its end.
     pub fn hold_user_file(&mut self, profile: Option<UserProfileId>) -> bool {
         match self.users.iter_mut().find(|save| save.profile == profile) {
             Some(save) if save.writing => false,
@@ -698,11 +696,10 @@ impl SettingsService {
         self.let_go_user_file(profile, Some(by));
     }
 
-    /// Node S2, the service's own write of `profile` cannot start for a cause that does not
-    /// change by itself (no place of the files published): its retries stop until the next
-    /// change of the profile; the journal says it, and the failed answer of that call, in the
-    /// record of the calls, says why (`docs/design/reglages.md`, amendment 18, point 4;
-    /// amendment 19, point 21).
+    /// Node S2, the service's own write of `profile` cannot start for a cause that does not change
+    /// by itself (no place of the files published): its retries stop until the next change of the
+    /// profile; the journal says it, and the failed answer of that call, in the record of the
+    /// calls, says why.
     ///
     /// Said once in the life of the service, with its true cause, and only when a write did
     /// stop: a shipped game on a system
@@ -751,8 +748,7 @@ impl SettingsService {
         id: UserProfileId,
     ) -> Result<Vec<(SettingKey, SettingValue)>, SettingsError> {
         self.open_pass();
-        // No owner holds copies of a user profile yet (`docs/design/frame.md`, amendment 7,
-        // point 5): they go at once.
+        // No owner holds copies of a user profile yet: they go at once.
         let (_copies, posed) = self.registry.user_create(id)?;
         if !replayed(call) {
             self.mark_user_changed(Some(id));

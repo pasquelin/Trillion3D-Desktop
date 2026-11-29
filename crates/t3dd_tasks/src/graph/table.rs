@@ -338,9 +338,8 @@ struct SlotBook {
     free: Vec<u32>,
 }
 
-/// The stack of a panic a body kept and has not written, taken out of the body when it is
-/// replaced or given back: it survives the body until the pump writes it (amendment 25
-/// point 15).
+/// The stack of a panic a body kept and has not written, taken out of the body when it is replaced
+/// or given back: it survives the body until the pump writes it.
 pub(crate) struct KeptStack {
     /// The node that panicked.
     pub(crate) node: &'static str,
@@ -616,9 +615,8 @@ impl GraphRuntime {
             Ok(state) => state,
             Err(error) => return Err((error, body)),
         };
-        // The names of its nodes kept by the table of names, off the frame and before the cell
-        // is taken, which stays held only for the swap: an outcome names its node by that
-        // number (amendment 18 point 3, amendment 20 point 3).
+        // The names of its nodes kept by the table of names, off the frame and before the cell is
+        // taken, which stays held only for the swap: an outcome names its node by that number.
         for (node, node_state) in body.nodes.iter().zip(body.state.iter()) {
             if node_state.name.load(Ordering::Relaxed) == NO_TEXT
                 && let Ok(name) = t3dd_collections::intern(node.name)
@@ -626,8 +624,8 @@ impl GraphRuntime {
                 node_state.name.store(name.raw(), Ordering::Relaxed);
             }
         }
-        // A run in flight, or a signal of a milestone still to be played, read with the cell
-        // held: it would read the new body (amendment 18 point 2, amendment 19 point 3).
+        // A run in flight, or a signal of a milestone still to be played, read with the cell held:
+        // it would read the new body.
         if state.run.busy.load(Ordering::Acquire) {
             return Err((GraphError::Busy, body));
         }
@@ -917,9 +915,9 @@ impl GraphRuntime {
 
     /// The body of slot `index` for participant cache `cache`: one read of its place and one
     /// comparison when it holds it at the version installed, whatever the number of graphs;
-    /// otherwise a clone, once per participant and per installation, in its place (amendment
-    /// 16 point 5). A slot made since the last rest of the participant uses the spare place,
-    /// until that rest makes it one: never a growth here.
+    /// otherwise a clone, once per participant and per installation, in its place. A slot made
+    /// since the last rest of the participant uses the spare place, until that rest makes it one:
+    /// never a growth here.
     ///
     /// `Err(CellHeld)` when the body must be read and its cell is held an instant by an
     /// installation or a release: the caller plays its task again a moment later, never drops

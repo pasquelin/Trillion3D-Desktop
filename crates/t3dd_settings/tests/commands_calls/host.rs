@@ -440,7 +440,7 @@ impl WorldAccess for MainWorld {
     }
 }
 
-/// What the service batch of the main track lends: the settings service, as `frame-L3` lends
+/// What the service batch of the main track lends: the settings service, as the frame loop lends
 /// it, shared with the threads that read it (`WorldRead: Sync`), without a lock.
 pub struct Lent {
     service: SettingsService,

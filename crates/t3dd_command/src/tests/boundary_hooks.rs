@@ -1,6 +1,6 @@
-//! The boundary as the loop of the engine sees it (docs/design/commandes.md, amendment 34):
-//! the hook called around each game action and before each change of players, the sink of
-//! the commands the systems send and its one order of ranks, what node S2 holds of its own.
+//! The boundary as the loop of the engine sees it: the hook called around each game action and
+//! before each change of players, the sink of the commands the systems send and its one order of
+//! ranks, what node S2 holds of its own.
 
 use t3dd_base::StableId;
 

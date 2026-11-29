@@ -1,8 +1,6 @@
 //! The world: entities, components, systems, written in safe Rust.
 //!
-//! Work package P1. Design: `docs/design/ecs.md` (lot L3: the world, its entities, its
-//! storage, its identities and its fingerprints; amendments 1 to 5, then 7, 11, 12, 15 and 16,
-//! §15).
+//! Work package P1. Design: `docs/design/ecs.md` (§15).
 //!
 //! - **The entities** (`EntityHandle`): a generational handle of eight bytes, created without
 //!   a lock, never valid again once destroyed; reserved in advance in one go by a loader

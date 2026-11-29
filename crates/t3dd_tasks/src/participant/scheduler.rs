@@ -134,8 +134,7 @@ pub struct SchedulerStatus {
     /// The lists of waiting tasks of the graphs grown during a run, every queue full and the
     /// room reserved full too.
     pub graph_spill_growths: u64,
-    /// The last batches of a node a slow helper gave back to the fast family (amendment 18
-    /// point 6).
+    /// The last batches of a node a slow helper gave back to the fast family.
     pub graph_tail_handoffs: u64,
     /// The tasks waiting in the inboxes of the attached threads, every band.
     pub inbox_waiting: usize,
@@ -167,9 +166,8 @@ pub struct ApplyReport {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct StopReport {
     /// The workers that had not left when it returned: those of service at rest — asleep, not
-    /// begun, or woken and not at work yet — which it does not wait for (amendment 26 point
-    /// 17), and every worker when the calling thread may not block. Each leaves on its own, at
-    /// the first core it gets.
+    /// begun, or woken and not at work yet — which it does not wait for, and every worker when the
+    /// calling thread may not block. Each leaves on its own, at the first core it gets.
     pub workers_left: u32,
 }
 
@@ -310,9 +308,9 @@ fn resolve_all(
 }
 
 /// Resolves `config` on `topology` (`resolve_all`), with its participants by the rule of the
-/// registry (`participants_of`), and judges the combinations once the rules are resolved, as
-/// the registry judges them (amendment 26 points 19 (d) and 22 (g)), with the ratio of the
-/// levels `measured`: the start and `apply` read it here, before anything is made.
+/// registry (`participants_of`), and judges the combinations once the rules are resolved, as the
+/// registry judges them, with the ratio of the levels `measured`: the start and `apply` read it
+/// here, before anything is made.
 fn resolve_judged(
     config: &SchedulerConfig,
     rules: &WorkerRules,
@@ -611,8 +609,7 @@ impl Scheduler {
         // The participants judged are taken as they are: nothing raises them.
         let workers = participants as usize;
         let places = workers + config.attached_participants_max as usize;
-        // The participants the reserves count, the count the registry reads too (amendment 26
-        // point 20 (b)).
+        // The participants the reserves count, the count the registry reads too.
         let reserved =
             crate::commands::reserve_participants(participants, config.attached_participants_max);
         // The policy of the arenas, read once for the lock of its writers and for its words.
@@ -963,13 +960,12 @@ impl Scheduler {
             *plan = plan_now;
             changed
         };
-        // Each setting at its moment (§9, amendment 6 point 6): what a thread is made with,
-        // at its creation; the classes and the placement at the next rest of each thread;
-        // `max_dedicated` and the rest at once.
+        // Each setting at its moment (§9): what a thread is made with, at its creation; the classes
+        // and the placement at the next rest of each thread; `max_dedicated` and the rest at once.
         *lock(&shared.creation) = creation_rules(config);
-        // The policy of the arenas (core.md amendment 24 point 11): a new one is written in
-        // the words the workers read without a lock, under the lock of the writers, and each
-        // worker passes it to its arena at its next rest.
+        // The policy of the arenas: a new one is written in the words the workers read without a
+        // lock, under the lock of the writers, and each worker passes it to its arena at its next
+        // rest.
         let policy = arena_policy(config);
         {
             let mut held = lock(&shared.arena_policy);
@@ -1249,11 +1245,10 @@ impl Scheduler {
         prewake(&self.shared, family, count);
     }
 
-    /// The keeper of time (§3.9): at `at`, the service worker that sleeps last wakes and
-    /// runs `kind` in the band `Service`; without workers of service, the attached
-    /// participant runs it at its pump. A newer setting replaces it. Through the table of the
-    /// timers, a timer of one due and no tolerance in its case of its own (amendment 21
-    /// point 13).
+    /// The keeper of time (§3.9): at `at`, the service worker that sleeps last wakes and runs
+    /// `kind` in the band `Service`; without workers of service, the attached participant runs it
+    /// at its pump. A newer setting replaces it. Through the table of the timers, a timer of one
+    /// due and no tolerance in its case of its own.
     pub fn wake_service_at(&self, at: Nanos, kind: &'static TaskKind, payload: TaskPayload) {
         crate::timer::set_service_deadline(&self.shared, at, kind, payload, None);
     }
@@ -1613,7 +1608,7 @@ mod tests {
         config
     }
 
-    /// Amendment 26 point 9: before the conductor gives a period, the period is unknown and
+    /// Before the conductor gives a period, the period is unknown and
     /// no budget that is a part of it applies — no family spins before it sleeps, no batch
     /// and no step of a job is cut; the period given, they do.
     #[test]
@@ -1655,7 +1650,7 @@ mod tests {
         );
     }
 
-    /// Amendment 26 point 10: each role of a dedicated thread is made with its own class.
+    /// Each role of a dedicated thread is made with its own class.
     #[test]
     fn each_dedicated_role_has_its_class() {
         let mut config = alone();
@@ -1675,7 +1670,7 @@ mod tests {
         );
     }
 
-    /// Amendment 26 points 10 and 16 (a): each role of a dedicated thread is made with its own
+    /// Each role of a dedicated thread is made with its own
     /// stack, never the one of the link.
     #[test]
     fn each_dedicated_role_has_its_stack() {
@@ -1728,7 +1723,7 @@ mod tests {
         }
     }
 
-    /// Amendment 26 point 16 (e): `task.threads.per_place` sizes the list of the threads, at
+    /// `task.threads.per_place` sizes the list of the threads, at
     /// one and past its default, and a list full says the setting to raise.
     #[test]
     fn the_threads_per_place_size_the_list() {
@@ -1742,7 +1737,7 @@ mod tests {
         );
     }
 
-    /// Amendment 26 point 16 (d): an attached thread takes `task.spins_before_yield` again at
+    /// An attached thread takes `task.spins_before_yield` again at
     /// the entry of its next wait once it moved, as a worker does at its rest.
     #[test]
     fn an_attached_thread_takes_the_turns_again_when_they_move() {
@@ -1775,7 +1770,7 @@ mod tests {
         });
     }
 
-    /// Amendment 26 point 19 (a): the arena of an attached thread takes the policy of the
+    /// The arena of an attached thread takes the policy of the
     /// scheduler when it attaches, and a new one at the entry of its next wait, not before.
     #[test]
     fn the_arena_of_an_attached_thread_follows_the_policy() {
@@ -1808,7 +1803,7 @@ mod tests {
         });
     }
 
-    /// Amendment 26 point 22: an attached thread spins the turns of its scheduler while
+    /// An attached thread spins the turns of its scheduler while
     /// attached, and gets back the turns it had once detached; of two attachments on one
     /// thread, the one that leaves first changes nothing for the other.
     #[test]
@@ -1877,7 +1872,7 @@ mod tests {
         }
     }
 
-    /// Amendment 26 point 19 (c) and zone 2 T1: the places of each reserve follow its places
+    /// The places of each reserve follow its places
     /// per participant, and stop at the most places its setting admits.
     #[test]
     fn the_reserves_follow_their_rules_within_their_ranges() {
@@ -1919,7 +1914,7 @@ mod tests {
         assert_eq!(status.jobs.stepped_places, *T::JOB_SLOTS_RANGE.end());
     }
 
-    /// Core amendment 24 point 11: a new policy of the arenas moves the epoch each worker
+    /// A new policy of the arenas moves the epoch each worker
     /// reads at its rest; the same policy moves nothing.
     #[test]
     fn a_new_policy_of_the_arenas_reaches_the_workers() {
@@ -1977,7 +1972,7 @@ mod tests {
         );
     }
 
-    /// Amendment 26 point 17: the stop does not wait for a worker of service asleep, and
+    /// The stop does not wait for a worker of service asleep, and
     /// always for a worker of frame, asleep or not. A worker not begun is the test of the stop
     /// in `tests/l2_probe.rs`; one woken but kept off before its work,
     /// `stop_never_waits_for_a_worker_of_service_woken_and_kept_off_the_cores`, below.
@@ -2005,7 +2000,7 @@ mod tests {
         );
     }
 
-    /// Amendment 26 point 17 (b): the stop looks at the marks again at each wake: a worker of
+    /// The stop looks at the marks again at each wake: a worker of
     /// service at work at its first look is left once back at rest, its task ended, and stays
     /// left whatever its mark does after — it then runs nothing more. A place of worker the
     /// test fills by hand, on a scheduler without threads.
@@ -2034,7 +2029,7 @@ mod tests {
             .store(Occupant::Free as u8, Ordering::Release);
     }
 
-    /// Amendment 26 point 22 (a): on a machine past the most workers of service and blocking
+    /// On a machine past the most workers of service and blocking
     /// tasks the settings admit, the scheduler resolves them within their ranges, by the
     /// functions the registry reads (`the_counts_of_the_rules_stay_within_their_ranges`).
     #[test]
@@ -2062,7 +2057,7 @@ mod tests {
         );
     }
 
-    /// Amendment 26 point 22 (g): on a machine of more units than the most places of
+    /// On a machine of more units than the most places of
     /// participant, everything left to its rule, the start judges the counts derived and
     /// takes them: the workers of the two families fill the most places, the service at the
     /// count of its rule, the frame family yielding.
@@ -2095,7 +2090,7 @@ mod tests {
         }
     }
 
-    /// Amendment 26 point 22 (g): on a machine past the most places, a service count written
+    /// On a machine past the most places, a service count written
     /// alone, more than the rule gives, is taken: the frame workers of the rule leave their
     /// places to the service workers retained.
     #[test]
@@ -2124,7 +2119,7 @@ mod tests {
         assert_eq!(participants, most);
     }
 
-    /// Amendment 26 point 22 (g), its last sentence: the service does not yield to frame
+    /// The service does not yield to frame
     /// workers written; past the most places less the service retained, they are refused at
     /// start, the three keys named.
     #[test]
@@ -2159,7 +2154,7 @@ mod tests {
         }
     }
 
-    /// Amendment 26 point 22 (f): the most searchers of a family, a part of a count of workers,
+    /// The most searchers of a family, a part of a count of workers,
     /// round up, on every size of family: at the declared ratio, 3 workers give 2, 5 give 3,
     /// 7 give 4, 13 give 7, 8 give 4; one at least.
     #[test]
@@ -2182,8 +2177,8 @@ mod tests {
         assert_eq!(perf_hint_wake_at(slots, 0.5), 32);
         assert_eq!(perf_hint_wake_at(slots, 0.25), 16);
         assert_eq!(perf_hint_wake_at(slots, 1.0), 64);
-        // A product a hair above a whole number gives that number (amendment 26 point 19
-        // (e)): 50 × 0.14 is 7.000000000000001 in reals.
+        // A product a hair above a whole number gives that number: 50 × 0.14 is 7.000000000000001
+        // in reals.
         let fifty = NonZeroUsize::new(50).unwrap_or(NonZeroUsize::MIN);
         assert_eq!(perf_hint_wake_at(fifty, 0.14), 7);
         // One place exactly, a hair under one in reals: one place, as the check takes it.
@@ -2289,7 +2284,7 @@ mod tests {
         );
     }
 
-    /// Amendment 26 point 17: a worker of service woken, then kept off the cores before its
+    /// A worker of service woken, then kept off the cores before its
     /// work, is at rest: the stop does not wait for it and counts it; let go, it leaves at its
     /// return to work — the end of its spinning, or its wake — without running the task that
     /// waits for it. Were that guard gone, the look at the head of its loop would still keep it
@@ -2311,7 +2306,7 @@ mod tests {
         );
     }
 
-    /// Amendment 26 point 17 (d): serving the sink of the performance hint is work: a worker
+    /// Serving the sink of the performance hint is work: a worker
     /// the stop left at its rest, with a sink waiting for it, leaves without calling it.
     #[test]
     fn a_worker_left_by_the_stop_never_serves_the_probe() {
@@ -2337,7 +2332,7 @@ mod tests {
         run: count_fired,
     };
 
-    /// Amendment 26 point 17: a timer due at the stop never fires after it. The worker of
+    /// A timer due at the stop never fires after it. The worker of
     /// service, the keeper of time, is held as it wakes from a sleep where it kept time,
     /// before it takes what is due — asleep, at rest — while the stop comes: the stop does
     /// not wait for it; let go, it takes what is due — the timer, armed before the stop, is

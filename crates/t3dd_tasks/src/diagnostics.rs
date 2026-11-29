@@ -72,9 +72,9 @@ impl SchedulerHandle {
 
 // ----- what the sites of the scheduler tell the commands and the topics -------------------
 
-/// A state change the scheduler tells by a topic (§9, amendment 25 point 5): each has a
-/// counter of generations, moved where the change is born, which the pump of the topics
-/// compares at each service point of the facade.
+/// A state change the scheduler tells by a topic (§9): each has a counter of generations, moved
+/// where the change is born, which the pump of the topics compares at each service point of the
+/// facade.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Signal {
     /// A system was suspended after a panic: its slot and node.
@@ -118,13 +118,12 @@ struct SignalEntry {
     last: AtomicU64,
 }
 
-/// The counters of generations of the signals, and the word of the last change of each:
-/// written where the change is born, never on the path of a task in steady state (a panic, the
-/// first overrun of a node in a run, a failure, an installation, a change of settings or of
-/// topology), read by the pump without a lock. And the request of a rereading of the topology,
-/// which the facade serves, and the count of
-/// the stacks of panics captured, which the pump writes to the journal (amendment 25 point
-/// 13).
+/// The counters of generations of the signals, and the word of the last change of each: written
+/// where the change is born, never on the path of a task in steady state (a panic, the first
+/// overrun of a node in a run, a failure, an installation, a change of settings or of topology),
+/// read by the pump without a lock. And the request of a rereading of the topology, which the
+/// facade serves, and the count of the stacks of panics captured, which the pump writes to the
+/// journal.
 pub(crate) struct TaskSignals {
     entries: [CacheAligned<SignalEntry>; Signal::ALL.len()],
     /// `task.overflow_report_interval_ms`, in nanoseconds.
@@ -969,9 +968,9 @@ fn tri(value: Option<bool>, absent: &str) -> String {
     }
 }
 
-/// The limits of the probe on this system (§3.25, table by platform): what it cannot
-/// see. The class of the main thread is a sign only on the Apple systems (amendment 3 point
-/// 16), and only where the main thread is attached, with a service point of ours.
+/// The limits of the probe on this system (§3.25, table by platform): what it cannot see. The class
+/// of the main thread is a sign only on the Apple systems, and only where the main thread is
+/// attached, with a service point of ours.
 fn probe_limits(main_attached: bool) -> Vec<String> {
     let apple = cfg!(target_vendor = "apple");
     let mut limits = Vec::new();

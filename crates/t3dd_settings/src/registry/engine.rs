@@ -36,12 +36,11 @@ use crate::source::{
 };
 use crate::value::SettingValue;
 
-/// The pass of settings of one service batch (`docs/design/reglages.md`, amendment 16, point
-/// 2): opened at its first entry (node S1, or the first command of settings at node S2),
-/// closed at the end of node S2, one version at most for the whole pass. Each entry is
-/// answered at once; the number a write announces is that of the pass, reserved at its first
-/// change and kept even when the pass ends without a version (a number skipped, never given
-/// twice).
+/// The pass of settings of one service batch: opened at its first entry (node S1, or the first
+/// command of settings at node S2), closed at the end of node S2, one version at most for the whole
+/// pass. Each entry is answered at once; the number a write announces is that of the pass, reserved
+/// at its first change and kept even when the pass ends without a version (a number skipped, never
+/// given twice).
 #[derive(Debug, Default)]
 pub(crate) struct Pass {
     /// Whether a pass is open.
@@ -456,11 +455,10 @@ impl SettingsRegistry {
         self.check_in_reference(Ctx::Common, &plan, value, check)
     }
 
-    /// Checks the value a command writes for `key`, before it is posed: what `check_value`
-    /// checks for a direct write, except the check of the set. The judgment that follows the
-    /// series is its one judge, on the resolved structure, as for every source: a value a
-    /// stronger source masks is not judged, a value that waits for a reload counts
-    /// (`docs/design/reglages.md`, amendment 19, points 40 (a) and 55 (a)).
+    /// Checks the value a command writes for `key`, before it is posed: what `check_value` checks
+    /// for a direct write, except the check of the set. The judgment that follows the series is its
+    /// one judge, on the resolved structure, as for every source: a value a stronger source masks
+    /// is not judged, a value that waits for a reload counts.
     fn check_written(
         &mut self,
         key: SettingKey,
@@ -500,19 +498,17 @@ impl SettingsRegistry {
     // ----- the dry run of a write: the verdict of the write, nothing posed ----------------
     //
     // A dry run of a write, and a command that writes a file of the author, check the set of a
-    // value on the structure the write would resolve (`docs/design/reglages.md`, amendment 19,
-    // points 56 (a), (b) and 57): the resolved values, those that wait for a reload included,
-    // and, for each setting tried, the value its tried resolution gives, an `auto` as a value
-    // (point 58 (a)); a common value in the common context and in each context that holds a
-    // copy of its set, as the series judges it (point 58 (b)). One logic gives the verdict,
-    // `dry_values` then `dry_verdict`, on two supports: the reference itself where the caller
-    // holds the registry to write (`judge_tried`, through `check_posed`, the check of the
-    // judgment, the value tried moved in and given back, nothing copied of the set nor
-    // allocated for scalars), a copy where it only reads it (`judge_tried_on_copy`, for
-    // `try_write`); and the steps of a dry run are written once, `dry_run_steps`, for both
-    // (point 58 (f)). What it does not play again, and leaves to the judgment of the series:
-    // another line that would leave in place of the one written, and the derived defaults that
-    // read the setting written.
+    // value on the structure the write would resolve: the resolved values, those that wait for a
+    // reload included, and, for each setting tried, the value its tried resolution gives, an `auto`
+    // as a value; a common value in the common context and in each context that holds a copy of its
+    // set, as the series judges it. One logic gives the verdict, `dry_values` then `dry_verdict`,
+    // on two supports: the reference itself where the caller holds the registry to write
+    // (`judge_tried`, through `check_posed`, the check of the judgment, the value tried moved in
+    // and given back, nothing copied of the set nor allocated for scalars), a copy where it only
+    // reads it (`judge_tried_on_copy`, for `try_write`); and the steps of a dry run are written
+    // once, `dry_run_steps`, for both. What it does not play again, and leaves to the judgment of
+    // the series: another line that would leave in place of the one written, and the derived
+    // defaults that read the setting written.
 
     /// The values the check of `set` in `ctx` is given, each to `pose`: every member whose
     /// resolved value differs from the running one, and, for a dry run, for each setting of
@@ -625,17 +621,15 @@ impl SettingsRegistry {
         self.dry_verdict(set, (posed, tried), refused)
     }
 
-    /// Checks values a command writes to a file of the author, before the file is written,
-    /// each as a dry run checks it, posed at `posed` (`docs/design/reglages.md`, amendment 19,
-    /// points 56 (b), 57 (b), (c) and 58 (a) to (c)): each value its kind, its width, its caps,
-    /// the profile it names, its bounds and the limit of the device, in its canonical form;
-    /// then each set with a check they touch judged once, in place, on the structure they
-    /// would give together, an `auto` by the value its rule gives, in the common context and in
-    /// each context that holds a copy of the set. Only what is judged is resolved: nothing for
-    /// a value whose set has no check, nothing at all when no set has one. Without a place (a
-    /// value of a profile, or of a platform that is not the one the program runs on), each
-    /// value is checked alone, as its file reads it: the set is judged where the file is read.
-    /// The setting refused, and why.
+    /// Checks values a command writes to a file of the author, before the file is written, each as
+    /// a dry run checks it, posed at `posed`: each value its kind, its width, its caps, the profile
+    /// it names, its bounds and the limit of the device, in its canonical form; then each set with
+    /// a check they touch judged once, in place, on the structure they would give together, an
+    /// `auto` by the value its rule gives, in the common context and in each context that holds a
+    /// copy of the set. Only what is judged is resolved: nothing for a value whose set has no
+    /// check, nothing at all when no set has one. Without a place (a value of a profile, or of a
+    /// platform that is not the one the program runs on), each value is checked alone, as its file
+    /// reads it: the set is judged where the file is read. The setting refused, and why.
     #[cfg(feature = "author-files")]
     pub(crate) fn check_for_file(
         &mut self,
@@ -675,8 +669,7 @@ impl SettingsRegistry {
             let Some(&(set, _)) = run.first() else {
                 continue;
             };
-            // Each value resolved once, in common (`docs/design/reglages.md`, amendment 19,
-            // point 57 (a)).
+            // Each value resolved once, in common.
             for &(_, at) in run {
                 if let Some((key, entry)) = entries.get(at) {
                     let place = with_auto(posed, entry);
@@ -779,10 +772,9 @@ impl SettingsRegistry {
 
     // ----- the judgment of the sets with a check -----------------------------------------
 
-    /// Notes that `key` took another value or position in `ctx`: its set, when it has a
-    /// check, is judged before the pass ends (`docs/design/reglages.md`, amendment 19, point
-    /// 40 (b)). A common value reaches the copies the contexts hold of the set: they are
-    /// judged too. Nothing when no set has a check.
+    /// Notes that `key` took another value or position in `ctx`: its set, when it has a check, is
+    /// judged before the pass ends. A common value reaches the copies the contexts hold of the set:
+    /// they are judged too. Nothing when no set has a check.
     fn note_judged(&mut self, key: SettingKey, ctx: Ctx) {
         if !self.judging.on {
             return;
@@ -832,11 +824,10 @@ impl SettingsRegistry {
         }
     }
 
-    /// One step of the judgment of the sets the pass touched (`docs/design/reglages.md`,
-    /// amendment 19, point 40): each is judged on its resolved structure, in the context where
-    /// it holds; while its check refuses, one line leaves, and this step gives it, to be
-    /// resolved again before the set is judged once more. `None` once every set touched
-    /// passes, or is refused only for what no line mends (its defaults).
+    /// One step of the judgment of the sets the pass touched: each is judged on its resolved
+    /// structure, in the context where it holds; while its check refuses, one line leaves, and this
+    /// step gives it, to be resolved again before the set is judged once more. `None` once every
+    /// set touched passes, or is refused only for what no line mends (its defaults).
     pub(crate) fn judge_step(&mut self) -> Option<Removed> {
         while let Some(&(set, ctx)) = self.judging.pending.last() {
             if let Some(removed) = self.judge_set(set, ctx) {
@@ -848,11 +839,10 @@ impl SettingsRegistry {
         None
     }
 
-    /// Resolves again, out of a pass (the freeze, a birth), what the work list holds, in the
-    /// order of the dependencies, the way `drain_work` does in a pass: each value that changes
-    /// goes into its reference, notes its set for the judgment, and marks what it reaches.
-    /// Nothing is published or waits: no context runs these values yet
-    /// (`docs/design/reglages.md`, amendment 19, point 47 (d), (e)).
+    /// Resolves again, out of a pass (the freeze, a birth), what the work list holds, in the order
+    /// of the dependencies, the way `drain_work` does in a pass: each value that changes goes into
+    /// its reference, notes its set for the judgment, and marks what it reaches. Nothing is
+    /// published or waits: no context runs these values yet.
     pub(crate) fn resettle(&mut self) {
         while let Some(Reverse((_, number, ctx))) = self.work.pop() {
             let key = SettingKey(number);
@@ -905,9 +895,8 @@ impl SettingsRegistry {
         self.remove_one_line(set, ctx, error)
     }
 
-    /// The sets no line mends at the end of a series, still refused and not said since they
-    /// were last found right, each once (`docs/design/reglages.md`, amendment 19, point 53
-    /// (d)); the list empties.
+    /// The sets no line mends at the end of a series, still refused and not said since they were
+    /// last found right, each once; the list empties.
     pub(crate) fn next_unmended(&mut self) -> Option<(Ctx, &'static str)> {
         while let Some((set, ctx)) = self.judging.declared.pop() {
             if self.judging.said.contains(&(set, ctx)) {
@@ -992,13 +981,13 @@ impl SettingsRegistry {
         refused
     }
 
-    /// Takes one line of `set` out, by the rule of point 40 (c): among the settings `error`
-    /// names (all those of the set when it names none of them), those whose value comes from
-    /// a line; first a line of the source that arrives, the last written; otherwise a line of
-    /// the strongest source, the last written in it. A selector the change that arrives posed,
-    /// whose profile gives one of them, is the cause: its line leaves before any other (point
-    /// 47 (a)). None when no such line exists: the defaults alone are in cause, which the
-    /// freeze says as a fault of the declaration.
+    /// Takes one line of `set` out, by the rule of the judgment: among the settings `error` names
+    /// (all those of the set when it names none of them), those whose value comes from a line;
+    /// first a line of the source that arrives, the last written; otherwise a line of the strongest
+    /// source, the last written in it. A selector the change that arrives posed, whose profile
+    /// gives one of them, is the cause: its line leaves before any other. None when no such line
+    /// exists: the defaults alone are in cause, which the freeze says as a fault of the
+    /// declaration.
     fn remove_one_line(
         &mut self,
         set: usize,
@@ -1019,9 +1008,8 @@ impl SettingsRegistry {
         if misnamed && !self.judging.misnamed.contains(&set) {
             self.judging.misnamed.push(set);
         }
-        // The settings in cause: those named (all, when none is), and, from one to the next,
-        // those the rule of a derived default in cause reads (point 51 (a)). Made on a refusal
-        // alone.
+        // The settings in cause: those named (all, when none is), and, from one to the next, those
+        // the rule of a derived default in cause reads. Made on a refusal alone.
         let mut cause_keys: Vec<SettingKey> = members
             .iter()
             .copied()
@@ -1082,8 +1070,8 @@ impl SettingsRegistry {
         let (key, at_ctx, line, restore) = match (cause, best) {
             (Some((selector, at_ctx, line)), _) => (selector, at_ctx, line, true),
             (None, Some((key, at_ctx, line, rank))) => (key, at_ctx, line, !rank.foreign),
-            // No line can leave: the values imposed on the settings in cause or on the members
-            // of the set leave (points 50, 53 (a)); with none, no line mends the set (51 (a)).
+            // No line can leave: the values imposed on the settings in cause or on the members of
+            // the set leave; with none, no line mends the set (51 (a)).
             (None, None) => {
                 for &member in self
                     .sets
@@ -1104,14 +1092,13 @@ impl SettingsRegistry {
             }
         };
         let mut message = self.refusal_message(set, ctx, key, &error);
-        // A common line refused in one context alone leaves everywhere: the refusal says
-        // where (point 47 (f)).
+        // A common line refused in one context alone leaves everywhere: the refusal says where.
         if ctx != Ctx::Common && !line.is_own() {
             message.push_str("; refused in ");
             message.push_str(&self.context_text(ctx));
         }
         let (entry, path, file) = self.take_line(key, at_ctx, line, restore)?;
-        // A place only for a line of a file, the file it names (point 51 (d)).
+        // A place only for a line of a file, the file it names.
         let at = match entry.origin {
             ValueOrigin::File(at) if !path.is_empty() => at,
             _ => Default::default(),
@@ -1125,8 +1112,8 @@ impl SettingsRegistry {
                 key: Some(key),
             },
         ));
-        // In a series of values imposed, the line is kept: it comes back if the imposition
-        // itself leaves (point 50).
+        // In a series of values imposed, the line is kept: it comes back if the imposition itself
+        // leaves.
         if self.judging.imposing {
             self.judging.withdrawn.push(Withdrawn {
                 key,
@@ -1147,12 +1134,11 @@ impl SettingsRegistry {
     }
 
     /// The values imposed on `keys` (the settings in cause and the members of `set`, judged in
-    /// `judged`) leave, refused by the check of `set` when no line can leave
-    /// (`docs/design/reglages.md`, amendment 19, points 50, 53 (a), 54): as if they had not been
-    /// posed in this series, the values imposed before come back for those keys, or none, and
-    /// every line kept since the series began comes back, whatever set it left for; the sets
-    /// they touch are judged again with the impositions that stay. The refusal is a note of the
-    /// series, each key with its value and what comes back. Runs on such a refusal alone.
+    /// `judged`) leave, refused by the check of `set` when no line can leave: as if they had not
+    /// been posed in this series, the values imposed before come back for those keys, or none, and
+    /// every line kept since the series began comes back, whatever set it left for; the sets they
+    /// touch are judged again with the impositions that stay. The refusal is a note of the series,
+    /// each key with its value and what comes back. Runs on such a refusal alone.
     fn withdraw_imposition(
         &mut self,
         set: usize,
@@ -1222,8 +1208,7 @@ impl SettingsRegistry {
                     let _ = write!(said, " = {refused}, none imposed before");
                     Some(refused)
                 }
-                // A key the former imposition held and the new one no longer does comes back
-                // too (point 53 (b)).
+                // A key the former imposition held and the new one no longer does comes back too.
                 (Err(at), Some(value)) => {
                     let _ = write!(said, " released, back to {value} imposed before");
                     context.imposed.insert(at, (key, value));
@@ -1543,8 +1528,8 @@ impl SettingsRegistry {
     }
 
     /// Takes out the line of `key` in `ctx` that `line` says, and the path of its file. With
-    /// `restore`, a line the change that arrives posed gives back the entry it replaced, when
-    /// it replaced one (`docs/design/reglages.md`, amendment 19, points 40 (e) and 47 (a)).
+    /// `restore`, a line the change that arrives posed gives back the entry it replaced, when it
+    /// replaced one.
     fn take_line(
         &mut self,
         key: SettingKey,
@@ -1552,8 +1537,8 @@ impl SettingsRegistry {
         line: Line,
         restore: bool,
     ) -> Option<(SourceEntry, Box<str>, usize)> {
-        // The path of the file of a line, only when it comes from a file (point 51 (d)): a line
-        // a command posed has none.
+        // The path of the file of a line, only when it comes from a file: a line a command posed
+        // has none.
         let path_of =
             |entry: &SourceEntry, origin: Option<&crate::source::FileOrigin>| -> Box<str> {
                 match (entry.origin, origin) {
@@ -1602,7 +1587,7 @@ impl SettingsRegistry {
                 let path = path_of(&taken, self.project.origin.as_ref());
                 (taken, path, 0)
             }
-            // A value of a profile names the file of its profile (point 47 (c)).
+            // A value of a profile names the file of its profile.
             Line::Profile(selector, name) => {
                 let profile = self.book.profile_mut(selector, name)?;
                 let taken = profile.take(key)?;
@@ -1936,15 +1921,14 @@ impl SettingsRegistry {
         written
     }
 
-    /// The verdict of a write and what it would read back, with nothing posed and no number
-    /// taken: what a dry run answers (`docs/design/reglages.md` §3.8, amendment 16, point 7;
-    /// amendment 19, points 56 (a), 57 (a), (d) and 58 (a), (b)). The same admission and the
-    /// same checks as the write itself; the check of its set is made on the structure the
-    /// write would resolve (the resolved values, those that wait for a reload included, and the
-    /// value written where the resolution puts it, an `auto` by the value its rule gives), here
-    /// on copies of the set this call makes and frees: in its context, and, for a common value,
-    /// in each context that holds a copy of the set, as the series judges it. A value a
-    /// stronger source masks is not judged: it is done, and masked.
+    /// The verdict of a write and what it would read back, with nothing posed and no number taken:
+    /// what a dry run answers (`docs/design/reglages.md` §3.8). The same admission and the same
+    /// checks as the write itself; the check of its set is made on the structure the write would
+    /// resolve (the resolved values, those that wait for a reload included, and the value written
+    /// where the resolution puts it, an `auto` by the value its rule gives), here on copies of the
+    /// set this call makes and frees: in its context, and, for a common value, in each context that
+    /// holds a copy of the set, as the series judges it. A value a stronger source masks is not
+    /// judged: it is done, and masked.
     ///
     /// The same verdict as the write: admitted or refused alike, with the same code,
     /// `setting.invalid_combination`. The form of a refusal differs: the write answers the
@@ -2194,8 +2178,7 @@ impl SettingsRegistry {
     ) -> Result<WriteOutcome, Refusal> {
         let (key, ctx, set) = self.admit_write(target, value, source)?;
         if dry_run {
-            // Tried, never written: the steps of `try_write`, the set judged in place
-            // (`docs/design/reglages.md`, amendment 19, points 57 (a), 58 (f)): no copy,
+            // Tried, never written: the steps of `try_write`, the set judged in place: no copy,
             // nothing freed in the task.
             let after = dry_run_steps(
                 &mut InPlace(self),
@@ -2205,8 +2188,8 @@ impl SettingsRegistry {
             )?;
             return Ok(self.tried((key, ctx, set), source, after, &mut out.released_values));
         }
-        // The check of the set is the judgment's, after the series (amendment 19, point 55
-        // (a)): a write into a set with a check pays one check, on the resolved structure.
+        // The check of the set is the judgment's, after the series: a write into a set with a check
+        // pays one check, on the resolved structure.
         if let EntryValue::Value(value) = value {
             self.check_written(key, ctx, value)?;
         }
@@ -2223,9 +2206,8 @@ impl SettingsRegistry {
         let former = self.pose(key, ctx, source, Some(entry));
         self.pass.entry_changed = former.as_ref().map(|former| &former.value)
             != self.entry_in(key, ctx, source).map(|posed| &posed.value);
-        // The line written is the one that arrives (`docs/design/reglages.md`, amendment 19,
-        // point 47 (a), (b)): judged first, and its former entry kept until the judgment ends,
-        // to come back when it leaves.
+        // The line written is the one that arrives: judged first, and its former entry kept until
+        // the judgment ends, to come back when it leaves.
         let judged = self.judging.on;
         if judged {
             self.judging.arriving = Some(Arriving {
@@ -2245,8 +2227,8 @@ impl SettingsRegistry {
         let mut refused = Vec::new();
         if judged {
             self.judging.arriving = None;
-            // The line written left when the judgment took it back: it is no longer a key the
-            // write posed (point 47 (b)).
+            // The line written left when the judgment took it back: it is no longer a key the write
+            // posed.
             let left = !self.judging.arriving_keys.contains(&key);
             self.release_stash(out);
             refused = self.take_judged_refusals();
@@ -2420,7 +2402,7 @@ impl SettingsRegistry {
             }
         }
         self.drain(Cause::Clear, invocation, subscribed, out);
-        // What the judgment refused: the answer of this clear (point 47 (c)).
+        // What the judgment refused: the answer of this clear.
         let refused = self.take_judged_refusals();
         Ok(ClearOutcome { removed, refused })
     }
@@ -2576,17 +2558,16 @@ impl SettingsRegistry {
                 Ctx::Common
             }
             FileLayer::Session => {
-                // Its lines that leave name its file (point 47 (c)): its origin moved out while it
-                // is judged, given back to it after, never copied.
+                // Its lines that leave name its file: its origin moved out while it is judged,
+                // given back to it after, never copied.
                 if self.judging.on {
                     self.judging.import_origin = snapshot.origin.take();
                     self.judging.import_returned_to = out.released_sources.len();
                 }
-                // Posed, what an import says: each entry whose value changes the session (one
-                // it did not hold, or held with another value), counted in the same pass.
-                // Each entry it replaces is kept until the judgment ends: a line it refuses gives
-                // the value of the session back (`docs/design/reglages.md`, amendment 19, point
-                // 40 (e)).
+                // Posed, what an import says: each entry whose value changes the session (one it
+                // did not hold, or held with another value), counted in the same pass. Each entry
+                // it replaces is kept until the judgment ends: a line it refuses gives the value of
+                // the session back.
                 for (key, entry) in snapshot.values.drain(..) {
                     if let Some(slot) = self.session.get_mut(key.index()) {
                         if slot.as_ref().is_none_or(|held| held.value != entry.value) {
@@ -2681,8 +2662,8 @@ impl SettingsRegistry {
         {
             snapshot.origin = Some(origin);
         }
-        // What the judgment refused: the answer of this swap, each line with its own file,
-        // which may be another one (point 47 (c)), in the order of the files.
+        // What the judgment refused: the answer of this swap, each line with its own file, which
+        // may be another one, in the order of the files.
         let mut refused = self.take_judged_refusals();
         refused.sort_by(|(a, first), (b, second)| {
             (a, first.at.line, first.at.column).cmp(&(b, second.at.line, second.at.column))
@@ -3227,12 +3208,11 @@ impl SettingsRegistry {
         subscribed: bool,
         out: &mut VersionOut,
     ) {
-        // Resolved, then judged: a line a check refuses leaves, and what it reached is
-        // resolved again, until every set touched passes (`docs/design/reglages.md`,
-        // amendment 19, point 40). In the series of values imposed, the lines that leave are
-        // kept, to come back if the imposition itself leaves (point 50).
-        // A series that resolves values imposed since the last one (a fact that matured before
-        // them) keeps its lines too: the work is one list.
+        // Resolved, then judged: a line a check refuses leaves, and what it reached is resolved
+        // again, until every set touched passes. In the series of values imposed, the lines that
+        // leave are kept, to come back if the imposition itself leaves. A series that resolves
+        // values imposed since the last one (a fact that matured before them) keeps its lines too:
+        // the work is one list.
         self.judging.imposing = cause == Cause::Imposed || self.judging.imposed_kept;
         loop {
             self.drain_work(cause, invocation, subscribed, out);
@@ -3245,9 +3225,8 @@ impl SettingsRegistry {
         if self.judging.imposing {
             self.end_impositions();
         }
-        // A set still refused at the end of the series that no line mends (its defaults, a
-        // fact its rules read): a note of the series, never silence, once while it lasts
-        // (points 51 (a), 53 (d)).
+        // A set still refused at the end of the series that no line mends (its defaults, a fact its
+        // rules read): a note of the series, never silence, once while it lasts.
         while let Some((ctx, type_name)) = self.next_unmended() {
             let message = self.unmended_message(type_name, ctx);
             out.notes.push(Note {
@@ -4159,9 +4138,8 @@ impl SettingsRegistry {
             }
         }
         self.resolve_born(ctx, rank);
-        // Its own file judged in it, on the structure it gives (`docs/design/reglages.md`,
-        // amendment 19, points 40 (d) and 43 (a)): a line refused leaves, the context is
-        // resolved again without it, and the copies say the refusal. Only its own lines leave:
+        // Its own file judged in it, on the structure it gives: a line refused leaves, the context
+        // is resolved again without it, and the copies say the refusal. Only its own lines leave:
         // the common structure was judged already, and the context differs from it by them.
         let own = match scope {
             Scope::Track => Some(Position::direct(Source::Scene, false)),
@@ -4184,11 +4162,10 @@ impl SettingsRegistry {
             self.judging.own_only = true;
             self.note_all_judged(ctx, Some(scope));
             // The work waiting for the next pass (values imposed on another world) is set aside,
-            // its capacity kept, and given back after (point 51 (b)).
+            // its capacity kept, and given back after.
             core::mem::swap(&mut self.work, &mut self.judging.waiting);
-            // The path of a pass (point 47 (d)): the line that leaves is marked in the context,
-            // what it reaches is resolved again, and each set a new value reaches is judged
-            // again.
+            // The path of a pass: the line that leaves is marked in the context, what it reaches is
+            // resolved again, and each set a new value reaches is judged again.
             while let Some(removed) = self.judge_step() {
                 self.mark(removed.key, removed.ctx);
                 self.resettle();
@@ -4196,8 +4173,7 @@ impl SettingsRegistry {
             core::mem::swap(&mut self.work, &mut self.judging.waiting);
             self.judging.arriving = None;
             self.judging.own_only = false;
-            // A set no line of the world mends is said with the refusals of the birth (point 53
-            // (c)).
+            // A set no line of the world mends is said with the refusals of the birth.
             while let Some((at_ctx, type_name)) = self.next_unmended() {
                 let message = format!(
                     "{type_name}: its check refuses in {}, and no line of its own can leave",
@@ -4781,11 +4757,10 @@ impl DrySupport for OnCopies<'_> {
     }
 }
 
-/// The steps of a dry run of a write of `entry` for `key` in `ctx` from `source`, written once
-/// for both supports (`docs/design/reglages.md`, amendment 19, points 56 (a), 57 (a) and 58):
-/// its value checked as a write checks it; its tried resolution, made once, which the answer
-/// reads; its set judged on what the write would give, an `auto` by the value its rule gives,
-/// in `ctx` and, for a common value, in each context that holds a copy of the set. Nothing
+/// The steps of a dry run of a write of `entry` for `key` in `ctx` from `source`, written once for
+/// both supports: its value checked as a write checks it; its tried resolution, made once, which
+/// the answer reads; its set judged on what the write would give, an `auto` by the value its rule
+/// gives, in `ctx` and, for a common value, in each context that holds a copy of the set. Nothing
 /// more for a set without a check. Refused as the write would be.
 fn dry_run_steps(
     support: &mut dyn DrySupport,
@@ -4817,8 +4792,7 @@ fn dry_run_steps(
     match judged {
         Ok(()) => Ok(after),
         Err(refusal) => {
-            // Nothing freed in the frame: the value it would read back leaves with the others
-            // (point 58 (d)).
+            // Nothing freed in the frame: the value it would read back leaves with the others.
             release_into(after.value, released);
             Err(refusal)
         }
@@ -4828,15 +4802,14 @@ fn dry_run_steps(
 /// The entry of a value tried, and its common resolution while a context judges with its own.
 type SetAside<'e> = (&'e EntryValue, Option<Resolved>);
 
-/// The judgment of `set` on what `tried` gives at `posed`, written once for a dry run (one
-/// setting) and for a command that writes a file of the author (several): in `ctx`, and, for a
-/// common value, in each context that holds a copy of the set, as the series judges it
-/// (`docs/design/reglages.md`, amendment 19, points 57 (a) and 58 (b)). The caller resolves
-/// each value once, in `ctx`; a context resolves again only a setting with a value per
-/// context, put in `tried` for its judgment while its common resolution waits in `aside`, then
-/// given back; a setting without one reads its common resolution there. `aside` pairs each
-/// value of `tried`, by rank, with its entry. Stops at the first refusal; nothing allocated,
-/// whatever is resolved again leaves with `released`.
+/// The judgment of `set` on what `tried` gives at `posed`, written once for a dry run (one setting)
+/// and for a command that writes a file of the author (several): in `ctx`, and, for a common value,
+/// in each context that holds a copy of the set, as the series judges it. The caller resolves each
+/// value once, in `ctx`; a context resolves again only a setting with a value per context, put in
+/// `tried` for its judgment while its common resolution waits in `aside`, then given back; a
+/// setting without one reads its common resolution there. `aside` pairs each value of `tried`, by
+/// rank, with its entry. Stops at the first refusal; nothing allocated, whatever is resolved again
+/// leaves with `released`.
 fn judge_everywhere(
     support: &mut dyn DrySupport,
     (set, ctx, posed): (usize, Ctx, Position),
@@ -5011,8 +4984,8 @@ fn layer_arrives_by_its_changes(layer: FileLayer) -> bool {
     )
 }
 
-/// The source whose lines arrive, judged first (`docs/design/reglages.md`, amendment 19,
-/// point 40 (c)): the position of its entries and the context of its file.
+/// The source whose lines arrive, judged first: the position of its entries and the context of its
+/// file.
 #[derive(Clone, Copy, Debug)]
 struct Arriving {
     /// The position of its entries: a direct entry of a source.
@@ -5072,8 +5045,7 @@ pub(crate) struct JudgeScratch {
     pub(crate) on: bool,
     /// The sets to judge, each in a context.
     pending: Vec<(usize, Ctx)>,
-    /// The same, to note each once without a search (`docs/design/reglages.md`, amendment
-    /// 19, point 47 (e)).
+    /// The same, to note each once without a search.
     noted: t3dd_collections::FastSet<(usize, Ctx)>,
     /// The fields held in a reference for a check: the setting and the value it held.
     held: Vec<(SettingKey, SettingValue)>,
@@ -5099,7 +5071,7 @@ pub(crate) struct JudgeScratch {
     /// Whether a world keeps its former imposition since the last series of values imposed.
     imposed_kept: bool,
     /// The lines that left in a series of values imposed, all kept to come back when a value
-    /// imposed leaves, whatever set they left for (point 54 (a)); freed at the end of the series.
+    /// imposed leaves, whatever set they left for; freed at the end of the series.
     withdrawn: Vec<Withdrawn>,
     /// The sets refused in a context that no line mends, in the series.
     declared: Vec<(usize, Ctx)>,
@@ -5109,7 +5081,7 @@ pub(crate) struct JudgeScratch {
     misnamed: Vec<usize>,
 }
 
-/// A line that left in a series of values imposed, kept to come back (point 50).
+/// A line that left in a series of values imposed, kept to come back.
 #[derive(Debug)]
 struct Withdrawn {
     key: SettingKey,
