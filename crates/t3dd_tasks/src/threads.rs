@@ -6,7 +6,7 @@
 //! and whether it occupies a core during the frame.
 
 use core::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use t3dd_base::ModuleName;
 use t3dd_topology::{ClassRefusal, PinRefusal, ReadBack, ThreadClass};
@@ -461,7 +461,7 @@ impl DedicatedThread {
     /// A watch of the same thread, which one may keep apart from this handle.
     pub fn watch(&self) -> ThreadWatch {
         ThreadWatch {
-            shared: Arc::clone(&self.shared),
+            shared: Arc::downgrade(&self.shared),
             place: self.place,
         }
     }
@@ -469,27 +469,36 @@ impl DedicatedThread {
 
 /// A watch of a dedicated thread, clonable: whether it ended, whether it was asked to stop,
 /// and the stop itself. It reads the same thread as its handle, never the one that takes its
-/// place after it ends.
+/// place after it ends. It holds the shared state of the scheduler weakly: a watch kept never
+/// keeps the scheduler alive, and once its state is gone the thread reads ended, never asked,
+/// and a stop does nothing.
 #[derive(Clone)]
 pub struct ThreadWatch {
-    shared: Arc<Shared>,
+    shared: Weak<Shared>,
     place: Enlisted,
 }
 
 impl ThreadWatch {
-    /// Whether its body returned.
+    /// Whether its body returned; true once the state of the scheduler is gone.
     pub fn is_finished(&self) -> bool {
-        self.shared.threads.finished(self.place)
+        self.shared
+            .upgrade()
+            .is_none_or(|shared| shared.threads.finished(self.place))
     }
 
-    /// Whether it was asked to stop.
+    /// Whether it was asked to stop; false once the state of the scheduler is gone.
     pub fn stop_requested(&self) -> bool {
-        self.shared.threads.stop_asked(self.place)
+        self.shared
+            .upgrade()
+            .is_some_and(|shared| shared.threads.stop_asked(self.place))
     }
 
-    /// Asks it to stop: its body reads it by `should_stop`.
+    /// Asks it to stop: its body reads it by `should_stop`. Nothing once the state of the
+    /// scheduler is gone.
     pub fn request_stop(&self) {
-        self.shared.threads.ask_stop(self.place);
+        if let Some(shared) = self.shared.upgrade() {
+            shared.threads.ask_stop(self.place);
+        }
     }
 }
 
@@ -514,7 +523,7 @@ pub(crate) fn close_owned_threads(
     shared.threads.each_owned(owner, |enlisted, already_asked| {
         if already_asked {
             still_running.push(ThreadWatch {
-                shared: Arc::clone(shared),
+                shared: Arc::downgrade(shared),
                 place: enlisted,
             });
         } else {
