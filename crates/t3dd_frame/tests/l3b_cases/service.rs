@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::{Nanos, TickIndex, TrackId};
 use t3dd_command::Registry;
 use t3dd_ecs::spatial::PropagationCosts;
-use t3dd_frame::conductor::{FrameSettings, LotKind};
+use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate, SettingsFanout};
 use t3dd_frame::settings::FrameServiceSettings;
 use t3dd_frame::step::StepSystem;
@@ -25,7 +25,8 @@ use t3dd_tasks::{ExclusiveOutcome, NodeKind, NodeSpec, RunInput, TaskContext};
 use super::boundary::AWAKE;
 use super::commands::{project_write, test_commands, test_settings_service};
 use super::trial::{
-    SECOND, add_served_track, add_track, core, install_copies, main_settings, service_graph,
+    SECOND, add_served_track, add_track, core, install_copies, main_settings, play, service_graph,
+    service_lots,
 };
 use crate::l2_common::facts::{registry_of, session_write};
 use crate::l2_common::journal::journal_lines_after;
@@ -112,13 +113,6 @@ pub(crate) fn serve_settings(
     rig.conductor.set_settings_service(given);
 }
 
-/// Plays the steps `steps` of the tracks, each at its instant from `start`.
-pub(crate) fn play(rig: &mut Rig, start: Nanos, steps: core::ops::Range<u64>) {
-    for step in steps {
-        rig.settle(Nanos(start.0 + step * STEP_120));
-    }
-}
-
 /// Plays the steps `steps` of the tracks, each at its instant from `start`, each of `tracks`
 /// asking for its lot of service before each step.
 pub(crate) fn served(
@@ -133,13 +127,6 @@ pub(crate) fn served(
         }
         rig.settle(Nanos(start.0 + step * STEP_120));
     }
-}
-
-/// The lots of service `track` launched.
-pub(crate) fn service_lots(rig: &Rig, track: TrackId) -> u64 {
-    rig.conductor
-        .track_lots(track)
-        .map_or(0, |(lots, _)| lots[LotKind::Service.rank()])
 }
 
 /// Pauses `track` at the time of the conductor.

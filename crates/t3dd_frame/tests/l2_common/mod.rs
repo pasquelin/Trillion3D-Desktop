@@ -819,11 +819,24 @@ impl Rig {
     /// Cycles at `now` until no lot is in flight: what `now` makes due is played, and taken
     /// back.
     pub fn settle(&mut self, now: Nanos) {
+        self.settle_with(&mut NoServices, now);
+    }
+
+    /// Cycles at `now` as `settle` does, `source` the facade of the lots of service.
+    pub fn settle_with(
+        &mut self,
+        source: &mut dyn t3dd_frame::conductor::ServiceSource,
+        now: Nanos,
+    ) {
         let started = Instant::now();
-        self.cycle(now);
-        while self.conductor.in_flight() > 0 {
+        loop {
+            if let Err(error) = self.conductor.cycle(&self.scheduler, source, now) {
+                panic!("a cycle failed: {error}");
+            }
+            if self.conductor.in_flight() == 0 {
+                return;
+            }
             std::thread::yield_now();
-            self.cycle(now);
             assert!(started.elapsed() < INNER_LIMIT, "the lots never came back");
         }
     }

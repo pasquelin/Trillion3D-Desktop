@@ -26,10 +26,13 @@ use t3dd_frame::track::TrackState;
 use t3dd_settings::{Address, SettingSetDecl, SettingValue, TrackName};
 use t3dd_tasks::{ExclusiveOutcome, NodeKind, NodeSpec, RunInput, TaskContext, TaskFault};
 
+use super::STEPS_TO_SLEEP;
 use super::boundary::AWAKE;
 use super::commands::project_write;
-use super::service::{pause, play, served, service_lots, two_tracks_of, two_tracks_with};
-use super::trial::{SECOND, TestSettings, add_served_track, core, service_graph};
+use super::service::{pause, served, two_tracks_of, two_tracks_with};
+use super::trial::{
+    SECOND, TestSettings, add_served_track, core, play, service_graph, service_lots,
+};
 use crate::l2_common::facts::session_write;
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
@@ -635,9 +638,6 @@ fn a_refused_reload_waits_for_the_next_lot_of_service() {
         assert_eq!(rig.conductor.status().clock_reloads_refused, 1);
     });
 }
-
-/// The steps a track of nothing plays before it falls asleep, at most.
-const STEPS_TO_SLEEP: u64 = 8;
 
 #[test]
 fn a_clock_setting_change_wakes_the_track_first() {

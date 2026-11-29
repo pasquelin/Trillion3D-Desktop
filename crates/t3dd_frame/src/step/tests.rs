@@ -295,6 +295,14 @@ fn counted_lots(
     Ok(input)
 }
 
+/// Systems of the core, placed in a graph without a flag of presence.
+fn core_systems<const N: usize>(decls: [&'static t3dd_ecs::SystemDecl; N]) -> [StepSystem; N] {
+    decls.map(|decl| StepSystem {
+        decl,
+        presence: None,
+    })
+}
+
 /// Nothing to do around a lot.
 pub(crate) fn nothing(_: &mut TrackLot, _: u32) -> Outcome {
     Ok(())
@@ -302,10 +310,7 @@ pub(crate) fn nothing(_: &mut TrackLot, _: u32) -> Outcome {
 
 #[test]
 fn steps_where_nothing_changes_allocate_nothing() -> Outcome {
-    let systems = [StepSystem {
-        decl: &LOOK,
-        presence: None,
-    }];
+    let systems = core_systems([&LOOK]);
     counted_lots(
         world(1_000)?,
         StepTemplate::ordinary(),
@@ -437,16 +442,7 @@ impl Versions {
 
 #[test]
 fn families_and_versions_applied_allocate_nothing() -> Outcome {
-    let systems = [
-        StepSystem {
-            decl: &CROWD,
-            presence: None,
-        },
-        StepSystem {
-            decl: &SOLVE,
-            presence: None,
-        },
-    ];
+    let systems = core_systems([&CROWD, &SOLVE]);
     let track = TrackId::from_raw(0);
     let mut world = world(1_000)?;
     let versions = core::cell::RefCell::new(Versions::new()?);
@@ -522,10 +518,7 @@ fn boundary_steps_allocate_nothing() -> Outcome {
         ..tally::TALLY_READER
     };
     let template = StepTemplate::ordinary().with_commands(Arc::clone(&registry), reader);
-    let systems = [&tally::SEND, &tally::SEND_TOO, &tally::SEND_BY_BLOCKS].map(|decl| StepSystem {
-        decl,
-        presence: None,
-    });
+    let systems = core_systems([&tally::SEND, &tally::SEND_TOO, &tally::SEND_BY_BLOCKS]);
     let source = core::cell::RefCell::new(CallSource::interface(9));
     // The table opened before the first lot; a call of a surface and a read before each lot,
     // their envelopes made at the gate, off the count, and taken back after it.
@@ -579,10 +572,7 @@ fn step_graph_compiles_for_a_reserved_world() -> Outcome {
         authority: AuthorityCheck::Off,
         settings: None,
     };
-    let systems = [StepSystem {
-        decl: &LOOK,
-        presence: None,
-    }];
+    let systems = core_systems([&LOOK]);
     let compiled = StepTemplate::ordinary()
         .assemble(&target, &systems)?
         .compile(&scheduler, None)?;
@@ -608,16 +598,7 @@ fn push(mut marks: Query<'_, &mut Mark>) -> Result<(), EcsError> {
 
 #[test]
 fn written_set_holds_only_system_ranks() -> Outcome {
-    let systems = [
-        StepSystem {
-            decl: &LOOK,
-            presence: None,
-        },
-        StepSystem {
-            decl: &PUSH,
-            presence: None,
-        },
-    ];
+    let systems = core_systems([&LOOK, &PUSH]);
     let probe = world(1)?;
     let graph = StepTemplate::ordinary()
         .with_families(test_families()?)
@@ -727,10 +708,7 @@ fn reader_lot(
 ) -> Outcome<(t3dd_tasks::BoundGraph, TrackLot)> {
     let mut world = world(1)?;
     versions.born(&mut world, TrackId::from_raw(0))?;
-    let systems = [StepSystem {
-        decl: &LOOK,
-        presence: None,
-    }];
+    let systems = core_systems([&LOOK]);
     let bound = StepTemplate::ordinary()
         .assemble(&StepTarget::of(&world), &systems)?
         .compile(scheduler, None)?
@@ -841,10 +819,7 @@ fn family_registry() -> Outcome<SettingsRegistry> {
 /// A world of the families `families` and the state of their families bound, with its reads.
 fn family_world(families: &Families) -> Outcome<(World, FamilyReads)> {
     let mut world = world(0)?;
-    let systems = [&CROWD, &SOLVE].map(|decl| StepSystem {
-        decl,
-        presence: None,
-    });
+    let systems = core_systems([&CROWD, &SOLVE]);
     let graph = StepTemplate::ordinary()
         .with_families(families.clone())
         .assemble(&StepTarget::of(&world), &systems)?;
@@ -861,20 +836,28 @@ fn family_world(families: &Families) -> Outcome<(World, FamilyReads)> {
 /// One step of `world` as node 1 and node 10 play it for the families: the boundary, the step
 /// opened, the families opened, the step closed.
 fn family_step(world: &mut World, reads: &FamilyReads, tick: u64) -> Outcome {
+    one_step(world, |world, boundary| {
+        let rate = Rate::whole(120);
+        let step_ns = SimStep::of_rate(rate).duration_ns;
+        let clock = SimClock {
+            tick: TickIndex(tick),
+            start: crate::clock::SimInstant(tick * step_ns),
+            end: crate::clock::SimInstant((tick + 1) * step_ns),
+        };
+        reads.open(world, clock, step_ns, boundary);
+    })
+}
+
+/// One step of `world`: opened one version past its boundary, `inside` given the world and the
+/// version of the boundary, then closed as node 10 closes it.
+fn one_step(world: &mut World, inside: impl FnOnce(&mut World, WorldVersion)) -> Outcome {
     let boundary = world.version();
     let step = VersionRange {
         start: WorldVersion(boundary.0 + 1),
         end: WorldVersion(boundary.0 + 2),
     };
     world.open_step(step)?;
-    let rate = Rate::whole(120);
-    let step_ns = SimStep::of_rate(rate).duration_ns;
-    let clock = SimClock {
-        tick: TickIndex(tick),
-        start: crate::clock::SimInstant(tick * step_ns),
-        end: crate::clock::SimInstant((tick + 1) * step_ns),
-    };
-    reads.open(world, clock, step_ns, boundary);
+    inside(world, boundary);
     let _ = world.written_in(step, &NodeSet::for_graph(STEP_GRAPH, 2));
     Ok(())
 }
@@ -1001,15 +984,7 @@ fn a_change_at_the_same_version_is_seen() -> Outcome {
     lot.world.apply_delta(&mut delta);
     versions.batch.give_back(delta);
     lot.boundary.note_applied(lot.world.version());
-    let boundary = lot.world.version();
-    let step = VersionRange {
-        start: WorldVersion(boundary.0 + 1),
-        end: WorldVersion(boundary.0 + 2),
-    };
-    lot.world.open_step(step)?;
-    let _ = lot
-        .world
-        .written_in(step, &NodeSet::for_graph(STEP_GRAPH, 2));
+    one_step(&mut lot.world, |_, _| {})?;
     lot.boundary
         .follow_settings(&lot.world, &reader, rate, true);
     assert_eq!(

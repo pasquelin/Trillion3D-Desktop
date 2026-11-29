@@ -16,9 +16,9 @@ use t3dd_frame::step::StepTemplate;
 
 use super::boundary::AWAKE;
 use super::boundary::{tally_of, tally_world};
-use super::service::{play, serve_settings};
+use super::service::serve_settings;
 use super::tally::{TALLY_READER, tally_commands};
-use super::trial::{add_track_in, core, service_graph};
+use super::trial::{add_track_in, core, play, service_graph};
 use crate::l2_common::settings::TRIAL_TRACK_SET;
 use crate::l2_common::{Rig, within};
 

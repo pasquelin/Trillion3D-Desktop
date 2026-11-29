@@ -20,12 +20,13 @@ use t3dd_settings::{SettingSetDecl, SettingValue};
 
 use super::boundary::AWAKE;
 use super::commands::test_settings_service;
-use super::service::service_lots;
+
 use super::tally::{
     TALLY_READER, TallyBoundarySettings, TallyPlaySettings, tally_commands, tally_registry,
 };
 use super::trial::{
     SECOND, add_served_track, add_track, core, install_copies, main_settings, ran, service_graph,
+    service_lots,
 };
 use crate::l2_common::facts::{TEST_L1D_BYTES, registry_of, session_write, test_facts_with_l1d};
 use crate::l2_common::settings::key;
@@ -72,21 +73,6 @@ impl ServiceSource for Facade {
     }
 }
 
-/// Cycles at `now` with `facade` until no lot is in flight.
-fn settle_with(rig: &mut Rig, facade: &mut Facade, now: Nanos) {
-    let started = Instant::now();
-    loop {
-        if let Err(error) = rig.conductor.cycle(&rig.scheduler, facade, now) {
-            panic!("a cycle failed: {error}");
-        }
-        if rig.conductor.in_flight() == 0 {
-            return;
-        }
-        std::thread::yield_now();
-        assert!(started.elapsed() < INNER_LIMIT, "the lots never came back");
-    }
-}
-
 /// A conductor whose main track carries a settings service of the sets of these tests, with
 /// the registry of the commands of the tally; and the facade of the tests.
 fn main_rig() -> (Rig, Facade, Arc<Registry>) {
@@ -120,7 +106,7 @@ fn main_rig() -> (Rig, Facade, Arc<Registry>) {
     // A first lot of service applies the value written.
     rig.ask_service(main);
     let start = rig.conductor.time();
-    settle_with(&mut rig, &mut facade, start);
+    rig.settle_with(&mut facade, start);
     (rig, facade, registry)
 }
 
@@ -160,7 +146,7 @@ fn born() -> (Rig, Facade, TrackId) {
     let (mut rig, mut facade, registry) = main_rig();
     let start = rig.conductor.time();
     facade.births.push(birth(&rig, &registry, None));
-    settle_with(&mut rig, &mut facade, start);
+    rig.settle_with(&mut facade, start);
     let place = facade
         .back
         .iter()
@@ -194,7 +180,7 @@ fn born_track_has_its_graphs_before_step_0() {
             sim.resume(start);
         }
         for step in 0..3 {
-            settle_with(&mut rig, &mut facade, Nanos(start.0 + step * STEP_120));
+            rig.settle_with(&mut facade, Nanos(start.0 + step * STEP_120));
         }
         assert!(rig.conductor.track_steps(track) > Some(0));
     });
@@ -252,7 +238,7 @@ fn birth_refusals_go_back_with_the_bundle() {
         // Graphs compiled for another world: their binding is refused at S2.
         let other = WorldId::reserve();
         facade.births.push(birth(&rig, &registry, Some(other.id())));
-        settle_with(&mut rig, &mut facade, start);
+        rig.settle_with(&mut facade, start);
         let births: Vec<&TrackBirth> = facade
             .back
             .iter()
@@ -277,7 +263,7 @@ fn a_birth_without_its_graphs_is_refused_by_its_code() {
         let mut lacking = birth(&rig, &registry, None);
         lacking.graphs.service = None;
         facade.births.push(lacking);
-        settle_with(&mut rig, &mut facade, start);
+        rig.settle_with(&mut facade, start);
         let refused: Vec<_> = facade
             .back
             .iter()
@@ -298,14 +284,14 @@ fn service_graph_installed_between_lots() {
             add_served_track(&mut rig, "l3b.graphs", &[core(&AWAKE)], false, service);
         let slots = rig.conductor.track_slots(track).cloned();
         let start = rig.conductor.time();
-        settle_with(&mut rig, &mut facade, start);
+        rig.settle_with(&mut facade, start);
         assert!(ran(world, "trial.second").is_empty());
         // The facade compiled new graphs for the world of the track, off the frame: its next
         // lot of service binds them at S6, the conductor installs them on its return.
         let graphs = graphs_of(&mut rig, track, None);
         facade.graphs = Some((track, graphs));
         for step in 1..4 {
-            settle_with(&mut rig, &mut facade, Nanos(start.0 + step * STEP_120));
+            rig.settle_with(&mut facade, Nanos(start.0 + step * STEP_120));
         }
         // Installed in the slots of the track, between two of its lots: the steps after play
         // the system the new graph holds.
@@ -362,7 +348,7 @@ fn a_waiting_authority_mode_launches_one_service_lot_per_retry() {
             add_served_track(&mut rig, "l3b.mode_retry", &[core(&SECOND)], false, service);
         let start = rig.conductor.time();
         for step in 0..3 {
-            settle_with(&mut rig, &mut facade, Nanos(start.0 + step * STEP_120));
+            rig.settle_with(&mut facade, Nanos(start.0 + step * STEP_120));
         }
         // The world held bound: the lot that brings the graphs of the mode is refused it.
         let _held = match rig.home_lot(track).world.storage_binding() {
@@ -375,11 +361,11 @@ fn a_waiting_authority_mode_launches_one_service_lot_per_retry() {
         let before = service_lots(&rig, track);
         // That lot, and no other at the same instant, however many cycles go by.
         for _ in 0..4 {
-            settle_with(&mut rig, &mut facade, at);
+            rig.settle_with(&mut facade, at);
             assert_eq!(service_lots(&rig, track), before + 1);
         }
         // Its retry is due one step later: one lot then.
-        settle_with(&mut rig, &mut facade, Nanos(at.0 + STEP_120));
+        rig.settle_with(&mut facade, Nanos(at.0 + STEP_120));
         assert_eq!(service_lots(&rig, track), before + 2);
     });
 }
@@ -394,7 +380,7 @@ fn authority_switch_never_loses_the_track() {
         let slots = rig.conductor.track_slots(track).cloned();
         let start = rig.conductor.time();
         for step in 0..3 {
-            settle_with(&mut rig, &mut facade, Nanos(start.0 + step * STEP_120));
+            rig.settle_with(&mut facade, Nanos(start.0 + step * STEP_120));
         }
         // The world is held bound, as the graph before holds it until the scheduler frees its
         // body: node S6 of the lot that brings the graphs of the mode refuses the mode.
@@ -404,7 +390,7 @@ fn authority_switch_never_loses_the_track() {
         };
         let graphs = graphs_of(&mut rig, track, Some(AuthorityCheck::Remote));
         facade.graphs = Some((track, graphs));
-        settle_with(&mut rig, &mut facade, Nanos(start.0 + 3 * STEP_120));
+        rig.settle_with(&mut facade, Nanos(start.0 + 3 * STEP_120));
         let before = rig.conductor.track_steps(track);
         // The graphs came back with their mode, which the world still waits for; the track
         // keeps its place and plays no step.
@@ -418,7 +404,7 @@ fn authority_switch_never_loses_the_track() {
             panic!("the graphs come back with their mode");
         };
         for step in 4..6 {
-            settle_with(&mut rig, &mut facade, Nanos(start.0 + step * STEP_120));
+            rig.settle_with(&mut facade, Nanos(start.0 + step * STEP_120));
         }
         assert_eq!(rig.conductor.track_steps(track), before);
         assert_eq!(rig.conductor.track_slots(track).cloned(), slots);
@@ -431,7 +417,7 @@ fn authority_switch_never_loses_the_track() {
         let started = Instant::now();
         let mut step = 6;
         while rig.conductor.track_steps(track) == before {
-            settle_with(&mut rig, &mut facade, Nanos(start.0 + step * STEP_120));
+            rig.settle_with(&mut facade, Nanos(start.0 + step * STEP_120));
             step += 1;
             if facade.graphs.is_none()
                 && let Some(again) = facade.back.iter_mut().find_map(|bundle| {

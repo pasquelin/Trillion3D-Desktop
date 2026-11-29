@@ -249,7 +249,6 @@ pub fn install_copies(rig: &mut Rig, track: TrackId, copies: PublishedCopies) {
     assert!(lot.world.install_settings(copies).is_ok());
 }
 
-/// A registry of settings of the sets a test gives, which makes versions and puts their
 /// The registry of settings of the tests, which puts the buffers of its versions in the
 /// mailbox of a track at home, as the route of a lot of service would.
 pub struct TestSettings(TrialSettings);
@@ -330,4 +329,20 @@ pub fn main_settings(commands: &Registry, service: Box<SettingsService>) -> Main
         saves: CallSource::interface(SAVES_SOURCE),
         fanout: None,
     }
+}
+
+/// Plays the steps `steps` of the tracks of `rig`, each at its instant from `start`.
+pub fn play(rig: &mut Rig, start: t3dd_base::Nanos, steps: core::ops::Range<u64>) {
+    for step in steps {
+        rig.settle(t3dd_base::Nanos(
+            start.0 + step * crate::l2_common::STEP_120,
+        ));
+    }
+}
+
+/// The lots of service `track` launched.
+pub fn service_lots(rig: &Rig, track: TrackId) -> u64 {
+    rig.conductor.track_lots(track).map_or(0, |(lots, _)| {
+        lots[t3dd_frame::conductor::LotKind::Service.rank()]
+    })
 }

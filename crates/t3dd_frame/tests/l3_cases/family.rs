@@ -8,7 +8,7 @@ use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
-use t3dd_base::{Nanos, PERMILLE, TrackId};
+use t3dd_base::{PERMILLE, TrackId};
 use t3dd_ecs::{
     AuthorityCheck, Component, DeferredWriter, EcsError, Query, ReflectedValues, World, system,
 };
@@ -21,7 +21,9 @@ use t3dd_frame::settings::FrameFamilySettings;
 use t3dd_frame::step::{StepSystem, StepTemplate};
 use t3dd_settings::{FieldIndex, SettingSetValue, SettingValue};
 
-use super::trial::{Mark, TestSettings, add_track_in, core, trial_world, trial_world_with_l1d};
+use super::trial::{
+    Mark, TestSettings, add_track_in, core, play, trial_world, trial_world_with_l1d,
+};
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{Rig, STEP_120, locked, within};
 
@@ -157,13 +159,6 @@ fn add_marks(rig: &mut Rig, track: TrackId, count: u64) {
     }
 }
 
-/// Plays the steps `from` to `to` (excluded) of the track of `rig`.
-fn play(rig: &mut Rig, start: Nanos, from: u64, to: u64) {
-    for step in from..to {
-        rig.settle(Nanos(start.0 + step * STEP_120));
-    }
-}
-
 /// The state of the families in the world of `track`, at home, read by `read`.
 fn steps_of<T>(rig: &mut Rig, track: TrackId, read: impl Fn(&FamilySteps) -> T) -> T {
     let lot = rig.home_lot(track);
@@ -180,7 +175,7 @@ fn family_cadence_spreads_by_phase() {
         let (mut rig, track) = track(&[core(&SPREAD)], declared);
         add_marks(&mut rig, track, 400);
         let start = rig.conductor.time();
-        play(&mut rig, start, 0, 8);
+        play(&mut rig, start, 0..8);
         let served = locked(&SERVED).clone();
         // One system alone: a quarter of the entities at each step, each entity once in four
         // steps, at its own step.
@@ -207,7 +202,7 @@ fn family_substeps_run_n_times() {
         let declared = family("trial_passes", FamilyCadence::SubSteps(count(3)), None);
         let (mut rig, track) = track(&[core(&PASSES_A), core(&PASSES_B)], declared);
         let start = rig.conductor.time();
-        play(&mut rig, start, 0, 2);
+        play(&mut rig, start, 0..2);
         let seen: Vec<(&str, u64, u32)> = seen("passes.")
             .into_iter()
             .map(|(name, tick, pass, _)| (name, tick, pass))
@@ -258,7 +253,7 @@ fn family_substeps_follow_their_setting() {
             SettingValue::Unsigned(2),
         );
         let start = rig.conductor.time();
-        play(&mut rig, start, 0, 2);
+        play(&mut rig, start, 0..2);
         // Read at the boundary of step 0: two passes of the three compiled, the third shut.
         let passes: Vec<u32> = seen("setting.")
             .iter()
@@ -277,7 +272,7 @@ fn family_substeps_follow_their_setting() {
             "trial.track.weight@family",
             SettingValue::Unsigned(9),
         );
-        play(&mut rig, start, 2, 3);
+        play(&mut rig, start, 2..3);
         assert_eq!(
             steps_of(&mut rig, track, |steps| steps.passes("trial_setting")),
             Some(2)
@@ -292,7 +287,7 @@ fn family_quota_shared_among_its_nodes() {
         let (mut rig, track) = track(&[core(&SOLVE_A), core(&SOLVE_B)], declared);
         let start = rig.conductor.time();
         for step in 0..12 {
-            play(&mut rig, start, step, step + 1);
+            play(&mut rig, start, step..step + 1);
             let quota = steps_of(&mut rig, track, |steps| steps.quota("trial_solve"));
             let shares: Vec<u32> = seen("solve.")
                 .iter()
@@ -327,7 +322,7 @@ fn quota_weight_changes_at_the_next_boundary() {
         let mut settings = TestSettings::new(&[("frame", FrameFamilySettings::DECL)]);
         settings.born(&mut rig, track, "weight");
         let start = rig.conductor.time();
-        play(&mut rig, start, 0, 1);
+        play(&mut rig, start, 0..1);
         let declared_weight = FrameFamilySettings::default().quota_weight;
         assert_eq!(
             steps_of(&mut rig, track, FamilySteps::quota_weight),
@@ -344,7 +339,7 @@ fn quota_weight_changes_at_the_next_boundary() {
             steps_of(&mut rig, track, FamilySteps::quota_weight),
             declared_weight
         );
-        play(&mut rig, start, 1, 2);
+        play(&mut rig, start, 1..2);
         assert_eq!(steps_of(&mut rig, track, FamilySteps::quota_weight), 0.5);
     });
 }
@@ -442,7 +437,7 @@ fn family_share_served_once_whatever_the_cut() {
             );
             add_marks(&mut rig, track, CUT_MARKS);
             let start = rig.conductor.time();
-            play(&mut rig, start, 0, 6);
+            play(&mut rig, start, 0..6);
             let served = locked(&CUT_SERVED).clone();
             // One call per step, whatever the cut of the query: the share served once, never
             // once per block; the system stops at its share.
@@ -499,7 +494,7 @@ fn a_member_left_out_leaves_no_empty_place() {
         let (mut rig, track) = track_in(2, &[core(&LEFT_OUT), core(&LEFT_IN)], declared, world);
         let start = rig.conductor.time();
         for step in 0..3 {
-            play(&mut rig, start, step, step + 1);
+            play(&mut rig, start, step..step + 1);
             let quota =
                 steps_of(&mut rig, track, |steps| steps.quota("trial_left")).unwrap_or_default();
             // The member placed plays each pass of the step with a share, and the shares hold
@@ -547,7 +542,7 @@ fn family_never_slows_the_step() {
         // The budget of the family in nanoseconds, counted here, apart from the engine.
         let budget_ns = STEP_120 * u64::from(BUDGET_PERMILLE) / PERMILLE;
         for step in 0..12 {
-            play(&mut rig, start, step, step + 1);
+            play(&mut rig, start, step..step + 1);
             let (quota, mean_ns) = steps_of(&mut rig, track, |steps| {
                 (steps.quota("trial_never"), steps.mean_ns("trial_never"))
             });

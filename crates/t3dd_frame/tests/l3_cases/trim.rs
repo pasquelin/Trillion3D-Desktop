@@ -5,10 +5,10 @@
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::TrackId;
 use t3dd_ecs::{Component, ReflectedValues};
-use t3dd_frame::conductor::{FrameSettings, LotKind, ServiceBundle, ServiceDemand, ServiceSource};
+use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, ServiceSource};
 use t3dd_frame::service::ServiceTemplate;
 
-use super::trial::{Mark, SECOND, add_served_track, core, service_graph};
+use super::trial::{Mark, SECOND, add_served_track, core, service_graph, service_lots};
 use crate::l2_common::{Rig, wait_for, within};
 
 /// The size of the test: the entities made then destroyed, so that the world keeps emptied
@@ -62,13 +62,6 @@ fn still_given_back(rig: &mut Rig, track: TrackId) -> u64 {
     let mut report = TrimReport::new();
     assert!(lot.world.trim(TrimScope::All, &mut report).is_ok());
     report.total_bytes()
-}
-
-/// The lots of service `track` played.
-fn service_lots(rig: &Rig, track: TrackId) -> u64 {
-    rig.conductor
-        .track_lots(track)
-        .map_or(0, |(lots, _)| lots[LotKind::Service.rank()])
 }
 
 #[test]

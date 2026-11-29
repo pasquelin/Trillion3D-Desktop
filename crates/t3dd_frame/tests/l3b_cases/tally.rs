@@ -7,11 +7,9 @@
 //! this file names, for it, the reader of the crate (`BoundarySettingsReader`), its nominal
 //! step (`SimStep`) and the commands of the tests (`commands`), each by its own path.
 
-use core::num::NonZeroU32;
-
 use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, Rate};
 use t3dd_command::{
-    BoundaryBudget, PlayLimits, Registry, command_args, command_result, command_set,
+    BoundaryBudget, PlayLimits, PlayValues, Registry, command_args, command_result, command_set,
 };
 use t3dd_ecs::{
     Component, ComponentSet, DeferredWriter, EcsError, Query, Resource, ResourceDecl, ResourceSet,
@@ -272,17 +270,17 @@ pub fn read_boundary(world: &World, rate: Rate) -> (BoundaryBudget, PlayLimits) 
         .unwrap_or(declared_budget.budget_permille),
         ..BoundaryBudget::with_defaults(step_ns)
     };
-    let steps_per_second =
-        NonZeroU32::new(rate.num().div_ceil(rate.den())).unwrap_or(NonZeroU32::MIN);
-    let play_limits = PlayLimits {
-        max_per_tick: read_field(
-            world,
-            TallyPlaySettings::DECL,
-            TallyPlaySettings::MAX_PER_TICK.field,
-        )
-        .unwrap_or(declared_play.max_per_tick),
-        ..PlayLimits::with_rules(steps_per_second)
+    let max_per_tick = read_field(
+        world,
+        TallyPlaySettings::DECL,
+        TallyPlaySettings::MAX_PER_TICK.field,
+    )
+    .unwrap_or(declared_play.max_per_tick);
+    let values = PlayValues {
+        max_per_tick: Some(max_per_tick),
+        ..PlayValues::default()
     };
+    let play_limits = PlayLimits::from_values(values, rate);
     (budget, play_limits)
 }
 
