@@ -13,7 +13,7 @@ use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::{BlockIndex, EcsError, EntityHandle, StableIdentity, StorageShare, World};
 
 use crate::support::{
-    Gauge, Outcome, Position, Two, Velocity, at, position_of, rules_with_chunk, test_types,
+    Gauge, Outcome, Position, Two, Velocity, at, key, position_of, rules_with_chunk, test_types,
     test_world,
 };
 
@@ -230,7 +230,7 @@ fn share_that_comes_during_a_change_never_breaks_it() -> Outcome {
         let changed = if round.is_multiple_of(2) {
             world.insert_now(entity, Gauge(1))
         } else {
-            world.remove_now(entity, gauge_key(&world)?)
+            world.remove_now(entity, key::<Gauge>(&world)?)
         };
         round += 1;
         match changed {
@@ -265,11 +265,6 @@ fn share_that_comes_during_a_change_never_breaks_it() -> Outcome {
     drop(share);
     drop(binding);
     Ok(())
-}
-
-/// The key of `Gauge` in `world`.
-fn gauge_key(world: &World) -> Result<t3dd_ecs::ComponentKey, EcsError> {
-    world.types().key_of::<Gauge>().ok_or(EcsError::UnknownType)
 }
 
 #[test]

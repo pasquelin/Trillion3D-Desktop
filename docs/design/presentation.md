@@ -7,7 +7,7 @@
 | **Date** | 2026-11-27 |
 | **Specs d'entrée** | `docs/specs/presentation-et-latence.md` (lue en entier, §1 à §16, le 2026-11-27) ; ce que `docs/specs/rhi.md` dit de la présentation (§5, §6 « Vulkan : présentation », « Acquisition du drawable Metal », CL-4, CL-5, Q-6, P-12) ; l'étude verrouillée `docs/references/etude-affichage-latence.md` (lue en entier) et sa ligne de `docs/references/etat-de-l-art.md` (§2.6) ; pour ce qu'elles demandent ici : `etude-code-de-jeu.md` §4.3 et §9.1, `etude-interface-jeu.md` §6, `etude-editeur.md` (T-EDI-6), `etude-usages-hors-jeu.md` (T-XR-1, T-XR-2) |
 | **Crates concernées** | `t3dd_platform` (module `window` : les fenêtres, les écrans, la boucle des événements du système), `t3dd_input` (module `input` : les appareils, l'échantillonnage au plus tard, la carte d'entrées), `t3dd_present` (module `present` : le rythme, les images en vol, le limiteur, la présentation, les marqueurs de latence) ; demandées par ce design, toutes en couche 2 : `t3dd_vendor_latency` (module `vendor_latency`, les outils de faible latence des fabricants par le pilote), `t3dd_xr` (module `xr`) ; quatre crates-frontière (§10) : `t3dd_win32_bridge`, `t3dd_apple_bridge`, `t3dd_android_bridge`, `t3dd_openxr_bridge` |
-| **Designs dont celui-ci dépend** | `gpu.md` (`VALIDÉ`, DEC-241, avec son amendement 1 du 2026-11-27, tel qu'il est sur `develop` au commit `46184216` : §3.19, §3.20, §3.21, §3.23, §4, §9, §10 (marques P171 à P179), §13.6, §14, §15 relus ; ses lignes 10 à 18 acceptent les neuf premières demandes de ce design, sa ligne 19 rend la dixième au mainteneur ; son **amendement 2**, commit `0aac3b89`, relu pour ce qui touche ce design : la vue fille sous AppKit, `gpu.device.close_wait_ms`, la demande d'image après une ressource rendue prête, le refus de tvOS et de visionOS, ses questions 10 à 12 ; son **amendement 3**, commit `6ccc01ea`, DEC-247 : le `DisplayLinkControl`, la destruction de la surface sur le fil principal, `request_all()` ; son **amendement 4**, commit `5ea76bcc`, DEC-248 : le réveil du fil de présentation par le lien (`DisplayLinkSink`, `link_update`, `LinkUpdate`) et le refus d'une heure visée tant qu'un lien sert la surface, `gpu.surface.target_time_with_link` ; son **amendement 5**, commit `855d2222`, DEC-249 : le cœur de l'appareil possédé avec ses surfaces (P194), les heures vraies d'affichage sous Metal par la garde des images présentées (P149, `gpu.metal.presented_times`, `gpu.timing.history_images`), `create_surface(target, desc)`, `gpu.stale_handle` et `gpu.surface.image_stale`, l'exclusion du lien et de la présentation à une heure, l'espace de couleur de la couche, la borne d'`acquire` sous Metal ; son §3.21 et DEC-241 pour la réouverture après une perte de la carte, `gpu.lost.policy = reopen`) ; `frame.md` amendement 13, point 91 (la demande d'image du système) et point 95 (f) (`LatePresentation` s'écrit en P2, avec `InputSinceBoundary`), et les lots `frame-accroche-entrees` et `frame-presentation-tardive` de `docs/plan/P2-lots.md` ; `frame.md`, `core.md`, `ordonnanceur.md`, `commandes.md`, `reglages.md` (tous `VALIDÉ`, pris tels quels ; ce que ce design leur demande est au §13.6) |
+| **Designs dont celui-ci dépend** | `gpu.md` (`VALIDÉ`, DEC-241, avec son amendement 1 du 2026-11-27, tel qu'il est sur `develop` au commit `46184216` : §3.19, §3.20, §3.21, §3.23, §4, §9, §10 (marques P171 à P179), §13.6, §14, §15 relus ; ses lignes 10 à 18 acceptent les neuf premières demandes de ce design, sa ligne 19 rend la dixième au mainteneur ; son **amendement 2**, commit `0aac3b89`, relu pour ce qui touche ce design : la vue fille sous AppKit, `gpu.device.close_wait_ms`, la demande d'image après une ressource rendue prête, le refus de tvOS et de visionOS, ses questions 10 à 12 ; son **amendement 3**, commit `6ccc01ea`, DEC-247 : le `DisplayLinkControl`, la destruction de la surface sur le fil principal, `request_all()` ; son **amendement 4**, commit `5ea76bcc`, DEC-248 : le réveil du fil de présentation par le lien (`DisplayLinkSink`, `link_update`, `LinkUpdate`) et le refus d'une heure visée tant qu'un lien sert la surface, `gpu.surface.target_time_with_link` ; son **amendement 5**, commit `855d2222`, DEC-249 : le cœur de l'appareil possédé avec ses surfaces (P194), les heures vraies d'affichage sous Metal par la garde des images présentées (P149, `gpu.metal.presented_times`, `gpu.timing.history_images`), `create_surface(target, desc)`, `gpu.stale_handle` et `gpu.surface.image_stale`, l'exclusion du lien et de la présentation à une heure, l'espace de couleur de la couche, la borne d'`acquire` sous Metal ; son §3.21 et DEC-241 pour la réouverture après une perte de la carte, `gpu.lost.policy = reopen` ; son **amendement 7**, commit `235df3ed`, et ses retouches, commits `15d7e818` et `e458f819` (DEC-251, DEC-252), relus tels qu'ils sont sur `develop` à `e458f819` (§3.3, §3.5, §3.6, §3.20 « la session d'un casque », §4, §10 : F21, F33, F34, P113, P196 à P207 ; §12, §13.1, §13.3, §13.6, §14, §15) : tvOS 18 et visionOS 2 au plancher, la session d'un casque dans ses frontières de Vulkan et de Direct3D 12 (F33), le casque d'Apple dans sa frontière Metal (F34), le verrou carte par carte, la reprise après `gpu.queue_busy` ; ce design s'y accorde par son amendement 2) ; `frame.md` amendement 13, point 91 (la demande d'image du système) et point 95 (f) (`LatePresentation` s'écrit en P2, avec `InputSinceBoundary`), et les lots `frame-accroche-entrees` et `frame-presentation-tardive` de `docs/plan/P2-lots.md` ; `frame.md`, `core.md`, `ordonnanceur.md`, `commandes.md`, `reglages.md` (tous `VALIDÉ`, pris tels quels ; ce que ce design leur demande est au §13.6) |
 | **Relecture de conformité** | première relecture du 2026-11-27 : « non conforme » (3 bloquants, 20 majeurs, 19 mineurs) ; ce brouillon les traite tous, écart par écart (voir le compte rendu de l'architecte) ; seconde relecture du 2026-11-28 : « non conforme, près du but » (0 bloquant, 6 majeurs, 15 mineurs), tous traités ; troisième relecture du 2026-11-28 : « non conforme » (0 bloquant, 4 majeurs, 6 mineurs), tous traités, en accord avec l'amendement 4 de `gpu.md` ; quatrième relecture du 2026-11-28 : « non conforme » (0 bloquant, 3 majeurs, 4 mineurs, nés de la passe précédente), tous traités ; cinquième relecture du 2026-11-28 : « non conforme » (2 majeurs, 11 mineurs, dont un, m9, dans `gpu.md`), traités, sauf m9, une précision du nom d'un banc dans `gpu.md`, faite par l'agent qui conduit (`gpu.md` amendement 5, ligne 17) ; cette dernière passe (deux règles, onze retouches de texte) relue par l'agent qui conduit le chantier, comme le cinquième contrôle le prévoyait ; soumis au mainteneur le 2026-11-28 |
 
 Ce que ce design change pour le mainteneur, en une phrase : c'est lui qui **ouvre la
@@ -138,7 +138,7 @@ l'écran (T-LAT-12) et une cadence qui suit l'écran au lieu de le supposer à 6
 | `Q-9` traiter la scène immobile à la présentation | **Oui** : sans image neuve, rien n'est présenté (D16) ; la fréquence variable laisse l'écran attendre ; sous FIFO l'écran garde la dernière image ; aucune présentation de la même image deux fois (§3.12) |
 | `Q-10` technologies tierces : objectif ou option non bloquante | **Option, derrière une interface** (`LatencyAssist`, §3.15) ; notre pilote de rythme est le chemin présent partout ; les outils des fabricants sont un module (`vendor_latency`) chargé par le pilote (DEC-156) ; la génération d'images est à P3 et exige ce mode actif (T-RND-11) |
 | `Q-11` souris échantillonnée plus vite que l'image, fusionnée ; cohérence entre deux consommateurs d'une même image | La souris s'accumule dans des **sommes monotones** avancées à chaque événement par son producteur (ou par l'injection, par addition atomique, §3.9) ; un consommateur lit une différence de sommes entre deux instants : deux consommateurs qui lisent la même image lisent le **même** relevé, pris une fois au début de l'image (`InputSinceBoundary`, §3.10) |
-| `Q-12` gérer soi-même la fréquence variable et ProMotion sur macOS, ou s'en remettre au système | **Les deux** : le lien d'affichage de Metal (présent sur tout le plancher d'Apple, macOS 15 et iOS 18, DEC-241) reçoit notre plage (`preferredFrameRateRange`) et notre latence voulue ; le système choisit l'instant, notre pilote décide la cadence visée et le démarrage tardif (§3.12) ; la plage lue (`minimumRefreshInterval`, `maximumRefreshInterval`) fixe le plafond (§3.8) |
+| `Q-12` gérer soi-même la fréquence variable et ProMotion sur macOS, ou s'en remettre au système | **Les deux** : le lien d'affichage de Metal (présent sur tout le plancher d'Apple, macOS 15, iOS et iPadOS 18, DEC-241, tvOS 18 et visionOS 2, DEC-252) reçoit notre plage (`preferredFrameRateRange`) et notre latence voulue ; le système choisit l'instant, notre pilote décide la cadence visée et le démarrage tardif (§3.12) ; la plage lue (`minimumRefreshInterval`, `maximumRefreshInterval`) fixe le plafond (§3.8) |
 
 ### Les défauts locaux de la spec
 
@@ -167,6 +167,9 @@ Chaque `LAT-F#` a sa réponse au §7 (seconde table).
 | savoir qu'une image sautée n'acquiert rien, qu'une image acquise non présentée est tenue | §3.13 : la présentation n'a rien à rendre au système ; elle s'appuie sur ces deux règles |
 | déclarer le fil de présentation à l'ordonnanceur avec son occupation | §3.6 : `spawn_dedicated`, rôle `Service`, `CoreOccupancy::Sleeping` |
 | (amendement 5, ligne 13) porter à `bench/pacing` le cas « garde des images présentées contre sans garde » sous Metal | §12, `bancs-L1` |
+| (amendement 7, DEC-251) accorder le module `xr` et `t3dd_openxr_bridge` à « la session d'un casque » : la session par `create_xr_session` de la réalisation ouverte, `XrSessionParts` (l'enveloppe `XrSession`, l'attente `openxr::FrameWaiter`, le flot `XrFrameGate`, la surface du runtime), l'instance qui préfère `XR_KHR_vulkan_enable`, les contraintes en simples valeurs (`RuntimeConstraints`), la réouverture d'une fois, PX6 | §3.17, §10 (FX2, FX4, PX6, PX7), §14 (`openxr-pont-L1`, `xr-L1`) ; amendement 2 |
+| (retouches de l'amendement 7) la reprise après `gpu.queue_busy` de `XrFrameGate` et d'une surface de runtime : un réglage de marge, avec son défaut et sa provenance, et les comptes des reprises et des images perdues ; `create_xr_session` sur `t3dd-xr-frame` ; le verrou carte par carte | §3.17 (« La reprise après `gpu.queue_busy` »), §9 (`xr.busy_retry_margin_permille`, `xr.status`, `xr.session.create`), §4 (`LostReason::RuntimeQueueBusy`) ; amendement 2 |
+| (amendement 7, DEC-252 ; ses retouches) le chemin visionOS : la scène qui ouvre l'espace immersif et donne la couche, le fil de la boucle où vit `CompositorFrameGate`, les heures prédites et les vues reçues comme de simples valeurs, un lot de ce design | §3.17 (« Le casque d'Apple »), §13.1, §13.6, §14 (`xr-L2`) ; amendement 2 |
 
 ### Ce que `frame.md` attend de P2
 
@@ -190,9 +193,9 @@ Chaque `LAT-F#` a sa réponse au §7 (seconde table).
 | `etude-code-de-jeu.md` §4.3, §9.1 (T-JEU-11, T-JEU-13, T-NON-47, T-NON-51) ; DEC-206 (XAG 107 comme plancher, sous nos noms) | interfaces d'entrée par plateforme derrière la carte ; échantillon lu au dernier instant ; une carte à nous, ni les noms ni le découpage de la couche d'entrées du moteur étudié ; remappage en jeu de toute commande, inversion par manche, bascule et maintien automatique, sensibilité réglable d'au moins ±50 % ; licences des bibliothèques de manettes contre `deny.toml` | §3.9, §3.10, §10 |
 | `etude-interface-jeu.md` §6 (T-UI-7, T-UI-9) | réglages système d'accessibilité, zones sûres, manette, tactile, méthode de saisie, HDR et blanc de papier, curseur matériel ; presse-papiers | §3.18, §3.9, §3.13 ; presse-papiers : écart §13.1 |
 | `etude-editeur.md` (T-EDI-6) | une surface et un rythme par fenêtre, rien au repos | §3.16 |
-| `etude-usages-hors-jeu.md` (T-XR-1, T-XR-2, T-XR-5 à T-XR-7, T-PV-4, T-PV-5) | module `xr` ; chemin visionOS (DEC-184) **non tenu en P2**, écrit comme écart (§13.1) ; rotation seule, regard et mains jamais journalisés, latence de casque publiée de la pose à la soumission ; barrière de présentation de grappe | §3.17 ; T-PV : §3.13 (« La barrière de présentation d'une grappe ») |
+| `etude-usages-hors-jeu.md` (T-XR-1, T-XR-2, T-XR-5 à T-XR-7, T-PV-4, T-PV-5) | module `xr` ; chemin visionOS (DEC-184) **écrit et bloqué** (amendement 2 : la réception de la couche par une application en Rust n'est pas établie), écart au §13.1 ; rotation seule, regard et mains jamais journalisés, latence de casque publiée de la pose à la soumission ; barrière de présentation de grappe | §3.17 ; T-PV : §3.13 (« La barrière de présentation d'une grappe ») |
 | `etude-brevets-rendu.md` (T-LAT-14, T-NON-4, T-NON-8, T-NON-21) | rotation seule, pas de décalage de position avec remplissage avant avis ; aucun chemin maison sur la carte graphique ; aucune fovéation pilotée par le regard | §3.11, §8 |
-| `etude-p1-ordonnanceur-frame.md` (T-CPU-17, T-CPU-21) | attente précise propre à Windows ; défaut de `follow_sim` décidé en P2 | §3.12 ; §10 ; défaut de `follow_sim` : §3.12 et question 3 du §13.4 |
+| `etude-p1-ordonnanceur-frame.md` (T-CPU-17, T-CPU-21) | attente précise propre à Windows ; défaut de `follow_sim` décidé en P2 | §3.12 ; §10 ; défaut de `follow_sim` : §3.12 et TM-P1 (§13.2) |
 
 
 ## 3. Architecture
@@ -276,7 +279,7 @@ avec le lot qui le lèvera. Un fil de forum n'est jamais une source d'autorité.
 | A1 | docs.rs, `objc2-app-kit` 0.3.2, `NSScreen` : `maximumFramesPerSecond`, `minimumRefreshInterval`, `maximumRefreshInterval`, `displayUpdateGranularity`, les trois marges EDR sont des fonctions **sûres** ; `screens` demande le marqueur du fil principal | https://docs.rs/objc2-app-kit/latest/objc2_app_kit/struct.NSScreen.html |
 | A2 | docs.rs, `objc2-game-controller` 0.3.2, `GCMouseInput` : `setMouseMovedHandler` et les lectures des boutons sont **non sûres** | https://docs.rs/objc2-game-controller/latest/objc2_game_controller/struct.GCMouseInput.html |
 | A5 | Apple, `NSApplication.didChangeScreenParametersNotification` : postée quand la configuration des écrans change (branchement, résolution, disposition), « sur l'acteur principal », sans dictionnaire | https://developer.apple.com/documentation/appkit/nsapplication/didchangescreenparametersnotification.md |
-| A3 | Apple, `CAMetalDisplayLink` (macOS 14, iOS 17, tvOS 17, visionOS 1 ; donc présent sur tout le plancher d'Apple du moteur, macOS 15, iOS 18 et iPadOS 18, DEC-241 ; tvOS et visionOS ne sont pas ouverts : `gpu.md` les refuse par leur nom, `gpu.system_floor_undecided`, d'ici sa question 10) : le système appelle le délégué selon `preferredFrameRateRange` et `preferredFrameLatency` ; lien posé sur une boucle d'exécution ; le texte demande d'engager le travail de la couche avant de présenter l'image ; `CAMetalDisplayLink.Update` donne `drawable`, `targetTimestamp` (échéance de rendu) et `targetPresentationTimestamp` (heure d'affichage estimée) | https://developer.apple.com/documentation/quartzcore/cametaldisplaylink.md ; https://developer.apple.com/documentation/quartzcore/cametaldisplaylink/update.md |
+| A3 | Apple, `CAMetalDisplayLink` (macOS 14, iOS 17, tvOS 17, visionOS 1 ; donc présent sur tout le plancher d'Apple du moteur, macOS 15, iOS et iPadOS 18, DEC-241, tvOS 18 et visionOS 2, DEC-252, que `gpu.md` ouvre depuis son amendement 7) : le système appelle le délégué selon `preferredFrameRateRange` et `preferredFrameLatency` ; lien posé sur une boucle d'exécution ; le texte demande d'engager le travail de la couche avant de présenter l'image ; `CAMetalDisplayLink.Update` donne `drawable`, `targetTimestamp` (échéance de rendu) et `targetPresentationTimestamp` (heure d'affichage estimée) | https://developer.apple.com/documentation/quartzcore/cametaldisplaylink.md ; https://developer.apple.com/documentation/quartzcore/cametaldisplaylink/update.md |
 | A4 | docs.rs, `objc2-quartz-core`, `CAMetalDisplayLink` : création, délégué, latence, plage, pause sûrs ; `addToRunLoop_forMode` non sûr | https://docs.rs/objc2-quartz-core/latest/objc2_quartz_core/struct.CAMetalDisplayLink.html |
 | A6 | Apple, `metalDisplayLink(_:needsUpdate:)` du délégué du lien (lue le 2026-11-28, ici et par `gpu.md` amendement 4, ligne 2), en avertissement : « employer, à la place de `present()`, des méthodes qui visent la présentation à une heure donnée provoque une assertion quand on les emploie avec un `CAMetalDisplayLink` » ; la page ne nomme pas ces méthodes, et ne dit pas sur quel fil le délégué est appelé | https://developer.apple.com/documentation/quartzcore/cametaldisplaylinkdelegate/metaldisplaylink(_:needsupdate:) |
 | U1 | bibliothèque standard de Rust, `std::thread::park` (lue le 2026-11-28) : un jeton par fil ; « `unpark` suivi de `park` fait revenir le second appel tout de suite », à condition que cet `unpark` vienne après tout `park` fait par d'autres structures sur le même fil ; retours fallacieux possibles ; « les appels à `unpark` se synchronisent avec les appels à `park` » (relâcher, puis acquérir) ; `park_timeout` borne l'attente | https://doc.rust-lang.org/std/thread/fn.park.html |
@@ -294,6 +297,11 @@ avec le lot qui le lèvera. Un fil de forum n'est jamais une source d'autorité.
 | M6 | NuGet, `Microsoft.GameInput` : redistribuable sous la licence de redistribution de Microsoft (version 3.2.134) ; en-tête public et bibliothèque statique passés sous MIT (version 3.5.268) ; le redistribuable doit être livré avec le jeu (version 4.0.302) | https://www.nuget.org/packages/microsoft.gameinput ; https://feed.nuget.org/packages/Microsoft.GameInput/3.2.134/License |
 | D1 | Android, le chorégraphe du NDK (`Choreographer`) : son rappel `postVsyncCallback` et les heures de présentation attendues et échéances par chronologie (niveau d'API 33) ; rappel de changement de cadence (niveau 30, cohérent avec le gestionnaire d'écrans dès 31) ; `getInstance` du chorégraphe sur un fil qui a un `Looper` du NDK ; horloge `CLOCK_MONOTONIC` | https://developer.android.com/ndk/reference/group/choreographer |
 | X1 | crates.io, `openxr` 0.22.0 du 2026-09-17, MIT OR Apache-2.0, « liaisons de haut niveau, en grande partie sûres » ; docs.rs : `Instance::create_session` est **non sûre** | https://crates.io/api/v1/crates/openxr ; https://docs.rs/openxr/latest/openxr/struct.Instance.html |
+| X2 | source de `openxr` 0.22.0 (lu le 2026-11-29, amendement 2) : `Instance` est une possession partagée de son état, qui tient le chargeur (`entry`) et détruit l'instance native à la dernière copie, le chargeur lâché après ; la session de la crate tient son instance (`SessionInner`, lu par `gpu.md`, amendement 7) | https://docs.rs/crate/openxr/0.22.0/source/src/instance.rs |
+| W8 | scripts de construction de `winit` 0.30.13 et 0.31.0-beta.4, lus dans le cache de cargo de la machine le 2026-11-29 (amendement 2) : en 0.30.13, le chemin d'UIKit ne vaut que pour `target_os = "ios"`, et tvOS et visionOS tomberaient dans le chemin d'Unix libre (X11, Wayland) : **aucun chemin pour eux** ; en 0.31.0-beta.4, le chemin d'UIKit (`winit-uikit`) vaut pour tout système d'Apple autre que macOS ; crates.io : 0.30.13 reste la dernière version stable (lu le même jour) | https://crates.io/api/v1/crates/winit |
+| C1 | Apple, services de composition (lu le 2026-11-29, amendement 2) : la couche (`LayerRenderer`, le type C `cp_layer_renderer_t`) est donnée à l'application par une scène SwiftUI, `CompositorLayer`, contenu d'un espace immersif ; « une application immersive en Metal commence en SwiftUI » (session WWDC 2025 n° 294) ; la même couche existe sous macOS 26 (rendu d'un Mac vers un casque) | https://developer.apple.com/documentation/compositorservices/compositorlayer.md ; https://developer.apple.com/documentation/compositorservices/cp_layer_renderer_t.md ; https://developer.apple.com/videos/play/wwdc2025/294 |
+| C2 | SDK visionOS 27.2 de la machine (lu le 2026-11-29, amendement 2) : l'en-tête des scènes d'UIKit déclare un rôle de session de scène pour un espace immersif (visionOS 1.0, absent ailleurs), sans moyen écrit d'en tirer une couche ; les en-têtes des services de composition donnent, en C, l'image suivante, la prévision de ses heures (heure optimale de lecture de l'entrée, échéance de rendu, heure de présentation), une attente jusqu'à une heure, la mise à jour et la soumission, et la pose de l'appareil posée sur l'image comme un objet d'ARKit (« prédire l'ancre de l'appareil à l'avance ») ; l'état de la couche (en pause, en marche, invalidée) | SDK de la machine (Xcode, visionOS 27.2) |
+| C3 | forum des développeurs d'Apple, fil n° 749615 (avril 2024, **sans réponse d'Apple** : pas une source d'autorité) : une application qui demande la session d'espace immersif par UIKit se la voit refuser, ou la reçoit sans scène ; aucune voie sans SwiftUI n'y est donnée | https://developer.apple.com/forums/thread/749615 |
 | I1 | Valve, Steamworks, Steam Input : le jeu déclare ses actions (numériques, analogiques) et ses **ensembles d'actions** dans un fichier de manifeste ; des **couches** d'ensemble s'ajoutent à l'ensemble actif et en remplacent des liaisons ; le joueur lie les actions dans l'interface du système ; les actions se demandent par nom une fois au démarrage, puis par poignée entière | https://partner.steamgames.com/doc/features/steam_controller/concepts ; https://partner.steamgames.com/doc/features/steam_controller/action_set_layers ; https://partner.steamgames.com/doc/features/steam_controller/iga_file |
 | I2 | Godot, `InputMap` (4.4 à 4.7) : une action nommée reçoit des événements d'entrée (`action_add_event`) et porte **une zone morte par action** (0,2 par défaut depuis 4.4, 0,5 avant) | https://docs.godotengine.org/en/4.4/classes/class_inputmap.html |
 | I3 | `leafwing-input-manager` (docs.rs) : une énumération d'actions du jeu (`Actionlike`), une `InputMap` par entité, et des **conflits résolus à l'exécution** : par défaut, la plus grande combinaison de boutons l'emporte (`ClashStrategy`) | https://docs.rs/leafwing-input-manager/latest/leafwing_input_manager/input_map/struct.InputMap.html |
@@ -316,6 +324,8 @@ avec le lot qui le lèvera. Un fil de forum n'est jamais une source d'autorité.
 | Rythme sous Windows | objet d'attente de DXGI (M5) ; chaîne d'échange de composition à heure cible et horloge du compositeur sous Windows 11 (M3, M4) | le comportement en plein écran exclusif de l'horloge du compositeur | DXGI à objet d'attente partout ; heure cible par la chaîne de composition là où Windows 11 et WDDM la portent (`gpu.md` §3.20, amendement 1 ligne 12, non vérifiée, `d3d12-L4`) ; horloge du compositeur pour une fenêtre en fenêtré (frontière de Windows) |
 | Rythme sous Android | chorégraphe à chronologies dès l'API 33 (D1) | — | chemin principal ; repli au rappel de la cadence (API 29) ; frontière d'Android |
 | Blanc de papier | 203 cd/m² comme blanc de référence (H1) | la valeur que chaque système publie (macOS : non lue ; Windows : réglage « luminosité du contenu SDR », non lu) | défaut : valeur du système si elle se lit, sinon 203 (réglage, §9) |
+| Fenêtres sous tvOS et visionOS (amendement 2) | `gpu.md` ouvre ces deux systèmes (DEC-252) et y attache sa surface à une vue d'UIKit comme sous iOS ; winit 0.30.13 n'y a aucun chemin, sa 0.31 (en préversion) en a un (W8) | ce que winit 0.31 stable y portera ; le reste de son code pour ces systèmes | winit n'est pas pris sous tvOS ni visionOS ; le module `window` y est **bloqué par son nom**, faute de bibliothèque (écart au §13.1) ; il s'y ouvre par le même code que sous iOS dès qu'une version stable de winit porte ces systèmes |
+| L'espace immersif du casque d'Apple (amendement 2) | la couche n'est donnée que par une scène SwiftUI (C1) ; UIKit a un rôle de scène pour un espace immersif, sans moyen écrit d'en tirer la couche (C2) ; un essai rapporté sans réponse d'Apple échoue (C3) | **comment une application écrite en Rust reçoit la couche** | le reste du chemin est écrit (§3.17, « Le casque d'Apple ») et **bloqué par son nom** tant qu'aucune voie n'est établie (écart au §13.1) ; la couche reçue reste dans la frontière Metal de `gpu.md` (§13.6) |
 
 ### 3.3 Modules au choix ou socle (DEC-101)
 
@@ -324,21 +334,24 @@ table de `core.md` §3.2, et ligne « entrées (`input`) ») : chaque crate port
 `[package.metadata.t3dd.module]` avec `active-by-default = true` pour l'hôte « jeu ». Hôtes :
 `game`, `editor` ; `tool` seulement pour `input` (un outil peut injecter et rejouer des
 entrées sans fenêtre) ; **jamais `server`**. Pourquoi actifs par défaut : un jeu sans fenêtre
-ni entrée est l'exception (un serveur dédié), et il les retire.
+ni entrée est l'exception (un serveur dédié), et il les retire. **Un quatrième, `vendor_latency`, est
+pris par défaut pour l'hôte « jeu »** (question 2 (a) du §13.4, DEC-251, amendement 1) : l'outil du
+fabricant quand le pilote l'offre, notre pilote de rythme sinon ; la ligne de la table de `core.md`
+§3.2 est demandée au §13.6.
 
 | Module | Crate | Requiert | Pourquoi à part |
 |--------|-------|----------|-----------------|
 | `window` | `t3dd_platform` | `input` : la boucle écrit les événements dans les anneaux de `t3dd_input`, dont la crate est donc présente avec elle | un hôte peut lire des entrées injectées et rendre hors écran sans fenêtre (CI, ferme de rendu) |
 | `input` | `t3dd_input` | — (`window` facultatif : sans lui, seules les entrées injectées et les manettes existent) | un outil rejoue des entrées sans fenêtre ; un jeu de démonstration n'en prend pas |
 | `present` | `t3dd_present` | `gpu` ; `window` pour une fenêtre (sans lui : hors écran seulement, la cadence vient de `frame.output.rate_hz`) | le rythme et la présentation ne servent qu'avec une carte graphique |
-| `vendor_latency` | `t3dd_vendor_latency` | `present` | les outils des fabricants ne servent que sur leurs plateformes et leurs cartes ; le défaut est la question 2 du §13.4 |
-| `xr` | `t3dd_xr` | `gpu`, `present` | ne sert qu'avec un casque ; **éteint par défaut** (DEC-182) |
+| `vendor_latency` | `t3dd_vendor_latency` | `present` | les outils des fabricants ne servent que sur leurs plateformes et leurs cartes ; **pris par défaut pour l'hôte « jeu »** (question 2 (a) (DEC-251, amendement 1)) |
+| `xr` | `t3dd_xr` | `gpu`, `present` ; et, par la cible, la réalisation de la carte sous son option Cargo `xr`, que seule cette crate active : `t3dd_gpu_vulkan` (Windows, Linux, Android), `t3dd_gpu_d3d12` (Windows), `t3dd_gpu_metal` (visionOS, et macOS 26 pour le rendu vers un casque), `gpu.md` §3.3 et §3.20 (amendement 2) | ne sert qu'avec un casque ; **éteint par défaut** (DEC-182) ; non choisi, ni OpenXR, ni les services de composition, ni la liaison de la carte ne sont compilés |
 
 | Situation | Ce qui existe |
 |-----------|---------------|
 | **non choisi** | ni crate dans le binaire, ni commande (`window.*` rend « module absent »), ni réglage, ni fil ; une scène qui nomme un réglage de ces modules le garde tel quel et le dit inconnu (`reglages.md`) |
 | **choisi, éteint** | `window` éteint au démarrage : aucune fenêtre, la boucle des événements n'est pas créée, le fil principal reste au conducteur ; `window` éteint en marche : voir ci-dessous (un écart, avec son coût) ; `input` éteint : aucun producteur, aucun anneau, aucun fil à nous, le point d'accroche de la frontière est un pointeur nul (une comparaison par pas) ; `present` éteint : aucun fil de présentation, aucune surface ; essais `window_off_costs_nothing`, `window_off_in_operation_costs_one_parked_thread`, `input_off_costs_nothing`, `present_off_costs_nothing` (aucun fil, aucune allocation, aucun appel au système ; pour `window` éteint en marche, ce que l'écart dit et rien de plus) |
-| **choisi, bloqué** (DEC-142) | aucun écran (une session sans affichage) : `window` le dit (`module.blocked { capability: "window.display", reason }`) et s'allume quand un écran apparaît ; aucune manette ni clavier n'est un état normal, pas un blocage |
+| **choisi, bloqué** (DEC-142) | aucun écran (une session sans affichage) : `window` le dit (`module.blocked { capability: "window.display", reason }`) et s'allume quand un écran apparaît ; aucune manette ni clavier n'est un état normal, pas un blocage ; sous tvOS et visionOS, `window` est bloqué par son nom faute de bibliothèque (`module.blocked { capability: "window.system", reason }`, §3.5, écart au §13.1 ; amendement 2), et `input` n'y sert que les injections et le rejeu, comme pour un hôte sans fenêtre |
 | **hôte sans fenêtre** | `window` absent ou éteint ; `input` sert les injections et le rejeu ; `present` sert les surfaces hors écran de `gpu.md` (`SurfaceTarget::Offscreen`) à `frame.output.rate_hz` |
 
 **Allumer et éteindre en marche.** `module.disable window` ferme les fenêtres (leurs surfaces
@@ -383,10 +396,16 @@ lot qui lira la règle. Chaque ligne se lit par `present.path.list` (chemin pris
 bloqué, et la raison) et se force par le réglage nommé, sinon par `present.path.force`
 (réglage à clé : la clé est le nom de la capacité entre crochets, la valeur un chemin de la
 ligne ou `off`). Une ligne qui n'a qu'un chemin par plateforme n'a rien à forcer, et le dit.
+**La colonne d'Apple vaut pour les cinq systèmes du plancher** (amendement 2 ; DEC-241, DEC-252,
+comme la colonne de Metal de `gpu.md` §3.5) : tvOS et visionOS y prennent le chemin d'iOS là où la
+ligne ne dit pas autre chose, **conçus sans être compilés ni mesurés** (aucun appareil, et les deux
+bibliothèques standard de Rust de ces cibles ne sont pas installées, `gpu.md` §13.1) ; une fenêtre
+n'y existe pas encore (ligne de la boucle, W8) ; chaque appel natif de ce design propre à un système
+y est sous la condition de ce système (PA12).
 
-| Capacité demandée | Windows et Xbox | Linux et Android | macOS, iOS et iPadOS | PlayStation | Autres (Web, visionOS) | Chemin de repli | État | Forcé par |
-|-------------------|-----------------|------------------|----------------------|-------------|-------------------------|-----------------|------|-----------|
-| boucle des événements et fenêtres | winit (Win32) ; Xbox : une réalisation de `WindowBackend` par le kit (§3.20), non vérifiée | winit (X11, Wayland ; Android par `android-activity`) | winit (AppKit, UIKit) | une réalisation de `WindowBackend` par le kit (§3.20) | Web : chemin 2 de l'export, la page (P8b) ; visionOS : refusé par son nom (`gpu.system_floor_undecided`) d'ici la question 10 de `gpu.md` | aucun : sans fenêtre, hors écran (§3.19) | macOS : à mesurer ici (`bench/latence`) ; le reste conçu sans être mesuré | un seul chemin par plateforme |
+| Capacité demandée | Windows et Xbox | Linux et Android | macOS, iOS, iPadOS, tvOS et visionOS | PlayStation | Autres (Web) | Chemin de repli | État | Forcé par |
+|-------------------|-----------------|------------------|--------------------------------------|-------------|--------------|-----------------|------|-----------|
+| boucle des événements et fenêtres | winit (Win32) ; Xbox : une réalisation de `WindowBackend` par le kit (§3.20), non vérifiée | winit (X11, Wayland ; Android par `android-activity`) | winit (AppKit, UIKit) ; **tvOS et visionOS : aucun chemin dans winit 0.30.13** (W8) : winit n'y est pas pris, le module `window` y est bloqué par son nom (`module.blocked { capability: "window.system" }`), écart au §13.1, levé par une version stable de winit qui les porte (sa 0.31 en préversion le fait), par le même code que sous iOS | une réalisation de `WindowBackend` par le kit (§3.20) | Web : chemin 2 de l'export, la page (P8b) | aucun : sans fenêtre, hors écran (§3.19) | macOS : à mesurer ici (`bench/latence`) ; le reste conçu sans être mesuré ; tvOS et visionOS : bloqués, écart | un seul chemin par plateforme |
 | écrans branchés, retirés, changés `[display_watch]` | avis `WM_DISPLAYCHANGE` à la fenêtre cachée de niveau supérieur de la frontière (M7), sur `t3dd-input-raw` | aucun avis lu : relecture aux événements de la fenêtre et au réveil après un repos ; Android : idem | macOS : notification de l'application (A5), par la frontière d'Apple ; iOS : aucun avis lu, comme Linux | kit | — | relecture aux événements et au réveil, jamais au repos | conçu sans être mesuré ; macOS à mesurer ici (C-5) | un seul chemin par plateforme |
 | heure des événements de clavier et de souris `[input_stamp]` | entrées brutes lues sur un fil dédié (`t3dd-input-raw`), datées à la réception par l'horloge monotone ; Xbox : heure de GameInput (kit) | heure de réception sur le fil principal (winit 0.30 n'en donne pas, W7) | GameController : heure de l'événement si la fiche la donne (non vérifié, lot `apple-pont-L1`), sinon réception | kit | Web : heure de l'événement du navigateur (P8b) | heure de réception sur le fil principal | conçu sans être mesuré ; macOS à mesurer ici (B6) | `input.os_timestamp` |
 | souris brute, sans accélération `[raw_mouse]` | entrées brutes tamponnées (M2) | winit (`DeviceEvent::MouseMotion`, W6 ; XInput2 sous X11, pointeur relatif sous Wayland, d'après winit : non vérifié) ; Android : capture du pointeur, non vérifiée | GameController (`GCMouse`, A2) ; iPadOS : idem | kit | Web : verrou du pointeur (P8b) | winit (`MouseMotion`) | macOS : à mesurer ici (B6) ; le reste conçu | `input.mouse.path` |
@@ -394,7 +413,7 @@ ligne ou `off`). Une ligne qui n'a qu'un chemin par plateforme n'a rien à force
 | toucher `[touch]` | winit | winit (Wayland, X11 ; Android) | winit (iOS, iPadOS) ; **macOS : absent de winit** (W5), le pavé tactile y est une souris | kit | Web : événements de pointeur (P8b) | — | conçu sans être mesuré | un seul chemin |
 | stylet `[pen]` | winit 0.30 ne le porte pas : chemin écrit, les messages de pointeur de Windows (`WM_POINTER*`, genre « stylet », pression, inclinaison) par la frontière de Windows ; **écart en P2** (§13.1), un lot que `interface-de-jeu.md` (P3b) porte (§13.6) | Linux : axes de pression de l'appareil par evdev (L1), le même lot de P3b ; Android : genre d'outil d'un toucher par `android-activity`, non vérifié, même lot | macOS : pression de la tablette sur les événements de souris d'AppKit ; iPadOS : genre « crayon » d'un toucher d'UIKit ; tous deux par la frontière d'Apple, le même lot de P3b | kit | — | toucher ou souris, dit | écrit ; en P2, **bloqué faute de lot**, pas faute de matériel : écart au §13.1 avec son coût | — |
 | texte et méthode de saisie `[text]` | winit (`Ime`) | winit sous X11 et Wayland ; Android : **absent de winit** (W5) : chemin écrit, la connexion de saisie de la vue d'Android par `android-activity` (non vérifié), un lot que `interface-de-jeu.md` (P3b) porte (§13.6) | winit sous macOS ; iOS : **absent de winit** (W5) : chemin écrit, la saisie de texte de la vue d'UIKit (protocole de saisie de touches) par la frontière d'Apple, un lot que `interface-de-jeu.md` (P3b) porte (§13.6) | kit | Web : P8b | touches seules, la capacité dite absente | conçu sans être mesuré ; iOS et Android : **écart en P2** (§13.1), le champ de texte de P3b en dépend | un seul chemin |
-| horloge de l'écran, signal de rythme `[clock]` | objet d'attente de DXGI (M5) ; fenêtré sous Windows 11 : horloge du compositeur (M4), par la frontière | Vulkan : attente de présentation (K2), heures de présentation (K1) quand lues ; Android : chorégraphe à chronologies (API 33, D1), rappel d'image (API 29) en repli | lien d'affichage de Metal (A3 ; présent sur tout le plancher, macOS 15 et iOS 18, DEC-241) | kit | Web : `requestAnimationFrame` (P8b) ; visionOS : refusé par son nom (`gpu.system_floor_undecided`) d'ici la question 10 de `gpu.md` | minuteur du fil de présentation à la cadence nominale lue, sans heure visée | Metal : à mesurer ici (B1, B2) ; le reste conçu | `present.path.force[clock]` |
+| horloge de l'écran, signal de rythme `[clock]` | objet d'attente de DXGI (M5) ; fenêtré sous Windows 11 : horloge du compositeur (M4), par la frontière | Vulkan : attente de présentation (K2), heures de présentation (K1) quand lues ; Android : chorégraphe à chronologies (API 33, D1), rappel d'image (API 29) en repli | lien d'affichage de Metal (A3 ; présent sur tout le plancher, macOS 15, iOS et iPadOS 18, DEC-241, tvOS 18 et visionOS 2, DEC-252) ; l'espace immersif de visionOS : l'horloge des services de composition, par la boucle du casque (§3.17) | kit | Web : `requestAnimationFrame` (P8b) | minuteur du fil de présentation à la cadence nominale lue, sans heure visée | Metal : à mesurer ici (B1, B2) ; le reste conçu | `present.path.force[clock]` |
 | présenter à une heure visée `[target_time]` | Windows 11 et WDDM 2.0 : chaîne d'échange de composition (M3 ; `gpu.md` §3.20, non vérifiée, `d3d12-L4`) ; sinon aucune : FIFO et objet d'attente | Vulkan : heure cible de `present_timing` (K1) ; Android 17 : idem ; sinon aucune | le lien d'affichage choisit l'instant (A3) ; **aucune heure visée tant qu'un lien sert la surface**, même en pause et même quand il ne sert que de signal (A6 ; `gpu.md` §3.20 demande 2 et P158, amendement 4, ligne 2 : refus `gpu.surface.target_time_with_link`) ; la présentation à une heure de Metal ne sert donc que sur une surface **sans lien** (`[clock]` forcé à `timer`, ou lien refusé à la création, §3.6) | kit | — | aucune heure : présentation à la prochaine synchronisation | conçu sans être mesuré ; Metal à mesurer ici (B2) | `present.path.force[target_time]` |
 | heure d'affichage rapportée `[presented_time]` | statistiques d'images de DXGI (`gpu.md` §3.20) | heures passées de `present_timing` ; sinon fin de l'attente de présentation (dite estimée) | heure de présentation du drawable (`presentedTime`), lue sur les images gardées après leur présentation, à `acquire`, `link_update` ou `present`, donc une image plus tard au moins (`gpu.md` P149, amendement 5, ligne 13) ; une image lâchée par la borne de la garde, ou toutes avec `gpu.metal.presented_times = estimate`, dites `Estimated` | kit | — | fin de l'appel de présentation plus la période nominale, **dite estimée** dans chaque marqueur | Metal : à mesurer ici (C-7) ; le reste conçu | `gpu.metal.presented_times` (Metal) ; ailleurs un seul chemin par API |
 | mode de présentation `[mode]` | `fifo` (intervalle 1) ; `immediate` (intervalle 0 et déchirure permise, S6) ; pas de `mailbox` dans DXGI : le modèle à bascule avec abandon en fenêtré en tient lieu (non vérifié) | Vulkan : FIFO, FIFO « le plus récent prêt » (K4), MAILBOX, IMMEDIATE, selon le pilote ; changement sans recréer si K3 est lue | synchronisation de la couche active (`fifo`), coupée en plein écran (`immediate`, macOS seulement) ; pas de `mailbox` | kit | — | `fifo` | conçu sans être mesuré ; Metal à mesurer ici (B2) | `present.mode` |
@@ -408,7 +427,7 @@ ligne ou `off`). Une ligne qui n'a qu'un chemin par plateforme n'a rien à force
 | réglages système d'accessibilité `[accessibility]` (faits `platform.a11y.*`) | paramètres du système (frontière de Windows), relus sur l'avis `WM_SETTINGCHANGE` de sa fenêtre cachée | Linux : portail de réglages du bureau (par D-Bus), chemin écrit, un lot que `interface-de-jeu.md` (P3b) porte (§13.6) : **écart en P2** ; Android : réglages d'accessibilité du système par `android-activity` (non vérifié), même lot de P3b, même écart | macOS : réglages de l'espace de travail, par la frontière d'Apple, relus sur leur notification ; iOS : fonctions d'accessibilité d'UIKit (mouvement réduit, contraste, taille du texte), sûreté non vérifiée, lot `fenetre-L2` | kit | Web : requêtes de média (P8b) | faits absents, avec leur raison ; valeurs du projet | conçu sans être mesuré | — |
 | zones sûres `[safe_area]` | sans objet sur un écran de bureau | Android : le rectangle du contenu que donne `android-activity` (non vérifié qu'il couvre l'encoche), lot `fenetre-L2` | iOS et iPadOS : les marges sûres de la vue d'UIKit ; Mac à encoche : les marges sûres de l'écran d'AppKit ; toutes deux lues sur le fil principal, sûreté non vérifiée, lot `fenetre-L2` | kit | — | zone entière, dite | écrit ; pris quand son lot a lu la règle ; d'ici là, zone entière dite | — |
 | barrière de présentation d'une grappe `[present_barrier]` (T-PV-4, T-PV-5) | extension des fabricants, non lue | `VK_NV_present_barrier`, non lue | aucune connue | kit | — | aucune : retard affiché (T-PV-4) | écrit et bloqué sans le matériel ; P9c | — |
-| casque `[xr]` | OpenXR (X1) | OpenXR (Linux, Android) | aucun sous macOS et iOS | kit | visionOS : services de composition d'Apple, non lus ; et `gpu.md` refuse visionOS par son nom d'ici sa question 10 | aucun | écrit et bloqué sans casque | le module `xr` |
+| casque `[xr]` | OpenXR (X1), la session par la frontière Direct3D 12 ou Vulkan de `gpu.md` (F33) | OpenXR (Linux, Android), la session par la frontière Vulkan de `gpu.md` (F33) | **visionOS** (et macOS 26, rendu d'un Mac vers un casque) : les services de composition d'Apple, leurs images et leur boucle par la frontière Metal de `gpu.md` (F34), la couche reçue d'une scène dont la voie n'est pas établie (C1 à C3, §3.17) ; macOS avant 26, iOS, iPadOS, tvOS : aucun casque, bloqué par son nom | kit | Web : WebXR, décidé en P8b | aucun | écrit et bloqué : sans casque ; **carte par carte**, tant que la liste du verrou de la frontière de la carte ouverte n'est pas vide (`gpu.md` §3.20, point 6 ; une carte ne s'ouvre jamais par la lecture d'une autre) ; sous visionOS, aussi tant que la voie de la couche n'est pas établie (écart au §13.1) | le module `xr` |
 
 ### 3.6 Les fils : qui reçoit, qui présente, qui parle au système de fenêtres
 
@@ -426,11 +445,11 @@ permet, est écartée au §11 avec son coût.
 |-----|----------|------------------------------------------------------|--------|-------------|---------------|----------|
 | `t3dd-window` (le fil principal) | le système ; attaché par le module `window` | `Main`, `Sleeping` | `window.pump_class` (`critical`) | toutes (Android : le fil d'`android_main`) | la boucle de winit : reçoit et date chaque événement, l'écrit dans son anneau ; applique les demandes de fenêtre ; relit les écrans sur avis ou sur événement ; **sous Apple, aussi** : les gestionnaires de GameController, le délégué du lien d'affichage que le système y appelle (code de la frontière Metal, aucun code de ce design : un dépôt dans le puits par `try_send`, puis l'`unpark` du fil de présentation, `gpu.md` §3.20 demande 2, amendement 4, ligne 1 ; P189), les appels de la couche sur la surface que le fil de présentation lui prête (création et pose du lien, taille, destruction : `MainThreadToken`, `gpu.md` P154), les réglages du lien par son `DisplayLinkControl`, **sans prêt** (pause, reprise, latence, plage ; appliqués par `crates/t3dd_present/src/source/display_link.rs` de `presentation-L2`, appelé par `handoff.rs`, §3.6), les observateurs des écrans et de l'accessibilité ; **n'exécute aucune tâche du moteur** (sa boîte de réception reste vide). Ce partage retarde la réception d'un événement qui arrive pendant l'un de ces travaux : B6 publie le temps passé par genre de travail sur ce fil et l'écart qu'il ajoute à l'heure de réception | dort dans la boucle du système |
 | `t3dd-conductor` | `spawn_dedicated`, puis attaché | `Conductor`, `Sleeping` (`frame.md` §3.5) | `critical` (`frame.md`) | toutes, dès que `window` est présent | celui de `frame.md` | son attente (`ConductorWaiter`) |
-| `t3dd-present-<n>` | `spawn_dedicated`, un par sortie qui a une surface (fenêtre, hors écran, casque) | `Service`, `Sleeping` | `present.thread_class` (`critical`) | toutes | possède la `GpuSurface` (la prête au fil principal sous Apple pour les appels de la couche, et la reprend) ; attend le signal de l'écran, borné (sous Apple, le délégué du lien le réveille par `unpark`, et chaque `park` de ce fil relit le puits par `link_update`, ci-dessous) ; calcule le départ de l'image ; appelle le sommeil de l'outil du fabricant quand il sert (`gpu.md` F31, refusé sur un worker de frame : ce fil est celui que `presentation.md` choisit, amendement 1 de `gpu.md` ligne 15) ; publie l'heure de son prochain départ (un mot atomique, que lit le fil des entrées brutes pour caler sa lecture de XInput, §3.9) ; réveille le conducteur ; reçoit « image soumise », acquiert, présente, lit les heures d'affichage, écrit les marqueurs ; recrée la surface hors de l'image | attend son signal ou son réveil, borné ; signal en pause au repos : aucun réveil |
+| `t3dd-present-<n>` | `spawn_dedicated`, un par sortie qui a une surface (fenêtre, hors écran ; la sortie d'un casque est servie par `t3dd-xr-frame`, ci-dessous, amendement 2) | `Service`, `Sleeping` | `present.thread_class` (`critical`) | toutes | possède la `GpuSurface` (la prête au fil principal sous Apple pour les appels de la couche, et la reprend) ; attend le signal de l'écran, borné (sous Apple, le délégué du lien le réveille par `unpark`, et chaque `park` de ce fil relit le puits par `link_update`, ci-dessous) ; calcule le départ de l'image ; appelle le sommeil de l'outil du fabricant quand il sert (`gpu.md` F31, refusé sur un worker de frame : ce fil est celui que `presentation.md` choisit, amendement 1 de `gpu.md` ligne 15) ; publie l'heure de son prochain départ (un mot atomique, que lit le fil des entrées brutes pour caler sa lecture de XInput, §3.9) ; réveille le conducteur ; reçoit « image soumise », acquiert, présente, lit les heures d'affichage, écrit les marqueurs ; recrée la surface hors de l'image | attend son signal ou son réveil, borné ; signal en pause au repos : aucun réveil |
 | `t3dd-input-pad` | `spawn_dedicated`, **seulement quand gilrs sert** (Linux ; Windows tant qu'une manette que XInput ne voit pas est branchée ; macOS s'il est forcé) | `Peripheral { clock: false }`, `Sleeping` | `task.dedicated_class.peripheral` (`ordonnanceur.md`) | Linux ; Windows et macOS à la demande | possède l'objet de gilrs ; attend son événement suivant (borné par `input.pad.idle_wait_ms`, qui ne sert qu'à lire son jeton d'arrêt), le date, l'écrit dans son anneau | attend dans gilrs ; un réveil par `input.pad.idle_wait_ms` (table des réveils au repos, §6) |
 | `t3dd-input-raw` | `spawn_dedicated` | `Peripheral { clock: false }`, `Sleeping` | `task.dedicated_class.peripheral` | Windows | la boucle de messages d'une **fenêtre cachée de niveau supérieur** (une fenêtre de messages seulement ne reçoit pas les messages diffusés, M7) : inscrite aux entrées brutes de la souris et du clavier, lues par lots (M2), datées, écrites ; reçoit `WM_DISPLAYCHANGE` et `WM_SETTINGCHANGE` (écrans et accessibilité) et l'avis d'arrivée d'un appareil de jeu ; **seul lecteur de XInput** : tant qu'une manette XInput est branchée, il la lit juste avant chaque frontière de pas et chaque départ d'image (sa boucle attend ses messages avec un délai qui tombe à la lecture suivante), et au repos toutes les `input.pad.rest_poll_ms` ; **lancé dès que `window` est présent sous Windows**, même quand le chemin natif de la souris n'est pas pris (`input.mouse.path = winit` : il ne s'inscrit alors pas aux entrées brutes et ne reçoit que les avis) ; `input` éteint : le fil n'existe pas, et `window` relit écrans et accessibilité aux événements de la fenêtre et au réveil, comme sous Linux (§3.8) | dort dans la boucle de messages ; réveils au repos : ceux de XInput, s'il y a une manette (§6) |
 | `t3dd-android-vsync` | `spawn_dedicated` | `Peripheral { clock: true }`, `Sleeping` | `task.dedicated_class.peripheral_clock` (`critical`) | Android | prépare son `Looper` du NDK, y reçoit les rappels du chorégraphe (D1), recopie la chronologie choisie dans la case du fil de présentation et le réveille | dort dans son `Looper` ; aucun rappel posé au repos |
-| `t3dd-xr-frame` | `spawn_dedicated`, à la création d'une session de casque | `Peripheral { clock: true }`, `Sleeping` | `task.dedicated_class.peripheral_clock` | là où un runtime OpenXR sert (§3.17) | attend le signal d'image du runtime, en fait la source d'horloge `XrRuntime` de `frame.md`, relit la pose prédite | attend le runtime ; le module `xr` éteint : le fil n'existe pas |
+| `t3dd-xr-frame` | `spawn_dedicated`, à la création d'une session de casque | `Peripheral { clock: true }`, `Sleeping` | `task.dedicated_class.peripheral_clock` | là où un runtime OpenXR sert ; sous visionOS (et macOS 26), les services de composition (§3.17) | **le fil de présentation de la sortie du casque** (amendement 2) : il charge le chargeur, crée l'instance et la session (`create_xr_session` de `gpu.md`, ou `create_compositor_session` sous visionOS), qui ne quittent jamais ce fil, avec l'attente d'image, le flot (`XrFrameGate`) ou la boucle de la couche (`CompositorFrameGate`) et la surface du runtime ; attend le signal d'image du runtime, en fait la source d'horloge `XrRuntime` de `frame.md`, relit la pose prédite, commence l'image, acquiert, présente, finit l'image ; refait un appel refusé par `gpu.queue_busy` jusqu'à sa borne (§3.17) | attend le runtime ; le module `xr` éteint : le fil n'existe pas |
 
 **Les fils qui ne sont pas les nôtres**, listés pour le rapport de chantier comme `gpu.md` §5
 liste ceux des pilotes : les fils `gilrs` de la bibliothèque de manettes (macOS : la boucle de
@@ -438,7 +457,8 @@ l'IOHIDManager ; Windows : l'interrogation toutes les 8 ms ; Linux : le branchem
 son source (G2), **seulement là et tant que gilrs est lancé** — **un écart à la règle « les
 bibliothèques tierces utilisent l'ordonnanceur du moteur »**, déclaré au §13.1 avec ce qui le
 réduit (gilrs lancé à la demande, les chemins natifs sous Windows et Apple) ; les fils des
-runtimes OpenXR ; ceux du système (libdispatch sous Apple, le compositeur).
+runtimes OpenXR et des services de composition ; ceux du système (libdispatch sous Apple, le
+compositeur).
 
 **Les rappels du système et le fil où ils tombent.** Les gestionnaires de GameController sont
 posés avec la **file principale** du système comme file de rappel (le défaut de l'API,
@@ -1798,7 +1818,7 @@ seulement** (DEC-156) :
 |--------|-------------------------|-----------------------|----------|
 | `reflex` | `VK_NV_low_latency2` (étude, S13), par `gpu.md` F31 | bibliothèque livrée avec le pilote, chargée au lancement, après lecture de sa licence (DEC-156) | — |
 | `anti_lag` | `VK_AMD_anti_lag` (S35), par F31 | bibliothèque du pilote, idem | — |
-| `xell` | — | la bibliothèque est livrée **avec le jeu**, pas avec le pilote (S15) : hors de DEC-156, bloquée jusqu'à la décision du mainteneur (question 4 du §13.4) | — |
+| `xell` | — | la bibliothèque est livrée **avec le jeu**, pas avec le pilote (S15) : hors de DEC-156, **pas en P2** (question 4 (a) du §13.4, DEC-251) : bloquée et dite ; la question se rouvre quand une machine Windows de mesure existe et que sa licence est lue | — |
 
 Le contrat est celui que la spec dit bien fait (§13 : « a-t-on attendu ? ») : quand un outil fait
 le sommeil de l'image, notre pilote ne dort pas en plus ; quand il ne le fait pas, le nôtre le fait.
@@ -1824,33 +1844,140 @@ le coût de ce passage se mesure par `prep-editeur-latence-entree` (T-EDI-6), no
 
 ### 3.17 Le module `xr` (T-XR-1, T-XR-2, T-XR-5 à T-XR-7)
 
-**Éteint par défaut, bloqué et visible sans casque** (DEC-142, DEC-182). Il ouvre un runtime
-OpenXR 1.1 par la crate `openxr` (X1), crée la session avec l'appareil que `gpu.md` ouvre sous les
-contraintes du runtime (`DeviceOptions`) et des surfaces faites des images du runtime
-(`SurfaceTarget::Runtime`, `gpu.md` §4), en **vues au pluriel**. Sa boucle est pilotée par le
-runtime : un fil `t3dd-xr-frame` (`spawn_dedicated`, `Peripheral { clock: true }`) attend le
-signal du runtime, et fournit à `frame.md` une source d'horloge extérieure de genre `XrRuntime`
-(`frame.md` §3.16 point 3), avec l'heure d'affichage prédite ; la pose se relit au dernier
-instant avant la soumission (même chemin `submit` que la caméra, §3.11). La reprojection est celle
-du runtime ; la nôtre reste **rotation seule** (T-XR-5). Le regard et les mains ne passent jamais
-par le journal ni par une réplique sans accord explicite (T-XR-6 : un filtre de genre dans les
-enregistrements d'entrée, test `gaze_and_hands_never_logged`). La latence publiée va de la pose
-prédite à la soumission, jamais « du mouvement au photon » (T-XR-7). **Le chemin visionOS** (les services de composition d'Apple), que DEC-184
-veut écrit en même temps qu'OpenXR (T-XR-2), **n'est pas tenu en P2**, et c'est un écart écrit
-(§13.1) : la couche graphique n'y ouvre pas d'appareil (`gpu.md` refuse tvOS et visionOS par leur
-nom tant que le mainteneur n'a pas répondu à sa question 10, amendement 2, ligne 12), aucun lot
-de ce design ne le porte, et sa documentation n'est pas lue. Rien dans ce design ne suppose ces
-deux systèmes ouverts. La crate-frontière `t3dd_openxr_bridge` est demandée au §10 :
-`Instance::create_session` est non sûre (X1). **Ce qui bloque le module aujourd'hui** : la liaison
-graphique d'OpenXR demande les poignées natives de l'appareil, et `gpu.md` a **rendu cette demande
-au mainteneur** (son amendement 1, ligne 19 : elle touche son invariant « aucun objet natif ne
-sort de la frontière ») avec deux voies, rien d'écrit d'ici là. La question est reprise au §13.4
-(question 8) ; `openxr-pont-L1` et `xr-L1` attendent sa réponse. **Le regard** (T-XR-4) arrive
-comme un genre d'enregistrement d'entrée, filtré du journal (T-XR-6) ; la fovéation qu'il
-piloterait est à P3, et la fovéation pilotée par le regard n'est pas écrite avant le conseil sur
-les brevets (T-NON-21). **Le mélange avec les caméras du casque** (T-XR-9, NICE) : le mode de
-mélange de l'environnement que le runtime annonce (opaque, additif, par transparence) se lit et se
-choisit par `xr.blend_mode` ; bloqué sans casque, comme le reste.
+**Éteint par défaut, bloqué et visible sans casque** (DEC-142, DEC-182). Deux chemins, un module
+(amendement 2, accordé à l'amendement 7 de `gpu.md` et à ses retouches) : **OpenXR** (Windows,
+Linux, Android) et **les services de composition d'Apple** (visionOS ; macOS 26 pour le rendu d'un
+Mac vers un casque). Sur l'un et l'autre, les objets natifs de la carte vivent dans les
+crates-frontière de `gpu.md` (DEC-251 ; par analogie sous Apple, `gpu.md` §3.20 point 7) : ce module
+n'en reçoit que des types sûrs et de simples valeurs, et reste en Rust sûr. Le module non choisi, ni
+OpenXR, ni les services de composition, ni la liaison de la carte ne sont compilés (§3.3).
+
+**Ce qui est commun aux deux chemins.** Des surfaces faites des images du runtime
+(`SurfaceTarget::Runtime`, `gpu.md` §4), en **vues au pluriel**. Le fil `t3dd-xr-frame`
+(`spawn_dedicated`, `Peripheral { clock: true }`, §3.6) est **le fil de présentation de la sortie
+du casque** : il crée la session et tout ce qu'elle rend, et rien n'en sort ; les marques `Send` de
+l'attente et du flot ne sont pas vérifiées (`gpu.md` §13.3), et ce choix n'en demande aucune (PX7).
+Sa boucle est pilotée par le runtime : attendre le signal d'image du runtime ; fournir à `frame.md`
+une source d'horloge extérieure de genre `XrRuntime` (`frame.md` §3.16 point 3), avec l'heure
+d'affichage prédite ; commencer l'image ; acquérir ; réveiller le conducteur ; recevoir « image
+soumise » ; présenter ; finir l'image. La pose se relit au dernier instant avant la soumission
+(même chemin `submit` que la caméra, §3.11). L'attente du runtime n'a pas de délai dans son API :
+comme l'appel de présentation sous Wayland (§3.13), elle est **non bornée, comptée et dite**, sur ce
+seul fil, sans arrêter un fil de l'image. La reprojection est celle du runtime ; la nôtre reste
+**rotation seule** (T-XR-5). Le regard et les mains ne passent jamais par le journal ni par une
+réplique sans accord explicite (T-XR-6 : un filtre de genre dans les enregistrements d'entrée, test
+`gaze_and_hands_never_logged`). La latence publiée va de la pose prédite à la soumission, jamais
+« du mouvement au photon » (T-XR-7).
+
+**OpenXR.** **Décidé** (question 8 (a) du §13.4, DEC-251) et **écrit par `gpu.md`** (amendement 7,
+§3.20 « la session d'un casque », F33) : la création de la session, sa liaison graphique et les
+chaînes d'images du runtime vivent dans les crates-frontière de Vulkan et de Direct3D 12 de
+`gpu.md`, avec leurs lignes d'audit ; `t3dd_openxr_bridge` ne garde que **le chargeur, l'instance
+et l'attente d'image** (FX1, FX2, FX4) ; FX3 et FX5, PX2, PX3 et PX5 sont passées à `gpu.md` (§10).
+Le déroulé, sur `t3dd-xr-frame` :
+
+1. FX1 charge le chargeur ; FX2 crée l'instance d'OpenXR 1.1 avec l'extension de liaison de la
+   carte : sous Vulkan, `XR_KHR_vulkan_enable` quand le runtime l'offre, sinon
+   `XR_KHR_vulkan_enable2` (la première laisse la frontière Vulkan créer seule son instance et son
+   appareil, sans appel non sûr de plus) ; sous Direct3D 12, `XR_KHR_D3D12_enable`. L'instance se
+   prête (`&openxr::Instance`), avec l'identifiant du système.
+2. `t3dd_xr` lit les exigences du runtime par des appels sûrs de la crate et les passe à
+   `t3dd_gpu` en simples valeurs (`DeviceOptions::runtime`, `RuntimeConstraints` : noms
+   d'extensions, bornes de version, adaptateur imposé) ; sous Vulkan, l'adaptateur que le runtime
+   impose se lit par `t3dd_gpu_vulkan::xr_adapter`. Si l'appareil ouvert ne les tient pas,
+   l'allumage du module `xr` **rouvre une fois** le module `gpu` (le chemin de la réouverture,
+   `gpu.md` §3.21 ; une coupure de l'image comme une réouverture, dite par son événement).
+3. `create_xr_session` **de la réalisation de l'appareil ouvert** (`t3dd_gpu_vulkan` ou
+   `t3dd_gpu_d3d12`, sous leur option `xr` ; `t3dd_gpu` ne nomme aucun type d'OpenXR) rend
+   `XrSessionParts` : `session`, l'enveloppe `XrSession` (commencer et finir la session, demander
+   la sortie, jeux d'actions, espaces, vues situées ; aucune création de chaîne d'images) ;
+   `waiter`, l'attente d'image telle quelle (`openxr::FrameWaiter`) ; `frames`, le flot d'images
+   derrière le jeton de soumission de la file principale (`XrFrameGate::begin`,
+   `end(display_time, views, blend)`, qui construit les couches de projection dans la frontière :
+   ce design ne donne que la pose, le champ et le rectangle de chaque vue) ; `surface`, la surface
+   du runtime.
+4. L'attente d'image passe à FX4, qui ne reçoit plus le flot de la crate : **le début et la fin
+   d'une image sont appelés par `t3dd_xr` sur `XrFrameGate`**, parce qu'une crate-frontière
+   n'emploie aucune crate du moteur (§10, « Règles de la frontière ») ; les vues se situent par
+   l'enveloppe ; les modes de mélange se lisent sur l'instance (FX4).
+
+**Le verrou, carte par carte** (`gpu.md` §3.20, point 6) : tant que la liste des lignes d'audit
+que la frontière **de la carte ouverte** engage et qui ne sont pas lues pour son API n'est pas vide
+(Vulkan : P113, P196, P197, P199, et P202, P203 pour la seule voie `XR_KHR_vulkan_enable2` ;
+Direct3D 12 : P113, P196, P197, P200, P201), `xr_adapter` et `create_xr_session` refusent par
+`gpu.path_blocked { capability: "xr_session", reason }` avant de toucher à leurs arguments, et
+`xr.session.create` rend ce refus tel quel (§9) ; une carte ne s'ouvre jamais par la lecture d'une
+autre. **L'ordre de destruction** (PX6, tenu par la possession) : la surface du runtime d'abord (ses
+images sortent de la table à leur époque, puis ses chaînes sont détruites) ; puis l'enveloppe, le
+flot et l'attente, dans n'importe quel ordre : la dernière copie de la session détruit la session
+native, et la session de la crate tient son instance (`SessionInner`, lu par `gpu.md`) ; l'instance
+tient son chargeur et ne le lâche qu'après l'instance native (X2). Aucun ordre n'est donc à tenir à
+la main entre `t3dd_openxr_bridge` et `gpu.md`.
+
+**La reprise après `gpu.queue_busy`** (retouches de l'amendement 7 de `gpu.md`, §3.20 point 4).
+`XrFrameGate::begin` et `end`, et `acquire` et `present` d'une surface de runtime, prennent le jeton
+de soumission de la file principale comme une soumission ; tenu, l'appel est refusé par
+`gpu.queue_busy` sans rien faire. Le jeton n'est tenu que le temps de l'appel natif d'une
+soumission, sans aucune attente dedans (`gpu.md`, invariant 6). `t3dd-xr-frame` **cède son tour**
+(`std::thread::yield_now`, sans sommeil ni verrou) et refait l'appel, jusqu'à une **borne** :
+l'échéance que le runtime a donnée pour l'image, moins une marge de
+`xr.busy_retry_margin_permille` millièmes de la période d'affichage du runtime (sous OpenXR :
+l'heure d'affichage prédite et la période prédite, rendues par l'attente ; sous visionOS : l'échéance
+de rendu de l'image et l'écart entre ses deux dernières heures de présentation prédites, rendus par
+la boucle de la couche, si `gpu.md` y fait refuser un appel par `gpu.queue_busy`). La borne passée,
+l'image du casque est **perdue et comptée** (`LostReason::RuntimeQueueBusy`, §4) ; ce que le runtime
+fait d'une image commencée et non finie est la règle de la boucle, non relue (PX4). Comptes, dans
+`xr.status` : `busy_retries` (appels refaits), `busy_lost` (images perdues à la borne), la plus longue
+suite de reprises d'une image. **Coût** : rien sur le chemin d'une soumission, rien pour un jeu sans
+casque ; une reprise coûte un `yield_now` et l'échange atomique du jeton ; aucun cœur n'est pris
+au-delà de la borne. Le défaut de la marge attend une mesure sur un casque (TM-P5, §13.2).
+
+**Le casque d'Apple** (visionOS ; macOS 26 pour le rendu d'un Mac vers un casque ; T-XR-2,
+DEC-184). visionOS n'a pas d'OpenXR : un espace immersif s'y dessine par les services de composition
+d'Apple. Leurs textures et la boucle d'une image sont **dans la frontière Metal de `gpu.md`** (F34 :
+`compositor_adapter`, `create_compositor_session`, `CompositorFrameGate`, la surface de la couche ;
+lot `metal-pont-xr`, `gpu.md` §3.20 point 7), pas dans une crate-frontière de ce design. Ce que ce
+design en écrit :
+
+1. **La scène et la couche.** La couche n'est donnée à une application que par une scène SwiftUI,
+   contenu d'un espace immersif (C1) ; UIKit a un rôle de scène pour un espace immersif, sans moyen
+   écrit d'en tirer la couche (C2), et l'essai rapporté échoue (C3). **Comment une application
+   écrite en Rust reçoit la couche n'est pas établi** : ce design n'invente pas la voie. Ce qu'il
+   fixe, quelle qu'elle soit : la couche reçue passe tout droit à la frontière Metal, qui l'enveloppe
+   et la tient (`CompositorRenderer`, P204 de `gpu.md`) ; aucune crate de ce design ne tient son
+   pointeur ni ne le passe comme une simple valeur (la voie (a) que DEC-251 a écartée pour la
+   carte) ; `t3dd_xr` demande la couche reçue à `t3dd_gpu_metal` par un appel sûr qui la rend
+   enveloppée, ou rien (demande à `gpu.md`, §13.6). D'ici là, ce chemin est **bloqué par son nom** :
+   sous visionOS, `xr.session.create` rend `xr.blocked { reason: "compositor_layer_not_received" }`.
+   Écart au §13.1.
+2. **Le fil de la boucle.** `CompositorFrameGate` n'est ni `Send` ni `Sync` (`gpu.md` P205) :
+   `compositor_adapter` puis l'ouverture de l'appareil sous l'adaptateur imposé
+   (`RuntimeConstraints`), puis `create_compositor_session`, se font sur `t3dd-xr-frame`, où vivent
+   ensuite la boucle et la surface de la couche, un appel à la fois, comme pour OpenXR. La boucle,
+   dans l'ordre que tient `CompositorFrameGate` : prendre l'image suivante ; prévoir ses heures ;
+   attendre l'heure optimale de lecture de l'entrée (l'attente de ce fil, `park_timeout` jusqu'à
+   l'heure lue ; la base de temps des heures de la couche contre l'horloge monotone du moteur n'est
+   pas lue, lot `xr-L2`) ; lire la pose et les vues ; mettre l'image à jour ; commencer la
+   soumission ; acquérir (les textures inscrites dans la table) ; réveiller le conducteur ; recevoir
+   « image soumise » ; présenter (encodé par la frontière) ; finir la soumission. **L'état de la
+   couche** (en pause, en marche, invalidée, C2) : en pause, le fil attend qu'elle reparte, et
+   `xr.status` le dit ; invalidée, la session finit comme à `xr.session.destroy`.
+3. **Les heures et les vues, de simples valeurs.** L'heure de présentation prédite fait la source
+   d'horloge `XrRuntime` de `frame.md`, comme l'heure d'affichage prédite d'OpenXR ; l'échéance de
+   rendu borne la reprise ; les vues (transformation, tangentes, rectangle de chaque vue) arrivent
+   en nombres, et la caméra s'en sert par le chemin `submit` (§3.11). **La pose de l'appareil** :
+   Apple la veut posée sur l'image comme un objet d'ARKit, prédit pour l'heure de présentation (C2) ;
+   cet objet ne quitte pas la frontière Metal, qui le prend d'ARKit et le pose sur l'image, et ce
+   design n'en reçoit que la pose en nombres (demande à `gpu.md`, §13.6). Les mains et le regard
+   sous visionOS ne sont pas écrits par cet amendement (ARKit, avec l'accord de la personne ; non
+   lus) : T-XR-6 s'y appliquera tel quel.
+4. **Le lot** : `xr-L2` (§14), après `xr-L1` et `metal-pont-xr`.
+
+**Le regard** (T-XR-4) arrive comme un genre d'enregistrement d'entrée, filtré du journal
+(T-XR-6) ; la fovéation qu'il piloterait est à P3, et la fovéation pilotée par le regard n'est pas
+écrite avant le conseil sur les brevets (T-NON-21). **Le mélange avec les caméras du casque**
+(T-XR-9, NICE) : le mode de mélange de l'environnement que le runtime annonce (opaque, additif, par
+transparence) se lit et se choisit par `xr.blend_mode` ; bloqué sans casque, comme le reste.
 
 ### 3.18 Réglages système d'accessibilité, zones sûres, curseur (T-UI-7, T-UI-9)
 
@@ -2037,7 +2164,8 @@ impl PresentHandle { pub fn link_sink(&self) -> DisplayLinkSink; }   // Metal: t
 pub struct ImageMarkers { /* fixed record per image; one writer per field, each field stamped with its image; complete when presented or lost */ }
 impl ImageMarkers { pub fn milestone(&self, name: MilestoneId, image: FrameIndex, at: Nanos) -> Result<(), MarkerRefusal>; }   // one atomic write; present.milestone_dropped beyond the per-image bound
 pub enum ImageOutcome { Displayed { at: Nanos, estimated: bool, late_by: Option<NanoDuration> }, Lost(LostReason) }
-pub enum LostReason { NoReserve, AcquireTimeout, Occluded, Recreating, RejectedByApi, ReplacedUnseen, NoticeRingFull }
+pub enum LostReason { NoReserve, AcquireTimeout, Occluded, Recreating, RejectedByApi, ReplacedUnseen, NoticeRingFull,
+    RuntimeQueueBusy }   // amendment 2: a headset image whose retries after gpu.queue_busy reached their bound (§3.17)
 pub trait LatencyAssist: Send {                                // T-LAT-13; `engine` always exists
     fn kind(&self) -> AssistKind;                              // Engine | Reflex | AntiLag | Xell
     fn sleep_before_input(&mut self, image: FrameIndex) -> AssistSlept;   // "did you wait?": Slept | NotSlept
@@ -2076,7 +2204,7 @@ donne déjà : aucun identifiant de plus, et aucun type défini deux fois.
 | manettes XInput (Windows) | `t3dd-input-raw`, seul lecteur | juste avant chaque frontière de pas et chaque départ d'image (`ReadAims`) ; au repos, toutes les `input.pad.rest_poll_ms` ; tant qu'une manette XInput est branchée | son anneau ; les instants visés, mots atomiques |
 | sommeil de l'outil du fabricant | `t3dd-present-<n>` | avant le départ de l'image, quand l'outil sert | — |
 | chorégraphe | `t3dd-android-vsync` | à chaque rappel | case du signal, réveil du fil de présentation |
-| boucle du runtime de casque | `t3dd-xr-frame` | à chaque signal du runtime | source d'horloge extérieure de `frame.md` |
+| boucle du runtime de casque | `t3dd-xr-frame` | à chaque signal du runtime | source d'horloge extérieure de `frame.md` ; et la présentation de la sortie du casque : début, acquisition, présentation, fin de l'image, et leurs reprises bornées après `gpu.queue_busy` (§3.17, amendement 2) |
 | commandes `window.*`, `input.*`, `present.*` | le fil qui sert la commande ; écritures par anneau ; lectures par vues séquencées | hors de l'image | aucun verrou |
 | rechargement de la carte d'entrées, carte effective d'un joueur après `input.row.*` ou `input.shape.set` | travail de fond (`Deferred`) puis échange au point de service | hors de l'image | échange de la carte au nœud S3 ; l'ancienne rendue quand ni frontière ni image en vol ne tient son époque (§3.10) |
 
@@ -2147,9 +2275,9 @@ chaque exception) :
 | relecture des écrans | toutes | **jamais au repos** : sur avis (Windows, macOS), aux événements de la fenêtre, au réveil après un repos (§3.8) | rien au repos | — |
 | fil de présentation, lien d'affichage, chorégraphe | toutes | **jamais au repos** : signaux en pause | rien | — |
 | fil des entrées brutes, gestionnaires de GameController, fil principal | Windows ; Apple ; toutes | seulement sur un événement du système | rien sans événement | — |
-| lecture de XInput au repos, par `t3dd-input-raw` | Windows | toutes les `input.pad.rest_poll_ms`, **seulement tant qu'une manette XInput est branchée** et qu'aucune sortie ne présente | un réveil et un appel au système par période et par manette (non mesuré) | XInput n'a pas d'avis ; GameInput, qui en a, sous la question 4 |
-| fil `t3dd-input-pad` (gilrs) | Linux ; Windows tant qu'une manette que XInput ne voit pas est branchée ; macOS si on le force | toutes les `input.pad.idle_wait_ms`, pour lire son jeton d'arrêt (gilrs n'offre pas d'attente qu'un autre fil interrompe, G1) | un réveil par période (non mesuré) | une lecture des appareils du noyau en Rust sûr sous Linux (`evdev`, L1, avec l'arrêt par un descripteur à nous : question 5, option (b)) |
-| fils de gilrs | Windows (tant que gilrs est lancé) ; macOS si on le force | Windows : toutes les **8 ms** (G2) ; macOS : sur événement | Windows : 125 réveils par seconde, tant qu'une telle manette est branchée (d'après son source, non mesuré) | une lecture des manettes HID par les entrées brutes, plus tard ; GameInput (question 4) |
+| lecture de XInput au repos, par `t3dd-input-raw` | Windows | toutes les `input.pad.rest_poll_ms`, **seulement tant qu'une manette XInput est branchée** et qu'aucune sortie ne présente | un réveil et un appel au système par période et par manette (non mesuré) | XInput n'a pas d'avis ; GameInput, qui en a, pas en P2 (question 4 (a), DEC-251) |
+| fil `t3dd-input-pad` (gilrs) | Linux ; Windows tant qu'une manette que XInput ne voit pas est branchée ; macOS si on le force | toutes les `input.pad.idle_wait_ms`, pour lire son jeton d'arrêt (gilrs n'offre pas d'attente qu'un autre fil interrompe, G1) | un réveil par période (non mesuré) | une lecture des appareils du noyau en Rust sûr sous Linux (`evdev`, L1, avec l'arrêt par un descripteur à nous : l'option (b) de la question 5, **non retenue** : DEC-251 admet `libudev`) |
+| fils de gilrs | Windows (tant que gilrs est lancé) ; macOS si on le force | Windows : toutes les **8 ms** (G2) ; macOS : sur événement | Windows : 125 réveils par seconde, tant qu'une telle manette est branchée (d'après son source, non mesuré) | une lecture des manettes HID par les entrées brutes, plus tard ; GameInput, pas en P2 (question 4 (a), DEC-251) |
 | système, à une application sans fenêtre (`window` éteint en marche) | toutes | ce que le système livre (activation, veille) : non lu | publié par `window_off_in_operation_costs_one_parked_thread` | — |
 
 Ces exceptions sont dites au §13.1 (écart au seuil « aucun réveil ») avec leur coût ; C-5 les
@@ -2160,7 +2288,7 @@ appareils ont leur table d'états (§3.7, §3.9) ; le reste :
 
 | Objet | Ouvert par | Fermé par | Ce qui le décompte |
 |-------|------------|-----------|--------------------|
-| une sortie et son fil de présentation | la surface créée (fenêtre avec surface, hors écran, casque) | la destruction de la surface (fenêtre fermée ou retirée ; `present` arrêté, rechargé, ou arrêté par une perte de la carte ; fin du fil sur une erreur ou une panique, §3.7) : le fil détruit la surface (sous Apple, le fil principal, §3.6 : le fil de présentation la lui prête sans retour), rend le porteur de fenêtre, confirme, puis finit ; l'ordonnanceur le reprend par son jeton d'arrêt | `present.output.list` ; `task.thread.list` |
+| une sortie et son fil de présentation | la surface créée (fenêtre avec surface, hors écran ; la sortie d'un casque a pour fil `t3dd-xr-frame`, ligne ci-dessous, amendement 2) | la destruction de la surface (fenêtre fermée ou retirée ; `present` arrêté, rechargé, ou arrêté par une perte de la carte ; fin du fil sur une erreur ou une panique, §3.7) : le fil détruit la surface (sous Apple, le fil principal, §3.6 : le fil de présentation la lui prête sans retour), rend le porteur de fenêtre, confirme, puis finit ; l'ordonnanceur le reprend par son jeton d'arrêt | `present.output.list` ; `task.thread.list` |
 | les avis « image soumise » encore dans l'anneau d'une sortie qui se ferme | le nœud après `SubmitTask` | jetés à la fermeture : leurs images ne sont pas présentées et se comptent (`Lost(Recreating)`) | les comptes de la sortie |
 | le lien d'affichage d'une surface (Apple) | `display_link` de la surface (`gpu.md` §3.20), sur le fil principal | invalidé avec la surface, sur le fil principal (surface prêtée, §3.6), quelle que soit la fin de la surface (§3.7) | `present.status` (chemin de l'horloge) |
 | la boucle du chorégraphe (Android) | l'allumage de `present` sous Android | FN2 ; la case de l'état d'un rappel en attente reste prise jusqu'à son tir (PN4) | `task.thread.list` ; `present.status` (cases prises) |
@@ -2173,7 +2301,7 @@ appareils ont leur table d'états (§3.7, §3.9) ; le reste :
 | le fil `t3dd-xr-frame` | `xr.session.create` | la fin de la session (son jeton d'arrêt) | `task.thread.list` ; `xr.status` |
 | le minuteur réveillable (Windows) | le fil de présentation, si `present.wait.method` le prend | la fin du fil ; ses réveilleurs le gardent jusqu'au dernier (PW2) | — |
 | la bibliothèque de l'horloge du compositeur | FW4 | la destruction de `CompositorClock` (PW20) | — |
-| une session de casque | `xr.session.create` | `xr.session.destroy`, l'arrêt du module, la perte du runtime (PX6) | `xr.status` |
+| une session de casque | `xr.session.create` | `xr.session.destroy`, l'arrêt du module, la perte du runtime ; sous visionOS, la couche invalidée ; dans l'ordre de PX6 et de `gpu.md` §3.20 point 5 (la surface du runtime d'abord) | `xr.status` |
 
 ## 7. Défauts évités
 
@@ -2253,8 +2381,8 @@ de `docs/regles/03-techniques-de-pointe.md`.
 | `T-NON-8` chemins maison sur la carte graphique, graphes de travail au cœur | à ne pas faire | sans objet ici, tenu : ce design n'écrit aucun chemin sur la carte graphique ; la reprojection et le verrou à l'exécution passent par la passe composée et un noyau de `shaders-et-pipelines.md` | §3.11 | — |
 | `T-NON-21` fovéation pilotée par le regard, reprojection à six degrés de liberté | à ne pas faire avant le conseil | tenu : ni l'une ni l'autre n'est écrite ; la reprojection est de rotation seule | §3.11, §3.17 | — |
 | `T-EDI-6` une surface et un rythme par fenêtre, rien au repos | MUST | oui, part de P2 | §3.16 | `prep-editeur-fenetres` (P3b) |
-| `T-XR-1` module `xr` | MUST | oui, écrit et bloqué sans casque (et sur la question 8) | §3.17 | conçu sans être mesuré |
-| `T-XR-2` chemin visionOS (DEC-184) | MUST | **non en P2** : écart au §13.1 ; renvoi à la question 10 de `gpu.md`, puis à un lot nommé de sa frontière | §3.17, §13.1 | — |
+| `T-XR-1` module `xr` | MUST | oui, écrit et bloqué sans casque ; la liaison graphique est écrite par `gpu.md` (amendement 7, F33), bloquée carte par carte d'ici la lecture de ses lignes d'audit (amendement 2) | §3.17 | conçu sans être mesuré |
+| `T-XR-2` chemin visionOS (DEC-184) | MUST | **écrit et bloqué** (amendement 2) : visionOS au plancher (DEC-252) ; textures et boucle d'une image dans la frontière Metal de `gpu.md` (F34, lot `metal-pont-xr`) ; la part de ce design au §3.17 (lot `xr-L2`) ; la réception de la couche par une application en Rust **non établie** : écart au §13.1 | §3.17, §13.1 | conçu sans être mesuré ni compilé |
 | `T-XR-5`, `T-XR-6`, `T-XR-7` rotation seule ; regard et mains jamais journalisés ; latence de la pose à la soumission | SHOULD, MUST, SHOULD | oui | §3.17 | conçu |
 | `T-PV-4`, `T-PV-5` barrière de présentation de grappe | MUST, SHOULD | écrite et bloquée ; usage en P9c | §3.13 | conçu sans être mesuré |
 | `T-NON-4` décalage de position avec remplissage | à ne pas faire | tenu | rotation seule (§3.11) | — |
@@ -2278,7 +2406,7 @@ gardés.
 | horloge du compositeur, Windows 11 | M4, Microsoft | signal de rythme en fenêtré ; occultation dite | oui (frontière de Windows) | conçu sans être mesuré |
 | chorégraphe à chronologies, Android 13 (API 33) | D1, Android | choisir la chronologie qu'on peut tenir ; heure d'affichage attendue | oui (frontière d'Android) | conçu sans être mesuré |
 | entrées brutes tamponnées pour les souris à haute fréquence | M2 (S31), Microsoft, mise à jour 2026-03-18 ; S32 (souris à 8 000 Hz) | moins de processeur par événement, aucune perte | oui | B6 |
-| GameInput sur PC (heures d'entrée du système, une API pour clavier, souris, manettes) | M6, Microsoft (NuGet ; en-tête sous MIT depuis la version 3.5.268) | heure du système sous Windows, une API commune avec Xbox | **plus tard** : le redistribuable a sa licence, à lire par le mainteneur (question 4 du §13.4) ; sur Xbox, c'est l'API du kit | — |
+| GameInput sur PC (heures d'entrée du système, une API pour clavier, souris, manettes) | M6, Microsoft (NuGet ; en-tête sous MIT depuis la version 3.5.268) | heure du système sous Windows, une API commune avec Xbox | **pas en P2** (question 4 (a) du §13.4, DEC-251) : la question se rouvre quand une machine Windows de mesure existe et que la licence du redistribuable est lue ; sur Xbox, c'est l'API du kit | — |
 | horodatage des événements dans winit | W7, demande de fusion n° 4562, brouillon (2026-07-04) | heure du système pour tous les événements de fenêtre | **plus tard**, quand une version publiée la portera : `input.os_timestamp = auto` la prendra | B6 |
 | Reflex 2 « Frame Warp » (déplacement de l'image finie juste avant l'envoi, trous remplis) | S9, NVIDIA, 2025-01-06 ; S10 | latence de la caméra | **non** pour le déplacement de position avec remplissage (brevets, T-NON-4) ; la rotation seule est la reprojection écrite et éteinte (§3.11) | B3 |
 | couche de latence ouverte qui offre les extensions de Reflex et d'Anti-Lag sur toute carte | S14, 2026-05-18 | le principe du pilote de rythme hors du pilote | **non** comme dépendance (trop neuve, licence non donnée) ; son principe est celui de notre chemin `engine` | B1 |
@@ -2368,8 +2496,8 @@ chemin ; `present.status` en rend la valeur **effective** et sa raison.
 | `present.latency.export` | `output?`, `path`, `format` (`csv`, `presentmon`) | chemin écrit, nombre d'images | `persist` (travail de fond) | non | `job.finished` |
 | `present.milestone.add` | `name`, `output?`, `image?` (l'image en cours par défaut) | le jalon posé : son nom, l'image, l'heure ; refus nommé (`present.milestone_table_full`) ; au-delà de `present.milestones.per_image` pour une image, compté et dit | `control` (une écriture dans l'anneau des jalons ; aucune donnée du jeu changée) | non | — |
 | `vendor_latency.status` | — | outils offerts par API et par carte, chemin pris, forcé ou bloqué et sa raison ; dernier rapport de l'outil, **dit comme sa propre mesure** | `observe` | non | — |
-| `xr.status` | — | runtime, état de la session, vues, heure d'affichage prédite, raison d'un blocage | `observe` | non | — |
-| `xr.session.create` | `dry_run?` | session ouverte, ou refus nommé (`xr.no_runtime`, `xr.blocked`) | `control` | non | `xr.session.created` |
+| `xr.status` | — | runtime (OpenXR, ou services de composition sous visionOS), état de la session (sous visionOS, aussi l'état de la couche : en pause, en marche, invalidée), vues, heure d'affichage prédite, raison d'un blocage (dont le refus de la carte, `gpu.path_blocked { capability: "xr_session" }`, tel qu'il est rendu), attentes du runtime comptées, reprises après `gpu.queue_busy` (`busy_retries`, `busy_lost`, la plus longue suite d'une image ; amendement 2, §3.17) | `observe` | non | — |
+| `xr.session.create` | `dry_run?` | session ouverte, ou refus nommé : `xr.no_runtime` ; `xr.blocked` (module ou chemin bloqué ; sous visionOS, `reason: "compositor_layer_not_received"` tant que la couche n'est pas reçue, §3.17) ; ou **le refus de la carte tel quel**, `gpu.path_blocked { capability: "xr_session", reason }`, tant que la liste du verrou de la frontière de la carte ouverte n'est pas vide (`gpu.md` §3.20, point 6 ; une carte ne s'ouvre pas par la lecture d'une autre ; amendement 2) | `control` | non | `xr.session.created` |
 | `xr.session.destroy` | `dry_run?` | session fermée | `control` | non | `xr.session.destroyed` |
 
 **Événements** : `window.created`, `window.destroyed`, `window.resized`, `window.moved`,
@@ -2438,8 +2566,8 @@ précision mesurée, période) a un défaut dérivé d'un fait lu. « Périodes 
 nominale de l'écran de la sortie, lue (§3.8) ; pour une sortie hors écran ou de casque, celle de sa
 cadence (`frame.output.rate_hz`, ou celle du runtime). La colonne « par niveau de rendu » est vide : ce
 design ne choisit aucune qualité d'image (le profil HDR suit l'écran, pas un niveau).
-**Comptes, recomptés par script le 2026-11-28, après la cinquième conformité** : 94 réglages (13 `window.*`,
-32 `input.*`, 44 `present.*`, 2 `vendor_latency.*`, 3 `xr.*`), 9 constantes, 38 commandes (9 `window.*`,
+**Comptes, recomptés par script le 2026-11-29, à l'amendement 2** : 95 réglages (13 `window.*`,
+32 `input.*`, 44 `present.*`, 2 `vendor_latency.*`, 4 `xr.*` ; le quatrième, `xr.busy_retry_margin_permille`, par l'amendement 2), 9 constantes, 38 commandes (9 `window.*`,
 16 `input.*`, 9 `present.*`, 1 `vendor_latency.*`, 3 `xr.*`).
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
@@ -2533,11 +2661,12 @@ design ne choisit aucune qualité d'image (le profil HDR suit l'écran, pas un n
 | `present.milestones.per_image` | entier | 4 ; `reasoning` : les jalons posés pour une même image ; au-delà, compté (`present.milestone_dropped`) | 1 à 64 | jalons | global | rechargement (ressource `markers`) | — |
 | `present.report_interval_ms` | entier | 1 000 ; `reasoning` : un événement regroupé par seconde au plus, pour ne pas noyer les abonnés | 100 à 60 000 | ms | global | immédiat | — |
 | `present.path.force` | réglage à clé (clé : une capacité de la table des chemins ; valeur : un chemin de la ligne ou `off`) | vide : tout suit ce qui est lu | les clés et chemins du §3.5 ; une valeur inconnue est refusée par son nom | — | global | rechargement (module) | — |
-| `vendor_latency.mode` | choix `auto`, `engine`, `reflex`, `anti_lag`, `xell`, `off` | `auto` : la réponse à la question 2 du §13.4 (recommandé : l'outil du fabricant quand le pilote l'offre et que sa licence est lue, `engine` sinon) | — | — | global ; `writer = player` | immédiat | — |
+| `vendor_latency.mode` | choix `auto`, `engine`, `reflex`, `anti_lag`, `xell`, `off` | `auto` : l'outil du fabricant quand le pilote l'offre (extensions de Vulkan) ou que sa bibliothèque, livrée avec le pilote, a sa licence lue (Direct3D 12), `engine` sinon (question 2 (a) du §13.4, DEC-251) | — | — | global ; `writer = player` | immédiat | — |
 | `vendor_latency.boost` | booléen | `false` ; `reasoning` : la hausse des fréquences de la carte coûte de l'énergie, au choix du joueur | — | — | global ; `writer = player` | immédiat | — |
 | `xr.form_factor` | choix `head_mounted`, `handheld` | `head_mounted` ; `reasoning` : le module `xr` sert d'abord un casque ; un appareil tenu à la main (téléphone) est le cas que l'auteur choisit | — | — | global | rechargement (module) | — |
 | `xr.reprojection` | choix `runtime`, `rotation` | `runtime` : celle du runtime ; la nôtre, rotation seule, éteinte (T-XR-5) | — | — | global | immédiat | — |
 | `xr.blend_mode` | choix `auto`, `opaque`, `additive`, `alpha_blend` | `auto` : `opaque` si le runtime l'annonce, sinon le premier qu'il annonce (T-XR-9) | les modes annoncés par le runtime | — | global | immédiat | — |
+| `xr.busy_retry_margin_permille` | entier | 500 ; `reasoning` : la borne des reprises après `gpu.queue_busy` est l'échéance que le runtime donne pour l'image moins cette part de sa période d'affichage (§3.17) ; le jeton de la file n'est tenu que le temps d'un appel natif de soumission (`gpu.md`, invariant 6), si bien qu'une demi-période couvre des milliers de reprises et laisse au compositeur du runtime l'autre moitié, sa part avant l'affichage n'étant pas lue ; mesure attendue sur un casque (TM-P5, §13.2) ; amendement 2 | 0 à 1 000 | ‰ de la période d'affichage du runtime | global | immédiat (lu à chaque reprise) | — |
 
 **Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage.**
 
@@ -2604,18 +2733,18 @@ puisque ce design ne lance pas Cargo) :
 
 | Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
 |------------|---------|------------------|---------|-------------------------------|---------|
-| `winit` | 0.30.13 (la clé `0.30` du `Cargo.toml` racine ; la version exacte est fixée par le fichier de verrouillage au lot `fenetre-L1`, qui la relit) | sans défaut ; `rwh_06`, `x11`, `wayland`, `wayland-dlopen` ; **pas** de décorations dessinées par le client (`wayland-csd-adwaita`), qui tirent une pile de rendu de texte : le cadre de repli de `smithay-client-toolkit` sert | Apache-2.0 (W1) | par cible (W2) : `android-activity` 0.6.1 (MIT OR Apache-2.0), `ndk` 0.9 (MIT OR Apache-2.0), `smithay-client-toolkit` 0.19 (MIT), `xkbcommon-dl` 0.4.2 (MIT), `calloop`, `wayland-client`, `wayland-protocols`, `wayland-backend`, `x11-dl` (MIT, d'après leurs fiches : non relues une à une aujourd'hui), `x11rb` (MIT OR Apache-2.0, idem), `objc2` 0.5, `objc2-app-kit` 0.2, `objc2-foundation` 0.2, `objc2-ui-kit` 0.2, `block2` 0.5 (MIT ; Zlib OR Apache-2.0 OR MIT, idem), `core-foundation` 0.9, `core-graphics` 0.23 (MIT OR Apache-2.0, idem), `windows-sys` 0.52 (MIT OR Apache-2.0), `rustix` 0.38, `smol_str`, `tracing`, `dpi`, `cursor-icon`, `unicode-segmentation`, `ahash`, `memmap2`, `percent-encoding`, `raw-window-handle` 0.6 (licences permissives d'après leurs fiches, non relues une à une) | admise sous réserve de `cargo deny` au lot `fenetre-L1` ; **deux copies** des liaisons d'Apple (0.5 pour winit, 0.6 pour le reste du dépôt) : un coût de compilation (D14), dit au §13.2 |
+| `winit` | 0.30.13 (la clé `0.30` du `Cargo.toml` racine ; la version exacte est fixée par le fichier de verrouillage au lot `fenetre-L1`, qui la relit) ; **pas pris sous tvOS ni visionOS**, où cette version n'a aucun chemin (W8 ; dépendance sous condition de la cible, amendement 2) | sans défaut ; `rwh_06`, `x11`, `wayland`, `wayland-dlopen` ; **pas** de décorations dessinées par le client (`wayland-csd-adwaita`), qui tirent une pile de rendu de texte : le cadre de repli de `smithay-client-toolkit` sert | Apache-2.0 (W1) | par cible (W2) : `android-activity` 0.6.1 (MIT OR Apache-2.0), `ndk` 0.9 (MIT OR Apache-2.0), `smithay-client-toolkit` 0.19 (MIT), `xkbcommon-dl` 0.4.2 (MIT), `calloop`, `wayland-client`, `wayland-protocols`, `wayland-backend`, `x11-dl` (MIT, d'après leurs fiches : non relues une à une aujourd'hui), `x11rb` (MIT OR Apache-2.0, idem), `objc2` 0.5, `objc2-app-kit` 0.2, `objc2-foundation` 0.2, `objc2-ui-kit` 0.2, `block2` 0.5 (MIT ; Zlib OR Apache-2.0 OR MIT, idem), `core-foundation` 0.9, `core-graphics` 0.23 (MIT OR Apache-2.0, idem), `windows-sys` 0.52 (MIT OR Apache-2.0), `rustix` 0.38, `smol_str`, `tracing`, `dpi`, `cursor-icon`, `unicode-segmentation`, `ahash`, `memmap2`, `percent-encoding`, `raw-window-handle` 0.6 (licences permissives d'après leurs fiches, non relues une à une) | admise sous réserve de `cargo deny` au lot `fenetre-L1` ; **deux copies** des liaisons d'Apple (0.5 pour winit, 0.6 pour le reste du dépôt) : un coût de compilation (D14), dit au §13.2 |
 | `gilrs` | 0.11.2 | défaut (le chemin Windows.Gaming.Input sous Windows) ; **pas** l'option `xinput` de `gilrs-core` (son fil interroge à 10 ms, G3) | Apache-2.0/MIT (G1) | `gilrs-core` 0.6.8 (Apache-2.0/MIT) ; `fnv`, `log`, `uuid`, `vec_map` ; macOS : `objc2-io-kit` 0.3.2, `objc2-core-foundation` 0.3.2 ; Linux : `inotify`, `libc`, `nix` 0.31, `libudev-sys` 0.1.4 (MIT) ; Windows : `windows` (≤ 0.62) | crates : admises sous réserve de `cargo deny` ; **la bibliothèque système `libudev` que lie `libudev-sys` sous Linux est sous LGPL** (bibliothèque du système, **liée au lancement** : le programme ne démarre pas sans elle, à la différence du chargeur de Vulkan, chargé à la demande ; d'après le rôle de `libudev-sys`, dont le script de construction n'est pas relu aujourd'hui, lot `entrees-L3` ; hors de `deny.toml`) : **question 5 du §13.4** |
 | `objc2-app-kit` | 0.3.2 | `NSScreen` seulement (A1) | Zlib OR Apache-2.0 OR MIT | celle du dépôt (`objc2` 0.6.5, `objc2-foundation` 0.3.2, `ordonnanceur.md` §10) | admise |
 | `objc2-game-controller` | 0.3.2 (frontière d'Apple) | `GCMouse`, `GCKeyboard`, `GCController` et leurs entrées, `block2` | Zlib OR Apache-2.0 OR MIT (même famille ; fiche non relue aujourd'hui) | `block2` 0.6.2 (MIT, `gpu.md` §10) | admise sous réserve de `cargo deny` |
 | `rusty-xinput` | 1.3.0 (`t3dd_input`, sous Windows seulement) | défaut | Zlib OR Apache-2.0 OR MIT (G4) | `winapi` 0.3 (MIT OR Apache-2.0, d'après sa fiche, non relue aujourd'hui) : une seconde liaison de Windows dans l'arbre, à côté de `windows` (temps de compilation, D14, non mesuré) | admise sous réserve de `cargo deny` et de la lecture de son source par `entrees-L4` (la façon dont elle charge la bibliothèque du système, contre une bibliothèque piégée ; les marques de sa poignée) ; si l'une ne tient pas, la lecture de XInput revient dans la frontière de Windows, avec son dossier |
 | `windows` | 0.62.2 (frontière de Windows ; la clé du dépôt) | `Win32_UI_Input`, `Win32_UI_Input_KeyboardAndMouse`, `Win32_UI_WindowsAndMessaging` (dont l'avis d'arrivée des appareils), `Win32_Devices_Display`, `Win32_Graphics_Gdi`, `Win32_System_LibraryLoader`, `Win32_System_Threading`, `Win32_Foundation`, `Win32_UI_Accessibility`, `UI_ViewManagement` | MIT OR Apache-2.0 | celles de `gpu.md` §10 | admise |
 | `ndk` | 0.9.0 (frontière d'Android ; aussi dans la chaîne de winit) | `looper` | MIT OR Apache-2.0 (d'après sa fiche, non relue aujourd'hui) | `ndk-sys` (MIT OR Apache-2.0, idem) | admise sous réserve de `cargo deny` |
-| `openxr` | 0.22.0 (frontière OpenXR, module `xr`) | `loaded` (chargement du chargeur OpenXR à l'exécution) ; les liaisons des trois API graphiques | MIT OR Apache-2.0 (X1) | `openxr-sys`, `libloading` (ISC, `gpu.md` §10) | admise sous réserve de `cargo deny` |
+| `openxr` | 0.22.0 (frontière OpenXR, module `xr` ; `t3dd_xr` en nomme aussi les types, sans option, pour passer l'instance et l'identifiant du système à `create_xr_session` de `gpu.md`, amendement 2) | `loaded` (chargement du chargeur OpenXR à l'exécution) ; aucune liaison graphique ici : elles sont prises par les crates-frontière de Vulkan et de Direct3D 12 de `gpu.md` (question 8 (a), DEC-251 ; écrites par son amendement 7, sous leur option `xr`, la même version sans ses options par défaut) | MIT OR Apache-2.0 (X1) | `openxr-sys`, `libloading` (ISC, `gpu.md` §10) | admise sous réserve de `cargo deny` |
 | `raw-window-handle` | 0.6.2 | défaut | MIT OR Apache-2.0 OR Zlib | aucune | admise (déjà prise par `gpu.md`) |
 | `rustix` | 1.1.6 (la clé du dépôt) | `thread`, `std`, `time` : le futex à échéance du fil de présentation sous Linux et Android | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | — | admise (déjà prise par `frame.md`) |
-| bibliothèques des systèmes (AppKit, UIKit, GameController, QuartzCore, user32, xinput, dcomp, libandroid, libwayland, libX11, libxkbcommon, libudev, le chargeur OpenXR) | celles du système | — | licences des systèmes, non liées statiquement | — | hors de `deny.toml` ; `libudev` : question 5 |
-| redistribuable GameInput (Windows, non retenu en P2) | — | — | redistribution de Microsoft (M6) | — | **non pris** : question 4 du §13.4 |
+| bibliothèques des systèmes (AppKit, UIKit, GameController, QuartzCore, user32, xinput, dcomp, libandroid, libwayland, libX11, libxkbcommon, libudev, le chargeur OpenXR) | celles du système | — | licences des systèmes, non liées statiquement | — | hors de `deny.toml` ; `libudev` (LGPL, liée au lancement par gilrs sous Linux) **admise comme une bibliothèque du système** (question 5 (a) du §13.4, DEC-251 ; DEC-061 vise les crates livrées), dite au rapport de P2 |
+| redistribuable GameInput (Windows, non retenu en P2) | — | — | redistribution de Microsoft (M6) | — | **non pris en P2** : question 4 (a) du §13.4, DEC-251 |
 
 Aucune dépendance sous GPL, MPL ou CDLA dans les crates. Le poids à la compilation des crates
 neuves (winit et sa chaîne, gilrs, `objc2-game-controller`, `openxr`) n'est **pas mesuré** ici :
@@ -2666,9 +2795,9 @@ chaque appel natif sont en annexe de ce paragraphe.
 | Crate-frontière demandée | Bibliothèque enveloppée | Recherche sur le web d'une solution sans `unsafe` (sources, date) | Pourquoi aucune piste trouvée ne convient | Appels enveloppés |
 |--------------------------|-------------------------|---------------------------------------------------------------------|--------------------------------------------|-------------------|
 | `t3dd_win32_bridge` (Windows) | user32, dcomp, l'API d'attente du noyau, par `windows` 0.62 | 2026-11-27 : winit, gilrs, `multiinput`, `wita`/`witas`, `raw-input`, `winsafe_input_manager` ; pour XInput, `rusty-xinput` (retenue, hors frontière), `gilrs-core` et `thindx-xinput` (écartées) ; le dossier de l'attente de `frame.md` §10 (2026-11-18) (adresses ci-dessus) | lecture tamponnée des entrées brutes sur un fil à nous, sa fenêtre cachée qui reçoit les avis des écrans, de l'accessibilité et des appareils, horloge du compositeur chargée à l'exécution, cadences exactes des écrans, réglages d'accessibilité, minuteur réveillable : aucune bibliothèque sûre ne les donne | FW1, FW2, FW4, FW5, FW6 (FW3 retirée : XInput par `rusty-xinput`) |
-| `t3dd_apple_bridge` (macOS, iOS, iPadOS) | GameController, par `objc2-game-controller` ; les observateurs de notifications, par `objc2-foundation` | 2026-11-27 : `objc2-game-controller` (A2), winit (W6), `objc2-foundation` (`NSNotificationCenter`) | gestionnaires et observateurs non sûrs dans les seules liaisons existantes | FA1 à FA4 |
+| `t3dd_apple_bridge` (macOS, iOS, iPadOS ; tvOS et visionOS, chaque message sous la condition des systèmes qui l'ont, PA12, amendement 2) | GameController, par `objc2-game-controller` ; les observateurs de notifications, par `objc2-foundation` | 2026-11-27 : `objc2-game-controller` (A2), winit (W6), `objc2-foundation` (`NSNotificationCenter`) | gestionnaires et observateurs non sûrs dans les seules liaisons existantes | FA1 à FA4 |
 | `t3dd_android_bridge` (Android) | le chorégraphe de libandroid, chargé à l'exécution | 2026-11-27 : `ndk` 0.9.0 | aucun module du chorégraphe | FN1 à FN3 |
-| `t3dd_openxr_bridge` (module `xr`) | le chargeur OpenXR, par `openxr` 0.22.0 | 2026-11-27 : `openxr` (X1) | création de session non sûre | FX1 à FX5 |
+| `t3dd_openxr_bridge` (module `xr`) | le chargeur OpenXR, par `openxr` 0.22.0 : le chargeur, l'instance, l'attente d'image (amendement 2 : le début et la fin d'une image passent par `XrFrameGate` de `gpu.md`, appelé par `t3dd_xr`) | 2026-11-27 : `openxr` (X1) | chargement du chargeur ; la création de session, non sûre, et la chaîne d'images passent aux crates-frontière de Vulkan et de Direct3D 12 de `gpu.md` (question 8 (a), DEC-251) | FX1, FX2, FX4 |
 
 **Ce que chaque frontière garantit** (chaque invariant dit **ce qui le tient**) :
 
@@ -2683,10 +2812,11 @@ chaque appel natif sont en annexe de ce paragraphe.
    cachée de Windows), sur le fil principal (GameController, les observateurs de notifications, avec
    le marqueur du fil principal de `objc2`), ou sur un fil qui a un `Looper` du NDK (le chorégraphe) est porté
    par un type **qui n'est pas `Send`**, créé sur ce fil. **Ce qui passe d'un fil à l'autre** (les
-   réveilleurs et les arrêts : `HighResWaker`, `RawStop`, `LooperStop`, `VsyncRequest` ; les objets
-   d'OpenXR remis à `t3dd-xr-frame`) n'est `Send` ou `Sync` que si la crate enveloppée le dit
-   d'elle-même, ou par une **marque posée à la main qui a sa ligne d'audit** (PW26, PW27, PN8, PX7),
-   comme `gpu.md` P171 à P179. **Tenu par** : le type, et ces lignes.
+   réveilleurs et les arrêts : `HighResWaker`, `RawStop`, `LooperStop`, `VsyncRequest`) n'est `Send`
+   ou `Sync` que si la crate enveloppée le dit d'elle-même, ou par une **marque posée à la main qui a
+   sa ligne d'audit** (PW26, PW27, PN8) ; **aucun objet d'OpenXR ne passe d'un fil à l'autre** : tous
+   sont créés sur `t3dd-xr-frame` et n'en sortent pas (PX7, amendement 2). Les marques suivent
+   `gpu.md` P171 à P179. **Tenu par** : le type, et ces lignes.
 3. **Aucun rappel ne survit à ce qu'il nomme.** Un gestionnaire ou un rappel donné au système nomme
    un état de la frontière ; cet état vit tant qu'un rappel peut venir : gestionnaires retirés avant
    l'appareil, observateurs retirés à l'arrêt, rappel du chorégraphe attendu jusqu'à son tir avant
@@ -2729,13 +2859,13 @@ comportement indéfini ; « toujours actif » veut dire dans un jeu livré compr
 |--------|---------------|:----------------:|--------------------------------|--------|
 | **la vie d'une poignée** (minuteur, événement, fenêtre cachée, inscription aux avis, bibliothèque, observateur, boucle) | possession ; possession partagée pour les réveilleurs (invariant 1) | oui | rien | ceux des entrelacements |
 | **le fil** | types non `Send` créés sur leur fil ; marqueur du fil principal d'Apple (invariant 2) | oui | rien | essais de compilation `raw_input_thread_is_not_send`, `gc_watch_is_not_send`, `screen_watch_is_not_send`, `choreographer_loop_is_not_send` |
-| **un type passé d'un fil à l'autre** (réveilleurs, arrêts, objets d'OpenXR) | `Send` ou `Sync` de la crate enveloppée, ou marque posée à la main **avec sa ligne d'audit** (PW26, PW27, PN8, PX7) ; le lot lit la règle du système avant de poser la marque ; si elle ne la permet pas, la marque n'est pas posée, le type reste sur son fil, et ce qu'on y perd (un arrêt qui n'arrive qu'avec le processus) est un écart dit | oui | rien | `wakers_are_send_and_sync` (essai de compilation), `waker_used_after_owner_drop` |
+| **un type passé d'un fil à l'autre** (réveilleurs, arrêts ; aucun objet d'OpenXR, créés et gardés sur `t3dd-xr-frame`, PX7, amendement 2) | `Send` ou `Sync` de la crate enveloppée, ou marque posée à la main **avec sa ligne d'audit** (PW26, PW27, PN8) ; le lot lit la règle du système avant de poser la marque ; si elle ne la permet pas, la marque n'est pas posée, le type reste sur son fil, et ce qu'on y perd (un arrêt qui n'arrive qu'avec le processus) est un écart dit | oui | rien | `wakers_are_send_and_sync` (essai de compilation), `waker_used_after_owner_drop` |
 | **un rappel qui survit à son état** | ordre de l'arrêt (invariant 3) | oui | rien | `gc_handlers_cleared_before_release`, `choreographer_exit_waits_pending_callback` |
 | **une panique à travers le système** | rappels sans chemin de panique (invariant 4) | oui | rien | `callbacks_never_panic_under_full_ring` |
 | **les bornes** (index de chronologie, tailles de tampons) | comparaisons avant l'appel (invariant 5) | oui | par rappel du chorégraphe : une comparaison par chronologie lue | `timeline_index_is_bounded`, `undersized_buffer_is_refused` |
 | **une fonction absente du système** | chargement par nom, pointeur vérifié, capacité bloquée (invariant 6) | oui | rien (le pointeur est lu une fois) | `missing_compositor_clock_is_blocked` (Windows 10 simulé), `missing_vsync_callback_is_blocked` |
 | **une valeur que l'API contraint** (échéance du minuteur, taille d'une structure, drapeaux d'inscription) | la valeur ne vient pas de l'appelant : la frontière la calcule (échéance relative saturée, `cbSize`, drapeaux fixés) | oui | une soustraction saturée par attente | `deadline_in_past_wakes_now`, `constrained_values_come_from_the_boundary` |
-| **la création d'une session de casque** | **non tenue aujourd'hui** : les exigences des extensions graphiques d'OpenXR (X1) ne sont pas lues ; la frontière n'ouvre aucune session tant que son lot (`openxr-pont-L1`) ne les a pas écrites dans l'audit ; le module `xr` reste bloqué d'ici là | — | — | `xr_session_refused_until_audited` |
+| **la création d'une session de casque** | **passée à `gpu.md`** (question 8 (a), DEC-251) et **écrite par son amendement 7** : ses crates-frontière de Vulkan et de Direct3D 12 créent la session (F33) et tiennent ses exigences (l'ancien PX2, PX3), dans leur audit ; sa frontière Metal tient la voie du casque d'Apple (F34) ; chacune refuse par `gpu.path_blocked { capability: "xr_session" }` tant que la liste du verrou de sa carte n'est pas vide (`gpu.md` §3.20, point 6) ; sous visionOS, la couche reçue reste dans la frontière Metal (§3.17, amendement 2) | — | — | l'essai `xr_session_refused_until_audited` est à `gpu.md`, Metal compris (§12) |
 | **l'heure d'un événement d'Apple** | **non vérifiée** : la base de temps de l'heure de GameController ; d'ici sa lecture, l'heure de réception est prise (§3.9) | — | — | `gc_stamp_falls_back_to_reception` |
 
 **Règles de la frontière** (`07-conventions-rust.md`) : une opération par bloc `unsafe`, un
@@ -2764,9 +2894,10 @@ ses lignes dans l'audit. Les appels au système faits **hors** des frontières, 
 sûres, sont listés aussi, pour que chaque verbe adressé au système dans le corps du design ait sa
 ligne.
 
-**Les fonctions.** 17 fonctions : 5 pour Windows (FW1, FW2, FW4, FW5, FW6 ; FW3 est retirée,
+**Les fonctions.** 15 fonctions : 5 pour Windows (FW1, FW2, FW4, FW5, FW6 ; FW3 est retirée,
 XInput passant par `rusty-xinput`, sûr), 4 pour Apple (FA1 à FA4), 3 pour Android (FN1 à FN3),
-5 pour OpenXR (FX1 à FX5).
+3 pour OpenXR (FX1, FX2, FX4 ; FX3 et FX5 sont retirées, la session et la chaîne d'images passant
+aux crates-frontière de `gpu.md`, question 8 (a), DEC-251, amendement 1).
 
 | # | Fonction sûre de la frontière | Ce qu'elle fait |
 |---|-------------------------------|-----------------|
@@ -2784,10 +2915,10 @@ XInput passant par `rusty-xinput`, sûr), 4 pour Apple (FA1 à FA4), 3 pour Andr
 | FN2 | `LooperStop::stop()` | réveille la boucle et lui demande de finir (après le rappel en attente) |
 | FN3 | `VsyncRequest::request()`, `set_paused(bool)` | depuis un autre fil : demande le rappel suivant (posé par la boucle elle-même), ou met en pause |
 | FX1 | `XrRuntime::load() -> Result<XrRuntime, XrError>` | chargement du chargeur OpenXR |
-| FX2 | `create_instance(app, extensions)` | instance OpenXR 1.1 |
-| FX3 | `create_session(binding)` | session avec l'appareil que `gpu.md` ouvre ; **bloquée** tant que le mainteneur n'a pas tranché la demande 10 rendue par `gpu.md` (les poignées natives, §13.4 question 8) |
-| FX4 | `FrameLoop::wait()`, `begin()`, `end(layers)`, `locate_views(at)`, `blend_modes()` | la boucle d'images du runtime, la pose prédite, les modes de mélange annoncés |
-| FX5 | `swapchain_images() -> RuntimeImages` | les images du runtime, données à `gpu.md` (`SurfaceTarget::Runtime`) |
+| FX2 | `create_instance(app, extensions) -> Result<XrInstance, XrError>`, `XrInstance::instance(&self) -> &openxr::Instance`, `XrInstance::system(&self) -> openxr::SystemId` | instance OpenXR 1.1 ; l'extension de liaison : sous Vulkan, `XR_KHR_vulkan_enable` quand le runtime l'offre, sinon `XR_KHR_vulkan_enable2` ; sous Direct3D 12, `XR_KHR_D3D12_enable` (amendement 2, `gpu.md` §3.20 point 2) ; l'instance se prête à `create_xr_session` de `gpu.md` |
+| FX3 | — (retirée : la création de la session et sa liaison graphique passent aux crates-frontière de Vulkan et de Direct3D 12 de `gpu.md`, question 8 (a), DEC-251, amendement 1) | — |
+| FX4 | `FrameLoop::new(waiter: openxr::FrameWaiter)`, `wait() -> XrFrameTiming`, `blend_modes(&XrInstance)` | l'attente d'image du runtime (l'heure d'affichage prédite, la période prédite, l'image à dessiner ou non), les modes de mélange annoncés ; elle reçoit de `gpu.md` l'attente telle quelle (`XrSessionParts::waiter`), **pas le flot** : le début et la fin d'une image passent par `XrFrameGate`, et les vues se situent par l'enveloppe `XrSession`, tous deux de `gpu.md`, appelés par `t3dd_xr` (amendement 2 ; une crate-frontière n'emploie aucune crate du moteur) |
+| FX5 | — (retirée : la chaîne d'images du runtime, faite d'objets natifs de la carte, passe à `gpu.md`, qui la tient derrière `SurfaceTarget::Runtime` ; question 8 (a), DEC-251) | — |
 
 **La table de recoupement : chaque section du design, ce qu'elle demande au système, et ce qui le
 porte.** Je l'ai refaite en relisant le design section par section après la conformité, lots du
@@ -2822,7 +2953,7 @@ porte.** Je l'ai refaite en relisant le design section par section après la con
 | §3.13 | occultation sous Windows (horloge du compositeur) | FW4 |
 | §3.14 | jalons du jeu | aucun appel au système (écritures atomiques) |
 | §3.15 | marqueurs, sommeil et mode des outils des fabricants | `gpu.md` F31 (amendement 1, ligne 15) |
-| §3.17 | runtime, instance, session, boucle d'images, pose, images, modes de mélange | FX1 à FX5 |
+| §3.17 | runtime, instance, attente d'image, modes de mélange ; la session, son début et sa fin d'image, ses vues situées et les images du runtime sont à `gpu.md` (F33, question 8 (a), amendement 7) ; sous visionOS, la couche, sa boucle, ses textures et la pose de l'appareil sont à `gpu.md` (F34, et la demande du §13.6) ; la scène qui donne la couche n'est pas établie (§3.17) | FX1, FX2, FX4 ; `gpu.md` F33, F34 (sûrs pour nous) |
 | §3.18 | réglages d'accessibilité (Windows), relus sur `WM_SETTINGCHANGE` | FW6, FW2 |
 | §3.18 | taille du texte (Windows) | `UISettings` de `windows` (sûr), lu sur `t3dd-input-raw`, dont FW2 a initialisé l'appartement WinRT (PW28) |
 | §3.18 | réglages d'accessibilité (macOS), relus sur leur notification | FA3, FA4 |
@@ -2832,7 +2963,7 @@ porte.** Je l'ai refaite en relisant le design section par section après la con
 | §3.20 | les réalisations d'une console | le dépôt du constructeur, sous sa licence ; rien ici |
 | §9 | `input.device.list` (noms des appareils bruts) ; `window.display.reread` | FW2 ; winit, FW5 |
 | §12 | essais des frontières | toutes |
-| §14 | lots des frontières | FW1, FW2, FW4 à FW6, FA1 à FA4, FN1 à FN3, FX1 à FX5 selon le lot |
+| §14 | lots des frontières | FW1, FW2, FW4 à FW6, FA1 à FA4, FN1 à FN3, FX1, FX2, FX4 selon le lot |
 
 **La relecture de l'annexe contre la table de recoupement** (refaite le 2026-11-27 après la
 conformité) : chaque fonction F du design a sa ligne ; chaque ligne F est employée par au moins une
@@ -2846,9 +2977,9 @@ vérifiée**, avec le lot qui la lira et ce qui la refuse d'ici là ; elle n'est
 parce que la frontière la tient par construction. **Statut** dit ce qui la tient : `type` (le
 compilateur), `possession` (une valeur possédée ou partagée), `frontière` (la valeur ne vient pas de
 l'appelant : la frontière la calcule), `contrôle` (vérifiée par la frontière, toujours active),
-`non vérifiée`, `non tenue`. 52 préconditions : 26 pour Windows (PW1 à PW28, sans PW15 ni PW16,
-qui partaient avec FW3), 11 pour Apple (PA1 à PA11), 8 pour Android (PN1 à PN8), 7 pour OpenXR
-(PX1 à PX7).
+`non vérifiée`, `non tenue`. 50 préconditions : 26 pour Windows (PW1 à PW28, sans PW15 ni PW16,
+qui partaient avec FW3), 12 pour Apple (PA1 à PA12 ; PA12 par l'amendement 2), 8 pour Android (PN1 à PN8), 4 pour OpenXR
+(PX1, PX4, PX6, PX7 ; PX2, PX3 et PX5 sont retirées, numérotation gardée, avec FX3 et FX5) : 50.
 
 | # | Fonction | Précondition de l'appel natif (source) | Statut | Valeur de | Écrit au corps |
 |---|----------|-----------------------------------------|--------|-----------|----------------|
@@ -2889,6 +3020,7 @@ qui partaient avec FW3), 11 pour Apple (PA1 à PA11), 8 pour Android (PN1 à PN8
 | PA9 | FA3 | les lectures des réglages de l'espace de travail se font sur le fil principal, et leurs règles de sûreté (non relues, lot `apple-pont-L1`) | `non vérifiée` — marqueur du fil principal ; aucune lecture avant que le lot ait relu leurs fiches ; d'ici là, les faits sont absents avec leur raison | frontière | §3.18 |
 | PA10 | FA4 | un observateur posé avec la file principale reçoit la notification sur le fil principal, et son jeton se retire avant que l'état qu'il nomme soit lâché (A5 dit la notification postée « sur l'acteur principal » ; la règle du retrait n'est pas relue, lot `apple-pont-L1`) | `non vérifiée` — la frontière garde les jetons et les retire à sa destruction, sur le fil principal ; `ScreenWatch` n'est pas `Send` | frontière | invariant 3 |
 | PA11 | FA4 | les noms des notifications observées et l'objet qui les poste (l'application pour les écrans, A5 ; l'espace de travail pour l'accessibilité, page non relue, lot `apple-pont-L1`) | `non vérifiée` — d'ici là, l'accessibilité de macOS se relit au retour du focus, sans observateur | frontière | §3.8, §3.18 |
+| PA12 | FA1 à FA4 (amendement 2) | chaque message natif, chaque classe et chaque fonction de la frontière d'Apple existe sur chaque système où sa ligne est compilée (macOS, iOS, iPadOS, tvOS, visionOS) ; un message plus récent que le plancher n'est appelé que derrière un contrôle de version (la liaison `objc2` ne porte pas la disponibilité de chaque message, comme `gpu.md` P207) | `non vérifiée` — tenue par la frontière : chaque appel propre à un système est sous la condition de ce système (FA3 et FA4 : macOS seul) ; le lot `apple-pont-L1` relit chaque message dans les en-têtes des SDK de la machine et en dresse la liste au rapport, que la conformité contrôle ; tvOS et visionOS ne sont pas compilés tant que leurs bibliothèques standard ne sont pas installées (`gpu.md` §13.1) | frontière | §3.5 |
 | PN1 | FN1 | le chorégraphe se prend sur un fil qui a un `Looper` du NDK (D1, lue) | `frontière` : la boucle prépare son `Looper` du NDK d'abord ; `ChoreographerLoop` n'est pas `Send` | frontière | §3.6 |
 | PN2 | FN1 | les fonctions des niveaux d'API 29, 30 et 33 existent sur l'appareil (D1, lue) | `contrôle` : chargées par nom ; absente → chemin inférieur, ou bloqué et dit | frontière | invariant 6 |
 | PN3 | FN1 | les données d'un rappel ne survivent pas au rappel (D1, lue) | `frontière` : recopiées pendant le rappel | système | §3.12 |
@@ -2898,20 +3030,23 @@ qui partaient avec FW3), 11 pour Apple (PA1 à PA11), 8 pour Android (PN1 à PN8
 | PN7 | FN3 | un rappel d'image ne se pose que depuis le fil de sa boucle (le chorégraphe est propre au fil, D1, lue) | `frontière` : la demande lève un drapeau et réveille la boucle, qui pose le rappel | frontière | §3.12 |
 | PN8 | structure : `LooperStop` et `VsyncRequest` `Send` et `Sync` | réveiller un `Looper` depuis un autre fil est permis (règle du NDK non relue ; si `ndk` 0.9 marque lui-même son type de boucle étrangère, aucune marque n'est posée ; lot `android-pont-L1`) | `non vérifiée` — le lot lit la règle avant de poser la marque ; si elle ne la permet pas, la demande et l'arrêt ne se verraient qu'au rappel suivant de la boucle, qu'un écran éteint ne donne plus : ce serait un écart dit, et le module `present` éteint en marche sous Android garderait un fil endormi | frontière | invariant 2 |
 | PX1 | FX1 | charger le chargeur OpenXR exécute du code d'une bibliothèque du système ; la sûreté de ce chargement dans la crate (non relue, lot `openxr-pont-L1`) | `non vérifiée` — module bloqué d'ici là | — | §3.17 |
-| PX2 | FX3 | les exigences des extensions graphiques d'OpenXR sont tenues : poignées valides, synchronisation extérieure (X1) | `non tenue` aujourd'hui : non lues ; aucune session n'est créée avant que le lot les ait écrites ici (`xr_session_refused_until_audited`) | appelant (`gpu.md`) | §3.17 |
-| PX3 | FX3 | l'appareil graphique survit à la session | `non tenue` aujourd'hui : le porteur qui garderait l'appareil est l'une des deux voies de la demande 10 que `gpu.md` a rendue au mainteneur (question 8 du §13.4) ; rien n'est écrit d'ici sa réponse, et FX3 reste bloquée | appelant (`gpu.md`) | §3.17 |
-| PX4 | FX4 | l'ordre attendre, commencer, finir de la boucle d'images (non relue mot à mot, lot `openxr-pont-L1`) | `non vérifiée` — les objets distincts de la crate pour attendre et pour la suite d'images (X1) | frontière | §3.17 |
-| PX5 | FX5 | les images du runtime ne sont employées que tant que leur chaîne vit (`gpu.md` P113, non vérifiée) | `non vérifiée` — la surface du runtime garde la chaîne | frontière | §3.17 |
-| PX6 | FX1 à FX5 | l'ordre de destruction : chaînes, session, instance (non relue, lot `openxr-pont-L1`) | `non vérifiée` — l'ordre des champs de l'objet qui les tient | frontière | §3.17 |
-| PX7 | structure : les objets d'OpenXR remis à `t3dd-xr-frame` `Send` | la crate `openxr` les marque elle-même, ou la règle du runtime permet de les passer d'un fil à l'autre (non relue, lot `openxr-pont-L1`) | `non vérifiée` — tant que ce n'est pas lu, les objets sont créés sur `t3dd-xr-frame` lui-même et n'en sortent pas | frontière | §3.17 |
+| PX2 | — | retirée (numérotation gardée) : les exigences des extensions graphiques d'OpenXR passent à l'audit des crates-frontière de Vulkan et de Direct3D 12 de `gpu.md`, avec la création de la session (question 8 (a), DEC-251) | `retirée` | — | §3.17 |
+| PX3 | — | retirée (numérotation gardée) : « l'appareil graphique survit à la session » se tient dans `gpu.md`, où vivent l'un et l'autre (question 8 (a), DEC-251) | `retirée` | — | §3.17 |
+| PX4 | FX4 | l'ordre attendre (FX4), commencer et finir (`XrFrameGate` de `gpu.md`) de la boucle d'images, et ce que le runtime fait d'une image commencée et non finie (non relue mot à mot, lot `openxr-pont-L1`) | `non vérifiée` — l'ordre est tenu par la boucle de `t3dd_xr`, sur un seul fil (§3.17) ; les objets distincts de la crate pour attendre et pour la suite d'images (X1) | frontière | §3.17 |
+| PX5 | — | retirée (numérotation gardée) : la chaîne d'images du runtime passe à `gpu.md` (P113), avec FX5 (question 8 (a), DEC-251) | `retirée` | — | §3.17 |
+| PX6 | FX1, FX2, FX4 | l'ordre de destruction : la surface du runtime et ses chaînes (dans `gpu.md`) d'abord ; la session native, son instance et le chargeur ne meurent qu'après leur dernier usage (amendement 2) | `possession` — la session de la crate tient son instance (`SessionInner`, source d'`openxr` 0.22.0 lu par `gpu.md` le 2026-11-29) ; l'instance est une possession partagée qui tient son chargeur et ne le lâche qu'après la destruction de l'instance native (X2, lu le 2026-11-29) ; l'enveloppe, le flot et l'attente se lâchent dans n'importe quel ordre (`gpu.md` §3.20, point 5) | frontière | §3.17 |
+| PX7 | structure : aucun objet d'OpenXR ne passe d'un fil à l'autre | le chargeur, l'instance, la session et ses parts (`gpu.md`) sont créés sur `t3dd-xr-frame` et n'en sortent pas (amendement 2 : `create_xr_session` est appelée sur ce fil, `gpu.md` §13.6) | `type` — aucune marque n'est posée à la main ; un type que la crate ne marque pas `Send` ne peut pas quitter le fil (le compilateur le refuse), et la règle du runtime sur le passage d'un fil à l'autre n'a pas à être lue | frontière | §3.17 |
 
-**Comptes, recomptés par script le 2026-11-28, après la cinquième conformité** : 17 fonctions, 52 préconditions (dont
-quatre marques `Send` ou `Sync` à poser à la main : PW26, PW27, PN8, PX7) ; `non tenue` : 2 (PX2,
-PX3) ; `non vérifiée` : 31 (Windows 20 : PW1 à PW4, PW6, PW8 à PW12, PW17, PW18, PW21 à PW28 ;
-Apple 5 : PA2, PA7, PA9, PA10, PA11 ; Android 1 : PN8 ; OpenXR 5 : PX1, PX4 à PX7) ; tenues par le
-type, la possession, la frontière ou un contrôle toujours actif : 19 (Windows 6 : PW5, PW7, PW13,
-PW14, PW19, PW20 ; Apple 6 : PA1, PA3 à PA6, PA8 ; Android 7 : PN1 à PN7). Aucune précondition non
-vérifiée n'est appelée avant que son lot l'ait lue : chacune dit ce qui la refuse d'ici là.
+**Comptes, recomptés par script le 2026-11-29, à l'amendement 2** : 15 fonctions, 50 préconditions (dont
+trois marques `Send` ou `Sync` à poser à la main : PW26, PW27, PN8 ; PX7 n'en pose plus, aucun objet
+d'OpenXR ne quittant `t3dd-xr-frame`) ; `non tenue` : 0 ; `retirée` : 3 (PX2, PX3, PX5, hors du
+compte) ; `non vérifiée` : 29 (Windows 20 : PW1 à PW4, PW6, PW8 à PW12, PW17, PW18, PW21 à PW28 ;
+Apple 6 : PA2, PA7, PA9, PA10, PA11, PA12 ; Android 1 : PN8 ; OpenXR 2 : PX1, PX4) ; tenues par le
+type, la possession, la frontière ou un contrôle toujours actif : 21 (Windows 6 : PW5, PW7, PW13,
+PW14, PW19, PW20 ; Apple 6 : PA1, PA3 à PA6, PA8 ; Android 7 : PN1 à PN7 ; OpenXR 2 : PX6, par la
+possession, et PX7, par le type). À l'amendement 1 : 49 préconditions, 30 `non vérifiées`, 19 tenues.
+Aucune précondition non vérifiée n'est appelée avant que son lot l'ait lue : chacune dit ce qui la
+refuse d'ici là.
 
 ## 11. Alternatives rejetées
 
@@ -2925,7 +3060,7 @@ vérifiée n'est appelée avant que son lot l'ait lue : chacune dit ce qui la re
 | les commandes de jeu produites par les producteurs, à l'arrivée | la latence la plus basse en apparence | la somme d'un axe sur le pas demanderait de changer une action déjà en file depuis un autre fil ; l'ordre entre producteurs ne serait plus total ; la frontière consomme de toute façon au même instant |
 | deux lecteurs qui consomment le même anneau | la frontière et l'image liraient la même suite | un anneau à un écrivain n'a qu'un lecteur ; les sommes monotones et les derniers états donnent à l'image ce qu'il lui faut sans consommer |
 | winit seul, sans chemin natif | aucune frontière | aucune heure du système (W7) ; sous Windows, les entrées brutes non tamponnées sur le fil de sa fenêtre |
-| nos propres couches de fenêtres sur chaque système | l'heure du système partout, sans attendre winit | des milliers de lignes de frontière à la place d'une bibliothèque sûre et imposée ; question 1 du §13.4 |
+| nos propres couches de fenêtres sur chaque système | l'heure du système partout, sans attendre winit | des milliers de lignes de frontière à la place d'une bibliothèque sûre et imposée ; **écartée par le mainteneur** (question 1 (a) du §13.4, DEC-251 : il garde winit) |
 | SDL3 | fenêtres, entrées, manettes, heures, dans une bibliothèque | bibliothèque C à construire, non vérifiée aujourd'hui, écart à la pile qui demanderait des chiffres |
 | gilrs seul pour les manettes | la pile imposée, rien à écrire | jusqu'à 8 ms d'âge sous Windows (G2) |
 | MAILBOX par défaut (l'ancienne T-LAT-1) | aucune attente de la présentation | la carte rend des images jetées, et le rythme dépend d'un pilote naïf (LAT-F5) ; DEC-158 amende la technique |
@@ -2948,13 +3083,17 @@ vérifiée n'est appelée avant que son lot l'ait lue : chacune dit ce qui la re
 | XInput par l'option `xinput` de gilrs | aucune lecture à écrire | son fil interroge toutes les 10 ms et sonde les cases vides chaque seconde (G3) : de l'âge, et des réveils au repos |
 | dormir jusqu'au départ tardif sur toutes les plateformes, avec une marge fixe | un seul chemin | `frame.md` a mesuré un retard de réveil d'un quart de l'attente sous macOS, et aucune marge active ne suffit sous charge : une marge fixe ferait manquer des images ; ici, le signal de l'écran est le réveil, la marge vient de la précision mesurée, et l'image part au signal quand dormir ne gagne rien (§3.12) |
 | une reprojection qui déplace aussi la position, avec remplissage | une caméra plus juste encore | brevets non lus par le conseil (T-NON-4) ; rotation seule |
-| GameInput sous Windows dès P2 | l'heure du système, une API commune avec Xbox | le redistribuable a sa licence, à lire par le mainteneur ; question 4 du §13.4 |
+| GameInput sous Windows dès P2 | l'heure du système, une API commune avec Xbox | le redistribuable a sa licence, à lire ; **écartée pour P2** par le mainteneur (question 4 (a), DEC-251) |
+| (amendement 2) sous tvOS et visionOS, prendre winit 0.31 en préversion (W8) | une fenêtre sous ces deux systèmes tout de suite, et une seule copie des liaisons d'Apple | une dépendance en préversion change sans contrat ; tout le reste du design s'appuie sur la 0.30.13 ; ces deux systèmes ne sont pas compilés de toute façon (`gpu.md` §13.1) : l'écart du §13.1 attend une version stable |
+| (amendement 2) sous tvOS et visionOS, écrire notre propre chemin d'UIKit en attendant winit | une fenêtre sans attendre | la question 1 (a) (DEC-251) garde winit et écarte nos propres couches de fenêtres ; une frontière de plus, à auditer, pour un chemin que winit portera |
+| (amendement 2) la couche du casque d'Apple reçue par la frontière d'Apple de ce design, puis passée à `gpu.md` comme une simple valeur | une crate-frontière de ce design reçoit déjà ce que le système donne au fil principal | c'est la voie (a) que DEC-251 a écartée : un pointeur natif hors de la frontière qui l'emploie ; la couche reçue va tout droit à la frontière Metal (§3.17, §13.6) |
+| (amendement 2) un fil de présentation `t3dd-present-<n>` pour la sortie d'un casque, à côté de `t3dd-xr-frame` | la même règle que pour une fenêtre | l'attente d'image, le flot et la boucle de la couche ne sont pas marqués `Send` (`gpu.md` §13.3, P205) ; deux fils devraient s'échanger chaque image dans l'ordre attendre, commencer, acquérir, présenter, finir : un passage et un réveil de plus par image, près de l'échéance du runtime ; un seul fil les tient tous (§3.6, §3.17) |
 
 ## 12. Plan de tests et de mesures
 
 | Critère | Comment il est mesuré | Banc ou test | Seuil |
 |---------|-----------------------|--------------|-------|
-| **C-7** latence de l'entrée à l'affichage | protocole ci-dessous | `bench/latence` | mesurée et publiée à chaque rapport (`05-criteres-chiffres.md`) ; seuil proposé, question 3 du §13.4 |
+| **C-7** latence de l'entrée à l'affichage | protocole ci-dessous | `bench/latence` | **médiane au plus 1,5 T et p99 au plus 2,5 T**, T la période de l'écran, sur la machine de mesure, à la caméra, une image en vol, à la cadence de l'écran ; la borne calculée du moteur étudié publiée à côté, dite calculée (question 3 (a) du §13.4, DEC-251 ; ligne de C-7 de `05-criteres-chiffres.md`, demandée au §13.6) |
 | **C-6** régularité | intervalles entre heures d'affichage successives (côté écran) et entre départs d'image (côté moteur), hors échauffement ; erreur d'animation par image (§3.14) ; à la cadence de l'écran, à 60 Hz, au plafond à la moitié de la cadence, avec et sans fréquence variable, à une et deux images en vol | `bench/pacing` | écart-type du temps d'image < 0,5 ms ; 1 % les plus lents ≥ 90 % de la moyenne ; erreur d'animation publiée (p99) |
 | **C-5** scène immobile, part de la présentation | présentations par seconde sans image neuve ; réveils du design par seconde | `bench/scene-immobile-gpu` (partie présentation) | 0 présentation ; **0 réveil** de nos fils sans redessin (le seuil de DEC-241), sauf les exceptions de la table « Les réveils au repos » du §6, chacune comptée à part, avec sa plateforme et la condition qui la fait (une manette XInput branchée, gilrs lancé) ; sans manette et sous macOS : 0 réveil attendu |
 | **C-2** zéro allocation | allocateur qui compte, fenêtre ouverte sur une image et sur un pas de `p2-fenetre`, entrées injectées, sans saisie de texte | `input_path_allocates_nothing`, `present_loop_allocates_nothing`, `image_glance_allocates_nothing` | 0 allocation de notre code ; ce qu'alloue winit dans la fenêtre est relevé à part et publié (§13.2) |
@@ -3091,9 +3230,25 @@ seulement, la question ne se posant pas ailleurs (`gpu.md`, ligne du réglage).
   `gpu.md`, avec une source de rythme d'essai (heures inventées), en CI sur les trois systèmes.
 - `t3dd_vendor_latency` : `vendor_sleep_called_on_present_thread`, `markers_posed_with_module_off` —
   lot `basse-latence-L1`.
-- `t3dd_xr` : `gaze_and_hands_never_logged` — lot `xr-L1`.
-- `t3dd_openxr_bridge` : `xr_session_refused_until_audited` (la frontière n'ouvre aucune session tant
-  que l'audit n'a pas écrit PX1 à PX3) — lot `openxr-pont-L1`, et lui seul.
+- `t3dd_xr` : `gaze_and_hands_never_logged` ; `xr_busy_retry_is_bounded_by_the_runtime_deadline`
+  (amendement 2 : la règle de la reprise, une fonction sûre essayée sans runtime ni casque, avec un
+  appel d'essai qui rend `gpu.queue_busy` un nombre choisi de fois et une échéance inventée : la
+  reprise cède son tour et refait l'appel tant que l'échéance moins la marge n'est pas passée,
+  s'arrête à la borne, compte `busy_retries` et `busy_lost`, rend `LostReason::RuntimeQueueBusy`,
+  et ne prend aucun verrou ni sommeil) ; `xr_card_refusal_is_returned_unchanged` (amendement 2 :
+  un refus `gpu.path_blocked { capability: "xr_session" }` de la création de la session revient
+  tel quel par `xr.session.create`, sans être changé en `xr.blocked` ; la création est remplacée
+  par une fonction d'essai, sans runtime) — lot `xr-L1` ;
+  `xr_compositor_blocked_until_a_layer_is_received` (amendement 2 : sous visionOS, sans couche
+  reçue, `xr.session.create` rend `xr.blocked { reason: "compositor_layer_not_received" }` avant
+  tout appel à `gpu.md` ; la décision est une fonction sûre, essayée sur toute machine) — lot `xr-L2`.
+- `t3dd_openxr_bridge` : les essais des entrelacements et des classes du §10 — lot `openxr-pont-L1`.
+  L'essai `xr_session_refused_until_audited` est à `gpu.md`, avec la création de la session
+  (question 8 (a), DEC-251) : réécrit par les retouches de son amendement 7, il couvre les trois
+  frontières, Metal compris (F34), sans instance ni runtime ; ses essais qui ont besoin d'une
+  instance prennent `openxr` avec `loaded` en dépendance d'essai, sur le runtime de simulation là où
+  il tourne, sinon sautés et dits : **`xr-L1` ne les porte pas**, et ne dépend pas d'`openxr-pont-L1`
+  pour eux (amendement 2).
 - frontières : les essais des entrelacements et des classes du §10, sous les sanitiseurs de leur
   plateforme quand l'outil le permet — chacun dans le lot de sa frontière.
 
@@ -3206,12 +3361,12 @@ binaire de `examples/p2-fenetre`.
 
 | Écart | Coût | Ce qui le lèvera |
 |-------|------|------------------|
-| **T-LAT-3 (MUST), la partie « la carte relit la caméra à l'exécution »** n'est pas prise par défaut : les règles de visibilité et de concurrence de l'écriture ne sont lues sur aucune API (§3.11) | la caméra garde l'âge de l'intervalle entre la soumission et l'exécution par la carte (non mesuré) | le lot `presentation-L4` lit les règles de chaque API ; question 6 du §13.4 |
+| **T-LAT-3 (MUST), la partie « la carte relit la caméra à l'exécution »** n'est pas prise par défaut : les règles de visibilité et de concurrence de l'écriture ne sont lues sur aucune API (§3.11) | la caméra garde l'âge de l'intervalle entre la soumission et l'exécution par la carte (non mesuré) | le lot `presentation-L4` lit les règles de chaque API ; **l'écart est accepté pour la porte de P2** (question 6 (a) du §13.4, DEC-251) |
 | **les fils de gilrs** : la règle veut que les bibliothèques tierces passent par l'ordonnanceur ; gilrs crée les siens (G2) | jusqu'à trois fils hors de l'ordonnanceur, listés, **seulement là et tant que gilrs sert** (Linux ; Windows tant qu'une manette que XInput ne voit pas est branchée ; macOS s'il est forcé) ; ce qui les arrête quand son objet est lâché n'est pas lu (G2) | les chemins natifs (XInput, GameController) ; le lot `entrees-L3` lit la fin des fils de gilrs ; un chemin à nous sous Linux si la question 5 le choisit |
-| **C-5, « sans redessin : aucun réveil »** (DEC-241) : trois exceptions au repos (table « Les réveils au repos », §6) | sous Windows, un réveil par `input.pad.rest_poll_ms` tant qu'une manette XInput est branchée, et 125 réveils par seconde du fil de gilrs tant qu'une manette que XInput ne voit pas est branchée ; sous Linux (et là où gilrs sert), un réveil par `input.pad.idle_wait_ms` du fil des manettes ; non mesurés | XInput : GameInput, qui a des avis (question 4) ; gilrs sous Windows : une lecture des manettes HID par les entrées brutes, plus tard ; Linux : une lecture des appareils du noyau en Rust sûr, arrêtable sans réveil (question 5, option (b)) |
+| **C-5, « sans redessin : aucun réveil »** (DEC-241) : trois exceptions au repos (table « Les réveils au repos », §6) | sous Windows, un réveil par `input.pad.rest_poll_ms` tant qu'une manette XInput est branchée, et 125 réveils par seconde du fil de gilrs tant qu'une manette que XInput ne voit pas est branchée ; sous Linux (et là où gilrs sert), un réveil par `input.pad.idle_wait_ms` du fil des manettes ; non mesurés | XInput : GameInput, qui a des avis (pas en P2, question 4 (a), DEC-251) ; gilrs sous Windows : une lecture des manettes HID par les entrées brutes, plus tard ; Linux : une lecture des appareils du noyau en Rust sûr, arrêtable sans réveil (l'option (b) de la question 5, non retenue par DEC-251) |
 | **DEC-101, `window` éteint en marche** : le conducteur reste sur son fil dédié, le fil principal dort dans la boucle du système (§3.3) | la pile d'un fil ; aucun réveil de notre code ; ce que le système livre à une application sans fenêtre n'est pas lu (publié par `window_off_in_operation_costs_one_parked_thread`) | une boucle que winit laisse quitter sur toutes les plateformes ; ou un choix du mainteneur de rendre ce cas au démarrage seulement |
 | **EX-14 sous XInput** : XInput n'a pas d'événement ; un appui plus court que l'intervalle entre deux lectures ne se voit pas | il **se compte** (`input.pad_change_unseen`, par le numéro de paquet de l'état, G4), il ne se perd pas en silence ; l'intervalle est le plus petit du pas et de l'image (ou `input.pad.rest_poll_ms` au repos) | GameInput (question 4) |
-| **l'heure du système** absente des événements de winit (EX-3 en partie) | l'heure de réception, sur un fil qui ne fait rien d'autre, sous Linux, Android et iOS pour le clavier et la souris | winit quand la demande n° 4562 sera publiée (W7) ; question 1 du §13.4 |
+| **l'heure du système** absente des événements de winit (EX-3 en partie) | l'heure de réception, sur un fil qui ne fait rien d'autre, sous Linux, Android et iOS pour le clavier et la souris | winit quand la demande n° 4562 sera publiée (W7) ; **décidé** : winit gardé, la touche datée à sa réception, l'heure du système là où un chemin natif la donne (question 1 (a) du §13.4, DEC-251) |
 | **le stylet** (T-UI-9 en partie) : winit 0.30 ne le porte pas ; le chemin natif de chaque plateforme est écrit (table des chemins, `[pen]`), sans lot en P2 | en P2, un stylet est un toucher ou une souris, sans pression ni inclinaison : une application de dessin ne s'y fait pas ; bloqué faute de lot, pas faute de matériel (DEC-142) | un lot que `interface-de-jeu.md` (P3b) porte (demande au §13.6) ; ou une version de winit qui le porte |
 | **la saisie de texte sous iOS et Android** (T-UI-9 en partie) : winit 0.30 ne la porte pas (W5) ; le chemin natif est écrit (`[text]`), sans lot en P2 | un champ de texte de P3b ne se remplit pas sur un téléphone ou une tablette tant que le lot n'est pas fait ; les touches d'un clavier matériel restent lues | un lot que `interface-de-jeu.md` (P3b) porte, avant son premier champ de texte (demande au §13.6) |
 | **les réglages d'accessibilité sous Linux et Android** (T-UI-7 en partie) : chemins écrits (`[accessibility]`), sans lot en P2 | les faits `platform.a11y.*` y sont absents, avec leur raison ; les réglages `ui_access.*` partent du défaut déclaré (`reglages.md`) | un lot que `interface-de-jeu.md` (P3b) porte (demande au §13.6) |
@@ -3219,8 +3374,9 @@ binaire de `examples/p2-fenetre`.
 | **l'exemple du brief de P2** (« un rendu bindless minimal, une caméra à late latching ») : `exemple-L3` attend les premiers lots de `render-graph.md` et de `shaders-et-pipelines.md` | si ces lots ne sont pas fusionnés à la porte de P2, l'exemple s'arrête à `exemple-L2` (la caméra lue au début de l'image, la mire décalée par copie) | ces lots ; le rapport de P2 dit où l'exemple s'est arrêté |
 | le presse-papiers (étude de l'interface, P2) | renvoyé à `interface-de-jeu.md` (P3b), où le texte s'édite | P3b |
 | le retour de force des manettes | absent de P2 | P7 (gilrs le porte d'après sa documentation, non relue aujourd'hui) |
-| XeLL sous Direct3D 12, GameInput | bloqués | question 4 du §13.4 |
-| **le chemin visionOS** (T-XR-2, MUST ; DEC-184 : « écrit en même temps qu'OpenXR ») n'est pas tenu en P2 | un casque d'Apple n'a aucun chemin ; une décision du mainteneur n'est pas tenue, et c'est dit ici | (1) la question 10 de `gpu.md`, **option (a)** (tvOS 18 et visionOS 2 au plancher) ; (2) puis un lot nommé, `visionos-pont-L1`, à écrire alors par amendement de ce design : une crate-frontière d'Apple pour les services de composition (une fonction de frontière qui ouvre l'espace d'affichage et rend ses images à `SurfaceTarget::Runtime`), avec sa recherche de DEC-083 (une liaison sûre des services de composition, s'il en existe une) et ses lignes d'audit ; rien de cela n'est écrit d'ici là |
+| XeLL sous Direct3D 12, GameInput | bloqués, **pas en P2** (question 4 (a) du §13.4, DEC-251) | une machine Windows de mesure et la lecture de leurs licences, puis une question neuve au mainteneur |
+| **le chemin visionOS** (T-XR-2, MUST ; DEC-184 : « écrit en même temps qu'OpenXR ») est **écrit et bloqué** (amendement 2) : la question 10 de `gpu.md` est tranchée (a), visionOS 2 au plancher (DEC-252) ; ses textures et sa boucle d'images sont dans la frontière Metal de `gpu.md` (F34, lot `metal-pont-xr`) ; la part de ce design est au §3.17 (lot `xr-L2`) ; **comment une application écrite en Rust reçoit la couche n'est pas établi** (C1 à C3) | un casque d'Apple n'affiche rien : `xr.session.create` y rend `xr.blocked { reason: "compositor_layer_not_received" }` ; une décision du mainteneur (DEC-184) n'est tenue qu'en partie, et c'est dit ici | une voie établie pour recevoir la couche (la documentation d'Apple ne donne que la scène SwiftUI ; une voie sans elle n'est pas trouvée, §3.2), puis la lecture de la documentation des services de composition par `metal-pont-xr` (P204 à P206 de `gpu.md`), puis `xr-L2` ; la compilation pour visionOS attend aussi l'installation de sa bibliothèque standard (`gpu.md` §13.1) |
+| **une fenêtre sous tvOS et visionOS** (DEC-142 (3) : un chemin écrit est compilé et validé ; DEC-252 ouvre ces systèmes à la couche graphique) : winit 0.30.13 n'y a aucun chemin (W8) ; winit n'y est pas pris et le module `window` y est bloqué par son nom (`module.blocked { capability: "window.system" }` ; amendement 2) | aucune fenêtre sous ces deux systèmes : la surface d'UIKit que `gpu.md` y ouvre n'a pas de vue à laquelle s'attacher ; un hôte y rend hors écran (§3.19) ; l'espace immersif de visionOS ne passe pas par une fenêtre de winit et n'en dépend pas | une version stable de winit qui porte ces systèmes (sa 0.31, en préversion, le fait par le même chemin d'UIKit que sous iOS) : le lot qui la prend ouvre la fenêtre par le même code que sous iOS, et lève aussi l'écart des deux copies des liaisons d'Apple (ligne ci-dessous) |
 | deux copies des liaisons d'Apple dans l'arbre (winit sur `objc2` 0.5) | temps de compilation (D14), non mesuré | winit 0.31, sur `objc2` 0.6 d'après sa chaîne (non relue aujourd'hui) |
 | le nom du banc : `frame.md` §3.12 écrit `bench/latence-entree`, le brief `bench/latence` | aucun | alignement demandé à `frame.md` (§13.6) |
 
@@ -3234,7 +3390,7 @@ binaire de `examples/p2-fenetre`.
 | sous Apple, les prêts de la surface au fil principal coûtent plus qu'un aller-retour (le fil principal pris par un redimensionnement modal) | ils n'arrivent qu'à la création, aux changements de taille ou d'échelle et à la destruction, jamais pour régler le lien (`DisplayLinkControl`, `gpu.md` amendement 3, ligne 1 ; dépendance ferme de `presentation-L2`) ; pendant un prêt, l'image rendue est gardée et présentée au retour (sauf une taille changée sur le chemin `copy`) ; B2 les chiffre |
 | `rusty-xinput` ne tient pas à la lecture de son source (chargement de la bibliothèque, marques de sa poignée) | la lecture de XInput revient dans la frontière de Windows, avec son dossier DEC-086 et ses lignes d'audit, sans rien changer d'autre (le chemin, les fils, les réglages restent) |
 | sous AppKit, la vue fille de `gpu.md` couvre la vue de winit : les zones de suivi et le curseur que winit pose sur sa vue pourraient ne plus s'appliquer (non vérifié, `gpu.md` §13.3) | l'essai `metal_child_view_hosts_the_layer_on_winit_view` vérifie clics, curseur et redimensionnement sur la vraie vue ; s'il échoue, ce design dépend de la question 11 de `gpu.md` (§13.4, ci-dessous), sans rien écrire d'autre d'ici là |
-| la demande 10 (les poignées natives pour OpenXR) reste ouverte chez le mainteneur | le module `xr` est éteint par défaut (DEC-182) et rien d'autre n'en dépend ; `openxr-pont-L1` et `xr-L1` attendent la question 8 du §13.4 |
+| la liaison d'OpenXR, décidée dans les crates-frontière de `gpu.md` (question 8 (a), DEC-251) et écrite par son amendement 7 (F33), reste bloquée carte par carte tant que ses lignes d'audit ne sont pas lues (amendement 2) | le module `xr` est éteint par défaut (DEC-182) et rien d'autre n'en dépend ; `xr-L1` attend `vulkan-pont-xr` et `d3d12-pont-xr`, qui lisent ces lignes et vident la liste du verrou de leur carte (§14) |
 | l'inscription des entrées brutes sous Windows entre en conflit avec winit (M1) | contrôle toujours actif et réinscription (PW7) ; essai `raw_registration_recovers_after_takeover` |
 | le FIFO de Mesa sous Wayland peut bloquer la présentation d'une fenêtre cachée (non vérifié) | l'appel de présentation n'est pas une attente à nous : il est **non borné, compté et dit** (table des attentes, §3.13), sur le seul fil de présentation, sans arrêter un fil de l'image ; les attentes bornées de présentation N − k le font soupçonner (« peut-être occultée ») |
 | redimensionnement à la souris sous macOS : la boucle du système est modale | le lien d'affichage dans les modes communs ; images étirées par le système jusqu'à la nouvelle taille (§3.7) |
@@ -3244,6 +3400,7 @@ binaire de `examples/p2-fenetre`.
 | **TM-P2** la règle d'`auto` pour les images en vol (`auto_budget_permille`, hystérésis) | *défaut* : 900 ‰ et 500 ms ; *banc* : B1 ; *règle* : la latence médiane la plus basse sans hausse des images manquées au-delà du bruit |
 | **TM-P3** la marge du départ tardif et la garde d'échéance | *défaut* : la marge, le retard p99 mesuré du réveil du fil (une règle, `auto`) ; la garde, 125 ‰ ; *banc* : B1, B2, B5 ; *règle* : la plus petite marge qui ne fait pas monter les images manquées au-delà du bruit |
 | **TM-P4** le verrou par la carte graphique | *défaut* : `submit` ; *banc* : B3, après la lecture des règles ; *règle* : pris s'il retire de la latence au-delà du bruit sans coût GPU au-delà du budget |
+| **TM-P5** la marge de la reprise après `gpu.queue_busy` (`xr.busy_retry_margin_permille`, amendement 2) | *défaut pris en attendant* : 500 ‰ de la période d'affichage du runtime (§9) ; *banc* : aucun sur la machine de mesure, qui n'a pas de casque : **conçu sans être mesuré** ; sur un casque ou le runtime de simulation, les images perdues à la borne et la plus longue suite de reprises (`xr.status`) ; *règle* : la plus grande marge qui ne fait perdre aucune image à la borne au-delà du bruit, pour laisser au compositeur du runtime le plus de temps |
 
 ### 13.3 Ce qui n'a pas pu être vérifié dans la documentation
 
@@ -3281,14 +3438,23 @@ binaire de `examples/p2-fenetre`.
   couleurs de chaque compositeur Wayland ; le portail des réglages d'accessibilité ; le chemin de la
   souris capturée sous Android ; ce que montre une fenêtre dont la chaîne d'images est détruite et
   la fenêtre gardée (§3.7).
-- OpenXR et visionOS : les exigences de la création d'une session ; les marques `Send` des objets
-  de la crate `openxr` ; les services de composition d'Apple.
+- OpenXR et visionOS (amendement 2) : les exigences de la création d'une session sont à `gpu.md`
+  (P196 à P203, non vérifiées, bloquées carte par carte) ; les marques `Send` des objets de la crate
+  `openxr` ne servent plus ici (tout reste sur `t3dd-xr-frame`, PX7) ; ce que le runtime fait d'une
+  image commencée et non finie (PX4) ; **comment une application écrite en Rust reçoit la couche des
+  services de composition** (C1 à C3) ; la base de temps des heures de la couche contre l'horloge
+  monotone du moteur ; ARKit, pour la pose de l'appareil, les mains et le regard sous visionOS ; ce
+  que le compositeur d'un runtime garde de sa période avant l'affichage (TM-P5).
+- tvOS et visionOS (amendement 2) : le reste du code de winit pour ces systèmes, au-delà de ses
+  scripts de construction (W8) ; la disponibilité de chaque message de la frontière d'Apple sur
+  chaque système (PA12, lot `apple-pont-L1`).
 - Les pilotes de bureau qui portent les extensions de Vulkan du §3.2 : aucune liste lue.
 
 ### 13.4 Questions pour le mainteneur
 
 Recommandation en premier ; pour chacune, en une phrase simple, ce que le choix change pour vous.
-Huit questions.
+Huit questions, **toutes tranchées par le mainteneur le 2026-11-29 (DEC-251), toutes par l'option (a)** ;
+chaque réponse est écrite sous sa question, et l'amendement 1 (§15) la porte au corps du design.
 
 1. **Quand la bibliothèque des fenêtres ne donne pas l'heure exacte d'une touche, que fait-on ?** Ce
    que ça change pour vous : la précision de la mesure de la latence (C-7), et le travail à écrire.
@@ -3299,6 +3465,7 @@ Huit questions.
    sur chaque système pour avoir l'heure du système partout : plusieurs lots de frontière de plus,
    beaucoup de code non sûr à relire. (c) Attendre une version de winit qui la donne avant de
    publier C-7 : C-7 attend une bibliothèque dont la date n'est pas connue.
+   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), winit gardé (le mainteneur a demandé ce qu'est winit et s'il y a mieux ; la comparaison du §10 lui a été dite), la touche datée à sa réception, l'heure du système là où un chemin natif la donne ; portée au corps par l'amendement 1.
 2. **Le module des outils de faible latence des fabricants (Reflex, Anti-Lag 2) est-il pris par
    défaut, et que choisit-il ?** Ce que ça change pour vous : un joueur équipé d'une carte de ces
    fabricants profite tout de suite de leur outil, contre un module de plus dans le jeu livré.
@@ -3308,6 +3475,7 @@ Huit questions.
    existe ; il faut alors amender la table de `core.md` (§13.6). (b) Pris par défaut, mais notre
    pilote de rythme toujours, jusqu'à ce que B1 montre l'outil du fabricant meilleur. (c) Non pris :
    l'auteur le prend.
+   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), `vendor_latency` pris par défaut pour l'hôte « jeu » ; l'outil du fabricant quand le pilote l'offre, notre pilote de rythme sinon ; portée au corps par l'amendement 1.
 3. **Quel seuil pour C-7, la latence de l'entrée à l'écran ?** La règle 05 demande seulement de la
    mesurer et la publier ; `frame.md` proposait « plus faible que le moteur étudié », ce qui ne se
    mesure pas sans capteur (DEC-157). Ce que ça change pour vous : un chiffre qui fait échouer un
@@ -3323,6 +3491,7 @@ Huit questions.
    et n'est pas mesuré (le réveil du fil qui reçoit, le compositeur), soit 2,5 T ; B1 et C-7
    remplaceront cette demi-période par une mesure. (b) Publier seulement, sans seuil (la règle 05
    telle qu'elle est). (c) Prendre un capteur pour comparer vraiment : contraire à DEC-157.
+   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), médiane au plus 1,5 T et p99 au plus 2,5 T, la borne calculée du moteur étudié publiée à côté ; portée au corps par l'amendement 1.
 4. **Les bibliothèques des fabricants livrées avec le jeu, et non avec le pilote (XeLL d'Intel, le
    redistribuable GameInput de Microsoft) : les prend-on ?** DEC-156 ne parle que de celles du
    pilote. Ce que ça change pour vous : sous Windows, l'outil d'Intel, l'heure exacte des entrées de
@@ -3331,6 +3500,7 @@ Huit questions.
    contre des fichiers de tiers à livrer et leurs licences à lire. (a) **Recommandé** : pas en P2 ; on
    rouvre la question quand une machine Windows de mesure existe et que leurs licences sont lues.
    (b) Lire leurs licences maintenant et les charger au lancement s'ils sont présents. (c) Jamais.
+   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), XeLL et GameInput pas en P2 ; portée au corps par l'amendement 1.
 5. **Sous Linux, gilrs lie la bibliothèque `libudev` du système, qui est sous LGPL : l'admet-on ?**
    Elle est **liée au lancement** (le programme ne démarre pas sans elle), à la différence du
    chargeur de Vulkan, chargé à la demande ; `deny.toml` ne la voit pas, parce qu'elle n'est pas une
@@ -3345,6 +3515,7 @@ Huit questions.
    remplaçant sans démon : aucun code à nous, mais une bibliothèque que l'auteur dit incomplète, que
    le joueur doit avoir sur sa machine, et dont le comportement avec gilrs n'est pas lu. (d) Pas de
    manettes par gilrs sous Linux.
+   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), `libudev` admise comme une bibliothèque du système, dite au rapport de P2 ; portée au corps par l'amendement 1.
 6. **La caméra relue par la carte graphique au moment où elle dessine (part de la technique T-LAT-3,
    obligatoire) n'est pas prise tant que ses règles ne sont pas lues : accepte-t-on cet écart pour la
    porte de P2 ?** Ce que ça change pour vous : la caméra garde la latence de l'intervalle entre
@@ -3353,6 +3524,7 @@ Huit questions.
    caméra est relue juste avant l'envoi (ce qui retire déjà le temps de préparation de l'image), et le
    lot `presentation-L4` lit les règles et allume le chemin s'il gagne (B3). (b) Faire de cette
    lecture une condition de la porte de P2.
+   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), l'écart accepté pour la porte de P2 ; portée au corps par l'amendement 1.
 7. **Les quatre crates-frontière de ce design partent-elles avant la porte de P1, comme celles de
    `gpu.md` (DEC-242) ?** DEC-242 ne vise que les trois de `gpu.md` ; d'ici votre réponse, **aucun lot
    de ce design ne part avant la porte de P1** (§14). Ce que ça change pour vous : rien sur la
@@ -3371,6 +3543,7 @@ Huit questions.
    `t3dd_apple_bridge` seule, sur les deux mêmes places, **après** les six lots des crates de
    `gpu.md`. (c) Étendre aux trois premières, après les crates de `gpu.md` ; jamais à
    `t3dd_openxr_bridge` avant la question 8.
+   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), DEC-242 n'est pas étendue : les quatre crates-frontière attendent la porte de P1 ; portée au corps par l'amendement 1.
 8. **Les poignées natives de la carte graphique pour un casque (OpenXR) : comment les donner ?**
    `gpu.md` vous a rendu cette demande (son amendement 1, ligne 19), parce qu'elle touche sa règle
    « aucun objet natif ne sort de la frontière ». Le module `xr` est éteint par défaut (DEC-182) et
@@ -3385,20 +3558,20 @@ Huit questions.
    `t3dd_openxr_bridge` les emploie, avec son dossier DEC-086 ; coût : la règle de `gpu.md` a une
    exception, et deux crates doivent tenir ensemble la vie d'un même appareil. (c) Ne pas trancher
    avant le chantier qui allume `xr` : rien n'est écrit pour lui d'ici là.
+   **Réponse du mainteneur (2026-11-29, DEC-251)** : (a), la liaison d'OpenXR dans les crates-frontière de Vulkan et de Direct3D 12 de `gpu.md` ; portée au corps par l'amendement 1.
 
-**Les questions de `gpu.md` dont ce design dépend** (posées par son amendement 2 ; elles ne sont
-pas reposées ici, et leur option recommandée s'applique d'ici la réponse) :
-- **question 10** (tvOS et visionOS) : d'ici la réponse, ces systèmes sont refusés par leur nom ;
-  ce design n'y suppose rien d'ouvert (§3.5, §3.17), et sa question 8 (le casque) reste une
-  question. **Pour le mainteneur** : répondre (b) à la question 10 de `gpu.md` laisse DEC-184 sans
-  chemin (le casque d'Apple n'aurait aucune couche graphique où s'ouvrir) ; répondre (a) ouvre la
-  voie d'un lot de ce design pour visionOS (§13.1) ;
-- **question 11** (une vue qui héberge déjà une couche) : d'ici la réponse, la limite est
-  acceptée (§3.6) ; son option (b), une vue créée par ce design pour chaque surface, demanderait
-  un amendement de ce design-ci, **qui n'est pas écrit** : ce design en dépend, rien de plus ;
-- **question 12** (une ressource neuve qui montre une image neutre pendant une image) : ce design
-  n'en dépend que par la demande d'image qui suit (§3.12, règle de regroupement), la même sous
-  les trois options.
+**Les questions de `gpu.md` dont ce design dépend** (posées par son amendement 2 ; **tranchées par
+le mainteneur le 2026-11-29, DEC-252, toutes par l'option (a)**, et portées à `gpu.md` par son
+amendement 7 ; ce design s'y accorde par son amendement 2) :
+- **question 10** (tvOS et visionOS) : **tvOS 18 et visionOS 2 entrent au plancher** des systèmes
+  d'Apple. Ce design y prend le chemin d'iOS (§3.5), sauf la fenêtre, que winit 0.30.13 n'y porte
+  pas (W8, écart au §13.1) ; la voie du casque d'Apple a ainsi une couche graphique où s'ouvrir
+  (§3.17, « Le casque d'Apple ») ; sa question 8 (le casque) est tranchée de son côté (DEC-251) ;
+- **question 11** (une vue qui héberge déjà une couche) : la limite est acceptée (§3.6) ; rien ne
+  change ici ;
+- **question 12** (une ressource neuve qui montre une image neutre pendant une image) : le délai
+  d'une image est gardé ; ce design n'en dépend que par la demande d'image qui suit (§3.12, règle
+  de regroupement).
 
 ### 13.5 Questions pour le lecteur de specs
 
@@ -3416,8 +3589,8 @@ neuf premières sont acceptées par son amendement 1 (lignes 10 à 18 : `GpuSurf
 les appels de la couche d'Apple prennent `MainThreadToken` ; le lien d'affichage et son puits ;
 DXGI ; Vulkan ; `present` à une heure et son ticket ; F31 étendue, sommeil refusé sur un worker ;
 la réécriture avant la soumission et la boîte aux lettres ; `CommandTape` est `Send` ; les
-`DisplayKey` des adaptateurs) ; la dixième (les poignées natives pour OpenXR) est **rendue au
-mainteneur** (ligne 19), et c'est la question 8 du §13.4 ; elle bloque `openxr-pont-L1` et `xr-L1`.
+`DisplayKey` des adaptateurs) ; la dixième (les poignées natives pour OpenXR), **rendue au
+mainteneur** (ligne 19), est tranchée par la question 8 (a) du §13.4 (DEC-251) : ci-dessous.
 **L'amendement 2** ne demande à ce design que de faire tourner l'essai de la vue fille sur la vue
 de winit (son §13.2) : c'est `metal_child_view_hosts_the_layer_on_winit_view`, au lot
 `presentation-L1`, fichier `crates/t3dd_present/tests/winit_child_view.rs` (§14). **L'amendement 3** (2026-11-28, DEC-247) **tient la dernière demande de ce design** : régler le
@@ -3438,8 +3611,35 @@ et ce que ce design fait d'un refus (§3.13). Leurs lots : la seconde partie de 
 dépendances fermes de `presentation-L2` (§14), qui seul pose le lien (`display_link` et son
 puits ; `presentation-L1` n'en pose aucun). Ce que ce texte suppose du lien, de son réveil, de ses
 heures, de ses réglages, de l'heure visée et de la destruction de la surface est écrit dans `gpu.md`
-sous ces noms. **Tenue autrement par `gpu.md`, amendement 5, ligne 6 (P194)** : l'arrêt de `gpu` n'attend pas les surfaces ; le cœur natif de l'appareil est possédé ensemble par l'appareil et ses surfaces vivantes ; après F3, la fin d'une surface rend directement si l'attente a été atteinte, sinon tout est gardé ; rien ne change après une perte. L'amendement 5 demande en retour à ce design (ligne 13) le cas « garde des images présentées contre sans garde » sous Metal dans `bench/pacing` : il est au §12, lot `bancs-L1`. **Rien d'autre ne reste demandé à `gpu.md`.** La demande 10 reste
-la question 8 du §13.4.
+sous ces noms. **Tenue autrement par `gpu.md`, amendement 5, ligne 6 (P194)** : l'arrêt de `gpu` n'attend pas les surfaces ; le cœur natif de l'appareil est possédé ensemble par l'appareil et ses surfaces vivantes ; après F3, la fin d'une surface rend directement si l'attente a été atteinte, sinon tout est gardé ; rien ne change après une perte. L'amendement 5 demande en retour à ce design (ligne 13) le cas « garde des images présentées contre sans garde » sous Metal dans `bench/pacing` : il est au §12, lot `bancs-L1`. **La demande née de la réponse 8** (DEC-251, amendement 1) **est servie par l'amendement 7 de
+`gpu.md`** (commit `235df3ed`) et ses retouches (commits `15d7e818`, `e458f819`) : la session d'un
+casque dans ses frontières de Vulkan et de Direct3D 12 (F33, `create_xr_session` et `xr_adapter` de
+la réalisation, sous l'option Cargo `xr` que seule `t3dd_xr` active), `XrSessionParts` (l'enveloppe
+`XrSession`, l'attente `openxr::FrameWaiter`, le flot `XrFrameGate`, la surface du runtime),
+l'ordre de destruction, le verrou carte par carte (`xr_audit_gate`, `gpu.path_blocked { capability:
+"xr_session" }`), l'essai `xr_session_refused_until_audited` ; et, par analogie, le casque d'Apple
+dans sa frontière Metal (F34, `CompositorFrameGate`, lot `metal-pont-xr`). Ce design les prend sous
+ces noms (amendement 2 : §3.6, §3.17, §9, §10, §14), et répond à ce que `gpu.md` lui demande en
+retour : la marge de la reprise est `xr.busy_retry_margin_permille`, ses comptes sont dans
+`xr.status` et `LostReason::RuntimeQueueBusy` ; `create_xr_session` est appelée sur `t3dd-xr-frame` ;
+le chemin visionOS est au §3.17. **Trois demandes neuves de l'amendement 2**, textes proposés dans
+le compte rendu de l'architecte, à verser par l'agent qui conduit (DEC-233) :
+1. **précision** : FX4 de `t3dd_openxr_bridge` garde l'attente d'image et ne reçoit plus le flot,
+   mais **n'appelle pas `XrFrameGate`** : une crate-frontière n'emploie aucune crate du moteur
+   (§10) ; c'est `t3dd_xr` qui commence et finit l'image sur `XrFrameGate` (le §13.6 de `gpu.md`
+   écrit « FX4 … appelle `XrFrameGate` ») ;
+2. **la couche reçue** (F34, P204) : la couche que donne la scène (§3.17) va tout droit à la
+   frontière Metal, qui l'enveloppe et la tient (`CompositorRenderer`) ; aucune crate de ce design
+   ne tient son pointeur ; `t3dd_gpu_metal`, sous son option `xr`, offre un appel sûr qui rend la
+   couche reçue enveloppée, ou rien ; le point d'entrée qui la reçoit est dans `t3dd_metal_bridge`
+   et sa forme suit la voie que le mainteneur retiendra pour la scène (non établie, §13.1) ; ce
+   qu'il faut pour passer la couche du fil principal, où la scène la donne, à `t3dd-xr-frame`, est
+   une ligne d'audit de `gpu.md` ;
+3. **la pose de l'appareil sous visionOS** : Apple la veut posée sur chaque image comme un objet
+   d'ARKit prédit pour l'heure de présentation (C2) ; cet objet reste dans la frontière Metal, qui
+   le prend d'ARKit et le pose sur l'image par `CompositorFrameGate`, et rend à ce design la pose
+   en nombres avec les vues ; ses lignes d'audit et la liaison d'ARKit sont à `gpu.md`, au lot
+   `metal-pont-xr`.
 
 **`frame.md`** (`VALIDÉ` ; amendements demandés, à faire par l'agent qui conduit, DEC-233) :
 
@@ -3492,7 +3692,7 @@ son attache) s'il n'est pas encore fusionné quand l'amendement l'est, sinon par
 l'agent qui conduit ajoute à `P2-lots.md` (nom proposé : `facade-fil-principal`) ; c'est une
 étape du chemin du premier résultat visible (§14) ; (2) **un type commun `DisplayKey`** dans
 `t3dd_base` ; (3) la table des modules (§3.2) nomme `window`, `input`, `present` sur les lignes
-existantes, et ajoute `vendor_latency` (selon la question 2) et `xr` (éteint, DEC-182) ; (4) **dans
+existantes, et ajoute `vendor_latency` **pris par défaut pour l'hôte « jeu »** (question 2 (a), DEC-251 : sa ligne passe de la table des modules au choix à celle des modules pris par défaut) ; `xr` reste dans la table des modules au choix (éteint, DEC-182) ; (4) **dans
 l'amendement « réouverture en cascade »** que `gpu.md` demande déjà (son §13.6, avant `gpu-L8`), et
 que l'agent qui conduit écrira, ce que ce design en attend : **le fil** : ses arrêts et ses
 allumages tournent au nœud S3 du lot de service, sur les workers de frame, comme tout `stop` et tout
@@ -3518,6 +3718,10 @@ module des joueurs de P7 (« par le module qui les crée (P2, P7) », `reglages.
 est à porter dans le brief de P7 par l'agent qui conduit ; d'ici là, la règle du joueur seul du
 §3.10.
 
+**`docs/regles/05-criteres-chiffres.md`** (réponse 3, DEC-251) : la ligne de C-7 prend son seuil,
+médiane au plus 1,5 T et p99 au plus 2,5 T (T la période de l'écran), dans les conditions du §12 ;
+le texte proposé est dans le compte rendu de l'architecte, à verser par l'agent qui conduit.
+
 **Les designs qui ne sont pas encore écrits.** Une demande à un design qui n'existe pas encore
 n'est gardée nulle part d'elle-même : chacune ci-dessous est **à porter par l'agent qui conduit**
 dans `docs/plan/P2-lots.md` (rubrique « Reste à écrire par l'agent qui conduit »), pour P2, ou dans
@@ -3539,9 +3743,9 @@ s'écrive ; le compte rendu de l'architecte les lui remet, ligne par ligne.
 
 **Quand un lot peut partir (DEC-240, DEC-242).** DEC-242 ne laisse partir avant la porte de P1 que
 le code des crates-frontière **de `gpu.md`**. **Aucun lot de ce design ne part avant la porte de
-P1** : ni ses modules, ni ses exemples, ni ses bancs, ni ses quatre crates-frontière. Les faire
-partir plus tôt est la question 7 du §13.4, posée au mainteneur avec ce que chacune emploie de P1,
-ce qu'elle avance et ce qu'elle coûte. Après la porte de P1, un lot part quand ce qu'il emploie est
+P1** : ni ses modules, ni ses exemples, ni ses bancs, ni ses quatre crates-frontière. **Décidé**
+(question 7 (a) du §13.4, DEC-251) : DEC-242 n'est pas étendue, les quatre crates-frontière de ce
+design attendent la porte de P1, et les deux places de DEC-242 restent aux crates de `gpu.md`. Après la porte de P1, un lot part quand ce qu'il emploie est
 fusionné dans `develop` et que la conduite du chantier le permet (`P2-lots.md`).
 
 **Ce que les lots emploient de P1** (le détail, crate par crate, se relit au lancement de chaque lot
@@ -3552,7 +3756,7 @@ contre `develop`, comme `gpu.md` §14 le fait) :
 | `win32-pont-L1`, `apple-pont-L1`, `android-pont-L1`, `openxr-pont-L1` | **rien** : elles ne dépendent que de `windows`, `objc2-*`, `ndk`, `openxr` |
 | `entrees-L1` à `entrees-L4` | `t3dd_module` (déclaration, préparation, installation, arrêt, état « bloqué ») ; `t3dd_command` (commandes, `play = input`, le puits typé demandé au §13.6) ; `t3dd_settings` (réglages, réglages à clé, portée `user`) ; `t3dd_collections` (`SpscRing`, `BoundedQueue`) ; `t3dd_tasks` (`spawn_dedicated`, `DedicatedRole::Peripheral`, `CoreOccupancy::Sleeping`) ; de `t3dd_frame`, le point d'accroche, `InputSinceBoundary`, `LateInputValue` et `PacingMarker::InputSample` (§13.6, demandes 1 et 2), qui **ne sont pas de P1** : le lot `frame-accroche-entrees` de P2 les code |
 | `fenetre-L1`, `fenetre-L2` | les mêmes, plus `AttachedRole::Main` d'`ordonnanceur.md` et la remise du fil principal de la façade (`core.md`, §13.6) |
-| `presentation-L1` à `presentation-L5`, `basse-latence-L1`, `xr-L1` | les mêmes, plus `t3dd_frame` (`OutputStage`, `PresentationClock`, `WakeHandle`) et les lots de `gpu.md` nommés ligne par ligne ; `LatePresentation` **n'est pas de P1** : il s'écrit en P2 par `frame-presentation-tardive`, après `frame-accroche-entrees` (`frame.md` amendement 13, point 95 (f)), et chaque lot qui le lit le nomme à sa ligne |
+| `presentation-L1` à `presentation-L5`, `basse-latence-L1`, `xr-L1`, `xr-L2` | les mêmes, plus `t3dd_frame` (`OutputStage`, `PresentationClock`, `WakeHandle`) et les lots de `gpu.md` nommés ligne par ligne ; `LatePresentation` **n'est pas de P1** : il s'écrit en P2 par `frame-presentation-tardive`, après `frame-accroche-entrees` (`frame.md` amendement 13, point 95 (f)), et chaque lot qui le lit le nomme à sa ligne |
 | `exemple-L1` à `exemple-L3`, `bancs-L1` à `bancs-L3` | la façade (`t3dd_engine`) et les lots de ce design qu'ils nomment |
 
 **Règle de partage des fichiers** (la même que `gpu.md` §14). Deux lots ne possèdent jamais le même
@@ -3583,15 +3787,16 @@ et fiche, dans les lots `bancs-L*`, qui possèdent leurs dossiers.
 | `entrees-L2` carte et échantillonnage | la carte d'entrées du §3.10 (format, chargement en fond, lignes, éléments par position, profils de source, situations, gestes et leur table d'attente, refus au chargement, carte effective d'un joueur et son échange par époques), `InputSampler` (point d'accroche du nœud 1 ; il publie l'instant de sa dernière frontière et la période du pas, pour les lectures visées de XInput), `InputGlance`, le lien d'un joueur à son profil (la règle du joueur seul, le refus `input.player_has_no_profile`) ; commandes `input.map.get`, `input.map.validate`, `input.map.reload`, `input.situation.set`, `input.command.list`, `input.row.set`, `input.row.remove`, `input.row.clear`, `input.shape.set`, `input.element.wait`, `input.age.get` | `crates/t3dd_input/src/{map/{mod,format,rows,shape,gesture,situation,player,epoch},sampler,glance}.rs`, `src/settings/map.rs`, `src/commands/{map,row,situation,age}.rs` | `entrees-L1` ; `frame-accroche-entrees` (le point d'accroche du nœud 1, `InputSinceBoundary`, `LateInputValue`, `PacingMarker::InputSample` : demandes 1 et 2 du §13.6, codées dans `t3dd_frame`) ; l'amendement de `commandes.md` (puits typé) | `input_age_same_for_every_kind`, `injected_input_takes_the_real_path`, `injected_motion_seen_by_image_glance`, `input_replay_is_exact`, `two_local_players_two_sources`, `sub_step_press_is_never_lost`, `input_map_round_trips`, `input_map_load_off_frame`, `input_map_reload_keeps_held_keys`, `input_map_swap_waits_for_image_glance`, `ambiguous_rows_refused_at_load`, `held_gesture_timed_on_event_clock`, `player_row_written_through_settings`, `single_player_uses_the_only_profile`, `players_without_profile_are_refused_by_name`, `idle_step_costs_one_compare_per_ring`, `mouse_smoothing_off_by_default`, `image_glance_allocates_nothing` |
 | `exemple-L2` caméra lue au début de l'image | la commande `look` et sa ligne dans la carte de l'exemple (le profil de source de la souris y porte la sensibilité) ; la mire en bande panoramique, copiée décalée du lacet (largeur lue sur l'image, pixels par radian par règle, §12) ; la présentation tardive de la caméra au début de l'image | `examples/p2-fenetre/{src/look.rs,src/panorama.rs,input/map.ron}` | `exemple-L1`, `entrees-L2`, `presentation-L2`, `frame-presentation-tardive` (la présentation tardive de la caméra, `LatePresentation`) | la mire tourne à la souris et à l'injection, sur la machine de mesure ; l'image est une fonction pure du lacet (essai d'image par empreinte, sur le backend de référence) |
 | `exemple-L3` rendu bindless minimal et caméra relue avant la soumission | une passe qui lit le bloc de la caméra par son adresse dans l'anneau d'envoi ; la caméra relue juste avant la soumission : l'exemple du brief de P2 | `examples/p2-fenetre/{src/scene.rs,shaders/**}` | `exemple-L2`, `presentation-L4`, `gpu-L7`, `metal-pont-L2` (`rewrite_before_submit` sous Metal), les premiers lots de `render-graph.md` et de `shaders-et-pipelines.md` | l'exemple du brief, sur la machine de mesure ; s'il ne part pas avant la porte de P2, l'écart est dit (§13.1) |
-| `entrees-L3` manettes par gilrs | le fil `t3dd-input-pad`, la source de gilrs, la conversion de son heure, le lancement à la demande (Linux ; Windows quand une manette que XInput ne voit pas arrive ; macOS si forcé), la lecture de ce qui arrête les fils de gilrs et leur compte | `crates/t3dd_input/src/pads/{mod,gilrs}.rs`, `src/settings/pads.rs` | `entrees-L1` ; la question 5 (Linux) | `pad_thread_only_where_gilrs_serves`, `gilrs_threads_counted_after_stop` ; essais d'une source de manettes d'essai |
+| `entrees-L3` manettes par gilrs | le fil `t3dd-input-pad`, la source de gilrs, la conversion de son heure, le lancement à la demande (Linux ; Windows quand une manette que XInput ne voit pas arrive ; macOS si forcé), la lecture de ce qui arrête les fils de gilrs et leur compte | `crates/t3dd_input/src/pads/{mod,gilrs}.rs`, `src/settings/pads.rs` | `entrees-L1` ; `libudev` admise comme bibliothèque du système sous Linux (question 5 (a), DEC-251), dite au rapport de P2 | `pad_thread_only_where_gilrs_serves`, `gilrs_threads_counted_after_stop` ; essais d'une source de manettes d'essai |
 | `entrees-L4` chemins natifs | entrées brutes de Windows (fil `t3dd-input-raw`, par la frontière, lancé dès que `window` est présent), XInput par `rusty-xinput` (`PadPoller`, seul lecteur, lectures visées par `ReadAims` avant chaque frontière et chaque départ, l'avance mesurée, la lecture au repos), le choix du chemin des manettes par le retard lu, **la règle « un genre, un seul producteur »** (le mot des genres servis en natif, les bascules avec relâchés synthétiques), la lecture du source de `rusty-xinput`, GameController d'Apple (par la frontière) ; choix des chemins | `crates/t3dd_input/src/native/{mod,windows,xinput,aims,apple,one_producer}.rs`, `src/settings/native.rs` | `entrees-L2`, `entrees-L3`, `win32-pont-L1`, `apple-pont-L1` | `one_press_one_front_per_platform`, `pad_kind_has_one_producer_on_windows`, `xinput_unseen_change_is_counted`, `xinput_read_aimed_before_each_use` ; CI de Windows ; machine de mesure (Apple) |
 | `fenetre-L2` plateformes | lectures sûres de macOS (`NSScreen`), avis des écrans (Windows par la frontière, macOS par FA4), poignée de main d'Android, occultation et sortie d'iOS, faits `platform.a11y.*` (Windows, macOS, iOS), zones sûres (iOS, Mac à encoche, Android), lecture du chemin des manettes d'Android | `crates/t3dd_platform/src/platform/{mod,macos,ios,android,windows,linux}.rs`, `src/accessibility.rs`, `src/safe_area.rs`, `src/settings/platform.rs` | `fenetre-L1`, `presentation-L1` ; `win32-pont-L1`, `apple-pont-L1` | `surface_released_before_suspend_returns`, `display_change_notice_rereads`, `idle_window_never_polls` ; faits lus sur la machine de mesure |
-| `basse-latence-L1` outils des fabricants | module `vendor_latency` : `LatencyAssist`, chemins `engine`, `reflex`, `anti_lag`, `xell` (bloqué selon la question 4), sommeil appelé par le fil de présentation ; commande `vendor_latency.status` | `crates/t3dd_vendor_latency/**` | `presentation-L3` ; `frame-accroche-entrees` (le marqueur `PacingMarker::InputSample`, que les outils des fabricants demandent) ; F31 étendue de `gpu.md` (amendement 1, ligne 15) dans ses lots ; la question 2 | `vendor_sleep_called_on_present_thread`, `markers_posed_with_module_off` ; conçu sans être mesuré |
-| `win32-pont-L1` frontière de Windows | FW1 (seulement si B1 sous Windows le demande), FW2, FW4, FW5, FW6 ; la lecture des règles de PW1 à PW4, PW6, PW8 à PW12, PW17, PW18, PW21 à PW28 avant d'écrire chaque appel | `crates/t3dd_win32_bridge/**` (`Cargo.toml` à sa table de lints propre) | la porte de P1 (ou la question 7) ; inscription par l'agent qui conduit (DEC-086) | essais des entrelacements et des classes du §10 sous la CI de Windows ; chaque bloc `unsafe` a son `// SAFETY:` |
-| `apple-pont-L1` frontière d'Apple | FA1 à FA4 ; la lecture des règles de PA2, PA7, PA9 à PA11 | `crates/t3dd_apple_bridge/**` | idem | essais du §10 sur la machine de mesure (sanitiseurs) |
+| `basse-latence-L1` outils des fabricants | module `vendor_latency`, **pris par défaut pour l'hôte « jeu »** (question 2 (a), DEC-251) : `LatencyAssist`, chemins `engine`, `reflex`, `anti_lag`, `xell` (bloqué, pas en P2 : question 4 (a), DEC-251), sommeil appelé par le fil de présentation ; commande `vendor_latency.status` | `crates/t3dd_vendor_latency/**` | `presentation-L3` ; `frame-accroche-entrees` (le marqueur `PacingMarker::InputSample`, que les outils des fabricants demandent) ; F31 étendue de `gpu.md` (amendement 1, ligne 15) dans ses lots ; la ligne de la table des modules de `core.md` (§13.6) | `vendor_sleep_called_on_present_thread`, `markers_posed_with_module_off` ; conçu sans être mesuré |
+| `win32-pont-L1` frontière de Windows | FW1 (seulement si B1 sous Windows le demande), FW2, FW4, FW5, FW6 ; la lecture des règles de PW1 à PW4, PW6, PW8 à PW12, PW17, PW18, PW21 à PW28 avant d'écrire chaque appel | `crates/t3dd_win32_bridge/**` (`Cargo.toml` à sa table de lints propre) | la porte de P1 (question 7 (a), DEC-251) ; inscription par l'agent qui conduit (DEC-086) | essais des entrelacements et des classes du §10 sous la CI de Windows ; chaque bloc `unsafe` a son `// SAFETY:` |
+| `apple-pont-L1` frontière d'Apple | FA1 à FA4 ; la lecture des règles de PA2, PA7, PA9 à PA11 ; PA12 (amendement 2) : chaque message sous la condition des systèmes qui l'ont, et leur liste au rapport, lue dans les en-têtes des SDK de la machine | `crates/t3dd_apple_bridge/**` | idem | essais du §10 sur la machine de mesure (sanitiseurs) |
 | `android-pont-L1` frontière d'Android | FN1 à FN3 ; la lecture de la règle de PN8 | `crates/t3dd_android_bridge/**` | idem | essais du §10 (compilation croisée en CI ; appareil : conçu sans être mesuré) |
-| `openxr-pont-L1` frontière OpenXR | FX1 à FX5, **après** la réponse à la question 8 et après que le lot a écrit dans l'audit les exigences de la création d'une session (PX1, PX2, PX3) | `crates/t3dd_openxr_bridge/**` | idem ; la question 8 | `xr_session_refused_until_audited` puis essais sur le simulateur du runtime |
-| `xr-L1` module `xr` | session, vues, boucle pilotée par le runtime sur `t3dd-xr-frame`, source d'horloge `XrRuntime`, pose relue avant la soumission, filtre du regard et des mains, mode de mélange ; commandes `xr.*` | `crates/t3dd_xr/**` | `openxr-pont-L1`, `presentation-L2` ; la question 8 | `gaze_and_hands_never_logged` ; conçu sans être mesuré sur casque |
+| `openxr-pont-L1` frontière OpenXR | FX1, FX2, FX4 : le chargeur, l'instance (et son extension de liaison : `XR_KHR_vulkan_enable` préférée, sinon `XR_KHR_vulkan_enable2` ; `XR_KHR_D3D12_enable`) et l'attente d'image, rien d'autre (question 8 (a), DEC-251 : la session, son début et sa fin d'image et la chaîne d'images sont à `gpu.md`, F33 ; amendement 2) ; la lecture des règles de PX1 et PX4 (PX6 et PX7 sont tenues, amendement 2) | `crates/t3dd_openxr_bridge/**` | idem (la porte de P1 ; inscription par l'agent qui conduit, DEC-086) ; la liaison d'OpenXR est écrite par l'amendement 7 de `gpu.md` | essais des entrelacements et des classes du §10 ; essais sur le runtime de simulation là où il tourne, sinon sautés et dits |
+| `xr-L1` module `xr` (OpenXR) | session par `create_xr_session` de la réalisation ouverte, sur `t3dd-xr-frame`, fil de présentation de la sortie du casque (l'attente, le flot `XrFrameGate`, la surface du runtime : acquérir, présenter), vues, boucle pilotée par le runtime, source d'horloge `XrRuntime`, pose relue avant la soumission, la reprise bornée après `gpu.queue_busy` et ses comptes, le refus de la carte rendu tel quel, la réouverture d'une fois du module `gpu` sous les contraintes du runtime, filtre du regard et des mains, mode de mélange ; commandes `xr.*` ; réglages `xr.*`, dont `xr.busy_retry_margin_permille` (amendement 2) | `crates/t3dd_xr/**`, sauf `src/compositor/**` (à `xr-L2`) | `openxr-pont-L1`, `presentation-L2` ; de `gpu.md` : `vulkan-pont-xr` et `d3d12-pont-xr` (amendement 7 ; leurs essais avec une instance prennent `openxr` avec `loaded` en dépendance d'essai, `xr-L1` ne les porte pas), `gpu-L4` (`RuntimeConstraints`, `realization`) | `gaze_and_hands_never_logged`, `xr_busy_retry_is_bounded_by_the_runtime_deadline`, `xr_card_refusal_is_returned_unchanged` ; conçu sans être mesuré sur casque ; sur le runtime de simulation là où il tourne, sinon sauté et dit |
+| `xr-L2` le casque d'Apple (amendement 2) | sous visionOS (et macOS 26) : la couche reçue demandée à `t3dd_gpu_metal`, ou le refus `xr.blocked { reason: "compositor_layer_not_received" }` ; `compositor_adapter`, l'ouverture sous l'adaptateur imposé, `create_compositor_session` sur `t3dd-xr-frame` ; la boucle par `CompositorFrameGate` (image suivante, heures prévues, attente de l'heure optimale de lecture, pose et vues en nombres, mise à jour, soumission, acquisition, présentation) ; l'état de la couche ; l'heure de présentation prédite en source `XrRuntime` ; la lecture de la base de temps des heures de la couche ; **seulement si une voie de réception de la couche est établie** (§3.17, §13.1) | `crates/t3dd_xr/src/compositor/**`, et sa ligne `mod` dans `src/lib.rs` de `xr-L1` (règle de partage) | `xr-L1` ; de `gpu.md` : `metal-pont-xr`, `metal-L1`, `gpu-L4`, et l'amendement qui porte les demandes 2 et 3 de ce design (§13.6 : la couche reçue, la pose de l'appareil) ; la voie de réception de la couche, décidée ; l'installation de la bibliothèque standard de Rust pour visionOS (accord du mainteneur, `gpu.md` §13.1) | `xr_compositor_blocked_until_a_layer_is_received` ; `cargo check` et `cargo clippy` pour `aarch64-apple-visionos` sans avertissement ; sur un casque ou son simulateur là où il tourne, la boucle d'une image, sinon sautée et dite ; conçu sans être mesuré |
 | `bancs-L1` C-6, C-7, C-5 | `bench/latence` (protocole du §12, cas « début de l'image »), `bench/pacing` (C-6, avec B4 ; et, sous Metal, le cas « garde des images présentées contre sans garde » que `gpu.md` demande, amendement 5, ligne 13, §12), la partie présentation de `bench/scene-immobile-gpu` (réveils au repos un à un) ; leurs fiches | `bench/latence/**` (sauf `src/case_submit.rs`), `bench/pacing/**`, `bench/scene-immobile-gpu/src/presentation.rs` | `exemple-L2`, `presentation-L3` | les bancs lancés sur la machine de mesure ; C-6, C-7 et la part de C-5 publiés au rapport, avec la machine, la commande et le commit |
 | `bancs-L2` B1, B2, B5, B6, B10 | `bench/pilote-de-rythme`, `bench/modes-de-presentation`, `bench/precision-limiteur`, `bench/entree-haute-frequence`, `bench/carte-entrees` ; leurs fiches | `bench/{pilote-de-rythme,modes-de-presentation,precision-limiteur,entree-haute-frequence,carte-entrees}/**` | `presentation-L2`, `entrees-L2`, `entrees-L4` | lancés sur la machine de mesure ; leurs chiffres fixent TM-P2 et TM-P3 (§13.2) |
 | `bancs-L3` B3, B7, et le cas « relue avant la soumission » de C-7 | `bench/reprojection-tardive`, `bench/hdr-sortie`, le cas de `bench/latence` ; leurs fiches | `bench/{reprojection-tardive,hdr-sortie}/**`, `bench/latence/src/case_submit.rs` | `presentation-L4`, `exemple-L3`, `bancs-L1` | lancés sur la machine de mesure ; TM-P4 tranché |
@@ -3622,13 +3827,55 @@ la mire entre dans la couche par le chemin `copy`. Les lots `vulkan-L1` et `d3d1
 donnent la même fenêtre sous Linux et Windows, vérifiée en CI hors écran, avec `presentation-L1`
 sans changement. Aucune crate-frontière de ce design n'est sur ce chemin.
 
-**Comptes des lots** : 23 (quatre pour les entrées, deux pour la fenêtre, cinq pour la
-présentation, trois pour l'exemple, trois pour les bancs, un pour les outils des fabricants, un pour
-le module `xr`, quatre pour les crates-frontière).
+**Comptes des lots** : 24 (quatre pour les entrées, deux pour la fenêtre, cinq pour la
+présentation, trois pour l'exemple, trois pour les bancs, un pour les outils des fabricants, deux pour
+le module `xr`, `xr-L2` par l'amendement 2, quatre pour les crates-frontière).
 
 ## 15. Amendements
 
-Aucun : le design est soumis, pas encore validé.
+**Amendement 1 (2026-11-29)** : les lignes 1 à 8 portent au corps du design les huit réponses du
+mainteneur aux questions du §13.4 (**validées par DEC-251**, toutes par l'option (a), la
+recommandée) ; la ligne 9 dit ce qu'elles demandent aux autres designs et à la règle 05 ; la
+ligne 10 dit en entier ce qui bouge face au design validé. Le statut et le bloc « Validation » ne
+changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | Question 1 (a) : winit gardé ; une touche datée à sa réception, l'heure du système là où un chemin natif la donne (Windows, Apple), chaque chiffre disant quelle heure il porte ; l'heure de winit prise dès qu'une version la publie ; nos propres couches de fenêtres écartées | §11, §13.1, §13.4 |
+| 2 | Question 2 (a) : `vendor_latency` pris par défaut pour l'hôte « jeu » ; `vendor_latency.mode = auto` prend l'outil du fabricant quand le pilote l'offre (extensions de Vulkan) ou que sa bibliothèque, livrée avec le pilote, a sa licence lue (Direct3D 12), `engine` sinon ; la ligne de la table des modules de `core.md` est demandée | §3.3, §9, §13.4, §13.6, §14 (`basse-latence-L1`) |
+| 3 | Question 3 (a) : le seuil de C-7, médiane au plus 1,5 T et p99 au plus 2,5 T, sur la machine de mesure, à la caméra, une image en vol, à la cadence de l'écran, la borne calculée du moteur étudié publiée à côté ; la ligne de C-7 de la règle 05 est demandée. Le renvoi du défaut de `follow_sim` à « la question 3 », faux, devient TM-P1 | §2, §12, §13.4, §13.6 |
+| 4 | Question 4 (a) : XeLL et GameInput pas en P2 ; la question se rouvre quand une machine Windows de mesure existe et que leurs licences sont lues | §3.15, §6, §8, §10, §11, §13.1, §13.4, §14 (`basse-latence-L1`) |
+| 5 | Question 5 (a) : `libudev` admise comme une bibliothèque du système (DEC-061 vise les crates livrées), dite au rapport de P2 ; la lecture des manettes en Rust sûr sous Linux, option (b), non retenue | §6, §10, §13.1, §13.4, §14 (`entrees-L3`) |
+| 6 | Question 6 (a) : l'écart sur la caméra relue par la carte est accepté pour la porte de P2 ; `presentation-L4` lit les règles et allume le chemin s'il gagne (B3) | §13.1, §13.4 |
+| 7 | Question 7 (a) : DEC-242 n'est pas étendue ; les quatre crates-frontière de ce design attendent la porte de P1 | §13.4, §14 |
+| 8 | Question 8 (a) : la liaison d'OpenXR se fait dans les crates-frontière de Vulkan et de Direct3D 12 de `gpu.md`. `t3dd_openxr_bridge` ne garde que le chargeur, l'instance et la boucle d'images (FX1, FX2, FX4) ; FX3 (la session) et FX5 (la chaîne d'images) sont retirées, numérotation gardée ; PX2, PX3 et PX5 sont retirées, numérotation gardée, et passent à l'audit de `gpu.md` ; PX6 dit l'ordre de destruction entre les deux crates ; l'essai `xr_session_refused_until_audited` passe à `gpu.md` ; `openxr-pont-L1` et `xr-L1` attendent l'amendement de `gpu.md` et ses lots | §3.17, §8, §10 (dépendances, recoupement, fonctions, audit, comptes), §12, §13.2, §13.4, §13.6, §14 |
+| 9 | **Ce que les réponses demandent ailleurs**, textes proposés dans le compte rendu de l'architecte, à verser par l'agent qui conduit : à `gpu.md`, la liaison d'OpenXR (réponse 8) ; à `core.md`, la ligne `vendor_latency` dans la table des modules pris par défaut (réponse 2) ; à `docs/regles/05-criteres-chiffres.md`, le seuil de C-7 (réponse 3) ; `libudev` au rapport de P2 (réponse 5). Les demandes du §13.6 d'avant la validation restent telles quelles | §13.6 |
+| 10 | **Ce qui bouge face au design validé**, en entier : (a) un module de plus pris par défaut dans un jeu, `vendor_latency` ; (b) C-7 a un seuil ; (c) 15 fonctions natives au lieu de 17, 49 préconditions au lieu de 52, aucune `non tenue` au lieu de 2, 30 `non vérifiées` au lieu de 31 (FX3, FX5, PX2, PX3, PX5 retirées, passées à `gpu.md`) ; (d) un essai sort des lots de ce design (`xr_session_refused_until_audited`, à `gpu.md`) ; (e) aucun réglage, aucune commande, aucune constante, aucun lot de plus ou de moins ; aucune question neuve ; aucun chiffre mesuré | toutes les sections citées |
+
+**Amendement 2 (2026-11-29)** : accorder ce design à l'amendement 7 de `gpu.md` et à ses retouches
+(commits `235df3ed`, `15d7e818`, `e458f819` ; DEC-251, DEC-252 ; DEC-253 ne touche pas ce design),
+qui ont changé ce que les deux designs disent du casque et des systèmes d'Apple. Les lignes 1 à 10
+portent les vingt et un points de la relecture de conformité de cet amendement de `gpu.md` (phrases
+de ce design devenues fausses) et les cinq points de la réponse de son architecte ; la ligne 11 porte
+ce qui a été trouvé en plus à la relecture des deux designs l'un contre l'autre ; la ligne 12 dit ce
+qui est demandé ailleurs ; la ligne 13 dit en entier ce qui bouge face au design validé. Précisions
+sans question (DEC-233). Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | **tvOS 18 et visionOS 2 au plancher** (DEC-252) : l'en-tête nomme l'amendement 7 de `gpu.md` et ses retouches ; A3 et Q-12 disent le lien d'affichage présent sur les cinq systèmes du plancher ; la colonne d'Apple de la table des chemins devient « macOS, iOS, iPadOS, tvOS et visionOS » (le chemin d'iOS, conçu sans être compilé ni mesuré), et « Autres » ne garde que le Web ; les refus « par leur nom d'ici la question 10 » sont retirés ; au §13.4, les questions 10, 11 et 12 de `gpu.md` sont dites tranchées | en-tête, §2, §3.2 (A3), §3.5, §13.4 |
+| 2 | **Le module `xr` et ses dépendances** : `t3dd_xr` active l'option Cargo `xr` de la réalisation de la carte, selon la cible (`t3dd_gpu_vulkan`, `t3dd_gpu_d3d12`, `t3dd_gpu_metal`) ; il nomme les types d'`openxr` sans option, pour passer l'instance à `create_xr_session` ; non choisi, rien de tout cela n'est compilé | §3.3, §10 (dépendances) |
+| 3 | **La session d'OpenXR telle que `gpu.md` l'écrit** : FX2 crée l'instance avec `XR_KHR_vulkan_enable` quand le runtime l'offre, sinon `XR_KHR_vulkan_enable2` (sous Direct3D 12, `XR_KHR_D3D12_enable`), et prête l'instance ; les contraintes du runtime passent en simples valeurs (`RuntimeConstraints`), et l'allumage du module peut rouvrir une fois le module `gpu` ; la session vient de `create_xr_session` de la réalisation, qui rend `XrSessionParts` (l'enveloppe `XrSession`, l'attente `openxr::FrameWaiter`, le flot `XrFrameGate`, la surface du runtime) ; FX4 ne garde que l'attente et les modes de mélange : **le début et la fin d'une image sont appelés par `t3dd_xr` sur `XrFrameGate`**, une crate-frontière n'employant aucune crate du moteur | §3.17, §10 (FX2, FX4, table de recoupement, crates-frontière) |
+| 4 | **Le verrou, carte par carte** : `xr.session.create` rend tel quel le refus de la carte, `gpu.path_blocked { capability: "xr_session", reason }`, tant que la liste du verrou de la frontière de la carte ouverte n'est pas vide ; une carte ne s'ouvre jamais par la lecture d'une autre ; la ligne `[xr]` de la table des chemins le dit | §3.5, §3.17, §9 |
+| 5 | **`t3dd-xr-frame`, fil de présentation de la sortie du casque** : il crée l'instance et la session (`create_xr_session`, ou `create_compositor_session` sous visionOS), qui n'en sortent jamais, avec l'attente, le flot ou la boucle de la couche, et la surface du runtime ; aucun `t3dd-present-<n>` pour un casque ; l'attente du runtime, sans délai dans son API, est non bornée, comptée et dite | §3.6, §3.17, §5, §6, §11 |
+| 6 | **La reprise après `gpu.queue_busy`** (point 21 de la conformité ; m2) : `t3dd-xr-frame` cède son tour par `yield_now` et refait l'appel (`XrFrameGate::begin`, `end`, `acquire` et `present` d'une surface de runtime) jusqu'à l'échéance du runtime moins une marge ; réglage neuf **`xr.busy_retry_margin_permille`** (défaut 500 ‰ de la période d'affichage du runtime, sa provenance écrite, bornes 0 à 1 000, prise d'effet immédiate) ; la borne passée, l'image est perdue et comptée (`LostReason::RuntimeQueueBusy`) ; comptes `busy_retries`, `busy_lost` et la plus longue suite, dans `xr.status` ; TM-P5 ; coût : rien sur le chemin d'une soumission, rien pour un jeu sans casque | §3.17, §4, §9, §13.2 |
+| 7 | **PX6, PX7** : l'ordre de destruction est tenu par la possession (la session tient son instance, `SessionInner` ; l'instance tient son chargeur, X2, source d'`openxr` 0.22.0 lue) : PX6 passe de `non vérifiée` à `possession` ; aucun objet d'OpenXR ne quitte `t3dd-xr-frame` : PX7 passe de `non vérifiée` à `type`, aucune marque n'est plus posée à la main (trois au lieu de quatre) ; PX4 dit l'ordre entre FX4 et `XrFrameGate` | §10 (invariant 2, classes, PX4, PX6, PX7, comptes) |
+| 8 | **Le casque d'Apple** (points 16 et 17 de la conformité ; point 1 de la réponse) : la voie est écrite et bloquée : textures et boucle dans la frontière Metal de `gpu.md` (F34, `CompositorFrameGate`, lot `metal-pont-xr`), pas dans une crate-frontière de ce design ; la boucle sur `t3dd-xr-frame` ; l'heure de présentation prédite en source `XrRuntime`, l'échéance de rendu pour la borne de la reprise, les vues et la pose en nombres ; l'état de la couche ; **la réception de la couche par une application écrite en Rust n'est pas établie** (Apple ne documente qu'une scène SwiftUI, C1 à C3) : bloquée par son nom, `xr.blocked { reason: "compositor_layer_not_received" }`, écart au §13.1 ; la couche reçue va tout droit à la frontière Metal ; lot neuf **`xr-L2`** | §3.2 (C1 à C3), §3.5, §3.17, §8 (T-XR-2), §9, §13.1, §13.3, §14 |
+| 9 | **Les essais** (point 5 de la réponse) : `xr_session_refused_until_audited` est à `gpu.md` et couvre les trois frontières, Metal compris ; ses essais avec une instance prennent `openxr` avec `loaded` en dépendance d'essai, `xr-L1` ne les porte pas ; essais neufs `xr_busy_retry_is_bounded_by_the_runtime_deadline`, `xr_card_refusal_is_returned_unchanged` (`xr-L1`), `xr_compositor_blocked_until_a_layer_is_received` (`xr-L2`) | §12, §14 |
+| 10 | **Les lots** : `openxr-pont-L1` ne lit plus que PX1 et PX4, la liaison de `gpu.md` étant écrite ; `xr-L1` dépend de `vulkan-pont-xr`, `d3d12-pont-xr` et `gpu-L4`, et ne possède plus `src/compositor/**` ; `xr-L2` neuf ; T-XR-1, la liaison écrite et bloquée ; le risque de la liaison « pas encore écrite » est accordé ; au §13.6, la demande de la réponse 8 est dite servie | §8, §13.2, §13.6, §14 |
+| 11 | **Trouvé en plus, à la relecture des deux designs** : (a) **winit 0.30.13 n'a aucun chemin sous tvOS ni visionOS** (ses scripts de construction, lus dans le cache de cargo : W8), alors que `gpu.md` y attache sa surface à une vue d'UIKit : winit n'y est pas pris, le module `window` y est bloqué par son nom (`module.blocked { capability: "window.system" }`), écart à DEC-142 (3) au §13.1, levé par une version stable de winit qui les porte ; prendre la préversion 0.31 ou écrire notre propre chemin est écarté (§11) ; (b) **la frontière d'Apple de ce design sous tvOS et visionOS** : chaque message sous la condition des systèmes qui l'ont, ligne neuve **PA12** (`non vérifiée`, relue au lot `apple-pont-L1`), comme P207 de `gpu.md` ; (c) FX4 n'appelle pas `XrFrameGate` (ligne 3), contre une phrase du §13.6 de `gpu.md` | §3.2 (W8), §3.3, §3.5, §10 (`winit`, `t3dd_apple_bridge`, PA12), §11, §13.1, §13.3, §14 (`apple-pont-L1`) |
+| 12 | **Ce qui est demandé ailleurs**, textes proposés dans le compte rendu de l'architecte, à verser par l'agent qui conduit : à `gpu.md` §13.6, trois demandes (la précision sur FX4 ; la couche reçue tenue par la frontière Metal et un appel sûr de `t3dd_gpu_metal` qui la rend ; la pose de l'appareil d'ARKit posée sur l'image dans la frontière Metal, rendue en nombres) ; à `docs/plan/P2-lots.md`, les lignes `openxr-pont-L1`, `xr-L1`, `apple-pont-L1`, `fenetre-L1` et la ligne neuve `xr-L2` | §13.6 |
+| 13 | **Ce qui bouge face au design validé**, en entier : (a) un réglage neuf, `xr.busy_retry_margin_permille` (95 réglages, 4 `xr.*`) ; une raison de perte neuve, `LostReason::RuntimeQueueBusy` ; aucun code de refus neuf (`gpu.path_blocked`, `xr.blocked`, `module.blocked` existent ; deux valeurs neuves de leurs champs : la capacité `window.system`, la raison `compositor_layer_not_received`) ; aucune commande neuve (38) ; (b) 15 fonctions natives (FX2 et FX4 redécrites) ; 50 préconditions au lieu de 49 (PA12) ; `non vérifiée` 29 au lieu de 30 (PX6, PX7 tenues ; PA12 neuve) ; 21 tenues au lieu de 19 ; trois marques à poser à la main au lieu de quatre ; comptes refaits par script ; (c) un lot neuf, `xr-L2` (24 lots) ; (d) trois essais neufs ; une ligne TM-P5 ; (e) deux écarts au §13.1 (la fenêtre sous tvOS et visionOS ; le chemin visionOS, écrit et bloqué, qui remplace « non tenu en P2 ») ; quatre alternatives rejetées de plus ; (f) sources neuves W8, X2, C1 à C3 ; (g) aucune question écrite au design ; aucun chiffre mesuré ; aucun `unsafe` neuf dans les crates de ce design | toutes les sections citées |
 
 ## 16. Validation
 
