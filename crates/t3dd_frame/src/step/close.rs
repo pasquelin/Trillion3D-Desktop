@@ -12,6 +12,7 @@ use std::sync::Arc;
 use t3dd_base::{HasErrorCode, TickIndex};
 use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::{EcsError, ResourceKey};
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, RunOutcome, TaskContext, TaskFault};
 
 use super::boundary::fault;
@@ -29,6 +30,9 @@ pub(crate) struct ClosingNode {
     pub(crate) sleep: SleepRule,
     /// What the publication of the step wrote, for a world that publishes.
     pub(crate) publication: Option<Arc<PublishFeed>>,
+    /// The key of the clock of the step in the world, found once by the template: none for a
+    /// world without it.
+    pub(crate) clock: Option<ResourceKey>,
 }
 
 impl ExclusiveTask for ClosingNode {
@@ -48,7 +52,8 @@ impl ExclusiveTask for ClosingNode {
         // hook of end leaves (amendment 13 point 81 (c)).
         if let Some(slot) = lot.slot.as_mut() {
             // The end of the step's segment in the lanes the publication filled.
-            let clock = *lot.world.resource::<SimClock>().map_err(fault)?;
+            let key = self.clock.ok_or_else(|| fault(EcsError::UnknownType))?;
+            let clock = *lot.world.resource_at::<SimClock>(key).map_err(fault)?;
             slot.close_tick(clock).map_err(|_| TaskFault {
                 code: codes::SEGMENT_INDEX_FULL,
             })?;
