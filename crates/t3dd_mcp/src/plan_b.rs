@@ -815,7 +815,8 @@ pub fn serve_lines(
 /// thread that did not start. When the output fails, the server stops at the end of the input,
 /// and the lines it had not written are dropped; when the input fails, every answer made is
 /// written already (each is written in the turn it is made). Either way the calls in flight are
-/// cancelled, answered by no line, and no job is cancelled for them.
+/// cancelled and answered by no line; a job is cancelled only for a call its client had
+/// cancelled.
 pub fn serve_lines_on(
     server: &mut McpServer,
     input: Box<dyn BufRead + Send>,

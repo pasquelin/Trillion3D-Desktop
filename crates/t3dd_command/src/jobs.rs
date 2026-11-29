@@ -3133,7 +3133,7 @@ impl Registry {
                     let from = if late { *after } else { *looked };
                     let read = self.read_events(topics, from, *limit);
                     if read.events.is_empty() && read.gaps.is_empty() && !late {
-                        *looked = read.level.max(*looked);
+                        *looked = read.level;
                         return true;
                     }
                     let mut envelope = answer(waiting.invocation, Status::Done);
