@@ -344,9 +344,9 @@ fn socle_settings_take_effect_at_the_next_lot() {
     );
     t3dd_journal::journal!(warn, "engine", "a record of the test");
     // Drained by a task of the service the next lot posts.
-    wait_for("the file of the journal", || {
+    wait_for("the record in the file of the journal", || {
         host.service_loop().lot();
-        file.exists()
+        std::fs::read_to_string(&file).is_ok_and(|written| written.contains("a record of the test"))
     });
     assert_eq!(set(&mut host, "journal.file", "\"\"").status, Status::Done);
     // Commands: the page of a list.

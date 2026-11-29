@@ -327,14 +327,28 @@ fn mcp_lists_describes_and_reads_every_setting() {
         let described = host.call("command.describe", json!({"name": command}));
         assert_eq!(described["status"], json!("done"), "{command}: {described}");
     }
-    let listed = host.call("setting.list", json!({"limit": 10_000}));
-    let names: Vec<String> = listed["result"]["rows"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .iter()
-        .map(|row| untrusted(&row["name"]))
-        .collect();
+    // Every page, at the size of a page the registry gives, each read whole.
+    let mut names: Vec<String> = Vec::new();
+    let mut cursor = Value::Null;
+    loop {
+        let listed = host.call("setting.list", json!({"cursor": cursor}));
+        let page: Vec<String> = listed["result"]["rows"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|row| untrusted(&row["name"]))
+            .collect();
+        assert!(!page.is_empty(), "a page holds rows: {listed}");
+        let read = host.call("setting.get", json!({"names": page}));
+        let states = read["result"]["states"].as_array().map_or(0, Vec::len);
+        assert_eq!(states, page.len(), "every setting listed is read: {read}");
+        names.extend(page);
+        cursor = listed["result"]["next"].clone();
+        if cursor.is_null() {
+            break;
+        }
+    }
     for name in [
         "name.max_bytes",
         "memory.arena.retention",
@@ -348,16 +362,6 @@ fn mcp_lists_describes_and_reads_every_setting() {
             "{name} is listed"
         );
     }
-    let read = host.call("setting.get", json!({"names": names, "limit": 10_000}));
-    let states = read["result"]["states"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    assert_eq!(
-        states.len(),
-        names.len(),
-        "every setting listed is read: {read}"
-    );
     let described = host.call(
         "setting.describe",
         json!({"name": "engine.service_only.lot_budget_us"}),
@@ -380,7 +384,13 @@ fn mcp_write_refused_without_a_grant() {
         json!("command.needs_confirmation"),
         "{refused}"
     );
-    assert_eq!(get(&mut host, "name.max_bytes").0, "255");
+    let described = host.call("setting.describe", json!({"name": "name.max_bytes"}));
+    let default = untrusted(&described["result"]["default"]);
+    assert_eq!(
+        get(&mut host, "name.max_bytes").0,
+        default,
+        "the default kept"
+    );
 }
 
 #[test]
@@ -388,6 +398,19 @@ fn mcp_written_setting_reads_back_with_its_source() {
     let project = Project::new(None);
     let mut host = project.launch(&["--grant", "control"]);
     host.initialize();
+    let changed_lots = |host: &mut Host| {
+        let status = host.call("engine.host.status", json!({}));
+        assert_eq!(status["status"], json!("done"), "{status}");
+        let counted = &status["result"]["changed_lots"];
+        match counted.as_u64() {
+            Some(count) => count,
+            None => match counted.as_str().map(str::parse::<u64>) {
+                Some(Ok(count)) => count,
+                _ => panic!("changed_lots is a count: {status}"),
+            },
+        }
+    };
+    let before = changed_lots(&mut host);
     let written = host.call(
         "setting.set",
         json!({"name": "name.max_bytes", "value": "200"}),
@@ -396,9 +419,10 @@ fn mcp_written_setting_reads_back_with_its_source() {
     let (value, position) = get(&mut host, "name.max_bytes");
     assert_eq!(value, "200");
     assert_eq!(position, "session");
-    let status = host.call("engine.host.status", json!({}));
-    assert_eq!(status["status"], json!("done"), "{status}");
-    assert!(status["result"]["changed_lots"] != json!("0"), "{status}");
+    assert!(
+        changed_lots(&mut host) > before,
+        "the write changed a set in a lot"
+    );
 }
 
 #[test]
@@ -407,8 +431,9 @@ fn project_file_checked_at_start() {
         "format = \"t3dd.settings.v1\"\n[values]\n\"name.max_bytes\" = 99999\n",
     ));
     let host = refused.launch(&["--set", "setting.strict_files=true"]);
-    let (status, errors, _) = host.finish();
+    let (status, errors, lines) = host.finish();
     assert!(!status.success(), "a file refused stops the start");
+    assert!(lines.is_empty(), "nothing is served: {lines:?}");
     assert!(errors.contains("engine.file_refused"), "{errors}");
     assert!(errors.contains("settings/project.toml"), "{errors}");
     let read = Project::new(Some(
