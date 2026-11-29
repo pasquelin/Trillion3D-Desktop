@@ -18,10 +18,29 @@ use crate::host::LaunchGrants;
 const PROJECT_FLAG: &str = "--project";
 /// The flag of the scopes granted to the connection of an agent.
 const GRANT_FLAG: &str = "--grant";
+/// The flags the facade reads itself.
+const OWN_FLAGS: &[&str] = &[PROJECT_FLAG, GRANT_FLAG];
 /// The flags the registry reads.
 const REGISTRY_FLAGS: &[&str] = &[SET_FLAG, FACT_FLAG, FILE_FLAG];
+/// Every argument of the host, with the value it takes: what a refused argument lists.
+const HOST_ARGUMENTS: &[(&str, &str)] = &[
+    (PROJECT_FLAG, "<folder>"),
+    (SET_FLAG, "<name>=<value>"),
+    (FILE_FLAG, "<path>"),
+    (FACT_FLAG, "<name>=<value>"),
+    (GRANT_FLAG, "<scopes>"),
+];
 /// The setting `--project` gives: admitted from the command line only.
 pub(super) const PROJECT_SETTING: &str = "engine.project_dir";
+
+/// An argument refused for `why`: the refusal lists the arguments of the host.
+fn not_taken(why: String) -> EngineError {
+    let taken: Vec<String> = HOST_ARGUMENTS
+        .iter()
+        .map(|(flag, value)| format!("{flag} {value}"))
+        .collect();
+    error::argument(&why, &taken.join(", "))
+}
 
 /// What the arguments of a launch give.
 pub struct Launched {
@@ -47,9 +66,9 @@ pub fn read_arguments(
     while at < arguments.len() {
         let argument = arguments[at].as_str();
         let rank = u32::try_from(at).unwrap_or(u32::MAX);
-        let ours = [PROJECT_FLAG, GRANT_FLAG]
-            .into_iter()
-            .find_map(|flag| flag_value(argument, flag).map(|value| (flag, value)));
+        let ours = OWN_FLAGS
+            .iter()
+            .find_map(|&flag| flag_value(argument, flag).map(|value| (flag, value)));
         if let Some((flag, value)) = ours {
             let value = match value {
                 Some(value) => value,
@@ -58,14 +77,14 @@ pub fn read_arguments(
                     arguments
                         .get(at)
                         .map(String::as_str)
-                        .ok_or_else(|| error::argument(format!("{flag} needs a value")))?
+                        .ok_or_else(|| not_taken(format!("{flag} needs a value")))?
                 }
             };
             if flag == PROJECT_FLAG {
                 project = Some((value, rank));
             } else {
                 // Every `--grant` adds its scopes: none replaces another in silence.
-                grants = grants.read(value).map_err(error::argument)?;
+                grants = grants.read(value).map_err(not_taken)?;
             }
             at += 1;
             continue;
@@ -83,12 +102,12 @@ pub fn read_arguments(
                         for_registry.push(value);
                         ranks.push(u32::try_from(at).unwrap_or(u32::MAX));
                     } else {
-                        return Err(error::argument(format!("{argument} needs a value")));
+                        return Err(not_taken(format!("{argument} needs a value")));
                     }
                 }
             }
             None => {
-                return Err(error::argument(format!(
+                return Err(not_taken(format!(
                     "argument {rank}, `{argument}`, is not an argument of the host"
                 )));
             }
@@ -104,7 +123,7 @@ pub fn read_arguments(
     };
     let mut read = read_command_line(&for_registry, index, own);
     if let Some(refused) = read.errors.first() {
-        return Err(error::argument(format!(
+        return Err(not_taken(format!(
             "argument {}: {}: {}",
             in_launch(refused.argument),
             refused.code,
@@ -145,4 +164,28 @@ pub fn project_folder(read: &mut CommandLineRead, working: &Path) -> PathBuf {
         *folder = Box::from(text);
     }
     absolute
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_settings::{DeclIndex, RegistrySettings};
+
+    use super::{OWN_FLAGS, REGISTRY_FLAGS, read_arguments};
+    use crate::boot::error::said;
+
+    /// An argument the host does not take: its refusal lists every argument the host reads.
+    #[test]
+    fn a_refused_argument_lists_every_argument_of_the_host() {
+        let refused = match read_arguments(
+            &[String::from("--unknown")],
+            &DeclIndex::default(),
+            &RegistrySettings::default(),
+        ) {
+            Ok(_) => panic!("an argument the host does not take is refused"),
+            Err(error) => said(&error),
+        };
+        for flag in OWN_FLAGS.iter().chain(REGISTRY_FLAGS) {
+            assert!(refused.contains(flag), "{flag}: {refused}");
+        }
+    }
 }

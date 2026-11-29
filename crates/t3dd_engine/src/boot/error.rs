@@ -60,7 +60,7 @@ macro_rules! refusal {
 
 refusal!(
     ARGUMENT,
-    "the host takes these arguments only: --project <folder>, --set <name>=<value>, --settings-file <path>, --fact <name>=<value>, --grant <scopes>"
+    "give the host only the arguments the refusal lists"
 );
 refusal!(
     TWICE,
@@ -93,9 +93,13 @@ fn refused(
     EngineError::new(code, ErrorMessage::built(template, text, Vec::new()))
 }
 
-/// An argument refused.
-pub fn argument(text: String) -> EngineError {
-    refused(ARGUMENT_INVALID, &ARGUMENT, text)
+/// An argument refused for `why`, the arguments the host takes, `taken`, listed.
+pub fn argument(why: &str, taken: &str) -> EngineError {
+    refused(
+        ARGUMENT_INVALID,
+        &ARGUMENT,
+        format!("{why}; the host takes these arguments only: {taken}"),
+    )
 }
 
 /// A key declared by two sets, both named.
