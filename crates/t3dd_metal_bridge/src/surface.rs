@@ -863,8 +863,8 @@ pub struct BridgeSurface {
     /// waits for nothing.
     core: Arc<ServiceHome>,
     missed: u64,
-    acquire_expired: u64,
-    last_acquire_wait_ns: u64,
+    /// The acquisitions without a link that expired, and the wait of the last.
+    acquisitions: AcquireCounts,
     /// What it keeps of the times of its presentations.
     mode: PresentedTimesMode,
     /// The images presented kept until their time, and the history of the times (P149).
@@ -958,12 +958,31 @@ pub fn create_surface(
             queues,
             core: Arc::clone(device.service_home()),
             missed: 0,
-            acquire_expired: 0,
-            last_acquire_wait_ns: 0,
+            acquisitions: AcquireCounts::default(),
             mode: times.mode,
             times: TimeKeeper::new(images, times.history_images.get()),
         })
     })
+}
+
+/// The counts of the acquisitions without a link (F21; amendment 5, line 8): the decision,
+/// apart from the native call, so that the tests try it by values (amendment 6, line 5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct AcquireCounts {
+    /// Acquisitions whose `nextDrawable` gave no image within the bound of the layer.
+    expired: u64,
+    /// The wait of the last, in nanoseconds of the clock of Core Animation.
+    last_wait_ns: u64,
+}
+
+impl AcquireCounts {
+    /// An acquisition that gave an image or not, after a wait of `waited` seconds.
+    fn note(&mut self, given: bool, waited: f64) {
+        self.last_wait_ns = nanoseconds(waited);
+        if !given {
+            self.expired += 1;
+        }
+    }
 }
 
 /// Fixed (format): the nanoseconds of a second, to give a wait of the clock of Core Animation, in
@@ -1120,8 +1139,8 @@ impl BridgeSurface {
     pub fn counters(&self) -> SurfaceCounters {
         SurfaceCounters {
             missed: self.missed,
-            acquire_expired: self.acquire_expired,
-            last_acquire_wait_ns: self.last_acquire_wait_ns,
+            acquire_expired: self.acquisitions.expired,
+            last_acquire_wait_ns: self.acquisitions.last_wait_ns,
             past_times: self.shared.past_times.load(Ordering::Relaxed),
             link_refused: self.shared.refused.load(Ordering::Relaxed),
             delegate_off_main: self.shared.delegate_off_main.load(Ordering::Relaxed),
@@ -1369,10 +1388,8 @@ impl BridgeSurface {
                 None => {
                     let began = CACurrentMediaTime();
                     let made = self.layer.0.nextDrawable().map(LayerImage);
-                    self.last_acquire_wait_ns = nanoseconds(CACurrentMediaTime() - began);
-                    if made.is_none() {
-                        self.acquire_expired += 1;
-                    }
+                    self.acquisitions
+                        .note(made.is_some(), CACurrentMediaTime() - began);
                     made.map(|image| (image, None))
                 }
             };
@@ -1709,5 +1726,27 @@ impl DisplayLinkControl {
             link.setPreferredFrameRateRange(range);
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `expired_acquisition_is_counted` (amendment 6, line 5): an acquisition whose `nextDrawable`
+    /// gave no image is counted, with its wait; one that gave an image sets the wait only; a wait
+    /// below zero or not a number is none. The expiry itself, a bound of the layer, is kept by the
+    /// fiche, `examples/p2-fenetre` and `bench/pacing`.
+    #[test]
+    fn expired_acquisition_is_counted() {
+        let mut counts = AcquireCounts::default();
+        counts.note(true, 0.002);
+        assert_eq!((counts.expired, counts.last_wait_ns), (0, 2_000_000));
+        counts.note(false, 1.0);
+        assert_eq!((counts.expired, counts.last_wait_ns), (1, 1_000_000_000));
+        counts.note(false, f64::NAN);
+        assert_eq!((counts.expired, counts.last_wait_ns), (2, 0));
+        counts.note(true, -1.0);
+        assert_eq!((counts.expired, counts.last_wait_ns), (2, 0));
     }
 }
