@@ -1049,10 +1049,7 @@ impl Registry {
         envelope.fail(refused);
         envelope.release_prepared();
         if waits && let Some(source) = source {
-            let invocation = envelope.invocation;
-            source
-                .waits
-                .retain(|waiting| waiting.invocation != invocation);
+            source.drop_wait(envelope.invocation);
         }
         CallTicket::Ready(envelope)
     }
