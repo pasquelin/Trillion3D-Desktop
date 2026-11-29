@@ -35,3 +35,5 @@ pub mod service;
 pub mod settings;
 pub mod step;
 pub mod track;
+
+pub use settings::SETTING_SETS;

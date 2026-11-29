@@ -8,7 +8,7 @@
 
 use t3dd_base::{MS_PER_SECOND, Rate};
 use t3dd_reflect::Reflect;
-use t3dd_settings::{Settings, SettingsBuilder, SettingsError};
+use t3dd_settings::{SettingSetDecl, Settings, SettingsBuilder, SettingsError};
 
 use super::{
     FrameClockSourceSettings, FrameFamilySettings, FrameIdleSettings, FrameLockstepSettings,
@@ -18,33 +18,39 @@ use super::{
 };
 use crate::step::FRAME_MODULE;
 
-/// Declares every set `frame.*` of the crate in `builder`, under the module `frame`, for a host
-/// with no conductor and no track: the settings there are checked and shown, and no value of
-/// the scope `track` can be set, for want of a track. A host that runs a conductor does not
-/// call it: it inscribes only the sets whose every setting has a reader at its scope.
+/// Every set `frame.*` this crate declares, once each, in the order `declare_sets_to_show`
+/// inscribes them: the list a host reads, never copied. A set enters it in the work that
+/// declares it.
+pub static SETTING_SETS: &[&SettingSetDecl] = &[
+    FrameTimeSettings::DECL,
+    FrameTracksSettings::DECL,
+    FramePipelineSettings::DECL,
+    FrameSimSettings::DECL,
+    FrameVariableStepSettings::DECL,
+    FrameLockstepSettings::DECL,
+    FrameMailboxSettings::DECL,
+    FrameClockSourceSettings::DECL,
+    FrameOutputSettings::DECL,
+    FramePacingSettings::DECL,
+    FrameWaitSettings::DECL,
+    FrameFamilySettings::DECL,
+    FrameReloadSettings::DECL,
+    FrameIdleSettings::DECL,
+    FrameInterpolationBlendSettings::DECL,
+    FrameWaitHelperSettings::DECL,
+];
+
+/// Declares every set of `SETTING_SETS` in `builder`, under the module `frame`, and nothing
+/// else, for a host with no conductor and no track: the settings there are checked and shown,
+/// and no value of the scope `track` can be set, for want of a track. A host that runs a
+/// conductor does not call it: it inscribes only the sets whose every setting has a reader at
+/// its scope.
 ///
 /// # Errors
 ///
 /// What the builder refuses (a name declared twice).
 pub fn declare_sets_to_show(builder: &mut SettingsBuilder) -> Result<(), SettingsError> {
-    for decl in [
-        FrameTimeSettings::DECL,
-        FrameTracksSettings::DECL,
-        FramePipelineSettings::DECL,
-        FrameSimSettings::DECL,
-        FrameVariableStepSettings::DECL,
-        FrameLockstepSettings::DECL,
-        FrameMailboxSettings::DECL,
-        FrameClockSourceSettings::DECL,
-        FrameOutputSettings::DECL,
-        FramePacingSettings::DECL,
-        FrameWaitSettings::DECL,
-        FrameFamilySettings::DECL,
-        FrameReloadSettings::DECL,
-        FrameIdleSettings::DECL,
-        FrameInterpolationBlendSettings::DECL,
-        FrameWaitHelperSettings::DECL,
-    ] {
+    for decl in SETTING_SETS {
         builder.add_set(FRAME_MODULE, decl)?;
     }
     Ok(())
@@ -114,4 +120,50 @@ pub struct FrameWaitHelperSettings {
               sources = "platform", writer = author,
               takes_effect = reload(host, reason = "the helpers are made when the host builds the wait"))]
     pub helper_threads: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::{HostKind, HostProfile};
+    use t3dd_settings::SettingsBuilder;
+
+    use super::{SETTING_SETS, declare_sets_to_show};
+
+    /// The published list holds each set once, and the inscription to show them inscribes it
+    /// whole, and nothing else.
+    #[test]
+    fn sets_to_show_are_all_declared() {
+        for (rank, set) in SETTING_SETS.iter().enumerate() {
+            let twice = SETTING_SETS
+                .iter()
+                .skip(rank + 1)
+                .any(|other| other.type_name == set.type_name);
+            assert!(!twice, "{} is listed once", set.type_name);
+        }
+        let frozen = |show: bool| {
+            let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+            if show && let Err(error) = declare_sets_to_show(&mut builder) {
+                panic!("the sets frame.* are taken: {error}");
+            }
+            match builder.freeze() {
+                Ok((registry, _)) => registry,
+                Err(error) => panic!("the registry of settings freezes: {error}"),
+            }
+        };
+        let registry = frozen(true);
+        for set in SETTING_SETS {
+            assert!(
+                registry.current(set, None).is_some(),
+                "{} inscribed",
+                set.type_name
+            );
+        }
+        // Beside what a registry declares by itself, the settings of the list, no other.
+        let listed: usize = SETTING_SETS.iter().map(|set| set.settings.len()).sum();
+        assert_eq!(
+            registry.decl_index().len(),
+            frozen(false).decl_index().len() + listed,
+            "nothing inscribed beyond the list"
+        );
+    }
 }

@@ -21,6 +21,8 @@ pub use conductor::{
     FrameSimSettings, FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings,
     FrameWaitSettings,
 };
-pub use history::{FrameInterpolationBlendSettings, FrameWaitHelperSettings, declare_sets_to_show};
+pub use history::{
+    FrameInterpolationBlendSettings, FrameWaitHelperSettings, SETTING_SETS, declare_sets_to_show,
+};
 pub use idle::FrameIdleSettings;
 pub use service::{FrameFamilySettings, FrameReloadSettings};
