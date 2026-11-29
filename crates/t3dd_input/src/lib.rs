@@ -45,11 +45,14 @@ pub mod codes {
         pub RING_FULL = "input.ring_full"
     );
     t3dd_base::error_code!(
-        /// An element past what a device slot holds, or a kind that cannot be injected.
+        /// An element past what a device slot holds, or a kind the injection does not carry (a
+        /// touch, a text): inject a key, a button, an axis, a motion or a wheel, with a code
+        /// within the elements of the device.
         pub UNKNOWN_CODE = "input.unknown_code"
     );
     t3dd_base::error_code!(
-        /// Every slot of the table of the devices is taken: the device is not read.
+        /// Every slot of the table of the devices is taken: the device is not read. Detach a
+        /// device, or raise `input.devices.max` (taken when the module starts again).
         pub DEVICE_TABLE_FULL = "input.device_table_full"
     );
 

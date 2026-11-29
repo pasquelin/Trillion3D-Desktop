@@ -40,12 +40,14 @@ pub struct InjectionId(pub u64);
 /// Why an injection was refused.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum InputError {
-    /// The injection queue is full (`input.ring_full`): retry after the next step.
+    /// The injection queue is full (`input.ring_full`): retry after the next step, or inject
+    /// fewer events per call.
     RingFull,
     /// The element is past what a device slot holds, or the kind cannot be injected
     /// (`input.unknown_code`).
     UnknownCode,
-    /// The table of the devices is full (`input.device_table_full`).
+    /// The table of the devices is full (`input.device_table_full`): detach a device, or raise
+    /// `input.devices.max`.
     DeviceTableFull,
 }
 
