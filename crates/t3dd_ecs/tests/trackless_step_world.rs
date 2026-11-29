@@ -260,3 +260,22 @@ fn open_step_allocates_nothing() -> Outcome {
     }
     Ok(())
 }
+
+/// Reading the least deadline of a graph allocates nothing: what the end of the last step of a
+/// lot reads.
+#[test]
+fn next_deadline_allocates_nothing() -> Outcome {
+    let mut world = TestWorld::new(&[], &[], &machine::rules())?;
+    track_step(&mut world, at(0))?;
+    world.run(&ASKS_FAR)?;
+    world.run(&ASKS_NEAR)?;
+    world.run(&ASKS_NONE)?;
+    let mut least = None;
+    let allocations = allocation_counter::measure(|| {
+        least = world.next_deadline(GraphSlot::TESTS);
+    })
+    .count_total;
+    assert_eq!(least, Some(TickIndex(NEAR)));
+    assert_eq!(allocations, 0);
+    Ok(())
+}
