@@ -37,7 +37,7 @@ use objc2_metal::{MTLCopyAllDevices, MTLDevice, MTLGPUFamily, MTLResidencySet};
 
 use crate::BridgeError;
 use crate::epoch::Epochs;
-use crate::event::{QueueEvents, WatchHold, Watcher};
+use crate::event::{QueueEvents, SystemClock, WatchHold, Watcher};
 use crate::memory::{
     self, BindTable, BufferDesc, BufferObject, BufferUsage, HeapCreator, HeapDesc, MemoryKind,
     MemoryLimits, NativeObject, NewHeap, ReturnedHeap, SharedBuffer, TextureDesc, ViewDesc,
@@ -1004,7 +1004,9 @@ impl Drop for BridgeDevice {
         self.watch.stop_arming();
         let deadline = Instant::now() + self.close_wait;
         let done = self.wait_all_done(deadline)
-            && self.watch.notifications_done_by(deadline, self.close_step);
+            && self
+                .watch
+                .notifications_done_by(deadline, self.close_step, &mut SystemClock);
         // What a service point let go held: given back, or kept and counted (P183).
         let mut kept = self.service_home.close(done);
         if done {
@@ -3787,17 +3789,85 @@ mod tests {
         }
     }
 
-    /// `close_waits_for_notification_blocks_by_steps` (§3.11, F3, P81): the wait of the
-    /// destruction for the blocks of the notifications reads their count once when none is in
-    /// flight; with one that never ends, it says so only at its deadline, never before, sleeping by
-    /// steps, so reading at most once per step and twice more; with one that another thread ends,
-    /// it ends at most one read, so one step, later. A step of zero, which would spin, is refused
-    /// at the opening.
+    /// A clock the test drives, for the wait of the destruction: each sleep moves its time by
+    /// the duration asked, and nothing else does; it counts the reads of its time, one per read of
+    /// a count not zero, and fails past `most_reads`; at the sleep `lower_at`, it ends the
+    /// notification in flight, as a block would.
+    struct DrivenClock<'a> {
+        now: Instant,
+        reads: u64,
+        most_reads: u64,
+        sleeps: u64,
+        lower_at: Option<(u64, &'a WatchHold)>,
+    }
+
+    impl DrivenClock<'_> {
+        fn new(now: Instant, most_reads: u64) -> Self {
+            Self {
+                now,
+                reads: 0,
+                most_reads,
+                sleeps: 0,
+                lower_at: None,
+            }
+        }
+    }
+
+    impl crate::event::CloseClock for DrivenClock<'_> {
+        fn now(&mut self) -> Instant {
+            self.reads += 1;
+            assert!(
+                self.reads <= self.most_reads,
+                "more reads than steps: it spins"
+            );
+            self.now
+        }
+
+        fn sleep(&mut self, duration: Duration) {
+            self.now += duration;
+            self.sleeps += 1;
+            if let Some((sleep, hold)) = self.lower_at
+                && sleep == self.sleeps
+            {
+                hold.set_in_flight(0);
+            }
+        }
+    }
+
+    /// The clock of the system, its reads counted.
+    struct CountedSystemClock {
+        reads: u64,
+    }
+
+    impl crate::event::CloseClock for CountedSystemClock {
+        fn now(&mut self) -> Instant {
+            self.reads += 1;
+            SystemClock.now()
+        }
+
+        fn sleep(&mut self, duration: Duration) {
+            SystemClock.sleep(duration);
+        }
+    }
+
+    /// `close_waits_for_notification_blocks_by_steps` (§3.11, F3, P81), on a clock the test
+    /// drives, so that no delay nor load decides. Nothing in flight: the wait ends at its first
+    /// read. One notification that never ends: it says so exactly at its deadline, a thousand
+    /// steps and a half (between two steps, so that a sleep past it shows), never before, reading
+    /// at most once per step and twice more. One ended by the test during the step `k`: it ends
+    /// at the next read, one step later at most. A step of zero, which would spin, is refused at
+    /// the opening. Then on the clock of the system, so that it is tried too: a deadline of two
+    /// steps, never said before it, with at most two reads more than the steps gone (a loaded
+    /// machine sleeps longer and reads less).
     #[test]
     fn close_waits_for_notification_blocks_by_steps() {
-        /// The step of the test, and the deadline of the case that never ends.
+        /// The step of the test, and the steps of the deadline of the case that never ends.
         const STEP: Duration = Duration::from_millis(1);
-        const DEADLINE: Duration = Duration::from_millis(20);
+        const STEPS: u32 = 1000;
+        /// The step during which the test ends the notification in flight.
+        const LOWERED_AT: u32 = 7;
+        /// The steps of the deadline on the clock of the system.
+        const SYSTEM_STEPS: u32 = 2;
         let Some(adapter) = adapter() else {
             return;
         };
@@ -3811,41 +3881,45 @@ mod tests {
         );
         let opened = open(adapter.registry_id, &options(ApiPath::Metal3)).must();
         let hold = &opened.device.watch;
-        let reads = hold.close_reads();
-        assert!(hold.notifications_done_by(Instant::now() + DEADLINE, STEP));
-        assert_eq!(hold.close_reads(), reads + 1, "nothing in flight: one read");
-        hold.set_in_flight(1);
-        let reads = hold.close_reads();
-        let began = Instant::now();
-        assert!(!hold.notifications_done_by(began + DEADLINE, STEP));
-        assert!(began.elapsed() >= DEADLINE, "said before its deadline");
-        let most = u64::try_from(DEADLINE.as_nanos() / STEP.as_nanos()).must() + 2;
-        assert!(
-            hold.close_reads() - reads <= most,
-            "more reads than steps: it spins"
+        let start = Instant::now();
+        let deadline = start + STEP * STEPS + STEP / 2;
+        let most_reads = u64::from(STEPS) + 2;
+        let mut clock = DrivenClock::new(start, most_reads);
+        assert!(hold.notifications_done_by(deadline, STEP, &mut clock));
+        assert_eq!(
+            (clock.reads, clock.sleeps),
+            (0, 0),
+            "nothing in flight: one read"
         );
-        let ending = hold.share();
-        let before = hold.close_reads();
-        let (lowered_at, done) = std::thread::scope(|scope| {
-            let lowering = scope.spawn(move || {
-                // Once the wait slept a step; the delay only bounds a fault.
-                let start = Instant::now();
-                while ending.close_reads() < before + 2 {
-                    assert!(start.elapsed() < FAULT_DELAY, "the wait never read");
-                    std::thread::yield_now();
-                }
-                let lowered_at = ending.close_reads();
-                ending.set_in_flight(0);
-                lowered_at
-            });
-            let done = hold.notifications_done_by(Instant::now() + FAULT_DELAY, STEP);
-            (lowering.join().must(), done)
-        });
-        assert!(done, "the block that ended is seen");
-        // The read counted before the end may have seen the count up: one read more after it.
+        hold.set_in_flight(1);
+        let mut clock = DrivenClock::new(start, most_reads);
+        assert!(!hold.notifications_done_by(deadline, STEP, &mut clock));
+        assert_eq!(
+            clock.now, deadline,
+            "said before its deadline, or slept past it"
+        );
+        let mut clock = DrivenClock {
+            lower_at: Some((u64::from(LOWERED_AT), hold)),
+            ..DrivenClock::new(start, most_reads)
+        };
+        assert!(hold.notifications_done_by(deadline, STEP, &mut clock));
+        assert_eq!(
+            clock.now,
+            start + STEP * LOWERED_AT,
+            "the end is not seen at the next read"
+        );
+        hold.set_in_flight(1);
+        let mut system = CountedSystemClock { reads: 0 };
+        let began = Instant::now();
+        assert!(!hold.notifications_done_by(began + STEP * SYSTEM_STEPS, STEP, &mut system));
+        let elapsed = began.elapsed();
+        hold.set_in_flight(0);
+        assert!(elapsed >= STEP * SYSTEM_STEPS, "said before its deadline");
+        assert!(elapsed < FAULT_DELAY, "the wait never ended");
+        let steps_gone = u64::try_from(elapsed.as_nanos() / STEP.as_nanos()).must();
         assert!(
-            hold.close_reads() <= lowered_at + 2,
-            "more than one read after the end"
+            system.reads <= steps_gone + 2,
+            "more reads than steps: it spins"
         );
     }
 
