@@ -44,8 +44,8 @@ t3dd_base::error_code!(
     pub UNKNOWN = "module.unknown"
 );
 t3dd_base::error_code!(
-    /// A preparation ended without giving its outcome — it was dropped, or its scheduler
-    /// stopped: the module stays off, and what it opened is closed.
+    /// A preparation ended without giving its outcome — it panicked, was dropped, or its
+    /// scheduler stopped: the module stays off, and what it opened is closed.
     pub PREPARE_INTERRUPTED = "module.prepare_interrupted"
 );
 t3dd_base::error_code!(

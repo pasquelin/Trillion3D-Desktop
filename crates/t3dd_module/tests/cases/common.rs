@@ -83,6 +83,8 @@ pub enum Fault {
     None,
     /// Its preparation fails.
     Prepare,
+    /// Its preparation panics.
+    PreparePanics,
     /// Its installation fails.
     Install,
     /// Its stop gives nothing back.
@@ -175,6 +177,10 @@ impl ModuleDefinition for Witness {
         if self.fault == Fault::Prepare {
             return Err(witness_failure());
         }
+        assert!(
+            self.fault != Fault::PreparePanics,
+            "the witness panics on purpose"
+        );
         Ok(Box::new(*self))
     }
 }

@@ -3,10 +3,13 @@
 //! capacity — one place per module present, and a module has one preparation at most in
 //! flight — and wakes whoever waits: node S3, and the facade at the start of the host.
 //!
-//! A preparation always gives an outcome: the job holds it until it is given, and a job
-//! dropped before — dropped without running, or its scheduler stopped — gives the outcome
-//! « interrupted » as it drops (`module.prepare_interrupted`).
+//! A preparation always gives an outcome. One that panics is caught by the job that runs it,
+//! through the safe interface of the standard library, on a cold path (once per switch-on): it
+//! gives the outcome « interrupted » (`module.prepare_interrupted`), and the worker goes back
+//! to its loop. The job holds its outcome until it is given, and a job dropped before —
+//! dropped without running, or its scheduler stopped — gives « interrupted » as it drops.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
@@ -110,7 +113,18 @@ impl SteppedJob for PrepareJob {
             (&self.opener, &self.facts_out),
             ctx,
         );
-        let prepared = self.present.module.prepare(&mut context);
+        let module = self.present.module;
+        // What the panic left half built is dropped with the unwinding; nothing of it is read.
+        let prepared = catch_unwind(AssertUnwindSafe(|| module.prepare(&mut context)))
+            .unwrap_or_else(|_| {
+                t3dd_journal::journal!(
+                    error,
+                    "module",
+                    "the preparation of the module {} panicked (panicked: yes): it is interrupted",
+                    self.present.name.0
+                );
+                Err(interrupted(self.present.name))
+            });
         let took = self.clock.now().saturating_since(started);
         self.given = true;
         self.outcomes.give(
@@ -135,20 +149,25 @@ impl Drop for PrepareJob {
             return;
         }
         let name = self.present.name;
-        let interrupted = EngineError::new(
-            codes::PREPARE_INTERRUPTED,
-            t3dd_base::message!(
-                "the preparation of the module {module} ended without its outcome: it was dropped, or its scheduler stopped",
-                module = name.0
-            ),
-        );
         self.outcomes.give(
             name,
             Outcome {
                 place: self.place,
-                prepared: Err(interrupted),
+                prepared: Err(interrupted(name)),
                 took: NanoDuration(0),
             },
         );
     }
+}
+
+/// The outcome of a preparation of `module` that ended without its own: it panicked, was
+/// dropped, or its scheduler stopped.
+fn interrupted(module: ModuleName) -> EngineError {
+    EngineError::new(
+        codes::PREPARE_INTERRUPTED,
+        t3dd_base::message!(
+            "the preparation of the module {module} ended without its outcome: it panicked, was dropped, or its scheduler stopped",
+            module = module.0
+        ),
+    )
 }

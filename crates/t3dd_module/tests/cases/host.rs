@@ -124,6 +124,33 @@ fn failed_preparation_installs_nothing() -> Outcome {
     Ok(())
 }
 
+static PANIC_LOG: Log = Log::new();
+static PANICKING: Witness = Witness {
+    fault: Fault::PreparePanics,
+    ..witness("panicking", &PANIC_LOG)
+};
+static P_PANICKING: PresentModule = present("panicking", &[], &PANICKING);
+static AFTER_PANIC: Witness = witness("after_panic", &PANIC_LOG);
+static P_AFTER_PANIC: PresentModule = present("after_panic", &[], &AFTER_PANIC);
+
+/// A preparation that panics: the start fails, naming the module; the one worker of service that ran it lives on — the next preparation runs
+/// on it — and the scheduler stops.
+#[test]
+fn panicking_preparation_fails_the_start() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    PANIC_LOG.restart(4);
+    let Err(error) = prepared_host(&[&P_PANICKING], true, &scheduler, &commands) else {
+        return Err("a start whose preparation panics succeeded".into());
+    };
+    assert_eq!(error.code, codes::STEP_FAILED);
+    assert!(error.to_string().contains("panicking"), "{error}");
+    prepared_host(&[&P_AFTER_PANIC], true, &scheduler, &commands)?;
+    assert_eq!(PANIC_LOG.of(Step::Prepare), ["panicking", "after_panic"]);
+    scheduler.stop();
+    Ok(())
+}
+
 /// `declare` gives the same value at each call, its systems included.
 #[test]
 fn declare_replays_identically() -> Outcome {
