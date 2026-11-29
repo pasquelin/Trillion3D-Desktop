@@ -525,6 +525,10 @@ pub struct StatusReport {
     pub timers_fired: u64,
     /// The periods a late round skipped.
     pub timer_periods_skipped: u64,
+    /// The priming tasks enlisted and live (`task.priming.list`).
+    pub primings_live: u32,
+    /// Those not played yet by every thread counted.
+    pub primings_pending: u32,
 }
 
 /// `task.status`, read off the frame.
@@ -538,6 +542,7 @@ pub(crate) fn status_of(scheduler: &Scheduler) -> StatusReport {
     if jobs.paused_for_heat {
         paused_for.push("heat".to_owned());
     }
+    let (primings_live, primings_pending) = crate::priming::status(&scheduler.shared);
     StatusReport {
         frame_workers: status.counts.frame,
         service_workers: status.counts.service,
@@ -579,6 +584,8 @@ pub(crate) fn status_of(scheduler: &Scheduler) -> StatusReport {
         timer_rounds: status.timers.rounds,
         timers_fired: status.timers.fired,
         timer_periods_skipped: status.timers.skipped_periods,
+        primings_live,
+        primings_pending,
     }
 }
 
@@ -1287,6 +1294,10 @@ pub struct WorkerEntry {
     pub queue_bytes: u64,
     /// Its counters.
     pub counters: Vec<CounterValue>,
+    /// The number of the last priming task it played, every one before it played or gone.
+    pub last_priming: u64,
+    /// Whether a request of priming waits for it.
+    pub priming_asked: bool,
 }
 
 /// What `task.worker.list` answers.
@@ -1326,6 +1337,7 @@ fn worker_entry(
         slot.occupant(),
         Occupant::FrameWorker | Occupant::ServiceWorker
     );
+    let (last_priming, priming_asked) = crate::priming::of_participant(slot);
     WorkerEntry {
         participant: wide(place),
         role: role.to_owned(),
@@ -1351,6 +1363,8 @@ fn worker_entry(
             .map(|queue| wide(queue.capacity()).saturating_mul(entry_bytes))
             .sum(),
         counters: counter_values(|counter| slot.counters.get(counter)),
+        last_priming,
+        priming_asked,
     }
 }
 

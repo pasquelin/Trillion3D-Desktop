@@ -22,13 +22,15 @@ use t3dd_collections::ContentHash;
 use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, Registry, TopicDecl, TopicId};
 
 use super::declared::{
-    BATCH_OVERRAN, CLASS_REFUSED, GRAPH_INSTALLED, OVERFLOWED, RUN_FAILED, STEP_OVERRAN,
-    SYSTEM_RESUMED, SYSTEM_SUSPENDED, THROTTLED, TOPOLOGY_CHANGED, UNTHROTTLED, WORKERS_CHANGED,
+    BATCH_OVERRAN, CLASS_REFUSED, GRAPH_INSTALLED, OVERFLOWED, PRIMING_FAILED, PRIMING_PLAYED,
+    RUN_FAILED, STEP_OVERRAN, SYSTEM_RESUMED, SYSTEM_SUSPENDED, THROTTLED, TOPOLOGY_CHANGED,
+    UNTHROTTLED, WORKERS_CHANGED,
 };
 
 use crate::diagnostics::{Signal, version_bits, word_node, word_pair};
 use crate::graph::SuspendedSystem;
 use crate::participant::{Scheduler, ThrottleReading, put_cell};
+use crate::priming::PrimingEnd;
 
 /// The words of an event of the domain, as the reader of events gives them: for
 /// `task.system_resumed`, `{slot, generation, node, name, module}`, the name and the module by
@@ -211,9 +213,12 @@ impl StateTopic {
 /// together are told once, with the last one's words; the overflows and the overruns at most
 /// once per `task.overflow_report_interval_ms` each. It also writes to the journal the stacks
 /// of the panics captured since its last call, their symbols resolved here, off the frame
-/// (amendment 25 point 13).
+/// (amendment 25 point 13). The ends of the priming tasks — played by every thread counted,
+/// failed — are told once each: one read of a counter while none waits (amendment 31 point 2).
 pub struct TaskEvents {
     topics: [Option<TopicId>; STATE_TOPICS.len()],
+    primed: Option<TopicId>,
+    priming_failed: Option<TopicId>,
     seen: [u64; STATE_TOPICS.len()],
     told_at: [Option<Nanos>; STATE_TOPICS.len()],
     stacks_seen: u64,
@@ -224,6 +229,8 @@ impl TaskEvents {
     pub fn new(registry: &Registry, scheduler: &Scheduler) -> Self {
         let mut events = Self {
             topics: STATE_TOPICS.map(|(_, decl)| registry.topic(decl.name)),
+            primed: registry.topic(PRIMING_PLAYED.name),
+            priming_failed: registry.topic(PRIMING_FAILED.name),
             seen: [0; STATE_TOPICS.len()],
             told_at: [None; STATE_TOPICS.len()],
             stacks_seen: 0,
@@ -286,7 +293,69 @@ impl TaskEvents {
                 emitted += 1;
             }
         }
+        crate::priming::tell_ends(shared, |end| {
+            let (topic, words) = priming_words(self.primed, self.priming_failed, &end);
+            if let Some(id) = topic
+                && registry.subscribers(id) > 0
+                && registry.emit(
+                    id,
+                    t3dd_command::MAIN_TRACK,
+                    TickIndex(0),
+                    InvocationId::NONE,
+                    words,
+                )
+            {
+                emitted += 1;
+            }
+        });
         emitted
+    }
+}
+
+/// The topic and the words of the end of a priming task: `task.priming.played`, `{module, task,
+/// number, threads}`; `task.priming.failed`, `{module, task, number, fault, participant,
+/// panicked}` — the module, the task and the fault by the heads of the hashes of their texts,
+/// panicked 1 for a panic.
+fn priming_words(
+    played: Option<TopicId>,
+    failed: Option<TopicId>,
+    end: &PrimingEnd,
+) -> (Option<TopicId>, Words) {
+    match *end {
+        PrimingEnd::Played {
+            module,
+            task,
+            number,
+            workers,
+        } => (
+            played,
+            [
+                name_head(module.0),
+                name_head(task),
+                number,
+                u64::from(workers),
+                0,
+                0,
+            ],
+        ),
+        PrimingEnd::Failed {
+            module,
+            task,
+            number,
+            code,
+            participant,
+            panicked,
+        } => (
+            failed,
+            [
+                name_head(module.0),
+                name_head(task),
+                number,
+                name_head(code.as_str()),
+                u64::try_from(participant).unwrap_or(u64::MAX),
+                u64::from(panicked),
+            ],
+        ),
     }
 }
 

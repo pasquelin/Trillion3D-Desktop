@@ -1850,6 +1850,21 @@ pub struct TaskTimerSettings {
     pub tolerance_fraction: f64,
 }
 
+/// The settings of the domain `task.priming`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "task.priming_settings", version = 1, default)]
+#[settings(domain = "task.priming", group = none)]
+pub struct TaskPrimingSettings {
+    /// The cases of the table of the priming tasks, made at start; 0: no table, every
+    /// enlistment refused (`task.priming_table_full`). About 64 bytes a case.
+    #[reflect(range(0..=256), unit = "count(enlistments)")]
+    #[setting(default = 8, machine = none,
+              origin = "reasoning: one module enlists one in this generation (the graphics card, one boundary active at once); 8 leaves room for the modules that would keep a state per thread too",
+              sources = "project", writer = author,
+              takes_effect = reload(host, reason = "the table of the priming tasks is made at start, and nothing allocates after"))]
+    pub max_entries: u32,
+}
+
 /// The settings of the domain `task.background`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.background_settings", version = 1, default)]
@@ -2321,6 +2336,8 @@ pub struct TaskSettingSets {
     pub ports: TaskPortsSettings,
     /// `task.timer.*`.
     pub timer: TaskTimerSettings,
+    /// `task.priming.*`.
+    pub priming: TaskPrimingSettings,
     /// `task.background.*`.
     pub background: TaskBackgroundSettings,
     /// `task.steal.*`.
@@ -2379,6 +2396,7 @@ pub const TASK_SETS: &[&SettingSetDecl] = &[
     GraphTableSettings::DECL,
     TaskPortsSettings::DECL,
     TaskTimerSettings::DECL,
+    TaskPrimingSettings::DECL,
     TaskBackgroundSettings::DECL,
     TaskStealSettings::DECL,
     TaskPerfHintSettings::DECL,
@@ -2583,6 +2601,7 @@ impl TaskSettingSets {
                 tolerance_fraction: self.timer.tolerance_fraction,
                 service_timer_slack_us: self.service.timer_slack_us,
             },
+            priming_max_entries: self.priming.max_entries,
             jobs: JobConfig {
                 job_slots: count(authored("task.job_slots"), task.job_slots),
                 job_slots_rule: self.job_slots.rule(),

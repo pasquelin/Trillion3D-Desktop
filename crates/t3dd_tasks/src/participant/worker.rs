@@ -231,6 +231,9 @@ pub(crate) struct WorkerStart {
     pub(crate) thread_place: usize,
     /// The units `task.pin_workers` gives it; `None`: not placed.
     pub(crate) placed_on: Option<WorkerPlacement>,
+    /// The number of priming published when it took its place: it plays every enlistment up to
+    /// it before its first task.
+    pub(crate) published: u64,
 }
 
 /// Starts a worker of `family` in place `place`, through the provider.
@@ -262,14 +265,23 @@ pub(crate) fn spawn_worker(
         Family::Frame => Occupant::FrameWorker,
         Family::Service => Occupant::ServiceWorker,
     };
-    slot.state
-        .departure
-        .store(super::STAYING, Ordering::Release);
-    // Born at rest, a worker of service; a worker of frame has no mark, nothing reads it.
-    if family == Family::Service {
-        slot.state.resting.store(true, Ordering::Release);
-    }
-    slot.state.occupant.store(occupant as u8, Ordering::Release);
+    // Its number played to zero, its word of departure written whole — a request of priming
+    // left on the place is cleared, since the birth reads the number published after —, then
+    // its occupant, a barrier, and the number published read (amendment 31 point 4).
+    let published = crate::priming::take_place::<Hardware>(
+        &slot.state.played,
+        || {
+            slot.state
+                .departure
+                .store(super::STAYING, Ordering::Release);
+            // Born at rest, a worker of service; a worker of frame has no mark, nothing reads it.
+            if family == Family::Service {
+                slot.state.resting.store(true, Ordering::Release);
+            }
+            slot.state.occupant.store(occupant as u8, Ordering::Release);
+        },
+        shared.priming.published(),
+    );
     slot.state.thread_place.store(
         u64::try_from(enlisted.at).unwrap_or(0) + 1,
         Ordering::Release,
@@ -281,6 +293,7 @@ pub(crate) fn spawn_worker(
         family,
         thread_place: enlisted.at,
         placed_on,
+        published,
     };
     let spawned = shared
         .provider
@@ -352,19 +365,24 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         leave(shared, place, start.thread_place);
         return;
     }
+    // Born, it plays the priming tasks published before its birth, before its first search: a
+    // worker of service is back at work already (amendment 31 point 5).
+    crate::priming::play_born(shared, place, start.published);
     let mut seeker = super::Seeker::new(place, slot.occupant());
     let mut joined_epoch = 0_u64;
     let mut searching = false;
     // It kept time in its last sleep and left the role when it woke.
     let mut left_keeper = false;
-    loop {
-        // Asked to leave, it decides here, at its rest; kept by a growth meanwhile, it stays.
-        if stop_seen_at_work::<Hardware>(&shared.stopping)
-            || (slot.state.departure_asked() && slot.state.decide_to_leave())
-        {
+    // A request of priming its look saw after a task of an image, or with no task in hand:
+    // played at its rest. Written only while a request waits, never per task.
+    let mut play_at_rest = false;
+    'turns: loop {
+        // The look of a turn with no task in hand (its birth, a rest, a measure): a request of
+        // priming waits for its rest, so that a worker woken for a task runs it first.
+        if ends_turn(shared, place, None, &mut play_at_rest) {
             break;
         }
-        if let Some(found) = seeker.find(shared) {
+        while let Some(found) = seeker.find(shared) {
             // The keeper of time that takes work hands the role over now, when a deadline is
             // left that nobody keeps — one it posed itself without a wake, after what was due,
             // as well — and only if it is not counted as searching at this moment: counted,
@@ -380,8 +398,13 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             if hands_over {
                 hand_over_time(shared, place, false);
             }
+            // Its band, which `run_found` keeps across the task for its count already.
+            let band = found.band;
             run_found(shared, place, &mut arena, &mut stage, found);
-            continue;
+            // The look of the next turn, right after the task, its band in hand.
+            if ends_turn(shared, place, Some(band), &mut play_at_rest) {
+                break 'turns;
+            }
         }
         // Nothing found: it goes to rest. Once per rest, never per task.
         if family == Family::Service {
@@ -475,12 +498,25 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             }
         }
         if searching {
+            searching = false;
             stop_searching(
                 shared,
                 family,
                 place,
                 StopSearch::Sleeping { attached: false },
             );
+        }
+        // At rest, no longer counted as searching, where the probe runs: the request of priming
+        // its look saw. A task posted meanwhile wakes another worker. A worker of service goes
+        // back to work first — one the stop left leaves — then to rest again.
+        if core::mem::take(&mut play_at_rest) {
+            if family == Family::Service && leaves_rest_into_stop(shared, slot) {
+                break;
+            }
+            crate::priming::play_asked(shared, place);
+            if family == Family::Service {
+                rests(shared, slot);
+            }
         }
         if family == Family::Frame {
             shared.throttle.maybe_probe(shared, place);
@@ -548,6 +584,44 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     leave(shared, place, start.thread_place);
 }
 
+/// The look of a worker at the top of a turn (§3.15, amendment 31 points 1 and 18): the stop,
+/// then its word of departure read once, whole. While it is zero — no departure, no request of
+/// priming — nothing more is read nor tested: the same reads as without priming. `after` is the
+/// band of the task it just ran, `None` with no task in hand. Whether it leaves.
+#[inline(always)]
+fn ends_turn(shared: &Shared, place: usize, after: Option<Band>, play_at_rest: &mut bool) -> bool {
+    if stop_seen_at_work::<Hardware>(&shared.stopping) {
+        return true;
+    }
+    let word = shared.slots[place].state.departure.load(Ordering::Acquire);
+    word != 0 && asked_at_turn(shared, place, word, after, play_at_rest)
+}
+
+/// The word of departure of the worker of `place`, read non-zero at its look. Asked to leave, it
+/// decides here; kept by a growth meanwhile, it stays. A request of priming is played now after
+/// a task of no band of an image — a step of the background, a task of service — and otherwise
+/// at its rest: never between two tasks of an image. Whether it leaves.
+#[cold]
+#[inline(never)]
+fn asked_at_turn(
+    shared: &Shared,
+    place: usize,
+    word: u32,
+    after: Option<Band>,
+    play_at_rest: &mut bool,
+) -> bool {
+    if super::departure_of(word) != super::STAYING && shared.slots[place].state.decide_to_leave() {
+        return true;
+    }
+    if word & super::PRIMING_ASKED != 0 {
+        match after {
+            Some(band) if !band.is_frame() => crate::priming::play_asked(shared, place),
+            _ => *play_at_rest = true,
+        }
+    }
+    false
+}
+
 /// A worker of service leaves its rest for work (`rest::back_from_rest`): whether it must
 /// leave instead, the stop not waiting for it, having run nothing (amendment 26 point 17). A
 /// write, a barrier and a read per return from rest, never per task.
@@ -594,7 +668,9 @@ fn sleep(
     core::sync::atomic::fence(Ordering::SeqCst);
     if has_work(shared, seeker.occupant, place)
         || shared.stopping.load(Ordering::Acquire)
-        || slot.state.departure_asked()
+        // The whole word: a request of priming keeps it from sleeping, as a departure does; it
+        // plays at its next rest.
+        || slot.state.departure.load(Ordering::Acquire) != 0
         || shared.throttle.place_for(shared, joined_epoch).is_some()
         || (family == Family::Service && perf_hint_pending(shared))
     {

@@ -1,0 +1,920 @@
+//! The priming tasks (§3.11, amendments 29 and 31): a task of preparation a module enlists
+//! once, played once and only once on each thread that runs tasks, never inside the run of an
+//! image — what a thread must have done once before it enters its steady state, and that would
+//! allocate in an image otherwise.
+//!
+//! The table is a fixed row of cases, made at start (`task.priming.max_entries`). The word of a
+//! case holds the number of its enlistment and its phase, each change of phase a
+//! compare-and-swap on the whole word; nothing writes the content of a case while it is live.
+//! The enlisters follow each other under a lock of their own, held for a few writes, so that
+//! the numbers are published in order; no worker ever takes it.
+//!
+//! A request travels in the word of the departure of each place, which the loop of a worker
+//! reads once per turn already: a task pays nothing for it. A worker plays at its birth, after
+//! a task that was not of an image, or at its rest; an attached thread at its attach and at
+//! the entry of its waits and pumps. A thread plays the cases in the order of their numbers,
+//! and stops at the first live case it cannot read: it asks itself again and keeps the number
+//! before it, so that no case is skipped in silence nor played twice.
+
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+
+use atomic_refcell::AtomicRefCell;
+use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
+
+use crate::atomics::{
+    AtomicWord, Atomics, Backoff, CountingWord, Hardware, generation_of, phase_of, word,
+};
+use crate::fixed::TaskPayload;
+use crate::participant::{
+    LEAVING, Occupant, ParticipantIndex, ParticipantSlot, Scheduler, Shared, TaskError,
+    ask_priming_in, codes, departure_of, lock, put_cell, take_priming_request_in,
+    unpark_participant,
+};
+
+/// What a priming task runs: a name, for the diagnostics, and a compiled function, given the
+/// payload enlisted. It never waits and never blocks: it runs once on each thread that runs
+/// tasks, off the image, and what it makes on that thread belongs to the module that enlists
+/// it. A fault it gives, or a panic, is told and withdraws the enlistment; the thread goes on.
+pub struct PrimingKind {
+    /// The name of the task.
+    pub name: &'static str,
+    /// The function run, with the payload enlisted.
+    pub run: fn(TaskPayload) -> Result<(), ErrorCode>,
+}
+
+/// A priming task to enlist.
+#[derive(Clone, Copy)]
+pub struct PrimingSpec {
+    /// What runs.
+    pub kind: &'static PrimingKind,
+    /// With what.
+    pub payload: TaskPayload,
+    /// The module it belongs to.
+    pub module: ModuleName,
+}
+
+/// Where an enlistment is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PrimingState {
+    /// Some thread that is counted has not played it yet: `played` of the `awaited` have. The
+    /// workers are counted, those that decided to leave left out; with no worker, the attached
+    /// threads that run tasks. No longer in the table (the scheduler stopped): nobody is
+    /// awaited, and it is played nowhere any more.
+    Pending {
+        /// The threads counted that played it.
+        played: u32,
+        /// The threads counted.
+        awaited: u32,
+    },
+    /// Every thread counted played it: any work posted after this reading is taken by a
+    /// thread that played it, the threads born later playing it before their first task.
+    Played,
+    /// It gave a fault, or panicked, and was withdrawn at once: no thread plays it any more.
+    /// The first fault is kept.
+    Failed {
+        /// The code it gave; `task.priming_panicked` for a panic.
+        code: ErrorCode,
+        /// The participant it failed on.
+        participant: ParticipantIndex,
+        /// Whether it panicked.
+        panicked: bool,
+    },
+}
+
+/// An enlistment: neither `Clone` nor `Copy`. Dropped, it is withdrawn: no thread plays it from
+/// then on, not even one born after; a thread that plays it at that moment ends it. A module
+/// keeps it in its state of run, so that it goes with the module. It holds the scheduler
+/// weakly: dropped after the scheduler, it does nothing.
+pub struct Priming {
+    shared: Weak<Shared>,
+    case: usize,
+    number: u64,
+}
+
+impl Priming {
+    /// Where it is (`PrimingState`), read off the image: three atomic reads per place of
+    /// worker. It never waits for a thread to play it.
+    pub fn state(&self) -> PrimingState {
+        match self.shared.upgrade() {
+            Some(shared) => state_of(&shared, self.case, self.number),
+            None => NOT_IN_TABLE,
+        }
+    }
+
+    /// Withdraws it, as dropping it does.
+    pub fn withdraw(self) {
+        drop(self);
+    }
+}
+
+impl Drop for Priming {
+    fn drop(&mut self) {
+        if let Some(shared) = self.shared.upgrade() {
+            retire(&shared.priming, self.case, self.number);
+        }
+    }
+}
+
+/// The state of an enlistment no longer in the table.
+const NOT_IN_TABLE: PrimingState = PrimingState::Pending {
+    played: 0,
+    awaited: 0,
+};
+
+impl Scheduler {
+    /// Enlists a priming task (§3.11): off the image — a preparation, a thread of the module,
+    /// the facade — never from a step. It waits for no thread to play it: only for another
+    /// enlistment under way, a few writes. Every worker is woken once, and plays it at its rest.
+    ///
+    /// # Errors
+    ///
+    /// `task.priming_table_full` when every case of `task.priming.max_entries` is taken, or
+    /// that setting is 0; `task.stopping`.
+    pub fn enlist_priming(&self, spec: PrimingSpec) -> Result<Priming, TaskError> {
+        enlist(&self.shared, spec)
+    }
+}
+
+// ----- the word of a case ---------------------------------------------------------------
+
+/// Fixed (structure): a case free.
+const FREE: u64 = 0;
+/// Fixed (structure): a case taken by an enlister, its content being written.
+const WRITING: u64 = 1;
+/// Fixed (structure): an enlistment published: played by the threads.
+const LIVE: u64 = 2;
+/// Fixed (structure): an enlistment whose task failed, its fault being written.
+const FAILING: u64 = 3;
+/// Fixed (structure): an enlistment whose task failed: played by nobody, freed when withdrawn.
+const FAILED: u64 = 4;
+
+/// Fixed (format): the low bits of the longest play of a case that hold its participant; the
+/// duration, in nanoseconds, is above. The participants stay far below (`task.max_participants`
+/// and `task.attached_participants_max` at their highest).
+const LONGEST_PLACE_BITS: u32 = 16;
+
+/// The words of a case the protocol moves, over the atomics `A`: the hardware's in the engine,
+/// the model checker's in its models.
+pub(crate) struct CaseWords<A: Atomics = Hardware> {
+    /// The number of its enlistment, and its phase.
+    word: A::U64,
+    /// The longest play, in nanoseconds above, its participant below: the larger kept.
+    longest: A::U64,
+    /// The highest number whose end (played everywhere, failed, or withdrawn) is told.
+    told: A::U64,
+}
+
+/// What a reader found in a case.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Look<T> {
+    /// Its enlistment is gone, or is no longer live: not to play.
+    Gone,
+    /// Live, but its content could not be read now: to play at a later look.
+    Unreadable,
+    /// Live, and read.
+    Live(T),
+}
+
+impl<A: Atomics> CaseWords<A> {
+    pub(crate) fn new() -> Self {
+        Self {
+            word: A::U64::new(word(0, FREE)),
+            longest: A::U64::new(0),
+            told: A::U64::new(0),
+        }
+    }
+
+    /// The word, read.
+    #[inline]
+    pub(crate) fn seen(&self) -> u64 {
+        self.word.load(Ordering::Acquire)
+    }
+
+    /// Takes the case for the enlistment `number` when free: whether it did.
+    pub(crate) fn claim(&self, number: u64) -> bool {
+        let now = self.seen();
+        phase_of(now) == FREE
+            && self
+                .word
+                .compare_exchange(
+                    now,
+                    word(number, WRITING),
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+    }
+
+    /// Publishes the case taken, its content written: no longest play yet.
+    pub(crate) fn publish(&self, number: u64) {
+        self.longest.store(0, Ordering::Relaxed);
+        self.word.store(word(number, LIVE), Ordering::Release);
+    }
+
+    /// Reads the live enlistment `number`: `copy` gives its content, or nothing when it cannot
+    /// be read without waiting; the word is read again after, and the content counts only when
+    /// nothing moved.
+    pub(crate) fn look<T>(&self, number: u64, copy: impl FnOnce() -> Option<T>) -> Look<T> {
+        let seen = self.seen();
+        if seen != word(number, LIVE) {
+            return Look::Gone;
+        }
+        let copied = copy();
+        if self.seen() != seen {
+            return Look::Gone;
+        }
+        copied.map_or(Look::Unreadable, Look::Live)
+    }
+
+    /// The task of the live enlistment `number` failed: its fault written by `write`, while no
+    /// reader may take the case for live. Whether this fault is the one kept: never for
+    /// another enlistment, never a second fault.
+    pub(crate) fn fail(&self, number: u64, write: impl FnOnce()) -> bool {
+        if self
+            .word
+            .compare_exchange(
+                word(number, LIVE),
+                word(number, FAILING),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return false;
+        }
+        write();
+        self.word.store(word(number, FAILED), Ordering::Release);
+        true
+    }
+
+    /// Marks the end of the enlistment `number` told: whether it was not yet, so that each end
+    /// is counted once, by the first to mark it.
+    pub(crate) fn tell(&self, number: u64) -> bool {
+        self.told.fetch_max(number, Ordering::AcqRel) < number
+    }
+
+    /// Frees the case of the enlistment `number`, live or failed; a fault being written is
+    /// waited out (a few writes). Its end is marked told first. Whether its end was untold.
+    pub(crate) fn retire(&self, number: u64) -> bool {
+        let untold = self.tell(number);
+        let mut wait = Backoff::default();
+        let mut now = self.seen();
+        loop {
+            if generation_of(now) != number {
+                return untold;
+            }
+            match phase_of(now) {
+                LIVE | FAILED => {
+                    match self.word.compare_exchange(
+                        now,
+                        word(number, FREE),
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => return untold,
+                        Err(seen) => now = seen,
+                    }
+                }
+                FAILING => {
+                    A::relax(&mut wait);
+                    now = self.seen();
+                }
+                _ => return untold,
+            }
+        }
+    }
+
+    /// Keeps the play of `nanos` on participant `place` when it is the longest.
+    pub(crate) fn note_play(&self, nanos: u64, place: usize) {
+        let held = nanos.min(u64::MAX >> LONGEST_PLACE_BITS);
+        let place = u64::try_from(place).unwrap_or(u64::MAX) & ((1 << LONGEST_PLACE_BITS) - 1);
+        self.longest
+            .fetch_max((held << LONGEST_PLACE_BITS) | place, Ordering::Relaxed);
+    }
+
+    /// The longest play and its participant, when one ended.
+    pub(crate) fn longest(&self) -> Option<(NanoDuration, usize)> {
+        let longest = self.longest.load(Ordering::Relaxed);
+        (longest != 0).then(|| {
+            (
+                NanoDuration(longest >> LONGEST_PLACE_BITS),
+                usize::try_from(longest & ((1 << LONGEST_PLACE_BITS) - 1)).unwrap_or(0),
+            )
+        })
+    }
+}
+
+/// The participant of `place` takes its place, on the thread that makes it (a worker's birth,
+/// an attach): its number played set back to zero, then `occupy` writes the occupant, a
+/// barrier, then the number published read. Facing an enlister — its case published, a
+/// barrier, the occupants read — one of the two sees the other: the participant plays the
+/// enlistment before its first task, or the enlister asks it to (amendment 31 point 4 (d)).
+pub(crate) fn take_place<A: Atomics>(
+    played: &A::U64,
+    occupy: impl FnOnce(),
+    published: &A::U64,
+) -> u64 {
+    played.store(0, Ordering::Relaxed);
+    occupy();
+    placed::<A>(published)
+}
+
+/// A participant has taken its place, its number played at zero: a barrier, then the number
+/// published read (`take_place`; an attach, whose place is taken by a compare-and-swap).
+pub(crate) fn placed<A: Atomics>(published: &A::U64) -> u64 {
+    A::fence(Ordering::SeqCst);
+    published.load(Ordering::Acquire)
+}
+
+/// An enlister asks each participant of `words` to play: a barrier after its number
+/// published, then the request posed in the word of each occupant `words` reads — lazily,
+/// after the barrier.
+pub(crate) fn announce<'a, A: Atomics>(words: impl Iterator<Item = &'a A::U32>) {
+    A::fence(Ordering::SeqCst);
+    for word in words {
+        ask_priming_in::<A>(word);
+    }
+}
+
+// ----- the table ------------------------------------------------------------------------
+
+/// The fault of a task that failed.
+#[derive(Clone, Copy)]
+struct Fault {
+    code: ErrorCode,
+    participant: usize,
+    panicked: bool,
+}
+
+/// What an enlistment holds.
+#[derive(Clone, Copy)]
+struct Content {
+    kind: &'static PrimingKind,
+    payload: TaskPayload,
+    module: ModuleName,
+    fault: Option<Fault>,
+}
+
+/// One case of the table.
+struct PrimingCase {
+    words: CaseWords,
+    /// Written while the case is being written or its fault is, never while it is live.
+    content: AtomicRefCell<Option<Content>>,
+    /// Whether a play longer than the budget of a batch was written to the journal.
+    overlong_said: AtomicBool,
+}
+
+/// The table of the priming tasks.
+pub(crate) struct PrimingTable {
+    cases: Box<[PrimingCase]>,
+    /// The lock of the enlisters, and the last number given: taken by the thread that enlists
+    /// only, for a few writes, never by a worker.
+    enlisting: Mutex<u64>,
+    /// The highest number published: every enlistment up to it is past its writing.
+    published: AtomicU64,
+    /// The enlistments whose end the pump of the topics has not told: read alone when none.
+    untold: AtomicU32,
+    /// Tests only: the reads made for priming beyond the word of a departure and the number a
+    /// birth or an attach reads.
+    #[cfg(test)]
+    pub(crate) looks: AtomicU64,
+}
+
+impl PrimingTable {
+    /// The table of `max_entries` cases, at start; none at 0.
+    pub(crate) fn new(max_entries: u32) -> Self {
+        Self {
+            cases: (0..max_entries)
+                .map(|_| PrimingCase {
+                    words: CaseWords::new(),
+                    content: AtomicRefCell::new(None),
+                    overlong_said: AtomicBool::new(false),
+                })
+                .collect(),
+            enlisting: Mutex::new(0),
+            published: AtomicU64::new(0),
+            untold: AtomicU32::new(0),
+            #[cfg(test)]
+            looks: AtomicU64::new(0),
+        }
+    }
+
+    /// The number published.
+    #[inline]
+    pub(crate) fn published(&self) -> &AtomicU64 {
+        &self.published
+    }
+
+    /// Tests only: a read made for priming.
+    #[inline]
+    fn looked(&self) {
+        #[cfg(test)]
+        self.looks.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A copy of the content of `case`, waiting out a writer: for a case not live (failed),
+    /// or for a reading off the image.
+    fn content_of(case: &PrimingCase) -> Option<Content> {
+        crate::participant::copy_cell(&case.content)
+    }
+}
+
+/// Whether `occupant` runs tasks: the workers, and the attached threads but the conductor.
+#[inline]
+fn runs_tasks(occupant: Occupant) -> bool {
+    occupant != Occupant::Free
+}
+
+/// Enlists `spec` (`Scheduler::enlist_priming`; the opener of a module calls it too).
+pub(crate) fn enlist(shared: &Arc<Shared>, spec: PrimingSpec) -> Result<Priming, TaskError> {
+    let table = &shared.priming;
+    if shared.stopping.load(Ordering::Acquire) {
+        return Err(TaskError::Stopping);
+    }
+    let content = Content {
+        kind: spec.kind,
+        payload: spec.payload,
+        module: spec.module,
+        fault: None,
+    };
+    let (case, number) = {
+        let mut last = lock(&table.enlisting);
+        if shared.stopping.load(Ordering::Acquire) {
+            return Err(TaskError::Stopping);
+        }
+        let number = *last + 1;
+        let case = table
+            .cases
+            .iter()
+            .position(|case| case.words.claim(number))
+            .ok_or(TaskError::PrimingTableFull)?;
+        let held = &table.cases[case];
+        // A reader that copied the case of an enlistment gone may hold it a moment: waited out.
+        put_cell(&held.content, Some(content));
+        held.overlong_said.store(false, Ordering::Relaxed);
+        table.untold.fetch_add(1, Ordering::AcqRel);
+        held.words.publish(number);
+        table.published.store(number, Ordering::Release);
+        *last = number;
+        (case, number)
+    };
+    announce::<Hardware>(
+        shared
+            .slots
+            .iter()
+            .filter(|slot| runs_tasks(slot.occupant()))
+            .map(|slot| &slot.state.departure),
+    );
+    // Facing the stop — its word written, a barrier, the cases cleared — the barrier above
+    // makes one see the other: the stop cleared this case, or the stop is seen here.
+    if shared.stopping.load(Ordering::Relaxed) {
+        retire(table, case, number);
+        return Err(TaskError::Stopping);
+    }
+    // Each worker woken without condition: one asleep plays at its rest and sleeps again; one
+    // awake keeps a token, and its next park returns at once.
+    for place in 0..shared.worker_places {
+        if shared.slots[place].occupant().family().is_some() {
+            unpark_participant(shared, place);
+        }
+    }
+    Ok(Priming {
+        shared: Arc::downgrade(shared),
+        case,
+        number,
+    })
+}
+
+/// Withdraws the enlistment `number` of `case`.
+fn retire(table: &PrimingTable, case: usize, number: u64) {
+    if let Some(held) = table.cases.get(case)
+        && held.words.retire(number)
+    {
+        table.untold.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// At the stop, after its word and its barrier: every enlistment leaves the table.
+pub(crate) fn clear(shared: &Shared) {
+    let table = &shared.priming;
+    for (at, case) in table.cases.iter().enumerate() {
+        let now = case.words.seen();
+        if matches!(phase_of(now), LIVE | FAILING | FAILED) {
+            retire(table, at, generation_of(now));
+        }
+    }
+}
+
+// ----- the plays ------------------------------------------------------------------------
+
+/// A worker born with `published` read at its birth plays every enlistment up to it, before its
+/// first task; an attached thread at its attach.
+pub(crate) fn play_born(shared: &Shared, place: usize, published: u64) {
+    if published > 0 {
+        play_up_to(shared, place, published);
+    }
+}
+
+/// The participant of `place` plays what it was asked to: its request taken off, the number
+/// published read, every live enlistment past the one it played last, in order.
+pub(crate) fn play_asked(shared: &Shared, place: usize) {
+    let Some(slot) = shared.slots.get(place) else {
+        return;
+    };
+    let _asked = take_priming_request_in::<Hardware>(&slot.state.departure);
+    shared.priming.looked();
+    let published = shared.priming.published.load(Ordering::Acquire);
+    play_up_to(shared, place, published);
+}
+
+/// Plays, on participant `place`, the live enlistments numbered past the one it played last and
+/// up to `published`, in the order of their numbers, then keeps how far it went. It stops at the
+/// first live case it cannot read: it asks itself again, and keeps the number before it.
+fn play_up_to(shared: &Shared, place: usize, published: u64) {
+    let Some(slot) = shared.slots.get(place) else {
+        return;
+    };
+    let table = &shared.priming;
+    let mut done = slot.state.played.load(Ordering::Relaxed);
+    while done < published {
+        // The case of the smallest number past `done`: at most `task.priming.max_entries`
+        // reads, without allocation, on a cold path.
+        let mut next: Option<(usize, u64)> = None;
+        for (at, case) in table.cases.iter().enumerate() {
+            table.looked();
+            let now = case.words.seen();
+            let number = generation_of(now);
+            if phase_of(now) != FREE
+                && number > done
+                && number <= published
+                && next.is_none_or(|(_, least)| number < least)
+            {
+                next = Some((at, number));
+            }
+        }
+        let Some((at, number)) = next else {
+            done = published;
+            break;
+        };
+        let case = &table.cases[at];
+        match case.words.look(number, || {
+            case.content.try_borrow().ok().and_then(|content| *content)
+        }) {
+            Look::Gone => done = number,
+            Look::Live(content) => {
+                play_case(shared, place, at, number, content);
+                done = number;
+            }
+            Look::Unreadable => {
+                done = number - 1;
+                ask_priming_in::<Hardware>(&slot.state.departure);
+                break;
+            }
+        }
+    }
+    slot.state.played.store(done, Ordering::Release);
+}
+
+/// Plays the enlistment `number` of case `at` on participant `place`: its panic caught, its
+/// fault kept and told, its duration kept, a play longer than the budget of a batch written to
+/// the journal once.
+fn play_case(shared: &Shared, place: usize, at: usize, number: u64, content: Content) {
+    let case = &shared.priming.cases[at];
+    let started = shared.clock.now();
+    let (kind, payload) = (content.kind, content.payload);
+    let ran = std::panic::catch_unwind(move || (kind.run)(payload));
+    let spent = shared.clock.now().saturating_since(started);
+    case.words.note_play(spent.0, place);
+    let budget = shared.tunables.batch_budget_ns.load(Ordering::Relaxed);
+    if budget > 0 && spent.0 > budget && !case.overlong_said.swap(true, Ordering::Relaxed) {
+        t3dd_journal::journal!(
+            warn,
+            "task",
+            "the priming task {} of the module {} took {} on participant {}, longer than the budget of a batch",
+            kind.name,
+            content.module.0,
+            spent,
+            place
+        );
+    }
+    let fault = match ran {
+        Ok(Ok(())) => return,
+        Ok(Err(code)) => TaskError::PrimingFailed { code },
+        Err(_) => {
+            // The stack the hook kept for the panic is not a node's: let go.
+            drop(crate::diagnostics::take_panic_stack());
+            TaskError::PrimingPanicked
+        }
+    };
+    let panicked = fault == TaskError::PrimingPanicked;
+    let code = match fault {
+        TaskError::PrimingFailed { code } => code,
+        _ => codes::PRIMING_PANICKED,
+    };
+    let kept = case.words.fail(number, || {
+        let mut wait = Backoff::default();
+        loop {
+            // The readers hold the case for one copy.
+            if let Ok(mut held) = case.content.try_borrow_mut() {
+                if let Some(held) = held.as_mut() {
+                    held.fault = Some(Fault {
+                        code,
+                        participant: place,
+                        panicked,
+                    });
+                }
+                return;
+            }
+            wait.snooze();
+        }
+    });
+    if kept {
+        t3dd_journal::journal!(
+            error,
+            "task",
+            "the priming task {} of the module {} failed on participant {} and is withdrawn: {}",
+            kind.name,
+            content.module.0,
+            place,
+            fault.to_string()
+        );
+    }
+}
+
+// ----- the readings ---------------------------------------------------------------------
+
+/// The threads counted for the enlistment `number` that played it, and those counted.
+fn counts(shared: &Shared, number: u64) -> (u32, u32) {
+    let tally = |slots: &[ParticipantSlot]| {
+        slots
+            .iter()
+            .filter(|slot| {
+                runs_tasks(slot.occupant())
+                    && departure_of(slot.state.departure.load(Ordering::Acquire)) != LEAVING
+            })
+            .fold((0_u32, 0_u32), |(played, awaited), slot| {
+                (
+                    played + u32::from(slot.state.played.load(Ordering::Acquire) >= number),
+                    awaited + 1,
+                )
+            })
+    };
+    let workers = tally(&shared.slots[..shared.worker_places]);
+    if workers.1 > 0 {
+        return workers;
+    }
+    tally(&shared.slots[shared.worker_places..])
+}
+
+/// The state of the enlistment `number` of case `at`.
+fn state_of(shared: &Shared, at: usize, number: u64) -> PrimingState {
+    state_counted(shared, at, number).0
+}
+
+/// The state of the enlistment `number` of case `at`, with the threads counted that played it
+/// and those counted when it is live: one walk of the places.
+fn state_counted(shared: &Shared, at: usize, number: u64) -> (PrimingState, u32, u32) {
+    let Some(case) = shared.priming.cases.get(at) else {
+        return (NOT_IN_TABLE, 0, 0);
+    };
+    let mut wait = Backoff::default();
+    loop {
+        let now = case.words.seen();
+        if generation_of(now) != number {
+            return (NOT_IN_TABLE, 0, 0);
+        }
+        match phase_of(now) {
+            LIVE => {
+                let (played, awaited) = counts(shared, number);
+                let state = if played == awaited {
+                    PrimingState::Played
+                } else {
+                    PrimingState::Pending { played, awaited }
+                };
+                return (state, played, awaited);
+            }
+            // Its fault is being written: a few writes.
+            FAILING => wait.snooze(),
+            FAILED => {
+                let fault = PrimingTable::content_of(case).and_then(|content| content.fault);
+                if case.words.seen() == now {
+                    return (fault.map_or(NOT_IN_TABLE, failed), 0, 0);
+                }
+            }
+            _ => return (NOT_IN_TABLE, 0, 0),
+        }
+    }
+}
+
+/// The state of a fault.
+fn failed(fault: Fault) -> PrimingState {
+    PrimingState::Failed {
+        code: fault.code,
+        participant: ParticipantIndex(fault.participant),
+        panicked: fault.panicked,
+    }
+}
+
+/// An enlistment as the readings off the image see it.
+struct Reading {
+    number: u64,
+    content: Content,
+    state: PrimingState,
+    /// The threads counted that played it, and those counted, when it is live.
+    played: u32,
+    awaited: u32,
+    longest: Option<(NanoDuration, usize)>,
+}
+
+/// Each enlistment in the table, live or failed, with its state, given to `each`.
+fn each_reading(shared: &Shared, mut each: impl FnMut(&PrimingCase, Reading)) {
+    for (at, case) in shared.priming.cases.iter().enumerate() {
+        let now = case.words.seen();
+        if !matches!(phase_of(now), LIVE | FAILING | FAILED) {
+            continue;
+        }
+        let number = generation_of(now);
+        let Some(content) = PrimingTable::content_of(case) else {
+            continue;
+        };
+        let (state, played, awaited) = state_counted(shared, at, number);
+        if state == NOT_IN_TABLE {
+            continue;
+        }
+        each(
+            case,
+            Reading {
+                number,
+                content,
+                state,
+                played,
+                awaited,
+                longest: case.words.longest(),
+            },
+        );
+    }
+}
+
+/// The enlistments live, and those not played everywhere yet (`task.status`).
+pub(crate) fn status(shared: &Shared) -> (u32, u32) {
+    let mut live = 0;
+    let mut pending = 0;
+    each_reading(shared, |_, reading| match reading.state {
+        PrimingState::Played => live += 1,
+        PrimingState::Pending { .. } => {
+            live += 1;
+            pending += 1;
+        }
+        PrimingState::Failed { .. } => {}
+    });
+    (live, pending)
+}
+
+/// An end the pump of the topics tells.
+pub(crate) enum PrimingEnd {
+    /// Played everywhere: by `workers` threads.
+    Played {
+        module: ModuleName,
+        task: &'static str,
+        number: u64,
+        workers: u32,
+    },
+    /// Failed.
+    Failed {
+        module: ModuleName,
+        task: &'static str,
+        number: u64,
+        code: ErrorCode,
+        participant: usize,
+        panicked: bool,
+    },
+}
+
+/// Gives `tell` each end not told yet, once: the read of a counter when none waits; otherwise
+/// a walk of the table, and of the places for each enlistment pending. Off the image.
+pub(crate) fn tell_ends(shared: &Shared, mut tell: impl FnMut(PrimingEnd)) {
+    let table = &shared.priming;
+    if table.untold.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    each_reading(shared, |case, reading| {
+        let (module, task, number) = (
+            reading.content.module,
+            reading.content.kind.name,
+            reading.number,
+        );
+        let end = match reading.state {
+            PrimingState::Played => PrimingEnd::Played {
+                module,
+                task,
+                number,
+                workers: reading.played,
+            },
+            PrimingState::Failed {
+                code,
+                participant,
+                panicked,
+            } => PrimingEnd::Failed {
+                module,
+                task,
+                number,
+                code,
+                participant: participant.0,
+                panicked,
+            },
+            PrimingState::Pending { .. } => return,
+        };
+        if case.words.tell(number) {
+            table.untold.fetch_sub(1, Ordering::AcqRel);
+            tell(end);
+        }
+    });
+}
+
+/// An enlistment, as `task.priming.list` gives it.
+#[t3dd_command::command_result]
+#[reflect(name = "task.priming", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PrimingEntry {
+    /// Its module.
+    #[reflect(trusted)]
+    pub module: String,
+    /// The name of its task.
+    #[reflect(trusted)]
+    pub task: String,
+    /// Its number, in the order of the enlistments.
+    pub number: u64,
+    /// `pending`, `played` or `failed`.
+    #[reflect(trusted)]
+    pub state: String,
+    /// The threads counted that played it.
+    pub played: u32,
+    /// The threads counted.
+    pub awaited: u32,
+    /// The code of its fault; empty when none.
+    #[reflect(trusted)]
+    pub fault: String,
+    /// The participant it failed on.
+    pub fault_participant: Option<u64>,
+    /// Whether its fault was a panic.
+    pub panicked: bool,
+    /// Its longest play, in nanoseconds.
+    pub longest_ns: Option<u64>,
+    /// The participant of its longest play.
+    pub longest_participant: Option<u64>,
+}
+
+/// What `task.priming.list` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "task.priming_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PrimingList {
+    /// The enlistments, by their numbers.
+    pub primings: Vec<PrimingEntry>,
+}
+
+/// A count as the commands write it.
+fn wide(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
+}
+
+/// `task.priming.list`, read off the image: allocates.
+pub(crate) fn primings_of(scheduler: &Scheduler) -> PrimingList {
+    let mut primings = Vec::new();
+    each_reading(&scheduler.shared, |_, reading| {
+        let (state, fault) = match reading.state {
+            PrimingState::Pending { .. } => ("pending", None),
+            PrimingState::Played => ("played", None),
+            PrimingState::Failed {
+                code,
+                participant,
+                panicked,
+            } => ("failed", Some((code, participant, panicked))),
+        };
+        primings.push(PrimingEntry {
+            module: reading.content.module.0.to_owned(),
+            task: reading.content.kind.name.to_owned(),
+            number: reading.number,
+            state: state.to_owned(),
+            played: reading.played,
+            awaited: reading.awaited,
+            fault: fault.map_or_else(String::new, |(code, _, _)| code.as_str().to_owned()),
+            fault_participant: fault.map(|(_, participant, _)| wide(participant.0)),
+            panicked: fault.is_some_and(|(_, _, panicked)| panicked),
+            longest_ns: reading.longest.map(|(spent, _)| spent.0),
+            longest_participant: reading.longest.map(|(_, place)| wide(place)),
+        });
+    });
+    primings.sort_by_key(|entry| entry.number);
+    PrimingList { primings }
+}
+
+/// What `task.worker.list` shows of the priming of the participant `slot`: the number it
+/// played last, and whether a request waits for it.
+pub(crate) fn of_participant(slot: &ParticipantSlot) -> (u64, bool) {
+    (
+        slot.state.played.load(Ordering::Acquire),
+        slot.state.departure.load(Ordering::Acquire) & crate::participant::PRIMING_ASKED != 0,
+    )
+}

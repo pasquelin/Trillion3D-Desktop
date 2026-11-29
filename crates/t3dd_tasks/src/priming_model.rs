@@ -1,0 +1,263 @@
+//! The models of the protocol of the priming tasks (§3.11, amendments 29 and 31), explored by
+//! the model checker (`loom`) as the protocols of rest and of the timers are. Each calls the code
+//! the engine runs — the operations of the word of a departure, the birth of a participant, the
+//! announce of an enlistment, the word of a case — over the model checker's atomics; the content
+//! of a case is a word of the model, written only while the protocol says no reader takes it.
+
+use loom::sync::Arc;
+use loom::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use loom::thread;
+
+use crate::atomics::{Explored, checker};
+use crate::participant::{
+    ASKED_TO_LEAVE, DEPARTURE_BITS, LEAVING, PRIMING_ASKED, STAYING, ask_priming_in,
+    ask_to_leave_in, decide_to_leave_in, departure_of, keep_in, take_priming_request_in,
+};
+use crate::priming::{CaseWords, Look, announce, take_place};
+
+/// The word of the departure of one worker, and what its look did.
+struct Departure {
+    word: AtomicU32,
+    /// The worker took a request of priming off: it plays.
+    taken: AtomicBool,
+}
+
+/// A request of priming and the departures of a worker — asked to leave, kept by a growth, its
+/// decision at its look, its request taken off as it plays — in every order: no request is lost
+/// (taken off by the worker, or still posed), and the departure is the one its own operations
+/// give, never changed by the request nor by its taking off.
+#[test]
+fn a_priming_request_survives_a_departure() {
+    checker().check(|| {
+        let departure = Arc::new(Departure {
+            word: AtomicU32::new(STAYING),
+            taken: AtomicBool::new(false),
+        });
+        let growth = {
+            let departure = Arc::clone(&departure);
+            thread::spawn(move || {
+                let asked = ask_to_leave_in::<Explored>(&departure.word);
+                (asked, keep_in::<Explored>(&departure.word))
+            })
+        };
+        let enlister = {
+            let departure = Arc::clone(&departure);
+            thread::spawn(move || ask_priming_in::<Explored>(&departure.word))
+        };
+        // The worker's look: the word read once, whole, then decided on.
+        let seen = departure.word.load(Ordering::Acquire);
+        let decided =
+            departure_of(seen) != STAYING && decide_to_leave_in::<Explored>(&departure.word);
+        if seen & PRIMING_ASKED != 0 && take_priming_request_in::<Explored>(&departure.word) {
+            departure.taken.store(true, Ordering::Relaxed);
+        }
+        let (asked, kept) = growth.join().unwrap_or((false, false));
+        assert!(enlister.join().is_ok());
+        let last = departure.word.load(Ordering::Acquire);
+        assert!(
+            last & PRIMING_ASKED != 0 || departure.taken.load(Ordering::Relaxed),
+            "a request of priming was lost"
+        );
+        assert!(asked, "a worker that stays is always asked");
+        assert!(!(decided && kept), "a worker both kept and gone");
+        let expected = if decided {
+            LEAVING
+        } else if kept {
+            STAYING
+        } else {
+            ASKED_TO_LEAVE
+        };
+        assert_eq!(
+            last & DEPARTURE_BITS,
+            expected,
+            "the departure was changed by the request"
+        );
+    });
+}
+
+/// What the place of one worker and the table share in the model of a birth.
+struct Birth {
+    /// The number published.
+    published: AtomicU64,
+    /// The word of the departure of the place.
+    departure: AtomicU32,
+    /// The number played kept by the place: a worker gone left the enlistment 1 played.
+    played: AtomicU64,
+    /// Whether a worker occupies the place.
+    occupied: AtomicBool,
+    /// The enlister posed the request on the place.
+    asked: AtomicBool,
+    /// How far the new worker played.
+    played_through: AtomicU64,
+}
+
+/// The enlistment of the model.
+const ENLISTED: u64 = 2;
+
+/// A worker born on a free place — its last occupant left the enlistment 1 played — while the
+/// enlistment 2 is published: the birth takes its place (number played to zero, occupant, a
+/// barrier, the number published read), the enlister publishes, poses a barrier, reads the
+/// occupant and asks it. The worker plays the enlistment before its first task, or the enlister
+/// asked it; and a reading of the state (occupant, then number played) never counts the new
+/// worker with the number its place kept from the one gone.
+#[test]
+fn a_worker_born_during_an_enlistment_plays_first_or_is_counted_pending() {
+    checker().check(|| {
+        let birth = Arc::new(Birth {
+            published: AtomicU64::new(ENLISTED - 1),
+            departure: AtomicU32::new(STAYING),
+            played: AtomicU64::new(ENLISTED - 1),
+            occupied: AtomicBool::new(false),
+            asked: AtomicBool::new(false),
+            played_through: AtomicU64::new(0),
+        });
+        let enlister = {
+            let birth = Arc::clone(&birth);
+            thread::spawn(move || {
+                birth.published.store(ENLISTED, Ordering::Release);
+                announce::<Explored>(
+                    [&birth.departure]
+                        .into_iter()
+                        .filter(|_| birth.occupied.load(Ordering::Acquire)),
+                );
+                birth.asked.store(
+                    birth.departure.load(Ordering::Acquire) & PRIMING_ASKED != 0,
+                    Ordering::Relaxed,
+                );
+            })
+        };
+        let worker = {
+            let birth = Arc::clone(&birth);
+            thread::spawn(move || {
+                let born = take_place::<Explored>(
+                    &birth.played,
+                    || {
+                        birth.departure.store(STAYING, Ordering::Release);
+                        birth.occupied.store(true, Ordering::Release);
+                    },
+                    &birth.published,
+                );
+                if born > 0 {
+                    birth.played_through.store(born, Ordering::Relaxed);
+                    birth.played.store(born, Ordering::Release);
+                }
+                born
+            })
+        };
+        // A reading of the state of the enlistment 1, that the worker gone played: the
+        // occupant, then its number played.
+        if birth.occupied.load(Ordering::Acquire) {
+            let counted_played = birth.played.load(Ordering::Acquire) >= 1;
+            assert!(
+                !counted_played || birth.played_through.load(Ordering::Relaxed) >= 1,
+                "a worker counted as having played what it did not"
+            );
+        }
+        let born = worker.join().unwrap_or(0);
+        assert!(enlister.join().is_ok());
+        assert!(
+            born >= ENLISTED || birth.asked.load(Ordering::Relaxed),
+            "a worker born during the enlistment neither played it first nor was asked"
+        );
+    });
+}
+
+/// One case and its content, in the models of the word of a case. The content is read with
+/// `Acquire` and written with `Release`, as the cell of the engine is borrowed and given back.
+struct Case {
+    words: CaseWords<Explored>,
+    /// The number of the enlistment whose content the case holds, plus `FAULTED` once its fault
+    /// is written in it.
+    content: AtomicU64,
+}
+
+/// The mark of a fault written in the content of a case.
+const FAULTED: u64 = 1 << 32;
+
+impl Case {
+    /// A case holding the live enlistment 1.
+    fn live() -> Arc<Self> {
+        let case = Self {
+            words: CaseWords::new(),
+            content: AtomicU64::new(0),
+        };
+        assert!(case.words.claim(1));
+        case.content.store(1, Ordering::Release);
+        case.words.publish(1);
+        Arc::new(case)
+    }
+
+    /// A reader's look at the enlistment 1: the content it copied when live.
+    fn look(&self) -> Look<u64> {
+        self.words
+            .look(1, || Some(self.content.load(Ordering::Acquire)))
+    }
+
+    /// The task of the enlistment 1 failed: its fault written in its content, during `failing`.
+    fn fail(&self) -> bool {
+        self.words.fail(1, || {
+            let held = self.content.load(Ordering::Acquire);
+            self.content.store(held | FAULTED, Ordering::Release);
+        })
+    }
+}
+
+/// The word of a case moves by number and phase: (a) a reader that copied the enlistment 1
+/// fails it while the enlistment is withdrawn and its case taken again by the enlistment 2 —
+/// the fault never lands on the enlistment 2, and a reader never plays the content of another
+/// enlistment as its own; (b) two readers play a live case while a third fails it — nothing
+/// writes the content while it is live, so each reader that saw it live played it, once, and
+/// the fault is written once, for the enlistment 1.
+#[test]
+fn the_case_word_never_fails_another_enlistment() {
+    checker().check(|| {
+        let case = Case::live();
+        let reader = {
+            let case = Arc::clone(&case);
+            thread::spawn(move || {
+                let look = case.look();
+                if let Look::Live(content) = look {
+                    assert_eq!(content, 1, "a reader played a content not its enlistment's");
+                    let _kept = case.fail();
+                }
+            })
+        };
+        let _untold = case.words.retire(1);
+        assert!(case.words.claim(2));
+        case.content.store(2, Ordering::Release);
+        case.words.publish(2);
+        assert!(reader.join().is_ok());
+        assert_eq!(
+            case.words
+                .look(2, || Some(case.content.load(Ordering::Acquire))),
+            Look::Live(2),
+            "the enlistment 2 was failed, or lost its content"
+        );
+    });
+    checker().check(|| {
+        let case = Case::live();
+        let players: Vec<_> = (0..2)
+            .map(|place| {
+                let case = Arc::clone(&case);
+                thread::spawn(move || match case.look() {
+                    Look::Live(content) => {
+                        case.words.note_play(1, place);
+                        content
+                    }
+                    Look::Gone | Look::Unreadable => 0,
+                })
+            })
+            .collect();
+        let kept = case.fail();
+        assert!(kept, "the one fault of a live case is kept");
+        for player in players {
+            let content = player.join().unwrap_or(u64::MAX);
+            assert!(
+                content <= 1,
+                "a reader played a content written while the case was live"
+            );
+        }
+        assert_eq!(case.content.load(Ordering::Acquire), 1 | FAULTED);
+        assert!(!case.fail(), "a second fault was kept");
+    });
+}

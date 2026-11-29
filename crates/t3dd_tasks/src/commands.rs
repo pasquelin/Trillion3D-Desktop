@@ -17,11 +17,11 @@ pub use settings::{
     TASK_MODULE, TASK_SETS, TaskBackgroundSettings, TaskDedicatedClassSettings,
     TaskDedicatedStackSettings, TaskEditorSettings, TaskFixedTaskSlotsSettings,
     TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings, TaskNoiseSettings, TaskPanicSettings,
-    TaskPerfHintSettings, TaskPortsSettings, TaskRuleSettings, TaskServiceSettings,
-    TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings, TaskSpinRatioSettings,
-    TaskSpinSettings, TaskStackSettings, TaskStealSettings, TaskTestSettings, TaskThreadsSettings,
-    TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, WakeChoice, declare_sets,
-    service_class_rule,
+    TaskPerfHintSettings, TaskPortsSettings, TaskPrimingSettings, TaskRuleSettings,
+    TaskServiceSettings, TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings,
+    TaskSpinRatioSettings, TaskSpinSettings, TaskStackSettings, TaskStealSettings,
+    TaskTestSettings, TaskThreadsSettings, TaskThrottleSettings, TaskTimerSettings,
+    TaskTopologySettings, WakeChoice, declare_sets, service_class_rule,
 };
 pub(crate) use settings::{
     JOB_SLOTS_MOST, REREAD_INTERVAL_LEAST_MS, blocking_within, calibration_runs_valid,
