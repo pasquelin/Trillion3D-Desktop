@@ -288,6 +288,18 @@ impl ServicePoint {
         self.core.as_ref().map_or(0, |core| core.commits)
     }
 
+    /// Whether the residency set holds the allocation of the object of `slot`, for the tests.
+    #[cfg(test)]
+    pub(crate) fn holds(&self, device: &BridgeDevice, slot: NativeSlot) -> bool {
+        self.core.as_ref().is_some_and(|core| {
+            device.table().with_object(slot.rank(), |object| {
+                object
+                    .and_then(NativeObject::own_allocation)
+                    .is_some_and(|allocation| core.residency.0.containsAllocation(allocation))
+            })
+        })
+    }
+
     /// A weak reference to the residency set, for the tests that watch its life.
     #[cfg(test)]
     pub(crate) fn watch_set(&self) -> Option<objc2::rc::Weak<objc2::runtime::AnyObject>> {
@@ -299,7 +311,7 @@ impl ServicePoint {
 
     /// One service point (§3.12 point 3, §3.13 transition 5): advances the epochs, frees the
     /// readback slots given up whose writer is done, takes the heaps let go (P182), puts into the
-    /// residency set the live resources of their own allocation published since the last call,
+    /// residency set the resources of their own allocation published since the last call,
     /// then commits the set once, if anything entered or left it since its last commit; then
     /// says those resources may be named, and writes the cases of the views that waited for them
     /// (P180).
@@ -466,15 +478,15 @@ impl ServiceCore {
         let added = !published.is_empty();
         if added {
             table.walk(published, &mut |rank| {
-                // A resource retired before its first service point was never named by a batch:
-                // it does not enter, and its release takes nothing out.
-                if table.is_live(rank) {
-                    table.with_object(rank, |object| {
-                        if let Some(allocation) = object.and_then(NativeObject::own_allocation) {
-                            set.addAllocation(allocation);
-                        }
-                    });
-                }
+                // A resource retired before its first service point enters too: a view may still
+                // hold it, and name it once ready. Its release in two steps takes it out; that
+                // release waits for `K` to reach its retirement, so for a service point after
+                // this one, which still finds it in its slot.
+                table.with_object(rank, |object| {
+                    if let Some(allocation) = object.and_then(NativeObject::own_allocation) {
+                        set.addAllocation(allocation);
+                    }
+                });
             });
         }
         self.release_returned_heaps(device);

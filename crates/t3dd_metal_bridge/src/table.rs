@@ -369,13 +369,6 @@ impl<T> NativeTable<T> {
         kept
     }
 
-    /// Whether the slot of rank `rank` is live: published, and not retiring.
-    pub(crate) fn is_live(&self, rank: usize) -> bool {
-        self.slots
-            .get(rank)
-            .is_some_and(|slot| Status::of(slot.state.load(Ordering::SeqCst)) == Status::Live)
-    }
-
     /// The slots whose generations are spent, never taken again.
     pub(crate) fn exhausted(&self) -> u64 {
         self.exhausted.load(Ordering::Relaxed)

@@ -2213,6 +2213,33 @@ mod tests {
         );
     }
 
+    /// A texture of its own allocation retired before its first service point, while a view that
+    /// stays alive holds it: that service point puts it into the residency set, and the view's
+    /// case is written only then (P180).
+    #[test]
+    fn a_resource_retired_before_its_service_point_enters_the_set_for_its_view() {
+        let Some(mut opened) = metal3() else {
+            return;
+        };
+        let device = &opened.device;
+        let texture = target(
+            device,
+            TextureUsage::SHADER_READ.with(TextureUsage::RENDER_TARGET),
+        );
+        device
+            .create_view(&ViewDesc {
+                resource: texture,
+                case: 4,
+                writable: false,
+            })
+            .must();
+        device.retire(texture).must();
+        opened.service.service(&opened.device).must();
+        assert!(opened.service.holds(&opened.device, texture));
+        let bind = opened.device.bind_table();
+        assert_ne!(bind.read(4), Some(bind.neutral()));
+    }
+
     /// `view_keeps_its_resource` and `null_descriptor_before_destroy`, on the device: the
     /// resource of a view is not given back while the view lives; the view's case holds its
     /// identifier, then the neutral one before the view goes, which waits for the epoch noted
