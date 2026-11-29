@@ -28,6 +28,7 @@ mod graph;
 mod job;
 mod lane;
 mod local;
+mod opener;
 mod output;
 mod participant;
 mod probe;
@@ -73,6 +74,7 @@ pub use job::{
 };
 pub use lane::{Lane, LaneClosed, LaneConfig, LaneReading, LaneSpec};
 pub use local::WorkerLocal;
+pub use opener::TaskOpener;
 pub use output::{BlockCase, BlockOutput, OutputError};
 pub use participant::{
     ApplyReport, AttachedId, AttachedRole, AttachedThread, CalibrationReport, Choice, Count,

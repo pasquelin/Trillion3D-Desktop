@@ -36,6 +36,7 @@ use crate::counters::Counter;
 use crate::fixed::{BoxedBody, PooledTask, Posted, TaskKind, TaskPayload, TaskPool, TaskTraits};
 use crate::job::{JobRunner, JobSpawner, JobStatus};
 use crate::lane::{Lane, LaneReading, LaneSpec};
+use crate::opener::TaskOpener;
 use crate::queue::{Band, GlobalQueues, ParticipantMask, Shelf};
 use crate::sleep::{
     Sleep, calibrate_as_pinger, notify, prewake, refresh_spin, wake_all, wake_one_after_write,
@@ -1267,6 +1268,13 @@ impl Scheduler {
     /// What starts the jobs in steps of the engine.
     pub fn job_spawner(&self) -> JobSpawner {
         JobSpawner::new(Arc::clone(&self.shared))
+    }
+
+    /// What opens, off the frame, what a background work keeps beyond its end — lanes,
+    /// dedicated threads, tasks of fixed payload, timers — handed to the works the owner of
+    /// the scheduler chooses (the preparations of the modules).
+    pub fn task_opener(&self) -> TaskOpener {
+        TaskOpener::new(Arc::clone(&self.shared))
     }
 
     /// The state of energy: at start and at each change of the facts
