@@ -7,10 +7,10 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{HasErrorCode, Rate, TickIndex, TrackId};
+use t3dd_base::{HasErrorCode, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::{
     BoundaryBudget, BoundaryHook, BoundaryInput, BoundaryReads, BoundaryReport, NoDocuments,
-    PlayLimits, Registry, StepSink, TrackCommands, apply_surface_writes,
+    PlayLimits, Registry, StepSink, TrackCommands, apply_surface_writes, play_boundary_reads,
 };
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::{EcsError, World};
@@ -391,31 +391,51 @@ impl TrackBoundary {
 
     /// Node 1, after step (b): the deadline of the reads written for node 2
     /// (`BoundaryReport::reads_deadline`) when step (b) ranged reads, or when reads a deadline
-    /// before left in the table still wait. A step without reads writes nothing: one test of a
-    /// flag, and one read of the length of the table on the step after one that wrote it.
+    /// before left in the table still wait; whether reads wait. A step without reads writes
+    /// nothing: one test of a flag, and one read of the length of the table on the step after
+    /// one that wrote it.
     #[inline]
     pub(super) fn hand_deadline(
         &mut self,
         world: &mut World,
         keys: ReadsKeys,
         report: &BoundaryReport,
-    ) {
+    ) -> bool {
         if report.reads == 0 {
             if !self.reads_left {
-                return;
+                return false;
             }
             let waiting = world
                 .resource_at::<BoundaryReads>(keys.reads)
                 .map_or(0, |reads| reads.pending_len());
             if waiting == 0 {
                 self.reads_left = false;
-                return;
+                return false;
             }
         }
         if let Ok(mut held) = world.resource_mut_at::<BoundaryDeadline>(keys.deadline) {
             held.at = report.reads_deadline;
             self.reads_left = true;
         }
+        true
+    }
+
+    /// Node 1 of a lot without a step, which runs no node 2: the reads that wait in the table
+    /// played here, before the lot ends, each seeing the state after the writes of node 1, up
+    /// to `deadline` (`t3dd_command::play_boundary_reads`). A read not begun then waits, and
+    /// asks for the service of the track again: the next lot of no step plays it.
+    pub(super) fn play_reads(
+        &mut self,
+        registry: &Registry,
+        world: &World,
+        keys: ReadsKeys,
+        deadline: Nanos,
+    ) {
+        let waiting = world
+            .resource_at::<BoundaryReads>(keys.reads)
+            .map_or(0, |reads| reads.pending_len());
+        let report = play_boundary_reads(registry, world, 0..waiting, deadline);
+        self.reads_left = report.left > 0;
     }
 }
 

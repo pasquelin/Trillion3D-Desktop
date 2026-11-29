@@ -1,19 +1,19 @@
-//! Node 1 of the step, the boundary and the clock (`docs/design/frame.md` §3.7, amendment 7
-//! point 2, amendment 12 points 57 to 59): exclusive, the root of the graph. At the version of
-//! the boundary, out of a step: the buffers of settings the mailbox received go to the dated
-//! queue, as many as it holds without growing, dated at the step of this boundary at the
-//! earliest; for a track whose table of commands is open, the budget and the bounds are read
-//! again when a copy of their settings moved, then (a) the commands the systems sent at the step
-//! before are played; in a lot that opens the step, (a′) the actions of a source the variant
-//! provides are applied; (b) the calls of the surfaces are played after the commands of the
-//! systems, in one order of ranks, in a lot without a step too, then, only in a lot that opens
-//! the step, the game actions dated for it, and the reads of the step ranged for node 2; the
-//! version of settings due at this step is applied to the world (step 1c) and its buffer goes
-//! to the list of returns, and the settings of the clock of the track are read again when that
-//! version moved one of their sets. Then, unless the lot has no step left — a pause, or a lot
-//! that only applies settings — it opens the step one version past the boundary (step (f)) and
-//! writes the clock of the step. A lot with no step ends here, the world out of a step: the
-//! calls of the surfaces and the edits of the scene are played in a pause too.
+//! Node 1 of the step, the boundary and the clock (`docs/design/frame.md` §3.7, §3.8):
+//! exclusive, the root of the graph. At the version of the boundary, out of a step: the buffers
+//! of settings the mailbox received go to the dated queue, as many as it holds without growing,
+//! dated at the step of this boundary at the earliest; for a track whose table of commands is
+//! open, the budget and the bounds are read again when a copy of their settings moved, then (a)
+//! the commands the systems sent at the step before are played; in a lot that opens the step,
+//! (a′) the actions of a source the variant provides are applied; (b) the calls of the surfaces
+//! are played after the commands of the systems, in one order of ranks, in a lot without a step
+//! too, then, only in a lot that opens the step, the game actions dated for it, and the reads
+//! ranged for node 2; the version of settings due at this step is applied to the world (step
+//! 1c) and its buffer goes to the list of returns, and the settings of the clock of the track
+//! are read again when that version moved one of their sets. Then, unless the lot has no step
+//! left — a pause, or a lot that only applies settings — it opens the step one version past the
+//! boundary (step (f)) and writes the clock of the step. A lot with no step ends here, the
+//! world out of a step, once it played the reads that wait itself, since no node 2 runs: the
+//! calls of the surfaces, their reads and the edits of the scene are played in a pause too.
 
 use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::{ResourceKey, World, WorldId};
@@ -104,6 +104,7 @@ impl ExclusiveTask for BoundaryNode {
         // order of ranks; a lot without a step gives the step still to open, so that the ranks
         // go on into the lot that opens it. Global commands accepted ask for the service lot of
         // the track.
+        let mut reads_here = None;
         if let Some(on) = &self.commands
             && let Some(report) =
                 lot.boundary
@@ -113,9 +114,13 @@ impl ExclusiveTask for BoundaryNode {
                 lot.wants_service = true;
             }
             played = played || report.applied > 0 || report.play_applied > 0;
-            // The end of the budget of this boundary, for the reads node 2 plays.
-            if let Some(keys) = self.reads {
-                lot.boundary.hand_deadline(&mut lot.world, keys, &report);
+            // The end of the budget of this boundary, for the reads node 2 plays; a lot without
+            // a step runs no node 2, and plays them itself once its settings are applied.
+            if let Some(keys) = self.reads
+                && lot.boundary.hand_deadline(&mut lot.world, keys, &report)
+                && !opens_step
+            {
+                reads_here = Some((keys, report.reads_deadline));
             }
         }
         lot.boundary.note_played(played);
@@ -159,8 +164,12 @@ impl ExclusiveTask for BoundaryNode {
             lot.boundary.read_clock(&lot.world);
         }
         // The pause is decided before the step opens: no step is left to play, the world
-        // stays out of a step and the run ends.
-        if lot.plan.ticks == 0 {
+        // stays out of a step and the run ends, once the reads that wait are played.
+        if !opens_step {
+            if let (Some(on), Some((keys, deadline))) = (&self.commands, reads_here) {
+                lot.boundary
+                    .play_reads(&on.registry, &lot.world, keys, deadline);
+            }
             return Ok(ExclusiveOutcome::EndRun);
         }
         // The version of the world at this boundary, after step 1c: what the families compare

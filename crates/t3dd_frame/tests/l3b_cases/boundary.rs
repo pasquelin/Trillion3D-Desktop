@@ -567,6 +567,27 @@ fn a_paused_track_with_a_call_gets_its_lot() {
 }
 
 #[test]
+fn a_read_in_pause_is_answered() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let track = bench.track("l3b.paused_read", &[], true, Some(TALLY_READER));
+        bench.step();
+        // A write and a read for the paused track: its lot of no step plays both, the read
+        // after the write, though no node 2 runs.
+        bench.call(track, "tally.digit.add", r#"{"digit": 6}"#);
+        let read = bench.call(track, "tally.total.get", "{}");
+        bench.step();
+        let answer = bench.answer(read);
+        assert_eq!(answer.status, Status::Done);
+        assert_eq!(
+            answer.result_as::<Total>().map(|total| total.digits),
+            Some(6)
+        );
+        assert_eq!(bench.rig.conductor.track_steps(track), Some(0));
+    });
+}
+
+#[test]
 fn open_boundary_says_a_lot_is_out() {
     within(|| {
         let mut bench = Bench::new(2);
