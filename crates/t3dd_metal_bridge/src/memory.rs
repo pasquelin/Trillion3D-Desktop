@@ -676,41 +676,59 @@ pub struct HeapCreator {
     /// The way back to the service point; `None` once the heap is given back by
     /// `release_heap`, which sends nothing.
     pub(crate) home: Option<SyncSender<ReturnedHeap>>,
-    /// What the device shares with its service point: the verdict of its destruction, read once
-    /// the way back is closed.
+    /// What the device shares with its service point: the heaps announced on the way back, and
+    /// the verdict of its destruction, read once the way back is closed.
     pub(crate) device_home: Arc<ServiceHome>,
 }
 
 impl Drop for HeapCreator {
-    /// Sends a count of the heap back to the service point by `try_send`, without waiting nor
-    /// allocating: the way back holds a place for every heap the device may have, and a heap is
-    /// sent at most once, never once `release_heap` gave it back (P182). A way back closed: what
-    /// the service point held was settled by the destruction of the device, whose verdict is
-    /// written before (`SeqCst`); the heap is settled by the same verdict (P183): given back if
-    /// the GPU reached every value, else kept until the end of the process (P4) and counted
-    /// ([`crate::kept_at_close`]). A way back full (impossible by its places): kept and counted.
+    /// Sends a count of the heap back to the service point (P182), at most once, never once
+    /// `release_heap` gave it back: announced first ([`ServiceHome::announce_heap`]), then sent
+    /// ([`HeapCreator::send_home`]). The way back kept by the destruction of the device while the
+    /// GPU worked: the heap is kept until the end of the process (P4) and counted
+    /// ([`crate::kept_at_close`]), never sent. No wait, no allocation.
     fn drop(&mut self) {
-        let Some(home) = self.home.take() else {
+        if self.home.is_none() {
             return;
+        }
+        let kept = if self.device_home.announce_heap() {
+            self.send_home()
+        } else {
+            keep_forever(&self.heap.0);
+            1
+        };
+        crate::device::count_kept(kept);
+    }
+}
+
+impl HeapCreator {
+    /// Sends the heap, announced, to the way back by `try_send`, without waiting nor allocating:
+    /// the way back holds a place for every heap the device may have. The objects kept here.
+    /// Sent: the next service point takes it, or, the way back kept since by the destruction of
+    /// the device, it stays in it, counted by the destruction (P4, P183). The way back closed: the
+    /// device was destroyed once the GPU reached every value, and the heap is given back. Full
+    /// (impossible by its places): kept, and counted here unless the destruction counted it.
+    pub(crate) fn send_home(&mut self) -> usize {
+        let Some(home) = self.home.take() else {
+            return 0;
         };
         let returned = ReturnedHeap {
             heap: OwnedHeap(Retained::clone(&self.heap.0)),
             anchor: self.anchor,
         };
         match home.try_send(returned) {
-            Ok(()) => {}
+            Ok(()) => 0,
             Err(TrySendError::Disconnected(refused)) if self.device_home.closed_done() => {
                 drop(refused);
+                0
             }
             Err(TrySendError::Full(refused) | TrySendError::Disconnected(refused)) => {
                 keep_forever(&refused.heap.0);
-                crate::device::count_kept(1);
+                usize::from(self.device_home.withdraw_heap())
             }
         }
     }
-}
 
-impl HeapCreator {
     /// The heap is given back by `release_heap`: its death sends nothing to the way back.
     pub(crate) fn disarm(&mut self) {
         self.home = None;

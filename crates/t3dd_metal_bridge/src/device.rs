@@ -563,15 +563,31 @@ static KEPT_AT_CLOSE: AtomicU64 = AtomicU64::new(0);
 /// The native objects kept until the end of the process because the GPU may still use them: by
 /// destructions of devices whose GPU had not reached every value submitted within `close_wait`
 /// (F3, P4), with what their service points held (P183), and by heaps let go once their way back
-/// was closed (P182).
+/// was kept or closed (P182).
 pub fn kept_at_close() -> u64 {
     KEPT_AT_CLOSE.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// The objects counted kept on this thread, for the tests that need an exact count while
+    /// other tests count theirs.
+    static KEPT_ON_THIS_THREAD: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+}
+
+/// The objects counted kept on this thread, for the tests.
+#[cfg(test)]
+pub(crate) fn kept_on_this_thread() -> u64 {
+    KEPT_ON_THIS_THREAD.with(core::cell::Cell::get)
 }
 
 /// Counts `kept` objects kept until the end of the process.
 pub(crate) fn count_kept(kept: usize) {
     if kept > 0 {
-        KEPT_AT_CLOSE.fetch_add(u64::try_from(kept).unwrap_or(u64::MAX), Ordering::Relaxed);
+        let kept = u64::try_from(kept).unwrap_or(u64::MAX);
+        KEPT_AT_CLOSE.fetch_add(kept, Ordering::Relaxed);
+        #[cfg(test)]
+        KEPT_ON_THIS_THREAD.with(|counted| counted.set(counted.get().saturating_add(kept)));
     }
 }
 
@@ -3493,6 +3509,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `heap_sent_to_a_kept_way_back_lives_and_is_counted_once` (P182, P183, P4): a placer let go
+    /// while its device is destroyed with the GPU held past the wait announces its heap while the
+    /// way back is open, and sends it once the service point let go has kept the way back: the
+    /// heap is never given back, and counted once, by the destruction. Each step is a call of the
+    /// test: no delay nor load decides the interleaving.
+    #[test]
+    fn heap_sent_to_a_kept_way_back_lives_and_is_counted_once() {
+        let Some(adapter) = adapter() else {
+            return;
+        };
+        let held_past_the_wait = OpenOptions {
+            close_wait: Duration::ZERO,
+            ..options(ApiPath::Metal3)
+        };
+        let mut opened = open(adapter.registry_id, &held_past_the_wait).must();
+        let heap = opened.device.create_heap(&TEST_HEAP).must();
+        let mut creator = opened.service.make_resident(&opened.device, heap).must();
+        let watched = creator.watch_heap();
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut pool = device.create_pool(queue).must();
+        let batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+        let held = batch.hold_on_gpu(device);
+        drop((send(device, batch, &[]), pool));
+        // The first step of the end of the placer: the way back is still open.
+        assert!(creator.device_home.announce_heap());
+        let OpenedDevice {
+            device,
+            watcher,
+            service,
+        } = opened;
+        drop((device, watcher));
+        let before = kept_on_this_thread();
+        drop(service);
+        // The residency set, and the heap announced, not received.
+        assert_eq!(kept_on_this_thread() - before, 2);
+        // The second step: sent into the way back kept, counted by the destruction only.
+        assert_eq!(creator.send_home(), 0);
+        drop(creator);
+        assert_eq!(kept_on_this_thread() - before, 2);
+        assert!(watched.load().is_some());
+        held.setSignaledValue(1);
+        // Nothing written says a queue retains the event it waits on: the event is kept.
+        let _kept = objc2::rc::Retained::into_raw(held);
     }
 
     /// `pool_destroyed_in_flight_keeps_its_commands` (P4): the parts of a batch the GPU has not

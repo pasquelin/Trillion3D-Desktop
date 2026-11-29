@@ -18,7 +18,7 @@
 //! (F3), what came back is given back if the one wait of the destruction was reached, else kept
 //! until the end of the process and counted. One rule for P182 and P183.
 
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
@@ -79,6 +79,9 @@ pub(crate) struct ServiceCore {
     removed: bool,
     /// The heaps their placers let go, as they come back (P182).
     heaps_back: Receiver<ReturnedHeap>,
+    /// The heaps received from the way back so far, every one announced before
+    /// ([`ServiceHome::announce_heap`]).
+    heaps_received: usize,
     /// The heaps back, until they are given back; room for every heap of the device, reserved at
     /// the opening.
     returning: Vec<Returning>,
@@ -94,6 +97,10 @@ const HOME_CLOSED_DONE: u8 = 1;
 /// Fixed (structure): the device was destroyed while the GPU worked: what comes back is kept until
 /// the end of the process, and counted.
 const HOME_CLOSED_KEPT: u8 = 2;
+
+/// Fixed (structure): the bit of the heaps announced on their way back set once the way back is
+/// kept by the destruction of the device while the GPU worked; the bits below count the heaps.
+const WAY_BACK_KEPT: usize = 1 << (usize::BITS - 1);
 
 /// Fixed (structure): the places of the way back of a service point: one, a device having one
 /// service point at a time.
@@ -126,6 +133,10 @@ pub(crate) struct ServiceHome {
     /// reads it; the destruction writes it then pops; whichever pops what came back settles it by
     /// the verdict, so that it is settled once.
     closed: AtomicU8,
+    /// The heaps their placers announced on the way back of the heaps, and [`WAY_BACK_KEPT`] once
+    /// the way back is kept: one count, so that each heap kept is counted once, by the
+    /// destruction or by its placer.
+    heaps_announced: AtomicUsize,
 }
 
 impl ServiceHome {
@@ -136,6 +147,7 @@ impl ServiceHome {
             waiting: ArrayQueue::new(ENDS_WAITING),
             epochs,
             closed: AtomicU8::new(HOME_OPEN),
+            heaps_announced: AtomicUsize::new(0),
         })
     }
 
@@ -229,22 +241,38 @@ impl ServiceHome {
             HOME_CLOSED_KEPT
         };
         self.closed.store(verdict, Ordering::SeqCst);
-        let kept = self
-            .core
-            .pop()
-            .map_or(0, |core| Self::settle(core, verdict));
+        let kept = self.core.pop().map_or(0, |core| self.settle(core, verdict));
         kept + self.settle_ends(verdict)
     }
 
     /// Settles what a service point held once its device is destroyed: given back if the GPU
     /// reached every value, else kept until the end of the process. The objects kept.
-    fn settle(core: ServiceCore, verdict: u8) -> usize {
+    fn settle(&self, core: ServiceCore, verdict: u8) -> usize {
         if verdict == HOME_CLOSED_DONE {
             drop(core);
             0
         } else {
-            core.keep()
+            core.keep(self)
         }
+    }
+
+    /// A heap its placer let go is announced on the way back of the heaps before it is sent
+    /// (P182): `true`, the way back is open and the heap is sent; `false`, the way back was kept
+    /// by the destruction of the device while the GPU worked, and the placer keeps its heap until
+    /// the end of the process and counts it. One atomic addition, when a placer is let go.
+    pub(crate) fn announce_heap(&self) -> bool {
+        self.heaps_announced.fetch_add(1, Ordering::Relaxed) & WAY_BACK_KEPT == 0
+    }
+
+    /// A heap announced and not sent leaves the heaps announced, unless the way back was kept
+    /// since, whose count holds it: `true`, its placer counts it. One compare-and-swap, on a path
+    /// the places of the way back make impossible.
+    pub(crate) fn withdraw_heap(&self) -> bool {
+        self.heaps_announced
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |announced| {
+                (announced & WAY_BACK_KEPT == 0).then(|| announced - 1)
+            })
+            .is_ok()
     }
 }
 
@@ -271,6 +299,7 @@ impl ServicePoint {
                 commits: 0,
                 removed: false,
                 heaps_back,
+                heaps_received: 0,
                 returning: Vec::with_capacity(heaps),
             }),
             home,
@@ -404,33 +433,39 @@ impl Drop for ServicePoint {
         if let Err(refused) = self.home.core.push(core) {
             // One service point at a time: the place is free. Kept, never given back under the
             // GPU.
-            crate::device::count_kept(refused.keep());
+            crate::device::count_kept(refused.keep(&self.home));
             return;
         }
         let verdict = self.home.closed.load(Ordering::SeqCst);
         if verdict != HOME_OPEN
             && let Some(core) = self.home.core.pop()
         {
-            crate::device::count_kept(ServiceHome::settle(core, verdict));
+            crate::device::count_kept(self.home.settle(core, verdict));
         }
     }
 }
 
 impl ServiceCore {
-    /// Keeps until the end of the process what may still be read by the GPU: the residency set,
-    /// the heaps back and those still in the way back (P4, P182). The objects kept.
-    fn keep(self) -> usize {
+    /// Keeps until the end of the process what may still be read by the GPU (P4, P182): the
+    /// residency set, the heaps back, and the way back of the heaps, never closed, with every heap
+    /// in it or sent to it later: none is ever given back. The heaps announced and not received
+    /// are counted here, once; a placer let go after this call keeps its heap itself, and counts
+    /// it. The objects kept.
+    ///
+    /// Cost, at the destruction only: one atomic operation, and one allocation for the way back
+    /// kept.
+    fn keep(self, home: &ServiceHome) -> usize {
         keep_forever(&self.residency.0);
-        let mut kept = 1;
         for returning in &self.returning {
             keep_forever(&returning.heap.heap.0);
-            kept += 1;
         }
-        while let Ok(heap) = self.heaps_back.try_recv() {
-            keep_forever(&heap.heap.0);
-            kept += 1;
-        }
-        kept
+        let announced = home
+            .heaps_announced
+            .fetch_or(WAY_BACK_KEPT, Ordering::Relaxed)
+            & !WAY_BACK_KEPT;
+        // Its receiver is never let go: a heap sent after this line stays in the way back.
+        let _never_closed: &mut Receiver<ReturnedHeap> = Box::leak(Box::new(self.heaps_back));
+        1 + self.returning.len() + announced.saturating_sub(self.heaps_received)
     }
 
     /// Takes the heaps their placers let go since the last call (P182): the anchor of each is
@@ -439,6 +474,7 @@ impl ServiceCore {
     fn take_returned_heaps(&mut self, device: &BridgeDevice) {
         let table = device.table();
         while let Ok(heap) = self.heaps_back.try_recv() {
+            self.heaps_received += 1;
             match table.retire(heap.anchor) {
                 Ok(()) | Err(BridgeError::AlreadyRetiring) => self.returning.push(Returning {
                     heap,
