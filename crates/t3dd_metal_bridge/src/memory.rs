@@ -1091,14 +1091,15 @@ impl BindTable {
 /// Makes the view of `desc` on `object` (F7): refused if a shader would write memory the
 /// processor sees (P17, `gpu.view_not_allowed`), which every buffer marked as an upload ring is
 /// (its kind is checked at its creation), or if the resource lacks the use (P13). Takes its case
-/// (P15) and gives the view, the index of its case and the value to write in it: the caller writes
+/// (P15) before the native view is made, so that a case held by another view costs no native call,
+/// and gives it back if Metal makes no view; gives the view, the index of its case and the value to write in it: the caller writes
 /// it at once, or has it wait for the residency of the resource (P180).
 pub(crate) fn new_view(
     object: &NativeObject,
     desc: &ViewDesc,
     table: &BindTable,
 ) -> Result<(NativeObject, usize, u64), BridgeError> {
-    let (value, view) = match object {
+    let (case, value, view) = match object {
         NativeObject::Buffer(buffer) => {
             if desc.writable && buffer.kind.visible_to_processor() {
                 return Err(BridgeError::ViewNotAllowed);
@@ -1111,7 +1112,9 @@ pub(crate) fn new_view(
             if !buffer.usage.contains(use_needed) {
                 return Err(BridgeError::UsageMismatch);
             }
+            let case = table.take(desc.case)?;
             (
+                case,
                 buffer.native.0.gpuAddress(),
                 NativeObject::BufferView { case: desc.case },
             )
@@ -1128,13 +1131,19 @@ pub(crate) fn new_view(
             if !texture.usage.contains(use_needed) {
                 return Err(BridgeError::UsageMismatch);
             }
-            let native = texture
+            // The case first: a case held by another view costs no native view.
+            let case = table.take(desc.case)?;
+            let Some(native) = texture
                 .native
                 .0
                 .newTextureViewWithPixelFormat(texture.format.native())
-                .ok_or(BridgeError::NativeRefused)?;
+            else {
+                table.give_back(desc.case);
+                return Err(BridgeError::NativeRefused);
+            };
             let value = native.gpuResourceID().to_raw();
             (
+                case,
                 value,
                 NativeObject::TextureView {
                     _view: SharedTexture(native),
@@ -1144,7 +1153,6 @@ pub(crate) fn new_view(
         }
         _ => return Err(BridgeError::UsageMismatch),
     };
-    let case = table.take(desc.case)?;
     Ok((view, case, value))
 }
 
