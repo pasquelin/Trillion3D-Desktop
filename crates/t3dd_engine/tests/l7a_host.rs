@@ -187,10 +187,7 @@ fn every_declared_set_inscribed_once() {
         t3dd_tasks::TASK_SETS,
         t3dd_ecs::settings::EcsSettings::SETS,
         &PROBE_SETS,
-        &[
-            FileSettings::DECL,
-            t3dd_settings::commands::UserSettings::DECL,
-        ],
+        t3dd_settings::SETTING_SETS,
     ]
     .into_iter()
     .flatten()

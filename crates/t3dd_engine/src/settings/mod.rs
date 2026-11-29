@@ -15,7 +15,7 @@ use t3dd_base::ModuleName;
 use t3dd_ecs::settings::EcsSettings;
 use t3dd_frame::settings::CONDUCTOR_SETS;
 use t3dd_reflect::{Reflect, value_as};
-use t3dd_settings::commands::{FileSettings, SETTING_MODULE, UserSettings};
+use t3dd_settings::commands::SETTING_MODULE;
 use t3dd_settings::{
     Address, Lookup, Position, SettingSetDecl, SettingsBuilder, SettingsError, SettingsRegistry,
 };
@@ -109,7 +109,7 @@ pub(crate) fn inscribe_every_set(
     builder: &mut SettingsBuilder,
     host_sets: &[&'static SettingSetDecl],
 ) -> Result<(), EngineError> {
-    for set in [FileSettings::DECL, UserSettings::DECL] {
+    for set in t3dd_settings::SETTING_SETS {
         inscribe(builder, SETTING_MODULE, set)?;
     }
     t3dd_tasks::declare_sets(builder).map_err(|refused| error::declaration("task.*", &refused))?;

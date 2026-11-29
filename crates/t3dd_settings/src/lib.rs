@@ -41,6 +41,7 @@ mod synthetic;
 mod value;
 
 pub use address::{Address, AddressInvalid, TrackName, UserProfileId};
+pub use commands::SETTING_SETS;
 pub use containers::{KeyedSetting, SettingList};
 pub use decl::{
     BoundTexts, CombinationError, DefaultContext, DefaultOrigin, DefaultRule, Deprecation,
