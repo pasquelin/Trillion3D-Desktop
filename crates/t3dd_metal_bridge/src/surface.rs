@@ -897,7 +897,8 @@ static NEXT_SURFACE: AtomicU64 = AtomicU64::new(0);
 /// P169, P170): a handle of another kind than AppKit (macOS) or UIKit (iOS, iPadOS), or a view of
 /// another class, is refused by its name before any message
 /// (`gpu.surface.window_kind_unsupported`).
-/// The layer is made for `device`, at `extent`, with `desc` (P84, P111); its child view (AppKit) or
+/// The layer is made for `device`, at `extent`, with `desc` (P84, P111; a color space the system
+/// does not make is refused, `gpu.path_blocked`); its child view (AppKit) or
 /// the layer itself (UIKit) goes in the table of the main thread. `times` says what the surface
 /// keeps of the times of its presentations (P149): the places of their history, and whether an
 /// image presented is kept until its time. Off the image: it allocates.
@@ -919,7 +920,7 @@ pub fn create_surface(
         // `nextDrawable` waits at most a second, then gives none: the bound of an acquisition
         // without a link (amendment 5, line 8).
         layer.setAllowsNextDrawableTimeout(true);
-        apply_desc(&layer, desc);
+        apply_desc(&layer, desc)?;
         layer.setDrawableSize(size_of(extent));
         let host = attach(window, &layer, main)?;
         host.fit(extent.width)?;
@@ -1050,52 +1051,53 @@ fn check_extent(extent: LayerExtent, largest_side: u32) -> Result<(), BridgeErro
     }
 }
 
-/// Sets the layer to `desc`: its format, `framebufferOnly` by the path (P84), its range, its color
-/// space (P191). Off the image; the color space is made here, in the pool of the call (P181).
-fn apply_desc(layer: &CAMetalLayer, desc: &LayerDesc) {
+/// Sets the layer to `desc`: its color space first (P191), then its format, `framebufferOnly` by
+/// the path (P84) and its range. A color space the system does not make is refused before anything
+/// is set (`gpu.path_blocked`): the layer is as it was. Off the image; the color space is made
+/// here, in the pool of the call (P181).
+fn apply_desc(layer: &CAMetalLayer, desc: &LayerDesc) -> Result<(), BridgeError> {
+    set_color_space(layer, desc.color_space)?;
     layer.setPixelFormat(desc.format.native());
     layer.setFramebufferOnly(desc.final_copy == FinalCopy::Compose);
     layer.setWantsExtendedDynamicRangeContent(desc.extended_range);
-    set_color_space(layer, desc.color_space);
+    Ok(())
 }
 
-/// Sets the color space of `layer` (amendment 5, line 14). Under macOS, sRGB, Display P3 and sRGB
-/// extended come from `NSColorSpace` of `objc2-app-kit`, without `unsafe`; the three spaces it
-/// does not have come from their names, read from Core Graphics (P191). A space the system does
-/// not make leaves the layer's as it was.
+/// Sets the color space of `layer` (§3.20, P191). Under macOS, sRGB, Display P3 and sRGB extended
+/// come from `NSColorSpace` of `objc2-app-kit`, without `unsafe`; the three spaces it does not have
+/// come from their names, read from Core Graphics. A space the system does not make is refused,
+/// the layer's as it was (`gpu.path_blocked`).
 #[cfg(target_os = "macos")]
-fn set_color_space(layer: &CAMetalLayer, space: LayerColorSpace) {
-    let from_app_kit = match space {
-        LayerColorSpace::Srgb => Some(NSColorSpace::sRGBColorSpace()),
-        LayerColorSpace::DisplayP3 => Some(NSColorSpace::displayP3ColorSpace()),
-        LayerColorSpace::ExtendedSrgb => Some(NSColorSpace::extendedSRGBColorSpace()),
-        _ => None,
+fn set_color_space(layer: &CAMetalLayer, space: LayerColorSpace) -> Result<(), BridgeError> {
+    let from_app_kit = |named: Retained<NSColorSpace>| {
+        let made = named.CGColorSpace().ok_or(BridgeError::PathBlocked)?;
+        layer.setColorspace(Some(&made));
+        Ok(())
     };
-    if let Some(named) = from_app_kit {
-        if let Some(made) = named.CGColorSpace() {
-            layer.setColorspace(Some(&made));
-        }
-        return;
-    }
     let name = match space {
+        LayerColorSpace::Srgb => return from_app_kit(NSColorSpace::sRGBColorSpace()),
+        LayerColorSpace::DisplayP3 => return from_app_kit(NSColorSpace::displayP3ColorSpace()),
+        LayerColorSpace::ExtendedSrgb => {
+            return from_app_kit(NSColorSpace::extendedSRGBColorSpace());
+        }
         // SAFETY: P191 — a constant of Core Graphics, defined once the framework is loaded, which
         // `objc2-core-graphics` links; read once per `configure`, off the image.
         LayerColorSpace::ExtendedLinearSrgb => unsafe { kCGColorSpaceExtendedLinearSRGB },
         // SAFETY: P191 — as above.
         LayerColorSpace::Pq => unsafe { kCGColorSpaceITUR_2100_PQ },
         // SAFETY: P191 — as above.
-        _ => unsafe { kCGColorSpaceITUR_2100_HLG },
+        LayerColorSpace::Hlg => unsafe { kCGColorSpaceITUR_2100_HLG },
     };
-    if let Some(made) = CGColorSpace::with_name(Some(name)) {
-        layer.setColorspace(Some(&made));
-    }
+    let made = CGColorSpace::with_name(Some(name)).ok_or(BridgeError::PathBlocked)?;
+    layer.setColorspace(Some(&made));
+    Ok(())
 }
 
-/// Sets the color space of `layer` (amendment 5, line 14): under iOS, where `objc2-app-kit` does
-/// not exist, the six spaces come from their names, read from Core Graphics (P191). Written, not
-/// compiled on the machine of this lot.
+/// Sets the color space of `layer` (§3.20, P191): under iOS, where `objc2-app-kit` does not exist,
+/// the six spaces come from their names, read from Core Graphics. A space the system does not make
+/// is refused, the layer's as it was (`gpu.path_blocked`).
 #[cfg(not(target_os = "macos"))]
-fn set_color_space(layer: &CAMetalLayer, space: LayerColorSpace) {
+fn set_color_space(layer: &CAMetalLayer, space: LayerColorSpace) -> Result<(), BridgeError> {
     let name = match space {
         // SAFETY: P191 — a constant of Core Graphics, defined once the framework is loaded, which
         // `objc2-core-graphics` links; read once per `configure`, off the image.
@@ -1111,9 +1113,9 @@ fn set_color_space(layer: &CAMetalLayer, space: LayerColorSpace) {
         // SAFETY: P191 — as above.
         LayerColorSpace::Hlg => unsafe { kCGColorSpaceITUR_2100_HLG },
     };
-    if let Some(made) = CGColorSpace::with_name(Some(name)) {
-        layer.setColorspace(Some(&made));
-    }
+    let made = CGColorSpace::with_name(Some(name)).ok_or(BridgeError::PathBlocked)?;
+    layer.setColorspace(Some(&made));
+    Ok(())
 }
 
 /// A side of the images of a layer in whole pixels, bounded by the largest side of the device: the
@@ -1205,11 +1207,12 @@ impl BridgeSurface {
     /// Sets the layer to `desc` (F21 `configure`; P84, P111, P191), from the thread that holds
     /// the surface: its format, its path, its range and its color space; the images taken before
     /// belong to the chain before, and are refused at their presentation (the generation moves
-    /// on). Off the image: the color space is made here, in a pool of its own (P181).
+    /// on). A color space the system does not make is refused, nothing changed
+    /// (`gpu.path_blocked`). Off the image: the color space is made here, in a pool of its own
+    /// (P181).
     pub fn configure(&mut self, desc: &LayerDesc) -> Result<(), BridgeError> {
         check_desc(desc)?;
-        crate::autorelease::per_call(|| apply_desc(&self.layer.0, desc));
-
+        crate::autorelease::per_call(|| apply_desc(&self.layer.0, desc))?;
         self.desc = *desc;
         self.next_generation();
         Ok(())
