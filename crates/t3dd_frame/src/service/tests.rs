@@ -13,9 +13,11 @@ use t3dd_tasks::RunInput;
 use super::{MainSettings, ServiceTemplate};
 use crate::clock::{RateAnchor, SimStep};
 use crate::conductor::{LotKind, MainServiceLoad, TrackLot};
-use crate::settings::FrameReloadSettings;
+use crate::settings::{FramePipelineSettings, FrameReloadSettings};
 use crate::step::FRAME_MODULE;
-use crate::step::tests::commands::{SAVES_SOURCE, test_commands, test_settings_service};
+use crate::step::tests::commands::{
+    SAVES_SOURCE, project_write, test_commands, test_settings_service,
+};
 use crate::step::tests::facts::{registry_of, session_write};
 use crate::step::tests::{AroundLot, Outcome, counted_rounds, lot_in, nothing, scheduler, world};
 
@@ -210,5 +212,42 @@ fn user_settings_given_back_in_p1() -> Outcome {
         registry.effective(key, Address::User(profile)),
         Some(&SettingValue::Bool((VERSIONS - 1).is_multiple_of(2)))
     );
+    Ok(())
+}
+
+#[test]
+fn the_waits_of_a_ring_reload_take_the_room_reserved() -> Outcome {
+    // A settings service of `frame.pipeline.*`, the world of the main track born in it.
+    let mut registry = registry_of(&[(FRAME_MODULE.0, FramePipelineSettings::DECL)]);
+    let track = TrackId::from_raw(0);
+    let mut world = world(0)?;
+    world.install_settings(registry.track_born(track, Some(NameKey::new("main")?), None))?;
+    let service = test_settings_service(registry);
+    // Before the lot: a value that waits for the reload of the ring of the track, and the room
+    // of the list node S2 tells the waits in.
+    let room = core::cell::Cell::new(0);
+    let mut before = |lot: &mut TrackLot, _: u32| -> Outcome {
+        let load = lot.service.main.as_deref_mut().ok_or("the main state")?;
+        room.set(load.clock_waits.capacity());
+        let service = load.settings.as_deref_mut().ok_or("the settings service")?;
+        let entry = project_write(
+            service.registry().decl_index(),
+            "frame.pipeline.max_pending_ticks",
+            SettingValue::Unsigned(5),
+            1,
+        );
+        if service.push(entry).is_err() {
+            return Err("the service took the write".into());
+        }
+        Ok(())
+    };
+    // After it: node S2 told the wait of the track, within the room reserved.
+    let mut after = |lot: &mut TrackLot, _: u32| -> Outcome {
+        let load = lot.service.main.as_deref().ok_or("the main state")?;
+        assert_eq!(load.clock_waits.len(), 1, "the wait of the track told");
+        assert_eq!(load.clock_waits.capacity(), room.get());
+        Ok(())
+    };
+    counted_service(1, world, service, &mut before, &mut after)?;
     Ok(())
 }
