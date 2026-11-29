@@ -993,7 +993,7 @@ impl Drop for BridgeDevice {
             count_kept(kept);
             return;
         }
-        kept += self.table.keep_all();
+        kept += self.table.keep_all(NativeObject::holds_native);
         kept += self.readback.keep_memory();
         kept += self.bind.keep();
         kept += self.events.keep();
@@ -3002,6 +3002,44 @@ mod tests {
         settle(&mut a);
         assert_eq!(a.service.returning_heaps(), 0);
         a.device.create_heap(&TEST_HEAP).must();
+    }
+
+    /// `only_resources_and_texture_views_hold_a_native_object` (P4): what a destruction while the
+    /// GPU works counts among the objects it keeps: a buffer, a texture and a view of a texture
+    /// hold a native object; a view of a buffer and the anchor of a heap hold none.
+    #[test]
+    fn only_resources_and_texture_views_hold_a_native_object() {
+        let Some(mut opened) = metal3() else {
+            return;
+        };
+        let device = &opened.device;
+        let buffer = buffer(device, MemoryKind::Device, BufferUsage::SHADER_READ);
+        let texture = device
+            .create_texture(&texture_desc(TextureUsage::SHADER_READ, MemoryKind::Device))
+            .must();
+        let heap = device.create_heap(&TEST_HEAP).must();
+        opened.service.service(&opened.device).must();
+        let device = &opened.device;
+        let view = |resource, case| {
+            device
+                .create_view(&ViewDesc {
+                    resource,
+                    case,
+                    writable: false,
+                })
+                .must()
+        };
+        let buffer_view = view(buffer, 0);
+        let texture_view = view(texture, 1);
+        let holds = |slot: NativeSlot| {
+            device
+                .table()
+                .with_object(slot.rank(), |object| object.map(NativeObject::holds_native))
+        };
+        assert_eq!(
+            [buffer, texture, texture_view, buffer_view, heap.anchor].map(holds),
+            [Some(true), Some(true), Some(true), Some(false), Some(false)]
+        );
     }
 
     /// `service_point_dropped_keeps_its_heaps` (P182, P183): a heap let go

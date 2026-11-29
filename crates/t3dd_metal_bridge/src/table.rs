@@ -355,15 +355,17 @@ impl<T> NativeTable<T> {
     }
 
     /// Keeps every object of the table until the end of the process: a count of each is taken
-    /// and never given back. Gives how many. For the destruction of a device while the GPU works
-    /// (P4); never on
-    /// the path of an image.
-    pub(crate) fn keep_all(&self) -> usize {
+    /// and never given back. Gives how many of them `counts` says hold something of their own (a
+    /// native object), the others kept but not counted. For the destruction of a device while the
+    /// GPU works (P4); never on the path of an image.
+    pub(crate) fn keep_all(&self, counts: impl Fn(&T) -> bool) -> usize {
         let mut kept = 0;
         for object in self.objects.iter() {
             if let Some(object) = object.load_full() {
+                if counts(&object) {
+                    kept += 1;
+                }
                 let _kept: *const T = Arc::into_raw(object);
-                kept += 1;
             }
         }
         kept
@@ -964,6 +966,31 @@ mod tests {
 
     fn release(table: &TestTable, slot: NativeSlot) -> Result<ReleaseStep, ReleaseRefusal> {
         table.release(slot, ALWAYS, &mut |_, _| {})
+    }
+
+    /// `kept_objects_count_only_what_holds_a_native_object`: every object is kept, only those the
+    /// caller says hold something of their own are counted.
+    #[test]
+    fn kept_objects_count_only_what_holds_a_native_object() {
+        let (_epochs, table) = table(3);
+        let kept: Vec<_> = [1, 0, 1]
+            .into_iter()
+            .map(|packed| {
+                table
+                    .reserve(None)
+                    .must()
+                    .publish(probe(packed), false, false)
+            })
+            .collect();
+        assert_eq!(table.keep_all(|probe| probe.packed != 0), 2);
+        for slot in kept {
+            let object = table.objects[slot.rank as usize].load_full().must();
+            assert_eq!(
+                Arc::strong_count(&object),
+                3,
+                "kept: the table's count, the kept one, this read's"
+            );
+        }
     }
 
     #[test]

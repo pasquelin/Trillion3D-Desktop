@@ -440,6 +440,15 @@ impl NativeObject {
         }
     }
 
+    /// Whether it holds a native object of its own: a view of a buffer and the anchor of a heap
+    /// hold none.
+    pub(crate) fn holds_native(&self) -> bool {
+        matches!(
+            self,
+            Self::Buffer(_) | Self::Texture(_) | Self::TextureView { .. }
+        )
+    }
+
     /// The case of a view.
     pub(crate) fn case(&self) -> Option<u32> {
         match self {
