@@ -7,6 +7,8 @@
 //! The bookkeeping lives here, apart from Metal: the images kept are of any type, and their time is
 //! read by the caller's function, one call per image kept and per reading.
 
+use std::collections::VecDeque;
+
 /// Fixed (structure): the parts the history of the times is given in: a ring, read from its oldest
 /// place to its end, then from its start.
 pub const HISTORY_PARTS: usize = 2;
@@ -76,7 +78,8 @@ struct Kept<T> {
 /// reserved at the making of the surface: nothing here allocates afterwards.
 #[derive(Debug)]
 pub(crate) struct TimeKeeper<T> {
-    kept: Vec<Kept<T>>,
+    /// Oldest first: a ring, so that letting go of the oldest moves nothing.
+    kept: VecDeque<Kept<T>>,
     /// At most this many images kept: `maximumDrawableCount` of the layer.
     kept_bound: usize,
     history: Vec<PresentedTime>,
@@ -92,7 +95,7 @@ impl<T> TimeKeeper<T> {
     /// allocates both, once.
     pub(crate) fn new(kept_bound: usize, history_bound: usize) -> Self {
         Self {
-            kept: Vec::with_capacity(kept_bound),
+            kept: VecDeque::with_capacity(kept_bound),
             kept_bound,
             history: Vec::with_capacity(history_bound),
             history_bound,
@@ -113,8 +116,9 @@ impl<T> TimeKeeper<T> {
         if self.kept_bound == 0 {
             return;
         }
-        if self.kept.len() == self.kept_bound {
-            let oldest = self.kept.remove(0);
+        if self.kept.len() == self.kept_bound
+            && let Some(oldest) = self.kept.pop_front()
+        {
             self.counts.without_time += 1;
             self.record(PresentedTime {
                 drawable_id: oldest.drawable_id,
@@ -122,7 +126,7 @@ impl<T> TimeKeeper<T> {
                 kind: PresentedKind::Estimated,
             });
         }
-        self.kept.push(Kept {
+        self.kept.push_back(Kept {
             image,
             drawable_id,
             expected,

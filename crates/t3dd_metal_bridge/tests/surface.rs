@@ -1160,7 +1160,7 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    /// `late_present_thread_takes_the_newest_link_update` (§3.20, "le puits"): a first update is
+    /// `late_present_thread_takes_the_newest_link_update` (§3.20, the sink): a first update is
     /// taken; then more updates come than the images in flight while the thread of presentation
     /// reads none, each replacing the one before, counted; the one the thread then takes is the
     /// newest. Each update the link gives is shown at least one period of its fastest rate after

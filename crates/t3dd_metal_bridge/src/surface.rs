@@ -97,7 +97,7 @@ const RESIZE_WITH_PARENT: NSAutoresizingMaskOptions =
     NSAutoresizingMaskOptions::ViewWidthSizable.union(NSAutoresizingMaskOptions::ViewHeightSizable);
 
 /// Fixed (structure): the places of the sink of a display link: one, the newest alone (§3.20,
-/// "le puits"): an update replaces the one before, let go and counted.
+/// the sink): an update replaces the one before, let go and counted.
 const SINK_PLACES: usize = 1;
 
 /// The marker of the main thread, or a refusal by its name off it (`gpu.not_main_thread`, P154):
@@ -237,7 +237,7 @@ pub struct LinkUpdate {
     pub target_display: f64,
 }
 
-/// The counts of a surface (§3.20, "les comptes").
+/// The counts of a surface (§3.20, the counts).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SurfaceCounters {
     /// Acquisitions that found no image.
@@ -554,7 +554,7 @@ impl LinkDelegate {
         unsafe { msg_send![super(this), init] }
     }
 
-    /// One update of the link (§3.20, "le délégué"): in a pool of its own (P181), the flag
+    /// One update of the link (§3.20, the delegate): in a pool of its own (P181), the flag
     /// "finished" read (raised: nothing more); the image and its two times put in the sink, where
     /// they replace an update not taken, whose image is let go here, in the pool, and counted;
     /// then the thread of presentation woken (§3.20). No allocation (the place of the sink is
@@ -792,8 +792,8 @@ fn with_table<R>(_main: MainThreadMarker, act: impl FnOnce(&mut MainTable) -> R)
     MAIN_TABLE.with_borrow_mut(act)
 }
 
-/// Ends every entry whose surface died off the main thread (§3.20 demand 2, "la fin du
-/// contrôle"), each out of the borrow of the table. One atomic read per live entry when none.
+/// Ends every entry whose surface died off the main thread (§3.20 demand 2, the end of
+/// the control), each out of the borrow of the table. One atomic read per live entry when none.
 fn sweep(main: MainThreadMarker) {
     while let Some(held) = with_table(main, MainTable::take_finished) {
         held.end();
@@ -861,16 +861,15 @@ fn attach_appkit(
 /// UIKit, under iOS, iPadOS, tvOS and visionOS (§3.20; P170): the view is a `UIView` or a view
 /// under it, checked by its class before any message (`gpu.surface.window_kind_unsupported`); the
 /// layer of the view is read-only and never nil; the layer of Metal is added under it by
-/// `addSublayer:`, at its bounds, its delegate untouched. Every message is a safe method of
-/// `objc2-ui-kit` or `objc2-quartz-core`, on the main thread (the caller holds the marker, P154).
+/// `addSublayer:`, its delegate untouched; its frame and its scale are set after, by
+/// [`Host::fit`]. Every message is a safe method of `objc2-ui-kit` or `objc2-quartz-core`, on the
+/// main thread (the caller holds the marker, P154).
 #[cfg(not(target_os = "macos"))]
 fn attach_uikit(view: &AnyObject, layer: &CAMetalLayer) -> Result<Host, BridgeError> {
     let view: &UIView = view
         .downcast_ref::<UIView>()
         .ok_or(BridgeError::WindowKindUnsupported)?;
-    let parent = view.layer();
-    layer.setFrame(parent.bounds());
-    parent.addSublayer(layer);
+    view.layer().addSublayer(layer);
     Ok(Host::Sublayer(Retained::from(layer)))
 }
 
@@ -1221,7 +1220,10 @@ impl BridgeSurface {
         self.desc
     }
 
-    /// Its counts: acquisitions that found no image.
+    /// Its counts ([`SurfaceCounters`]): of its acquisitions, of its presentations at a time, of
+    /// the images of its link, of the calls of its delegate, and of the times of its
+    /// presentations. Read from the surface and from what it shares with its delegate, without
+    /// any native call.
     pub fn counters(&self) -> SurfaceCounters {
         let times = self.times.counts();
         SurfaceCounters {
@@ -1783,8 +1785,8 @@ fn link_range(range: &FrameRateRange) -> Result<CAFrameRateRange, BridgeError> {
     }
 }
 
-/// The settings of a display link, without the surface (F21; §3.20 demand 2, "régler le lien
-/// sans prêter la surface"; P185): the rank of the entry of its link in the table of the main
+/// The settings of a display link, without the surface (F21; §3.20 demand 2, setting the
+/// link without lending the surface; P185): the rank of the entry of its link in the table of the main
 /// thread and the generation of the link, two integers, `Send` and `Sync` by its fields, no mark.
 ///
 /// `display_link_control_is_send_and_sync`:
