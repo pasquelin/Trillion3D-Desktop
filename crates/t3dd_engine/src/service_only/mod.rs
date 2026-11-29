@@ -782,11 +782,6 @@ impl ServiceOnlyLoop {
         NanoDuration(us.saturating_mul(NS_PER_US))
     }
 
-    /// The lots the loop ran so far.
-    pub fn lots_run(&self) -> u64 {
-        self.state.lots()
-    }
-
     /// When the pressure is read next; `None` when its reading is off.
     pub fn next_pressure_reading(&self) -> Option<Nanos> {
         self.next_pressure
