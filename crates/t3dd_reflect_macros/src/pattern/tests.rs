@@ -444,7 +444,9 @@ fn an_automaton_past_its_table_is_refused() -> Result<(), String> {
 
 #[test]
 fn each_refusal_says_what_to_write() -> Result<(), String> {
-    let capacity = widest_capacity()?;
+    // Room past any value of the build setting: the limits no setting moves, a loop longer
+    // than a relative jump reaches among them, which the room of a build always meets first.
+    let capacity = usize::MAX;
     let said = |pattern: &str| match compiled(pattern, capacity) {
         Ok(_) => Err(format!("`{pattern}` was admitted")),
         Err(error) => Ok(refusal(error, "this pattern")),
@@ -593,7 +595,7 @@ fn the_program_capacity_keeps_its_key_default_and_bounds() {
             "T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY"
         )
     );
-    assert_eq!((program.default(), program.bounds()), (256, (16, 65_536)));
+    assert_eq!((program.default(), program.bounds()), (256, (16, 4_096)));
     // The value this build was compiled with is the value read.
     assert_eq!(u64::try_from(PATTERN_PROGRAM_CAPACITY), Ok(program.value()));
 }
@@ -623,7 +625,7 @@ fn a_refused_build_setting_says_its_variable_and_bounds() {
     assert!(
         said.is_err_and(|said| said.starts_with(
             "the build setting `reflect.pattern.program_capacity` \
-             (`T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`) takes a whole number from 16 to 65536"
+             (`T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`) takes a whole number from 16 to 4096"
         )),
         "{said:?}"
     );

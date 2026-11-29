@@ -147,12 +147,11 @@ A pattern stops the build, with a message on its text, when it is outside the su
 it is too big:
 
 - it needs more instructions, once its repetitions are unrolled (`a{3}` is three), than the
-  build setting `reflect.pattern.program_capacity` allows: 256 by default, from 16 to 65 536,
+  build setting `reflect.pattern.program_capacity` allows: 256 by default, from 16 to 4 096,
   set by the variable `T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY` when the engine is built. The
   message gives the value compiled. Write fewer repetitions, or raise the setting while it is
-  under 65 536;
-- a loop or an alternative spans more than 32 767 instructions, or its classes hold more than
-  65 535 characters and ranges together, whatever the setting;
+  under 4 096; the bound keeps the work and the memory of compiling one pattern small;
+- its classes hold more than 65 535 characters and ranges together, whatever the setting;
 - its table passes 65 536 entries while it is built, before it is made minimal, whatever the
   setting: a pattern whose finished table would be small can still be refused. This comes
   from many counted repetitions of a choice in a pattern searched anywhere in the text:
