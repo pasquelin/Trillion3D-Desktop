@@ -189,23 +189,26 @@ impl PoolHome {
 
     /// One more pool of `queue` for the reservoir `which` of `family`, counted; its parts made. It
     /// enters the reservoir once its queue owes no place in the array of its token; until then, it
-    /// waits on the way back for the next service point, never for the token.
+    /// waits on the way back for the next service point, never for the token. Whether it was kept:
+    /// a reservoir or a way back full lets it go, not counted.
     fn add(
         &self,
         family: &Family,
         which: Reservoir,
         device: &BridgeDevice,
         queue: NativeQueue,
-    ) -> Result<(), BridgeError> {
+    ) -> Result<bool, BridgeError> {
         let reservoir = self.reservoir(family, which);
         let pool = device.ready_pool(queue)?;
-        if !device.timelines().owes_nothing(queue) {
-            reservoir.made.fetch_add(1, Ordering::Relaxed);
-            self.send_back(pool, reservoir.origin);
-        } else if reservoir.pools.push(pool).is_ok() {
+        let kept = if device.timelines().owes_nothing(queue) {
+            reservoir.pools.push(pool).is_ok()
+        } else {
+            self.send_back(pool, reservoir.origin)
+        };
+        if kept {
             reservoir.made.fetch_add(1, Ordering::Relaxed);
         }
-        Ok(())
+        Ok(kept)
     }
 
     /// The reservoir `which` of `family`: the one match on the sort of a reservoir.
@@ -232,23 +235,26 @@ impl PoolHome {
         self.families.get(queue.index())
     }
 
-    /// A pool goes back to its reservoir: its own one, or the spare one for a worker's pool. A
-    /// reservoir full (impossible: a reservoir never holds more pools than it made) lets it go.
+    /// A pool goes back to its reservoir: its own one, or the spare one for a worker's pool, which
+    /// then counts among the pools the spare reservoir made, so that its growth stops at its bound.
+    /// A reservoir full lets the pool go, its parts keeping what the GPU may still use (P38).
     fn put_back(&self, pool: CommandPool, origin: Origin) {
         if let Some(family) = self.family(pool.queue()) {
             let reservoir = match origin {
                 Origin::Own | Origin::Spare => &family.spare,
                 Origin::Background => &family.background,
             };
-            let _ = reservoir.push(pool);
+            if reservoir.push(pool).is_ok() && origin == Origin::Own {
+                family.spare_made.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 
-    /// A pool replaced or let go, to the way back. The way back holds every pool the reservoirs
-    /// may make; full (impossible), the pool is let go: its parts keep what the GPU may still use
-    /// (P38).
-    fn send_back(&self, pool: CommandPool, origin: Origin) {
-        let _ = self.returning.push((pool, origin));
+    /// A pool replaced or let go, to the way back; whether it is on it. The way back holds every
+    /// pool the reservoirs may make, but not the own pools of the workers replaced: full, the pool
+    /// is let go, its parts keeping what the GPU may still use (P38).
+    fn send_back(&self, pool: CommandPool, origin: Origin) -> bool {
+        self.returning.push((pool, origin)).is_ok()
     }
 
     /// At a service point (§3.10): the places the arrays of the submission tokens owe are taken
@@ -285,10 +291,13 @@ impl PoolHome {
             .bound
             .saturating_sub(reservoir.made.load(Ordering::Relaxed));
         for _ in 0..asked.min(room) {
-            if self.add(family, which, device, queue).is_err() {
-                return;
+            match self.add(family, which, device, queue) {
+                Ok(true) => {
+                    self.grown.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(false) => {}
+                Err(_) => return,
             }
-            self.grown.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -539,8 +548,9 @@ mod tests {
     /// pools are busy take, at the start of an image, a spare pool, then a pool of the background
     /// reservoir of the family, without an allocation, and open their batches; the busy pools come
     /// back as spares once free. A reservation that fails half way undoes what it took, the array
-    /// as it was, and is counted; the next service point grows the spare reservoir by the refusal,
-    /// and the reservation passes. On each path.
+    /// as it was, and is counted; the busy pools came back as spares and count among its pools, so
+    /// the next service point, the reservoir at its bound, grows nothing, and the reservation
+    /// passes. On each path.
     #[test]
     fn pools_are_reserved_without_allocation() {
         for (adapter, api) in paths() {
@@ -599,8 +609,8 @@ mod tests {
             let device = &opened.device;
             assert_eq!(
                 device.pool_counts().grown,
-                1,
-                "{api:?}: grown by the refusal"
+                0,
+                "{api:?}: the own pools replaced filled the spare reservoir to its bound: nothing grown"
             );
             assert_eq!(device.reserve_frame_pools(&mut frames), Ok(()), "{api:?}");
         }
