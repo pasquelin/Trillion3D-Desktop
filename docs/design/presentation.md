@@ -3902,6 +3902,8 @@ présentation prend une mise à jour de retard. Vulkan et Direct3D 12 n'ont pas 
 images : rien n'y change. Aucun réglage, aucun essai, aucun code de refus, aucune dépendance neufs
 dans ce design ; aucun lot ne change. Le statut et le bloc « Validation » ne changent pas.
 
+**Amendement 5 (2026-11-29, validé par DEC-233)** : le contrat des modules repris (`core.md` amendement 25 points 56 à 84). (m10) lignes `entrees-L1` à `entrees-L4`, `fenetre-L1`, `presentation-L1` du §14 : `t3dd_tasks` (`spawn_dedicated`) devient `ModuleOpener::spawn_dedicated` (`core.md` amendement 25 point 57), gardé par le module pour ouvrir un fil par sortie ou le fil de manette après sa préparation ; les faits `display.*` et `platform.a11y.*` sont déclarés par `fact` et publiés par `FactOutbox` (`core.md` amendement 25 point 59) (§14). Le statut et le bloc « Validation » ne changent pas.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

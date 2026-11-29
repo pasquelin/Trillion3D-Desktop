@@ -7006,6 +7006,7 @@ main à son installation ; il inscrit la tâche d'amorçage de la frontière **�
 stricte pour tout fil né après l'inscription ; pour les fils déjà là, c'est cet état qui fait foi.
 **Précise** le §3.11 (règle (a)) et le §13.6 ; `gpu-L3` attend les lots `tasks-amorcage` et
 `modules-amorcage` | §3.11, §13.6, §14 |
+| 41 | **Le contrat des modules repris** (2026-11-29 ; `core.md` amendement 25 points 56 à 84) : (m10) ligne `gpu-L1` du §14 : « `Scheduler::spawn_dedicated` » devient « `ModuleOpener::spawn_dedicated` (`core.md` amendement 25 point 57) » ; « la publication des faits `gpu.*` » devient « la déclaration des faits `gpu.*` (`ModuleDeclarations::fact`) et leur publication par `FactOutbox` (`core.md` amendement 25 point 59), leurs lignes dans `KNOWN_FACTS` avec `gpu` pour fournisseur » ; `StartOutput` ne porte plus de systèmes (`ModuleDeclarations::system`) ; `ModuleState::Blocked` est rempli par l'hôte à partir de `core-L6b` | §14 |
 
 Essais ajoutés (§12) : `late_present_thread_takes_the_newest_link_update`,
 `presented_times_read_once_per_turn`, `color_space_change_clears_hdr_metadata`,
