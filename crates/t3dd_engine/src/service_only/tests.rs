@@ -1,6 +1,7 @@
 //! The loop of a host without a track, on a host of a test: what a refusal of the scheduler
 //! keeps, and when a topology read again reaches it.
 
+use t3dd_journal::{JournalEntry, JournalFilter, JournalGap, JournalSink};
 use t3dd_settings::{
     EntryValue, FactSet, RegistrySettings, SettingTarget, SettingValue, SettingsEntry, Source,
     WriteRequest,
@@ -141,6 +142,70 @@ fn a_topology_read_again_survives_a_refusal_of_the_scheduler() {
     assert_eq!(service_loop.topology_waits, TopologyWait::None);
     assert!(service_loop.topology_read.is_none());
     assert!(service_loop.topology.same_machine(&many));
+}
+
+/// The looks a test gives the journal to drain before it fails: past them, it never does.
+const LOOKS: usize = 1 << 26;
+
+/// Drains the journal until no ring holds a record: a record written in the tick of a drain
+/// waits for the next one.
+fn drain_journal() {
+    for _ in 0..LOOKS {
+        if !t3dd_journal::drain().busy && !t3dd_journal::any_ring_pending() {
+            return;
+        }
+        std::thread::yield_now();
+    }
+    panic!("the journal does not drain");
+}
+
+/// The messages a read of the journal gives.
+struct EngineMessages(Vec<String>);
+
+impl JournalSink for EngineMessages {
+    fn record(&mut self, entry: &JournalEntry<'_>) {
+        let mut message = String::new();
+        assert!(entry.write_message(&mut message).is_ok());
+        self.0.push(message);
+    }
+    fn gap(&mut self, _gap: &JournalGap) {}
+}
+
+/// The refusals of the scheduler the journal said after the number `after`, once drained.
+fn refusals_said_after(after: u64) -> usize {
+    drain_journal();
+    let mut messages = EngineMessages(Vec::new());
+    let filter = JournalFilter {
+        channel: Some("engine"),
+        ..JournalFilter::ALL
+    };
+    t3dd_journal::read_after(after, &filter, &mut messages);
+    messages
+        .0
+        .iter()
+        .filter(|message| message.starts_with("the scheduler kept its"))
+        .count()
+}
+
+/// A topology read again that a changed set of the scheduler gives, refused: the lot builds one
+/// configuration, the scheduler refuses it once, the journal says it once; the topology waits
+/// for the next pass.
+#[test]
+fn a_topology_read_again_refused_is_not_given_again_in_the_same_lot() {
+    let _alone = alone();
+    let mut host = host_with_written_workers();
+    let many = machine_of(&MANY_SLOW_CORES, &host.service_loop().topology);
+    let service_loop = host.service_loop();
+    service_loop.topology_read = Some(many);
+    service_loop.topology_waits = TopologyWait::Pass;
+    drain_journal();
+    let before = t3dd_journal::newest_sequence();
+    write_whole(&mut host, "task.frame_workers", FRAME_WORKERS - 1);
+    let service_loop = host.service_loop();
+    assert!(service_loop.lot().changed);
+    assert_eq!(service_loop.topology_waits, TopologyWait::Refused);
+    assert!(service_loop.topology_read.is_some());
+    assert_eq!(refusals_said_after(before), 1, "one refusal, said once");
 }
 
 /// The topology the loop runs on read again as `read`: its facts pushed at the next lot, the

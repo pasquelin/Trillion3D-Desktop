@@ -365,10 +365,10 @@ impl ServiceOnlyLoop {
             service.give_back_version(version);
         }
         let changed = !service.take_changed_sets().is_empty();
-        if changed {
-            self.put_changes_in_force();
-        }
-        self.apply_topology_read(changed);
+        // A topology read again the changes just gave the scheduler is not given again in
+        // the same lot: refused, it waits for the next pass.
+        let gave_read = changed && self.put_changes_in_force();
+        self.apply_topology_read(changed && !gave_read);
         self.lent.service.free_released();
         let _woken = self.commands.service_storage();
         let applied = boundary.applied.saturating_add(global.applied);
@@ -380,8 +380,9 @@ impl ServiceOnlyLoop {
     }
 
     /// The sets a pass changed, put in force: the foundation, the scheduler, the loop's own
-    /// settings, the sets of the program followed. Off any frame.
-    fn put_changes_in_force(&mut self) {
+    /// settings, the sets of the program followed. Off any frame. Whether the configuration
+    /// given held the topology read again, taken or refused.
+    fn put_changes_in_force(&mut self) -> bool {
         self.state.changed_lots.fetch_add(1, Ordering::Relaxed);
         let registry = self.lent.service.registry();
         let mut parts = ChangedParts::default();
@@ -394,10 +395,10 @@ impl ServiceOnlyLoop {
             }
         }
         let mut memory = None;
+        // The configuration given now holds the topology read again once its facts are
+        // resolved: never before.
+        let gives_read = parts.scheduler && self.topology_read_ready();
         if parts.foundation_changed() {
-            // The configuration given now holds the topology read again once its facts are
-            // resolved: never before.
-            let gives_read = parts.scheduler && self.topology_read_ready();
             let topology = match &self.topology_read {
                 Some(read) if gives_read => read,
                 _ => &self.topology,
@@ -440,6 +441,7 @@ impl ServiceOnlyLoop {
             self.next_pressure = (values.pressure_poll_interval_ms != PRESSURE_READING_OFF)
                 .then(|| self.clock.now());
         }
+        gives_read
     }
 
     /// The loop's own settings, read again after a change: the budget of a lot, the budget of
@@ -509,12 +511,12 @@ impl ServiceOnlyLoop {
 
     /// Gives the scheduler the topology read again, the pass of its facts over: its
     /// configuration built on the values they resolved. While facts settle, it waits with
-    /// them; refused, it waits for the next pass that changes a set (`changed`). Nothing when a
-    /// changed set of the scheduler gave it already.
-    fn apply_topology_read(&mut self, changed: bool) {
+    /// them; refused, it waits for a pass that changes a set without giving it (`retry`). Nothing
+    /// when a changed set of the scheduler gave it already.
+    fn apply_topology_read(&mut self, retry: bool) {
         let tries = match self.topology_waits {
             TopologyWait::Pass | TopologyWait::Settling => true,
-            TopologyWait::Refused => changed,
+            TopologyWait::Refused => retry,
             TopologyWait::None | TopologyWait::Facts => false,
         };
         if !tries {
