@@ -28,8 +28,8 @@ pub struct ConformityArgs {
     /// at least 1. The value of the project, or the default of the setting, when absent.
     pub files_per_batch: Option<u32>,
     /// How many letters, digits or `_` a name needs before `.h` to be read as a C header (the
-    /// setting `dev.conformity.header_stem_chars`). The value of the project, or the default of
-    /// the setting, when absent.
+    /// setting `dev.conformity.header_stem_chars`, which no project file gives). The default of
+    /// the setting, the one the step `conformity` of `tools/check.sh` takes, when absent.
     pub header_stem_chars: Option<u32>,
 }
 

@@ -129,7 +129,7 @@ format = "t3dd.settings.v1"
 | `dev.bench.*` | the other settings of the machine side of a series and of the benches (see [Run a series](#run-a-series-devbuild_timerun_series)) | those of the benches | those of the benches | project, session |
 | `dev.conformity.threads` | the threads of `dev.conformity.check`, `0` for one per core | `0` | `0` to `4294967295` | project, session |
 | `dev.conformity.files_per_batch` | the files a thread of `dev.conformity.check` takes at a time: how the work is shared, never what the check finds | `8` | `1` to `4294967295` | project, session |
-| `dev.conformity.header_stem_chars` | the letters, digits or `_` a name needs before `.h` for the documentation section to read it as the name of a C header | `3` | `0` to `4294967295` | project, session |
+| `dev.conformity.header_stem_chars` | the letters, digits or `_` a name needs before `.h` for the documentation section to read it as the name of a C header | `3` | `0` to `4294967295` | session |
 | `dev.check.shell` | the bash that runs `tools/check.sh` | `auto` | `1` to `4096` characters | project, session |
 | `dev.check.tail_lines` | the last lines of each step `dev.check.run` keeps | `20` | `0` to `4294967295` | project, session |
 
@@ -1317,7 +1317,10 @@ needs before `.h` to be read as a C header) are given the same way: `--files-per
 and `--header-stem-chars <count>` to the program, `files_per_batch` and `header_stem_chars` to
 the command. The program reads no file of settings: run alone, as the step `conformity` of
 `tools/check.sh` runs it, it takes the defaults of the settings, not the values of
-`settings/project.toml`, which the command reads. It has seven sections; without a section named, it
+`settings/project.toml`, which the command reads. No project file gives
+`dev.conformity.header_stem_chars`, which changes what the check finds: the step always takes its
+default, and the command takes another value only from its argument, for a check by hand. It has
+seven sections; without a section named, it
 checks them all. Name a section by its name or its number.
 
 | # | Name | What it refuses |

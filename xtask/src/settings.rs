@@ -541,11 +541,14 @@ pub struct ConformitySettings {
     pub files_per_batch: u32,
 
     /// How many letters, digits or `_` a name needs before `.h` for the documentation to read
-    /// it as the name of a C header.
+    /// it as the name of a C header. It changes what the check finds, so no project file gives
+    /// it: the step `conformity` of `tools/check.sh`, which reads no file of settings, and the
+    /// command give one verdict at its default; another value is given by the argument of the
+    /// command, for a check by hand, and is seen in the command typed.
     #[reflect(range(0..=u32::MAX), unit = "count(characters)")]
     #[setting(default = HEADER_STEM_CHARS_DEFAULT, machine = none,
               origin = "reasoning: a shorter name (`x.h`) is more often a variable or an abbreviation of a text than a header (docs/design/workspace.md §15.7)",
-              sources = "project, session", writer = author)]
+              sources = "session", writer = author)]
     pub header_stem_chars: u32,
 }
 
@@ -963,9 +966,11 @@ mod tests {
             Some(t3dd_settings::SettingList::of(&[String::from("x")])),
         );
         assert!(resolve(root.path(), &session).is_err());
-        // A project file with an unknown setting, or that does not read.
+        // A project file with an unknown setting, with a setting that takes no project value
+        // (the gate and the command would give two verdicts), or that does not read.
         for text in [
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.absent.setting\" = 1\n",
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.conformity.header_stem_chars\" = 4\n",
             "this is not toml",
         ] {
             root.write(PROJECT_FILE, text)?;
