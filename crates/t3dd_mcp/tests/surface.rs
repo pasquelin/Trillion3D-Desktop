@@ -4872,33 +4872,52 @@ fn the_lines_queued_when_the_output_fails_are_dropped() -> Outcome {
 
 // A call its client cancelled, then a connection that breaks before the host answers it.
 
+/// What the host saw in [`cancelled_then_broken`].
+struct CancelledThenBroken {
+    /// The arguments of each `job.cancel`.
+    cancels: Vec<String>,
+    /// The times the server told a call cancelled.
+    told_cancelled: u32,
+}
+
 /// On `served`, a call held in the host until let go, then launching a job (`bake.hold`),
-/// cancelled by its client, then the output broken before the host answers: the `job.cancel`
-/// the host was asked for, once the server returned on its error.
-fn cancelled_then_broken(served: Served) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+/// cancelled by its client, then the output broken before the host answers, while a second
+/// call no one cancelled is held too (a `job.wait`, which launches no job): what the host saw
+/// once the server returned on its error. The loss of the connection tells the host of the
+/// second call; the test waits for that before it lets the calls go, so that the first ends
+/// past the loss.
+fn cancelled_then_broken(
+    served: Served,
+) -> Result<CancelledThenBroken, Box<dyn std::error::Error>> {
     let host = Jobs::default();
     let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
     let broken = Arc::new(AtomicBool::new(false));
     let launch = call_latest(1, "bake.hold", json!({}));
+    let witness = call_latest(
+        2,
+        "job.wait",
+        json!({"id": "1v1", "wait_ms": HELD_WAIT.as_millis()}),
+    );
     match served {
         Served::PlanB => {
             let (lines, _written) = std::sync::mpsc::channel::<Vec<u8>>();
             let serving = PlanBThread::start(server, BreakingLines::to(lines, &broken));
             serving.send(&launch)?;
-            drop(host.until(|seen| seen.holding > 0)?);
+            serving.send(&witness)?;
+            drop(host.until(|seen| seen.holding == 2)?);
             serving.send(&cancel(1))?;
             drop(host.until(|seen| seen.told_cancelled == 1)?);
             // The output fails on the answer of a request: the loop ends on its error, and the
-            // calls in flight are cancelled, the one the client cancelled told once more.
+            // calls in flight are cancelled, the host told of the one not cancelled yet.
             broken.store(true, Ordering::Release);
-            serving.send(&request(2, "ping", json!({})))?;
-            host.release(&mut *host.until(|seen| seen.told_cancelled == 2)?);
+            serving.send(&request(3, "ping", json!({})))?;
+            host.release(&mut *host.until(|seen| seen.told_cancelled >= 2)?);
             let returned = serving.end()?;
             assert!(returned.is_err(), "{returned:?}");
         }
         #[cfg(feature = "rmcp")]
         Served::Rmcp => {
-            let held = host.clone();
+            let held = &host;
             on_rmcp(McpSettings::default().blocking_threads(), async move {
                 use tokio::io::AsyncWriteExt;
                 let (mut to_server, server_in) = tokio::io::duplex(PIPE);
@@ -4917,13 +4936,16 @@ fn cancelled_then_broken(served: Served) -> Result<Vec<String>, Box<dyn std::err
                     tokio::task::spawn_blocking(move || held.until(done).map(drop))
                 };
                 to_server.write_all(&line_of(&launch)).await?;
-                waited(|seen| seen.holding > 0).await??;
+                to_server.write_all(&line_of(&witness)).await?;
+                waited(|seen| seen.holding == 2).await??;
                 to_server.write_all(&line_of(&cancel(1))).await?;
                 waited(|seen| seen.told_cancelled == 1).await??;
                 broken.store(true, Ordering::Release);
-                let list = line_of(&request(2, "tools/list", json!({})));
+                let list = line_of(&request(3, "tools/list", json!({})));
                 let returned = ended_once_broken(&mut serving, &mut to_server, &list).await?;
                 assert!(returned.is_err(), "{returned:?}");
+                drop(to_server);
+                waited(|seen| seen.told_cancelled >= 2).await??;
                 held.release(&mut held.seen());
                 // The request of the call outlives its connection: it ends, and cancels the
                 // job.
@@ -4932,14 +4954,21 @@ fn cancelled_then_broken(served: Served) -> Result<Vec<String>, Box<dyn std::err
             })?;
         }
     }
-    Ok(host.seen().cancels.clone())
+    let seen = host.seen();
+    Ok(CancelledThenBroken {
+        cancels: seen.cancels.clone(),
+        told_cancelled: seen.told_cancelled,
+    })
 }
 
 #[test]
 fn a_call_cancelled_then_its_connection_broken_has_its_job_cancelled_once() -> Outcome {
     for served in BOTH {
-        let cancels = cancelled_then_broken(served)?;
-        assert_eq!(cancels, [r#"{"id":"1v1"}"#], "{served:?}");
+        let seen = cancelled_then_broken(served)?;
+        // The job of the call the client cancelled is cancelled once; the call no one cancelled
+        // launched none. The host was told once of each call: by the client, then by the loss.
+        assert_eq!(seen.cancels, [r#"{"id":"1v1"}"#], "{served:?}");
+        assert_eq!(seen.told_cancelled, 2, "{served:?}");
     }
     Ok(())
 }

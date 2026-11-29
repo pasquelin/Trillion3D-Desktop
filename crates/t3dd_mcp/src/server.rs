@@ -1152,15 +1152,18 @@ impl McpServer {
 
     /// The connection ended without its own end (its input or its output failed): every call
     /// in flight is cancelled, so that none keeps a place or a thread for an answer no one
-    /// reads. A call its client had not cancelled already is marked lost: its job, if it
-    /// launched one, is not cancelled, since only a cancellation the client sent cancels a job;
-    /// one its client cancelled keeps that cancellation, its job with it.
+    /// reads. A call its client had not cancelled already is marked lost, and the host told:
+    /// its job, if it launched one, is not cancelled, since only a cancellation the client sent
+    /// cancels a job. One already cancelled keeps that cancellation, its job with it, and the
+    /// mark it had; the host is not told again (it was told by the cancellation, or the call
+    /// never passed the gate).
     pub(crate) fn cancel_every_call(&mut self) {
         let mut any = false;
         for in_flight in &mut self.calls {
-            if let Some(cancelled) = in_flight.cancelled.upgrade() {
-                // Once lost, it stays lost, however often the loss is told.
-                in_flight.lost |= !cancelled.swap(true, Ordering::AcqRel);
+            if let Some(cancelled) = in_flight.cancelled.upgrade()
+                && !cancelled.swap(true, Ordering::AcqRel)
+            {
+                in_flight.lost = true;
                 self.host.call_cancelled(&cancelled);
                 any = true;
             }

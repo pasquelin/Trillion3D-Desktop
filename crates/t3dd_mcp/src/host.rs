@@ -36,8 +36,9 @@ pub trait McpHost: Send + Sync {
     fn call(&self, call: &HostCall<'_>) -> Vec<u8>;
 
     /// The call whose flag [`HostCall::cancelled`] is the one given is cancelled: its client
-    /// cancelled it, or its connection ended, and its answer goes nowhere. A host that holds
-    /// that call until an answer of end lets it go now, without an answer; the flag is set
+    /// cancelled it, or its connection ended, and its answer goes nowhere. Told at most once per
+    /// call: one its client cancelled is not told again when its connection ends. A host that
+    /// holds that call until an answer of end lets it go now, without an answer; the flag is set
     /// before this is called. Called under the lock of the server: it never blocks. Nothing by
     /// default: a host that answers every call at once holds none.
     fn call_cancelled(&self, _cancelled: &AtomicBool) {}
