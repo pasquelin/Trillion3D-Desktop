@@ -61,6 +61,20 @@ pub(crate) fn floor_adapter() -> Option<AdapterInfo> {
         .find(|adapter| adapter.floor == FloorVerdict::Meets)
 }
 
+/// The paths of the machine, each with the identity of its adapter: Metal 3 always, Metal 4 where
+/// the adapter takes it; none, said, without an adapter at the floor.
+pub(crate) fn paths() -> Vec<(u64, ApiPath)> {
+    let Some(adapter) = floor_adapter() else {
+        eprintln!("skipped: no adapter of this machine meets the floor");
+        return Vec::new();
+    };
+    let mut paths = vec![(adapter.registry_id, ApiPath::Metal3)];
+    if adapter.metal4 {
+        paths.push((adapter.registry_id, ApiPath::Metal4));
+    }
+    paths
+}
+
 /// Counts what `act` allocates on this thread (`allocation-counter` sees the allocations of the
 /// thread that measures, and of it alone), and gives what `act` gave.
 pub(crate) fn allocations<R>(act: impl FnOnce() -> R) -> (u64, R) {

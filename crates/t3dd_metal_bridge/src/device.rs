@@ -992,7 +992,7 @@ fn identity_after(given: u64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::{FAULT_DELAY, allocations, floor_adapter, options};
+    use crate::common::{FAULT_DELAY, allocations, floor_adapter, options, paths};
     use crate::cut::{Cut, PassStages};
     use crate::encode::{BufferCopy, BufferToTexture, NativeBatch, ReadSource, SpentBatch};
     use crate::epoch::{BatchKind, KeptVerifyError};
@@ -1026,19 +1026,6 @@ mod tests {
     /// A device of the Metal 3 path, or `None` on a machine without an adapter at the floor.
     fn metal3() -> Option<OpenedDevice> {
         adapter().map(|adapter| open(adapter.registry_id, &options(ApiPath::Metal3)).must())
-    }
-
-    /// The paths of the machine: Metal 3 always, Metal 4 where the adapter takes it; none on a
-    /// machine without an adapter at the floor.
-    fn paths() -> Vec<ApiPath> {
-        let Some(adapter) = adapter() else {
-            return Vec::new();
-        };
-        let mut paths = vec![ApiPath::Metal3];
-        if adapter.metal4 {
-            paths.push(ApiPath::Metal4);
-        }
-        paths
     }
 
     /// What a test's submission of one batch gives: the value it signals, and the batch's parts.
@@ -1219,7 +1206,7 @@ mod tests {
     /// each path of the machine.
     #[test]
     fn a_cleared_target_reads_back_on_every_path() {
-        for api in paths() {
+        for (_, api) in paths() {
             let mut opened = open_on(api);
             let device = &opened.device;
             let texture = target(
@@ -1285,7 +1272,7 @@ mod tests {
     /// even once a new ring takes its place. On each path.
     #[test]
     fn readback_ring_is_created_and_released_after_its_cases() {
-        for api in paths() {
+        for (_, api) in paths() {
             let mut opened = open_on(api);
             let device = &opened.device;
             assert_eq!(
@@ -1367,7 +1354,7 @@ mod tests {
     /// path.
     #[test]
     fn folded_queue_wait_becomes_a_cut() {
-        for api in paths() {
+        for (_, api) in paths() {
             let mut opened = open_on(api);
             let device = &opened.device;
             let texture = target(
@@ -1481,7 +1468,7 @@ mod tests {
     fn metal3_release_at_value_passes_validation() {
         /// The rounds: enough for a release to fall in that moment, at the rate it did.
         const RELEASES: usize = 64;
-        for api in paths() {
+        for (_, api) in paths() {
             for _ in 0..RELEASES {
                 // A device of its own each round: the first command buffers of a queue are those
                 // whose end lags most behind their signal.
@@ -1528,7 +1515,7 @@ mod tests {
     /// is free; the same commands then pass, and the copy reads what was cleared. On each path.
     #[test]
     fn encoder_refusal_leaves_the_batch_unchanged() {
-        for api in paths() {
+        for (_, api) in paths() {
             let mut opened = open_on(api);
             let device = &opened.device;
             let texture = target(
@@ -1599,7 +1586,7 @@ mod tests {
     /// show the cut is written. On each path of the machine.
     #[test]
     fn clear_then_copy_is_ordered_by_its_cut() {
-        for api in paths() {
+        for (_, api) in paths() {
             let mut opened = open_on(api);
             let device = &opened.device;
             let texture = target(
@@ -1697,7 +1684,7 @@ mod tests {
     /// path of the machine.
     #[test]
     fn cut_orders_every_pass_before_it() {
-        for api in paths() {
+        for (_, api) in paths() {
             let mut opened = open_on(api);
             let device = &opened.device;
             let x = target(
@@ -1758,7 +1745,7 @@ mod tests {
     /// One message each. On each path of the machine.
     #[test]
     fn cut_at_batch_start_orders_the_previous_batch() {
-        for api in paths() {
+        for (_, api) in paths() {
             let mut opened = open_on(api);
             let device = &opened.device;
             let x = target(
@@ -1802,7 +1789,7 @@ mod tests {
     /// its name.
     #[test]
     fn copy_cut_keeps_the_pass_open() {
-        for api in paths() {
+        for (_, api) in paths() {
             if api == ApiPath::Metal3 {
                 eprintln!("skipped on Metal3: a pass of copy of Metal 3 has no barrier inside");
                 continue;
@@ -1858,7 +1845,7 @@ mod tests {
     /// that dies unsubmitted frees its slot too. On each path of the machine.
     #[test]
     fn discarded_batch_frees_its_readback_slots() {
-        for api in paths() {
+        for (_, api) in paths() {
             let mut opened = open_on(api);
             let usage = BufferUsage::COPY_SOURCE;
             let source = buffer(&opened.device, MemoryKind::Device, usage);
@@ -1901,7 +1888,7 @@ mod tests {
     /// A copy between two buffers, then both read back: the same bytes.
     #[test]
     fn a_copy_between_buffers_reads_back_the_same_bytes() {
-        for api in paths() {
+        for (_, api) in paths() {
             let mut opened = open_on(api);
             let device = &opened.device;
             let usage = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
@@ -2511,7 +2498,7 @@ mod tests {
     /// back once the GPU is let go. On each path of the machine.
     #[test]
     fn service_point_dropped_in_flight_keeps_the_set() {
-        for api in paths() {
+        for (_, api) in paths() {
             let mut opened = open_on(api);
             let device = &opened.device;
             let read = buffer(device, MemoryKind::Device, BufferUsage::COPY_SOURCE);
@@ -2619,7 +2606,7 @@ mod tests {
     /// reached that value, and a batch thrown away into its pool keeps its parts.
     #[test]
     fn batch_returned_to_another_pool_is_refused() {
-        for api in paths() {
+        for (_, api) in paths() {
             let opened = open_on(api);
             let device = &opened.device;
             let queue = device.queue(0).must();
@@ -2678,7 +2665,7 @@ mod tests {
         // queue (64 by default, `newCommandQueue`), so that objects left in the thread's pool would
         // block the next making, and the watch of each batch would see them held.
         const BATCHES: usize = 256;
-        for api in paths() {
+        for (_, api) in paths() {
             let mut opened = open_on(api);
             let device = &opened.device;
             let texture = target(
@@ -2835,7 +2822,7 @@ mod tests {
     /// watcher refused (step 1 of the destruction): no delay decides. On each path.
     #[test]
     fn device_dropped_with_work_in_flight_frees_nothing_early() {
-        for api in paths() {
+        for (_, api) in paths() {
             for at_close in [
                 AtClose::Done,
                 AtClose::LetGoDuringTheWait,
@@ -2953,7 +2940,7 @@ mod tests {
     /// go.
     #[test]
     fn pool_destroyed_in_flight_keeps_its_commands() {
-        for api in paths() {
+        for (_, api) in paths() {
             for (in_flight, through_pool) in [(false, true), (true, true), (true, false)] {
                 let opened = open_on(api);
                 let device = &opened.device;
@@ -3102,7 +3089,7 @@ mod tests {
             );
             return;
         }
-        for api in paths() {
+        for (_, api) in paths() {
             let mut opened = open_on(api);
             let device = &opened.device;
             let texture = target(
@@ -3411,7 +3398,7 @@ mod tests {
     /// path (Metal 3: the command buffer of the waits, committed first).
     #[test]
     fn metal3_wait_buffer_holds_the_next_batch() {
-        for api in paths() {
+        for (_, api) in paths() {
             let opened = open_on(api);
             let device = &opened.device;
             let (first, second) = (device.queue(0).must(), device.queue(1).must());

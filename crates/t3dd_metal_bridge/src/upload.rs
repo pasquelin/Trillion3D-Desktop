@@ -220,12 +220,11 @@ impl UploadRing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::{floor_adapter, options};
+    use crate::common::{options, paths};
     use crate::device::open;
     use crate::encode::NativeBatch;
     use crate::epoch::BatchKind;
     use crate::memory::BufferUsage;
-    use crate::queue::ApiPath;
     use crate::test_support::Must;
     use objc2_metal::MTLSharedEvent;
 
@@ -248,18 +247,6 @@ mod tests {
             usage: BufferUsage::COPY_SOURCE,
             upload_ring: true,
         }
-    }
-
-    fn paths() -> Vec<(u64, ApiPath)> {
-        let Some(adapter) = floor_adapter() else {
-            eprintln!("skipped: no adapter of this machine meets the floor");
-            return Vec::new();
-        };
-        let mut paths = vec![(adapter.registry_id, ApiPath::Metal3)];
-        if adapter.metal4 {
-            paths.push((adapter.registry_id, ApiPath::Metal4));
-        }
-        paths
     }
 
     /// `upload_slices_never_overlap` (P190): threads take slices of one region at once and fill

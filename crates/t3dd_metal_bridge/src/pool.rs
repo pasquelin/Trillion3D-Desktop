@@ -499,25 +499,10 @@ impl PoolHome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::{allocations, floor_adapter, options};
+    use crate::common::{allocations, options, paths};
     use crate::device::open;
     use crate::epoch::BatchKind;
-    use crate::queue::ApiPath;
     use crate::test_support::Must;
-
-    /// The adapter and the paths of the machine: Metal 3 always, Metal 4 where the adapter takes
-    /// it; none, said, without an adapter at the floor.
-    fn paths() -> Vec<(u64, ApiPath)> {
-        let Some(adapter) = floor_adapter() else {
-            eprintln!("skipped: no adapter of this machine meets the floor");
-            return Vec::new();
-        };
-        let mut paths = vec![(adapter.registry_id, ApiPath::Metal3)];
-        if adapter.metal4 {
-            paths.push((adapter.registry_id, ApiPath::Metal4));
-        }
-        paths
-    }
 
     /// `pools_are_reserved_without_allocation` (F15, P115; amendment 5, line 3): two workers whose
     /// pools are busy take, at the start of an image, a spare pool, then a pool of the background

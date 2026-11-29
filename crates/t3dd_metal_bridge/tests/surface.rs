@@ -47,7 +47,7 @@ mod apple {
         TextureUsage, create_surface, kept_at_close, main_thread, open, prime_this_thread,
     };
 
-    use super::common::{FAULT_DELAY, allocations, floor_adapter, options};
+    use super::common::{FAULT_DELAY, allocations, floor_adapter, options, paths};
 
     /// The slice of time the main run loop runs for, between two looks at a condition.
     const RUN_SLICE: f64 = 0.01;
@@ -379,11 +379,10 @@ mod apple {
 
     /// A device of the path `api`, or `None` without an adapter at the floor that takes it.
     fn device(api: ApiPath) -> Result<Option<OpenedDevice>, String> {
-        let Some(adapter) = adapter().filter(|adapter| adapter.metal4 || api == ApiPath::Metal3)
-        else {
+        let Some((adapter, _)) = paths().into_iter().find(|&(_, path)| path == api) else {
             return Ok(None);
         };
-        must(open(adapter.registry_id, &options(api)), "the device opens").map(Some)
+        must(open(adapter, &options(api)), "the device opens").map(Some)
     }
 
     /// Runs `body` on each path of Metal: a path the adapter does not take says "skipped", by its
