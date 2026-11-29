@@ -1,9 +1,10 @@
 //! The service lot of the main track on the test's thread, where the allocations are counted
 //! (`docs/design/frame.md` §6: a service with no module to install allocates nothing).
 
+use core::num::NonZeroUsize;
 use std::sync::Arc;
 
-use t3dd_base::{NameKey, Rate, TickIndex, TrackId};
+use t3dd_base::{NameKey, NanoDuration, Rate, TickIndex, TrackId};
 use t3dd_command::CallSource;
 use t3dd_ecs::World;
 use t3dd_settings::commands::{SETTING_MODULE, SettingsService, UserSettings};
@@ -12,7 +13,10 @@ use t3dd_tasks::RunInput;
 
 use super::{MainSettings, ServiceTemplate};
 use crate::clock::{RateAnchor, SimStep};
-use crate::conductor::{LotKind, MainServiceLoad, TrackLot};
+use crate::conductor::{
+    ConductorDrive, FrameConductor, FrameSettings, LotKind, MainServiceLoad, NoServices,
+    ParkWaiter, TrackLot,
+};
 use crate::settings::{FramePipelineSettings, FrameReloadSettings};
 use crate::step::FRAME_MODULE;
 use crate::step::tests::commands::{
@@ -38,6 +42,42 @@ fn counted_service(
     before: &mut AroundLot<'_>,
     after: &mut AroundLot<'_>,
 ) -> Outcome<Box<dyn RunInput>> {
+    let load = MainServiceLoad::new(2, 1);
+    counted_service_of(load, rounds, world, settings, (before, after))
+}
+
+/// The main service state a conductor of the default settings makes, with the room the
+/// conductor reserves in it; the conductor closed.
+fn conductor_load() -> Outcome<MainServiceLoad> {
+    let (scheduler, attached, _, _) = scheduler()?;
+    let waiter = Box::new(ParkWaiter::new(
+        scheduler.clock(),
+        NanoDuration(0),
+        NonZeroUsize::MIN,
+    ));
+    let mut conductor = FrameConductor::new(
+        &FrameSettings::default(),
+        waiter,
+        attached,
+        &scheduler,
+        ConductorDrive::Owned,
+    )?;
+    let load = conductor
+        .main_service_load()
+        .map(|load| core::mem::replace(load, MainServiceLoad::new(0, 0)))
+        .ok_or("the main service state of the conductor")?;
+    conductor.close(&scheduler, &mut NoServices)?;
+    Ok(load)
+}
+
+/// `counted_service`, the lots carrying the main service state `load`.
+fn counted_service_of(
+    mut load: MainServiceLoad,
+    rounds: u32,
+    world: World,
+    settings: SettingsService,
+    (before, after): (&mut AroundLot<'_>, &mut AroundLot<'_>),
+) -> Outcome<Box<dyn RunInput>> {
     let mut test = scheduler()?;
     let commands = Arc::new(test_commands());
     let (Some(global_record), Some(global)) =
@@ -55,7 +95,6 @@ fn counted_service(
         SimStep::of_rate(rate),
         8,
     );
-    let mut load = MainServiceLoad::new(2, 1);
     MainSettings {
         service: Box::new(settings),
         global_record,
@@ -224,7 +263,7 @@ fn the_waits_of_a_ring_reload_take_the_room_reserved() -> Outcome {
     world.install_settings(registry.track_born(track, Some(NameKey::new("main")?), None))?;
     let service = test_settings_service(registry);
     // Before the lot: a value that waits for the reload of the ring of the track, and the room
-    // of the list node S2 tells the waits in.
+    // the conductor reserved in the list node S2 tells the waits in.
     let room = core::cell::Cell::new(0);
     let mut before = |lot: &mut TrackLot, _: u32| -> Outcome {
         let load = lot.service.main.as_deref_mut().ok_or("the main state")?;
@@ -248,6 +287,12 @@ fn the_waits_of_a_ring_reload_take_the_room_reserved() -> Outcome {
         assert_eq!(load.clock_waits.capacity(), room.get());
         Ok(())
     };
-    counted_service(1, world, service, &mut before, &mut after)?;
+    counted_service_of(
+        conductor_load()?,
+        1,
+        world,
+        service,
+        (&mut before, &mut after),
+    )?;
     Ok(())
 }
