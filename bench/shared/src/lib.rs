@@ -508,8 +508,13 @@ pub fn own_clock_step_changes(variable: &str, lookup: Lookup) -> Result<u64, Sto
 /// The changes of the clock the variable `name` gives, or `default`, within the bounds of
 /// [`CLOCK_STEP_CHANGES`]: the one place they are applied.
 fn clock_changes_named(lookup: Lookup, name: &str, default: u64) -> Result<u64, Stop> {
-    let changes = whole_setting_in(lookup, name, default, LEAST_CLOCK_STEP_CHANGES)?;
-    at_most(name, changes, MOST_CLOCK_STEP_CHANGES)
+    bounded_whole_in(
+        lookup,
+        name,
+        default,
+        LEAST_CLOCK_STEP_CHANGES,
+        MOST_CLOCK_STEP_CHANGES,
+    )
 }
 
 /// The factor of the noise rule in thousandths: the setting [`NOISE_IQR`], from the variable
@@ -526,13 +531,13 @@ pub fn noise_iqr_permille() -> Result<u64, String> {
 /// The setting [`NOISE_IQR`] that `lookup` gives, or its default, within its bounds: the one
 /// reading of the run ([`MachineSettings`]) and of its processes.
 fn noise_iqr_permille_in(lookup: Lookup) -> Result<u64, Stop> {
-    let permille = whole_setting_in(
+    bounded_whole_in(
         lookup,
         NOISE_IQR.variable,
         DEFAULT_NOISE_IQR_PERMILLE,
         LEAST_NOISE_IQR_PERMILLE,
-    )?;
-    at_most(NOISE_IQR.variable, permille, MOST_NOISE_IQR_PERMILLE)
+        MOST_NOISE_IQR_PERMILLE,
+    )
 }
 
 /// The value of [`ALLOW_COMPILERS`] that allows them.
@@ -601,6 +606,17 @@ fn whole_setting_in(lookup: Lookup, name: &str, default: u64, least: u64) -> Res
         )));
     }
     Ok(value)
+}
+
+/// [`whole_setting_in`], at most `most` too.
+fn bounded_whole_in(
+    lookup: Lookup,
+    name: &str,
+    default: u64,
+    least: u64,
+    most: u64,
+) -> Result<u64, Stop> {
+    at_most(name, whole_setting_in(lookup, name, default, least)?, most)
 }
 
 /// The value `value` of the setting `name`, at most `most`.

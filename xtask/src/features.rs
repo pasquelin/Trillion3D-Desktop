@@ -74,8 +74,8 @@ const TARGET_LIBRARY_DIRECTORY: &str = "lib";
 const ANALYSIS_CONFIGURATION_VARIABLE: &str = "CLIPPY_CONF_DIR";
 
 /// The lints of the analysis the web configuration feeds, refused: written once in the check of
-/// the rules, which refuses an expectation of one of them that does not carry a condition false
-/// on the web target.
+/// the rules, which refuses an expectation of one of them, or of a group that holds one, that
+/// does not carry a condition false on the web target.
 const WEB_ANALYSIS_LINTS: &[&str] = conformity_check::WEB_LIST_LINTS;
 
 /// The option of the compiler that sets a condition of compilation.

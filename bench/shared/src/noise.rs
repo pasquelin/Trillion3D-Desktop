@@ -30,8 +30,8 @@ pub const LEAST_NOISE_IQR_PERMILLE: u64 = 1;
 /// Setting bound (dev.bench.noise_iqr_permille): the most factor, a hundred times the larger
 /// interquartile range of the two, fifty times the factor DEC-103 sets: no rule a report reads
 /// asks for more, and past it a slip of the keyboard is refused at the start of the bench. It
-/// does not silence the rule: when both interquartile ranges are zero (a count, a series that
-/// never varies), the rule reads every gap the clock can tell, whatever the factor.
+/// does not silence the rule wholly: when both interquartile ranges are zero (a count, a series
+/// that never varies), the rule reads every gap the clock can tell, whatever the factor.
 pub const MOST_NOISE_IQR_PERMILLE: u64 = 100_000;
 
 /// Fixed (math): the thousandths in one, to read the factor of the rule from its setting.

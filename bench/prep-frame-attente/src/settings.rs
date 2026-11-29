@@ -285,10 +285,10 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         &CONDUCTOR_CLASSES,
     )?;
     classes_need_part_a(&parts, &conductor_classes)?;
-    let tick_changes = tick_changes(&setting_text)?;
+    let tick_change_count = tick_changes(&setting_text)?;
     let a = json!({
         "conductor_classes": conductor_classes,
-        "tick_changes": tick_changes,
+        "tick_changes": tick_change_count,
         "forms": forms,
         "margins_us": margins,
         "deadlines_ns": wholes("T3DD_PREP_FRAME_A_DEADLINES_NS", DEFAULT_DEADLINES_NS, 1)?,
@@ -323,7 +323,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "timeout_ms": whole_setting("T3DD_PREP_FRAME_B_TIMEOUT_MS", DEFAULT_B_TIMEOUT_MS, 1)?,
         "clock_pairs": whole_setting("T3DD_PREP_FRAME_B_CLOCK_PAIRS", DEFAULT_B_CLOCK_PAIRS, 1)?,
         "kept_percent": kept_percent,
-        "tick_changes": tick_changes,
+        "tick_changes": tick_change_count,
         "seed": seed,
     });
 
@@ -420,7 +420,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "warmup_ms": whole_setting("T3DD_PREP_FRAME_D_WARMUP_MS", DEFAULT_D_WARMUP_MS, 1)?,
         "warmup_batches_compared": whole_setting("T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED", DEFAULT_D_WARMUP_BATCHES_COMPARED, 1)?,
         "least_batch_us": whole_setting("T3DD_PREP_FRAME_D_LEAST_BATCH_US", DEFAULT_D_LEAST_BATCH_US, 1)?,
-        "tick_changes": tick_changes,
+        "tick_changes": tick_change_count,
         "seed": seed,
     });
 
