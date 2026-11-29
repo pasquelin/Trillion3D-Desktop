@@ -39,12 +39,12 @@ mod apple {
     use objc2_quartz_core::{CAEDRMetadata, CAMetalLayer};
     use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WebWindowHandle, WindowHandle};
     use t3dd_metal_bridge::{
-        ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, ClearColor, CommandPool,
-        Cut, DisplayLinkDesc, DisplayLinkSink, FinalCopy,
-        FrameRateRange, HdrMetadata, LayerColorSpace, LayerDesc, LayerExtent, MainThreadMarker,
-        MemoryKind, NativeBatch, NativeSlot, OpenedDevice, PassStages, PresentedKind,
-        PresentedTimesMode, SpentBatch, SurfaceImage, SurfaceTimes, TextureDesc, TextureFormat,
-        TextureUsage, create_surface, kept_at_close, main_thread, open, prime_this_thread,
+        ApiPath, BatchKind, BridgeDevice, BridgeError, BridgeSurface, ClearColor, CommandPool, Cut,
+        DisplayLinkDesc, DisplayLinkSink, FinalCopy, FrameRateRange, HdrMetadata, LayerColorSpace,
+        LayerDesc, LayerExtent, MainThreadMarker, MemoryKind, NativeBatch, NativeSlot,
+        OpenedDevice, PassStages, PresentedKind, PresentedTimesMode, SpentBatch, SurfaceImage,
+        SurfaceTimes, TextureDesc, TextureFormat, TextureUsage, create_surface, kept_at_close,
+        main_thread, open, prime_this_thread,
     };
 
     use super::common::{FAULT_DELAY, allocations, floor_adapter, options, paths};
