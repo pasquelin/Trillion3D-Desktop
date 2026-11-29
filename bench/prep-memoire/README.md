@@ -767,8 +767,10 @@ relevé de A5 (il ne se ferait jamais).
   ns. Le plus petit écart vu (41 ns), seul publié par la première mesure sous le nom
   `clock_step_ns`, sous-estimait donc le pas de 1,6 % (constat ME-8 de l'audit du 2026-11-17, sans
   effet sur ses verdicts). Le pas est lu par la fonction commune des bancs,
-  `bench_runner::clock_step_ns` (`bench/shared`) : l'horloge lue d'affilée jusqu'à 1 000
-  changements (`bench_runner::DEFAULT_CLOCK_STEP_CHANGES`, le défaut commun), puis la moyenne des changements d'un seul pas (au plus 1,5
+  `bench_runner::clock_step_ns` (`bench/shared`) : l'horloge lue d'affilée jusqu'à autant de
+  changements que le dit le réglage commun `T3DD_BENCH_CLOCK_STEP_CHANGES`
+  (`dev.bench.clock_step_changes`, 1 000 par défaut, de 1 à 1 000 000,
+  `bench/shared/README.md`), puis la moyenne des changements d'un seul pas (au plus 1,5
   fois le plus petit), soit 41,67 ns à 24 MHz ; sur une horloge plus fine qu'une lecture,
   l'intervalle entre deux lectures distinctes. Cette lecture alloue une fois, dans le programme
   mesuré, un tampon d'environ 8 Kio (1 000 × 8 octets), rendu avant toute mesure ; l'ancienne
@@ -919,12 +921,6 @@ Restent des constantes, et c'est voulu, chacune pour sa raison :
   puissance de deux, jusqu'à 2⁴¹ ns) : un pas relatif sous 1,6 % est plus fin que tout écart
   que lisent les questions (10 % au moins), et 2⁴¹ ns (environ 36 min) dépasse tout
   chronométrage du banc ;
-- les 1 000 changements de l'horloge que lit `bench_runner::clock_step_ns` pour trouver son pas
-  (`bench_runner::DEFAULT_CLOCK_STEP_CHANGES`, le défaut commun des bancs) : assez pour voir les deux lectures d'un pas qui n'est pas un nombre
-  entier de nanosecondes (41 et 42 ns pour 41,67), dont la moyenne est le pas ; la lecture dure
-  1 000 fois le pas de l'horloge (au moins), soit environ 42 µs sur la machine de mesure du moment,
-  et alloue une fois un tampon d'environ 8 Kio (1 000 × 8 octets), rendu avant toute mesure
-  (l'ancienne sonde n'allouait rien) ;
 - les deux seuils de Q-A4 (90 % de G couverts, 10 % de la mémoire libérée), le build
   (mimalloc 3) et le mode (`active`) qu'elle lit : ce sont ceux de la demande, tels quels ; les
   changer serait changer la question ;
@@ -945,6 +941,15 @@ Restent des constantes, et c'est voulu, chacune pour sa raison :
 
 Les tailles allouées avant la table des zones `malloc` (`--describe`) ne sont plus des
 constantes : ce sont celles des réglages (A1, A3, A4, A5).
+
+Les changements de l'horloge que lit `bench_runner::clock_step_ns` pour trouver son pas ne sont
+plus une constante non plus : c'est le réglage commun `T3DD_BENCH_CLOCK_STEP_CHANGES`
+(`dev.bench.clock_step_changes`, 1 000 par défaut, de 1 à 1 000 000, `bench/shared/README.md`).
+Au défaut, assez pour voir les deux lectures d'un pas qui n'est pas un nombre entier de
+nanosecondes (41 et 42 ns pour 41,67), dont la moyenne est le pas ; la lecture dure autant de pas
+de l'horloge (au moins), soit environ 42 µs au défaut sur la machine de mesure du moment, et
+alloue une fois un tampon de 8 octets par changement (environ 8 Kio au défaut), rendu avant toute
+mesure (l'ancienne sonde n'allouait rien).
 
 Options de la commande : `--trial` (essai à blanc, voir `bench/shared/README.md`) et
 `--output <fichier>` : sans lui, une mesure écrit `bench/resultats/P1/prep-memoire.json`, ou,
