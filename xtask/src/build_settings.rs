@@ -169,7 +169,7 @@ pub fn check(
                 bound,
                 progress,
             )?;
-            say(progress, &format!("{}", Said(&reader.package, &run)))?;
+            say(progress, &Said(&reader.package, &run).to_string())?;
             runs.push(run);
         }
         checked.push(CrateRuns {
