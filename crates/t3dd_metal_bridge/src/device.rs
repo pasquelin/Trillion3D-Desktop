@@ -1063,6 +1063,7 @@ mod tests {
         BufferCopy, BufferToTexture, CommandPool, NativeBatch, ReadSource, SpentBatch,
     };
     use crate::epoch::{BatchKind, KeptVerifyError};
+    use crate::pool::{BackgroundPool, FramePool};
     use crate::memory::{BufferUsage, MemoryKind, TextureFormat, TextureUsage};
     use crate::queue::NativeWait;
     use crate::readback::ReadOutcome;
@@ -3824,6 +3825,121 @@ mod tests {
         wait_done(&opened, queue, value);
         pool_b.recycle(spent.pop().must()).must();
         pool_a.recycle(spent.pop().must()).must();
+    }
+
+    /// A device of the Metal 4 path, or `None`, said, on a machine whose adapter does not take it.
+    fn metal4() -> Option<OpenedDevice> {
+        let opened = paths()
+            .into_iter()
+            .find(|(_, api)| *api == ApiPath::Metal4)
+            .map(|(adapter, api)| open(adapter, &options(api)).must());
+        if opened.is_none() {
+            eprintln!("skipped: no adapter of this machine takes Metal 4");
+        }
+        opened
+    }
+
+    /// `single_commit_per_submission` (F18, §3.11): under Metal 4, the batches of a submission
+    /// that presents nothing go to the queue by one commit, more batches than one worker holds;
+    /// the value the submission signals is reached.
+    #[test]
+    fn single_commit_per_submission() {
+        let Some(opened) = metal4() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut pools: Vec<CommandPool> = (0..3).map(|_| device.create_pool(queue).must()).collect();
+        let mut batches: Vec<NativeBatch> = pools
+            .iter_mut()
+            .map(|pool| device.open_batch(pool, BatchKind::Frame).must())
+            .collect();
+        let mut spent = Vec::with_capacity(batches.len());
+        let before = device.timelines().commits(queue);
+        let value = device.submit(&mut batches, &[], &mut spent).must();
+        assert_eq!(
+            device.timelines().commits(queue) - before,
+            1,
+            "one commit for the three batches"
+        );
+        wait_done(&opened, queue, value);
+        for (pool, done) in pools.iter_mut().zip(spent) {
+            pool.recycle(done).must();
+        }
+    }
+
+    /// The batches of every pool of `queue` the test reaches: the two frame pools of `frames`, the
+    /// background pool, and the spare one, taken by a reservation that sends the first frame pool,
+    /// its batch open, to the way back. A place each in the array of the token.
+    fn a_batch_per_pool(
+        device: &BridgeDevice,
+        frames: &mut [FramePool],
+        background: &mut BackgroundPool,
+    ) -> Vec<NativeBatch> {
+        let displaced = device.open_batch(&mut frames[0], BatchKind::Frame).must();
+        device.reserve_frame_pools(&mut frames[..1]).must();
+        let mut batches = vec![displaced];
+        for frame in frames.iter_mut() {
+            batches.push(device.open_batch(frame, BatchKind::Frame).must());
+        }
+        batches.push(device.open_batch(background, BatchKind::Background).must());
+        batches
+    }
+
+    /// `submission_array_never_grows_in_an_image` (F18, §3.11): under Metal 4, a submission of as
+    /// many batches as the array of the token has places leaves its capacity as it was (its
+    /// allocations, none, are counted by `the_path_of_an_image_never_allocates`); a pool made
+    /// while the token is held owes its place, and a submission of one batch more than the places
+    /// is refused before any native call, its batches as they were, until the service point after
+    /// takes the place owed.
+    #[test]
+    fn submission_array_never_grows_in_an_image() {
+        let Some(mut opened) = metal4() else {
+            return;
+        };
+        let device = &opened.device;
+        let queue = device.queue(0).must();
+        let mut frames = [
+            device.create_frame_pool(queue).must(),
+            device.create_frame_pool(queue).must(),
+        ];
+        let mut background = device.take_background_pool(queue).must();
+        let mut batches = a_batch_per_pool(device, &mut frames, &mut background);
+        let places = device.timelines().array_capacity(queue);
+        assert_eq!(places, batches.len(), "a place per pool");
+        let mut spent = Vec::with_capacity(places + 1);
+        let value = device.submit(&mut batches, &[], &mut spent).must();
+        assert_eq!(
+            device.timelines().array_capacity(queue),
+            places,
+            "the array did not grow"
+        );
+        wait_done(&opened, queue, value);
+        spent.clear();
+        // The pools free again; the one sent to the way back goes back with the spares.
+        opened.service.service(&opened.device).must();
+        let device = &opened.device;
+        let held = device.timelines().take_token(queue).must();
+        let mut owing = device.create_pool(queue).must();
+        drop(held);
+        let mut batches = a_batch_per_pool(device, &mut frames, &mut background);
+        batches.push(device.open_batch(&mut owing, BatchKind::Frame).must());
+        let submitted = device.submitted(queue);
+        assert_eq!(
+            device.submit(&mut batches, &[], &mut spent),
+            Err(BridgeError::InvalidDescription),
+            "one batch more than the places"
+        );
+        assert_eq!(
+            (batches.len(), device.submitted(queue)),
+            (places + 1, submitted),
+            "refused before any native call"
+        );
+        opened.service.service(&opened.device).must();
+        let device = &opened.device;
+        assert_eq!(device.timelines().array_capacity(queue), places + 1);
+        let value = device.submit(&mut batches, &[], &mut spent).must();
+        wait_done(&opened, queue, value);
     }
 
     /// A kept form is checked in the guard of the batch that executes it again: one that names

@@ -207,11 +207,13 @@ impl PoolHome {
         let _ = self.returning.push((pool, origin));
     }
 
-    /// At a service point (§3.10): every pool on the way back that is free goes back to its
+    /// At a service point (§3.10): the places the arrays of the submission tokens owe are taken
+    /// where their token is home (§3.11); every pool on the way back that is free goes back to its
     /// reservoir, the others wait for the next point; then each reservoir grows by its refusals
-    /// since the last point, up to its bound. The growth allocates (off the image); the rest does
+    /// since the last point, up to its bound. The growths allocate (off the image); the rest does
     /// not.
     pub(crate) fn serve(&self, device: &BridgeDevice) {
+        device.timelines().take_owed_places();
         for _ in 0..self.returning.len() {
             let Some((pool, origin)) = self.returning.pop() else {
                 break;

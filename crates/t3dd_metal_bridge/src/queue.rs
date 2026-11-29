@@ -4,8 +4,12 @@
 //! Each native queue has a counter of 64 bits that only grows: the value its last submission
 //! signals. The boundary holds it and gives the next value to the submission itself, never the
 //! caller (P73). A wait is taken only towards a value already submitted on its queue (P74). A
-//! native queue is submitted to only by the holder of its token, an atomic flag swapped at each
-//! submission (P75, invariant 6): a submission without the token is refused, never made.
+//! native queue is submitted to only by the holder of its token (P75, invariant 6): a box of one
+//! place, taken by a pop and given back by a push, which holds the array of the addresses of the
+//! command buffers one call of Metal 4 commits (P72). A submission that finds the box empty is
+//! refused, never made. The array has a place per command pool of the queue: it grows at each
+//! creation of a pool, off the image; a creation that finds the box held by a submission owes its
+//! place, taken back at the next service point, and never waits.
 //!
 //! The native queues themselves ([`QueueObject`]): Metal 4 command queues, or Metal 3 command
 //! queues, chosen at the opening; `objc2-metal` marks both `Send` and `Sync`, and Metal says
@@ -19,8 +23,9 @@
 //! queue, in its batch and in the batches before. `objc2-metal` marks the fence `Send` and `Sync`
 //! (Apple declares it `Sendable`).
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
+use crossbeam_queue::ArrayQueue;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTL4CommandQueue, MTLCommandQueue, MTLDevice, MTLFence, MTLResidencySet};
@@ -145,14 +150,24 @@ pub struct NativeWait {
     pub value: u64,
 }
 
+/// Fixed (structure): the places of the box of a submission token: one, the token itself.
+const TOKEN_PLACES: usize = 1;
+
 /// The timeline and the token of one native queue.
 #[derive(Debug)]
 struct QueueTimeline {
     /// The value the last submission signals. Written by the token's holder alone, after the
     /// native call.
     submitted: AtomicU64,
-    /// Whether a submitter holds the token.
-    token: AtomicBool,
+    /// The box of the token: empty while a submitter holds it. What it holds is the array of the
+    /// addresses of one commit of Metal 4, its capacity a place per command pool of the queue.
+    token: ArrayQueue<Vec<usize>>,
+    /// The places the array owes: pools made while the box was held, taken back at the next
+    /// service point.
+    owed: AtomicUsize,
+    /// The commits of Metal 4 made on the queue, for the tests.
+    #[cfg(test)]
+    commits: AtomicU64,
 }
 
 /// The timelines of the native queues of a device, reserved at the opening.
@@ -166,9 +181,17 @@ impl QueueTimelines {
     /// opening of the device.
     pub(crate) fn new(count: usize) -> Self {
         let queues = (0..count)
-            .map(|_| QueueTimeline {
-                submitted: AtomicU64::new(NOTHING_SUBMITTED),
-                token: AtomicBool::new(false),
+            .map(|_| {
+                let token = ArrayQueue::new(TOKEN_PLACES);
+                // The box is empty and of one place: the push holds.
+                let _ = token.push(Vec::new());
+                QueueTimeline {
+                    submitted: AtomicU64::new(NOTHING_SUBMITTED),
+                    token,
+                    owed: AtomicUsize::new(0),
+                    #[cfg(test)]
+                    commits: AtomicU64::new(0),
+                }
             })
             .collect();
         Self { queues }
@@ -219,29 +242,85 @@ impl QueueTimelines {
         Ok(())
     }
 
-    /// Takes the submission token of `queue`, without waiting: refused while another submitter
-    /// holds it (`gpu.queue_busy`), or past this device's queues (`gpu.unknown_queue`). One
-    /// comparison and one compare-and-swap.
+    /// Takes the submission token of `queue`, without waiting: refused while another holds it
+    /// (`gpu.queue_busy`), or past this device's queues (`gpu.unknown_queue`). One comparison and
+    /// one pop of the box.
     ///
-    /// `Acquire` on success: it pairs with the `Release` of the previous holder giving the token
-    /// back, so that its native submission and its recorded value happen before this holder's.
-    /// `Relaxed` on failure: nothing is read under a token not taken.
+    /// The pop pairs with the push of the previous holder giving the token back, so that its
+    /// native submission and its recorded value happen before this holder's.
     #[inline]
     pub(crate) fn take_token(&self, queue: NativeQueue) -> Result<SubmitToken<'_>, BridgeError> {
         let timeline = self.queues.get(queue.0).ok_or(BridgeError::UnknownQueue)?;
-        timeline
-            .token
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .map(|_| SubmitToken { timeline })
-            .map_err(|_| BridgeError::QueueBusy)
+        let array = timeline.token.pop().ok_or(BridgeError::QueueBusy)?;
+        Ok(SubmitToken { timeline, array })
+    }
+
+    /// One more place in the array of the token of `queue`, for a command pool made (§3.11): taken
+    /// now, with the places owed, when the box is home; owed otherwise, never waiting. Off the
+    /// image: it may allocate.
+    pub(crate) fn grow_array(&self, queue: NativeQueue) {
+        if let Some(timeline) = self.queues.get(queue.0) {
+            timeline.owed.fetch_add(1, Ordering::Relaxed);
+            Self::take_owed(timeline);
+        }
+    }
+
+    /// At a service point: the places each array owes, taken where its box is home; one atomic
+    /// read per queue when none is owed. Off the image: it may allocate.
+    pub(crate) fn take_owed_places(&self) {
+        for timeline in &self.queues {
+            Self::take_owed(timeline);
+        }
+    }
+
+    /// The places `timeline` owes, taken if its box is home: one pop, one growth, one push.
+    fn take_owed(timeline: &QueueTimeline) {
+        if timeline.owed.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        let Some(mut array) = timeline.token.pop() else {
+            return;
+        };
+        let owed = timeline.owed.swap(0, Ordering::Relaxed);
+        // The array in its box is empty: its capacity grows by what is owed.
+        array.reserve_exact(array.capacity() + owed);
+        // The box was emptied by this pop, and has one place: the push holds.
+        let _ = timeline.token.push(array);
+    }
+
+    /// The commits of Metal 4 made on `queue`, for the tests.
+    #[cfg(test)]
+    pub(crate) fn commits(&self, queue: NativeQueue) -> u64 {
+        self.queues
+            .get(queue.0)
+            .map_or(0, |timeline| timeline.commits.load(Ordering::Relaxed))
+    }
+
+    /// The capacity of the array of the token of `queue`, for the tests.
+    #[cfg(test)]
+    pub(crate) fn array_capacity(&self, queue: NativeQueue) -> usize {
+        self.queues.get(queue.0).map_or(0, |timeline| {
+            timeline
+                .token
+                .pop()
+                .map_or(0, |array| {
+                    let capacity = array.capacity();
+                    let _ = timeline.token.push(array);
+                    capacity
+                })
+        })
     }
 }
 
 /// The submission token of one native queue, held: only its holder submits to the queue, and
-/// only its holder gives the value the submission signals. Given back when it dies.
+/// only its holder gives the value the submission signals. Given back to its box when it dies,
+/// with the array it holds.
 #[derive(Debug)]
 pub(crate) struct SubmitToken<'q> {
     timeline: &'q QueueTimeline,
+    /// The array of the addresses of the command buffers of one commit of Metal 4, empty between
+    /// two commits; its capacity a place per command pool of the queue.
+    array: Vec<usize>,
 }
 
 /// The value the next submission of a queue signals, taken from its token: the only way to
@@ -276,10 +355,35 @@ impl SubmitToken<'_> {
     }
 }
 
+impl SubmitToken<'_> {
+    /// The array of the addresses of one commit, empty, of a place per command pool of the queue.
+    #[inline]
+    pub(crate) fn array(&mut self) -> &mut Vec<usize> {
+        &mut self.array
+    }
+
+    /// A commit of Metal 4 made under the token, counted for the tests.
+    #[cfg(test)]
+    pub(crate) fn count_commit(&mut self) {
+        self.timeline.commits.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A commit of Metal 4 made under the token: counted for the tests alone.
+    #[cfg(not(test))]
+    #[inline]
+    pub(crate) fn count_commit(&mut self) {}
+}
+
 impl Drop for SubmitToken<'_> {
-    /// Gives the token back. `Release`: the next holder sees this one's submission.
+    /// Gives the token back to its box, with its array, emptied: the push pairs with the pop of
+    /// the next holder, which sees this one's submission. The box was emptied by this token's pop
+    /// and has one place: the push holds.
     fn drop(&mut self) {
-        self.timeline.token.store(false, Ordering::Release);
+        self.array.clear();
+        let _ = self
+            .timeline
+            .token
+            .push(core::mem::take(&mut self.array));
     }
 }
 

@@ -41,7 +41,7 @@ use crate::event::QueueEvents;
 use crate::memory::{
     BufferObject, BufferUsage, MemoryKind, NativeObject, TextureObject, TextureUsage,
 };
-use crate::queue::{NOTHING_SUBMITTED, NativeQueue, NativeWait, QueueObject};
+use crate::queue::{NOTHING_SUBMITTED, NativeQueue, NativeWait, QueueObject, SubmitToken};
 use crate::readback::{ReadChain, ReadSlot};
 use crate::surface::{BridgeSurface, FinalCopy, PresentedImage, SurfaceImage};
 use crate::table::NativeSlot;
@@ -321,53 +321,50 @@ impl BatchParts {
         Ok(())
     }
 
-    /// Ends the batch and commits it; the last batch of a submission signals `signal`: under
-    /// Metal 4, the command buffer is ended and committed, then the queue signals; under Metal 3,
-    /// the signal is encoded, then the command buffer committed. The caller holds the queue's
-    /// token.
-    fn commit(&mut self, signal: Option<u64>) {
+    /// Ends the batch for its commit: its open pass and, under Metal 4, its command buffer.
+    fn end(&mut self) {
         self.native.end_pass();
-        let event: &ProtocolObject<dyn MTLEvent> = ProtocolObject::from_ref(&*self.lease.event);
-        let presented = self.presenting.as_ref().and_then(|(image, at)| {
+        if let Parts::Metal4 { buffer, .. } = &self.native.parts {
+            buffer.endCommandBuffer();
+        }
+    }
+
+    /// The event the batch signals: its queue's.
+    fn event(&self) -> &ProtocolObject<dyn MTLEvent> {
+        ProtocolObject::from_ref(&*self.lease.event)
+    }
+
+    /// The drawable the batch presents, and the time aimed at, if any.
+    fn presented(&self) -> Option<(&ProtocolObject<dyn MTLDrawable>, Option<f64>)> {
+        self.presenting.as_ref().and_then(|(image, at)| {
             image
                 .drawable()
                 .map(|drawable| (ProtocolObject::<dyn MTLDrawable>::from_ref(drawable), *at))
-        });
-        match &self.native.parts {
-            Parts::Metal4 { queue, buffer, .. } => {
-                buffer.endCommandBuffer();
-                if let Some((drawable, _)) = presented {
-                    queue.waitForDrawable(drawable);
-                }
-                commit_one(queue, buffer);
-                if let Some(value) = signal {
-                    queue.signalEvent_value(event, value);
-                }
-                if let Some((drawable, at)) = presented {
-                    queue.signalDrawable(drawable);
-                    match at {
-                        Some(time) => drawable.presentAtTime(time),
-                        None => drawable.present(),
-                    }
-                }
-            }
-            Parts::Metal3 {
-                buffer: Some(buffer),
-                ..
-            } => {
-                if let Some(value) = signal {
-                    buffer.encodeSignalEvent_value(event, value);
-                }
-                match presented {
-                    Some((drawable, Some(time))) => buffer.presentDrawable_atTime(drawable, time),
-                    Some((drawable, None)) => buffer.presentDrawable(drawable),
-                    None => {}
-                }
-                buffer.commit();
-            }
-            // Never: only an open batch is committed, and its opening made its command buffer.
-            Parts::Metal3 { buffer: None, .. } => {}
+        })
+    }
+
+    /// Commits the batch, ended, under Metal 3; the last batch of a submission signals `signal`:
+    /// the signal is encoded, then the presentation, then the command buffer is committed. The
+    /// caller holds the queue's token.
+    fn commit_metal3(&self, signal: Option<u64>) {
+        let Parts::Metal3 {
+            buffer: Some(buffer),
+            ..
+        } = &self.native.parts
+        else {
+            // Never: only an open batch of Metal 3 is committed here, and its opening made its
+            // command buffer.
+            return;
+        };
+        if let Some(value) = signal {
+            buffer.encodeSignalEvent_value(self.event(), value);
         }
+        match self.presented() {
+            Some((drawable, Some(time))) => buffer.presentDrawable_atTime(drawable, time),
+            Some((drawable, None)) => buffer.presentDrawable(drawable),
+            None => {}
+        }
+        buffer.commit();
     }
 
     /// The batch is submitted and signals `value`: noted, the slots of its chain turn `Written`,
@@ -1523,8 +1520,15 @@ impl NativeBatch {
 impl BridgeDevice {
     /// A command pool for batches of `queue` (F15); their parts are made at the first opening.
     /// Off the image.
+    ///
+    /// Under Metal 4, the array of the submission token of `queue` gains a place for the batches of
+    /// the pool (§3.11): taken now when the token is home, else owed and taken at the next service
+    /// point, never waiting.
     pub fn create_pool(&self, queue: NativeQueue) -> Result<CommandPool, BridgeError> {
         self.timelines().queue(queue.index())?;
+        if let QueueObject::Metal4(_) = self.queue_object(queue)? {
+            self.timelines().grow_array(queue);
+        }
         let event = self
             .events()
             .retained(queue)
@@ -1679,18 +1683,25 @@ impl BridgeDevice {
     /// Submits `batches`, in their order, on their queue, with the waits of the submission (F18;
     /// P72 to P75): every batch of this device and of one queue, every wait towards a value
     /// already submitted on its queue (P74, `gpu.wait_not_submitted`); takes the queue's token,
-    /// refused while another submitter holds it. Then: the waits (Metal 4: the queue's; Metal 3:
-    /// a command buffer of them, committed first and kept by the first batch); each batch ended
-    /// and committed; the last signals the value the boundary gives, which is recorded; each
-    /// batch's chain of readback slots turns `Written`; each guard closes, after the value is
+    /// refused while another holds it (`gpu.queue_busy`); under Metal 4, no more batches than the
+    /// array of the token has places, a place per command pool of the queue
+    /// (`gpu.invalid_description`). Then: the waits (Metal 4: the queue's; Metal 3: a command
+    /// buffer of them, committed first and kept by the first batch); each batch ended; Metal 4:
+    /// the batches committed by one call per run, a batch that presents cutting the runs (the
+    /// batches before it; the wait for its drawable, its own call, the signal of the drawable and
+    /// its presentation; the batches after it), then the queue signals the value the boundary
+    /// gives; Metal 3: each batch committed, the last signaling that value. The value is recorded;
+    /// each batch's chain of readback slots turns `Written`; each guard closes, after the value is
     /// recorded. The batches are drained into `spent`, in their order (P72: submitted once);
     /// refused, nothing native is done and `batches` is left as it was. Gives the value signaled.
     ///
-    /// Cost on the path of an image: one comparison per batch and per wait; one swap of the
-    /// token; Metal 4: one message per wait, two per batch (end, commit) and one signal; Metal 3:
-    /// for a submission that waits, one command buffer more (its pool, one message per wait,
-    /// one commit), then one commit per batch and the signal encoded; one store of the value, one
-    /// read of the link and one swap per readback slot of a chain, one store per pool's flag,
+    /// Cost on the path of an image: one comparison per batch and per wait; one pop and one push
+    /// of the token's box; Metal 4: one message per wait, one end per batch, one write of the array
+    /// per batch, one commit per run (one for a submission that presents nothing, three around a
+    /// batch that presents, with its wait, its signal and its presentation) and one signal;
+    /// Metal 3: for a submission that waits, one command buffer more (its pool, one message per
+    /// wait, one commit), then one commit per batch and the signal encoded; one store of the value,
+    /// one read of the link and one swap per readback slot of a chain, one store per pool's flag,
     /// one closing per guard. No allocation when `spent` has room for the batches.
     pub fn submit(
         &self,
@@ -1715,6 +1726,13 @@ impl BridgeDevice {
                 self.timelines().check_wait(wait)?;
             }
             let mut token = self.timelines().take_token(queue)?;
+            let metal4 = batches
+                .first()
+                .is_some_and(|batch| matches!(batch.parts.native.parts, Parts::Metal4 { .. }));
+            // One commit of Metal 4 takes every batch of a run: the array has room for them.
+            if metal4 && batches.len() > token.array().capacity() {
+                return Err(BridgeError::InvalidDescription);
+            }
             if !waits.is_empty()
                 && let Some(first) = batches.first_mut()
             {
@@ -1724,9 +1742,19 @@ impl BridgeDevice {
             }
             let value = token.next_value();
             let signaled = value.value();
-            let last = batches.len() - 1;
-            for (index, batch) in batches.iter_mut().enumerate() {
-                batch.parts.commit((index == last).then_some(signaled));
+            for batch in batches.iter_mut() {
+                batch.parts.end();
+            }
+            match batches.first().map(|batch| &batch.parts.native.parts) {
+                Some(Parts::Metal4 { queue, .. }) => {
+                    commit_metal4(queue, batches, &mut token, signaled);
+                }
+                _ => {
+                    let last = batches.len() - 1;
+                    for (index, batch) in batches.iter().enumerate() {
+                        batch.parts.commit_metal3((index == last).then_some(signaled));
+                    }
+                }
             }
             token.record(value);
             drop(token);
@@ -1750,15 +1778,68 @@ fn clearing(
     attachment
 }
 
-/// Commits one command buffer of Metal 4 on its queue.
-fn commit_one(
+/// A command buffer of Metal 4, as the array of a commit names it.
+type CommandBufferPointer = NonNull<ProtocolObject<dyn MTL4CommandBuffer>>;
+
+// P72: the array of a commit holds addresses as `usize`, read by Metal as pointers to command
+// buffers: the two have the same size and the same alignment.
+const _: () = assert!(
+    size_of::<usize>() == size_of::<CommandBufferPointer>()
+        && align_of::<usize>() == align_of::<CommandBufferPointer>()
+);
+
+/// Commits the batches of a submission of Metal 4, ended, on `queue`, by one call per run (§3.11):
+/// a batch that presents cuts the runs, the queue waiting for its drawable before its own call,
+/// then signaling and presenting the drawable; after the last call, the queue signals `signal`.
+/// The array of the token, of a place per command pool of the queue, holds the run: no
+/// allocation. The caller holds the queue's token and checked that the batches fit in its array.
+fn commit_metal4(
     queue: &ProtocolObject<dyn MTL4CommandQueue>,
-    buffer: &ProtocolObject<dyn MTL4CommandBuffer>,
+    batches: &[NativeBatch],
+    token: &mut SubmitToken<'_>,
+    signal: u64,
 ) {
-    let mut buffers = [NonNull::from(buffer)];
-    let count = buffers.len();
-    // SAFETY: P72 — the command buffer is ended, of this device, and committed once: its batch is
-    // consumed by `submit`; the pointer is to an array of `count` command buffers, alive for the
-    // call (the batch holds the buffer); P75 — the caller holds the queue's token.
-    unsafe { queue.commit_count(NonNull::from(&mut buffers).cast(), count) };
+    for batch in batches {
+        let Parts::Metal4 { buffer, .. } = &batch.parts.native.parts else {
+            continue;
+        };
+        let address = Retained::as_ptr(buffer).expose_provenance();
+        match batch.parts.presented() {
+            Some((drawable, at)) => {
+                commit_run(queue, token);
+                queue.waitForDrawable(drawable);
+                token.array().push(address);
+                commit_run(queue, token);
+                queue.signalDrawable(drawable);
+                match at {
+                    Some(time) => drawable.presentAtTime(time),
+                    None => drawable.present(),
+                }
+            }
+            None => token.array().push(address),
+        }
+    }
+    commit_run(queue, token);
+    if let Some(batch) = batches.first() {
+        queue.signalEvent_value(batch.parts.event(), signal);
+    }
+}
+
+/// Commits the run of command buffers of Metal 4 the array of `token` holds, if any, by one call,
+/// and empties the array.
+fn commit_run(queue: &ProtocolObject<dyn MTL4CommandQueue>, token: &mut SubmitToken<'_>) {
+    let array = token.array();
+    let count = array.len();
+    if count == 0 {
+        return;
+    }
+    let pointer = NonNull::from(array.as_mut_slice()).cast::<CommandBufferPointer>();
+    // SAFETY: P72 — each command buffer of the array is ended, of this device, and committed once:
+    // its batch is consumed by `submit`; the array holds `count` addresses, taken by
+    // `expose_provenance` from command buffers the batches of the submission hold alive for the
+    // call, and `usize` has the size and the alignment of the pointer Metal reads (asserted when
+    // the crate compiles); P75 — the caller holds the queue's token.
+    unsafe { queue.commit_count(pointer, count) };
+    array.clear();
+    token.count_commit();
 }
