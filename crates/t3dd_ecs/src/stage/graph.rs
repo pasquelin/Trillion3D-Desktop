@@ -1,10 +1,10 @@
 //! The systems of a graph, gathered when it is compiled, and the world prepared for them
-//! before the graph is bound (docs/design/ecs.md amendment 24 points 3, 11 and 12): a writer
+//! before the graph is bound (docs/design/ecs.md §3.9): a writer
 //! per node that records deferred changes and a reader per inbox, both by (graph, rank), and
 //! the tables of the types and resources each node writes, kept per graph, which the step's
-//! write summary reads.
+//! write summary reads, and the cells of the deadlines of its systems (`World::next_deadline`).
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_tasks::NodeRank;
@@ -19,7 +19,7 @@ use crate::registry::frozen::FrozenTypes;
 use crate::resource::ResourceKey;
 use crate::stage::access::AccessKey;
 use crate::stage::decl::{BuiltSystem, SharedUse, SystemClasses, SystemDecl};
-use crate::stage::need::deadline_of;
+use crate::stage::need::DeadlineCell;
 use crate::stage::node::{ReaderRequest, StageNode, WriterCell};
 
 /// Which graph of a world: the step, the service, the resimulation of a track that predicts…
@@ -52,7 +52,7 @@ struct GraphEntry {
     components: Vec<ComponentKey>,
     resources: Vec<ResourceKey>,
     readers: Vec<ReaderRequest>,
-    deadline: Option<Arc<AtomicU64>>,
+    deadline: Option<Arc<DeadlineCell>>,
 }
 
 /// The systems of one graph, gathered by its compiler without the world (`add` for each
@@ -231,15 +231,6 @@ impl GraphSystems {
         self.left_out.iter().copied()
     }
 
-    /// The least step a system of the graph asked to be called back at (`WakeAt`), if one
-    /// asked: what the end of the step reads.
-    pub fn next_deadline(&self) -> Option<u64> {
-        self.entries
-            .iter()
-            .filter_map(|entry| entry.deadline.as_deref().and_then(deadline_of))
-            .min()
-    }
-
     /// The readers of events of every node.
     fn readers(&self) -> impl Iterator<Item = &ReaderRequest> {
         self.entries.iter().flat_map(|entry| entry.readers.iter())
@@ -248,7 +239,7 @@ impl GraphSystems {
 
 impl BuiltSystem {
     /// The cell of the deadline of a parallel system that asks to be called back.
-    fn deadline_cell(&self) -> Result<Arc<AtomicU64>, EcsError> {
+    fn deadline_cell(&self) -> Result<Arc<DeadlineCell>, EcsError> {
         match &self.node {
             StageNode::Parallel(node) => node.deadline_cell().ok_or(EcsError::NodeNotBound),
             StageNode::Exclusive(_) => Err(EcsError::NodeNotBound),
@@ -271,7 +262,9 @@ impl World {
     /// per inbox, both by (graph, rank): an inbox takes the reader its node had (its cursor
     /// kept), and the writers and readers `graph` no longer names are retired, so that a graph
     /// compiled again leaves no dead one (an inbox of a reader retired reads `ecs.stale`); the
-    /// tables of the types and resources each node of `graph` writes replaced. Every check is
+    /// tables of the types and resources each node of `graph` writes, and of the deadlines of
+    /// its systems (`next_deadline`), replaced, the due step of each deadline found again for
+    /// the step mode and the anchor of the world (read once). Every check is
     /// made before anything changes: a refusal leaves the world as it was. Refused: `StepOpen`
     /// in a step, `BindingOpen` while a binding lives (prepare, then bind), `Busy`,
     /// `ecs.types_changed` for systems built for the types of the world before they were given
@@ -316,16 +309,30 @@ impl World {
         systems.check()?;
         self.check_cells(graph, systems)?;
         // Every check passed: the world changes from here.
-        let nodes = systems
-            .entries
-            .iter()
-            .map(|entry| (entry.rank, entry.components.as_slice()));
+        let nodes = systems.entries.iter().map(|entry| {
+            (
+                entry.rank,
+                entry.components.as_slice(),
+                entry.deadline.as_ref(),
+            )
+        });
         match how {
             Preparation::Replace => {
                 self.node_writes.replace_graph(graph, nodes)?;
                 self.clear_graph_resource_writes(graph);
             }
             Preparation::Add => self.node_writes.add_to_graph(graph, nodes)?,
+        }
+        // A cell may come back into a table after a change of the anchor or of the step mode
+        // while it was in none: its due step is found again, for the mode read once.
+        if let Some(mode) = self.cells.run_versions.mode() {
+            for cell in systems
+                .entries
+                .iter()
+                .filter_map(|entry| entry.deadline.as_ref())
+            {
+                cell.settle(mode);
+            }
         }
         for entry in &systems.entries {
             self.declare_graph_resource_writes(graph, entry.rank, &entry.resources)?;

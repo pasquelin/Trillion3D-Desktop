@@ -12,6 +12,13 @@ mod machine;
 #[path = "common/type_key.rs"]
 mod type_key;
 
+#[path = "common/track.rs"]
+#[expect(
+    dead_code,
+    reason = "the track of the tests is shared by every program of tests; these open steps at its next one and play none by hand"
+)]
+mod track;
+
 use std::collections::{HashMap, HashSet};
 
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
@@ -157,7 +164,7 @@ fn node(base: u64, rank: u64) -> WorldVersion {
 
 /// Opens the step of base `base`, then enters its first node.
 fn open(world: &mut World, base: u64) -> Result<(), EcsError> {
-    world.open_step(steps(base))?;
+    world.open_step(steps(base), crate::track::next(world))?;
     world.enter_node(node(base, 1))
 }
 
