@@ -17,10 +17,10 @@ mod machine;
 )]
 mod track;
 
-use t3dd_base::{Rate, RateAnchor, TickIndex};
+use t3dd_base::{NS_PER_SECOND, Rate, RateAnchor, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::{
-    Component, EcsError, GraphSlot, GraphSystems, ReflectedValues, Resource, ResourceSet,
+    Component, EcsError, GraphSlot, GraphSystems, ReflectedValues, Resource, ResourceSet, StepTime,
     TestWorld, TypeRegistry, WakeAt, World, component_set, system,
 };
 use t3dd_reflect::Reflect;
@@ -222,19 +222,36 @@ const MEASURED_STEPS: u64 = 64;
 /// The steps a track skips at each sleep of the measure.
 const SLEPT_STEPS: u64 = 1_000;
 
-/// Opening a step at the time of its track allocates nothing: a step after the step before, a
-/// step after a sleep, a step whose anchor moved to a new rate.
+/// A wait no step of the measure reaches: an hour of simulated time.
+const FAR_WAIT_NS: u64 = 3_600 * NS_PER_SECOND;
+
+/// At its first run, asks to be called back an hour of simulated time on: an instant every
+/// change of rate or of step mode of the measure finds the step of again.
+#[system(module = "track_step")]
+fn asks_an_hour(mut wake: WakeAt<'_>) {
+    if wake.now() == TickIndex(0) {
+        wake.after_duration(FAR_WAIT_NS);
+    }
+}
+
+/// Opening a step at the time of its track allocates nothing, in a world whose system waits a
+/// duration: a step after the step before, a step after a sleep, a step whose anchor moved to a
+/// new rate, the first variable step after fixed ones, a variable step after another, and the
+/// first fixed step after variable ones; the steps of a change of rate or of mode find the step
+/// of the instant kept again.
 #[test]
 fn open_step_allocates_nothing() -> Outcome {
-    let mut world = typed_world()?;
-    let mut tick = 0;
+    let mut world = TestWorld::new(&[], &[], &machine::rules())?;
+    track_step(&mut world, at(0))?;
+    world.run(&ASKS_AN_HOUR)?;
+    let mut tick = 1;
     for _ in 0..WARM_STEPS {
         track_step(&mut world, at(tick))?;
         tick += 1;
     }
     let mut anchor = RateAnchor::at_birth(RATE);
     for measured in 0..MEASURED_STEPS {
-        // Every fourth step, a sleep; every eighth, a new rate.
+        // Every fourth step, a sleep; every eighth, a new rate; of each eight, two variable.
         if measured % 4 == 0 {
             tick += SLEPT_STEPS;
         }
@@ -246,7 +263,10 @@ fn open_step_allocates_nothing() -> Outcome {
             };
             anchor = anchor.moved_to(TickIndex(tick), rate);
         }
-        let time = on(anchor, tick);
+        let time = StepTime {
+            variable_step: (5..7).contains(&(measured % 8)),
+            ..on(anchor, tick)
+        };
         let step = next_step(&world, 1);
         let mut opened = Ok(());
         let allocations = allocation_counter::measure(|| {
@@ -258,6 +278,12 @@ fn open_step_allocates_nothing() -> Outcome {
         assert_eq!(allocations, 0, "step {tick}");
         tick += 1;
     }
+    // The instant was kept all along: the step it falls on, not the next step.
+    assert!(
+        world
+            .next_deadline(GraphSlot::TESTS)
+            .is_some_and(|due| due.0 > tick)
+    );
     Ok(())
 }
 

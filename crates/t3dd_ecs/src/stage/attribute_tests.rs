@@ -18,7 +18,7 @@ use crate::registry::rules::{EcsFacts, EcsRules};
 use crate::resource::ResourceSet;
 use crate::stage::need::{NeedBuild, NeedPlan, RunCtx, SystemNeed, WakeAt};
 use crate::stage::node::{StageNode, StageTask};
-use crate::stage::tests::{open, track_tick};
+use crate::stage::tests::{open, open_in_mode, track_tick};
 use crate::stage::{GraphSlot, GraphSystems, SystemDecl, SystemSetup};
 
 /// A place a client predicts.
@@ -248,6 +248,65 @@ fn a_shut_gate_leaves_no_past_deadline() -> Result<(), EcsError> {
     );
     // Not yet due: nothing.
     assert_eq!(frame(&mut world)?, 0);
+    Ok(())
+}
+
+/// The wait `wait_behind_a_door` asks for at each run: 30 ms, three to four steps at the rate
+/// of the tests.
+const DOOR_WAIT_NS: u64 = 30 * t3dd_base::NS_PER_MS;
+
+/// Asks, at each run, to be called back 30 ms of simulated time on, behind a door.
+#[crate::system(module = "gate", family = "gate_wait")]
+fn wait_behind_a_door(
+    _door: Door,
+    mut wake: WakeAt<'_>,
+    _places: Query<'_, &Position>,
+) -> Result<(), EcsError> {
+    wake.after_duration(DOOR_WAIT_NS);
+    Ok(())
+}
+
+/// The steps of each step mode of the test of the wait, played in turn.
+const STEPS_PER_MODE: u32 = 8;
+
+/// The steps of the test of the wait.
+const WAIT_STEPS: u32 = 64;
+
+/// The plan and the run of a system that waits a duration allocate nothing, at fixed steps and
+/// at variable ones, its gate open or shut: the plan that compares its deadline, the deadline a
+/// shut gate keeps, and `after_duration` when it runs.
+#[test]
+fn a_node_that_waits_a_duration_allocates_nothing() -> Result<(), EcsError> {
+    let mut world = world(4)?;
+    let task = bound(&mut world, &WAIT_BEHIND_A_DOOR, false)?;
+    let mut ran = [0_u32; 2];
+    for at in 0..WAIT_STEPS {
+        let variable_step = (at / STEPS_PER_MODE) % 2 == 1;
+        light(&mut world, at % 3 != 2)?;
+        let (step, version) = open_in_mode(&mut world, variable_step)?;
+        let mut blocks: Result<u32, EcsError> = Ok(0);
+        let allocations = allocation_counter::measure(|| {
+            blocks = (|| {
+                let plan = task.plan_at(version).blocks;
+                task.run_blocks(0, 0..plan)?;
+                Ok(plan)
+            })();
+        })
+        .count_total;
+        close(&mut world, step);
+        if blocks? > 0 {
+            ran[usize::from(variable_step)] += 1;
+        }
+        // The first steps make their room.
+        if at > 2 {
+            assert_eq!(allocations, 0, "step {at}");
+        }
+    }
+    // It ran under both step modes, and waited between its runs.
+    assert!(
+        ran.iter().all(|&runs| runs > 1 && runs < WAIT_STEPS / 2),
+        "{ran:?}"
+    );
     Ok(())
 }
 

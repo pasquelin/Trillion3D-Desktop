@@ -24,7 +24,7 @@ use crate::resource::{ResourceRead, ResourceSet};
 use crate::stage::need::{RowsAdded, WakeAt};
 use crate::stage::node::{StageNode, StageTask};
 use crate::stage::{GraphSlot, GraphSystems, SystemDecl, SystemSetup};
-use crate::{DeferredWriter, World};
+use crate::{DeferredWriter, StepTime, World};
 
 /// A place.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
@@ -289,8 +289,20 @@ pub(super) fn track_tick(world: &World) -> u64 {
 /// Opens a step of one node after the boundary, at the step of the track after the one the
 /// world was last given: the tests of the deadlines count the steps one by one; its version.
 pub(super) fn open(world: &mut World) -> Result<(VersionRange, WorldVersion), EcsError> {
+    open_in_mode(world, false)
+}
+
+/// `open`, the step of variable length when `variable_step` says so.
+pub(super) fn open_in_mode(
+    world: &mut World,
+    variable_step: bool,
+) -> Result<(VersionRange, WorldVersion), EcsError> {
     let step = one_version(world.version().0.saturating_add(1));
-    world.open_step(step, test_time(track_tick(world).saturating_add(1)))?;
+    let time = StepTime {
+        variable_step,
+        ..test_time(track_tick(world).saturating_add(1))
+    };
+    world.open_step(step, time)?;
     Ok((step, step.start))
 }
 
