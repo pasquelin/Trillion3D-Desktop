@@ -347,3 +347,67 @@ fn a_step_and_a_duration_wake_at_the_first_of_the_two() -> Outcome {
     assert_eq!(*locked(&STEP_FIRST_RUNS), [0, u64::from(NEAR_STEPS)]);
     Ok(())
 }
+
+/// The variable steps the track plays before it turns to a fixed step.
+const VARIABLE_BEFORE_FIXED: u64 = 3;
+
+/// The fixed rate the track turns to: a step of 10 ms.
+const FIXED_RATE: Rate = Rate::whole(100);
+
+/// The duration `turned_wait` asks for: 100 ms, the start of step 10 of the fixed steps.
+const TURNED_WAIT_NS: u64 = 100 * NS_PER_MS;
+
+/// The step the duration falls on, once the step is fixed.
+const TURNED_AT: u64 = 10;
+
+/// The steps `turned_wait` ran at.
+static TURNED_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// At its first run, asks to be called back 100 ms of simulated time on.
+#[system(module = "trackless")]
+fn turned_wait(mut wake: WakeAt<'_>) {
+    locked(&TURNED_RUNS).push(wake.now().0);
+    if wake.now() == TickIndex(0) {
+        wake.after_duration(TURNED_WAIT_NS);
+    }
+}
+
+/// A duration asked under a variable step is kept as its instant, and the next deadline of its
+/// graph is the next step while the step is variable; at the first fixed step it turns into
+/// the step it falls on, which the next deadline then gives exactly, and the system runs there.
+#[test]
+fn a_duration_set_under_a_variable_step_turns_into_a_step_when_the_step_is_fixed() -> Outcome {
+    let mut world = test_world()?;
+    for tick in 0..=TURNED_AT {
+        let variable_step = tick < VARIABLE_BEFORE_FIXED;
+        // Steps of 10 ms either way; the fixed steps from an anchor at the first of them.
+        let anchor = if variable_step {
+            RateAnchor {
+                tick: TickIndex(tick),
+                instant: SimInstant(tick * EVEN_STEP_MS * NS_PER_MS),
+                rate: NOMINAL_RATE,
+            }
+        } else {
+            RateAnchor {
+                tick: TickIndex(VARIABLE_BEFORE_FIXED),
+                instant: SimInstant(VARIABLE_BEFORE_FIXED * EVEN_STEP_MS * NS_PER_MS),
+                rate: FIXED_RATE,
+            }
+        };
+        let time = StepTime {
+            tick: TickIndex(tick),
+            anchor,
+            variable_step,
+        };
+        track_step(&mut world, time)?;
+        let expected = if variable_step { tick + 1 } else { TURNED_AT };
+        assert_eq!(
+            world.next_deadline(GraphSlot::TESTS),
+            (tick > 0).then_some(TickIndex(expected)),
+            "at {tick}"
+        );
+        world.run(&TURNED_WAIT)?;
+    }
+    assert_eq!(*locked(&TURNED_RUNS), [0, TURNED_AT]);
+    Ok(())
+}

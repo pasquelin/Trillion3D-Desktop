@@ -474,8 +474,9 @@ impl RunVersions {
     /// The time of the step that opens is `time`: its step stored, and its anchor when it
     /// changed (a change of rate or of step mode; at each step under a variable step),
     /// compared with three plain reads; at a variable step, the instant it starts at too.
-    /// Written only by the world, as a step opens, when no task of it runs.
-    fn set_time(&self, time: StepTime) {
+    /// Written only by the world, as a step opens, when no task of it runs. Whether the step
+    /// is the first fixed one after a variable one: found only when the anchor changed.
+    fn set_time(&self, time: StepTime) -> bool {
         self.tick.store(time.tick.0, Ordering::Release);
         let anchor = time.anchor;
         if time.variable_step {
@@ -492,7 +493,14 @@ impl RunVersions {
             self.anchor_instant
                 .store(anchor.instant.0, Ordering::Release);
             self.anchor_rate.store(rate, Ordering::Release);
+            if !time.variable_step && self.variable_tick.load(Ordering::Relaxed) != NO_VARIABLE_STEP
+            {
+                self.variable_tick
+                    .store(NO_VARIABLE_STEP, Ordering::Release);
+                return true;
+            }
         }
+        false
     }
 
     /// The versions are now `range`.
@@ -592,7 +600,15 @@ impl World {
     /// track stored, its anchor compared and written only when it changed.
     pub fn open_step(&mut self, step: VersionRange, time: StepTime) -> Result<(), EcsError> {
         self.open_step_untimed(step)?;
-        self.cells.run_versions.set_time(time);
+        if self.cells.run_versions.set_time(time) {
+            // The first fixed step after a variable one: each deadline kept as an instant
+            // becomes the step it falls on, by the anchor of this step.
+            for (_, table) in &self.node_writes.graphs.graphs {
+                for (_, cell) in &table.deadlines {
+                    cell.instant_into_tick(time.anchor);
+                }
+            }
+        }
         Ok(())
     }
 

@@ -15,7 +15,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use atomic_refcell::AtomicRefCell;
-use t3dd_base::{TickIndex, tick_after_duration};
+use t3dd_base::{RateAnchor, SimInstant, TickIndex, first_tick_from, tick_after_duration};
 use t3dd_tasks::{NodeRank, WorkPlan};
 
 use crate::change::step::RunVersions;
@@ -676,6 +676,15 @@ impl DeadlineCell {
         self.instant.load(Ordering::Acquire) != NO_DEADLINE
     }
 
+    /// Turns the instant it holds into the first step that starts at or after it under
+    /// `anchor`, the anchor of a fixed step: the earlier of that step and the one it holds.
+    pub(crate) fn instant_into_tick(&self, anchor: RateAnchor) {
+        let instant = self.instant.swap(NO_DEADLINE, Ordering::AcqRel);
+        if instant != NO_DEADLINE {
+            let tick = first_tick_from(anchor, SimInstant(instant));
+            self.tick.fetch_min(tick.0, Ordering::AcqRel);
+        }
+    }
 }
 
 impl<'w> SystemNeed for WakeAt<'w> {
