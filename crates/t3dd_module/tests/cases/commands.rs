@@ -147,6 +147,7 @@ fn module_list_and_describe_read_the_board() -> Outcome {
             ("far_part", "absent")
         ]
     );
+    assert_eq!(list.modules[1].requires, ["core_part"]);
     assert_eq!(list.modules[2].domains, ["far_part", "far_extra"]);
     let described: ModuleDescription =
         result(&registry, "module.describe", r#"{"name":"top_part"}"#)?;
