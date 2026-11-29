@@ -459,7 +459,7 @@ impl ServiceCore {
             let released = table.release(returning.heap.anchor, &|_| true, &mut |_, anchor| {
                 drop(anchor);
             });
-            if released.is_ok() {
+            if released == Ok(ReleaseStep::Freed) {
                 set.removeAllocation(returning.heap.heap.allocation());
                 returning.left_the_set = true;
                 self.removed = true;
@@ -546,8 +546,8 @@ impl ServiceCore {
         };
         let counts = device.object_counts();
         let step = table.release(slot, &reached, &mut |_, object| {
-            if let Some(kind) = object.as_deref().and_then(NativeObject::kind) {
-                counts.give(kind);
+            if let Some(object) = object.as_deref() {
+                counts.give(object.kind());
             }
             memory::give_back(object, bind);
         })?;
@@ -628,7 +628,7 @@ impl ServiceCore {
         }
         let reached = |_: u64| true;
         match table.release(heap.anchor, &reached, &mut |_, anchor| drop(anchor)) {
-            Ok(_) => {
+            Ok(ReleaseStep::Freed) => {
                 self.residency.0.removeAllocation(heap.heap.allocation());
                 self.commit_now();
                 // Given back here: nothing goes to the way back, which keeps its places for the
@@ -638,6 +638,8 @@ impl ServiceCore {
                 device.object_counts().give(ObjectKind::Heap);
                 Ok(())
             }
+            // An anchor goes in one step: never a first one, said as one if it came.
+            Ok(ReleaseStep::FirstStep) => Err((ReleaseRefusal::NotYet(NotYet::StepPoint), heap)),
             Err(refusal) => Err((refusal, heap)),
         }
     }

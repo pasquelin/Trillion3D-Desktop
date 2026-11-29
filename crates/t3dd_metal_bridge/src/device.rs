@@ -819,8 +819,9 @@ impl BridgeDevice {
                 return Err(BridgeError::NotResidentYet);
             }
             // A view counts with its resource.
-            let kind = resource.kind().ok_or(BridgeError::UsageMismatch)?;
-            self.counted(kind, || memory::new_view(resource, desc, &self.bind))
+            self.counted(resource.kind(), || {
+                memory::new_view(resource, desc, &self.bind)
+            })
         })?;
         if resident {
             self.bind.write(case, value)?;

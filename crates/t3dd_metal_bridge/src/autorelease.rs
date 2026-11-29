@@ -1,5 +1,4 @@
-//! The objects Metal gives to be released later (`docs/design/gpu.md` §3.11, "Les objets que Metal
-//! rend à libérer plus tard"; P181 of the audit).
+//! The objects Metal gives to be released later (`docs/design/gpu.md` §3.11; P181 of the audit).
 //!
 //! By the rules of memory of Objective-C, the caller owns only what a method of the families
 //! `alloc`, `new`, `copy`, `mutableCopy` and `init` gives; any other object may be put in the

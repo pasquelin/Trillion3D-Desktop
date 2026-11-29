@@ -100,7 +100,7 @@ impl MemoryKind {
     }
 }
 
-/// What a buffer is used for, compared with each use in a command (class « sorte »).
+/// What a buffer is used for, compared with each use in a command (class: kind).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BufferUsage(u32);
 
@@ -432,11 +432,11 @@ pub(crate) enum NativeObject {
 
 impl NativeObject {
     /// The kind it is counted as against its limit: a view counts with its resource.
-    pub(crate) fn kind(&self) -> Option<ObjectKind> {
+    pub(crate) fn kind(&self) -> ObjectKind {
         match self {
-            Self::Buffer(_) | Self::BufferView { .. } => Some(ObjectKind::Buffer),
-            Self::Texture(_) | Self::TextureView { .. } => Some(ObjectKind::Texture),
-            Self::HeapAnchor => Some(ObjectKind::Heap),
+            Self::Buffer(_) | Self::BufferView { .. } => ObjectKind::Buffer,
+            Self::Texture(_) | Self::TextureView { .. } => ObjectKind::Texture,
+            Self::HeapAnchor => ObjectKind::Heap,
         }
     }
 
@@ -471,7 +471,7 @@ impl NativeObject {
     }
 }
 
-/// The limits read on the device that a creation is compared with (class « création »).
+/// The limits read on the device that a creation is compared with (class: creation).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MemoryLimits {
     /// `maxBufferLength`.
