@@ -1404,8 +1404,8 @@ impl NativeBatch {
     /// refused while the surface has a display link (`gpu.surface.target_time_with_link`: Apple
     /// asserts on a presentation at a time with the link); accepted, no link is accepted until the
     /// image is given to the API or its batch thrown away, so that no order of calls in safe code
-    /// presents at a time with a link. The image is presented by the submission of the batch, after
-    /// its
+    /// presents at a time with a link. The images presented before are read first, on the thread
+    /// of presentation (P149). The image is presented by the submission of the batch, after its
     /// commands: Metal 4, the queue waits for the drawable before the command buffer, signals it
     /// after, then the drawable is presented; Metal 3, the command buffer presents it. `at`, a
     /// time of the clock of Core Animation in seconds, is when it is to show; a time already past
@@ -1414,10 +1414,12 @@ impl NativeBatch {
     /// Refused, nothing native is done and the image goes back to its surface, held (P150). A
     /// batch thrown away gives it back too; once submitted, it is the API's (P153).
     ///
-    /// Cost: one read of the table; four messages (the texture of the drawable, its two sides and
-    /// its format); with a time, two atomic operations; the copy (one message, and one more if no
-    /// pass of copy is open); at the
-    /// submission, one message under Metal 3, three under Metal 4. No allocation.
+    /// Cost: the reading of the images presented before (`read_presented` of the surface); one
+    /// read of the table; four messages (the texture of the drawable, its two sides and its
+    /// format); with a time, two atomic operations; the copy (one message, and one more if no pass
+    /// of copy is open); for a surface set to estimate, one message for the identity of the
+    /// drawable, and one push at the submission; at the submission, one message under Metal 3,
+    /// three under Metal 4. No allocation.
     pub fn present(
         &mut self,
         device: &BridgeDevice,

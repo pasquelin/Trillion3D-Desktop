@@ -21,12 +21,13 @@
 //! delegate goes (P156), its child view leaves its parent (or its layer its parent layer), its
 //! entry is given back and the generation of its link moves on, so that every
 //! [`DisplayLinkControl`] of it is refused (`gpu.surface.link_ended`) with no message. A surface
-//! dropped elsewhere (a fault of the caller) can send no message: it raises its flag, the delegate
-//! delivers nothing more, and the next call of the boundary on the main thread (a setting of a
-//! link, `display_link`, [`create_surface`], `resize_layer`) ends the entries whose flag is up.
-//! Until then a running link still wakes the main thread at each refresh, delivering nothing, and
-//! the last image stays visible in the view (that a layer keeps its last content is not
-//! verified).
+//! dropped elsewhere (a fault of the caller) sends no message to the view: it raises its flag and
+//! asks the main queue for its end (`exec_async` of `dispatch2`, never waiting), which ends the
+//! entries whose flag is up at its next turn, without a later call of the boundary; the calls of
+//! the boundary on the main thread (a setting of a link, `display_link`, [`create_surface`],
+//! `resize_layer`) end them too. Until that turn, the delegate pauses its link at its next update
+//! and delivers nothing more, and the last image stays visible in the view (that a layer keeps its
+//! last content is not verified).
 //!
 //! **The device and its surfaces** (P194): a surface holds what it uses of the core of its device
 //! (the layer holds the native device; the surface, the Metal 4 queues it set the residency set
@@ -378,8 +379,9 @@ unsafe impl Send for LayerImage {}
 /// that present them.
 #[derive(Debug)]
 pub(crate) struct SurfaceShared {
-    /// Raised by the death of the surface (`Release`): the delegate delivers nothing more, and
-    /// the next call of the boundary on the main thread ends the entry (`Acquire`).
+    /// Raised by the death of the surface (`Release`): the delegate pauses its link and delivers
+    /// nothing more, and the end asked of the main queue, or a call of the boundary on the main
+    /// thread before it, ends the entry (`Acquire`).
     finished: AtomicBool,
     /// Images of the link let go without presentation.
     refused: AtomicU64,
@@ -1595,10 +1597,6 @@ impl SurfaceImage {
         self.drawable().map(|drawable| drawable.texture())
     }
 
-    /// Marks the image as presented at a time (P158): refused if its surface has a link, or gets
-    /// one meanwhile (`gpu.surface.target_time_with_link`); else no link is accepted until the
-    /// image
-    /// dies. Two operations in sequential consistency, and one more if refused.
     /// Whether the surface of the image has a display link (P158): read before a time is aimed
     /// at, so that a time with a link is refused even when past.
     pub(crate) fn linked(&self) -> bool {
@@ -1610,6 +1608,9 @@ impl SurfaceImage {
         self.shared.past_times.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Marks the image as presented at a time (P158): refused if its surface has a link, or gets
+    /// one meanwhile (`gpu.surface.target_time_with_link`); else no link is accepted until the
+    /// image dies. Two operations in sequential consistency, and one more if refused.
     pub(crate) fn aim_at_a_time(&mut self) -> Result<(), BridgeError> {
         if self.timed {
             return Ok(());
