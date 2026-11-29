@@ -351,7 +351,7 @@ fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, Bri
     let (slot_step, readback_bytes) =
         readback_ring_bytes(options.readback_slots, options.readback_slot_bytes)?;
     let readback_buffer = memory::new_readback_buffer(&device, readback_bytes, &limits)?;
-    for allocation in [bind.buffer_allocation(), bind.neutral_allocation()] {
+    for allocation in bind.allocations() {
         residency.0.addAllocation(allocation);
     }
     residency
@@ -763,8 +763,8 @@ impl BridgeDevice {
     /// steps: its case holds the empty descriptor first.
     ///
     /// A resource not yet resident (of its own allocation, before the service point after its
-    /// creation; P180): the case is taken and keeps the neutral view, so that a shader that reads
-    /// its index reads the neutral resource, never one that is not resident; the service point
+    /// creation; P180): the case is taken and holds the neutral resource of its kind, so that a
+    /// shader that reads its index reads it, never a resource that is not resident; the service point
     /// that commits the residency set holding the resource writes it. The caller does nothing
     /// more.
     pub fn create_view(&self, desc: &ViewDesc) -> Result<NativeSlot, BridgeError> {
@@ -779,8 +779,10 @@ impl BridgeDevice {
         if resident {
             self.bind.write(case, value)?;
         } else {
-            // On the stack before the publication: the case is this creation's until the view's
-            // release, which cannot come before it is published.
+            // The case holds the neutral resource of the kind of the view until the service point
+            // writes it. On the stack before the publication: the case is this creation's until
+            // the view's release, which cannot come before it is published.
+            self.bind.write_null(&view)?;
             self.bind
                 .wait_for_residency(case, reservation.slot(), value);
         }
@@ -2238,6 +2240,38 @@ mod tests {
         assert!(opened.service.holds(&opened.device, texture));
         let bind = opened.device.bind_table();
         assert_ne!(bind.read(4), Some(bind.neutral()));
+    }
+
+    /// The case of a view of a buffer holds the address of the neutral buffer while its buffer
+    /// waits for residency, and again once the view is emptied before it goes; never the
+    /// identifier of a texture (§3.8).
+    #[test]
+    fn a_buffer_case_holds_the_neutral_buffer_while_empty() {
+        let Some(mut opened) = metal3() else {
+            return;
+        };
+        let device = &opened.device;
+        let read = buffer(device, MemoryKind::Device, BufferUsage::SHADER_READ);
+        let view = device
+            .create_view(&ViewDesc {
+                resource: read,
+                case: 8,
+                writable: false,
+            })
+            .must();
+        let bind = device.bind_table();
+        assert_eq!(bind.read(8), Some(bind.neutral_buffer()));
+        opened.service.service(&opened.device).must();
+        let bind = opened.device.bind_table();
+        assert_ne!(bind.read(8), Some(bind.neutral_buffer()));
+        opened.device.retire(view).must();
+        settle(&mut opened);
+        assert_eq!(
+            opened.service.release(&opened.device, view),
+            Err(ReleaseRefusal::NotYet(NotYet::StepPoint))
+        );
+        let bind = opened.device.bind_table();
+        assert_eq!(bind.read(8), Some(bind.neutral_buffer()));
     }
 
     /// `view_keeps_its_resource` and `null_descriptor_before_destroy`, on the device: the

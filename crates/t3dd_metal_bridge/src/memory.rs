@@ -40,9 +40,13 @@ pub(crate) const CASE_BYTES: usize = size_of::<u64>();
 /// holds: the smallest texture there is.
 const NEUTRAL_TEXTURE_SIDE: u32 = 1;
 
+/// Fixed (structure): the bytes of the neutral buffer whose address an empty buffer case holds:
+/// the widest element a shader reads at once, a texel of the widest format admitted.
+const NEUTRAL_BUFFER_BYTES: u64 = TextureFormat::LARGEST_TEXEL;
+
 /// Fixed (structure): the native objects a table of resources keeps: its buffer, its neutral
-/// texture.
-const KEPT_BY_A_BIND_TABLE: usize = 2;
+/// texture, its neutral buffer.
+const KEPT_BY_A_BIND_TABLE: usize = 3;
 
 /// Fixed (format): the case that says "none": the end of the stack of the cases waiting for
 /// residency. The cases of a table stay below it.
@@ -311,7 +315,8 @@ pub(crate) struct SharedBuffer(pub(crate) Retained<ProtocolObject<dyn MTLBuffer>
 
 // SAFETY: P171 — not verified (Apple's rule on a resource used from several threads is not read):
 // the mark covers every buffer the boundary holds: those of the table of the native objects, the
-// buffer of the readback slots, the buffer of the cases of the table of resources, the buffer an
+// buffer of the readback slots, the buffer of the cases and the neutral buffer of the table of
+// resources, the buffer an
 // upload ring holds alive (its memory is written through the pointer of P190). Each moves to
 // another thread only as an object used there without being changed (the rule above);
 // `objc2-metal` leaves the mark to the caller.
@@ -572,6 +577,25 @@ pub(crate) fn new_neutral_texture(
     )
 }
 
+/// The neutral buffer, whose address an empty buffer case holds (§3.7, §3.8: a shader that reads
+/// a buffer case not served yet, or emptied, reads it, never a resource given back or not
+/// resident). Private to the GPU: a view a shader writes through writes it, and nothing else.
+fn new_neutral_buffer(
+    device: &ProtocolObject<dyn MTLDevice>,
+    limits: &MemoryLimits,
+) -> Result<BufferObject, BridgeError> {
+    new_buffer(
+        device,
+        &BufferDesc {
+            bytes: NEUTRAL_BUFFER_BYTES,
+            kind: MemoryKind::Device,
+            usage: BufferUsage::SHADER_READ.with(BufferUsage::SHADER_WRITE),
+            upload_ring: false,
+        },
+        limits,
+    )
+}
+
 /// A heap made, not yet resident: the service point makes it resident and gives its
 /// [`HeapCreator`].
 #[derive(Debug)]
@@ -762,7 +786,8 @@ pub(crate) fn place_texture(
 
 /// The table of resources the shaders read by index (§3.7, Metal 4: a buffer of identifiers),
 /// written by the boundary alone. Each case is written by the view that holds it, and holds the
-/// identifier of the neutral resource while empty.
+/// neutral resource of the kind of its view while empty: the identifier of the neutral texture
+/// (every case at the opening), or the address of the neutral buffer.
 #[derive(Debug)]
 pub(crate) struct BindTable {
     /// The cases, in memory the GPU reads and the processor writes.
@@ -781,7 +806,11 @@ pub(crate) struct BindTable {
     /// The identifier an empty texture case holds.
     neutral_texture: u64,
     /// The neutral texture itself, alive as long as the table.
-    neutral_object: SharedTexture,
+    neutral_texture_object: SharedTexture,
+    /// The address an empty buffer case holds.
+    neutral_buffer: u64,
+    /// The neutral buffer itself, alive as long as the table.
+    neutral_buffer_object: SharedBuffer,
 }
 
 impl BindTable {
@@ -810,6 +839,7 @@ impl BindTable {
         )?;
         let neutral = new_neutral_texture(device, limits)?;
         let neutral_texture = neutral.native.0.gpuResourceID().to_raw();
+        let neutral_buffer = new_neutral_buffer(device, limits)?;
         let table = Self {
             buffer: buffer.native,
             taken: (0..cases).map(|_| AtomicBool::new(false)).collect(),
@@ -818,7 +848,9 @@ impl BindTable {
             waiting_value: (0..cases).map(|_| AtomicU64::new(0)).collect(),
             waiting_view: (0..cases).map(|_| AtomicU64::new(0)).collect(),
             neutral_texture,
-            neutral_object: neutral.native,
+            neutral_texture_object: neutral.native,
+            neutral_buffer: neutral_buffer.native.0.gpuAddress(),
+            neutral_buffer_object: neutral_buffer.native,
         };
         for case in 0..cases {
             table.write(case, neutral_texture)?;
@@ -826,21 +858,22 @@ impl BindTable {
         Ok(table)
     }
 
-    /// Keeps the buffer of the cases and the neutral texture until the end of the process (P4).
+    /// Keeps the buffer of the cases and the neutral resources until the end of the process (P4).
     pub(crate) fn keep(&self) -> usize {
         keep_forever(&self.buffer.0);
-        keep_forever(&self.neutral_object.0);
+        keep_forever(&self.neutral_texture_object.0);
+        keep_forever(&self.neutral_buffer_object.0);
         KEPT_BY_A_BIND_TABLE
     }
 
-    /// The allocation of the buffer of the cases, for the residency set.
-    pub(crate) fn buffer_allocation(&self) -> &ProtocolObject<dyn MTLAllocation> {
-        ProtocolObject::from_ref(&*self.buffer.0)
-    }
-
-    /// The allocation of the neutral texture, for the residency set.
-    pub(crate) fn neutral_allocation(&self) -> &ProtocolObject<dyn MTLAllocation> {
-        ProtocolObject::from_ref(&*self.neutral_object.0)
+    /// The allocations of the buffer of the cases and of the neutral resources, for the residency
+    /// set.
+    pub(crate) fn allocations(&self) -> [&ProtocolObject<dyn MTLAllocation>; KEPT_BY_A_BIND_TABLE] {
+        [
+            ProtocolObject::from_ref(&*self.buffer.0),
+            ProtocolObject::from_ref(&*self.neutral_texture_object.0),
+            ProtocolObject::from_ref(&*self.neutral_buffer_object.0),
+        ]
     }
 
     /// Takes the case `case` for a view (P15): refused past the table or if a view holds it.
@@ -864,7 +897,8 @@ impl BindTable {
     }
 
     /// Puts the case `case`, taken by the view `view`, on the stack of the cases that wait for the
-    /// residency of their resource (P180): it keeps the neutral identifier until the service point
+    /// residency of their resource (P180): it keeps the neutral resource of the kind of the view,
+    /// written by its creation before (`write_null`), until the service point
     /// that commits the residency set holding the resource writes `value` in it. The stack is
     /// chained in the cases: nothing is allocated. `Release` on the swap: the link, the value and
     /// the view are seen by the service point that takes the stack.
@@ -942,9 +976,16 @@ impl BindTable {
         }
     }
 
-    /// Writes the empty descriptor in `case`: the neutral texture's identifier.
-    pub(crate) fn write_null(&self, case: u32) -> Result<(), BridgeError> {
-        self.write(case as usize, self.neutral_texture)
+    /// Writes the empty descriptor in the case of `view`: the address of the neutral buffer for a
+    /// view of a buffer, the identifier of the neutral texture for a view of a texture. Nothing
+    /// for an object without a case.
+    pub(crate) fn write_null(&self, view: &NativeObject) -> Result<(), BridgeError> {
+        let neutral = match view {
+            NativeObject::BufferView { .. } => self.neutral_buffer,
+            _ => self.neutral_texture,
+        };
+        view.case()
+            .map_or(Ok(()), |case| self.write(case as usize, neutral))
     }
 
     /// Writes `value` in the case of index `case` (P15): the case is inside the table, and held
@@ -983,6 +1024,12 @@ impl BindTable {
     #[cfg(test)]
     pub(crate) fn neutral(&self) -> u64 {
         self.neutral_texture
+    }
+
+    /// The address of the neutral buffer, for the tests.
+    #[cfg(test)]
+    pub(crate) fn neutral_buffer(&self) -> u64 {
+        self.neutral_buffer
     }
 }
 

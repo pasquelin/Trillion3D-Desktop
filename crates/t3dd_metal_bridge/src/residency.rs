@@ -550,9 +550,7 @@ impl ServiceCore {
                             Ok(commits + 1)
                         }
                         None => {
-                            let written = object
-                                .and_then(NativeObject::case)
-                                .map_or(Ok(()), |case| bind.write_null(case));
+                            let written = object.map_or(Ok(()), |view| bind.write_null(view));
                             // The epoch read after the write of the empty descriptor: every
                             // batch submitted before the write opened its guard in this epoch
                             // or before.
