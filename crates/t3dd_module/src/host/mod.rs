@@ -24,6 +24,7 @@ use std::sync::{Arc, OnceLock};
 
 use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, NanoDuration};
 use t3dd_collections::{BoundedQueue, FastMap, SequencedRing};
+use t3dd_command::Registry;
 use t3dd_frame::family::Families;
 use t3dd_frame::step::StepSystem;
 use t3dd_settings::DeclaredKey;
@@ -38,7 +39,7 @@ use crate::contract::{PreparedModule, PresentModule, RunningModule};
 use crate::declarations::{ModuleDeclarations, declared_twice};
 use crate::order::place;
 use crate::output::StartOutput;
-use board::{BoardEntry, StateByte};
+use board::{BoardEntry, DeclaredNames, StateByte};
 use history::ModuleChange as Change;
 use prepare_job::Outcomes;
 
@@ -83,10 +84,13 @@ pub struct ModuleHost {
     board: Arc<ModuleBoard>,
     outcomes: Arc<Outcomes>,
     history: SequencedRing<Change>,
-    values: ModuleHostValues,
+    pub(crate) values: ModuleHostValues,
     clock: MonotonicClock,
     /// What posts the preparations, given at the start.
     spawner: Option<JobSpawner>,
+    /// The frozen registry of the commands, once attached: what a preparation reads, and where
+    /// the changes of state are said.
+    commands: Option<Arc<Registry>>,
 }
 
 impl core::fmt::Debug for ModuleHost {
@@ -133,8 +137,9 @@ impl ModuleHost {
         let history = SequencedRing::new(values.history_records);
         let entries = placed
             .iter()
+            .zip(&modules)
             .enumerate()
-            .map(|(at, module)| {
+            .map(|(at, (module, hosted))| {
                 let required_by = placed
                     .iter()
                     .enumerate()
@@ -142,10 +147,10 @@ impl ModuleHost {
                     .map(|(other, _)| other)
                     .collect();
                 BoardEntry::new(
-                    module.present.name,
+                    module.present,
                     module.rank,
-                    module.requires.clone(),
-                    required_by,
+                    (module.requires.clone(), required_by),
+                    DeclaredNames::of(&hosted.declarations),
                 )
             })
             .collect();
@@ -165,7 +170,15 @@ impl ModuleHost {
             values,
             clock,
             spawner: None,
+            commands: None,
         })
+    }
+
+    /// Attaches the frozen registry of the commands, once it is made with the board published
+    /// (`RegistryBuilder::publish`): the preparations asked later read it, and each change of
+    /// state is said on it (`module.started`, `module.stopped`, `module.stop_left_over`).
+    pub fn attach_commands(&mut self, commands: Arc<Registry>) {
+        self.commands = Some(commands);
     }
 
     /// The board the commands read: published with the registry of the commands.
@@ -248,12 +261,16 @@ impl ModuleHost {
         if let Some(entry) = self.board.entries.get(place) {
             entry.set_byte(byte);
         }
-        self.history.push(Change {
+        let change = Change {
             place: u32::try_from(place).unwrap_or(u32::MAX),
             state,
             cause,
             at: self.clock.now(),
-        });
+        };
+        self.history.push(change);
+        if let (Some(commands), Some(module)) = (&self.commands, self.modules.get(place)) {
+            crate::commands::say_change(commands, module.present.name, &change);
+        }
     }
 }
 

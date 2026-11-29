@@ -17,8 +17,13 @@
 //! - [`state`]: its state in a host.
 //! - [`host`]: the host of the modules of a program: their order, their declarations, their
 //!   steps, their states and history.
+//! - [`commands`]: the commands `module.*`, which read the board of the host and ask its
+//!   switches.
+//! - [`service`]: the nodes of the modules in the service lot of a track, and the graphs of a
+//!   track compiled for its modules.
 
 pub mod codes;
+pub mod commands;
 pub mod contract;
 pub mod declarations;
 pub mod fingerprint;
@@ -26,6 +31,7 @@ pub mod host;
 mod order;
 pub mod output;
 pub mod prepare;
+pub mod service;
 pub mod state;
 
 pub use contract::{
@@ -39,4 +45,5 @@ pub use host::{
 };
 pub use output::{HeldResource, LeftOver, StartOutput, StopContext};
 pub use prepare::{PrepareContext, PrepareInputs};
+pub use service::{ModuleServiceNode, ModuleTrimNode};
 pub use state::ModuleState;

@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, ModuleName, Nanos};
-use t3dd_command::Registry;
 use t3dd_settings::FieldBits;
 use t3dd_settings::commands::SettingsService;
 use t3dd_tasks::{JobSpawner, JobTraits};
@@ -36,12 +35,9 @@ pub struct ServeReport {
     pub unfinished: bool,
 }
 
-/// What node S3 is lent besides the world: the registry of the commands (the frozen registry
-/// a preparation reads) and, in the lot of the main track, the settings service (the sets that
-/// changed, the facts a preparation reads).
+/// What node S3 is lent besides the world: in the lot of the main track, the settings service
+/// (the sets that changed, the facts a preparation reads), and the end of its share of the lot.
 pub struct ServeLent<'a> {
-    /// The frozen registry of the commands.
-    pub commands: &'a Arc<Registry>,
     /// The settings service, in the lot of the main track.
     pub settings: Option<&'a mut SettingsService>,
     /// The instant past which node S3 stops between two modules; `None`: no bound.
@@ -141,11 +137,7 @@ impl ModuleHost {
     /// read.
     pub fn serve(&mut self, ctx: &mut ServiceContext<'_>, lent: ServeLent<'_>) -> ServeReport {
         let mut report = ServeReport::default();
-        let ServeLent {
-            commands,
-            settings,
-            deadline,
-        } = lent;
+        let ServeLent { settings, deadline } = lent;
         if self.board.pending() && self.board.take_waiting() {
             while let Some(outcome) = self.outcomes.results.pop() {
                 if self.take_outcome(outcome).is_err() {
@@ -155,7 +147,7 @@ impl ModuleHost {
             let facts = settings
                 .as_deref()
                 .map(|service| service.registry().facts());
-            self.switch(ctx, commands, facts, deadline, &mut report);
+            self.switch(ctx, facts, deadline, &mut report);
         }
         if let Some(service) = settings
             && !service.take_changed_sets().is_empty()
@@ -184,7 +176,6 @@ impl ModuleHost {
     fn switch(
         &mut self,
         ctx: &mut ServiceContext<'_>,
-        commands: &Arc<Registry>,
         facts: Option<&t3dd_settings::FactSet>,
         deadline: Option<Nanos>,
         report: &mut ServeReport,
@@ -213,16 +204,10 @@ impl ModuleHost {
             match self.modules[place].phase {
                 Phase::Off => {
                     let name = self.modules[place].present.name;
-                    let mut inputs = PrepareInputs::new(
-                        Arc::clone(commands),
-                        facts.cloned().unwrap_or_default(),
-                    );
-                    for set in self.modules[place].declarations.setting_sets() {
-                        if let Ok(Some(copy)) = copy_of(ctx, set) {
-                            inputs = inputs.with_settings(copy);
-                        }
-                    }
-                    if let Err(error) = self.post(place, inputs) {
+                    let posted = self
+                        .inputs_now(place, ctx, facts)
+                        .and_then(|inputs| self.post(place, inputs));
+                    if let Err(error) = posted {
                         t3dd_journal::journal!(
                             warn,
                             "module",
@@ -329,6 +314,38 @@ impl ModuleHost {
             }
         }
         on
+    }
+
+    /// The inputs of a preparation asked while the host runs: the registry of the commands
+    /// attached, the facts of the settings service, and a copy of each set of settings of the
+    /// module the world of `ctx` reads.
+    fn inputs_now(
+        &self,
+        place: usize,
+        ctx: &ServiceContext<'_>,
+        facts: Option<&t3dd_settings::FactSet>,
+    ) -> Result<PrepareInputs, EngineError> {
+        let module = &self.modules[place];
+        let Some(commands) = &self.commands else {
+            return Err(step_failed(
+                "prepare",
+                module.present.name,
+                &EngineError::new(
+                    t3dd_command::codes::UNAVAILABLE,
+                    t3dd_base::message!(
+                        "no registry of commands is attached to the host of the modules"
+                    ),
+                ),
+            ));
+        };
+        let mut inputs =
+            PrepareInputs::new(Arc::clone(commands), facts.cloned().unwrap_or_default());
+        for set in module.declarations.setting_sets() {
+            if let Ok(Some(copy)) = copy_of(ctx, set) {
+                inputs = inputs.with_settings(copy);
+            }
+        }
+        Ok(inputs)
     }
 
     /// Posts the preparation of the module at `place`, with `inputs`.
@@ -495,6 +512,9 @@ impl ModuleHost {
         }
         let left = module.record.clear_left_over(ctx.world);
         say_left_over(name, left);
+        if let Some(commands) = &self.commands {
+            crate::commands::say_left_over(commands, place, name, left);
+        }
         self.record_change(place, RecordedState::Off, cause);
         Some(left)
     }

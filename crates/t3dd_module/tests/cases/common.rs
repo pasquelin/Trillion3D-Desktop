@@ -311,6 +311,7 @@ pub fn prepared_host(
     host.prepare_all(&scheduler.job_spawner(), &|_| true, &mut |_| {
         PrepareInputs::new(Arc::clone(commands), FactSet::default())
     })?;
+    host.attach_commands(Arc::clone(commands));
     Ok(host)
 }
 

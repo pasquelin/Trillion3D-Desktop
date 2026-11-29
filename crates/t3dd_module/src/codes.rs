@@ -43,11 +43,6 @@ t3dd_base::error_code!(
     /// No module of the engine has this name.
     pub UNKNOWN = "module.unknown"
 );
-t3dd_base::error_code!(
-    /// The queue of the requests of the modules is full: retry once the service point took
-    /// them.
-    pub BUSY = "module.busy"
-);
 
 /// Every code of the domain `module`.
 pub static ALL: &[&ErrorCode] = &[
@@ -60,5 +55,4 @@ pub static ALL: &[&ErrorCode] = &[
     &REQUIRED,
     &ABSENT,
     &UNKNOWN,
-    &BUSY,
 ];

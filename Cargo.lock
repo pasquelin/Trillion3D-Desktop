@@ -1792,6 +1792,7 @@ dependencies = [
  "t3dd_ecs",
  "t3dd_frame",
  "t3dd_journal",
+ "t3dd_reflect",
  "t3dd_settings",
  "t3dd_tasks",
  "t3dd_topology",

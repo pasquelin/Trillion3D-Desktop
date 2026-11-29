@@ -1,0 +1,599 @@
+//! The commands `module.*` (`docs/design/core.md` §9): the state of each module of the
+//! directory, the description of a module, its history, and its switches. The board of the
+//! host is published with the registry of the commands (`RegistryBuilder::publish`); the reads
+//! run at once on the caller's thread, without a lock; a switch is accepted at the boundary of
+//! the main track and taken by node S3 at the service point that follows: `module.started` and
+//! `module.stopped` say when it is done.
+
+use std::sync::Arc;
+
+use t3dd_base::TickIndex;
+use t3dd_base::{EngineError, ModuleName};
+use t3dd_collections::ContentHash;
+use t3dd_command::{CommandError, EVENT_PAYLOAD_WORDS, InvocationId, Registry};
+
+use crate::host::{ModuleBoard, ModuleChange, RecordedState};
+use crate::output::LeftOver;
+
+pub use set::{
+    AccountEntry, ChangeEntry, ChangeList, ChangesArgs, DisableArgs, ModuleDescription,
+    ModuleEntry, ModuleEventWords, ModuleList, NameArgs, SET, STARTED, STOP_LEFT_OVER, STOPPED,
+    Switched,
+};
+
+/// The board of the modules, published with the registry of the commands.
+fn board_of(registry: &Registry) -> Result<&ModuleBoard, CommandError> {
+    t3dd_command::published::<Arc<ModuleBoard>>(registry)
+        .map(|board| &**board)
+        .ok_or_else(|| {
+            CommandError::new(
+                t3dd_command::codes::UNAVAILABLE,
+                t3dd_base::message!("this host publishes no board of modules"),
+            )
+        })
+}
+
+/// The number of `invocation`, as the history keeps it: its source and its rank, packed.
+fn invocation_number(invocation: InvocationId) -> u64 {
+    (u64::from(invocation.source.number) << u32::BITS) | u64::from(invocation.seq)
+}
+
+/// The first eight bytes of the hash of `text`: how a name travels in an event.
+fn name_head(text: &str) -> u64 {
+    let hash = ContentHash::of(text.as_bytes());
+    let mut head = [0_u8; size_of::<u64>()];
+    head.copy_from_slice(&hash.0[..size_of::<u64>()]);
+    u64::from_le_bytes(head)
+}
+
+/// Emits `topic` for the module `name` at `place`, with `more` after its place and the head of
+/// its name: a lookup of the topic, at a change of state only.
+fn emit(registry: &Registry, topic: &str, place: usize, name: ModuleName, more: (u64, u64)) {
+    if let Some(topic) = registry.topic(topic) {
+        let mut words = [0; EVENT_PAYLOAD_WORDS];
+        let place = u64::try_from(place).unwrap_or(u64::MAX);
+        for (slot, word) in words
+            .iter_mut()
+            .zip([place, name_head(name.0), more.0, more.1])
+        {
+            *slot = word;
+        }
+        registry.emit(
+            topic,
+            t3dd_command::MAIN_TRACK,
+            TickIndex(0),
+            InvocationId::NONE,
+            words,
+        );
+    }
+}
+
+/// Says a change of state of the module `name` at `place`: `module.started` or
+/// `module.stopped`, with the invocation that asked it.
+pub(crate) fn say_change(registry: &Registry, name: ModuleName, change: &ModuleChange) {
+    let topic = match change.state {
+        RecordedState::On => STARTED.name,
+        RecordedState::Off => STOPPED.name,
+    };
+    let invocation = match change.cause {
+        crate::host::ChangeCause::Command { invocation } => invocation,
+        _ => 0,
+    };
+    let place = usize::try_from(change.place).unwrap_or(usize::MAX);
+    emit(registry, topic, place, name, (invocation, change.at.0));
+}
+
+/// Says what a module left after its stop, kind by kind: `module.stop_left_over`.
+pub(crate) fn say_left_over(registry: &Registry, place: usize, name: ModuleName, left: LeftOver) {
+    for (kind, count) in left.kinds() {
+        let count = u64::try_from(count).unwrap_or(u64::MAX);
+        emit(
+            registry,
+            STOP_LEFT_OVER.name,
+            place,
+            name,
+            (name_head(kind), count),
+        );
+    }
+}
+
+/// A refusal of the board, as the command answers it.
+fn refused(error: EngineError) -> CommandError {
+    CommandError(error)
+}
+
+#[t3dd_command::command_set]
+mod set {
+    use t3dd_command::{
+        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
+    };
+
+    use super::{board_of, invocation_number, refused};
+    use crate::codes::{ABSENT, REQUIRED, UNKNOWN};
+    use crate::host::{ModuleBoard, Switch};
+    use crate::state::ModuleState;
+
+    /// One module of the engine, as `module.list` says it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "module.entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ModuleEntry {
+        /// Its name, which is also its domain of commands.
+        #[reflect(trusted)]
+        pub name: String,
+        /// `absent`, `off`, `on`, `starting` or `stopping`.
+        #[reflect(trusted)]
+        pub state: String,
+        /// The domains of commands it owns, its name first.
+        #[reflect(trusted)]
+        pub domains: Vec<String>,
+        /// The modules it requires; empty for a module absent.
+        #[reflect(trusted)]
+        pub requires: Vec<String>,
+    }
+
+    /// What `module.list` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "module.list_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ModuleList {
+        /// The modules present, in the order of the start, then the modules of the directory
+        /// this program does not hold.
+        pub modules: Vec<ModuleEntry>,
+    }
+
+    /// The modules of the engine: absent, off, on, or switching; their domains and requirements.
+    ///
+    /// Every module of the directory is listed: those this program holds, in the order of their
+    /// start, with their state read without a lock; then those it does not hold, absent.
+    #[command(
+        name = "module.list",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        example(args = "{}"),
+    )]
+    fn module_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<ModuleList, CommandError> {
+        let board = board_of(ctx.registry())?;
+        let present = board.entries.iter().map(|entry| ModuleEntry {
+            name: entry.name.0.to_owned(),
+            state: entry_state(board, entry.name.0),
+            domains: domains_of(entry.present.name.0, entry.present.extra_domains),
+            requires: entry
+                .present
+                .requires
+                .iter()
+                .map(|&name| name.to_owned())
+                .collect(),
+        });
+        let absent = board
+            .directory()
+            .iter()
+            .filter(|known| board.place_of(known.name.0).is_none())
+            .map(|known| ModuleEntry {
+                name: known.name.0.to_owned(),
+                state: ModuleState::Absent.as_str().to_owned(),
+                domains: domains_of(known.name.0, known.extra_domains),
+                requires: Vec::new(),
+            });
+        Ok(ModuleList {
+            modules: present.chain(absent).collect(),
+        })
+    }
+
+    /// The state of `name` on `board`, as text.
+    fn entry_state(board: &ModuleBoard, name: &str) -> String {
+        board
+            .state_of(name)
+            .unwrap_or(ModuleState::Absent)
+            .as_str()
+            .to_owned()
+    }
+
+    /// The domains of the module `name`: its name, then `extra`.
+    fn domains_of(name: &str, extra: &[&str]) -> Vec<String> {
+        core::iter::once(name)
+            .chain(extra.iter().copied())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The arguments that name a module.
+    #[t3dd_command::command_args]
+    #[reflect(name = "module.name_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct NameArgs {
+        /// The module.
+        #[reflect(length(1..=64))]
+        pub name: String,
+    }
+
+    /// A memory account of a module and what it counts.
+    #[t3dd_command::command_result]
+    #[reflect(name = "module.account", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct AccountEntry {
+        /// The name of the account.
+        #[reflect(trusted)]
+        pub name: String,
+        /// The bytes its blocks hold now.
+        pub bytes: u64,
+    }
+
+    /// What `module.describe` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "module.description", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ModuleDescription {
+        /// Its name.
+        #[reflect(trusted)]
+        pub name: String,
+        /// Its state.
+        #[reflect(trusted)]
+        pub state: String,
+        /// Its place in the order of the start.
+        pub place: u32,
+        /// The length of the longest path of requirements up to it.
+        pub rank: u32,
+        /// The domains of commands it owns.
+        #[reflect(trusted)]
+        pub domains: Vec<String>,
+        /// The modules it requires.
+        #[reflect(trusted)]
+        pub requires: Vec<String>,
+        /// The modules present that require it.
+        #[reflect(trusted)]
+        pub required_by: Vec<String>,
+        /// The commands it declares.
+        #[reflect(trusted)]
+        pub commands: Vec<String>,
+        /// The settings it declares.
+        #[reflect(trusted)]
+        pub settings: Vec<String>,
+        /// The journal channels it declares.
+        #[reflect(trusted)]
+        pub channels: Vec<String>,
+        /// Its memory accounts and what they count.
+        pub accounts: Vec<AccountEntry>,
+        /// Whether switching it needs the scope `admin`.
+        pub switch_needs_admin: bool,
+        /// Whether its code may be reloaded on the workstation.
+        pub reloadable: bool,
+        /// Its load fingerprint: the compiler, the options, the catalogue entry, each in
+        /// hexadecimal.
+        #[reflect(trusted)]
+        pub fingerprint: Vec<String>,
+    }
+
+    /// The description of a module: state, requirements, what it declares, its memory, its
+    /// fingerprint.
+    ///
+    /// For a module this program holds: its state, its place and rank in the order of the
+    /// start, the modules it requires and that require it, the commands, settings, journal
+    /// channels and memory accounts it declares with what each account counts now, whether it
+    /// may be reloaded and its load fingerprint.
+    #[command(
+        name = "module.describe",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(ABSENT, UNKNOWN),
+        example(args = "{\"name\":\"scene\"}"),
+    )]
+    fn module_describe(
+        args: &NameArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ModuleDescription, CommandError> {
+        let board = board_of(ctx.registry())?;
+        let place = board.present_place(&args.name).map_err(refused)?;
+        let entry = board
+            .entries
+            .get(place)
+            .ok_or_else(|| refused(board.not_present(&args.name)))?;
+        let names = |places: &[usize]| -> Vec<String> {
+            places
+                .iter()
+                .filter_map(|&at| board.entries.get(at).map(|other| other.name.0.to_owned()))
+                .collect()
+        };
+        let texts =
+            |list: &[&str]| -> Vec<String> { list.iter().map(|&text| text.to_owned()).collect() };
+        let fingerprint = entry.present.fingerprint;
+        Ok(ModuleDescription {
+            name: entry.name.0.to_owned(),
+            state: entry_state(board, entry.name.0),
+            place: u32::try_from(place).unwrap_or(u32::MAX),
+            rank: entry.rank,
+            domains: domains_of(entry.present.name.0, entry.present.extra_domains),
+            requires: names(&entry.requires),
+            required_by: names(&entry.required_by),
+            commands: texts(&entry.declared.commands),
+            settings: texts(&entry.declared.settings),
+            channels: texts(&entry.declared.channels),
+            accounts: entry
+                .declared
+                .accounts
+                .iter()
+                .map(|account| AccountEntry {
+                    name: account.name.to_owned(),
+                    bytes: account.account.stats().reserved_bytes,
+                })
+                .collect(),
+            switch_needs_admin: entry.present.switch_needs_admin,
+            reloadable: entry.present.reloadable,
+            fingerprint: [
+                fingerprint.toolchain,
+                fingerprint.build_options,
+                fingerprint.api_catalog,
+            ]
+            .iter()
+            .map(|part| part.iter().map(|byte| format!("{byte:02x}")).collect())
+            .collect(),
+        })
+    }
+
+    /// The arguments of `module.list_changes`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "module.changes_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ChangesArgs {
+        /// Only the changes of this module; every module when absent.
+        #[reflect(length(1..=64))]
+        pub name: Option<String>,
+        /// The number of the last change already read; from the oldest kept when 0.
+        pub after: u64,
+    }
+
+    /// One change of state of a module.
+    #[t3dd_command::command_result]
+    #[reflect(name = "module.change", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ChangeEntry {
+        /// Its number in the history.
+        pub sequence: u64,
+        /// The module.
+        #[reflect(trusted)]
+        pub module: String,
+        /// Its new state: `on` or `off`.
+        #[reflect(trusted)]
+        pub state: String,
+        /// Why: `host_start`, `command`, `failure`, `host_stop`.
+        #[reflect(trusted)]
+        pub cause: String,
+        /// The number of the command that asked it, its source and rank packed; 0 for none.
+        pub invocation: u64,
+        /// When, on the clock of the engine, in nanoseconds.
+        pub at_ns: u64,
+    }
+
+    /// What `module.list_changes` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "module.change_list", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ChangeList {
+        /// The changes, oldest first.
+        pub changes: Vec<ChangeEntry>,
+        /// The number to read after next time.
+        pub last: u64,
+        /// The changes overwritten before they could be read.
+        pub missed: u64,
+    }
+
+    /// The changes of state of the modules and their causes, read without a lock.
+    ///
+    /// Each change says the module, its new state, why (the start of the host, a command and
+    /// its number, a failure, the stop of the host) and when; `after` reads only the newer
+    /// ones, and `missed` counts those the history no longer holds.
+    #[command(
+        name = "module.list_changes",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(ABSENT, UNKNOWN),
+        example(args = "{\"after\":0}"),
+    )]
+    fn module_list_changes(
+        args: &ChangesArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ChangeList, CommandError> {
+        let board = board_of(ctx.registry())?;
+        let only = match &args.name {
+            Some(name) => Some(board.present_place(name).map_err(refused)?),
+            None => None,
+        };
+        let mut changes = Vec::new();
+        let read = board.history().read_after(args.after, |sequence, change| {
+            let place = usize::try_from(change.place).unwrap_or(usize::MAX);
+            if only.is_some_and(|only| only != place) {
+                return;
+            }
+            let invocation = match change.cause {
+                crate::host::ChangeCause::Command { invocation } => invocation,
+                _ => 0,
+            };
+            changes.push(ChangeEntry {
+                sequence,
+                module: board
+                    .entries
+                    .get(place)
+                    .map_or_else(String::new, |entry| entry.name.0.to_owned()),
+                state: change.state.state().as_str().to_owned(),
+                cause: change.cause.as_str().to_owned(),
+                invocation,
+                at_ns: change.at.0,
+            });
+        });
+        Ok(ChangeList {
+            changes,
+            last: read.last,
+            missed: read.missed,
+        })
+    }
+
+    /// What a switch answers: the modules switched, in the order they will be.
+    #[t3dd_command::command_result]
+    #[reflect(name = "module.switched", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct Switched {
+        /// The modules, in the order of the switch.
+        #[reflect(trusted)]
+        pub modules: Vec<String>,
+    }
+
+    /// The names of `modules`.
+    fn texts_of(modules: &[t3dd_base::ModuleName]) -> Vec<String> {
+        modules.iter().map(|name| name.0.to_owned()).collect()
+    }
+
+    /// Switch a module on, with the modules it requires that are off.
+    ///
+    /// Accepted at the boundary of the main track: each module is prepared in the background,
+    /// then installed, in the order of the start, at the service point that follows the end of
+    /// its preparation; `module.started` says each. Answers the modules switched on, in order.
+    #[command(
+        name = "module.enable",
+        effect = control,
+        scope = global,
+        errors(ABSENT, UNKNOWN),
+        example(args = "{\"name\":\"scene\"}"),
+    )]
+    fn module_enable(
+        args: &NameArgs,
+        result: &mut Switched,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let invocation = invocation_number(ctx.site().invocation());
+        let board = board_of(ctx.registry())?;
+        let switch = Switch {
+            on: true,
+            cascade: false,
+            dry_run: false,
+            invocation,
+        };
+        let modules = board.request(&args.name, switch).map_err(refused)?;
+        result.modules = texts_of(&modules);
+        Ok(if modules.is_empty() {
+            Applied::Unchanged
+        } else {
+            Applied::Done
+        })
+    }
+
+    /// The modules `module.enable` would switch on, in order.
+    #[plan]
+    fn module_enable_plan(args: &NameArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let board = board_of(ctx.registry())?;
+        let switch = Switch {
+            on: true,
+            cascade: false,
+            dry_run: true,
+            invocation: 0,
+        };
+        let modules = board.request(&args.name, switch).map_err(refused)?;
+        Ok(Plan {
+            summary: format!("{} modules would be switched on", modules.len()),
+            changes: texts_of(&modules),
+            starts_job: !modules.is_empty(),
+            ..Plan::default()
+        })
+    }
+
+    /// The arguments of `module.disable`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "module.disable_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct DisableArgs {
+        /// The module.
+        #[reflect(length(1..=64))]
+        pub name: String,
+        /// Switch off as well the modules switched on that require it.
+        pub cascade: bool,
+    }
+
+    /// Switch a module off; refused while a module switched on requires it, unless `cascade`.
+    ///
+    /// Accepted at the boundary of the main track: each module stops, in the reverse order of
+    /// the start, at the service point that follows; what a stop leaves, the host removes and
+    /// says (`module.stop_left_over`); `module.stopped` says each. Answers the modules switched
+    /// off, in order.
+    #[command(
+        name = "module.disable",
+        effect = control,
+        scope = global,
+        errors(ABSENT, UNKNOWN, REQUIRED),
+        example(args = "{\"name\":\"scene\",\"cascade\":false}"),
+    )]
+    fn module_disable(
+        args: &DisableArgs,
+        result: &mut Switched,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let invocation = invocation_number(ctx.site().invocation());
+        let board = board_of(ctx.registry())?;
+        let switch = Switch {
+            on: false,
+            cascade: args.cascade,
+            dry_run: false,
+            invocation,
+        };
+        let modules = board.request(&args.name, switch).map_err(refused)?;
+        result.modules = texts_of(&modules);
+        Ok(if modules.is_empty() {
+            Applied::Unchanged
+        } else {
+            Applied::Done
+        })
+    }
+
+    /// The modules `module.disable` would switch off, in order.
+    #[plan]
+    fn module_disable_plan(args: &DisableArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let board = board_of(ctx.registry())?;
+        let switch = Switch {
+            on: false,
+            cascade: args.cascade,
+            dry_run: true,
+            invocation: 0,
+        };
+        let modules = board.request(&args.name, switch).map_err(refused)?;
+        Ok(Plan {
+            summary: format!("{} modules would be switched off", modules.len()),
+            changes: texts_of(&modules),
+            ..Plan::default()
+        })
+    }
+
+    /// The words of an event of the domain: the place of the module, the head of the hash of
+    /// its name, then two words of the topic.
+    #[t3dd_command::command_result]
+    #[reflect(name = "module.event_words", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ModuleEventWords {
+        /// The words.
+        pub words: Vec<u64>,
+    }
+
+    /// A module was installed and runs.
+    ///
+    /// Its place, the head of the hash of its name, the number of the command that asked it
+    /// (0 for the start of the host) and the instant.
+    #[event_topic(name = "module.started")]
+    pub type Started = ModuleEventWords;
+
+    /// A module stopped.
+    ///
+    /// Its place, the head of the hash of its name, the number of the command that asked it
+    /// (0 for none) and the instant.
+    #[event_topic(name = "module.stopped")]
+    pub type Stopped = ModuleEventWords;
+
+    /// A module left something after its stop, which the host removed itself.
+    ///
+    /// Its place, the head of the hash of its name, the head of the hash of the kind
+    /// (`systems`, `resources`) and the count.
+    #[event_topic(name = "module.stop_left_over")]
+    pub type StopLeftOver = ModuleEventWords;
+}

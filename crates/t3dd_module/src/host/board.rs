@@ -13,6 +13,8 @@ use t3dd_collections::RingReader;
 
 use super::history::ModuleChange;
 use crate::codes;
+use crate::contract::PresentModule;
+use crate::declarations::{DeclaredAccount, ModuleDeclarations};
 use crate::state::ModuleState;
 
 /// The state of a module, as one byte: its place in `StateByte::ALL`.
@@ -53,31 +55,70 @@ impl StateByte {
     }
 }
 
+/// What a module declared, by name, as `module.describe` says it.
+#[derive(Debug, Default)]
+pub(crate) struct DeclaredNames {
+    pub(crate) commands: Vec<&'static str>,
+    pub(crate) settings: Vec<&'static str>,
+    pub(crate) channels: Vec<&'static str>,
+    pub(crate) accounts: Vec<DeclaredAccount>,
+}
+
+impl DeclaredNames {
+    /// The names of what `declarations` declares.
+    pub(crate) fn of(declarations: &ModuleDeclarations) -> Self {
+        Self {
+            commands: declarations
+                .command_sets()
+                .iter()
+                .flat_map(|set| set.commands.iter().map(|command| command.name))
+                .collect(),
+            settings: declarations
+                .setting_sets()
+                .iter()
+                .flat_map(|set| set.settings.iter().map(|setting| setting.name))
+                .collect(),
+            channels: declarations
+                .channels()
+                .iter()
+                .map(|channel| channel.name)
+                .collect(),
+            accounts: declarations.accounts().to_vec(),
+        }
+    }
+}
+
 /// One module present, on the board.
 #[derive(Debug)]
 pub(crate) struct BoardEntry {
     pub(crate) name: ModuleName,
+    pub(crate) present: &'static PresentModule,
     pub(crate) rank: u32,
     pub(crate) requires: Vec<usize>,
     pub(crate) required_by: Vec<usize>,
+    pub(crate) declared: DeclaredNames,
     state: AtomicU8,
     asked_on: AtomicBool,
     asked_by: AtomicU64,
 }
 
 impl BoardEntry {
-    /// A module off, asked off.
+    /// A module off, asked off: `present`, of `rank`, which requires and is required by the
+    /// modules at the places given, and declares `declared`.
     pub(crate) fn new(
-        name: ModuleName,
+        present: &'static PresentModule,
         rank: u32,
-        requires: Vec<usize>,
-        required_by: Vec<usize>,
+        links: (Vec<usize>, Vec<usize>),
+        declared: DeclaredNames,
     ) -> Self {
+        let (requires, required_by) = links;
         Self {
-            name,
+            name: present.name,
+            present,
             rank,
             requires,
             required_by,
+            declared,
             state: AtomicU8::new(StateByte::Off as u8),
             asked_on: AtomicBool::new(false),
             asked_by: AtomicU64::new(0),
@@ -196,9 +237,7 @@ impl ModuleBoard {
     /// does not hold it), `module.required` (modules switched on require it, and `cascade` is
     /// not asked: the error names them).
     pub fn request(&self, name: &str, switch: Switch) -> Result<Vec<ModuleName>, EngineError> {
-        let Some(place) = self.place_of(name) else {
-            return Err(self.not_present(name));
-        };
+        let place = self.present_place(name)?;
         let places = if switch.on {
             self.to_switch_on(place)
         } else {
@@ -291,9 +330,18 @@ impl ModuleBoard {
             .collect())
     }
 
+    /// The place of the module present `name`.
+    ///
+    /// # Errors
+    ///
+    /// `module.absent` or `module.unknown`.
+    pub fn present_place(&self, name: &str) -> Result<usize, EngineError> {
+        self.place_of(name).ok_or_else(|| self.not_present(name))
+    }
+
     /// The error of a module not present: absent when the directory knows it, unknown
     /// otherwise.
-    fn not_present(&self, name: &str) -> EngineError {
+    pub(crate) fn not_present(&self, name: &str) -> EngineError {
         if self.directory.iter().any(|known| known.name.0 == name) {
             EngineError::new(
                 codes::ABSENT,

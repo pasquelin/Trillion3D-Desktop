@@ -1,11 +1,9 @@
 //! The host of the modules: the order of the start and of the stop, a start that fails, the
 //! switches asked by the commands, what a stop leaves, the trim.
 
-mod common;
-
 use std::sync::Arc;
 
-use common::{
+use super::common::{
     Fault, Log, Outcome, Step, TRACK, Witness, commands, prepared_host, present, scheduler, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -168,8 +166,8 @@ fn requirements_unknown_or_looping_refused() {
     static P_ALONE: PresentModule = present("alone", &["missing"], &AUDIO);
     let looping = ModuleHost::declare(
         &[&P_LOOP_A, &P_LOOP_B],
-        common::DIRECTORY,
-        common::values(),
+        super::common::DIRECTORY,
+        super::common::values(),
         MonotonicClock::start(),
     );
     assert_eq!(
@@ -178,8 +176,8 @@ fn requirements_unknown_or_looping_refused() {
     );
     let unknown = ModuleHost::declare(
         &[&P_ALONE],
-        common::DIRECTORY,
-        common::values(),
+        super::common::DIRECTORY,
+        super::common::values(),
         MonotonicClock::start(),
     );
     let text = unknown
@@ -208,7 +206,6 @@ static P_LEAKY: PresentModule = present("leaky", &[], &LEAKY);
 fn switch_and_serve(
     host: &mut ModuleHost,
     ctx: &mut ServiceContext<'_>,
-    commands: &Arc<t3dd_command::Registry>,
     name: &str,
     on: bool,
 ) -> Outcome<LeftOver> {
@@ -227,7 +224,6 @@ fn switch_and_serve(
     let mut left = LeftOver::default();
     while host.state_of(name) != Some(wanted) {
         let lent = ServeLent {
-            commands,
             settings: None,
             deadline: None,
         };
@@ -253,15 +249,15 @@ fn module_restart_leaves_nothing() -> Outcome {
     };
     host.install_all(&mut ctx)?;
     for _ in 0..100 {
-        let left = switch_and_serve(&mut host, &mut ctx, &commands, "pulse", false)?;
+        let left = switch_and_serve(&mut host, &mut ctx, "pulse", false)?;
         assert!(left.is_empty(), "{left:?}");
         assert!(
             host.step_systems().len() == 1,
             "only the leaky witness keeps a system"
         );
-        switch_and_serve(&mut host, &mut ctx, &commands, "pulse", true)?;
+        switch_and_serve(&mut host, &mut ctx, "pulse", true)?;
     }
-    let left = switch_and_serve(&mut host, &mut ctx, &commands, "leaky", false)?;
+    let left = switch_and_serve(&mut host, &mut ctx, "leaky", false)?;
     assert_eq!(
         left,
         LeftOver {
@@ -298,13 +294,14 @@ fn switches_follow_requirements() -> Outcome {
     SWITCH_LOG.restart(4);
     let mut host = ModuleHost::declare(
         &[&P_ROOT, &P_LEAF],
-        common::DIRECTORY,
-        common::values(),
+        super::common::DIRECTORY,
+        super::common::values(),
         MonotonicClock::start(),
     )?;
     host.prepare_all(&scheduler.job_spawner(), &|_| false, &mut |_| {
         t3dd_module::PrepareInputs::new(Arc::clone(&commands), t3dd_settings::FactSet::default())
     })?;
+    host.attach_commands(Arc::clone(&commands));
     let mut world = world()?;
     let mut ctx = ServiceContext {
         track: TRACK,
@@ -313,7 +310,7 @@ fn switches_follow_requirements() -> Outcome {
     host.install_all(&mut ctx)?;
     assert_eq!(host.state_of("leaf"), Some(ModuleState::Off));
     assert!(host.step_systems().is_empty());
-    switch_and_serve(&mut host, &mut ctx, &commands, "leaf", true)?;
+    switch_and_serve(&mut host, &mut ctx, "leaf", true)?;
     assert_eq!(host.state_of("root"), Some(ModuleState::On));
     assert_eq!(SWITCH_LOG.of(Step::Install), ["root", "leaf"]);
     let refused = host.board().request(
@@ -360,7 +357,6 @@ fn switches_follow_requirements() -> Outcome {
         },
     )?;
     let lent = ServeLent {
-        commands: &commands,
         settings: None,
         deadline: None,
     };
