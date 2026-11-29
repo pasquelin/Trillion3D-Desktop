@@ -70,7 +70,11 @@ pub(crate) fn command_core_sets() -> impl Iterator<Item = &'static SettingSetDec
 
 /// The module a set of a host is inscribed for: the first segment of its domain.
 fn module_of(set: &'static SettingSetDecl) -> ModuleName {
-    ModuleName(set.domain.split('.').next().unwrap_or(set.domain))
+    ModuleName(
+        set.domain
+            .split_once('.')
+            .map_or(set.domain, |(module, _)| module),
+    )
 }
 
 /// Inscribes `set` for `module`: a key that another set holds already stops the start, both

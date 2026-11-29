@@ -1156,6 +1156,116 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
     assert!(refused.contains("engine.file_refused"), "{refused}");
 }
 
+/// The sets `memory.*` the registry resolves with `values` in the file of the project, 8 GiB of
+/// memory allowed given, and the page the facts give.
+fn memory_with(values: &str) -> (t3dd_engine::settings::memory::MemorySets, u32) {
+    let project = Project::new(Some(&format!(
+        "format = \"t3dd.settings.v1\"\n[values]\n{values}\n"
+    )));
+    let host = project.launch(&["--fact", "memory.allowed_bytes=8589934592"], &[]);
+    let page = match host.settings().facts().get("memory.page_bytes") {
+        FactValue::Unsigned(page) => u32::try_from(*page).unwrap_or(u32::MAX),
+        other => panic!("the page is a fact: {other:?}"),
+    };
+    use t3dd_engine::settings::memory as m;
+    let sets = m::MemorySets {
+        arena: current(&host, m::MemoryArenaSettings::DECL),
+        pool: current(&host, m::MemoryPoolSettings::DECL),
+        trim: current(&host, m::MemoryTrimSettings::DECL),
+        release: current(&host, m::MemoryReleaseSettings::DECL),
+        allocator: current(&host, m::MemoryAllocatorSettings::DECL),
+        pressure: current(&host, m::MemoryPressureSettings::DECL),
+        block: current(&host, m::MemoryBlockSettings::DECL),
+        budget: current(&host, m::MemoryBudgetSettings::DECL),
+        memory: current(&host, m::MemorySettings::DECL),
+    };
+    (sets, page)
+}
+
+/// Each factor of a rule of the memory, written in a source, changes what the registry computes
+/// as the rule of `t3dd_alloc` does: a rule that reads a wrong name, or a list `reads` that
+/// forgets a factor, keeps its default and is seen.
+#[test]
+fn memory_rules_follow_each_of_their_factors() {
+    use t3dd_alloc::rules as r;
+    use t3dd_alloc::settings as a;
+    let _alone = alone();
+    let allowed = 8 * t3dd_base::GIB;
+    let mib = t3dd_base::MIB;
+    let (sets, page) = memory_with("\"memory.arena.initial_pages\" = 3");
+    assert_eq!(sets.arena.initial_bytes, r::arena_initial_rule(page, 3));
+    let (sets, page) = memory_with("\"memory.pool.default_block_pages\" = 3");
+    assert_eq!(sets.pool.default_block_bytes, r::pool_block_rule(page, 3));
+    let direct = |pages: (u32, u32), floor: u64| match r::direct_block_rule(pages.0, pages.1, floor)
+    {
+        t3dd_alloc::DirectMinBytes::Bytes(bytes) => Some(bytes),
+        t3dd_alloc::DirectMinBytes::Never => None,
+    };
+    let (sets, page) = memory_with("\"memory.block.direct_min_pages\" = 5");
+    assert_eq!(
+        sets.block.direct_min_bytes,
+        direct((page, 5), r::DEFAULT_DIRECT_MIN_FLOOR_BYTES)
+    );
+    let (sets, page) = memory_with("\"memory.block.direct_min_floor_bytes\" = 8388608");
+    assert_eq!(
+        sets.block.direct_min_bytes,
+        direct((page, r::DEFAULT_DIRECT_MIN_PAGES), 8 * mib)
+    );
+    let (sets, _) = memory_with("\"memory.release.nudge_delay_margin_ms\" = 7");
+    assert_eq!(
+        sets.release.nudge_delay_ms,
+        r::nudge_delay_rule(a::DEFAULT_ALLOCATOR_PURGE_DELAY_MS, 7)
+    );
+    let (sets, _) = memory_with("\"memory.allocator.purge_delay_ms\" = 9");
+    assert_eq!(
+        sets.release.nudge_delay_ms,
+        r::nudge_delay_rule(9, r::DEFAULT_NUDGE_DELAY_MARGIN_MS)
+    );
+    let (sets, _) = memory_with("\"memory.pressure.available_warning_fraction\" = 0.0625");
+    assert_eq!(
+        sets.pressure.available_warning_bytes,
+        r::pressure_warning_rule(
+            allowed,
+            0.0625,
+            r::DEFAULT_PRESSURE_AVAILABLE_WARNING_CAP_BYTES
+        )
+    );
+    let (sets, _) = memory_with("\"memory.pressure.available_warning_cap_bytes\" = 524288000");
+    assert_eq!(
+        sets.pressure.available_warning_bytes,
+        r::pressure_warning_rule(
+            allowed,
+            r::DEFAULT_PRESSURE_AVAILABLE_WARNING_FRACTION,
+            500 * mib
+        )
+    );
+    let (sets, _) = memory_with("\"memory.pressure.available_critical_fraction\" = 0.01");
+    assert_eq!(
+        sets.pressure.available_critical_bytes,
+        r::pressure_critical_rule(
+            allowed,
+            0.01,
+            r::DEFAULT_PRESSURE_AVAILABLE_CRITICAL_CAP_BYTES
+        )
+    );
+    let (sets, _) = memory_with("\"memory.pressure.available_critical_cap_bytes\" = 52428800");
+    assert_eq!(
+        sets.pressure.available_critical_bytes,
+        r::pressure_critical_rule(
+            allowed,
+            r::DEFAULT_PRESSURE_AVAILABLE_CRITICAL_FRACTION,
+            50 * mib
+        )
+    );
+    let (sets, _) = memory_with("\"memory.budget.class_cap_bytes\" = 1073741824");
+    assert_eq!(
+        sets.memory.budget_bytes,
+        r::memory_budget_rule(allowed, Some(t3dd_base::GIB))
+    );
+    let (sets, _) = memory_with("\"memory.budget_bytes\" = 2147483648");
+    assert_eq!(sets.pool.max_bytes, r::pool_max_rule(2 * t3dd_base::GIB));
+}
+
 /// The budget of the rings the registry computes, 8 GiB of memory allowed given, with `values`
 /// in the file of the project.
 fn rings_budget(values: &str) -> u64 {

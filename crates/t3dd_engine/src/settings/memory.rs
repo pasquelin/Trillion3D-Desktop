@@ -521,9 +521,11 @@ fn budget_bytes(view: &FactView<'_>) -> SettingValue {
     SettingValue::Unsigned(rules::memory_budget_rule(allowed_of(view), cap))
 }
 
-/// A whole number of seconds as a real, exactly: the defaults hold in 32 bits.
-fn seconds(whole_seconds: u64) -> f64 {
-    u32::try_from(whole_seconds).map_or(f64::MAX, f64::from)
+/// A whole number of seconds as a real, exactly: a default that holds in 32 bits, checked when
+/// the engine is compiled.
+const fn seconds(whole_seconds: u64) -> f64 {
+    assert!(whole_seconds <= u32::MAX as u64);
+    whole_seconds as f64
 }
 
 /// A duration in seconds as nanoseconds, saturating past what a duration holds.
@@ -765,7 +767,7 @@ pub struct MemoryPressureSettings {
               sources = "project, session", writer = author)]
     pub psi_critical_percent: f64,
 
-    /// The available memory under which pressure warns.
+    /// The available memory under which pressure warns (Windows; Linux without PSI).
     #[reflect(range(AVAILABLE_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(warning_bytes,
                                 reads = ["memory.allowed_bytes",
@@ -775,7 +777,7 @@ pub struct MemoryPressureSettings {
               sources = "project, session", writer = author)]
     pub available_warning_bytes: u64,
 
-    /// The available memory under which pressure is critical.
+    /// The available memory under which pressure is critical (Windows; Linux without PSI).
     #[reflect(range(AVAILABLE_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(critical_bytes,
                                 reads = ["memory.allowed_bytes",
