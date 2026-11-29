@@ -603,7 +603,7 @@ mod tests {
     /// image, and the reservation exchanges it, without an allocation; once its parts die, the
     /// service point puts it back with the spares. On each path.
     #[test]
-    fn a_pool_whose_parts_are_out_is_busy() {
+    fn pool_with_parts_out_is_swapped_without_allocating() {
         for (adapter, api) in paths() {
             let mut opened = open(adapter, &options(api)).must();
             let device = &opened.device;

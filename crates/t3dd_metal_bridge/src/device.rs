@@ -3418,10 +3418,11 @@ mod tests {
         }
     }
 
-    /// A wait of the watcher woken with no notification (a wake left on its thread beforehand)
-    /// sleeps again: it says the delay passed only once it did (P80).
+    /// `watch_wait_times_out_only_at_its_deadline` (§3.11, P80): a wait of the watcher woken with
+    /// no notification (a wake left on its thread beforehand) sleeps again: it says the delay
+    /// passed only at its deadline.
     #[test]
-    fn watcher_wait_times_out_only_after_its_delay() {
+    fn watch_wait_times_out_only_at_its_deadline() {
         /// The delay of the wait.
         const DELAY: Duration = Duration::from_millis(20);
         let Some(opened) = metal3() else {

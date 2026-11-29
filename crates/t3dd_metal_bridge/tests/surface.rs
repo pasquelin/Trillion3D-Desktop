@@ -136,7 +136,7 @@ mod apple {
     }
 
     /// Every test of the binary.
-    const TESTS: [Test; 25] = [
+    const TESTS: [Test; 26] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -181,6 +181,11 @@ mod apple {
             name: "late_present_thread_takes_the_newest_link_update",
             allocation: false,
             body: late_present_thread_takes_the_newest_link_update,
+        },
+        Test {
+            name: "replaced_link_updates_never_starve_the_layer",
+            allocation: false,
+            body: replaced_link_updates_never_starve_the_layer,
         },
         Test {
             name: "layer_frame_changes_without_animation",
@@ -1174,6 +1179,56 @@ mod apple {
         check(
             update.target_display >= now,
             "the update taken is the newest, shown after now",
+        )?;
+        must(control.set_paused(true, main), "the link paused")?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `replaced_link_updates_never_starve_the_layer` (§3.20, P157): the link gives ten times as
+    /// many updates as the layer has images while none is read, each replaced and counted; then
+    /// the surface reads one per turn, more turns than the layer has images: the link still gives
+    /// one each turn, each replacing the image the turn before held, counted, so no image
+    /// replaced stays held.
+    fn replaced_link_updates_never_starve_the_layer(main: MainThreadMarker) -> Ran {
+        /// The updates replaced unread, per image of the layer.
+        const REPLACED_PER_IMAGE: u64 = 10;
+        if no_screen(main) {
+            return Ok(Outcome::Skipped(NO_SCREEN));
+        }
+        let Some(mut made) = made(main, ApiPath::Metal3)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let images = layer_of(&made.parent)?.maximumDrawableCount();
+        let sink = DisplayLinkSink {
+            wake: std::thread::current(),
+        };
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        let control = must(surface.display_link(&LINK, sink, main), "the link")?;
+        let unread = REPLACED_PER_IMAGE * images as u64;
+        let replaced = |made: &Made| {
+            made.surface
+                .as_ref()
+                .map_or(0, |surface| surface.counters().link_replaced)
+        };
+        run_until(
+            || replaced(&made) >= unread,
+            "updates replaced while none is read",
+        )?;
+        let before = replaced(&made);
+        for _ in 0..=images {
+            run_until(
+                || {
+                    made.surface
+                        .as_mut()
+                        .and_then(BridgeSurface::link_update)
+                        .is_some()
+                },
+                "an update of the link, each turn",
+            )?;
+        }
+        check(
+            replaced(&made) - before >= images as u64,
+            "the image held before each update read is replaced, counted",
         )?;
         must(control.set_paused(true, main), "the link paused")?;
         Ok(Outcome::Passed)
