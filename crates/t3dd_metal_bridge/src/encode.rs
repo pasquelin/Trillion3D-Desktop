@@ -174,6 +174,10 @@ struct BatchNative {
     /// of the fence, the barriers), for the tests.
     #[cfg(test)]
     cut_messages: u32,
+    /// The next encoder is refused as Metal refuses one, by giving none: the point the tests
+    /// inject that refusal at, before the native call (amendment 6, line 5).
+    #[cfg(test)]
+    refuse_next_encoder: bool,
 }
 
 // SAFETY: P173 — "only one thread of the processor may access a command buffer at a time" (Metal
@@ -754,6 +758,19 @@ impl BatchNative {
     #[inline]
     fn count_cut_messages(&mut self, _messages: u32) {}
 
+    /// Whether the tests asked the next encoder to be refused, once.
+    #[cfg(test)]
+    fn refusal_injected(&mut self) -> bool {
+        core::mem::take(&mut self.refuse_next_encoder)
+    }
+
+    /// Never, outside the tests.
+    #[cfg(not(test))]
+    #[inline]
+    fn refusal_injected(&mut self) -> bool {
+        false
+    }
+
     /// Ends the open pass of a batch thrown away, never committed: nothing updates the fence of
     /// the queue, so that no wait of a later pass names an update no committed pass makes.
     fn abandon_pass(&mut self) {
@@ -805,9 +822,11 @@ impl BatchNative {
             return Ok(self.copy.insert(open));
         }
         let cut = self.cut.take();
+        let refused = self.refusal_injected();
         // Given to be released later: a pool where a command makes an encoder, at most one per
         // pass, nothing per command (P181).
         let made = crate::autorelease::per_call(|| match &self.parts {
+            _ if refused => None,
             Parts::Metal4 { buffer, .. } => buffer.computeCommandEncoder().map(|encoder| {
                 let written = cut.map_or(0, |cut| {
                     crate::cut::metal4_barrier(ProtocolObject::from_ref(&*encoder), cut)
@@ -990,6 +1009,7 @@ impl BatchNative {
     /// command; the cut not yet written is written at its start (P139).
     fn clear(&mut self, texture: &TextureObject, color: ClearColor) -> Result<(), BridgeError> {
         self.end_pass();
+        let refused = self.refusal_injected();
         let [red, green, blue, alpha] = color;
         let target: &ProtocolObject<dyn MTLTexture> = &texture.native.0;
         let attachment = match &self.parts {
@@ -1005,6 +1025,7 @@ impl BatchNative {
         let cut = self.cut.take();
         // Given to be released later: a pool where a command makes an encoder (P181).
         let made = crate::autorelease::per_call(|| match &self.parts {
+            _ if refused => None,
             Parts::Metal4 { buffer, pass, .. } => buffer
                 .renderCommandEncoderWithDescriptor(pass)
                 .map(|encoder| {
@@ -1074,6 +1095,12 @@ impl NativeBatch {
     #[cfg(test)]
     pub(crate) fn cut_messages(&self) -> u32 {
         self.parts.native.cut_messages
+    }
+
+    /// Makes the next encoder of the batch refused, as Metal refuses one, for the tests.
+    #[cfg(test)]
+    pub(crate) fn refuse_next_encoder(&mut self) {
+        self.parts.native.refuse_next_encoder = true;
     }
 
     /// A weak reference to the copy encoder open in the batch, for the tests that watch its life.
@@ -1533,6 +1560,8 @@ impl BridgeDevice {
                 began_with_cut: false,
                 #[cfg(test)]
                 cut_messages: 0,
+                #[cfg(test)]
+                refuse_next_encoder: false,
             },
             readbacks: ReadChain::new(Arc::clone(self.readback_slots())),
             lease: Arc::clone(&pool.shared),

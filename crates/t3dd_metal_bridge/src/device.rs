@@ -1522,6 +1522,75 @@ mod tests {
         }
     }
 
+    /// `encoder_refusal_leaves_the_batch_unchanged` (amendment 6, line 5; m2): an encoder Metal
+    /// refuses (injected before the native call) refuses the command, `gpu.native_refused`, and
+    /// leaves the batch as it was: the cut given still waits for the next pass, the readback slot
+    /// is free; the same commands then pass, and the copy reads what was cleared. On each path.
+    #[test]
+    fn encoder_refusal_leaves_the_batch_unchanged() {
+        for api in paths() {
+            let mut opened = open_on(api);
+            let device = &opened.device;
+            let texture = target(
+                device,
+                TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+            );
+            opened.service.service(&opened.device).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut pool = device.create_pool(queue).must();
+            let slot = device.readback_slot(0).must();
+            let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+            batch.refuse_next_encoder();
+            assert_eq!(
+                batch.clear(device, texture, [1.0, 0.0, 1.0, 1.0]),
+                Err(BridgeError::NativeRefused),
+                "{api:?}"
+            );
+            batch.clear(device, texture, [1.0, 0.0, 1.0, 1.0]).must();
+            let cut = Cut {
+                before: PassStages::RENDER,
+                after: PassStages::COPY,
+            };
+            batch.cut(device, &cut).must();
+            let before = batch.cut_messages();
+            batch.refuse_next_encoder();
+            assert_eq!(
+                batch.read_back(device, ReadSource::Texture { texture }, slot),
+                Err(BridgeError::NativeRefused),
+                "{api:?}"
+            );
+            assert!(
+                matches!(
+                    device.try_take(slot),
+                    Err(BridgeError::ReadbackNotRequested)
+                ),
+                "{api:?}: the slot is free"
+            );
+            batch
+                .read_back(device, ReadSource::Texture { texture }, slot)
+                .must();
+            assert!(
+                batch.cut_messages() > before,
+                "{api:?}: the cut, kept, is written in the next pass"
+            );
+            let read = send(device, batch, &[]);
+            wait_done(&opened, queue, read.value);
+            let device = &opened.device;
+            let ReadOutcome::Ready(borrow) = device.try_take(slot).must() else {
+                panic!("{api:?}: the slot is written and its writer done");
+            };
+            assert!(
+                borrow
+                    .bytes()
+                    .chunks(4)
+                    .all(|texel| texel == [255, 0, 255, 255])
+            );
+            drop(borrow);
+            pool.recycle(read.spent).must();
+        }
+    }
+
     /// `clear_then_copy_is_ordered_by_its_cut` (F16j, P139): in one batch, a pass clears a
     /// target, a cut orders the render pass before the copy, and the copy reads the target back:
     /// the bytes are the cleared ones, and the boundary wrote both sides of the cut, one barrier
