@@ -136,7 +136,7 @@ mod apple {
     }
 
     /// Every test of the binary.
-    const TESTS: [Test; 27] = [
+    const TESTS: [Test; 28] = [
         Test {
             name: "apple_layer_calls_need_the_main_thread",
             allocation: false,
@@ -196,6 +196,11 @@ mod apple {
             name: "layer_frame_changes_without_animation",
             allocation: false,
             body: layer_frame_changes_without_animation,
+        },
+        Test {
+            name: "layer_scale_follows_its_pixels",
+            allocation: false,
+            body: layer_scale_follows_its_pixels,
         },
         Test {
             name: "color_space_change_clears_hdr_metadata",
@@ -1350,6 +1355,34 @@ mod apple {
         check(
             !CATransaction::disableActions(),
             "the transaction of the resize is closed",
+        )?;
+        Ok(Outcome::Passed)
+    }
+
+    /// `layer_scale_follows_its_pixels` (§3.20): the scale of the layer is its pixels across the
+    /// points of its view, set at its making and at each resize: a window moved to a screen of
+    /// twice the density keeps its points and doubles its pixels, and its layer's scale follows,
+    /// then comes back with it.
+    fn layer_scale_follows_its_pixels(main: MainThreadMarker) -> Ran {
+        let Some(mut made) = made(main, ApiPath::Metal3)? else {
+            return Ok(Outcome::Skipped(NO_ADAPTER));
+        };
+        let layer = layer_of(&made.parent)?;
+        let scale_of = |extent: LayerExtent| f64::from(extent.width) / SIDE;
+        check(
+            layer.contentsScale() == scale_of(EXTENT),
+            "the scale of the layer made",
+        )?;
+        let surface = some(made.surface.as_mut(), "the surface")?;
+        must(surface.resize_layer(LARGER, main), "the denser screen")?;
+        check(
+            layer.contentsScale() == scale_of(LARGER),
+            "the scale follows the pixels of a denser screen",
+        )?;
+        must(surface.resize_layer(EXTENT, main), "the screen before")?;
+        check(
+            layer.contentsScale() == scale_of(EXTENT),
+            "the scale comes back with the window",
         )?;
         Ok(Outcome::Passed)
     }

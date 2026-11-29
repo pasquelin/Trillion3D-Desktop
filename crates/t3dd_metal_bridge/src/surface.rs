@@ -648,38 +648,44 @@ impl Host {
         }
     }
 
-    /// Sets the frame of the host to the bounds of its parent, and gives the scale of the layer
-    /// for `width` pixels across (UIKit), on the main thread, in a transaction of Core Animation
-    /// without actions: the frame and the scale change at once, never animated (§3.20). AppKit:
-    /// refused, nothing changed, once the view received is gone
+    /// Sets the frame of the host to the bounds of its parent, and the scale of `layer` to its
+    /// `width` pixels across those bounds, on both paths, on the main thread, in a transaction of
+    /// Core Animation without actions: the frame and the scale change at once, never animated
+    /// (§3.20). The scale is the boundary's to set on both paths: AppKit keeps it only for a
+    /// layer its view backs, not for the layer a view hosts, and UIKit never for a sublayer; it
+    /// follows the window to a screen of another density, whose new size in pixels comes through
+    /// `resize_layer`. AppKit: refused, nothing changed, once the view received is gone
     /// (`gpu.surface.window_unavailable`, its weak reference no longer loads).
-    fn fit(&self, width: u32) -> Result<(), BridgeError> {
+    fn fit(&self, layer: &CAMetalLayer, width: u32) -> Result<(), BridgeError> {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        let fitted = self.fit_now(width);
+        let fitted = self.fit_now(layer, width);
         CATransaction::commit();
         fitted
     }
 
     /// [`Host::fit`], inside its transaction.
-    fn fit_now(&self, width: u32) -> Result<(), BridgeError> {
-        match self {
+    fn fit_now(&self, layer: &CAMetalLayer, width: u32) -> Result<(), BridgeError> {
+        let bounds = match self {
             #[cfg(target_os = "macos")]
             Self::ChildView { child, parent } => {
-                let _ = width;
                 let parent = parent.load().ok_or(BridgeError::WindowUnavailable)?;
-                child.setFrame(parent.bounds());
+                let bounds = parent.bounds();
+                child.setFrame(bounds);
+                bounds
             }
             #[cfg(not(target_os = "macos"))]
-            Self::Sublayer(layer) => {
-                if let Some(parent) = layer.superlayer() {
-                    let bounds = parent.bounds();
-                    layer.setFrame(bounds);
-                    if bounds.size.width > 0.0 {
-                        layer.setContentsScale(f64::from(width) / bounds.size.width);
-                    }
-                }
+            Self::Sublayer(_) => {
+                let Some(parent) = layer.superlayer() else {
+                    return Ok(());
+                };
+                let bounds = parent.bounds();
+                layer.setFrame(bounds);
+                bounds
             }
+        };
+        if bounds.size.width > 0.0 {
+            layer.setContentsScale(f64::from(width) / bounds.size.width);
         }
         Ok(())
     }
@@ -965,7 +971,7 @@ pub fn create_surface(
         apply_desc(&layer, desc)?;
         layer.setDrawableSize(size_of(extent));
         let host = attach(window, &layer, main)?;
-        host.fit(extent.width)?;
+        host.fit(&layer, extent.width)?;
         let images = layer.maximumDrawableCount();
         let shared = Arc::new(SurfaceShared::new(
             images,
@@ -1330,8 +1336,9 @@ impl BridgeSurface {
         }
     }
 
-    /// Sets the size of the layer's images to `extent`, and the frame of its child view (AppKit)
-    /// or its own frame and scale (UIKit) to the bounds of the view, on the main thread (F21
+    /// Sets the size of the layer's images to `extent`, the frame of its child view (AppKit) or
+    /// its own frame (UIKit) to the bounds of the view, and its scale to `extent` across those
+    /// bounds, on the main thread (F21
     /// `resize_layer`; P154). Refused, nothing changed, once the view received is gone
     /// (`gpu.surface.window_unavailable`). The link is not touched. Then `recreate`, on the
     /// thread of the surface.
@@ -1343,12 +1350,13 @@ impl BridgeSurface {
         sweep(main);
         check_extent(extent, self.largest_side)?;
         let rank = self.entry;
+        let layer = &self.layer.0;
         with_table(main, |table| {
             table
                 .entries
                 .get(rank as usize)
                 .and_then(|entry| entry.held.as_ref())
-                .map_or(Ok(()), |held| held.host.fit(extent.width))
+                .map_or(Ok(()), |held| held.host.fit(layer, extent.width))
         })?;
         self.layer.0.setDrawableSize(size_of(extent));
         Ok(())
