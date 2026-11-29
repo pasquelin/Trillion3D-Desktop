@@ -500,7 +500,7 @@ impl PoolHome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::{allocations, options, paths};
+    use crate::common::{FAULT_DELAY, allocations, options, paths};
     use crate::device::open;
     use crate::epoch::BatchKind;
     use crate::test_support::Must;
@@ -573,6 +573,50 @@ mod tests {
                 "{api:?}: grown by the refusal"
             );
             assert_eq!(device.reserve_frame_pools(&mut frames), Ok(()), "{api:?}");
+        }
+    }
+
+    /// A pool whose parts are out, in a batch submitted and not given back yet, is busy even once
+    /// the GPU reached its value: it opens no batch, which would make other parts on the path of an
+    /// image, and the reservation exchanges it, without an allocation; once its parts die, the
+    /// service point puts it back with the spares. On each path.
+    #[test]
+    fn a_pool_whose_parts_are_out_is_busy() {
+        for (adapter, api) in paths() {
+            let mut opened = open(adapter, &options(api)).must();
+            let device = &opened.device;
+            let queue = device.queue(0).must();
+            let mut frames = [device.create_frame_pool(queue).must()];
+            let mut batches = vec![device.open_batch(&mut frames[0], BatchKind::Frame).must()];
+            let mut spent = Vec::with_capacity(batches.len());
+            let value = device.submit(&mut batches, &[], &mut spent).must();
+            let began = std::time::Instant::now();
+            while device.completed(queue) < value {
+                assert!(began.elapsed() < FAULT_DELAY, "{api:?}: never reached");
+                std::thread::yield_now();
+            }
+            assert!(!frames[0].is_free(), "{api:?}: its parts are out");
+            assert_eq!(
+                device
+                    .open_batch(&mut frames[0], BatchKind::Frame)
+                    .map(|_| ())
+                    .err(),
+                Some(BridgeError::PoolBusy),
+                "{api:?}"
+            );
+            crate::prime_this_thread();
+            let (counted, reserved) = allocations(|| device.reserve_frame_pools(&mut frames));
+            assert_eq!(reserved, Ok(()), "{api:?}");
+            assert_eq!(counted, 0, "{api:?}: the reservation allocated");
+            assert!(frames[0].is_free(), "{api:?}: exchanged for a free pool");
+            let spares = device.pool_home().len(queue, Reservoir::Spare);
+            drop(spent);
+            opened.service.service(&opened.device).must();
+            assert_eq!(
+                opened.device.pool_home().len(queue, Reservoir::Spare),
+                spares + 1,
+                "{api:?}: back with the spares"
+            );
         }
     }
 
