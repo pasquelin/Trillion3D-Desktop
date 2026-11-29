@@ -15,11 +15,14 @@ use t3dd_journal::rules::{
 use t3dd_journal::settings as journal;
 use t3dd_journal::{JournalLevel, JournalSettingsValues};
 use t3dd_reflect::Reflect;
-use t3dd_settings::fact_names::{CPU_AVAILABLE_TOTAL, MEMORY_ALLOWED_BYTES};
+use t3dd_settings::fact_names::CPU_AVAILABLE_TOTAL;
 use t3dd_settings::{
     CombinationError, DeclaredKey, FactView, KeyedSetting, SettingChoice, SettingSetDecl,
     SettingSetValue, SettingValue, Settings,
 };
+
+use crate::boot::working_folder;
+use crate::settings::memory::{allowed_of, real, whole};
 
 /// The set of keys of `journal.level.*`: the channels of the journal, known at the freeze.
 pub const JOURNAL_CHANNELS: &str = "journal_channels";
@@ -141,22 +144,13 @@ pub enum RoleChoice {
 
 /// `journal.rings_max_bytes`: its share of the allowed memory, between its floor and its cap.
 fn rings_max_bytes(view: &FactView<'_>) -> SettingValue {
-    let allowed = view
-        .unsigned(MEMORY_ALLOWED_BYTES)
+    let fraction =
+        real(view, "journal.rings_memory_fraction").unwrap_or(DEFAULT_RINGS_MEMORY_FRACTION);
+    let floor = whole(view, "journal.rings_derived_floor_bytes")
         .unwrap_or(DEFAULT_RINGS_DERIVED_FLOOR_BYTES);
-    let fraction = view
-        .setting("journal.rings_memory_fraction")
-        .and_then(SettingValue::as_float)
-        .unwrap_or(DEFAULT_RINGS_MEMORY_FRACTION);
-    let floor = view
-        .setting("journal.rings_derived_floor_bytes")
-        .and_then(SettingValue::as_unsigned)
-        .unwrap_or(DEFAULT_RINGS_DERIVED_FLOOR_BYTES);
-    let cap = view
-        .setting("journal.rings_derived_cap_bytes")
-        .and_then(SettingValue::as_unsigned)
-        .unwrap_or(DEFAULT_RINGS_DERIVED_CAP_BYTES);
-    SettingValue::Unsigned(journal_budget_rule(allowed, fraction, floor, cap))
+    let cap =
+        whole(view, "journal.rings_derived_cap_bytes").unwrap_or(DEFAULT_RINGS_DERIVED_CAP_BYTES);
+    SettingValue::Unsigned(journal_budget_rule(allowed_of(view), fraction, floor, cap))
 }
 
 /// `name.intern_shards`: the power of two at or above the units the process may use.
@@ -179,12 +173,12 @@ fn lot_budget_us(view: &FactView<'_>) -> SettingValue {
     SettingValue::Unsigned(budget)
 }
 
-/// The working folder of the process at the launch, as text; empty where the system gives
-/// none, which the start refuses with the path to give.
-fn working_folder() -> String {
-    std::env::current_dir()
-        .ok()
-        .and_then(|folder| folder.to_str().map(str::to_owned))
+/// `engine.project_dir`: the working folder of the process at its launch (`working_folder`,
+/// read once), as text; empty where the system gives none, or not as text.
+fn project_dir_default() -> String {
+    working_folder()
+        .to_str()
+        .map(str::to_owned)
         .unwrap_or_default()
 }
 
@@ -405,7 +399,7 @@ pub struct ModuleSettings {
 #[settings(domain = "engine", group = none)]
 pub struct EngineSettings {
     /// The folder of the project whose files of settings are read.
-    #[setting(default = working_folder(), machine = none,
+    #[setting(default = project_dir_default(), machine = none,
               origin = "reasoning: a host launched in its project finds it without an option",
               sources = "session", writer = author,
               takes_effect = reload(host, reason = "the files of the project are read when the host starts"))]

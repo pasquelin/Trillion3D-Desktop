@@ -5,7 +5,7 @@
 //! construction of the registry and at each change.
 
 use std::path::PathBuf;
-use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, USER_DATA_DIR};
+use t3dd_settings::fact_names::USER_DATA_DIR;
 
 use t3dd_command::settings::bounds as b;
 use t3dd_command::settings::defaults as d;
@@ -23,7 +23,7 @@ use t3dd_settings::{
     SettingValue, Settings,
 };
 
-use crate::settings::memory::MEMORY_BYTES_HIGHEST;
+use crate::settings::memory::{MEMORY_BYTES_HIGHEST, allowed_of, whole, whole_32};
 
 /// Setting bound (job.checkpoint_dir): empty, which says the folder is not given; the least
 /// of `session.calls_file`, `persist.backup_dir`, `command.search.synonyms` and
@@ -133,23 +133,17 @@ fn checkpoint_dir(view: &FactView<'_>) -> SettingValue {
 
 /// `history.max_total_bytes`: its share of the memory allowed to the process.
 fn history_total_bytes(view: &FactView<'_>) -> SettingValue {
-    let allowed = view
-        .unsigned(MEMORY_ALLOWED_BYTES)
-        .unwrap_or(b::HISTORY_MAX_TOTAL_BYTES_LEAST);
-    let permille = view
-        .setting("history.total_memory_permille")
-        .and_then(SettingValue::as_unsigned)
-        .and_then(|permille| u32::try_from(permille).ok())
-        .unwrap_or(d::HISTORY_TOTAL_MEMORY_PERMILLE);
-    SettingValue::Unsigned(history_total_bytes_rule(allowed, permille))
+    let permille = whole_32(
+        view,
+        "history.total_memory_permille",
+        d::HISTORY_TOTAL_MEMORY_PERMILLE,
+    );
+    SettingValue::Unsigned(history_total_bytes_rule(allowed_of(view), permille))
 }
 
 /// `job.max_running`: the calls a track takes at once.
 fn max_running(view: &FactView<'_>) -> SettingValue {
-    let capacity = view
-        .setting("command.inbound_capacity")
-        .and_then(SettingValue::as_unsigned)
-        .unwrap_or(u64::from(d::JOB_MAX_RUNNING));
+    let capacity = whole(view, "command.inbound_capacity").unwrap_or(u64::from(d::JOB_MAX_RUNNING));
     SettingValue::Unsigned(capacity)
 }
 

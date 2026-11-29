@@ -389,17 +389,17 @@ fn page_of(view: &FactView<'_>) -> u32 {
 }
 
 /// A setting a rule reads, as a whole number; `None` where the view gives none.
-fn whole(view: &FactView<'_>, name: &str) -> Option<u64> {
+pub(crate) fn whole(view: &FactView<'_>, name: &str) -> Option<u64> {
     view.setting(name).and_then(SettingValue::as_unsigned)
 }
 
 /// A setting a rule reads, as a real.
-fn real(view: &FactView<'_>, name: &str) -> Option<f64> {
+pub(crate) fn real(view: &FactView<'_>, name: &str) -> Option<f64> {
     view.setting(name).and_then(SettingValue::as_float)
 }
 
 /// A whole number of 32 bits a rule reads, or `fallback`.
-fn whole_32(view: &FactView<'_>, name: &str, fallback: u32) -> u32 {
+pub(crate) fn whole_32(view: &FactView<'_>, name: &str, fallback: u32) -> u32 {
     whole(view, name)
         .and_then(|value| u32::try_from(value).ok())
         .unwrap_or(fallback)
@@ -448,7 +448,7 @@ fn nudge_delay_ms(view: &FactView<'_>) -> SettingValue {
 
 /// The memory the process may use, as the facts give it; the lowest budget where they give
 /// none (the start refuses a host whose fact is missing or under it, before any rule runs).
-fn allowed_of(view: &FactView<'_>) -> u64 {
+pub(crate) fn allowed_of(view: &FactView<'_>) -> u64 {
     view.unsigned(MEMORY_ALLOWED_BYTES)
         .unwrap_or(BUDGET_BYTES_LOWEST)
 }
@@ -1055,8 +1055,8 @@ impl MemorySets {
         MemorySettingsValues {
             facts: *facts,
             arena_initial_bytes: self.arena.initial_bytes,
-            arena_retention: self.arena.retention.retention(),
-            arena_high_water_window: nanos_of_seconds(self.arena.high_water_window_s),
+            arena_retention: self.arena_retention(),
+            arena_high_water_window: self.arena_window(),
             pool_default_overflow: self.pool.default_overflow.overflow(),
             pool_layout: self.pool.layout.layout(),
             pool_default_block_bytes: self.pool.default_block_bytes,

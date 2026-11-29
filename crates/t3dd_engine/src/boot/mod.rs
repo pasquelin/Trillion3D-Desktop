@@ -16,7 +16,7 @@ pub mod folders;
 
 use std::hash::{BuildHasher, Hasher as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::Waker;
 use t3dd_settings::fact_names::{
     CPU_LEVELS, DEVICE_CLASS, MEMORY_ALLOWED_BYTES, MEMORY_TOTAL_BYTES, USER_CONFIG_DIR,
@@ -489,10 +489,12 @@ fn rule_facts(facts: &FactSet, memory: &MachineMemoryFacts) -> MemoryRuleFacts {
     }
 }
 
-/// The working folder of the process: the root `local` of the storage. Empty where the system
-/// gives none: no path of the root `local` is then found.
-fn working_folder() -> PathBuf {
-    std::env::current_dir().unwrap_or_default()
+/// The working folder of the process at its launch: the root `local` of the storage, and the
+/// default of `engine.project_dir`. Read once per process. Empty where the system gives none:
+/// no path of the root `local` is then found.
+pub(crate) fn working_folder() -> &'static Path {
+    static WORKING: OnceLock<PathBuf> = OnceLock::new();
+    WORKING.get_or_init(|| std::env::current_dir().unwrap_or_default())
 }
 
 /// The roots of the storage known before the freeze: the project, the user, the working
@@ -573,14 +575,14 @@ fn freeze(
     // Made absolute by its text: `--project .` is the working folder, its name that of the
     // project.
     let project = project_given(&launched.read).map_or_else(
-        || working.clone(),
-        |given| absolute_in(&working, Path::new(given)),
+        || working.to_path_buf(),
+        |given| absolute_in(working, Path::new(given)),
     );
     let user = match machine.facts.get(USER_CONFIG_DIR) {
         FactValue::Text(folder) => Some(PathBuf::from(&**folder)),
         _ => None,
     };
-    let early = early_roots(&project, user.as_deref(), &working);
+    let early = early_roots(&project, user.as_deref(), working);
     let storage = storage_of(early.clone());
     let context = DefaultContext {
         host: launch.kind,
@@ -590,7 +592,7 @@ fn freeze(
     let place = {
         let reader = Reader {
             storage: &*storage,
-            working: &working,
+            working,
             index: builder.decl_index(),
             own: &own,
             limits: FileLimits::default(),
@@ -665,16 +667,16 @@ fn freeze(
     // Facts given by a file, the memory read again, the topology read again: once each, at
     // most, after the freeze.
     if !file_settings.facts_override.is_empty() {
-        let path = session_path(&file_settings.facts_override, &working).ok_or_else(|| {
+        let path = session_path(&file_settings.facts_override, working).ok_or_else(|| {
             error::fact(format!(
                 "{}: {}",
                 file_settings.facts_override,
-                out_of_the_session(&working)
+                out_of_the_session(working)
             ))
         })?;
         let reader = Reader {
             storage: &*storage,
-            working: &working,
+            working,
             index: registry.decl_index(),
             own: &own,
             limits: FileLimits {
