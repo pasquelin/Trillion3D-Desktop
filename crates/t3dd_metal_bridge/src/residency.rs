@@ -205,6 +205,12 @@ impl ServiceHome {
         }
     }
 
+    /// Whether the device was destroyed once the GPU reached every value (F3): what comes back
+    /// after its destruction is given back. One atomic read.
+    pub(crate) fn closed_done(&self) -> bool {
+        self.closed.load(Ordering::SeqCst) == HOME_CLOSED_DONE
+    }
+
     /// What a service point let go held, for the next service point of the device: `None` while
     /// a service point holds it.
     pub(crate) fn take(self: &Arc<Self>) -> Option<ServicePoint> {
@@ -603,6 +609,7 @@ impl ServiceCore {
             anchor: heap.anchor,
             desc: heap.desc,
             home: Some(heap.home),
+            device_home: Arc::clone(device.service_home()),
         })
     }
 

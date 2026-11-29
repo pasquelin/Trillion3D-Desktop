@@ -3337,8 +3337,9 @@ mod tests {
 
     /// `device_dropped_with_work_in_flight_frees_nothing_early` (F3, P4): a device destroyed while
     /// the GPU runs a batch that copies its buffers waits once for the end: done before, or
-    /// during the wait, the buffers are given back; held past the wait, they are kept until the
-    /// end of the process, and counted. The thread that lets the GPU go does it once it sees the
+    /// during the wait, the buffers are given back, and, done before, the heap they are placed in
+    /// once its creator, which outlives the device, is let go; held past the wait, they and the
+    /// heap are kept until the end of the process, and counted. The thread that lets the GPU go does it once it sees the
     /// watcher refused (step 1 of the destruction): no delay decides. On each path.
     #[test]
     fn device_dropped_with_work_in_flight_frees_nothing_early() {
@@ -3391,7 +3392,9 @@ mod tests {
                 drop((submitted, pool));
                 let kept_before = kept_at_close();
                 let OpenedDevice {
-                    device, watcher, ..
+                    device,
+                    watcher,
+                    service,
                 } = opened;
                 let letting_go = (at_close == AtClose::LetGoDuringTheWait).then(|| {
                     let held = held.clone().must();
@@ -3414,9 +3417,14 @@ mod tests {
                         "{api:?}: the watcher was never stopped"
                     );
                 }
+                // The creator outlives its device and its service point: let go now, its heap
+                // is settled by the verdict of the destruction.
+                drop(service);
+                let heap = creator.watch_heap();
+                drop(creator);
                 if at_close == AtClose::HeldPastTheWait {
                     // The heap stays with the objects kept, which the GPU still reads.
-                    let _kept: &mut HeapCreator = Box::leak(Box::new(creator));
+                    assert!(heap.load().is_some(), "{api:?}");
                     assert!(watched.load().is_some(), "{api:?}");
                     assert!(kept_at_close() > kept_before, "{api:?}");
                     if let Some(held) = held {
@@ -3427,6 +3435,12 @@ mod tests {
                     }
                 } else {
                     assert_gone(&watched, api);
+                    // Let go during the wait, the pool was let go in flight and keeps its command
+                    // buffer, which under Metal 3 holds its queue and so the residency set that
+                    // names the heap: only the heap of a device whose GPU was done is watched.
+                    if at_close == AtClose::Done {
+                        assert_gone(&heap, api);
+                    }
                 }
             }
         }

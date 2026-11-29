@@ -29,6 +29,7 @@ use objc2_metal::{
 };
 
 use crate::device::ObjectKind;
+use crate::residency::ServiceHome;
 use crate::table::{NativeSlot, NativeTable, ViewWait};
 use crate::{BridgeError, keep_forever};
 
@@ -666,14 +667,19 @@ pub struct HeapCreator {
     /// The way back to the service point; `None` once the heap is given back by
     /// `release_heap`, which sends nothing.
     pub(crate) home: Option<SyncSender<ReturnedHeap>>,
+    /// What the device shares with its service point: the verdict of its destruction, read once
+    /// the way back is closed.
+    pub(crate) device_home: Arc<ServiceHome>,
 }
 
 impl Drop for HeapCreator {
     /// Sends a count of the heap back to the service point by `try_send`, without waiting nor
     /// allocating: the way back holds a place for every heap the device may have, and a heap is
-    /// sent at most once, never once `release_heap` gave it back (P182). A way back full
-    /// (impossible by its places) or closed (the device destroyed): the heap is kept until the
-    /// end of the process (P4), and counted ([`crate::kept_at_close`]).
+    /// sent at most once, never once `release_heap` gave it back (P182). A way back closed: what
+    /// the service point held was settled by the destruction of the device, whose verdict is
+    /// written before (`SeqCst`); the heap is settled by the same verdict (P183): given back if
+    /// the GPU reached every value, else kept until the end of the process (P4) and counted
+    /// ([`crate::kept_at_close`]). A way back full (impossible by its places): kept and counted.
     fn drop(&mut self) {
         let Some(home) = self.home.take() else {
             return;
@@ -682,11 +688,15 @@ impl Drop for HeapCreator {
             heap: OwnedHeap(Retained::clone(&self.heap.0)),
             anchor: self.anchor,
         };
-        if let Err(TrySendError::Full(refused) | TrySendError::Disconnected(refused)) =
-            home.try_send(returned)
-        {
-            keep_forever(&refused.heap.0);
-            crate::device::count_kept(1);
+        match home.try_send(returned) {
+            Ok(()) => {}
+            Err(TrySendError::Disconnected(refused)) if self.device_home.closed_done() => {
+                drop(refused);
+            }
+            Err(TrySendError::Full(refused) | TrySendError::Disconnected(refused)) => {
+                keep_forever(&refused.heap.0);
+                crate::device::count_kept(1);
+            }
         }
     }
 }
