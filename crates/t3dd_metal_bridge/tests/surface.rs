@@ -196,9 +196,9 @@ mod apple {
             body: replaced_link_updates_never_starve_the_layer,
         },
         Test {
-            name: "layer_frame_changes_without_animation",
+            name: "layer_resize_closes_its_transaction",
             allocation: false,
-            body: layer_frame_changes_without_animation,
+            body: layer_resize_closes_its_transaction,
         },
         Test {
             name: "layer_scale_follows_its_pixels",
@@ -1338,13 +1338,12 @@ mod apple {
         Ok(Outcome::Passed)
     }
 
-    /// `layer_frame_changes_without_animation` (§3.20): a resize of the layer leaves no animation
-    /// on it, and no transaction open: the next change of a property of a layer outside any
-    /// transaction of its own is animated as before. What it holds under macOS: the transaction is
-    /// closed after the resize. What it does not hold: that the resize itself is not animated,
-    /// since AppKit does not animate the layer its child view hosts, so a resize with its actions
-    /// left on passes too; that half is the one of a bare sublayer under UIKit, not run here.
-    fn layer_frame_changes_without_animation(main: MainThreadMarker) -> Ran {
+    /// `layer_resize_closes_its_transaction` (§3.20): a resize of the layer leaves no transaction
+    /// open, so that the next change of a property of a layer outside any transaction of its own
+    /// is animated as before; and no animation on the layer. Under macOS, only the first can fail:
+    /// AppKit animates not the layer its child view hosts, even with the actions of the resize
+    /// left on; the second is the one of a bare sublayer under UIKit, compiled, not run here.
+    fn layer_resize_closes_its_transaction(main: MainThreadMarker) -> Ran {
         let Some(mut made) = made(main, ApiPath::Metal3)? else {
             return Ok(Outcome::Skipped(NO_ADAPTER));
         };

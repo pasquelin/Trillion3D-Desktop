@@ -3405,9 +3405,10 @@ mod tests {
     /// the GPU runs a batch that copies its buffers waits once for the end: done before, or
     /// during the wait, the buffers are given back, and, done before, the heap they are placed in
     /// once its creator, which outlives the device, is let go; held past the wait, they and the
-    /// heap are kept until the end of the process, and counted. The thread that lets the GPU go
-    /// does it once it sees the watcher refused (step 1 of the destruction): no delay decides. On
-    /// each path.
+    /// heap are kept until the end of the process, and counted: the residency set once, by the
+    /// service point let go, and the heap once, by its creator let go, nothing kept otherwise. The
+    /// thread that lets the GPU go does it once it sees the watcher refused (step 1 of the
+    /// destruction): no delay decides. On each path.
     #[test]
     fn device_dropped_with_work_in_flight_frees_nothing_early() {
         for (_, api) in paths() {
@@ -3457,7 +3458,6 @@ mod tests {
                     wait_done(&opened, queue, submitted.value);
                 }
                 drop((submitted, pool));
-                let kept_before = kept_at_close();
                 let OpenedDevice {
                     device,
                     watcher,
@@ -3477,7 +3477,9 @@ mod tests {
                         stopped
                     })
                 });
+                let kept_before = kept_on_this_thread();
                 drop(device);
+                let kept_by_the_device = kept_on_this_thread() - kept_before;
                 if let Some(thread) = letting_go {
                     assert!(
                         thread.join().must(),
@@ -3486,14 +3488,24 @@ mod tests {
                 }
                 // The creator outlives its device and its service point: let go now, its heap
                 // is settled by the verdict of the destruction.
+                let kept_before = kept_on_this_thread();
                 drop(service);
+                let kept_by_the_service = kept_on_this_thread() - kept_before;
                 let heap = creator.watch_heap();
+                let kept_before = kept_on_this_thread();
                 drop(creator);
+                let kept_by_the_creator = kept_on_this_thread() - kept_before;
+                let held_past = u64::from(at_close == AtClose::HeldPastTheWait);
+                assert_eq!(
+                    (kept_by_the_service, kept_by_the_creator),
+                    (held_past, held_past),
+                    "{api:?}: the residency set and the heap kept, each once"
+                );
+                assert_eq!(kept_by_the_device > 0, held_past == 1, "{api:?}");
                 if at_close == AtClose::HeldPastTheWait {
                     // The heap stays with the objects kept, which the GPU still reads.
                     assert!(heap.load().is_some(), "{api:?}");
                     assert!(watched.load().is_some(), "{api:?}");
-                    assert!(kept_at_close() > kept_before, "{api:?}");
                     if let Some(held) = held {
                         held.setSignaledValue(1);
                         // Nothing written says a queue of Metal 4 retains the event it waits on,
