@@ -29,12 +29,12 @@ const PLAN: &str = "docs/plan";
 const BRIEF_PREFIX: &str = "P";
 const BRIEF_SUFFIX: &str = ".md";
 
-/// How many fields a row of the table has: name, work package, layer, design, kind,
-/// description.
+/// Fixed (format): how many fields a row of the table of the crates (`tools/crates.tsv`) has:
+/// name, work package, layer, design, kind, description.
 const TABLE_FIELDS: usize = 6;
 
 /// The names of the six layers, by number.
-const LAYERS: [&str; 6] = [
+const LAYERS: &[&str] = &[
     "Socle",
     "Cœur",
     "Plateforme et GPU",

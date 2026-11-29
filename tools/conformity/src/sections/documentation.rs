@@ -14,30 +14,28 @@ use crate::vocabulary_patterns::{
 
 /// The languages of a code block refused in the documentation: C, C++ and the shading
 /// languages; those of the studied engine are added from its patterns.
-const CODE_BLOCK_LANGUAGES: [&str; 9] =
-    ["c", "cc", "cpp", "c++", "cxx", "h", "hpp", "hlsl", "glsl"];
+const CODE_BLOCK_LANGUAGES: &[&str] = &["c", "cc", "cpp", "c++", "cxx", "h", "hpp", "hlsl", "glsl"];
 
 /// The directive of C that includes a file, before `<` or `"`.
 const INCLUDE_DIRECTIVE: &str = "include";
 
-/// The extension of a C header, refused in a text only after [`HEADER_STEM`] characters of a
-/// name.
+/// The extension of a C header, refused in a text only after as many characters of a name as
+/// the setting `dev.conformity.header_stem_chars` asks.
 const HEADER_EXTENSION: &str = "h";
-/// How many letters, digits or `_` a header name needs before `.h` to count.
-const HEADER_STEM: usize = 3;
 
 /// The folders under which a system keeps the home of each user, on macOS and Linux.
-const HOME_FOLDERS: [&str; 2] = ["/Users/", "/home/"];
+const HOME_FOLDERS: &[&str] = &["/Users/", "/home/"];
 /// The home of a user on Windows, after the letter of a drive; and the same with its separator
 /// doubled, as a text of Rust, JSON or TOML writes it.
-const WINDOWS_HOMES: [&str; 2] = [":\\Users", ":\\\\Users"];
+const WINDOWS_HOMES: &[&str] = &[":\\Users", ":\\\\Users"];
 /// What may follow the name of a user to end a path of macOS or Linux, besides a separator: a
 /// quote, a backquote, or the end of the line, when the path is absolute (its first `/` after no
 /// character of a path), so that a folder `home` inside a relative path is no home.
 const NAME_ENDS: &[u8] = b"\"'`";
 
-/// Refuses what `text`, the text of `file`, holds: the section reads every file.
-pub fn file(file: &File, text: Option<&str>, found: &mut Found) {
+/// Refuses what `text`, the text of `file`, holds: the section reads every file. A name is read
+/// as a C header after `header_stem_chars` characters (`dev.conformity.header_stem_chars`).
+pub fn file(file: &File, text: Option<&str>, header_stem_chars: usize, found: &mut Found) {
     let in_docs = file.under(DOCS);
     let in_specs = file.under(SPECS);
     let identifiers_warned = in_specs || file.under(DESIGNS);
@@ -52,7 +50,7 @@ pub fn file(file: &File, text: Option<&str>, found: &mut Found) {
     // only.
     let mut in_block = false;
     for (number, line) in numbered_lines(text) {
-        documentation_line(file, number, line, found);
+        documentation_line(file, number, line, header_stem_chars, found);
         let fence = is_fence(line);
         let opens = fence && !in_block;
         in_block ^= fence;
@@ -78,7 +76,13 @@ pub fn file(file: &File, text: Option<&str>, found: &mut Found) {
 }
 
 /// What one line of the documentation holds that the documentation refuses.
-fn documentation_line(file: &File, number: u32, line: &str, found: &mut Found) {
+fn documentation_line(
+    file: &File,
+    number: u32,
+    line: &str,
+    header_stem_chars: usize,
+    found: &mut Found,
+) {
     if let Some(language) = fence_language(line)
         && (CODE_BLOCK_LANGUAGES.contains(&language) || ENGINE_SHADER_LANGUAGES.contains(&language))
     {
@@ -101,7 +105,7 @@ fn documentation_line(file: &File, number: u32, line: &str, found: &mut Found) {
             ENGINE_CODE.to_owned(),
         );
     }
-    if names_engine_source(line) {
+    if names_engine_source(line, header_stem_chars) {
         found.error(
             "engine-source-path",
             &file.path,
@@ -121,8 +125,9 @@ fn holds_include(line: &str) -> bool {
     })
 }
 
-/// Whether `line` names a folder of the studied engine's source, or one of its source files.
-fn names_engine_source(line: &str) -> bool {
+/// Whether `line` names a folder of the studied engine's source, or one of its source files: a C
+/// header after `header_stem_chars` characters of a name.
+fn names_engine_source(line: &str, header_stem_chars: usize) -> bool {
     if ENGINE_SOURCE_FOLDERS
         .iter()
         .any(|folder| line.contains(folder))
@@ -148,7 +153,7 @@ fn names_engine_source(line: &str) -> bool {
         });
         let header = rest.starts_with(HEADER_EXTENSION)
             && ends_word(HEADER_EXTENSION.len())
-            && before(HEADER_STEM);
+            && before(header_stem_chars);
         source || header
     })
 }
@@ -165,14 +170,19 @@ fn engine_like_identifiers(line: &str) -> Vec<&str> {
             && bytes
                 .get(at)
                 .is_some_and(|byte| ENGINE_IDENTIFIER_PREFIXES.as_bytes().contains(byte))
-            && bytes.get(at + 1).is_some_and(u8::is_ascii_uppercase)
-            && bytes.get(at + 2).is_some_and(u8::is_ascii_lowercase)
-            && bytes.get(at + 3).is_some_and(u8::is_ascii_lowercase);
+            && matches!(
+                bytes.get(at + 1..),
+                Some([capital, small, next_small, ..])
+                    if capital.is_ascii_uppercase()
+                        && small.is_ascii_lowercase()
+                        && next_small.is_ascii_lowercase()
+            );
         if !starts {
             at += 1;
             continue;
         }
-        let mut end = at + 4;
+        // The capital and the small letters are letters: the identifier runs on from them.
+        let mut end = at + 1;
         while bytes.get(end).is_some_and(u8::is_ascii_alphanumeric) {
             end += 1;
         }
@@ -290,9 +300,13 @@ mod tests {
 
     #[test]
     fn source_paths_are_found_after_a_name() {
-        assert!(names_engine_source("see Name.cpp here"));
-        assert!(names_engine_source("see File.h"));
-        assert!(!names_engine_source("see x.h and .cpp"));
-        assert!(!names_engine_source("see File.hx"));
+        let names = |line: &str| names_engine_source(line, crate::DEFAULT_HEADER_STEM_CHARS);
+        assert!(names("see Name.cpp here"));
+        assert!(names("see File.h"));
+        assert!(!names("see x.h and .cpp"));
+        assert!(!names("see File.hx"));
+        // The setting sets the name a header needs: one character, and `x.h` is one.
+        assert!(names_engine_source("see x.h", 1));
+        assert!(!names_engine_source("see File.h", "File".len() + 1));
     }
 }

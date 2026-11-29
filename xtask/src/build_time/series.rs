@@ -92,13 +92,22 @@ pub struct SeriesOptions {
     pub machine: Vec<(&'static str, String)>,
 }
 
-/// The settings of the machine side a series reads: all but the pause after the builds of a
-/// bench, which a series does not make (no build comes before its wait). Each is an argument of
-/// `dev.build_time.run_series`, named by its key.
+/// The settings of the machine side a series does not read: the pause after the builds of a
+/// bench, which a series does not make (no build comes before its wait), the changes of the
+/// clock read for its step, which a series does not read, and the factor of the noise rule,
+/// which gives no verdict of a series.
+const NOT_READ_BY_A_SERIES: &[bench_runner::SettingName] = &[
+    bench_runner::COOLDOWN,
+    bench_runner::CLOCK_STEP_CHANGES,
+    bench_runner::NOISE_IQR,
+];
+
+/// The settings of the machine side a series reads: all but [`NOT_READ_BY_A_SERIES`]. Each is an
+/// argument of `dev.build_time.run_series`, named by its key.
 pub fn series_machine_settings() -> impl Iterator<Item = &'static bench_runner::SettingName> {
     bench_runner::SETTINGS
         .iter()
-        .filter(|setting| **setting != bench_runner::COOLDOWN)
+        .filter(|setting| !NOT_READ_BY_A_SERIES.contains(setting))
 }
 
 /// The setting of the machine side whose value is a list of names, written in a variable with
@@ -344,7 +353,7 @@ pub fn shown_result(written: &Path, root: &Path) -> String {
 /// (`is_set` says whether one is): a series reads its settings from its arguments and the
 /// project file of the repository alone (`crate::settings`), and a
 /// variable would be taken for one. The message names the argument that replaces it. The
-/// variable of the pause after builds, which a series does not make, is left alone.
+/// variables of [`NOT_READ_BY_A_SERIES`], which a series does not read, are left alone.
 fn refuse_bench_variables(is_set: &dyn Fn(&str) -> bool) -> Result<()> {
     let set: Vec<String> = series_machine_settings()
         .filter(|setting| is_set(setting.variable))
@@ -532,7 +541,9 @@ mod variables {
             !message.contains("T3DD_BENCH_COOLDOWN_SECONDS"),
             "{message}"
         );
-        assert!(refuse_bench_variables(&|name| name == bench_runner::COOLDOWN.variable).is_ok());
+        for left_alone in NOT_READ_BY_A_SERIES {
+            assert!(refuse_bench_variables(&|name| name == left_alone.variable).is_ok());
+        }
     }
 }
 

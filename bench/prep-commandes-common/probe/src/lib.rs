@@ -451,8 +451,7 @@ pub fn allocations() -> Option<Allocations> {
 }
 
 /// Pairs of readings by which [`describe`] finds the cost of reading the clock, a median. Not a
-/// setting: it describes the clock, as the changes by which [`describe`] finds its step do
-/// (`bench_runner::DEFAULT_CLOCK_STEP_CHANGES`).
+/// setting: it describes the clock.
 const CLOCK_READ_TRIES: u32 = 10_000;
 
 /// The extensions [`describe`] reports, a few of each architecture the engine targets: the
@@ -485,16 +484,45 @@ pub fn describe() -> Value {
         .iter()
         .filter_map(|name| Some(((*name).to_owned(), json!(target_feature_on(name)?))))
         .collect();
-    json!({
+    let mut described = json!({
         "debug_assertions": cfg!(debug_assertions),
         "counts_allocations": COUNTS_ALLOCATIONS,
         "target_arch": std::env::consts::ARCH,
         "target_features": features,
-        "clock_resolution_ns": bench_runner::clock_step_ns(bench_runner::DEFAULT_CLOCK_STEP_CHANGES),
         "clock_read_ns": clock_read_ns(CLOCK_READ_TRIES),
         "logical_cores": logical_cores(),
         "pid": std::process::id(),
-    })
+    });
+    let changes = bench_runner::clock_step_changes();
+    if let Err(message) = &changes {
+        eprintln!("{message}");
+    }
+    if let Some(fields) = described.as_object_mut() {
+        fields.extend(clock_fields(changes, bench_runner::clock_step_ns));
+    }
+    described
+}
+
+/// The field of the step of the clock, in nanoseconds.
+const CLOCK_RESOLUTION: &str = "clock_resolution_ns";
+
+/// The field that says why the changes of the clock read for its step were refused.
+const CLOCK_STEP_CHANGES_REFUSED: &str = "clock_step_changes_refused";
+
+/// The fields of the step of the clock: the step `step` reads in the changes the setting gave,
+/// `null` when the clock gives none; a value the variable of the setting holds wrongly is said
+/// in [`CLOCK_STEP_CHANGES_REFUSED`], never taken for a clock without a step.
+fn clock_fields(
+    changes: Result<u64, String>,
+    step: impl Fn(u64) -> Option<f64>,
+) -> Vec<(String, Value)> {
+    match changes {
+        Ok(changes) => vec![(CLOCK_RESOLUTION.to_owned(), json!(step(changes)))],
+        Err(message) => vec![
+            (CLOCK_RESOLUTION.to_owned(), Value::Null),
+            (CLOCK_STEP_CHANGES_REFUSED.to_owned(), json!(message)),
+        ],
+    }
 }
 
 #[cfg(test)]
@@ -517,6 +545,23 @@ mod tests {
             TARGET_FEATURES
                 .iter()
                 .all(|f| described["target_features"][*f].is_boolean())
+        );
+    }
+
+    /// The step of the clock is published from the changes the setting gave; a value of the
+    /// setting refused is said, beside a step that is not read.
+    #[test]
+    fn a_wrong_value_of_the_changes_of_the_clock_is_said() {
+        let read = clock_fields(Ok(4), |changes| Some(changes as f64));
+        assert_eq!(read, [(CLOCK_RESOLUTION.to_owned(), json!(4.0))]);
+        let message = "T3DD_BENCH_CLOCK_STEP_CHANGES must be at least 1, not 0";
+        let refused = clock_fields(Err(message.to_owned()), |_| Some(1.0));
+        assert_eq!(
+            refused,
+            [
+                (CLOCK_RESOLUTION.to_owned(), Value::Null),
+                (CLOCK_STEP_CHANGES_REFUSED.to_owned(), json!(message)),
+            ]
         );
     }
 

@@ -9,17 +9,18 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::Stop;
 
-/// Seconds in a day: UTC counts no leap second, as the clock of the system does not.
+/// Fixed (math): seconds in a day; UTC counts no leap second, as the clock of the system does
+/// not.
 const SECONDS_PER_DAY: u64 = 86_400;
-/// Seconds in an hour.
+/// Fixed (math): seconds in an hour.
 const SECONDS_PER_HOUR: u64 = 3_600;
-/// Seconds in a minute.
+/// Fixed (math): seconds in a minute.
 const SECONDS_PER_MINUTE: u64 = 60;
 
 /// The separators of the date (`-`) and of the time (`:`) in RFC 3339, left out of the name
 /// of a folder: the name stays one word on every system (`:` is refused in a name on
 /// Windows).
-const STAMP_LEFT_OUT: [char; 2] = ['-', ':'];
+const STAMP_LEFT_OUT: &[char] = &['-', ':'];
 
 /// The date and time, in UTC, `seconds` after 1970-01-01T00:00:00Z, in RFC 3339 to the
 /// second: `2026-11-20T01:30:00Z`. The one writing of a date of the benches and of the
@@ -61,36 +62,38 @@ fn stamp_of(date: &str) -> String {
 /// leap day ends a year instead of cutting it: in such a year, the months from March follow
 /// a pattern of 153 days every five months.
 fn calendar_date(days: u64) -> (u64, u64, u64) {
-    /// Days from 0000-03-01 to 1970-01-01.
+    /// Fixed (standard): days from 0000-03-01 to 1970-01-01 in the Gregorian calendar.
     const DAYS_BEFORE_1970: u64 = 719_468;
-    /// Days in a cycle of 400 years, its 97 leap days included.
+    /// Fixed (standard): days in a cycle of 400 years, its 97 leap days included.
     const DAYS_PER_400_YEARS: u64 = 146_097;
-    /// Days in a century that does not begin a cycle: 24 leap days.
+    /// Fixed (standard): days in a century that does not begin a cycle: 24 leap days.
     const DAYS_PER_100_YEARS: u64 = 36_524;
-    /// Days in four years, one of them a leap year.
+    /// Fixed (standard): days in four years, one of them a leap year.
     const DAYS_PER_4_YEARS: u64 = 1_461;
-    /// Days in a year that is not a leap year.
+    /// Fixed (standard): days in a year that is not a leap year.
     const DAYS_PER_YEAR: u64 = 365;
-    /// Days in five months from March (31, 30, 31, 30, 31), the pattern the months follow.
+    /// Fixed (standard): days in five months from March (31, 30, 31, 30, 31), the pattern the
+    /// months follow.
     const DAYS_PER_5_MONTHS: u64 = 153;
-    /// Months in a year.
+    /// Fixed (standard): months in a year.
     const MONTHS_PER_YEAR: u64 = 12;
-    /// Months from March, where the count starts, to the end of the calendar year.
+    /// Fixed (standard): months from March, where the count starts, to the end of the calendar
+    /// year.
     const MONTHS_FROM_MARCH_TO_DECEMBER: u64 = 10;
-    /// The month of March, counted from January.
+    /// Fixed (standard): the month of March, counted from January.
     const MARCH: u64 = 3;
-    /// The years of one cycle of the calendar, which then repeats.
+    /// Fixed (standard): the years of one cycle of the calendar, which then repeats.
     const YEARS_PER_CYCLE: u64 = 400;
-    /// Every fourth year is a leap year...
+    /// Fixed (standard): every fourth year is a leap year...
     const YEARS_PER_LEAP_YEAR: u64 = 4;
-    /// ...but the first year of a century, unless it begins a cycle.
+    /// Fixed (standard): ...but the first year of a century, unless it begins a cycle.
     const YEARS_PER_CENTURY: u64 = 100;
-    /// The months of the pattern of `DAYS_PER_5_MONTHS` days, from March.
+    /// Fixed (standard): the months of the pattern of `DAYS_PER_5_MONTHS` days, from March.
     const MONTHS_PER_PATTERN: u64 = 5;
-    /// What rounds the months of the pattern to whole days (31, 30, 31, 30, 31 from March):
-    /// added before the division by the pattern, both ways.
+    /// Fixed (math): what rounds the months of the pattern to whole days (31, 30, 31, 30, 31
+    /// from March): added before the division by the pattern, both ways.
     const PATTERN_ROUNDING: u64 = 2;
-    /// The first day of a month: days are counted from 1.
+    /// Fixed (standard): the first day of a month: days are counted from 1.
     const FIRST_DAY: u64 = 1;
 
     let day = days + DAYS_BEFORE_1970;
