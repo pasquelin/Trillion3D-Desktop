@@ -669,7 +669,7 @@ impl World {
     /// `frame.idle.verify` only. Nothing allocated when `out` has room for the ranks of the
     /// graph (`NodeSet::for_graph`).
     pub fn writers_in(&self, step: VersionRange, executed: &NodeSet, out: &mut NodeSet) {
-        out.ranks.clear();
+        out.clear();
         out.graph = executed.graph;
         let stores = &self.cells.stores;
         let types = self.node_writes.graphs.get(executed.graph);

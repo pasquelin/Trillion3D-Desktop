@@ -50,7 +50,7 @@ const FAR: u64 = 50;
 const SOONER: u64 = 3;
 
 /// At its first run, at step 0, asks to be called back at `FAR`.
-#[system(module = "trackless")]
+#[system(module = "track_step")]
 fn asks_far(mut wake: WakeAt<'_>) {
     if wake.now() == TickIndex(0) {
         wake.at(TickIndex(FAR));
@@ -58,7 +58,7 @@ fn asks_far(mut wake: WakeAt<'_>) {
 }
 
 /// At its first run, at step 0, asks to be called back at `NEAR`.
-#[system(module = "trackless")]
+#[system(module = "track_step")]
 fn asks_near(mut wake: WakeAt<'_>) {
     if wake.now() == TickIndex(0) {
         wake.at(TickIndex(NEAR));
@@ -66,14 +66,14 @@ fn asks_near(mut wake: WakeAt<'_>) {
 }
 
 /// Could ask, and never does.
-#[system(module = "trackless")]
+#[system(module = "track_step")]
 fn asks_none(wake: WakeAt<'_>) {
     let _ = wake.now();
 }
 
 /// Asks, at each run, to be called back at `SOONER`: run alone, in the graph of the systems run
 /// alone.
-#[system(module = "trackless")]
+#[system(module = "track_step")]
 fn asks_sooner(mut wake: WakeAt<'_>) {
     wake.at(TickIndex(SOONER));
 }
@@ -114,36 +114,36 @@ fn next_deadline_is_the_least_of_its_graph() -> Outcome {
 
 /// A place.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]
-#[reflect(name = "trackless.position")]
+#[reflect(name = "track_step.position")]
 struct Position {
     x: f32,
 }
 
 /// A speed.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]
-#[reflect(name = "trackless.speed")]
+#[reflect(name = "track_step.speed")]
 struct Speed {
     x: f32,
 }
 
 /// A gauge, written by a node.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Resource)]
-#[reflect(name = "trackless.gauge")]
+#[reflect(name = "track_step.gauge")]
 struct Gauge {
     level: u32,
 }
 
 /// A dial, never written.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Resource)]
-#[reflect(name = "trackless.dial")]
+#[reflect(name = "track_step.dial")]
 struct Dial {
     turn: u32,
 }
 
-static TRACKLESS: t3dd_ecs::ComponentSet = component_set!(trackless: Position, Speed);
+static TRACK_STEP: t3dd_ecs::ComponentSet = component_set!(track_step: Position, Speed);
 
-static TRACKLESS_RESOURCES: ResourceSet = ResourceSet {
-    module: "trackless",
+static TRACK_STEP_RESOURCES: ResourceSet = ResourceSet {
+    module: "track_step",
     resources: &[<Gauge as Resource>::DECL, <Dial as Resource>::DECL],
     events: &[],
 };
@@ -151,8 +151,8 @@ static TRACKLESS_RESOURCES: ResourceSet = ResourceSet {
 /// A world of the places, the speeds, the gauge and the dial.
 fn typed_world() -> Result<World, EcsError> {
     let mut registry = TypeRegistry::new();
-    registry.declare(&TRACKLESS);
-    registry.declare_resources(&TRACKLESS_RESOURCES);
+    registry.declare(&TRACK_STEP);
+    registry.declare_resources(&TRACK_STEP_RESOURCES);
     let mut world = World::new(&registry.freeze()?, &machine::rules())?;
     world.insert_resource(Gauge::default())?;
     world.insert_resource(Dial::default())?;

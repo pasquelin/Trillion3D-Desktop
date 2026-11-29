@@ -57,7 +57,7 @@ static CALLED_RUNS: AtomicU64 = AtomicU64::new(0);
 static CALLED_LAST: AtomicU64 = AtomicU64::new(0);
 
 /// At its first run, at step 0, asks to be called back `PAST_WAKE` steps after the waking.
-#[system(module = "trackless")]
+#[system(module = "track_step")]
 fn called_back(mut wake: WakeAt<'_>) {
     let now = wake.now();
     CALLED_RUNS.fetch_add(1, Ordering::Relaxed);
@@ -72,7 +72,7 @@ static SKIPPED_RUNS: AtomicU64 = AtomicU64::new(0);
 static SKIPPED_LAST: AtomicU64 = AtomicU64::new(0);
 
 /// At its first run, at step 0, asks to be called back at a step the track sleeps over.
-#[system(module = "trackless")]
+#[system(module = "track_step")]
 fn skipped_over(mut wake: WakeAt<'_>) {
     let now = wake.now();
     SKIPPED_RUNS.fetch_add(1, Ordering::Relaxed);
@@ -110,14 +110,14 @@ static ASKED_STEPS: AtomicU64 = AtomicU64::new(0);
 static ASKED_NS: AtomicU64 = AtomicU64::new(0);
 
 /// At each run, asks to be called back `ASKED_STEPS` steps on.
-#[system(module = "trackless", always)]
+#[system(module = "track_step", always)]
 fn by_steps(mut wake: WakeAt<'_>) {
     let steps = ASKED_STEPS.load(Ordering::Relaxed);
     wake.after(u32::try_from(steps).unwrap_or(u32::MAX));
 }
 
 /// At each run, asks to be called back `ASKED_NS` nanoseconds of simulated time on.
-#[system(module = "trackless", always)]
+#[system(module = "track_step", always)]
 fn by_duration(mut wake: WakeAt<'_>) {
     wake.after_duration(ASKED_NS.load(Ordering::Relaxed));
 }
@@ -178,7 +178,7 @@ const HALF_SECOND: u64 = NS_PER_SECOND / 2;
 static HALF_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// At each run, notes its step and asks to be called back half a second on.
-#[system(module = "trackless")]
+#[system(module = "track_step")]
 fn in_half_a_second(mut wake: WakeAt<'_>) {
     locked(&HALF_RUNS).push(wake.now().0);
     wake.after_duration(HALF_SECOND);
@@ -239,7 +239,7 @@ const VARIABLE_RUNS: [u64; 5] = [0, 4, 11, 12, 14];
 static VARIABLE_RUN_TICKS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// At each run, notes its step and asks to be called back 50 ms of simulated time on.
-#[system(module = "trackless")]
+#[system(module = "track_step")]
 fn variable_wait(mut wake: WakeAt<'_>) {
     locked(&VARIABLE_RUN_TICKS).push(wake.now().0);
     wake.after_duration(VARIABLE_WAIT_NS);
@@ -302,7 +302,7 @@ static DURATION_FIRST_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static STEP_FIRST_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// At its first run, asks a far step, then a near duration.
-#[system(module = "trackless")]
+#[system(module = "track_step")]
 fn duration_first(mut wake: WakeAt<'_>) {
     locked(&DURATION_FIRST_RUNS).push(wake.now().0);
     if wake.now() == TickIndex(0) {
@@ -312,7 +312,7 @@ fn duration_first(mut wake: WakeAt<'_>) {
 }
 
 /// At its first run, asks a far duration, then a near step.
-#[system(module = "trackless")]
+#[system(module = "track_step")]
 fn step_first(mut wake: WakeAt<'_>) {
     locked(&STEP_FIRST_RUNS).push(wake.now().0);
     if wake.now() == TickIndex(0) {
@@ -364,7 +364,7 @@ const TURNED_AT: u64 = 10;
 static TURNED_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// At its first run, asks to be called back 100 ms of simulated time on.
-#[system(module = "trackless")]
+#[system(module = "track_step")]
 fn turned_wait(mut wake: WakeAt<'_>) {
     locked(&TURNED_RUNS).push(wake.now().0);
     if wake.now() == TickIndex(0) {
