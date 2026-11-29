@@ -216,6 +216,10 @@ pub(crate) const SOURCE_KINDS: [ClockSourceKind; 6] = [
 pub(crate) struct TouchedMarks {
     tracks: BitSet,
     stages: BitSet,
+    /// The room of the two sets after their last reservation: in a construction of debugging,
+    /// the board checks that no mark grew them in a cycle.
+    #[cfg(debug_assertions)]
+    room: (usize, usize),
 }
 
 impl TouchedMarks {
@@ -224,6 +228,10 @@ impl TouchedMarks {
     pub(crate) fn reserve(&mut self, tracks: usize, stages: usize) {
         widen(&mut self.tracks, tracks);
         widen(&mut self.stages, stages);
+        #[cfg(debug_assertions)]
+        {
+            self.room = (self.tracks.capacity(), self.stages.capacity());
+        }
     }
 
     /// Marks the track `track`: a test of the room reserved, then the word read and written.
@@ -856,8 +864,59 @@ impl StatusBoard {
                 write_at(&mut self.outputs, &self.shared.outputs, rank, record);
             }
         }
+        #[cfg(debug_assertions)]
+        self.guard(conductor);
         self.conductor
             .push(conductor_record(conductor, now, deadline, swaps));
+    }
+
+    /// The guard of a construction of debugging: every track and stage not marked is built
+    /// again and must equal what the board wrote last, and no mark grew the room reserved. A
+    /// place of the conductor that changes a track or a stage without marking it fails the test
+    /// that takes its path.
+    #[cfg(debug_assertions)]
+    fn guard(&self, conductor: &FrameConductor) {
+        let marks = conductor.touched();
+        assert_eq!(
+            (marks.tracks.capacity(), marks.stages.capacity()),
+            marks.room,
+            "a mark past the room reserved grew the marks in a cycle"
+        );
+        for (id, track) in conductor.tracks().iter() {
+            let at = usize::from(id.to_raw());
+            if marks.tracks.contains(at) {
+                continue;
+            }
+            let written = self.tracks.get(at).and_then(Option::as_ref);
+            assert_eq!(
+                written.map(|written| written.last),
+                Some(track_record(conductor, id, track)),
+                "the track {at} changed and was not marked"
+            );
+        }
+        for (at, written) in self.tracks.iter().enumerate() {
+            let Some(written) = written else {
+                continue;
+            };
+            let gone = u16::try_from(at)
+                .ok()
+                .is_none_or(|raw| conductor.tracks().get(TrackId::from_raw(raw)).is_none());
+            assert!(
+                !gone || !written.last.live || marks.tracks.contains(at),
+                "the track {at} was removed and not marked"
+            );
+        }
+        for rank in 0..conductor.stage_count() {
+            if marks.stages.contains(rank) {
+                continue;
+            }
+            let written = self.outputs.get(rank).and_then(Option::as_ref);
+            assert_eq!(
+                written.map(|written| written.last),
+                output_record(conductor, rank),
+                "the stage {rank} changed and was not marked"
+            );
+        }
     }
 
     /// The counts of swaps the board wrote last: the main track's state is not at home while
