@@ -816,6 +816,8 @@ fn packed_bytes(texture: &TextureObject) -> Result<(u64, u64), BridgeError> {
     Ok((all, row))
 }
 
+/// Fixed (structure): the origin of a texture, where every copy between a buffer and a whole
+/// texture starts.
 const ORIGIN: MTLOrigin = MTLOrigin { x: 0, y: 0, z: 0 };
 
 /// The order a copy keeps with the other commands of its batch on the same resources: held by the

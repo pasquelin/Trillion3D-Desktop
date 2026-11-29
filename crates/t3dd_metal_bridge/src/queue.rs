@@ -130,7 +130,7 @@ pub struct NativeQueue(usize);
 
 impl NativeQueue {
     /// The queue of index `index`, for the boundary's own walks over the queues of a device
-    /// (`0..count`); the caller's only way to make one is [`QueueTimelines::queue`].
+    /// (`0..count`); the caller's only way to make one is [`crate::BridgeDevice::queue`].
     #[inline]
     pub(crate) fn from_index(index: usize) -> Self {
         Self(index)
