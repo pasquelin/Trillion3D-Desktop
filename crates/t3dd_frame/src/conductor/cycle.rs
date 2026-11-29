@@ -2895,7 +2895,6 @@ impl FrameConductor {
         }
         // The places of the tracks to be born, reserved now: S2 knows the identity it makes.
         if is_main {
-            let places = self.tracks.capacity();
             for birth in bundle
                 .births
                 .iter_mut()
@@ -2911,13 +2910,6 @@ impl FrameConductor {
                         self.status.births_refused += 1;
                     }
                 }
-            }
-            // A table that grew for a birth: what S2 tells of the tracks gets the room of the
-            // new places in the lot that leaves, at the moment the table itself allocated.
-            if self.tracks.capacity() != places
-                && let Some(load) = main.as_deref_mut()
-            {
-                load.reserve_for(self.tracks.capacity().saturating_add(self.stages.len()));
             }
         }
         let costs = self.costs;
