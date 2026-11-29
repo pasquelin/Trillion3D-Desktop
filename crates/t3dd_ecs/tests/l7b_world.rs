@@ -1058,8 +1058,7 @@ fn a_raw_write_beside_a_type_replace_recorded_is_kept() -> Outcome {
     let mut binding = world.storage_binding()?;
     let share = binding.share();
     let plain_store = share.read_store(plain)?;
-    let mut written =
-        plain_store.block_mut::<Plain>(archetype, block, t3dd_ecs::change::WorldVersion(0))?;
+    let mut written = plain_store.block_mut::<Plain>(archetype, block, WorldVersion(0))?;
     if let Some(row) = written.first_mut() {
         row.0 = 2;
     }
@@ -1076,10 +1075,10 @@ fn a_raw_write_beside_a_type_replace_recorded_is_kept() -> Outcome {
 /// 12.
 fn in_a_node(world: &mut World) -> Result<(), EcsError> {
     world.open_step(t3dd_ecs::change::VersionRange {
-        start: t3dd_ecs::change::WorldVersion(10),
-        end: t3dd_ecs::change::WorldVersion(14),
+        start: WorldVersion(10),
+        end: WorldVersion(14),
     })?;
-    world.enter_node(t3dd_ecs::change::WorldVersion(12))
+    world.enter_node(WorldVersion(12))
 }
 
 #[test]
@@ -1094,7 +1093,7 @@ fn toggle_through_tracked_mut_marks_once() -> Outcome {
     let mut state = t3dd_ecs::query::QueryState::<&mut Lamp>::new(world.types())?;
     // Its switch as it is: no change, nothing marked.
     world
-        .query(&mut state, t3dd_ecs::change::WorldVersion(0))?
+        .query(&mut state, WorldVersion(0))?
         .for_each(|mut row| {
             assert!(row.toggle());
             assert!(!row.set_toggle(true));
@@ -1104,7 +1103,7 @@ fn toggle_through_tracked_mut_marks_once() -> Outcome {
     // alone, once, and it alone.
     let mut rank = 0;
     world
-        .query(&mut state, t3dd_ecs::change::WorldVersion(0))?
+        .query(&mut state, WorldVersion(0))?
         .for_each(|mut row| {
             if rank == 0 {
                 assert!(row.set_toggle(false));
@@ -1114,10 +1113,10 @@ fn toggle_through_tracked_mut_marks_once() -> Outcome {
         })?;
     assert_eq!(changed(&world, lamp, WorldVersion(11))?, 1);
     // At a later version, the second switched off and written: its row marked once.
-    world.enter_node(t3dd_ecs::change::WorldVersion(13))?;
+    world.enter_node(WorldVersion(13))?;
     rank = 0;
     world
-        .query(&mut state, t3dd_ecs::change::WorldVersion(0))?
+        .query(&mut state, WorldVersion(0))?
         .for_each(|mut row| {
             if rank == 1 {
                 assert!(row.set_toggle(false));
