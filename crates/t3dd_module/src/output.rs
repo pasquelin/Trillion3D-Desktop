@@ -17,10 +17,12 @@ pub struct HeldResource {
     pub remove: fn(&mut World) -> bool,
 }
 
-/// What an installation registers: the resources it placed in the world.
+/// What an installation registers: the resources it placed in the world, and the capabilities
+/// it withholds for this life.
 #[derive(Clone, Debug, Default)]
 pub struct StartOutput {
     resources: Vec<HeldResource>,
+    withheld: Vec<&'static str>,
 }
 
 impl StartOutput {
@@ -32,6 +34,18 @@ impl StartOutput {
     /// A resource the module placed in the world, with the way to take it out.
     pub fn resource(&mut self, held: HeldResource) {
         self.resources.push(held);
+    }
+
+    /// Withholds, for this life, a capability the module declared it gives
+    /// (`ModuleDeclarations::capability`): the host does not announce it while this life runs.
+    /// One the module did not declare fails the installation (`module.capability_unknown`).
+    pub fn withhold_capability(&mut self, name: &'static str) {
+        self.withheld.push(name);
+    }
+
+    /// The capabilities withheld for this life.
+    pub fn withheld(&self) -> &[&'static str] {
+        &self.withheld
     }
 
     /// The resources registered.

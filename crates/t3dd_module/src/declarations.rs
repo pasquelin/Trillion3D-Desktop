@@ -55,6 +55,7 @@ pub struct ModuleDeclarations {
     stop_wait: Option<&'static str>,
     keyed_sets: Vec<DeclaredKeys>,
     codes: Vec<&'static [&'static ErrorCode]>,
+    capabilities: Vec<&'static str>,
 }
 
 impl ModuleDeclarations {
@@ -157,6 +158,13 @@ impl ModuleDeclarations {
         self.codes.push(codes);
     }
 
+    /// A capability of the host the module gives once installed (`gpu`): the host announces
+    /// it while the module runs, unless its installation withholds it for that life
+    /// (`StartOutput::withhold_capability`).
+    pub fn capability(&mut self, name: &'static str) {
+        self.capabilities.push(name);
+    }
+
     /// The sets of commands, in the order declared.
     pub fn command_sets(&self) -> &[&'static CommandSet] {
         &self.commands
@@ -202,6 +210,11 @@ impl ModuleDeclarations {
         &self.read_facts
     }
 
+    /// The capabilities it gives once installed, in the order declared.
+    pub fn capabilities(&self) -> &[&'static str] {
+        &self.capabilities
+    }
+
     /// Its sets of keys, in the order declared.
     pub fn keyed_sets(&self) -> &[DeclaredKeys] {
         &self.keyed_sets
@@ -233,6 +246,7 @@ impl ModuleDeclarations {
             && self.read_facts == other.read_facts
             && self.stop_wait == other.stop_wait
             && self.keyed_sets == other.keyed_sets
+            && self.capabilities == other.capabilities
             && self.codes.len() == other.codes.len()
             && self
                 .codes

@@ -15,6 +15,7 @@ use super::history::{ChangeCause, RecordedState};
 use super::prepare_job::{Outcome, PrepareJob};
 use super::{ModuleHost, Phase, step_failed};
 use crate::contract::ServiceContext;
+use crate::declarations::ModuleDeclarations;
 use crate::opener::ModuleOpener;
 use crate::output::{LeftOver, StartOutput, StopContext};
 use crate::prepare::PrepareInputs;
@@ -547,7 +548,15 @@ impl ModuleHost {
         };
         let name = module.present.name;
         let mut output = StartOutput::new();
-        match prepared.install(ctx, &mut output) {
+        let installed = prepared.install(ctx, &mut output).and_then(|running| {
+            match undeclared_withheld(&module.declarations, &output) {
+                // Never stopped: it has done nothing yet but its installation, which the host
+                // undoes.
+                Some(capability) => Err(capability_unknown(name, capability)),
+                None => Ok(running),
+            }
+        });
+        match installed {
             Ok(mut running) => {
                 for &set in module.declarations.setting_sets() {
                     if let Ok(Some(copy)) = copy_of(ctx, set) {
@@ -640,6 +649,32 @@ impl ModuleHost {
         }
         report
     }
+}
+
+/// The first capability `output` withholds that `declared` does not give.
+fn undeclared_withheld(
+    declared: &ModuleDeclarations,
+    output: &StartOutput,
+) -> Option<&'static str> {
+    output
+        .withheld()
+        .iter()
+        .copied()
+        .find(|withheld| !declared.capabilities().contains(withheld))
+}
+
+/// The error of an installation of `module` that withholds `capability`, which it does not
+/// give.
+fn capability_unknown(module: ModuleName, capability: &str) -> EngineError {
+    EngineError::new(
+        crate::codes::CAPABILITY_UNKNOWN,
+        t3dd_base::message!(
+            "the module {module} withholds the capability {capability}, which it does not declare it gives",
+            module = module.0,
+            capability = capability;
+            hint = "declare the capability with ModuleDeclarations::capability"
+        ),
+    )
 }
 
 /// The cause of a change asked by `invocation`: a command, or the start of the host for none.

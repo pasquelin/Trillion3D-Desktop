@@ -71,6 +71,10 @@ t3dd_base::error_code!(
     /// sets declares.
     pub STOP_WAIT_UNKNOWN = "module.stop_wait_unknown"
 );
+t3dd_base::error_code!(
+    /// An installation withholds a capability its module did not declare it gives.
+    pub CAPABILITY_UNKNOWN = "module.capability_unknown"
+);
 
 /// Every code of the domain `module`.
 pub static ALL: &[&ErrorCode] = &[
@@ -89,4 +93,5 @@ pub static ALL: &[&ErrorCode] = &[
     &FACT_NOT_DECLARED,
     &HANDLE_REVOKED,
     &STOP_WAIT_UNKNOWN,
+    &CAPABILITY_UNKNOWN,
 ];

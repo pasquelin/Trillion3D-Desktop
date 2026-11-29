@@ -536,3 +536,85 @@ fn a_failed_requirement_leaves_its_dependents_off() -> Outcome {
     scheduler.stop();
     Ok(())
 }
+
+/// A module that gives two capabilities and withholds `withholds` at its installation.
+struct Capable {
+    withholds: &'static str,
+}
+
+impl ModuleDefinition for Capable {
+    fn declare(&self) -> Result<ModuleDeclarations, t3dd_base::EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.capability("test_draw");
+        declared.capability("test_sound");
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut t3dd_module::PrepareContext<'_>,
+    ) -> Result<Box<dyn t3dd_module::PreparedModule>, t3dd_base::EngineError> {
+        Ok(Box::new(Capable {
+            withholds: self.withholds,
+        }))
+    }
+}
+
+impl t3dd_module::PreparedModule for Capable {
+    fn install(
+        self: Box<Self>,
+        _ctx: &mut ServiceContext<'_>,
+        output: &mut t3dd_module::StartOutput,
+    ) -> Result<Box<dyn t3dd_module::RunningModule>, t3dd_base::EngineError> {
+        output.withhold_capability(self.withholds);
+        Ok(self)
+    }
+}
+
+impl t3dd_module::RunningModule for Capable {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+
+    fn stop(self: Box<Self>, _context: &mut t3dd_module::StopContext<'_>) {}
+}
+
+static WITHHOLDING: Capable = Capable {
+    withholds: "test_draw",
+};
+static P_WITHHOLDING: PresentModule = present("withholding", &[], &WITHHOLDING);
+static OVERREACHING: Capable = Capable {
+    withholds: "test_fly",
+};
+static P_OVERREACHING: PresentModule = present("overreaching", &[], &OVERREACHING);
+
+/// A capability withheld by an installation is not among those the modules installed give;
+/// the others are, while the module runs and no longer once it stopped. Withholding one the
+/// module does not give fails its installation.
+#[test]
+fn a_withheld_capability_is_absent() -> Outcome {
+    let scheduler = scheduler()?;
+    let commands = commands()?;
+    let mut host = prepared_host(&[&P_WITHHOLDING], true, &scheduler, &commands)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext {
+        track: TRACK,
+        world: &mut world,
+    };
+    host.install_all(&mut ctx)?;
+    let mut given = Vec::new();
+    host.capabilities(&mut given);
+    assert_eq!(given, ["test_sound"]);
+    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    given.clear();
+    host.capabilities(&mut given);
+    assert!(given.is_empty(), "{given:?}");
+
+    let mut host = prepared_host(&[&P_OVERREACHING], true, &scheduler, &commands)?;
+    let Err(error) = host.install_all(&mut ctx) else {
+        return Err("an installation withholding an undeclared capability succeeded".into());
+    };
+    assert_eq!(error.code, codes::STEP_FAILED);
+    assert!(error.to_string().contains("overreaching"), "{error}");
+    assert_eq!(host.state_of("overreaching"), Some(ModuleState::Off));
+    scheduler.stop();
+    Ok(())
+}

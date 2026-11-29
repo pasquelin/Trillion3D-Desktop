@@ -259,6 +259,23 @@ impl ModuleHost {
             .collect()
     }
 
+    /// Writes into `into` the capabilities the modules installed give: those each declares,
+    /// less those its installation withheld for this life. What the facade adds to the
+    /// capabilities of the kind of host, at an installation or a stop only.
+    pub fn capabilities(&self, into: &mut Vec<&'static str>) {
+        for module in &self.modules {
+            if matches!(module.phase, Phase::On(_)) {
+                into.extend(
+                    module
+                        .declarations
+                        .capabilities()
+                        .iter()
+                        .filter(|given| !module.record.withheld().contains(given)),
+                );
+            }
+        }
+    }
+
     /// The state of the module `name`, as the commands read it.
     pub fn state_of(&self, name: &str) -> Option<crate::state::ModuleState> {
         self.board.state_of(name)
