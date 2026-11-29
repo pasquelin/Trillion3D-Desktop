@@ -38,10 +38,10 @@ const GIT_ANSWER: Shape<'static> = Shape::of("the answer of `git rev-parse`");
 /// of its content. It tells two contents apart; it protects nothing, and needs not to.
 const FINGERPRINT_ALGORITHM: &str = "fnv1a-64";
 
-/// Starting value of an FNV-1a 64-bit hash, fixed by its definition.
+/// Fixed (standard): the starting value of an FNV-1a 64-bit hash, fixed by its definition.
 const FINGERPRINT_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 
-/// Multiplier of an FNV-1a 64-bit hash, fixed by its definition.
+/// Fixed (standard): the multiplier of an FNV-1a 64-bit hash, fixed by its definition.
 const FINGERPRINT_PRIME: u64 = 0x0100_0000_01b3;
 
 /// Where and when a measure ran.
@@ -89,7 +89,7 @@ impl Provenance {
 
     /// The members the provenance adds to the result of a measure, in order, with the
     /// linker the build links with.
-    pub fn to_json(&self, linker: &Linker) -> [(&'static str, Value); 7] {
+    pub fn to_json(&self, linker: &Linker) -> Vec<(&'static str, Value)> {
         let environment = document::object(
             self.environment
                 .iter()
@@ -100,7 +100,7 @@ impl Provenance {
             .iter()
             .map(ConfigurationFile::to_json)
             .collect();
-        [
+        vec![
             ("date", document::string(self.date.as_str())),
             ("commit", document::string(self.commit.as_str())),
             (
@@ -245,7 +245,8 @@ pub fn tree_changes(root: &Path) -> Result<Vec<String>> {
 /// a space and a path; a renamed or copied file is followed by the path it came from,
 /// which is not recorded.
 fn changed_paths(status: &str) -> Vec<String> {
-    /// Letters of state, then a space, before the path of an entry.
+    /// Fixed (format): the letters of state, then a space, before the path of an entry, as
+    /// `git status --porcelain=v1` writes them.
     const STATE_WIDTH: usize = 3;
     let mut paths = Vec::new();
     let mut entries = status.split('\0').filter(|entry| !entry.is_empty());
@@ -339,12 +340,12 @@ mod platform {
     use crate::process;
 
     /// What the power tool is asked for the thermal state of the machine.
-    const THERMAL_STATE_QUERY: [&str; 2] = ["-g", "therm"];
+    const THERMAL_STATE_QUERY: &[&str] = &["-g", "therm"];
 
     /// The tool that runs a developer tool of the system, and what it runs: the linker,
     /// asked for its version.
     const DEVELOPER_TOOL_RUNNER: &str = "xcrun";
-    const LINKER_VERSION_QUERY: [&str; 2] = ["ld", "-v"];
+    const LINKER_VERSION_QUERY: &[&str] = &["ld", "-v"];
 
     /// The C compiler of the system, and what asks it for its version.
     const C_COMPILER: &str = "cc";
@@ -403,7 +404,8 @@ mod platform {
         )
     }
 
-    /// Names asked from the kernel: the model of the machine, its processor, its memory.
+    /// Fixed (standard): the names asked from the kernel of macOS, as `sysctl` names them: the
+    /// model of the machine, its processor, its memory.
     const KERNEL_STATE_NAMES: [&str; 3] = ["hw.model", "machdep.cpu.brand_string", "hw.memsize"];
 
     /// What separates a name from its value in the answer of the kernel.
@@ -415,18 +417,18 @@ mod platform {
     /// The power tool, and what it is asked: where the power comes from, then the
     /// settings in use.
     const POWER_TOOL: &str = "pmset";
-    const POWER_SOURCE_QUERY: [&str; 2] = ["-g", "batt"];
-    const POWER_SETTINGS_QUERY: [&str; 1] = ["-g"];
+    const POWER_SOURCE_QUERY: &[&str] = &["-g", "batt"];
+    const POWER_SETTINGS_QUERY: &[&str] = &["-g"];
 
     /// The power sources the power tool names, and how a result names them.
-    const POWER_SOURCES: [(&str, &str); 2] = [
+    const POWER_SOURCES: &[(&str, &str)] = &[
         ("AC Power", super::MAINS_POWER_SOURCE),
         ("Battery Power", "battery"),
     ];
 
     /// The settings that select the energy mode, by the release of the system that prints
     /// them, and the value of each that means the low-power mode.
-    const ENERGY_MODE_SETTINGS: [(&str, &str); 2] = [("powermode", "1"), ("lowpowermode", "1")];
+    const ENERGY_MODE_SETTINGS: &[(&str, &str)] = &[("powermode", "1"), ("lowpowermode", "1")];
 
     pub(super) fn facts() -> PlatformFacts {
         let kernel = process::lenient_output(Command::new("sysctl").args(KERNEL_STATE_NAMES))

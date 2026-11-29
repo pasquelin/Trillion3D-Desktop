@@ -9,6 +9,10 @@ pub(crate) mod error;
 pub(crate) mod frozen;
 pub(crate) mod rules;
 
+use crate::event::EventKey;
+use crate::registry::error::EcsError;
+use crate::resource::ResourceKey;
+
 /// Whether this build has the option `rollback`: read once, when the types are frozen.
 pub const ROLLBACK_BUILT: bool = cfg!(feature = "rollback");
 
@@ -55,4 +59,169 @@ impl ArchetypeId {
     pub(crate) fn index(self) -> usize {
         usize::try_from(self.0).unwrap_or(usize::MAX)
     }
+}
+
+/// How the keys of the types of a world become those of new types (`World::rekey`): for each
+/// type of the old freeze, its key in the new one, found by its stable name or a former name;
+/// `None` for a type the new freeze forgets. Read only: what an observer of the structure that
+/// keeps a key reads (`StructureObserver::rekeyed`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct KeyMap {
+    /// The new key of each type of component, by old key.
+    components: Box<[Option<ComponentKey>]>,
+    /// The new key of each type of resource, by old key.
+    resources: Box<[Option<ResourceKey>]>,
+    /// The new key of each type of event, by old key.
+    events: Box<[Option<EventKey>]>,
+    /// The old key of each type of component, by new key: `None` for a type new.
+    components_from: Box<[Option<ComponentKey>]>,
+    /// The old key of each type of resource, by new key.
+    resources_from: Box<[Option<ResourceKey>]>,
+    /// The old key of each type of event, by new key.
+    events_from: Box<[Option<EventKey>]>,
+}
+
+/// What the types of a world given new keys kept, added and forgot, and what was renumbered
+/// (`World::rekey`). The types count the components, the resources and the events.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct RekeyReport {
+    /// The types found again in the new freeze, by their stable names or a former name.
+    pub types_kept: u32,
+    /// The types of the new freeze the old one did not have: each with an empty store.
+    pub types_added: u32,
+    /// The types of the old freeze the new one does not have, of which the world held nothing.
+    pub types_forgotten: u32,
+    /// The archetypes whose keys were renumbered: every archetype of the world.
+    pub archetypes: u32,
+    /// The records of the structure log written again at the new keys.
+    pub log_records: u64,
+    /// Those of them whose type the new freeze forgets: kept, they name no type, never the
+    /// type that took the key of theirs. A reader of the log by stable name reads them so.
+    pub log_records_without_type: u64,
+}
+
+/// One kind of key, both ways: the new key of each old one, the old key of each new one.
+pub(crate) struct KeyTable<K> {
+    /// The new key, by old key.
+    pub(crate) to: Box<[Option<K>]>,
+    /// The old key, by new key.
+    pub(crate) from: Box<[Option<K>]>,
+}
+
+impl KeyTable<usize> {
+    /// The table of the keys of these ranks, each made by `key` from its rank of 16 bits;
+    /// `Full` past them.
+    pub(crate) fn keyed<K>(&self, key: fn(u16) -> K) -> Result<KeyTable<K>, EcsError> {
+        let keys = |ranks: &[Option<usize>]| -> Result<Box<[Option<K>]>, EcsError> {
+            ranks
+                .iter()
+                .map(|rank| rank.map(|at| u16::try_from(at).map(key)).transpose())
+                .collect::<Result<_, _>>()
+                .map_err(|_| EcsError::Full)
+        };
+        Ok(KeyTable {
+            to: keys(&self.to)?,
+            from: keys(&self.from)?,
+        })
+    }
+}
+
+impl KeyMap {
+    /// The map of the three kinds of keys.
+    pub(crate) fn new(
+        components: KeyTable<ComponentKey>,
+        resources: KeyTable<ResourceKey>,
+        events: KeyTable<EventKey>,
+    ) -> Self {
+        Self {
+            components: components.to,
+            resources: resources.to,
+            events: events.to,
+            components_from: components.from,
+            resources_from: resources.from,
+            events_from: events.from,
+        }
+    }
+
+    /// The new key of the type of component of the old key `old`; `None` for a type forgotten,
+    /// or a key the old freeze did not give.
+    pub fn component(&self, old: ComponentKey) -> Option<ComponentKey> {
+        self.components.get(old.index()).copied().flatten()
+    }
+
+    /// The new key of the resource of the old key `old`; `None` for one forgotten.
+    pub fn resource(&self, old: ResourceKey) -> Option<ResourceKey> {
+        self.resources.get(old.index()).copied().flatten()
+    }
+
+    /// The new key of the type of event of the old key `old`; `None` for one forgotten.
+    pub fn event(&self, old: EventKey) -> Option<EventKey> {
+        self.events.get(old.index()).copied().flatten()
+    }
+
+    /// The old key of each type of component, by new key: `None` for a type new.
+    pub(crate) fn components_from(&self) -> &[Option<ComponentKey>] {
+        &self.components_from
+    }
+
+    /// The old key of each type of event, by new key: `None` for a type new.
+    pub(crate) fn events_from(&self) -> &[Option<EventKey>] {
+        &self.events_from
+    }
+
+    /// What was kept, added and forgotten: the components, the resources and the events
+    /// together.
+    pub(crate) fn counts(&self) -> (u32, u32, u32) {
+        let count = |found: usize| u32::try_from(found).unwrap_or(u32::MAX);
+        let kept = self.components.iter().flatten().count()
+            + self.resources.iter().flatten().count()
+            + self.events.iter().flatten().count();
+        let added = none_in(&self.components_from)
+            + none_in(&self.resources_from)
+            + none_in(&self.events_from);
+        let forgotten =
+            none_in(&self.components) + none_in(&self.resources) + none_in(&self.events);
+        (count(kept), count(added), count(forgotten))
+    }
+
+    /// Gives `old`, a table by key of component, the table `new` made beside it with a value
+    /// for each new key, each value of `old` moved first to its place by new key in `new`:
+    /// what is dropped with the old table is what held the place of the types forgotten, and
+    /// the values `new` had for the types kept. Only exchanges and an assignment: nothing that
+    /// can fail, nothing allocated.
+    pub(crate) fn take_components<T, C: AsMut<[T]>>(&self, old: &mut C, new: C) {
+        take_from(&self.components_from, ComponentKey::index, old, new);
+    }
+
+    /// The same, for a table by key of resource.
+    pub(crate) fn take_resources<T, C: AsMut<[T]>>(&self, old: &mut C, new: C) {
+        take_from(&self.resources_from, ResourceKey::index, old, new);
+    }
+
+    /// The same, for a table by key of event.
+    pub(crate) fn take_events<T, C: AsMut<[T]>>(&self, old: &mut C, new: C) {
+        take_from(&self.events_from, EventKey::index, old, new);
+    }
+}
+
+/// The places of `table` that hold no key.
+fn none_in<K>(table: &[Option<K>]) -> usize {
+    table.iter().filter(|key| key.is_none()).count()
+}
+
+/// Exchanges each place of `new` with the place of `old` its old key, in `from`, names, then
+/// gives `old` the table `new`.
+fn take_from<K: Copy, T, C: AsMut<[T]>>(
+    from: &[Option<K>],
+    index: impl Fn(K) -> usize,
+    old: &mut C,
+    mut new: C,
+) {
+    let places = old.as_mut();
+    for (place, from) in new.as_mut().iter_mut().zip(from) {
+        if let Some(before) = from.and_then(|key| places.get_mut(index(key))) {
+            core::mem::swap(place, before);
+        }
+    }
+    *old = new;
 }

@@ -67,8 +67,8 @@ pub use clock::{DEFAULT_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR, clock_step_ns};
 pub use cpu::{AtLevel, CpuLevel, at_level, machine_cpu};
 pub use date::{rfc3339_utc, utc_now, utc_stamp};
 pub use load_limit::{
-    CoreLevels, DERIVED, LoadLimit, ONE_CORE_PERCENT, SAME_LEVEL_PERCENT, load_limit_rule,
-    machine_core_levels,
+    CoreLevels, DERIVED, LEAST_LOAD_LIMIT_PERCENT, LoadLimit, ONE_CORE_PERCENT, SAME_LEVEL_PERCENT,
+    load_limit_rule, machine_core_levels,
 };
 pub use noise::{
     BELOW_THE_CLOCK, Gap, IN_THE_NOISE, NOISE_IQRS, noise_gap, noise_gap_of_means, noise_rule_text,
@@ -274,8 +274,19 @@ const TRIAL_OUTPUT: &str = "trial.json";
 const FAILED_OUTPUT: &str = "failed.json";
 /// Where a result that could not be written is kept, in the raw folder of its run.
 const UNWRITTEN_OUTPUT: &str = "unwritten.json";
-/// The shortest pause between two looks at the load: a pause of none would spin.
-const LEAST_POLL_SECONDS: u64 = 1;
+/// Setting bound (dev.bench.poll_seconds): the shortest pause between two looks at the load,
+/// [`POLL`]: a pause of none would spin. The build-time tool reads it as the least of the same
+/// setting.
+pub const LEAST_POLL_SECONDS: u64 = 1;
+/// Setting bound (dev.bench.listed_processes): the fewest busiest programs written in the
+/// conditions, [`LISTED`]: none, a result that lists no program. The build-time tool reads it
+/// as the least of the same setting.
+pub const LEAST_LISTED_PROCESSES: u64 = 0;
+/// Setting bound (dev.bench.thermal_pressure_limit): the highest limit of the thermal pressure,
+/// [`THERMAL_LIMIT`]: the highest level a system the benches read gives, 4 on macOS (critical;
+/// Linux and Android give 1 at most), so that a higher limit would admit nothing more. The
+/// build-time tool reads it as the most of the same setting.
+pub const MOST_THERMAL_PRESSURE_LIMIT: u64 = 4;
 
 /// A setting of the machine side: the variable a bench sets it by, its key among the settings
 /// of the build-time tool (`dev.bench.<key>`), the same setting, and its default, written once
@@ -432,6 +443,17 @@ fn whole_setting_in(lookup: Lookup, name: &str, default: u64, least: u64) -> Res
     Ok(value)
 }
 
+/// The value `value` of the machine setting `setting`, at most `most`.
+fn at_most(setting: SettingName, value: u64, most: u64) -> Result<u64, Stop> {
+    if value > most {
+        return Err(Stop::Usage(format!(
+            "{} must be at most {most}, not {value}",
+            setting.variable
+        )));
+    }
+    Ok(value)
+}
+
 /// The whole number `text` of the setting `name`.
 fn whole(name: &str, text: &str) -> Result<u64, Stop> {
     text.parse()
@@ -484,7 +506,8 @@ impl MachineSettings {
         let load_text = text_of(lookup, LOAD_LIMIT)?;
         let load_limit = LoadLimit::parse(&load_text).ok_or_else(|| {
             Stop::Usage(format!(
-                "{} must be {DERIVED} or a whole number, at least 1, not '{load_text}'",
+                "{} must be {DERIVED} or a whole number, at least {LEAST_LOAD_LIMIT_PERCENT}, not \
+                 '{load_text}'",
                 LOAD_LIMIT.variable
             ))
         })?;
@@ -510,9 +533,13 @@ impl MachineSettings {
             allow_compilers,
             compilers: list_setting(lookup, COMPILERS)?,
             tools: list_setting(lookup, TOOLS)?,
-            listed: usize::try_from(whole_of(LISTED, 0)?)
+            listed: usize::try_from(whole_of(LISTED, LEAST_LISTED_PROCESSES)?)
                 .map_err(|_| Stop::Usage(format!("{} is too large", LISTED.variable)))?,
-            thermal_limit: whole_of(THERMAL_LIMIT, 0)?,
+            thermal_limit: at_most(
+                THERMAL_LIMIT,
+                whole_of(THERMAL_LIMIT, 0)?,
+                MOST_THERMAL_PRESSURE_LIMIT,
+            )?,
         })
     }
 

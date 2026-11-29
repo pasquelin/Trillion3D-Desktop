@@ -38,8 +38,12 @@
 
 set -u
 
+# The status the script exits with for a command line it does not understand: `xtask` reads it
+# by its constant `SCRIPT_USAGE_STATUS`, which a test compares with this line.
+usage_status=2
+
 root="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$root" || exit 2
+cd "$root" || exit "$usage_status"
 
 # Warnings are refused by Cargo itself (`build.warnings`), for every compiler it drives
 # on the workspace's own crates (rustc, clippy and rustdoc) and, since Cargo 1.100 (the
@@ -50,7 +54,7 @@ export CARGO_BUILD_WARNINGS=deny
 
 # The steps a run without argument takes, in this order. They are what a lot passes
 # before its merge: none of them depends on data that changes without a commit.
-default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity conformity deny crate-graph math-api release"
+default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph math-api hardcoded release"
 
 # Steps that run only when named: `advisories`, `build-time-tool`, `web-target` and
 # `mobile-targets` each in a job of its own in the CI, `bench` never in the CI (see the
@@ -146,12 +150,15 @@ profiling_full() {
 }
 
 # Lints, then tests, the settings as a shipped game builds them: without their default
-# features, so without the files of the author. The other steps build every crate with its
+# features, so without the files of the author; then their graph without options holds neither
+# toml_edit nor toml_parser (reglages.md, amendment 19, point 25). The other steps build every crate with its
 # default features or with all of them: the code and the tests written for that build
 # (`#[cfg(not(feature = "author-files"))]`) would never be checked.
 settings_no_default() {
     cargo clippy --package t3dd_settings --no-default-features --all-targets \
-        && cargo test --package t3dd_settings --no-default-features
+        && cargo test --package t3dd_settings --no-default-features \
+        && cargo xtask call dev.bare_graph.check --arg package t3dd_settings \
+            --arg refused toml_edit --arg refused toml_parser
 }
 
 # Runs the ignored test of the package `$1` whose whole path is `$2`, alone, and fails
@@ -262,8 +269,8 @@ step() {
             shown="cargo test --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument)"
             set -- with_permitted_features cargo test --workspace --exclude xtask ;;
         settings-no-default)
-            description="lints and tests of t3dd_settings without its default features (a shipped game: no file of the author)"
-            shown="cargo clippy --all-targets, then cargo test, --package t3dd_settings --no-default-features"
+            description="lints and tests of t3dd_settings without its default features (a shipped game: no file of the author), then its graph without options"
+            shown="cargo clippy --all-targets, then cargo test, --package t3dd_settings --no-default-features; then cargo xtask call dev.bare_graph.check (t3dd_settings; toml_edit, toml_parser refused)"
             set -- settings_no_default ;;
         doc)
             description="documentation of the workspace's crates, every feature permitted on this system on, warnings refused"
@@ -292,6 +299,15 @@ step() {
         math-api)
             description="no public signature of the maths crate names a library it wraps (glam, wide, ultraviolet)"
             set -- cargo xtask call dev.math_api.check ;;
+        hardcoded)
+            # Blocking from its entry (DEC-108, DEC-224): no argument, so the values of the
+            # project, versioned and reviewed (docs/design/workspace.md §15.4).
+            description="no value of behaviour written as a literal under the paths of dev.hardcoded.paths, the tests left out"
+            set -- cargo xtask call dev.hardcoded.check ;;
+        settings-coverage)
+            description="coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone, built as the step test-all-features builds the workspace, the games checked by the tool t3dd once a game and the tool exist, the constants of settings joined; no report written, the result holding what it holds"
+            shown="cargo xtask call dev.settings_coverage.check --arg write_report false; its test: cargo test --locked --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument) --test commands_coverage -- --ignored --exact settings_coverage --show-output"
+            set -- cargo xtask call dev.settings_coverage.check --arg write_report false ;;
         command-parity)
             description="parity of the commands of the tooling: the catalogue follows its schema; each command in it, its help and its gate; the tools of MCP follow the catalogue"
             shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask, then test parity_mcp_schemas of t3dd_mcp (--test surface)"
@@ -364,7 +380,7 @@ else
         if ! step "$argument" describe >/dev/null; then
             printf 'unknown step `%s`. Steps: %s %s\n' "$argument" "$default_steps" \
                 "$on_demand_steps" >&2
-            exit 2
+            exit "$usage_status"
         fi
         requested="$requested $argument"
     done

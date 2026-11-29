@@ -365,6 +365,14 @@ impl RunVersions {
         }
     }
 
+    /// Forgets every node registered: the types of the world were given new keys
+    /// (`World::rekey`), and a node built for the old ones is refused at its binding
+    /// (`ecs.types_changed`), so that none is told of a step it will never run. The room of
+    /// the list stays.
+    pub(crate) fn forget_nodes(&mut self) {
+        self.rewinds.get_mut().clear();
+    }
+
     /// The steps the world opened.
     pub(crate) fn steps(&self) -> u64 {
         self.steps.load(Ordering::Acquire)

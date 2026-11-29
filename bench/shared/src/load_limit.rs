@@ -16,6 +16,11 @@ use serde_json::{Value, json};
 /// One core, in percent of a core: the unit of a load as `ps` gives it.
 pub const ONE_CORE_PERCENT: u64 = 100;
 
+/// Setting bound (dev.bench.load_limit_percent): the least limit given, in percent of one core:
+/// a limit of none would never let a run start. The build-time tool reads it as the least of
+/// the same setting.
+pub const LEAST_LOAD_LIMIT_PERCENT: u64 = 1;
+
 /// The word that asks for the rule, in place of a number, in the setting of the limit.
 pub const DERIVED: &str = "auto";
 
@@ -49,18 +54,19 @@ pub fn load_limit_rule(levels: &[u64]) -> u64 {
 pub enum LoadLimit {
     /// The rule on the levels of the machine ([`load_limit_rule`]), read when the run starts.
     Derived,
-    /// A limit given, in percent of one core: at least 1.
+    /// A limit given, in percent of one core: at least [`LEAST_LOAD_LIMIT_PERCENT`].
     Given(u64),
 }
 
 impl LoadLimit {
-    /// The setting written `text`: [`DERIVED`] or a whole number, at least 1; `None` otherwise.
+    /// The setting written `text`: [`DERIVED`] or a whole number, at least
+    /// [`LEAST_LOAD_LIMIT_PERCENT`]; `None` otherwise.
     pub fn parse(text: &str) -> Option<Self> {
         if text == DERIVED {
             return Some(Self::Derived);
         }
         match text.parse::<u64>() {
-            Ok(percent) if percent >= 1 => Some(Self::Given(percent)),
+            Ok(percent) if percent >= LEAST_LOAD_LIMIT_PERCENT => Some(Self::Given(percent)),
             _ => None,
         }
     }

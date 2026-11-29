@@ -31,6 +31,7 @@ use super::variant::{SideNodes, StepVariant};
 use crate::clock::SimClock;
 use crate::conductor::TrackHook;
 use crate::family::{Families, FamilyNode, FamilyNodes, FamilyReads, FamilySteps, unknown_family};
+use crate::idle::{AwakeSystems, SleepRule};
 use crate::track::FrameError;
 
 /// Fixed (structure): the graph of the steps among the graphs a world prepares
@@ -137,7 +138,7 @@ impl StepTemplate {
         let StepVariant {
             actions,
             side_nodes: SideNodes(mut side_nodes),
-            sleep_decided: _,
+            sleep_decided,
             publish: _,
         } = self.variant;
         let families = self.families;
@@ -169,6 +170,7 @@ impl StepTemplate {
         let mut written_ranks: Vec<u32> = Vec::new();
         let mut spec = GraphSpec::new(STEP_GRAPH_NAME, Vec::new());
         let mut gathered = GraphSystems::new(id, target.types);
+        let mut awake = AwakeSystems::default();
         // Node 1 takes the first rank; its task is made once the count of nodes is known.
         spec.nodes.push(NodeSpec::new(
             BOUNDARY_NODE,
@@ -185,6 +187,7 @@ impl StepTemplate {
             let mut placing = Placing {
                 spec: &mut spec,
                 gathered: &mut gathered,
+                awake: &mut awake,
                 target,
                 index: &index,
                 families: &families,
@@ -224,9 +227,13 @@ impl StepTemplate {
         }
         #[cfg(test)]
         let written = executed.clone();
+        let keeping_awake = awake.take_names();
         spec.nodes.push(template_node(
             CLOSING_NODE,
-            Box::new(ClosingNode { executed }),
+            Box::new(ClosingNode {
+                executed,
+                sleep: SleepRule::new(sleep_decided, awake),
+            }),
         ));
         if let Some(first) = spec.nodes.first_mut() {
             *first = template_node(
@@ -244,6 +251,7 @@ impl StepTemplate {
             systems: gathered,
             families,
             layout,
+            keeping_awake,
             #[cfg(test)]
             written,
         })
@@ -524,6 +532,8 @@ struct OrderUnit {
 struct Placing<'p, 't> {
     spec: &'p mut GraphSpec,
     gathered: &'p mut GraphSystems,
+    /// The systems placed that keep the track awake.
+    awake: &'p mut AwakeSystems,
     target: &'p StepTarget<'t>,
     index: &'p OrderIndex<'p>,
     families: &'p Families,
@@ -576,6 +586,7 @@ impl Placing<'_, '_> {
         self.gathered
             .add(rank, system.decl, &built)
             .map_err(|error| errors::of_system(error, system.decl.name))?;
+        self.awake.note(&built, system.presence.as_ref());
         if built.left_out() {
             return Ok(None);
         }
@@ -893,11 +904,18 @@ pub struct StepGraph {
     systems: GraphSystems,
     families: Families,
     layout: Vec<FamilyNodes>,
+    keeping_awake: Vec<&'static str>,
     #[cfg(test)]
     written: NodeSet,
 }
 
 impl StepGraph {
+    /// The systems of the graph that keep its track awake, by their names, in the order they
+    /// were placed: what `frame.status` says keeps a track awake.
+    pub fn systems_keeping_awake(&self) -> &[&'static str] {
+        &self.keeping_awake
+    }
+
     /// The nodes whose writes node 10 reads: kept in the tests only, the shipped graph holds
     /// them in node 10 alone.
     #[cfg(test)]
