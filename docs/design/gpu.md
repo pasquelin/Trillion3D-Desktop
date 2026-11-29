@@ -7050,7 +7050,7 @@ ajouté : `gpu.pools.max_per_queue` (87 lignes de réglages, 93 clés). Aucun co
 
 **Amendement 9 (2026-11-29, DEC-258, décision du mainteneur)** : la fenêtre d'abord. Au §14, « attend la porte de P1 » ne vaut plus pour les lots du chemin de la première fenêtre que ce design possède : `gpu-L1` à `gpu-L4` et `metal-L1`. Chacun part dès que ce qu'il emploie est fusionné dans `develop`, ou depuis la branche du lot dont il dépend une fois ce lot passé par un tour de relecture complète (il ne fusionne alors qu'après lui). Les autres lots de ce design attendent toujours la porte de P1. Rien d'autre ne change : chaque lot garde sa relecture complète, sa conformité et ses contrôles ; l'ordre et l'état de chaque lot du chemin sont dans `docs/plan/P2-lots.md`.
 
-**Amendement 10 (2026-11-29, validé par DEC-233)** : ce que demandent les quatre arrêts de l'auteur de `gpu-L1`, la conformité courte de son premier temps (conforme après retouches : aucun bloquant, quatre majeurs), le contrat des modules repris (`core.md` amendement 25 points 88 à 114) et deux arrêts de l'auteur de `metal-pont-L1`. Le contrat d'un backend grandit d'un trait par lot ; les capacités d'un appareil ont une seule source ; un chemin est un octet et chaque case de la table une chaîne de maillons ; le calcul asynchrone n'est jamais présumé ; une colonne de console ; la forme texte du choix de la carte ; **une crate neuve, `t3dd_gpu_module`** (lignes 28 à 30), relie le module aux réalisations de chaque plateforme sans dépendance en boucle. Codes neufs : `gpu.no_usable_adapter`, `gpu.backend_absent` (`gpu.unknown_queue`, déjà au §9, sert aussi `take_background_pool`) ; aucun réglage neuf ; aucun coût de plus par image. Lots : `gpu-L1` à `gpu-L4`, `gpu-L8`, `metal-L1`, `metal-pont-L1`. Conformité : conforme après retouches (aucun bloquant, un majeur, quatorze mineurs), **levés par les lignes 35 à 54, versées le 2026-11-29** ; les textes qu'elles corrigent sont accordés en place. Le statut et le bloc « Validation » ne changent pas. **Lignes 55 à 62 versées le 2026-11-29** (sous Metal 4, des pièces ne se rouvrent qu'au retour de leur envoi : la marque de retour, son audit, ses essais, l'expérience à faire avant le code).
+**Amendement 10 (2026-11-29, validé par DEC-233)** : ce que demandent les quatre arrêts de l'auteur de `gpu-L1`, la conformité courte de son premier temps (conforme après retouches : aucun bloquant, quatre majeurs), le contrat des modules repris (`core.md` amendement 25 points 88 à 114) et deux arrêts de l'auteur de `metal-pont-L1`. Le contrat d'un backend grandit d'un trait par lot ; les capacités d'un appareil ont une seule source ; un chemin est un octet et chaque case de la table une chaîne de maillons ; le calcul asynchrone n'est jamais présumé ; une colonne de console ; la forme texte du choix de la carte ; **une crate neuve, `t3dd_gpu_module`** (lignes 28 à 30), relie le module aux réalisations de chaque plateforme sans dépendance en boucle. Codes neufs : `gpu.no_usable_adapter`, `gpu.backend_absent` (`gpu.unknown_queue`, déjà au §9, sert aussi `take_background_pool`) ; aucun réglage neuf ; aucun coût de plus par image. Lots : `gpu-L1` à `gpu-L4`, `gpu-L8`, `metal-L1`, `metal-pont-L1`. Conformité : conforme après retouches (aucun bloquant, un majeur, quatorze mineurs), **levés par les lignes 35 à 54, versées le 2026-11-29** ; les textes qu'elles corrigent sont accordés en place. Le statut et le bloc « Validation » ne changent pas. **Lignes 55 à 63 versées les 2026-11-29 et 30** (sous Metal 4, des pièces ne se rouvrent qu'au retour de leur envoi : la marque de retour, son audit, ses essais, l'expérience à faire avant le code).
 
 | # | Ce qui change | Où |
 |:--:|---------------|----|
@@ -7116,6 +7116,7 @@ ajouté : `gpu.pools.max_per_queue` (87 lignes de réglages, 93 clés). Aucun co
 | 60 | **Les textes accordés en place.** Au §3.10, remplacer « Une réserve ne se remet donc à zéro qu'une fois atteinte la dernière valeur de **ses** » par « Une réserve ne se remet donc à zéro qu'une fois finis, pour Metal, les derniers envois de **ses** », et « redonne, qu'une fois sa valeur atteinte (P38), et la destruction » par « redonne, qu'une fois son dernier envoi fini pour Metal (P38 : sous Metal 3, sa valeur atteinte ; sous Metal 4, le retour de l'envoi, amendement 10, ligne 55), et la destruction ». Dans la ligne P38, remplacer « remise à zéro seulement à compte nul et valeurs atteintes (M4 : « tous les command buffers dont la mémoire vient de cet allocateur sont finis », fiche `MTL4CommandAllocator.reset()`, lue le 2026-11-27 ; amendement 2, ligne 2) » par « remise à zéro seulement à compte nul et derniers envois finis pour Metal : sous Metal 3, valeur atteinte (aucun allocateur) ; sous Metal 4, **retour reçu** de l'envoi qui portait les pièces, lu dans sa marque de retour, la valeur atteinte seule ne suffisant pas (M4 : « tous les command buffers dont la mémoire vient de cet allocateur sont finis », fiche `MTL4CommandAllocator.reset()`, relue le 2026-11-29 ; amendement 2, ligne 2 ; amendement 10, lignes 55 et 56) ; essai `metal4_parts_reopen_only_after_their_commit_feedback` ». Dans la ligne P81, remplacer « La fiche `notify(_:atValue:block:)` (lue le 2026-11-27) ne dit ni la copie du bloc ni la retenue de l'écouteur : rien n'en dépend (amendement 2, ligne 6) ; essai `watcher_outlives_its_armed_notifications` » par « La fiche `notify(_:atValue:block:)` (lue le 2026-11-27) ne dit ni la copie du bloc ni la retenue de l'écouteur : rien n'en dépend (amendement 2, ligne 6) ; essai `watcher_outlives_its_armed_notifications`, qui attend le plancher du compte sous la seule borne de faute (amendement 10, ligne 58) ». Au §12, remplacer « `parts_coming_home_race_their_pool` (Metal 4 et Metal 3 ; amendement 8, ligne 32) » par « `parts_coming_home_race_their_pool` (Metal 4 et Metal 3 ; amendement 8, ligne 32), `metal4_parts_reopen_only_after_their_commit_feedback` (Metal 4 ; amendement 10, ligne 58) », « la faute « drapeau baissé avant la poussée » s'y voit en général, sans garantie à chaque lancement, ce que le rapport dit » par « la faute « drapeau baissé avant la poussée » s'y voit en général, sans garantie à chaque lancement, ce que le rapport dit ; sous Metal 4, l'essai passe mille lancements de suite, avec et sans la validation de Metal ; des pièces dont la valeur est atteinte mais dont le retour d'envoi n'est pas venu ne se rouvrent pas (amendement 10, ligne 58) », et « le veilleur survit à ses notifications ; » par « le veilleur survit à ses notifications (le compte revient au plancher, attendu sous la seule borne de faute, jamais en dessous ; amendement 10, ligne 58) ; ». Dans la ligne `metal-pont-L1` du §14, remplacer « `service_point_dropped_in_flight_keeps_the_set`, et un essai d'allocation » par « `service_point_dropped_in_flight_keeps_the_set`, la marque de retour des envois de Metal 4 et ses essais (amendement 10, lignes 55 à 59 : `metal4_parts_reopen_only_after_their_commit_feedback`, `parts_coming_home_race_their_pool` passé mille lancements de suite), et un essai d'allocation » | §3.10, §10 (P38, P81), §12, §14 |
 | 61 | **(relecture de `gpu-L1`, premier tour ; précise le §3.6 « Choix de l'adaptateur » et la ligne `gpu.adapter.choice` du §9) À égalité, la règle `auto` prend l'adaptateur au rang le plus bas de `gpu.adapter.list`.** Deux adaptateurs sont à égalité quand ils sont du même genre et qu'aucun ne pilote l'écran de la fenêtre, ou qu'aucun écran n'est donné. Les systèmes rangent en premier l'adaptateur qu'ils préfèrent : le rang le plus bas est celui-là. Coût : aucun, c'est le sens du parcours. Essai : `auto_takes_the_lowest_rank_on_a_tie` (`gpu-L1`), qui attend cet adaptateur-là, pas « l'un ou l'autre » | §3.6, §9, §12 |
 | 62 | **(`metal-pont-L1`, corrections du troisième tour ; accorde trois textes au code)** (a) L'essai `layer_frame_changes_without_animation` s'appelle `layer_resize_closes_its_transaction` : il garde la transaction refermée ; l'absence d'animation ne peut pas échouer sous macOS, où le système n'anime jamais cette couche, et la moitié des systèmes à écran tactile n'est pas lancée sur la machine de mesure : le rapport du lot le dit. (b) Dans la ligne 34, l'échéance de l'essai est de mille pas et demi : à mille pas justes, la faute « dormir au-delà de l'échéance » ne se voit pas. (c) Le cas de la ligne 54 (un tas envoyé sur une voie de retour gardée vit et n'est compté qu'une fois) est gardé par l'essai `heap_sent_to_a_kept_way_back_lives_and_is_counted_once` | §12 |
+| 63 | **(`gpu-L1`, corrections du premier tour de relecture ; complète le « Bloc S3 », précise le §3.5 et le §3.6)** (a) **`LinkSet` garde son champ privé.** Une réalisation, dans une autre crate, bâtit son jeu de maillons par `LinkSet::NONE.with(rank)` et le lit par `carries(rank)`, deux fonctions `const` ; un rang au-delà des huit bits n'ajoute rien. (b) **Les noms publics de `gpu-L1` que le « Bloc S3 » ne portait pas** sont dans le « Bloc de la ligne 63 », sous lui : ceux que lisent les réalisations pour bâtir leur profil, ceux que lisent le module et les essais des lots suivants, les constantes de réglage rendues publiques par la règle des valeurs en dur, et le backend de référence sous son option. `GpuCapabilities::paths()` est retiré : il rendait un `impl Trait`, interdit dans une signature publique entre crates. (c) **`queue_sync`** : sans file native autre que la principale, une fois lus les réglages `gpu.queue.*`, la ligne prend `folded_queue` au lieu de rester annoncée native. (d) **L'ordre des genres d'adaptateur de la règle `auto`** : carte séparée, puis intégrée, puis virtuelle, puis logicielle ; à égalité de genre, la ligne 61. Coût : aucun par image ; le choix d'une carte et l'ouverture ne se paient qu'à l'ouverture | §3.5, §3.6, §4 |
 
 **Bloc S1 de l'amendement 10** (lignes 2, 4, 35 et 38) : remplace, au §4, le bloc `DeviceBackend` ; ce qui touche aux identités et aux capacités est au bloc S3 :
 
@@ -7203,6 +7204,59 @@ impl GpuModule { pub const fn new(platform: &'static [Realization], reference: O
 pub fn take_background_pool(&self, queue: NativeQueue) -> Result<BackgroundPool, BackgroundRefusal>;
 pub enum BackgroundRefusal { Exhausted(PoolExhausted), Refused(BridgeError) }   // gpu.pool_exhausted, counted; gpu.unknown_queue, not counted
 impl BackgroundRefusal { pub fn code(&self) -> &'static str; }
+```
+
+**Bloc de la ligne 63** (les noms publics de `gpu-L1` hors du « Bloc S3 ») :
+
+```rust
+// read by the backends (metal-L1, vulkan-L1, d3d12-L1) to build their profile
+pub struct Link { pub path: PathId, pub metal4_only: bool }
+pub struct PathRow { /* fields private to the crate */ }
+impl PathRow { pub fn cell(&self, family: ApiFamily) -> &'static [Link]; }
+impl Technique {
+    pub const ALL: [Technique; 28];
+    pub const COUNT: usize;
+    pub const fn rank(self) -> usize;
+    pub fn row(self) -> &'static PathRow;
+    pub fn name(self) -> &'static str;                         // the commands, the messages
+    pub fn named(name: &str) -> Option<Technique>;             // gpu.capability.get (second step)
+}
+impl LinkSet { pub const NONE: LinkSet; pub const ALL: LinkSet; pub const fn with(self, rank: usize) -> LinkSet; pub const fn carries(self, rank: usize) -> bool; }
+impl PathState { pub fn path(self) -> Option<PathId>; }       // the path in use, None when blocked or off
+impl core::fmt::Display for PathId { /* its name */ }
+pub struct AdapterMemory { pub device_bytes: u64, pub budget_bytes: u64 }
+pub struct GpuLimits { pub resource_slots: u32, pub sampler_slots: u32, pub max_buffer_bytes: u64,
+                       pub max_texture_2d_side: u32, pub max_group_threads: u32, pub descriptor_bytes: u32 }
+// read by the module (facts, commands) and by the tests of the lots that follow
+impl GpuSystem { pub fn new(backend: Box<dyn GpuBackend>, os_version: Option<OsVersion>) -> Result<GpuSystem, GpuError>; }
+pub struct OsVersion { pub major: u16, pub minor: u16, pub patch: u16 }
+impl OsVersion { pub fn parse(text: &str) -> Option<OsVersion>; pub const fn packed(self) -> u64; }
+impl GpuDevice { pub fn adapter(&self) -> AdapterId; }
+impl GpuCapabilities { pub fn indirect_level(&self) -> u8; }  // the fact gpu.indirect_level, one field read
+impl AdapterKind { pub const fn as_str(self) -> &'static str; }
+impl GpuApiLevel { pub const fn as_str(self) -> &'static str; }  // the value of the fact gpu.api
+pub struct AdapterChange { pub added: Vec<AdapterId>, pub removed: Vec<AdapterId> }
+impl AdapterChange { pub fn is_empty(&self) -> bool; }
+impl core::fmt::Display for AdapterId { /* id:<x>, lowercase hexadecimal */ }
+impl core::fmt::Display for AdapterAsked { /* rank:<n> or id:<x> */ }
+pub struct PathForces(/* private */);                          // the type of DeviceOptions::paths; no public method
+pub struct PathSettingValues<'a> { pub queue: &'a GpuQueueSettings, pub tile: OnOffChoice, pub mesh: AutoOffChoice,
+                                   pub rays: AutoOffChoice, pub indirect_max_level: Option<u8>, pub force: &'a KeyedSetting<PathForceChoice> }
+impl PathSettingValues<'_> { pub fn forces(&self) -> Result<PathForces, &'static str>; }
+pub const PATH_FORCE_KEYS: &str;                              // "gpu_path_capabilities", for setting_keys (second step)
+// constants of settings: public by the rule of the hard-coded values (the `hardcoded` check)
+pub const ADAPTER_CHOICE_AUTO: &str;                          // default of gpu.adapter.choice
+pub const INDIRECT_MAX_LEVEL_LOWEST: u8;                      // bound of gpu.indirect.max_level
+pub const INDIRECT_MAX_LEVEL_HIGHEST: u8;                     // bound of gpu.indirect.max_level
+pub const INDIRECT_MAX_LEVEL_RULE_CAP: u8;                    // the rule's cap when the setting is empty
+pub mod codes { pub static ALL: &[&ErrorCode]; /* and one constant per code */ }
+// the reference backend (feature reference-backend), for the tests of this crate and of the next ones
+pub struct ReferenceBackend; impl ReferenceBackend { pub fn new(adapters: Vec<GpuAdapterInfo>) -> ReferenceBackend; }
+pub struct ReferenceDevice;
+impl ReferenceDevice { pub fn adapter(&self) -> AdapterId; pub fn capabilities(&self) -> &GpuCapabilities; pub fn runtime(&self) -> Option<&RuntimeConstraints>; }
+pub const ALL_LINKS: [LinkSet; Technique::COUNT];
+pub fn simulated_profile(column: ApiFamily, links: [LinkSet; Technique::COUNT]) -> CapabilityProfile;
+pub fn simulated_adapter(id: AdapterId, kind: AdapterKind, floor: FloorVerdict, profile: CapabilityProfile) -> Result<GpuAdapterInfo, NameError>;
 ```
 
 **Table des chemins de l'amendement 10** (lignes 5, 6 et 8 ; elle remplace, au §3.5, les noms des cases) :
