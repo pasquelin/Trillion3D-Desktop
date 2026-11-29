@@ -54,15 +54,18 @@ In this order, the strongest last:
    their levels, power, the four folders of the user, the resolution of the clock;
 2. `settings/project.toml` of the project, then `settings/platforms/<name>.toml` and
    `settings/profiles/<name>.toml`, in the order of their names;
-3. the files of `--settings-file`, then the values of `--set`;
-4. the player's file: for a host that is not a shipped game, one file per project, named by the
+3. the player's file: for a host that is not a shipped game, one file per project, named by the
    folder of the project, under the folder `setting.dev_user_dir` gives in the user's
-   configuration folder (`setting.describe setting.dev_user_dir` shows its rule). Its place is
-   computed once the files of the project and of the session are read, so that a value of
-   `setting.dev_user_dir` written in one of them takes effect. Empty — a system that gives no
-   configuration folder, or an author who writes it empty — there is no player's file: nothing
-   is read or written, and the journal says so. The project is known by the name of its folder
-   for now: two projects whose folders bear the same name share this file;
+   configuration folder (`setting.describe setting.dev_user_dir` shows its rule). This setting
+   comes from the session alone: written in a file of `--settings-file`, or with `--set`, it
+   moves the player's file; written in a file of the project, it is refused. Its place is
+   computed once the files of the project and of the session are read, as the registry holds
+   them. Empty — a system that gives no configuration folder, or an author who writes it empty
+   — there is no player's file: nothing is read or written, and the journal says so. The
+   project is known by the name of its folder for now: two projects whose folders bear the same
+   name share this file;
+4. the files of `--settings-file`, ranked by their path, the last winning, then the values of
+   `--set`: the session, the strongest source, which wins over the player's file;
 5. after the registry is frozen, the file of given facts `setting.facts_override` names, when
    it names one (the same kind of path as `--settings-file`): one fact per line,
    `name=value`; an empty line, and a line that starts with `#`, are left out. A refusal
@@ -81,9 +84,9 @@ says the file, the line, the column and the admitted range, and the program retu
 A start refused writes nothing on the standard output. A player's file that is no file of
 settings at all (too big, or not UTF-8) is also set aside when the host starts, unless
 `setting.strict_files` stops the start first: renamed next to itself, its name followed by
-`setting.unreadable_user_file_suffix` and the date (`settings.json.unreadable.2026-11-29`),
-never read again and never removed; the new name is said on the standard error and in the
-journal.
+`setting.unreadable_user_file_suffix` and the date (`settings.json.unreadable.2026-11-29`;
+a second one set aside the same day takes a counter after the date, `.1`, then `.2`), never
+read again and never removed; the new name is said on the standard error and in the journal.
 
 ## An exchange
 
