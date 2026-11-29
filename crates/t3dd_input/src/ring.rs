@@ -487,9 +487,10 @@ impl ProducerRing {
     }
 
     /// A text: cut at the bounds of its characters into pieces of at most `TEXT_PIECE_BYTES`
-    /// bytes, one record each, one after the other at one instant. Written whole, or counted
-    /// whole as one overflow: one look at the free places of the ring per text, never per
-    /// key. A keystroke (one to four bytes) is one record; an empty text writes nothing.
+    /// bytes, one record each, one after the other at one instant, each but the last flagged
+    /// `TEXT_CONTINUES` (a bit of a byte written anyway). Written whole, or counted whole as
+    /// one overflow: one look at the free places of the ring per text, never per key. A
+    /// keystroke (one to four bytes) is one record; an empty text writes nothing.
     pub fn text(
         &mut self,
         device: InputDeviceId,
@@ -505,12 +506,18 @@ impl ProducerRing {
         }
         let (at, stamped) = self.stamp(time);
         let mut written = Written::Pushed;
-        for piece in text_pieces(text) {
+        let mut pieces = text_pieces(text).peekable();
+        while let Some(piece) = pieces.next() {
             let Some(record) = InputRecord::text_piece(device.compact(), window, piece) else {
                 continue;
             };
+            let flags = if pieces.peek().is_some() {
+                stamped.with(RecordFlags::TEXT_CONTINUES)
+            } else {
+                stamped
+            };
             // Room was checked above: the ring has one writer, this one.
-            written = self.push_at(record, at, stamped);
+            written = self.push_at(record, at, flags);
         }
         written
     }

@@ -62,7 +62,8 @@ pub enum InputKind {
     /// A finger on a touch surface: its phase, its position and its pressure.
     Touch = 5,
     /// A piece of a text: at most `TEXT_PIECE_BYTES` bytes of UTF-8, cut at the bound of a
-    /// character; the pieces of one text follow each other in the ring of their producer.
+    /// character; the pieces of one text follow each other in the ring of their producer,
+    /// each but the last flagged `TEXT_CONTINUES`.
     Text = 6,
     /// A device attached.
     Attach = 7,
@@ -114,6 +115,9 @@ impl RecordFlags {
     pub const REPEAT: Self = Self(1 << 3);
     /// Written by the resynchronisation that follows an overflow of a ring.
     pub const OVERFLOW: Self = Self(1 << 4);
+    /// A piece of a text that another piece follows: every piece of a text but its last. A
+    /// reader that wants the whole text knows where it ends, even when a boundary cuts it.
+    pub const TEXT_CONTINUES: Self = Self(1 << 5);
 
     /// Whether every flag of `other` is set here.
     #[inline]
