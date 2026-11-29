@@ -27,10 +27,11 @@ from real time, however long the game runs.
 **Write delays in durations, not in steps.** A delay counted in steps lasts half as long
 when the rate doubles; a delay kept in seconds of simulated time, turned into steps with
 the length of a step the clock of the step gives, lasts the same at any rate. The same holds for
-the blends the output plays: `frame.interpolation.blend_span_ms` (67 ms by default) and
-`frame.late.blend_span_ms` (33 ms) are durations, which their `blend_ticks`, left empty,
-turn into steps of the track — 8 and 4 steps at 120 steps per second, 4 and 2 at 60, 16
-and 8 at 240. Write a number of steps in `blend_ticks` only to fix it whatever the rate.
+the blend an output stage plays when the way it shows the steps changes:
+`frame.interpolation.blend_span_ms` (67 ms by default) is a duration, which
+`frame.interpolation.blend_ticks`, left empty, turns into steps of the track — 8 steps at 120
+steps per second, 4 at 60, 16 at 240. Write a number of steps in `blend_ticks` only to fix it
+whatever the rate.
 
 ## When the machine falls behind
 
@@ -87,11 +88,12 @@ that overran, and counted in `frame.status`.
 
 Every reading is a command of the domain `frame`. They answer at once, on the caller's
 thread, from the state the conductor writes at each of its cycles, and never slow a step
-or an image down.
+or an image down: a cycle writes again only what it changed, and what a reading computes —
+the centiles of the precision of the wait — is computed by the reading, not by the loop.
 
 | Command | What it tells |
 |---------|---------------|
-| `frame.status` | per track: its role (`authority`, `mirror`, `predicting`, `view`) and its group, whether it plays (`awake`, `asleep`, `paused`) and since which step, its next step and its simulated time, its rate, step mode, clock mode and speed, the limits of its catching up in effect, the time it dropped, the steps it played and slept, the sleeps its clock mode held, the slots of its ring asked (`frame.pipeline.slots`) and in effect, its lots, and when its next step is due. Per output stage: its images, the steps it skipped to show newer ones, the load of its last image on the processor and the graphics card. The conductor: its cycles and wakes, the lots the scheduler refused or that failed, the times a mailbox held its service back, the main track, the stage that sets the phase and whether `frame.output.phase_master` fell back to `main`, the precision of its wait and how it waits, the external source, and the swaps of the game code. `track` keeps one track. |
+| `frame.status` | every track, the main one marked `main`; with `track`, that track alone. Per track: its role (`authority`, `mirror`, `predicting`, `view`) and its group, whether it plays (`awake`, `asleep`, `paused`) and since which step, its next step and its simulated time, its rate, step mode, clock mode and speed, the limits of its catching up in effect, the time it dropped, the steps it played and slept, the sleeps its clock mode held, the slots of its ring asked (`frame.pipeline.slots`) and in effect, its lots, and when its next step is due. Per output stage: its images, the steps it skipped to show newer ones, the load of its last image on the processor and the graphics card. The conductor: its cycles and wakes, the lots the scheduler refused or that failed, the times a mailbox held its service back, the main track, the stage that sets the phase and whether `frame.output.phase_master` fell back to `main`, the precision of its wait (the 99th and 99.9th centiles of the lateness of its wakes, computed when read) and how it waits, the external source, and the swaps of the game code. |
 | `frame.track.list` | one line per track: number, name, role, group, state, next step, rate |
 | `frame.track.describe` | one track, by its number or its name: what `frame.status` says of it, with the entries of its dated queue |
 
