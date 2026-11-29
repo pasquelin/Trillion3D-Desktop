@@ -1,4 +1,4 @@
-//! The models of the protocol of the priming tasks (§3.11, amendments 29 and 31), explored by
+//! The models of the protocol of the priming tasks (§3.11), explored by
 //! the model checker (`loom`) as the protocols of rest and of the timers are. Each calls the code
 //! the engine runs — the operations of the word of a departure, the birth of a participant, the
 //! announce of an enlistment, the word of a case — over the model checker's atomics; the content

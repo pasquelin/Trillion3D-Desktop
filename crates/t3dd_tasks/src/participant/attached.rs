@@ -254,7 +254,7 @@ pub(crate) fn attach(
     attached.seeker = Some(Seeker::new(place, occupant));
     // Its place taken — its number played left at zero by who freed it —, a barrier, the
     // number published read; then every enlistment of priming up to it played, before the
-    // handle is given (amendment 31 points 4 (d) and 9).
+    // handle is given (§3.11).
     let published = crate::priming::placed::<crate::atomics::Hardware>(shared.priming.published());
     crate::priming::play_born(shared, place, published);
     Ok(attached)
@@ -318,7 +318,7 @@ impl AttachedThread {
         }
     }
 
-    /// Plays the priming tasks asked of it (amendment 31 point 9): at the entry of its waits and
+    /// Plays the priming tasks asked of it (§3.11): at the entry of its waits and
     /// pumps, one read of its own word, never per task.
     fn refresh_priming(&self) {
         if let Some(place) = self.place

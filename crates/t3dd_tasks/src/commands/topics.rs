@@ -214,7 +214,7 @@ impl StateTopic {
 /// once per `task.overflow_report_interval_ms` each. It also writes to the journal the stacks
 /// of the panics captured since its last call, their symbols resolved here, off the frame
 /// (amendment 25 point 13). The ends of the priming tasks — played by every thread counted,
-/// failed — are told once each: one read of a counter while none waits (amendment 31 point 2).
+/// failed — are told once each: one read of a counter while none waits (§3.11).
 pub struct TaskEvents {
     topics: [Option<TopicId>; STATE_TOPICS.len()],
     primed: Option<TopicId>,

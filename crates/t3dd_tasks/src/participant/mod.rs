@@ -216,8 +216,7 @@ pub(crate) const fn priming_asked(word: u32) -> bool {
 /// Changes the word of a departure by `change` of what it holds, by compare-and-swap, until it
 /// is written or `change` declines: what it held when written, or when declined. Each access
 /// to the word goes through it but the plain reads, so that a change of the departure never
-/// writes over the request of priming, nor the request over the departure (amendment 31 point
-/// 4). Written once over the atomics, for the engine and for its model.
+/// writes over the request of priming, nor the request over the departure (§3.11). Written once over the atomics, for the engine and for its model.
 #[inline]
 fn change_word<A: Atomics>(
     word: &A::U32,
@@ -683,7 +682,7 @@ pub(crate) struct Shared {
     /// The changes the topics tell, and the request of a rereading (lot L5, amendment 25
     /// points 2 and 5).
     pub(crate) signals: crate::diagnostics::TaskSignals,
-    /// The priming tasks, played once on each thread that runs tasks (amendment 29).
+    /// The priming tasks, played once on each thread that runs tasks (§3.11).
     pub(crate) priming: crate::priming::PrimingTable,
 }
 

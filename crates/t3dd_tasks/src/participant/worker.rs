@@ -267,7 +267,7 @@ pub(crate) fn spawn_worker(
     };
     // Its number played to zero, its word of departure written whole — a request of priming
     // left on the place is cleared, since the birth reads the number published after —, then
-    // its occupant, a barrier, and the number published read (amendment 31 point 4).
+    // its occupant, a barrier, and the number published read (§3.11).
     let published = crate::priming::take_place::<Hardware>(
         &slot.state.played,
         || {
@@ -366,7 +366,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         return;
     }
     // Born, it plays the priming tasks published before its birth, before its first search: a
-    // worker of service is back at work already (amendment 31 point 5).
+    // worker of service is back at work already (§3.11).
     crate::priming::play_born(shared, place, start.published);
     let mut seeker = super::Seeker::new(place, slot.occupant());
     let mut joined_epoch = 0_u64;

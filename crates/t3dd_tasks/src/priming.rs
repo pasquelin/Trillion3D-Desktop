@@ -1,4 +1,4 @@
-//! The priming tasks (§3.11, amendments 29 and 31): a task of preparation a module enlists
+//! The priming tasks (§3.11): a task of preparation a module enlists
 //! once, played once and only once on each thread that runs tasks, never inside the run of an
 //! image — what a thread must have done once before it enters its steady state, and that would
 //! allocate in an image otherwise.
@@ -25,6 +25,7 @@ use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
 use crate::atomics::{
     AtomicWord, Atomics, Backoff, CountingWord, Hardware, generation_of, phase_of, word,
 };
+use crate::commands::TaskSettings;
 use crate::diagnostics::wide;
 use crate::fixed::TaskPayload;
 use crate::participant::{
@@ -157,6 +158,23 @@ const FAILED: u64 = 4;
 const LONGEST_PLACE_BITS: u32 = 16;
 /// The mask of the participant in the longest play of a case.
 const LONGEST_PLACE_MASK: u64 = (1 << LONGEST_PLACE_BITS) - 1;
+
+// Every place of participant the settings admit — the most participants, or the workers past
+// them, and the attached threads — holds in the bits of the participant of the longest play.
+const _: () = {
+    let (most, frame, service, attached) = (
+        *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64,
+        *TaskSettings::FRAME_WORKERS_RANGE.end() as u64,
+        *TaskSettings::SERVICE_WORKERS_RANGE.end() as u64,
+        *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64,
+    );
+    let workers = if most > frame + service {
+        most
+    } else {
+        frame + service
+    };
+    assert!(workers + attached <= LONGEST_PLACE_MASK + 1);
+};
 /// The mark, in the longest play of a case, of a play longer than the budget written to the
 /// journal: once per enlistment.
 const OVERLONG_SAID: u64 = 1 << LONGEST_PLACE_BITS;
@@ -412,7 +430,7 @@ impl<A: Atomics> CaseWords<A> {
 /// an attach): its number played set back to zero, then `occupy` writes the occupant, a
 /// barrier, then the number published read. Facing an enlister — its case published, a
 /// barrier, the occupants read — one of the two sees the other: the participant plays the
-/// enlistment before its first task, or the enlister asks it to (amendment 31 point 4 (d)).
+/// enlistment before its first task, or the enlister asks it to.
 pub(crate) fn take_place<A: Atomics>(
     played: &A::U64,
     occupy: impl FnOnce(),
