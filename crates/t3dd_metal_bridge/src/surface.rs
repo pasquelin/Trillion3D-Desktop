@@ -621,7 +621,9 @@ impl Link {
     }
 }
 
-/// What a view of the system holds of a surface.
+/// What a view of the system holds of a surface. A copy holds the same objects: one more count
+/// of each.
+#[derive(Clone)]
 enum Host {
     /// AppKit: the child view the boundary made, which hosts the layer, and a weak reference to
     /// the view received, its parent (§3.20): the parent is never retained, and is
@@ -1350,14 +1352,18 @@ impl BridgeSurface {
         sweep(main);
         check_extent(extent, self.largest_side)?;
         let rank = self.entry;
-        let layer = &self.layer.0;
-        with_table(main, |table| {
+        // A copy of the host, taken out of the borrow of the table: a message to a view may call
+        // back into this crate (an observer of its frame), which may borrow the table.
+        let host = with_table(main, |table| {
             table
                 .entries
                 .get(rank as usize)
                 .and_then(|entry| entry.held.as_ref())
-                .map_or(Ok(()), |held| held.host.fit(layer, extent.width))
-        })?;
+                .map(|held| held.host.clone())
+        });
+        if let Some(host) = host {
+            host.fit(&self.layer.0, extent.width)?;
+        }
         self.layer.0.setDrawableSize(size_of(extent));
         Ok(())
     }
