@@ -3,7 +3,7 @@
 //! `t3dd_collections` and `t3dd_base`, which cannot see the registry, each default and each
 //! bound named by the constant of its crate.
 
-use t3dd_base::{HostProfile, NS_PER_SECOND, NS_PER_US, NameKey, SessionSeed};
+use t3dd_base::{HostProfile, NS_PER_US, NameKey, SessionSeed, US_PER_SECOND};
 use t3dd_collections::rules::{INTERN_SHARDS_MAX, INTERN_SHARDS_MIN, intern_shards_rule};
 use t3dd_collections::settings::{NAME_MAX_BYTES_HIGHEST, NAME_MAX_BYTES_LOWEST};
 use t3dd_collections::{DEFAULT_NAME_MAX_BYTES, NameSettingsValues};
@@ -52,8 +52,6 @@ pub const PREPARE_WARN_MS_HIGHEST: u32 = 60_000;
 pub const PREPARE_WARN_MS_LOWEST: u32 = 1;
 /// Setting bound (engine.service_only.lot_budget_us): a microsecond.
 pub const LOT_BUDGET_US_LOWEST: u64 = 1;
-/// Fixed (math): microseconds in a second.
-pub const US_PER_SECOND: u64 = NS_PER_SECOND / NS_PER_US;
 /// Setting bound (engine.service_only.lot_budget_us): a second; past it an answer would wait
 /// longer than a person bears.
 pub const LOT_BUDGET_US_HIGHEST: u64 = US_PER_SECOND;
