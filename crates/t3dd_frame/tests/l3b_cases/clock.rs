@@ -43,7 +43,7 @@ use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{
     ImageProbe, ImageSeen, Lift, Rig, STEP_120, TestStage, image_graph, locked, lot,
-    settle_but_held, wait_for, within,
+    settle_but_held, wait_for, within, within_alone,
 };
 
 /// The five sets of the clock of a track, and one set beside them.
@@ -965,7 +965,8 @@ fn a_reload_said_before_a_change_puts_only_what_was_reloaded_in_force() {
 
 #[test]
 fn a_refused_reload_waits_for_the_next_lot_of_service() {
-    within(|| {
+    // Alone: the refusal it counts in the journal is written by other tests of a waiting reload.
+    within_alone(|| {
         let name = "frame.sim.max_backlog_ticks";
         let wanted: u32 = 30;
         let open = Arc::new(AtomicBool::new(false));

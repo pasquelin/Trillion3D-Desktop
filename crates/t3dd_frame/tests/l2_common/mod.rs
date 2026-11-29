@@ -97,7 +97,8 @@ pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T
     within_as(false, body)
 }
 
-/// The same for a test of real time: it runs alone among the tests of the program.
+/// The same for a test that runs alone among the tests of the program: a test of real time, or
+/// one that counts lines of the journal that other tests also write.
 pub fn within_alone<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
     within_as(true, body)
 }
