@@ -1471,6 +1471,57 @@ mod tests {
         settle(&mut opened);
     }
 
+    /// `metal3_release_at_value_passes_validation` (amendment 6, lines 1 and 2): a texture cleared,
+    /// then retired and given back as soon as the GPU reached the value of its batch, round after
+    /// round, so that its release falls in the moment between the signal and the end of the command
+    /// buffer. Run under the validation of Metal (`MTL_DEBUG_LAYER=1`), which stops the process on
+    /// an object given back while a command buffer still needs it; without it, it shows the
+    /// releases go through. On each path.
+    #[test]
+    fn metal3_release_at_value_passes_validation() {
+        /// The rounds: enough for a release to fall in that moment, at the rate it did.
+        const RELEASES: usize = 64;
+        for api in paths() {
+            for _ in 0..RELEASES {
+                // A device of its own each round: the first command buffers of a queue are those
+                // whose end lags most behind their signal.
+                let mut opened = open_on(api);
+                let (queue, other) = (opened.device.queue(0).must(), opened.device.queue(1).must());
+                let mut pool = opened.device.create_pool(queue).must();
+                let mut after = opened.device.create_pool(other).must();
+                let texture = target(
+                    &opened.device,
+                    TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+                );
+                opened.service.service(&opened.device).must();
+                let device = &opened.device;
+                let mut batch = device.open_batch(&mut pool, BatchKind::Frame).must();
+                batch.clear(device, texture, [1.0, 1.0, 0.0, 1.0]).must();
+                let cleared = send(device, batch, &[]);
+                // Read back on the other queue, which waits for it: the texture is given back once
+                // that queue reached its value.
+                let wait = NativeWait {
+                    queue,
+                    value: cleared.value,
+                };
+                let slot = device.readback_slot(0).must();
+                let mut reading = device.open_batch(&mut after, BatchKind::Frame).must();
+                reading
+                    .read_back(device, ReadSource::Texture { texture }, slot)
+                    .must();
+                let waited = send(device, reading, &[wait]);
+                wait_done(&opened, other, waited.value);
+                let device = &opened.device;
+                assert!(matches!(device.try_take(slot), Ok(ReadOutcome::Ready(_))));
+                pool.recycle(cleared.spent).must();
+                after.recycle(waited.spent).must();
+                opened.device.retire(texture).must();
+                settle(&mut opened);
+                release_fully(&mut opened, texture);
+            }
+        }
+    }
+
     /// `clear_then_copy_is_ordered_by_its_cut` (F16j, P139): in one batch, a pass clears a
     /// target, a cut orders the render pass before the copy, and the copy reads the target back:
     /// the bytes are the cleared ones, and the boundary wrote both sides of the cut, one barrier
