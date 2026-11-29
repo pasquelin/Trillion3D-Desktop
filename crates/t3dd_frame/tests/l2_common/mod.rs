@@ -920,7 +920,7 @@ impl Rig {
 
 /// One cycle of `conductor` at `now`, `source` the facade of the lots of service, and what it
 /// did: the test fails here when the cycle fails.
-fn cycle_with(
+pub fn cycle_with(
     conductor: &mut FrameConductor,
     scheduler: &Scheduler,
     source: &mut dyn t3dd_frame::conductor::ServiceSource,

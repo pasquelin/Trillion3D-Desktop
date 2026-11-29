@@ -43,8 +43,8 @@ use crate::l2_common::facts::session_write;
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{
-    ImageProbe, ImageSeen, Lift, Rig, STEP_120, TestStage, first_step_time, image_graph, locked,
-    lot, settle_but_held, wait_for, within, within_alone,
+    ImageProbe, ImageSeen, Lift, Rig, STEP_120, TestStage, cycle_with, first_step_time, image_graph,
+    locked, lot, settle_but_held, wait_for, within, within_alone,
 };
 
 /// The five sets of the clock of a track, and one set beside them.
@@ -942,13 +942,6 @@ fn reload_said_while_the_main_lot_is_out(
     (rig, main, track, start, at)
 }
 
-/// One cycle of `rig` at `at`, `facade` the facade of its lots of service.
-fn cycle_through(rig: &mut Rig, facade: &mut EntriesFacade, at: Nanos) {
-    if let Err(error) = rig.conductor.cycle(&rig.scheduler, facade, at) {
-        panic!("a cycle failed: {error}");
-    }
-}
-
 /// The main lot held, then `facade` given what to push, comes back while the lots of service of
 /// the second track are held; then a lot of service of the main track pushes what was said
 /// reloaded with what `facade` gives: 6, which the clock did not reload, is not in force while
@@ -962,14 +955,14 @@ fn six_waits_for_its_reload(
     track_hold.store(true, Ordering::Release);
     main_hold.store(false, Ordering::Release);
     wait_for("the lot of the main track back", || {
-        cycle_through(&mut rig, facade, at);
+        cycle_with(&mut rig.conductor, &rig.scheduler, facade, at);
         !rig.conductor.in_flight_of(main)
     });
     let main_lots = service_lots(&rig, main);
     rig.ask_service(main);
     let six = Some(SettingValue::Unsigned(6));
     wait_for("one more lot of the main track, or 6 in force", || {
-        cycle_through(&mut rig, facade, at);
+        cycle_with(&mut rig.conductor, &rig.scheduler, facade, at);
         (service_lots(&rig, main) > main_lots && !rig.conductor.in_flight_of(main))
             || running(&mut rig, track, BACKLOG_LOTS) == six
     });
